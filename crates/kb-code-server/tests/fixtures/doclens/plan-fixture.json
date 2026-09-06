@@ -1,0 +1,328 @@
+{
+  "schema": "coderef/1",
+  "kb": "platform",
+  "doc_id": "fixdoc000001",
+  "doc_path": "plans/winter-season/plan-fixture.html",
+  "doc_hash": "3f1abeef0000",
+  "title": "La stagione fredda — osservatorio in collina (fixture)",
+  "extracted_at": 1754500000,
+  "never_scanned": false,
+  "code_rev": {
+    "label": "alpha",
+    "sha": "abc12def34d5e6f70819a2b3c4d5e6f708192a3b",
+    "dirty": false
+  },
+  "ref_count": 18,
+  "ungrouped_count": 2,
+  "truncated": false,
+  "groups": [
+    {
+      "ordinal": 0,
+      "key": "kb-h-n1-qualit-del-cielo",
+      "label": "N1 · Qualità del cielo",
+      "anchor": "kb-h-n1-qualit-del-cielo"
+    },
+    {
+      "ordinal": 1,
+      "key": "kb-h-n2-si-apre-il-tetto",
+      "label": "N2 · Si apre il tetto",
+      "anchor": "kb-h-n2-si-apre-il-tetto"
+    }
+  ],
+  "refs": [
+    {
+      "ordinal": 0,
+      "group": null,
+      "kind": "path_line",
+      "raw": "night_log.rb:12",
+      "path_hint": "night_log.rb",
+      "line_start": 12,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "Nelle notti umide non si apre: decide seeing_index, e _DEW_POINT può solo dire di no (night_log.rb:12, con i valori di AirmassTable).",
+      "context_tokens": [
+        "night_log",
+        "seeing_index",
+        "_DEW_POINT",
+        "AirmassTable"
+      ],
+      "declared": false
+    },
+    {
+      "ordinal": 1,
+      "group": null,
+      "kind": "path_list",
+      "raw": "night_log.rb:23,34",
+      "path_hint": "night_log.rb",
+      "line_start": 23,
+      "line_end": null,
+      "line_spans": "23,34",
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "filter_wheel: :blank e più sotto :luminance, una ruota sola per due usi.",
+      "context_tokens": [
+        "night_log",
+        "filter_wheel"
+      ],
+      "declared": false
+    },
+    {
+      "ordinal": 2,
+      "group": "kb-h-n1-qualit-del-cielo",
+      "kind": "path_line",
+      "raw": "night_log.rb:19",
+      "path_hint": "night_log.rb",
+      "line_start": 19,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "le flat_frames si fanno con la luce del tramonto",
+      "context_tokens": [
+        "flat_frames"
+      ],
+      "declared": false
+    },
+    {
+      "ordinal": 3,
+      "group": "kb-h-n1-qualit-del-cielo",
+      "kind": "path_line",
+      "raw": "moon_phase.rb:8",
+      "path_hint": "moon_phase.rb",
+      "line_start": 8,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "i degrees si contano dalla luna nuova",
+      "context_tokens": [
+        "degrees"
+      ],
+      "declared": false
+    },
+    {
+      "ordinal": 4,
+      "group": "kb-h-n1-qualit-del-cielo",
+      "kind": "path_line",
+      "raw": "moon_phase.rb:99",
+      "path_hint": "moon_phase.rb",
+      "line_start": 99,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "waxing_nights",
+      "context_tokens": [
+        "waxing_nights"
+      ],
+      "declared": false
+    },
+    {
+      "ordinal": 5,
+      "group": "kb-h-n1-qualit-del-cielo",
+      "kind": "path",
+      "raw": "moon_phase.rb",
+      "path_hint": "moon_phase.rb",
+      "line_start": null,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "",
+      "context_tokens": [],
+      "declared": false
+    },
+    {
+      "ordinal": 6,
+      "group": "kb-h-n2-si-apre-il-tetto",
+      "kind": "path_line",
+      "raw": "shutter.rb:5",
+      "path_hint": "shutter.rb",
+      "line_start": 5,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "sopra MAX_WIND = 12 resta chiuso",
+      "context_tokens": [
+        "MAX_WIND"
+      ],
+      "declared": false
+    },
+    {
+      "ordinal": 7,
+      "group": "kb-h-n2-si-apre-il-tetto",
+      "kind": "path_line",
+      "raw": "shutter.rb:13",
+      "path_hint": "shutter.rb",
+      "line_start": 13,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "open_slit gira il motore di pochi gradi",
+      "context_tokens": [
+        "open_slit"
+      ],
+      "declared": false
+    },
+    {
+      "ordinal": 8,
+      "group": "kb-h-n2-si-apre-il-tetto",
+      "kind": "path",
+      "raw": "halo.rb",
+      "path_hint": "halo.rb",
+      "line_start": null,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "sei file con lo stesso nome, halo.rb",
+      "context_tokens": [],
+      "declared": false
+    },
+    {
+      "ordinal": 9,
+      "group": "kb-h-n2-si-apre-il-tetto",
+      "kind": "path",
+      "raw": "legend.html.erb",
+      "path_hint": "legend.html.erb",
+      "line_start": null,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "la legenda sotto ogni carta",
+      "context_tokens": [],
+      "declared": false
+    },
+    {
+      "ordinal": 10,
+      "group": "kb-h-n2-si-apre-il-tetto",
+      "kind": "path",
+      "raw": "galaxies/halo.rb",
+      "path_hint": "galaxies/halo.rb",
+      "line_start": null,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "l'alone delle galassie",
+      "context_tokens": [],
+      "declared": false
+    },
+    {
+      "ordinal": 11,
+      "group": "kb-h-n2-si-apre-il-tetto",
+      "kind": "path",
+      "raw": "eclipse_planner.rb",
+      "path_hint": "eclipse_planner.rb",
+      "line_start": null,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "un file che nessuno ha ancora scritto",
+      "context_tokens": [],
+      "declared": false
+    },
+    {
+      "ordinal": 12,
+      "group": "kb-h-n2-si-apre-il-tetto",
+      "kind": "external",
+      "raw": "orbital-0.4.1/lib/orbital/kepler.rb:120",
+      "path_hint": "orbital-0.4.1/lib/orbital/kepler.rb",
+      "line_start": 120,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "le orbite vengono da un'altra officina",
+      "context_tokens": [],
+      "declared": false
+    },
+    {
+      "ordinal": 13,
+      "group": "kb-h-n2-si-apre-il-tetto",
+      "kind": "path_line",
+      "raw": "app/controllers/nope.rb#L3",
+      "path_hint": "app/controllers/nope.rb",
+      "line_start": 3,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "",
+      "context_tokens": [],
+      "declared": true
+    },
+    {
+      "ordinal": 14,
+      "group": "kb-h-n1-qualit-del-cielo",
+      "kind": "symbol_method",
+      "raw": "Almanac::MoonPhase#waxing_nights",
+      "path_hint": null,
+      "line_start": null,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": "Almanac::MoonPhase",
+      "symbol_member": "waxing_nights",
+      "context": "quante notti cresce la luna",
+      "context_tokens": [
+        "waxing_nights"
+      ],
+      "declared": false
+    },
+    {
+      "ordinal": 15,
+      "group": "kb-h-n1-qualit-del-cielo",
+      "kind": "symbol_method",
+      "raw": "#minutes_after_noon",
+      "path_hint": null,
+      "line_start": null,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": "minutes_after_noon",
+      "context": "i minuti dopo mezzogiorno",
+      "context_tokens": [
+        "minutes_after_noon"
+      ],
+      "declared": false
+    },
+    {
+      "ordinal": 16,
+      "group": "kb-h-n1-qualit-del-cielo",
+      "kind": "symbol_method",
+      "raw": "Almanac::SunsetTable#minutes_after_noon",
+      "path_hint": null,
+      "line_start": null,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": "Almanac::SunsetTable",
+      "symbol_member": "minutes_after_noon",
+      "context": "la tabella calcolata, non quella di carta",
+      "context_tokens": [
+        "minutes_after_noon"
+      ],
+      "declared": false
+    },
+    {
+      "ordinal": 17,
+      "group": "kb-h-n2-si-apre-il-tetto",
+      "kind": "issue",
+      "raw": "https://github.com/acme/starchart/issues/2093#issuecomment-1234567890",
+      "path_hint": "acme/starchart",
+      "line_start": 2093,
+      "line_end": null,
+      "line_spans": null,
+      "symbol_container": null,
+      "symbol_member": null,
+      "context": "se ne parla in #2093",
+      "context_tokens": [],
+      "declared": false
+    }
+  ]
+}

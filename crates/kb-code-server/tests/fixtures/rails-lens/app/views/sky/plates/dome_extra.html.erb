@@ -1,0 +1,7 @@
+<h2><%= t('.note') %></h2>
+<p><%= t('shared.hello') %>, <%= t(chosen_word) %></p>
+<p><%= t('controllers.dome.welcome.title') %></p>
+<aside data-controller="exposure-upload ghost-widget countdown dup">
+  <%= render(GhostComponent.new) %>
+  <%= render(RowComponent.new(star: "Deneb")) %>
+</aside>

@@ -1,0 +1,797 @@
+---
+source: crates/kb-core/tests/coderef_goldens.rs
+expression: e
+---
+Extraction {
+    refs: [
+        CodeRef {
+            ordinal: 0,
+            kind: Path,
+            raw_text: "config/telescope.rb",
+            path_hint: Some(
+                "config/telescope.rb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Each night begins in config/telescope.rb; what follows is ordered by scheduler.rb.",
+            context_tokens: [
+                "telescope",
+            ],
+            declared: false,
+            group: None,
+        },
+        CodeRef {
+            ordinal: 1,
+            kind: Path,
+            raw_text: "scheduler.rb",
+            path_hint: Some(
+                "scheduler.rb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Each night begins in config/telescope.rb; what follows is ordered by scheduler.rb.",
+            context_tokens: [
+                "scheduler",
+            ],
+            declared: false,
+            group: None,
+        },
+        CodeRef {
+            ordinal: 2,
+            kind: Issue,
+            raw_text: "https://github.com/acme/starchart/issues/2088",
+            path_hint: Some(
+                "acme/starchart",
+            ),
+            line_start: Some(
+                2088,
+            ),
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "N1 — Clear or cloudy before dusk · #2088",
+            context_tokens: [],
+            declared: false,
+            group: Some(
+                0,
+            ),
+        },
+        CodeRef {
+            ordinal: 3,
+            kind: Path,
+            raw_text: "sky_condition_log.rb",
+            path_hint: Some(
+                "sky_condition_log.rb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Where: sky_condition_log.rb, dome_panel.js, chart.js.erb",
+            context_tokens: [
+                "sky_condition_log",
+            ],
+            declared: false,
+            group: Some(
+                0,
+            ),
+        },
+        CodeRef {
+            ordinal: 4,
+            kind: Path,
+            raw_text: "dome_panel.js",
+            path_hint: Some(
+                "dome_panel.js",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Where: sky_condition_log.rb, dome_panel.js, chart.js.erb",
+            context_tokens: [
+                "dome_panel",
+            ],
+            declared: false,
+            group: Some(
+                0,
+            ),
+        },
+        CodeRef {
+            ordinal: 5,
+            kind: Path,
+            raw_text: "chart.js.erb",
+            path_hint: Some(
+                "chart.js.erb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Where: sky_condition_log.rb, dome_panel.js, chart.js.erb",
+            context_tokens: [
+                "chart",
+            ],
+            declared: false,
+            group: Some(
+                0,
+            ),
+        },
+        CodeRef {
+            ordinal: 6,
+            kind: PathLine,
+            raw_text: "dome_control.rb:204",
+            path_hint: Some(
+                "dome_control.rb",
+            ),
+            line_start: Some(
+                204,
+            ),
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Nobody opens the roof on a wet night. seeing_index decides, and _DEW may veto it (dome_control.rb:204 → AirmassTable → scheduler.rb).",
+            context_tokens: [
+                "dome_control",
+                "seeing_index",
+                "_DEW",
+                "AirmassTable",
+            ],
+            declared: false,
+            group: Some(
+                0,
+            ),
+        },
+        CodeRef {
+            ordinal: 7,
+            kind: Path,
+            raw_text: "scheduler.rb",
+            path_hint: Some(
+                "scheduler.rb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Nobody opens the roof on a wet night. seeing_index decides, and _DEW may veto it (dome_control.rb:204 → AirmassTable → scheduler.rb).",
+            context_tokens: [
+                "scheduler",
+                "seeing_index",
+                "_DEW",
+                "AirmassTable",
+            ],
+            declared: false,
+            group: Some(
+                0,
+            ),
+        },
+        CodeRef {
+            ordinal: 8,
+            kind: Issue,
+            raw_text: "https://github.com/acme/starchart/issues/2093",
+            path_hint: Some(
+                "acme/starchart",
+            ),
+            line_start: Some(
+                2093,
+            ),
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "N2 — A shelf for old plates after Christmas · #2093",
+            context_tokens: [],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 9,
+            kind: Path,
+            raw_text: "scheduler.rb",
+            path_hint: Some(
+                "scheduler.rb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Where: scheduler.rb again, plate_scan.rb, a new column on plates",
+            context_tokens: [
+                "scheduler",
+                "plates",
+            ],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 10,
+            kind: Path,
+            raw_text: "plate_scan.rb",
+            path_hint: Some(
+                "plate_scan.rb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Where: scheduler.rb again, plate_scan.rb, a new column on plates",
+            context_tokens: [
+                "plate_scan",
+                "plates",
+            ],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 11,
+            kind: SymbolConst,
+            raw_text: "Archive::MissingPlate",
+            path_hint: None,
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: Some(
+                "Archive::MissingPlate",
+            ),
+            symbol_member: None,
+            context: "An empty slot answers Archive::MissingPlate through Scheduler#run_night. Neighbours on the shelf: Observer::SkyConditionLog#clear_hours_remaining, Atlas::Stars::Catalogue#visible?.",
+            context_tokens: [
+                "MissingPlate",
+            ],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 12,
+            kind: SymbolMethod,
+            raw_text: "Scheduler#run_night",
+            path_hint: None,
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: Some(
+                "Scheduler",
+            ),
+            symbol_member: Some(
+                "run_night",
+            ),
+            context: "An empty slot answers Archive::MissingPlate through Scheduler#run_night. Neighbours on the shelf: Observer::SkyConditionLog#clear_hours_remaining, Atlas::Stars::Catalogue#visible?.",
+            context_tokens: [
+                "run_night",
+                "Scheduler",
+            ],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 13,
+            kind: SymbolMethod,
+            raw_text: "Observer::SkyConditionLog#clear_hours_remaining",
+            path_hint: None,
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: Some(
+                "Observer::SkyConditionLog",
+            ),
+            symbol_member: Some(
+                "clear_hours_remaining",
+            ),
+            context: "An empty slot answers Archive::MissingPlate through Scheduler#run_night. Neighbours on the shelf: Observer::SkyConditionLog#clear_hours_remaining, Atlas::Stars::Catalogue#visible?.",
+            context_tokens: [
+                "clear_hours_remaining",
+                "SkyConditionLog",
+            ],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 14,
+            kind: SymbolMethod,
+            raw_text: "Atlas::Stars::Catalogue#visible?",
+            path_hint: None,
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: Some(
+                "Atlas::Stars::Catalogue",
+            ),
+            symbol_member: Some(
+                "visible?",
+            ),
+            context: "An empty slot answers Archive::MissingPlate through Scheduler#run_night. Neighbours on the shelf: Observer::SkyConditionLog#clear_hours_remaining, Atlas::Stars::Catalogue#visible?.",
+            context_tokens: [
+                "visible?",
+                "Catalogue",
+            ],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 15,
+            kind: PathList,
+            raw_text: "scheduler.rb:4,18,27",
+            path_hint: Some(
+                "scheduler.rb",
+            ),
+            line_start: Some(
+                4,
+            ),
+            line_end: None,
+            line_spans: Some(
+                "4,18,27",
+            ),
+            symbol_container: None,
+            symbol_member: None,
+            context: "Several places at once: scheduler.rb:4,18,27, dome_control.rb:310,332, moon_phase.rb:60-72, chart.js.erb:12,40-44,90-97.",
+            context_tokens: [
+                "scheduler",
+            ],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 16,
+            kind: PathList,
+            raw_text: "dome_control.rb:310,332",
+            path_hint: Some(
+                "dome_control.rb",
+            ),
+            line_start: Some(
+                310,
+            ),
+            line_end: None,
+            line_spans: Some(
+                "310,332",
+            ),
+            symbol_container: None,
+            symbol_member: None,
+            context: "Several places at once: scheduler.rb:4,18,27, dome_control.rb:310,332, moon_phase.rb:60-72, chart.js.erb:12,40-44,90-97.",
+            context_tokens: [
+                "dome_control",
+            ],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 17,
+            kind: PathRange,
+            raw_text: "moon_phase.rb:60-72",
+            path_hint: Some(
+                "moon_phase.rb",
+            ),
+            line_start: Some(
+                60,
+            ),
+            line_end: Some(
+                72,
+            ),
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Several places at once: scheduler.rb:4,18,27, dome_control.rb:310,332, moon_phase.rb:60-72, chart.js.erb:12,40-44,90-97.",
+            context_tokens: [
+                "moon_phase",
+            ],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 18,
+            kind: PathList,
+            raw_text: "chart.js.erb:12,40-44,90-97",
+            path_hint: Some(
+                "chart.js.erb",
+            ),
+            line_start: Some(
+                12,
+            ),
+            line_end: None,
+            line_spans: Some(
+                "12,40-44,90-97",
+            ),
+            symbol_container: None,
+            symbol_member: None,
+            context: "Several places at once: scheduler.rb:4,18,27, dome_control.rb:310,332, moon_phase.rb:60-72, chart.js.erb:12,40-44,90-97.",
+            context_tokens: [
+                "chart",
+            ],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 19,
+            kind: SymbolMethod,
+            raw_text: "Night#close_dome!",
+            path_hint: None,
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: Some(
+                "Night",
+            ),
+            symbol_member: Some(
+                "close_dome!",
+            ),
+            context: "Somebody forgot the lid: Night#close_dome! (nights_controller.rb#close).",
+            context_tokens: [
+                "close_dome!",
+                "Night",
+            ],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 20,
+            kind: Path,
+            raw_text: "nights_controller.rb#close",
+            path_hint: Some(
+                "nights_controller.rb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: Some(
+                "close",
+            ),
+            context: "Somebody forgot the lid: Night#close_dome! (nights_controller.rb#close).",
+            context_tokens: [
+                "close",
+                "nights_controller",
+            ],
+            declared: false,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 21,
+            kind: Path,
+            raw_text: "app/models/star.rb#L120-L140",
+            path_hint: Some(
+                "app/models/star.rb",
+            ),
+            line_start: Some(
+                120,
+            ),
+            line_end: Some(
+                140,
+            ),
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Written out by hand: a star, and one with a slip of the pen.",
+            context_tokens: [
+                "star",
+            ],
+            declared: true,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 22,
+            kind: Path,
+            raw_text: "app/models/nope..rb",
+            path_hint: Some(
+                "app/models/nope..rb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Written out by hand: a star, and one with a slip of the pen.",
+            context_tokens: [
+                "nope",
+            ],
+            declared: true,
+            group: Some(
+                1,
+            ),
+        },
+        CodeRef {
+            ordinal: 23,
+            kind: External,
+            raw_text: "orbital-0.4.1/lib/orbital/kepler.rb:120",
+            path_hint: Some(
+                "orbital-0.4.1/lib/orbital/kepler.rb",
+            ),
+            line_start: Some(
+                120,
+            ),
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "From other workshops: orbital-0.4.1/lib/orbital/kepler.rb:120 and rainbow-2.1.0/lib/rainbow/prism.rb:7-9.",
+            context_tokens: [
+                "kepler",
+            ],
+            declared: false,
+            group: Some(
+                2,
+            ),
+        },
+        CodeRef {
+            ordinal: 24,
+            kind: External,
+            raw_text: "rainbow-2.1.0/lib/rainbow/prism.rb:7-9",
+            path_hint: Some(
+                "rainbow-2.1.0/lib/rainbow/prism.rb",
+            ),
+            line_start: Some(
+                7,
+            ),
+            line_end: Some(
+                9,
+            ),
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "From other workshops: orbital-0.4.1/lib/orbital/kepler.rb:120 and rainbow-2.1.0/lib/rainbow/prism.rb:7-9.",
+            context_tokens: [
+                "prism",
+            ],
+            declared: false,
+            group: Some(
+                2,
+            ),
+        },
+        CodeRef {
+            ordinal: 25,
+            kind: Path,
+            raw_text: "lenses/polish.rb",
+            path_hint: Some(
+                "lenses/polish.rb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "From ours: lenses/polish.rb, _chart.html.erb, legend_component.html.erb:21, Archive::Plates::Rescan.",
+            context_tokens: [
+                "polish",
+            ],
+            declared: false,
+            group: Some(
+                2,
+            ),
+        },
+        CodeRef {
+            ordinal: 26,
+            kind: Path,
+            raw_text: "_chart.html.erb",
+            path_hint: Some(
+                "_chart.html.erb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "From ours: lenses/polish.rb, _chart.html.erb, legend_component.html.erb:21, Archive::Plates::Rescan.",
+            context_tokens: [
+                "_chart",
+            ],
+            declared: false,
+            group: Some(
+                2,
+            ),
+        },
+        CodeRef {
+            ordinal: 27,
+            kind: PathLine,
+            raw_text: "legend_component.html.erb:21",
+            path_hint: Some(
+                "legend_component.html.erb",
+            ),
+            line_start: Some(
+                21,
+            ),
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "From ours: lenses/polish.rb, _chart.html.erb, legend_component.html.erb:21, Archive::Plates::Rescan.",
+            context_tokens: [
+                "legend_component",
+            ],
+            declared: false,
+            group: Some(
+                2,
+            ),
+        },
+        CodeRef {
+            ordinal: 28,
+            kind: SymbolConst,
+            raw_text: "Archive::Plates::Rescan",
+            path_hint: None,
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: Some(
+                "Archive::Plates::Rescan",
+            ),
+            symbol_member: None,
+            context: "From ours: lenses/polish.rb, _chart.html.erb, legend_component.html.erb:21, Archive::Plates::Rescan.",
+            context_tokens: [
+                "Rescan",
+            ],
+            declared: false,
+            group: Some(
+                2,
+            ),
+        },
+        CodeRef {
+            ordinal: 29,
+            kind: PathLine,
+            raw_text: "app/models/star.rb:77",
+            path_hint: Some(
+                "app/models/star.rb",
+            ),
+            line_start: Some(
+                77,
+            ),
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Bold text within code: draw(grid=true) is a call, while app/models/star.rb:77 is a place, if the walker reads textContent.",
+            context_tokens: [
+                "star",
+            ],
+            declared: false,
+            group: Some(
+                2,
+            ),
+        },
+        CodeRef {
+            ordinal: 30,
+            kind: Path,
+            raw_text: "lib/night/plate_archive.rb",
+            path_hint: Some(
+                "lib/night/plate_archive.rb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "# lib/night/plate_archive.rb class PlateArchive # the shelf is described in app/models/star.rb:512 def keep(plate) = Archive::Shelf.new(plate).keep end",
+            context_tokens: [
+                "plate_archive",
+                "night",
+                "class",
+                "PlateArchive",
+                "shelf",
+                "described",
+                "models",
+                "star",
+            ],
+            declared: false,
+            group: Some(
+                2,
+            ),
+        },
+        CodeRef {
+            ordinal: 31,
+            kind: PathLine,
+            raw_text: "app/models/star.rb:512",
+            path_hint: Some(
+                "app/models/star.rb",
+            ),
+            line_start: Some(
+                512,
+            ),
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "# lib/night/plate_archive.rb class PlateArchive # the shelf is described in app/models/star.rb:512 def keep(plate) = Archive::Shelf.new(plate).keep end",
+            context_tokens: [
+                "star",
+                "night",
+                "plate_archive",
+                "class",
+                "PlateArchive",
+                "shelf",
+                "described",
+                "models",
+            ],
+            declared: false,
+            group: Some(
+                2,
+            ),
+        },
+        CodeRef {
+            ordinal: 32,
+            kind: Issue,
+            raw_text: "https://github.com/acme/starchart/issues/2071",
+            path_hint: Some(
+                "acme/starchart",
+            ),
+            line_start: Some(
+                2071,
+            ),
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "One issue linked two times, then to a fragment: #2071, an answer.",
+            context_tokens: [],
+            declared: false,
+            group: Some(
+                2,
+            ),
+        },
+    ],
+    groups: [
+        CodeRefGroup {
+            ordinal: 0,
+            key: "kb-h-n1-clear-or-cloudy-before-dusk-2088",
+            label: "N1 — Clear or cloudy before dusk · #2088",
+            anchor: "kb-h-n1-clear-or-cloudy-before-dusk-2088",
+        },
+        CodeRefGroup {
+            ordinal: 1,
+            key: "kb-h-n2-a-shelf-for-old-plates-after-christmas-2093",
+            label: "N2 — A shelf for old plates after Christmas · #2093",
+            anchor: "kb-h-n2-a-shelf-for-old-plates-after-christmas-2093",
+        },
+        CodeRefGroup {
+            ordinal: 2,
+            key: "explicit-anchor",
+            label: "N3 — Borrowed lenses",
+            anchor: "explicit-anchor",
+        },
+    ],
+    ungrouped_count: 2,
+    code_rev: Some(
+        CodeRev {
+            label: "starchart",
+            sha: "abc12def3",
+            dirty: true,
+        },
+    ),
+    truncated: false,
+}

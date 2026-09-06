@@ -1,0 +1,11 @@
+en:
+  controllers:
+    dome:
+      welcome:
+        title: "Mind your head"
+  shared:
+    hello: "Good evening"
+  sky:
+    plates:
+      dome_extra:
+        note: "The roof is open"

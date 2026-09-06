@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hilltop observatory: the winter season (coderef fixture)</title>
+<meta name="kb-category" content="feature">
+<meta name="kb-tags" content="fixture, coderefs">
+<meta name="kb-code-rev" content="starchart@abc12def3+dirty">
+<style>/* a <code> in a style block must never be scanned: code { color: teal } lib/nope_style.rb:4 */</style>
+</head>
+<body>
+<h1>The winter season</h1>
+
+<!-- UNGROUPED: before the first h2/h3 -->
+<p>Each night begins in <code>config/telescope.rb</code>; what follows is
+ordered by <code>scheduler.rb</code>.</p>
+
+<h2>What went wrong last winter</h2>
+<p>A story without code. <code>Comet</code> and <code>LENSES</code> were labels on
+two boxes; <code>KM</code>, <code>PUT</code>, <code>TODO</code>,
+<code>ZX81QQ7700</code> and <code>SKY_API_KEY</code> are not symbols.</p>
+
+<h2 id="night-tasks">Tasks for the night</h2>
+
+<section class="task" id="task-n1">
+  <h3>N1 — Clear or cloudy <em>before dusk</em> ·
+    <a href="https://github.com/acme/starchart/issues/2088">#2088</a></h3>
+  <p><b>Where:</b> <code>sky_condition_log.rb</code>,
+  <code>dome_panel.js</code>, <code>chart.js.erb</code></p>
+  <ul>
+    <li>Nobody opens the roof on a wet night. <code>seeing_index</code> decides,
+      and <code>_DEW</code> may veto it
+      (<code>dome_control.rb:204</code> → <code>AirmassTable</code> →
+      <code>scheduler.rb</code>).</li>
+    <li>Labels on glass: <code>PLATE_FORMAT.test()</code> and
+      <code>/\A[A-Z]{2}\d+\z/</code> are patterns, not places.</li>
+    <li>A plate is called <code>plt-*</code>, not <code>plt-&lt;n&gt;</code>.</li>
+  </ul>
+</section>
+
+<section class="task" id="task-n2">
+  <h3>N2 — A shelf for old plates <em>after Christmas</em> ·
+    <a href="https://github.com/acme/starchart/issues/2093">#2093</a></h3>
+  <p><b>Where:</b> <code>scheduler.rb</code> again,
+  <code>plate_scan.rb</code>, a new column on <code>plates</code></p>
+  <ul>
+    <li>An empty slot answers <code>Archive::MissingPlate</code> through
+      <code>Scheduler#run_night</code>. Neighbours on the shelf:
+      <code>Observer::SkyConditionLog#clear_hours_remaining</code>,
+      <code>Atlas::Stars::Catalogue#visible?</code>.</li>
+    <li>Several places at once: <code>scheduler.rb:4,18,27</code>,
+      <code>dome_control.rb:310,332</code>,
+      <code>moon_phase.rb:60-72</code>,
+      <code>chart.js.erb:12,40-44,90-97</code>.</li>
+    <li>Somebody forgot the lid: <code>Night#close_dome!</code>
+      (<code>nights_controller.rb#close</code>).</li>
+    <li>Words that only look like places: <code>.first_night.rb</code>,
+      <code>.to_r</code>, <code>polish :lens, twice: true</code>,
+      <code>mood: 'Quite Dark'</code>, <code>Pair(star, degrees)</code>,
+      <code>Date.sunrise.today</code>, <code>Stars.sql</code>,
+      <code>plates.glass</code>, <code>row.__plateNo</code>,
+      <code>sky.example.org</code>, <code>.night-Row-cell</code>,
+      <code>dome.config</code>, <code>dusk..dawn</code>,
+      <code>orbital-0.4.1</code>, <code>star-names@1.8.2</code>,
+      <code>lib/drawings</code>, <code>lib/night/tasks/</code>,
+      <code>plan-n2-archive.html:58</code>, <code>notes/ideas.md</code>,
+      <code>night/{base,plate_archive}.rb</code>,
+      <code>db/migrate/20260102030405_..._to_plate.first_night.rb</code>.</li>
+  </ul>
+  <p>Written out by hand: <code data-kb-ref="app/models/star.rb#L120-L140">a star</code>,
+  and <code data-kb-ref="app/models/nope..rb">one with a slip of the pen</code>.</p>
+</section>
+
+<section class="task" id="task-n3">
+  <h3 id="explicit-anchor">N3 — Borrowed lenses</h3>
+  <p>From other workshops: <code>orbital-0.4.1/lib/orbital/kepler.rb:120</code>
+  and <code>rainbow-2.1.0/lib/rainbow/prism.rb:7-9</code>.</p>
+  <p>From ours: <code>lenses/polish.rb</code>, <code>_chart.html.erb</code>,
+  <code>legend_component.html.erb:21</code>, <code>Archive::Plates::Rescan</code>.</p>
+  <p>Bold text within code: <code>draw(<strong>grid=true</strong>)</code> is a call,
+  while <code>app/models/star.rb:<strong>77</strong></code> is a place, if the walker
+  reads textContent.</p>
+<pre><code># lib/night/plate_archive.rb
+class PlateArchive
+  # the shelf is described in app/models/star.rb:512
+  def keep(plate) = Archive::Shelf.new(plate).keep
+end
+</code></pre>
+  <p>One issue linked two times, then to a fragment:
+  <a href="https://github.com/acme/starchart/issues/2071">#2071</a>,
+  <a href="https://github.com/acme/starchart/issues/2071#issuecomment-1234567890">an answer</a>.</p>
+</section>
+
+<template id="kb-prompt">
+  <p>ROLE: night watch. Look at <code>lib/nope.rb:12</code>, at
+  <code>foo/nope.rb:9</code>, at <code>Night::Nope#never</code> and at
+  <a href="https://github.com/acme/starchart/issues/99999">issue 99999</a>.</p>
+</template>
+<noscript><p>No script, no chart: <code>lib/nope_noscript.rb:3</code>.</p></noscript>
+<script>
+  // Script content is TEXT, so no <code> element exists here, and the walker
+  // must leave it alone: const sky = "lib/nope_script.rb:7";
+</script>
+</body>
+</html>

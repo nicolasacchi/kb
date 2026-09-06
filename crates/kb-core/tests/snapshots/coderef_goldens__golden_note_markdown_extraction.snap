@@ -1,0 +1,122 @@
+---
+source: crates/kb-core/tests/coderef_goldens.rs
+expression: e
+---
+Extraction {
+    refs: [
+        CodeRef {
+            ordinal: 0,
+            kind: Path,
+            raw_text: "lib/night/plate_archive.rb",
+            path_hint: Some(
+                "lib/night/plate_archive.rb",
+            ),
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Glass plates are kept by lib/night/plate_archive.rb; the roof moves in dome_control.rb:204. Ask Archive::PlateStore#keep, then Night#close_dome!.",
+            context_tokens: [
+                "plate_archive",
+            ],
+            declared: false,
+            group: None,
+        },
+        CodeRef {
+            ordinal: 1,
+            kind: PathLine,
+            raw_text: "dome_control.rb:204",
+            path_hint: Some(
+                "dome_control.rb",
+            ),
+            line_start: Some(
+                204,
+            ),
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "Glass plates are kept by lib/night/plate_archive.rb; the roof moves in dome_control.rb:204. Ask Archive::PlateStore#keep, then Night#close_dome!.",
+            context_tokens: [
+                "dome_control",
+            ],
+            declared: false,
+            group: None,
+        },
+        CodeRef {
+            ordinal: 2,
+            kind: SymbolMethod,
+            raw_text: "Archive::PlateStore#keep",
+            path_hint: None,
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: Some(
+                "Archive::PlateStore",
+            ),
+            symbol_member: Some(
+                "keep",
+            ),
+            context: "Glass plates are kept by lib/night/plate_archive.rb; the roof moves in dome_control.rb:204. Ask Archive::PlateStore#keep, then Night#close_dome!.",
+            context_tokens: [
+                "keep",
+                "PlateStore",
+            ],
+            declared: false,
+            group: None,
+        },
+        CodeRef {
+            ordinal: 3,
+            kind: SymbolMethod,
+            raw_text: "Night#close_dome!",
+            path_hint: None,
+            line_start: None,
+            line_end: None,
+            line_spans: None,
+            symbol_container: Some(
+                "Night",
+            ),
+            symbol_member: Some(
+                "close_dome!",
+            ),
+            context: "Glass plates are kept by lib/night/plate_archive.rb; the roof moves in dome_control.rb:204. Ask Archive::PlateStore#keep, then Night#close_dome!.",
+            context_tokens: [
+                "close_dome!",
+                "Night",
+            ],
+            declared: false,
+            group: None,
+        },
+        CodeRef {
+            ordinal: 4,
+            kind: PathLine,
+            raw_text: "app/models/star.rb:512",
+            path_hint: Some(
+                "app/models/star.rb",
+            ),
+            line_start: Some(
+                512,
+            ),
+            line_end: None,
+            line_spans: None,
+            symbol_container: None,
+            symbol_member: None,
+            context: "# app/models/star.rb:512 puts \"first light\" if dark?",
+            context_tokens: [
+                "star",
+                "models",
+                "puts",
+                "first",
+                "light",
+                "dark?",
+            ],
+            declared: false,
+            group: None,
+        },
+    ],
+    groups: [],
+    ungrouped_count: 5,
+    code_rev: None,
+    truncated: false,
+}
