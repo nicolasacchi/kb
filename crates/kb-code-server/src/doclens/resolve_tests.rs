@@ -13,6 +13,7 @@ fn row(path: &str) -> FileRow {
         blob_hash: "0".repeat(40),
         lang: "ruby".to_string(),
         size: 512,
+        mtime: 0,
     }
 }
 
@@ -70,10 +71,7 @@ fn suffix_match_prefers_exact_path_over_a_suffix_candidate() {
         "alpha",
     );
     assert_eq!(out.state, Some(PathState::Present));
-    assert_eq!(
-        out.resolved.as_deref(),
-        Some("lib/almanac/moon_phase.rb")
-    );
+    assert_eq!(out.resolved.as_deref(), Some("lib/almanac/moon_phase.rb"));
     assert_eq!(out.candidate_count, 1);
     assert!(out.search.is_none());
 }
@@ -137,10 +135,7 @@ fn multi_segment_tail_disambiguates_a_six_way_basename() {
     let snap = alpha();
     let out = resolve_path(&snap, &r("path", Some("galaxies/halo.rb")), "alpha");
     assert_eq!(out.state, Some(PathState::Present));
-    assert_eq!(
-        out.resolved.as_deref(),
-        Some("app/models/galaxies/halo.rb")
-    );
+    assert_eq!(out.resolved.as_deref(), Some("app/models/galaxies/halo.rb"));
     assert_eq!(out.candidate_count, 1);
 }
 
@@ -898,12 +893,7 @@ fn a_path_list_ref_resolves_each_span_and_rolls_up_to_the_weakest() {
     let root = tmp.path();
     std::fs::create_dir_all(root.join("app/models")).unwrap();
     std::fs::write(root.join("app/models/night_log.rb"), NIGHT_LOG).unwrap();
-    let snap = RepoSnapshot::from_rows(
-        1,
-        "alpha",
-        root,
-        vec![row("app/models/night_log.rb")],
-    );
+    let snap = RepoSnapshot::from_rows(1, "alpha", root, vec![row("app/models/night_log.rb")]);
 
     let mut list = r("path_list", Some("night_log.rb"));
     list.line_start = Some(23);
@@ -984,12 +974,7 @@ fn a_zero_line_hint_that_reaches_doc_lens_is_an_explicit_reason_not_a_null() {
     let root = tmp.path();
     std::fs::create_dir_all(root.join("app/models")).unwrap();
     std::fs::write(root.join("app/models/night_log.rb"), NIGHT_LOG).unwrap();
-    let snap = RepoSnapshot::from_rows(
-        1,
-        "alpha",
-        root,
-        vec![row("app/models/night_log.rb")],
-    );
+    let snap = RepoSnapshot::from_rows(1, "alpha", root, vec![row("app/models/night_log.rb")]);
 
     let mut zero = r("path_line", Some("night_log.rb"));
     zero.line_start = Some(0);
@@ -1082,10 +1067,7 @@ fn symbol_state_hit_unique_container_matched_and_ambiguous() {
         "the COUNT stays honest about the ambiguity"
     );
     assert_eq!(out.hits.len(), 1);
-    assert_eq!(
-        out.hits[0].path,
-        "lib/almanac/sunset_table.rb"
-    );
+    assert_eq!(out.hits[0].path, "lib/almanac/sunset_table.rb");
 
     // unknown name ⇒ no_symbol
     let mut d = r("symbol_method", None);
