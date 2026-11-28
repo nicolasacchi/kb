@@ -125,7 +125,7 @@ test.describe("CONVRESEND desktop 1280x720", () => {
 
     const row2 = page.locator('[data-testid="conv-row"]').nth(1);
     await row2.locator('[data-testid="conv-paste-prompt"]').click();
-    await expect(row2.locator('[data-testid="conv-resend-note"]')).toHaveText("Sent as one line (line breaks removed)");
+    await expect(row2.locator('[data-testid="conv-resend-note"]')).toHaveText(/^Sent as one line \(line breaks removed\) \(\d+ characters pasted\)$/);
     const drive = stats.drive as Drive;
     const pastes = drive.filter((d) => d.op === "paste");
     expect(pastes).toHaveLength(1);
