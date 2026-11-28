@@ -332,6 +332,7 @@ describe("New session (HUBHOST)", () => {
     expect(posts()[0].body).toMatchObject({ cwd: "/tmp/x" });
     expect(JSON.parse(screen.getByTestId("where-state").textContent!)).toEqual({
       fromHub: true,
+      depth: 1,
       launched: { id: "t9", harness: (posts()[0].body as { harness: string }).harness },
     });
     expect(spy).toHaveBeenCalledWith({ queryKey: ["terms"] });

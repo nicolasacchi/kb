@@ -13,7 +13,7 @@ import { openTermParam } from "../components/TermList";
 import { TerminalControls, cwdBase } from "../components/TermControls";
 import { TermShell } from "../terminal/TermShell";
 import { useTerms } from "../terminal/useTerms";
-import { buildHubUrl, FROM_HUB_STATE, isFromHub, switchNavOptions } from "../terminal/hub/termHub";
+import { buildHubUrl, fromHubState, hubDepth, switchNavOptions } from "../terminal/hub/termHub";
 import { takeFirstPrompt } from "../terminal/hub/firstPromptStash";
 import { HubFrame } from "../terminal/hub/HubFrame";
 import TermSwitcher from "../terminal/switcher/TermSwitcher";
@@ -55,7 +55,7 @@ export default function TermPageRoute(): ReactElement {
   const hinted = termId !== null && hint?.id === termId && !seen.current ? hint : undefined;
   const hasStateHint = stateHint !== undefined;
   useEffect(() => {
-    if (hasStateHint) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: isFromHub(location.state) ? FROM_HUB_STATE : null });
+    if (hasStateHint) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: hubDepth(location.state) > 0 ? fromHubState(hubDepth(location.state)) : null });
   }, [hasStateHint, navigate, location.pathname, location.search, location.hash, location.state]);
   // HUBPROMPT: the launch dialog's first prompt, consumed once (an effect, so a
   // dev double-render cannot eat it); a reload or a second visit gets none.
@@ -127,9 +127,13 @@ export default function TermPageRoute(): ReactElement {
     />
   );
   const close = (): void => {
-    // HUBPHONE: on a phone the panel's close is the hub's Back: pop the entry the row pushed
-    // (one history entry), or replace a cold deep link with the hub.
-    if (narrow) return void (isFromHub(location.state) ? navigate(-1) : navigate(buildHubUrl({}), { replace: true }));
+    // HUBPHONE: on a phone, an entry reached from the hub pops straight back to it (depth counts the
+    // switches too); anything else leaves as before: its session page, else the hub (replace).
+    if (narrow) {
+      const depth = hubDepth(location.state);
+      if (depth > 0) return void navigate(-depth);
+      return void navigate(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : buildHubUrl({}), { replace: true });
+    }
     void navigate(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : "/sessions", { replace: true });
   };
 

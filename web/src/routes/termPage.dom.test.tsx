@@ -256,9 +256,16 @@ describe("/terminals/:id phone Back to the hub (HUBPHONE)", () => {
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
   });
 
-  it("phone: a cold deep link has nothing to pop, so Close replaces it with the hub (never /sessions)", async () => {
+  it("phone: a cold deep link to a session-bound terminal has nothing to pop, so Close replaces it with its session page", async () => {
     phoneMedia();
     listRows = [{ ...ROW, session_id: "s-9" }];
+    mountEntries(["/terminals/t1"], 0);
+    fireEvent.click(await screen.findByTestId("mock-panel-close"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/sessions/s-9"));
+  });
+
+  it("phone: a cold deep link to an unbound terminal replaces itself with the hub", async () => {
+    phoneMedia();
     mountEntries(["/terminals/t1"], 0);
     fireEvent.click(await screen.findByTestId("mock-panel-close"));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
@@ -276,7 +283,7 @@ describe("/terminals/:id phone Back to the hub (HUBPHONE)", () => {
 
   it("phone: an entry NOT pushed from the hub is replaced by the hub, never popped to an unrelated page", async () => {
     phoneMedia();
-    mountEntries(["/sessions", "/terminals/t1"], 1);
+    mountEntries(["/other", "/terminals/t1"], 1);
     fireEvent.click(await screen.findByTestId("mock-panel-close"));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
   });

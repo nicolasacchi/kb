@@ -207,10 +207,10 @@ test.describe("HUBPHONE hub list on a phone", () => {
     await page.goto(`${BASE}/terminals`);
     await page.locator('[data-testid="hub-row"]').first().click();
     await expect(page).toHaveURL(new RegExp(`/terminals/${BLOCKED_ID}$`));
-    await page.locator('[data-testid="kb-term-switcher-btn"]').click({ timeout: 20_000 });
-    await page.locator(`[data-testid="kb-term-switcher-row"]:not([data-term="${BLOCKED_ID}"])`).first().click();
-    await expect(page).not.toHaveURL(new RegExp(`/terminals/${BLOCKED_ID}$`));
-    await expect(page).toHaveURL(/\/terminals\/t-/);
+    const sw = page.locator('[data-testid="kb-term-switch"]');
+    await expect(sw).toBeVisible({ timeout: 20_000 });
+    await sw.selectOption(TERM_ID);
+    await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`));
     await page.locator('[data-testid="kb-term-close"]').click({ timeout: 20_000 });
     await expect(page).toHaveURL(/\/terminals$/);
   });

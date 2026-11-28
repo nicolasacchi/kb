@@ -67,4 +67,8 @@ describe("hub phone rules (HUBPHONE)", () => {
     expect(bare).not.toMatch(/[:\s(,]#[0-9a-fA-F]{3,8}\b/);
     expect(bare).not.toMatch(/\brgba?\(/);
   });
+
+  it("the status pill steps aside while the launch sheet is open", () => {
+    expect(css).toMatch(/:root:has\(#kb-launch-sheet\)\s+\.pill-container\s*\{\s*display:\s*none/);
+  });
 });

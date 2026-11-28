@@ -102,3 +102,9 @@
   border-top: 1px solid var(--rule);
   background: var(--bg-panel);
 }
+
+/* The status pill (z-hint) floats above the launch sheet's drawer and would sit on its footer
+ * buttons on a short phone; the sheet is modal, so the pill steps aside while it is open. */
+:root:has(#kb-launch-sheet) .pill-container {
+  display: none;
+}
