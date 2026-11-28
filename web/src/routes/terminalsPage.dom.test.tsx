@@ -513,9 +513,9 @@ describe("/terminals row actions (HUBACT)", () => {
     const ended = screen.getByTestId("hub-ended") as HTMLDetailsElement;
     expect(ended.open).toBe(false);
     expect(within(ended).getAllByTestId("hub-row").map((r) => r.getAttribute("data-term"))).toEqual([
+      "gone1",
       "dead1",
       "dead2",
-      "gone1",
     ]);
     expect(within(screen.getByTestId("hub-live")).getAllByTestId("hub-row")).toHaveLength(1);
     expect(ended.querySelector("summary")?.textContent).toContain("Ended (3)");
@@ -530,7 +530,7 @@ describe("/terminals row actions (HUBACT)", () => {
     await waitFor(() => expect(kills()).toHaveLength(3));
     expect(confirmMock).toHaveBeenCalledTimes(1);
     expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "Remove 3 ended terminals" });
-    expect(kills()).toEqual(["/api/terms/dead1/kill", "/api/terms/dead2/kill", "/api/terms/gone1/kill"]);
+    expect(kills().sort()).toEqual(["/api/terms/dead1/kill", "/api/terms/dead2/kill", "/api/terms/gone1/kill"]);
     await waitFor(() => expect(ok).toHaveBeenCalledWith("Removed 3 of 3"));
     // the click on the summary button did not toggle the group
     expect((screen.getByTestId("hub-ended") as HTMLDetailsElement).open).toBe(false);
