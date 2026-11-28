@@ -97,7 +97,7 @@
 #kb-launch-sheet .kb-launch__actions {
   position: sticky;
   bottom: 0;
-  z-index: 1;
+  z-index: var(--z-bar);
   padding: var(--pad-2) 0 max(var(--pad-2), env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--rule);
   background: var(--bg-panel);
