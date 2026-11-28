@@ -16,7 +16,9 @@ const MAX_DIFF = 0.01;
 // A fixed instant (unix seconds) every mocked age is measured from.
 const T0 = 1_760_000_000;
 const VIEWER = "ws-e2eviewer01";
-const VP = "[data-kb-term-viewport]";
+// The desktop panel is `[data-kb-term]`; the phone view is `[data-kb-term-viewport]`.
+const VP_DESKTOP = "[data-kb-term]";
+const VP_PHONE = "[data-kb-term-viewport]";
 const id = (t: string) => `[data-testid="${t}"]`;
 
 const HIDE_CURSOR = `
@@ -226,15 +228,19 @@ async function openTerminal(page: Page, layout: "desktop" | "phone", o: Open = {
   await page.goto(`${BASE}/terminals/${TERM_ID}`);
   await expect(page.locator(id("term-shell"))).toHaveAttribute("data-kb-term-layout", layout, { timeout: 20_000 });
   await page.addStyleTag({ content: HIDE_CURSOR });
+  const VP = layout === "phone" ? VP_PHONE : VP_DESKTOP;
   await expect(page.locator(VP)).toBeVisible({ timeout: 20_000 });
   await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
-  // Wait for the buffer (length / viewport / base) to stop moving.
+  // Wait for the buffer (phone: length / viewport / base; desktop: applied
+  // stream offset) to stop moving.
   const attr = async (n: string) => (await page.locator(VP).getAttribute(`data-kb-term-${n}`)) ?? "";
+  const sigNow = async () =>
+    layout === "phone" ? `${await attr("len")}/${await attr("vy")}/${await attr("base")}` : `${await attr("offset")}/${await attr("resets")}`;
   let last = "";
   let since = Date.now();
   for (let i = 0; i < 200; i += 1) {
     await page.waitForTimeout(50);
-    const sig = `${await attr("len")}/${await attr("vy")}/${await attr("base")}`;
+    const sig = await sigNow();
     if (sig !== last) {
       last = sig;
       since = Date.now();
