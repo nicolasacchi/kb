@@ -15,6 +15,8 @@ import { toast } from "../../lib/toast";
 import { tryWriteClipboardText } from "../clipboard";
 import { clearPendingJump, hasPendingJump, usePendingJumpTick } from "../needs/pendingJump";
 import { useTermRail } from "./context";
+import { ResendActions } from "./resend/ResendActions";
+import { useResend, type ResendApi } from "./resend/useResend";
 import {
   CONV_FILTERS,
   LIVE_CAPTURE_HINT,
@@ -38,7 +40,7 @@ function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
-function Row({ row, href }: { row: ConvRow; href: string | null }): ReactElement {
+function Row({ row, href, resend }: { row: ConvRow; href: string | null; resend: ResendApi }): ReactElement {
   const onCopy = async (): Promise<void> => {
     if (!(await tryWriteClipboardText(copyText(row)))) toast.err("Could not copy to the clipboard");
   };
@@ -70,6 +72,7 @@ function Row({ row, href }: { row: ConvRow; href: string | null }): ReactElement
           </button>
         </span>
       </div>
+      <ResendActions row={row} resend={resend} />
       <p className="kb-convrail__prompt">{row.prompt}</p>
       {row.answer === null ? (
         <p className="kb-convrail__answer kb-convrail__answer--none">No answer yet</p>
@@ -110,10 +113,11 @@ function Row({ row, href }: { row: ConvRow; href: string | null }): ReactElement
 }
 
 export function ConversationRail(): ReactElement {
-  const { sid } = useTermRail();
+  const { sid, termId, harness } = useTermRail();
   const qc = useQueryClient();
   const q = useConversation(sid);
   const { detail } = useSessionDetail(sid ?? null);
+  const resend = useResend({ termId, harness, sid, projectSlug: detail?.project_slug });
   const [filter, setFilter] = useState<ConvFilter>("all");
   const [now, setNow] = useState<number>(() => Date.now());
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -244,6 +248,11 @@ export function ConversationRail(): ReactElement {
           </p>
         ) : null}
         {win ? <p className="kb-convrail__hint" data-testid="conv-window">{win}</p> : null}
+        {resend.state.ok ? null : (
+          <p className="kb-convrail__hint" data-testid="conv-resend-why">
+            {resend.state.caption}
+          </p>
+        )}
       </div>
       {shown.length === 0 ? (
         <StateCard
@@ -255,7 +264,7 @@ export function ConversationRail(): ReactElement {
       ) : (
         <ul className="kb-convrail__list" role="list">
           {shown.map((r) => (
-            <Row key={r.id} row={r} href={rel && kb ? jumpHref(kb, rel, r.id) : null} />
+            <Row key={r.id} row={r} href={rel && kb ? jumpHref(kb, rel, r.id) : null} resend={resend} />
           ))}
         </ul>
       )}
