@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import type { TermRow } from "../../api/terms";
+import { joinHub, type HubRow } from "./termHub";
+import { isEndedRow, problemDetail, resumeToken, rowActions } from "./hubActions";
+
+const term = (o: Partial<TermRow> = {}): TermRow => ({
+  id: "t1",
+  harness: "claude",
+  cwd: "/w/alpha",
+  started_unix: 100,
+  resume_sid: null,
+  pane_pid: 1,
+  cols: 80,
+  rows: 24,
+  bracket_paste_flag: false,
+  pane_dead: false,
+  exit_code: null,
+  grid_owner: null,
+  conf_version: 1,
+  anchor_pid: null,
+  stale: false,
+  session_id: null,
+  ...o,
+});
+const row = (o: Partial<TermRow> = {}): HubRow =>
+  joinHub([term(o)], [], { labels: {}, pins: new Set() })[0];
+
+describe("rowActions", () => {
+  it("a live row can be ended and duplicated, never removed or restarted", () => {
+    const a = rowActions(row({ session_id: "s-1" }));
+    expect(a.end).toBe(true);
+    expect(a.remove).toBe(false);
+    expect(a.duplicate).toBe(true);
+    expect(a.restart.ok).toBe(false);
+  });
+
+  it("an ended (pane_dead) row can be restarted, duplicated and removed, not ended", () => {
+    const a = rowActions(row({ pane_dead: true, session_id: "s-1" }));
+    expect(a.end).toBe(false);
+    expect(a.remove).toBe(true);
+    expect(a.duplicate).toBe(true);
+    expect(a.restart).toEqual({ ok: true, sid: "s-1" });
+  });
+
+  it("a stale row counts as ended", () => {
+    const r = row({ stale: true, resume_sid: "s-2" });
+    expect(isEndedRow(r)).toBe(true);
+    expect(rowActions(r).remove).toBe(true);
+    expect(rowActions(r).restart).toEqual({ ok: true, sid: "s-2" });
+  });
+
+  it("session_id wins over resume_sid", () => {
+    const r = row({ pane_dead: true, session_id: "bound", resume_sid: "launched" });
+    expect(resumeToken(r)).toBe("bound");
+    expect(rowActions(r).restart).toEqual({ ok: true, sid: "bound" });
+  });
+
+  it("restart is disabled, with a reason, without a token", () => {
+    const a = rowActions(row({ pane_dead: true }));
+    expect(a.restart.ok).toBe(false);
+    if (!a.restart.ok) expect(a.restart.why).toMatch(/session/);
+  });
+
+  it.each(["a/b", "a b", "-x", "", "x".repeat(129)])("restart refuses the non-plain token %j", (sid) => {
+    const a = rowActions(row({ pane_dead: true, resume_sid: sid }));
+    expect(a.restart.ok).toBe(false);
+  });
+
+  it("restart and duplicate refuse a harness that cannot be launched here", () => {
+    const a = rowActions(row({ pane_dead: true, session_id: "s-1", harness: "kimi" }));
+    expect(a.restart.ok).toBe(false);
+    expect(a.duplicate).toBe(false);
+  });
+
+  it("restart and duplicate refuse a relative cwd", () => {
+    const a = rowActions(row({ pane_dead: true, session_id: "s-1", cwd: "rel/dir" }));
+    expect(a.restart.ok).toBe(false);
+    expect(a.duplicate).toBe(false);
+  });
+
+  it("attach text is exactly `kb-term attach <id>`", () => {
+    expect(rowActions(row({ id: "ab-12" })).attachText).toBe("kb-term attach ab-12");
+  });
+});
+
+describe("problemDetail", () => {
+  it("strips the title the api layer prefixes", () => {
+    expect(problemDetail("Too Many Requests: terminal limit reached: 2 of 2 live terminals; end one first")).toBe(
+      "terminal limit reached: 2 of 2 live terminals; end one first",
+    );
+    expect(problemDetail("502 Bad Gateway")).toBe("502 Bad Gateway");
+  });
+});

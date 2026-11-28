@@ -1,0 +1,196 @@
+// HUBACT — the per-row actions of the Terminals hub: a direct Pin toggle, the
+// End (live row) / Remove (ended row) button, and an "Actions" menu with
+// Restart (ended rows), Duplicate, Rename and Copy attach command. Browser-local
+// labels and pins (termPrefs) change through `onPrefs`, which the hub list
+// uses to re-read them. The root is a plain flex box so the phone layout can
+// place it; nothing here assumes a position.
+
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { Icon } from "@kb/ui/icons";
+import { MAX_LABEL_CHARS } from "./termPrefs";
+import { isEndedRow, rowActions } from "./hubActions";
+import { useHubRowActions } from "./useHubActions";
+import type { HubRow } from "./termHub";
+import "./hubActions.css";
+
+export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => void }): ReactElement {
+  const ctl = useHubRowActions(row, onPrefs);
+  const acts = rowActions(row);
+  const ended = isEndedRow(row);
+  const menuId = useId();
+  const [open, setOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const root = useRef<HTMLDivElement | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const input = useRef<HTMLInputElement | null>(null);
+
+  const close = useCallback((refocus: boolean) => {
+    setOpen(false);
+    if (refocus) queueMicrotask(() => trigger.current?.focus());
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const items = root.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])');
+    items?.[0]?.focus();
+    const onDown = (e: Event) => {
+      if (root.current && !root.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [open]);
+
+  useEffect(() => {
+    if (renaming) {
+      input.current?.focus();
+      input.current?.select();
+    }
+  }, [renaming]);
+
+  const onMenuKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+      return;
+    }
+    if (e.key === "Tab") {
+      setOpen(false);
+      return;
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const items = Array.from(
+      root.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [],
+    );
+    if (items.length === 0) return;
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next = e.key === "ArrowDown" ? (at + 1) % items.length : (at - 1 + items.length) % items.length;
+    items[next]?.focus();
+  };
+
+  const pick = (fn: () => void | Promise<void>, refocus = true) => () => {
+    close(refocus);
+    void fn();
+  };
+
+  const saveName = (value: string) => {
+    ctl.rename(value);
+    setRenaming(false);
+    queueMicrotask(() => trigger.current?.focus());
+  };
+
+  return (
+    <div className="kb-hubact" ref={root} data-testid="hub-actions" data-term={row.term.id}>
+      {renaming ? (
+        <input
+          ref={input}
+          className="kb-hubact__input"
+          data-testid="hub-rename-input"
+          aria-label="Terminal label"
+          maxLength={MAX_LABEL_CHARS}
+          defaultValue={row.label ?? ""}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              saveName(e.currentTarget.value);
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setRenaming(false);
+              queueMicrotask(() => trigger.current?.focus());
+            }
+          }}
+          onBlur={() => setRenaming(false)}
+        />
+      ) : null}
+      <button
+        type="button"
+        className="kb-hubact__btn kb-hubact__pin"
+        data-testid="hub-pin"
+        aria-pressed={row.pinned}
+        aria-label={row.pinned ? "Unpin terminal" : "Pin terminal"}
+        title={row.pinned ? "Unpin" : "Pin to the top (this browser only)"}
+        onClick={ctl.pin}
+      >
+        <Icon.Pin aria-hidden="true" />
+      </button>
+      {ctl.canEnd && (acts.end || acts.remove) ? (
+        <button
+          type="button"
+          className="kb-hub__end kb-term__end"
+          data-testid="kb-term-end"
+          disabled={ctl.busy}
+          onClick={() => void ctl.end()}
+        >
+          {ended ? "Remove" : "End"}
+        </button>
+      ) : null}
+      <button
+        ref={trigger}
+        type="button"
+        className="kb-hubact__btn"
+        data-testid="hub-actions-menu"
+        aria-label="Actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" && !open) {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
+      >
+        <Icon.More aria-hidden="true" />
+      </button>
+      {open ? (
+        <div id={menuId} className="kb-hubact__menu" role="menu" aria-label="Terminal actions" onKeyDown={onMenuKey}>
+          {ended ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="kb-hubact__item"
+              data-testid="hub-act-restart"
+              disabled={ctl.busy || !acts.restart.ok}
+              title={acts.restart.ok ? "Resume this session in the same directory" : acts.restart.why}
+              onClick={pick(ctl.restart)}
+            >
+              Restart
+              {!acts.restart.ok ? <span className="kb-hubact__why"> ({acts.restart.why})</span> : null}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            role="menuitem"
+            className="kb-hubact__item"
+            data-testid="hub-act-duplicate"
+            disabled={ctl.busy || !acts.duplicate}
+            onClick={pick(ctl.duplicate)}
+          >
+            Duplicate
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="kb-hubact__item"
+            data-testid="hub-act-rename"
+            onClick={pick(() => setRenaming(true), false)}
+          >
+            Rename
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="kb-hubact__item"
+            data-testid="hub-act-copy"
+            onClick={pick(ctl.copyAttach)}
+          >
+            Copy attach command
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
