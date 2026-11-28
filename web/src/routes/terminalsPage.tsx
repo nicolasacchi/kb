@@ -32,6 +32,7 @@ import { isEndedRow } from "../terminal/hub/hubActions";
 import { AttentionMarks } from "../terminal/hub/AttentionMarks";
 import {
   buildHubUrl,
+  FROM_HUB_STATE,
   filterHub,
   hubFilterOptions,
   joinHub,
@@ -41,6 +42,7 @@ import {
   type HubTier,
 } from "../terminal/hub/termHub";
 import "../styles/terminalsHub.css";
+import "../styles/terminalsHubPhone.css";
 
 const TIER_LABEL: Record<HubTier, string> = {
   needs: "needs you",
@@ -59,6 +61,7 @@ function HubItem({ row, now, onPrefs }: { row: HubRow; now: number; onPrefs: () 
       <Link
         className="kb-hub__row"
         to={buildHubUrl({ id: term.id })}
+        state={FROM_HUB_STATE}
         data-testid="hub-row"
         data-tier={tier}
         data-term={term.id}
@@ -76,7 +79,10 @@ function HubItem({ row, now, onPrefs }: { row: HubRow; now: number; onPrefs: () 
         </span>
         <span className="kb-hub__age">{age}</span>
       </Link>
-      <HubRowActions row={row} onPrefs={onPrefs} />
+      {/* HUBPHONE seam: the named slot the phone layout places; HUBACT fills it. */}
+      <div className="kb-hub__actions" data-slot="hub-row-actions">
+        <HubRowActions row={row} onPrefs={onPrefs} />
+      </div>
     </li>
   );
 }
@@ -145,7 +151,7 @@ function HubList(): ReactElement {
   const onLaunched = useCallback(
     (id: string, harness: string) => {
       void qc.invalidateQueries({ queryKey: ["terms"] });
-      navigate(buildHubUrl({ id }), { state: { launched: { id, harness } } });
+      navigate(buildHubUrl({ id }), { state: { ...FROM_HUB_STATE, launched: { id, harness } } });
     },
     [qc, navigate],
   );
