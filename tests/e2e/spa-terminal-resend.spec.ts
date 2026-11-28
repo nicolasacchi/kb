@@ -185,16 +185,20 @@ test.describe("CONVRESEND phone 390x844 coarse", () => {
       expect(box.height).toBeGreaterThanOrEqual(44);
       expect(box.width).toBeGreaterThanOrEqual(44);
     }
-    const where = () =>
-      page.evaluate(() => {
-        const a = document.activeElement;
-        return `${a?.tagName}|${a?.getAttribute("data-testid") ?? ""}|${a?.hasAttribute("data-kb-term-input") ?? false}`;
-      });
-    await page.evaluate(() => document.querySelector<HTMLElement>("[data-kb-term-input]")?.focus());
-    const before = await where();
+    // A stand-in for the phone input proxy (this route mounts none): a tap must
+    // leave focus on it, whether or not the paste refocuses it.
+    await page.evaluate(() => {
+      const ta = document.createElement("textarea");
+      ta.setAttribute("data-kb-term-input", "");
+      ta.setAttribute("data-testid", "fake-proxy");
+      document.body.appendChild(ta);
+      ta.focus();
+    });
+    const proxyFocused = () => page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "fake-proxy");
+    expect(await proxyFocused()).toBe(true);
     await row2.locator('[data-testid="conv-paste-prompt"]').tap();
     await expect(row2.locator('[data-testid="conv-resend-note"]')).toBeVisible();
-    expect(await where()).toBe(before);
+    expect(await proxyFocused()).toBe(true);
     expect((stats.drive as Drive).filter((d) => d.op === "paste")).toHaveLength(1);
   });
 });

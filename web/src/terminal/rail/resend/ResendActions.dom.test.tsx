@@ -16,7 +16,7 @@ const h = vi.hoisted(() => ({
   terms: { rows: [] as unknown[] },
 }));
 vi.mock("../../../lib/toast", () => ({ toast: { err: h.toastErr, ok: vi.fn(), info: h.toastInfo } }));
-vi.mock("../../../components/ConfirmProvider", () => ({ useConfirm: () => vi.fn(async () => true) }));
+vi.mock("../../../components/ConfirmProvider", () => ({ useConfirmOptional: () => vi.fn(async () => true) }));
 vi.mock("../../../hooks/useIsMobile", () => ({ usePhonePanel: () => h.phone.on }));
 vi.mock("../../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: h.live.rows, loading: false }) }));
 vi.mock("../../useTerms", () => ({ useTerms: () => ({ terms: h.terms.rows, isLoading: false, isError: false }) }));
@@ -151,13 +151,13 @@ describe("Paste prompt", () => {
     let release: (v: unknown) => void = () => undefined;
     h.sendText.mockImplementation(() => new Promise((r) => (release = r)));
     render(<Harness rows={[row(), row({ n: 4, id: "t-dddddddddddd" })]} />);
-    click("conv-paste-prompt");
+    fireEvent.click(screen.getAllByTestId("conv-paste-prompt")[0]);
     await waitFor(() => expect(h.sendText).toHaveBeenCalled());
     for (const b of screen.getAllByTestId("conv-paste-prompt")) expect(b.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(screen.getAllByTestId("conv-paste-prompt")[1]);
     expect(h.sendText).toHaveBeenCalledTimes(1);
     release({ kind: "sent" });
-    await screen.findByTestId("conv-resend-note");
+    await screen.findAllByTestId("conv-resend-note");
   });
 
   it("the prompt text is never put in a toast, an attribute or markup", async () => {

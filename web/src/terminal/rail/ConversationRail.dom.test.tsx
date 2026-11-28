@@ -11,7 +11,7 @@ const detailMock = vi.hoisted(() => vi.fn());
 const liveMock = vi.hoisted(() => ({ rows: [] as unknown[], terms: [] as unknown[] }));
 vi.mock("../../hooks/useSessions", () => ({ useSessionDetail: detailMock }));
 
-vi.mock("../../components/ConfirmProvider", () => ({ useConfirm: () => vi.fn(async () => true) }));
+vi.mock("../../components/ConfirmProvider", () => ({ useConfirmOptional: () => vi.fn(async () => true) }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveMock.rows, loading: false }) }));
 vi.mock("../useTerms", () => ({ useTerms: () => ({ terms: liveMock.terms, isLoading: false, isError: false }) }));
 

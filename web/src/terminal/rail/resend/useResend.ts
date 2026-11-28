@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConvRow } from "../../../api/generated/ConvRow";
-import { useConfirm } from "../../../components/ConfirmProvider";
+import { useConfirmOptional } from "../../../components/ConfirmProvider";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { useLiveSessions } from "../../../hooks/useLiveSessions";
 import { toast } from "../../../lib/toast";
@@ -42,6 +42,8 @@ export interface ResendApi {
   saveToQueue: (row: ConvRow) => Promise<void>;
 }
 
+const declineAll = async (): Promise<boolean> => false;
+
 function detailOf(e: unknown): string {
   if (e instanceof DriveError) return e.detail;
   return e instanceof Error ? e.message : "Send failed";
@@ -55,7 +57,8 @@ export function useResend(args: {
 }): ResendApi {
   const { termId, harness, sid } = args;
   const project = sid ? validProject(args.projectSlug) : null;
-  const confirm = useConfirm();
+  // Outside a provider (a bare unit mount) the Claude guard declines: nothing is sent.
+  const confirm = useConfirmOptional() ?? declineAll;
   const phone = usePhonePanel();
   const { terms } = useTerms();
   const { rows: live } = useLiveSessions();
