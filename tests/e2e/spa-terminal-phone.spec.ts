@@ -1075,6 +1075,62 @@ test.describe("POLISH2 landscape phone dock @phone", () => {
     expect(Math.abs(centreY(input) - centreY(send))).toBeLessThanOrEqual(4);
   });
 
+  // BPHONE (c): the commands sheet is capped at half the viewport; in landscape its head folds to one
+  // 44 px row, the search field sits behind a toggle, and three whole 44 px rows show.
+  test("BPHONE: at 915x412 the open commands sheet shows three whole 44 px rows and the Search toggle reveals the field", async ({ page }, info) => {
+    test.skip(info.project.name !== "chromium-pixel7", "Android Chrome only");
+    await page.route("**/api/identity", async (route) => {
+      const res = await route.fetch();
+      const j = (await res.json()) as Record<string, unknown>;
+      await route.fulfill({ response: res, json: { ...j, terminal_admitted: true } });
+    });
+    await page.route("**/api/terms/commands", async (route) => {
+      const items = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"].map((n) => ({
+        id: `bp-${n}`,
+        kind: "command",
+        label: `/bp-${n}`,
+        text: `/bp-${n}`,
+        mode: "paste",
+        origin: "default",
+      }));
+      await route.fulfill({ json: { rev: 1, harnesses: { claude: { groups: [{ id: "bphone-e2e", label: "BPHONE e2e", origin: "default", items }] } } } });
+    });
+    await openAt(page, { width: 915, height: 412 }, { harness: "claude" });
+    await expect(page.locator(VP)).toBeVisible({ timeout: 15_000 });
+    const share = async (): Promise<number> => (await box(page, ".kb-term-phone__watch")).height / (await box(page, "[data-kb-sheet]")).height;
+    const tap = async (sel: string): Promise<void> => {
+      const b = await box(page, sel);
+      await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+    };
+    await tap('[data-testid="kb-drive-key-cmds"]');
+    const sheet = page.locator('[data-testid="kb-drive-cmdsheet"]');
+    await expect(sheet).toBeVisible();
+    await expect(page.locator('[data-testid="kb-cmdp-row"]').first()).toContainText("/bp-alpha");
+    // Three whole rows inside the list's own viewport, each a 44 px target.
+    const list = await box(page, ".kb-cmdp--sheet");
+    const rows = await page.locator('[data-testid="kb-cmdp-row"]').evaluateAll((els) =>
+      els.map((e) => {
+        const r = e.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, height: r.height };
+      }),
+    );
+    const whole = rows.filter((r) => r.top >= list.y - 0.5 && r.bottom <= list.y + list.height + 0.5);
+    expect(whole.length, JSON.stringify({ list, rows })).toBeGreaterThanOrEqual(3);
+    for (const r of whole) expect(r.height).toBeGreaterThanOrEqual(43.5);
+    // The search field is behind a toggle, not in the tab order while hidden.
+    const toggle = page.locator('[data-testid="kb-cmdp-searchtoggle"]');
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator(".kb-cmdp__search")).toHaveCount(0);
+    expect((await toggle.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+    expect(await share()).toBeGreaterThanOrEqual(0.5);
+    await tap('[data-testid="kb-cmdp-searchtoggle"]');
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator(".kb-cmdp__search")).toBeVisible();
+    // An overlay still: opening the field does not resize the Watch pane.
+    expect(await share()).toBeGreaterThanOrEqual(0.5);
+  });
+
   test("POLISH2 negative control: portrait 412x839 keeps the replies row above the textarea and Send below it", async ({ page }) => {
     await openAt(page, { width: 412, height: 839 });
     await expect(page.locator(VP)).toBeVisible({ timeout: 15_000 });
@@ -1346,5 +1402,177 @@ test.describe("PHIN1 phone cursor-follow @phone", () => {
     await page.waitForTimeout(2100);
     await visualViewportResize(page);
     await expect.poll(() => num(page, "sl")).toBeGreaterThan(panned);
+  });
+});
+
+// CONVNEED: the needs-you banner must stay above the panel's modal Sheet (the
+// panel is portaled to body; an in-flow banner would sit behind its scrim).
+test.describe("CONVNEED phone needs-you banner @phone", () => {
+  test("the banner is visible, topmost and tappable above the terminal sheet", async ({ page }) => {
+    const stats = (await openPhone(page, { total: 500, seedLines: 500, drive: true })) as Stats & {
+      setBlocked(on: boolean, tool?: string): void;
+    };
+    stats.setBlocked(true, "Bash");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const banner = page.locator('[data-testid="needs-you"]');
+    await expect(banner).toBeVisible({ timeout: 25_000 });
+    await expect(banner).toBeInViewport();
+    const jump = page.locator('[data-testid="needs-you-jump"]');
+    const box = (await jump.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    // Hit-test the button centre: the topmost element must be the button itself.
+    const top = await page.evaluate(({ x, y }) => {
+      const el = document.elementFromPoint(x, y);
+      return !!el?.closest('[data-testid="needs-you-jump"]');
+    }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    expect(top).toBe(true);
+    await jump.tap();
+    await expect(page.locator('[data-testid="term-sheet-handle"]')).toHaveAttribute("aria-expanded", "true");
+  });
+});
+
+// PHIN2 - the key bar rides the proxy's WS input path (sticky Ctrl, typed /bg guard) while direct
+// typing is on. Android Chrome only, like PHIN0; the pref is seeded the way PHIN0 seeds it.
+test.describe("PHIN2 phone key bar over WS @phone", () => {
+  const PROXY = "[data-kb-term-input]";
+  const typed = (stats: Stats): string =>
+    stats.inputs
+      .map((f) => JSON.parse(f) as { t: string; data?: string })
+      .filter((m) => m.t === "input")
+      .map((m) => m.data ?? "")
+      .join("");
+
+  async function directBar(page: Page, harness?: string): Promise<{ stats: Stats; keysPosts: string[] }> {
+    await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "1"));
+    const keysPosts: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && /\/api\/terms\/[^/]+\/(keys|enter)$/.test(new URL(r.url()).pathname)) keysPosts.push(r.url());
+    });
+    const stats = await openPhone(page, { total: 500, seedLines: 500, ...(harness ? { harness } : {}) });
+    const vis = (await page.locator(".kb-term-phone__watch").boundingBox())!;
+    await page.touchscreen.tap(vis.x + 60, vis.y + 60);
+    await expect(page.locator(PROXY)).toBeFocused();
+    return { stats, keysPosts };
+  }
+
+  test.beforeEach(({}, info) => {
+    test.skip(info.project.name !== "chromium-pixel7", "Android Chrome only");
+  });
+
+  test("Ctrl latched on the bar turns the next soft-keyboard c into ^C, with no REST key call", async ({ page }) => {
+    const { stats, keysPosts } = await directBar(page);
+    const ctrl = page.locator('[data-testid="kb-drive-key-ctrl"]');
+    await ctrl.tap();
+    await expect(ctrl).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.insertText("c");
+    await expect.poll(() => typed(stats)).toBe("\x03");
+    await expect(ctrl).toHaveAttribute("aria-pressed", "false");
+    expect(keysPosts).toEqual([]);
+  });
+
+  test("Esc on the bar is a WS frame and the proxy keeps focus", async ({ page }) => {
+    const { stats, keysPosts } = await directBar(page);
+    await page.locator('[data-testid="kb-drive-key-Esc"]').tap();
+    await expect.poll(() => typed(stats)).toBe("\x1b");
+    await expect(page.locator(PROXY)).toBeFocused();
+    expect(keysPosts).toEqual([]);
+  });
+
+  test("a typed /bg then Enter on claude asks first and sends no CR until confirmed", async ({ page }) => {
+    const { stats } = await directBar(page, "claude");
+    await page.keyboard.insertText("/bg");
+    await expect.poll(() => typed(stats)).toBe("/bg");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".confirm__go")).toBeVisible();
+    expect(typed(stats)).toBe("/bg");
+    await page.locator(".confirm__go").click();
+    await expect.poll(() => typed(stats)).toBe("/bg\r");
+  });
+});
+
+// CMDSHEET - the phone Commands sheet. The Cmds key opens a floating, non-modal
+// sheet above the key bar that lists the effective catalogue; a row goes through
+// the palette's own send path (one paste, never an Enter) and the input proxy
+// keeps focus the whole time. Android Chrome only (the IME behaviour of Android
+// Firefox is a by-hand check).
+test.describe("CMDSHEET phone commands @phone", () => {
+  const PROXY = "[data-kb-term-input]";
+  const WATCH = ".kb-term-phone__watch";
+
+  test.beforeEach(async ({ page }, info) => {
+    test.skip(info.project.name !== "chromium-pixel7", "Android Chrome only");
+    await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "1"));
+    await page.route("**/api/identity", async (route) => {
+      const res = await route.fetch();
+      const j = (await res.json()) as Record<string, unknown>;
+      await route.fulfill({ response: res, json: { ...j, terminal_admitted: true } });
+    });
+    await page.route("**/api/terms/commands", async (route) => {
+      await route.fulfill({
+        json: {
+          rev: 1,
+          harnesses: {
+            claude: {
+              groups: [
+                {
+                  id: "sheet-e2e",
+                  label: "Sheet e2e",
+                  origin: "default",
+                  items: [{ id: "se-compact", kind: "command", label: "/sheet-compact", text: "/sheet-compact", mode: "paste", origin: "default" }],
+                },
+              ],
+            },
+          },
+        },
+      });
+    });
+  });
+
+  const focusedIsProxy = (page: Page) => page.evaluate(() => document.activeElement?.hasAttribute("data-kb-term-input") ?? false);
+  async function tapCentre(page: Page, sel: string): Promise<void> {
+    const b = (await page.locator(sel).first().boundingBox())!;
+    await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+  }
+
+  test("opening the sheet keeps the proxy focused, rows are 44 px, and a row pastes once with no Enter", async ({ page }) => {
+    const stats = (await openPhone(page, { total: 300, seedLines: 300, drive: true, harness: "claude" })) as DriveStats;
+    const vis = (await page.locator(WATCH).boundingBox())!;
+    await page.touchscreen.tap(vis.x + 60, vis.y + 60);
+    await expect(page.locator(PROXY)).toBeFocused();
+    const before = await page.locator(WATCH).boundingBox();
+
+    await tapCentre(page, '[data-testid="kb-drive-key-cmds"]');
+    await expect(page.locator('[data-testid="kb-drive-cmdsheet"]')).toBeVisible();
+    expect(await focusedIsProxy(page)).toBe(true);
+    // An overlay: the Watch pane did not move or resize.
+    expect(await page.locator(WATCH).boundingBox()).toEqual(before);
+    const row = page.locator('[data-testid="kb-cmdp-row"]').first();
+    await expect(row).toContainText("/sheet-compact");
+    expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+
+    await tapCentre(page, '[data-testid="kb-cmdp-row"]');
+    await expect.poll(() => stats.drive.map((c) => c.op)).toEqual(["paste"]);
+    expect(stats.drive[0].json).toMatchObject({ text: "/sheet-compact" });
+    expect(stats.drive[0].json).not.toHaveProperty("enter");
+    await expect(page.locator('[data-testid="kb-drive-cmdsheet"]')).toHaveCount(0);
+    expect(await focusedIsProxy(page)).toBe(true);
+  });
+
+  test("at 915x412 the Watch pane keeps at least half the sheet with the commands sheet open", async ({ page }) => {
+    await openAt(page, { width: 915, height: 412 }, { harness: "claude" });
+    await expect(page.locator(VP)).toBeVisible({ timeout: 15_000 });
+    const share = async (): Promise<number> => {
+      const sheet = (await page.locator("[data-kb-sheet]").first().boundingBox())!;
+      const watch = (await page.locator(WATCH).first().boundingBox())!;
+      return watch.height / sheet.height;
+    };
+    expect(await share()).toBeGreaterThanOrEqual(0.5);
+    await tapCentre(page, '[data-testid="kb-drive-key-cmds"]');
+    const open = page.locator('[data-testid="kb-drive-cmdsheet"]');
+    await expect(open).toBeVisible();
+    expect(await share()).toBeGreaterThanOrEqual(0.5);
+    const b = (await open.boundingBox())!;
+    expect(b.height).toBeLessThanOrEqual(412 * 0.5 + 1);
+    expect(b.y).toBeGreaterThanOrEqual(0);
   });
 });
