@@ -15,6 +15,7 @@ import { TermShell } from "../terminal/TermShell";
 import { useTerms } from "../terminal/useTerms";
 import { buildHubUrl } from "../terminal/hub/termHub";
 import { takeFirstPrompt } from "../terminal/hub/firstPromptStash";
+import { HubFrame } from "../terminal/hub/HubFrame";
 import TermSwitcher from "../terminal/switcher/TermSwitcher";
 import { CommandsButton } from "../terminal/commands/palette/CommandsButton";
 
@@ -130,23 +131,25 @@ export default function TermPageRoute(): ReactElement {
   };
 
   return (
-    <TermShell key={termId} termId={termId} harness={harness} sid={sessionId} header={narrow ? undefined : controls}>
-      <Suspense fallback={<StateCard kind="loading" title="Loading terminal" reason={harness} />}>
-        <TerminalPanel
-          termId={termId}
-          sid={sessionId ?? ""}
-          harness={harness}
-          initialInput={first?.id === termId ? first.text : undefined}
-          onClose={close}
-          headerExtra={narrow ? controls : undefined}
-          headerActions={
-            <>
-              {phonePanel ? null : <CommandsButton termId={termId} harness={harness} />}
-              <TermSwitcher currentId={termId} />
-            </>
-          }
-        />
-      </Suspense>
-    </TermShell>
+    <HubFrame termId={termId}>
+      <TermShell key={termId} termId={termId} harness={harness} sid={sessionId} header={narrow ? undefined : controls}>
+        <Suspense fallback={<StateCard kind="loading" title="Loading terminal" reason={harness} />}>
+          <TerminalPanel
+            termId={termId}
+            sid={sessionId ?? ""}
+            harness={harness}
+            initialInput={first?.id === termId ? first.text : undefined}
+            onClose={close}
+            headerExtra={narrow ? controls : undefined}
+            headerActions={
+              <>
+                {phonePanel ? null : <CommandsButton termId={termId} harness={harness} />}
+                <TermSwitcher currentId={termId} />
+              </>
+            }
+          />
+        </Suspense>
+      </TermShell>
+    </HubFrame>
   );
 }
