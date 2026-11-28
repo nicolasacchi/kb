@@ -56,6 +56,16 @@ export interface HubPrefs {
 
 export const HUB_PATH = "/terminals";
 
+/** Router state stamped on an entry that was pushed FROM the hub. A phone's panel close pops
+ * only such an entry (so Back lands on the hub); anything else replaces with the hub. */
+export const FROM_HUB_STATE = { fromHub: true } as const;
+export const isFromHub = (state: unknown): boolean =>
+  typeof state === "object" && state !== null && (state as { fromHub?: unknown }).fromHub === true;
+/** Terminal-to-terminal switch options: an entry that came from the hub is REPLACED (carrying the
+ * marker) so the stack stays [hub, terminal] however many switches happen; others push as before. */
+export const switchNavOptions = (state: unknown): { replace?: boolean; state?: unknown } =>
+  isFromHub(state) ? { replace: true, state: FROM_HUB_STATE } : {};
+
 // Same grammar as `openTermParam` in components/TermList.tsx (a test pins the
 // two against each other); kept local so this module imports no component.
 const TERM_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;

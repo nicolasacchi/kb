@@ -47,6 +47,9 @@ describe("hub phone rules (HUBPHONE)", () => {
     const bar = rule(phone, ".kb-hub__new");
     expect(bar).toMatch(/position:\s*fixed/);
     expect(bar).toMatch(/env\(safe-area-inset-bottom/);
+    // Sits ABOVE the fixed bottom tab bar, never over it.
+    expect(bar).toMatch(/bottom:\s*calc\(var\(--tabbar-h\)/);
+    expect(rule(phone, ".kb-hub")).toMatch(/padding-bottom:\s*calc\(var\(--tabbar-h\)/);
     expect(bar).toMatch(/min-height:\s*var\(--touch-min\)/);
     expect(rule(phone, ".kb-hub")).toMatch(/padding-bottom:\s*calc\([^;]*--touch-min[^;]*safe-area-inset-bottom/);
   });

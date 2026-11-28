@@ -13,7 +13,7 @@ import { openTermParam } from "../components/TermList";
 import { TerminalControls, cwdBase } from "../components/TermControls";
 import { TermShell } from "../terminal/TermShell";
 import { useTerms } from "../terminal/useTerms";
-import { buildHubUrl } from "../terminal/hub/termHub";
+import { buildHubUrl, FROM_HUB_STATE, isFromHub, switchNavOptions } from "../terminal/hub/termHub";
 import { HubFrame } from "../terminal/hub/HubFrame";
 import TermSwitcher from "../terminal/switcher/TermSwitcher";
 import { CommandsButton } from "../terminal/commands/palette/CommandsButton";
@@ -54,8 +54,8 @@ export default function TermPageRoute(): ReactElement {
   const hinted = termId !== null && hint?.id === termId && !seen.current ? hint : undefined;
   const hasStateHint = stateHint !== undefined;
   useEffect(() => {
-    if (hasStateHint) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: null });
-  }, [hasStateHint, navigate, location.pathname, location.search, location.hash]);
+    if (hasStateHint) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: isFromHub(location.state) ? FROM_HUB_STATE : null });
+  }, [hasStateHint, navigate, location.pathname, location.search, location.hash, location.state]);
   const harness = row?.harness ?? hinted?.harness ?? "terminal";
   const base = row ? cwdBase(row.cwd) : "";
 
@@ -113,7 +113,7 @@ export default function TermPageRoute(): ReactElement {
   const controls = (
     <TerminalControls
       target={{ termId, harness, cwd: row?.cwd, stale: row?.stale === true }}
-      onSwitch={narrow ? (to) => navigate(buildHubUrl({ id: to })) : undefined}
+      onSwitch={narrow ? (to) => navigate(buildHubUrl({ id: to }), switchNavOptions(location.state)) : undefined}
       className={narrow ? "kb-term-phone__btn" : undefined}
       onEnded={retry}
     />
@@ -121,7 +121,7 @@ export default function TermPageRoute(): ReactElement {
   const close = (): void => {
     // HUBPHONE: on a phone the panel's close is the hub's Back: pop the entry the row pushed
     // (one history entry), or replace a cold deep link with the hub.
-    if (narrow) return void (location.key !== "default" ? navigate(-1) : navigate(buildHubUrl({}), { replace: true }));
+    if (narrow) return void (isFromHub(location.state) ? navigate(-1) : navigate(buildHubUrl({}), { replace: true }));
     void navigate(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : "/sessions", { replace: true });
   };
 

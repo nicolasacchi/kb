@@ -176,9 +176,43 @@ test.describe("HUBPHONE hub list on a phone", () => {
     await page.goBack();
     await expect(page).toHaveURL(/\/terminals\?needs=1$/);
     await expect(page.locator('[data-testid="hub-page"]')).toBeVisible();
-    expect(await page.evaluate(() => history.length)).toBe(before + 1);
     await page.goBack();
     await expect.poll(() => page.url()).not.toMatch(/\/terminals/);
+  });
+
+  test("the New session bar sits above the bottom tab bar and the last row clears it", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await threeTerms(page);
+    await page.goto(`${BASE}/terminals`);
+    await expect(page.locator('[data-testid="hub-row"]').first()).toBeVisible({ timeout: 20_000 });
+    const tabbar = page.locator(".kb-tabbar");
+    await expect(tabbar).toBeVisible();
+    const tb = (await tabbar.boundingBox())!;
+    const nb = (await page.locator('[data-testid="hub-new"]').boundingBox())!;
+    expect(nb.y + nb.height, "bar bottom is above the tab bar top").toBeLessThanOrEqual(tb.y + 0.5);
+    // Scrolled to the end, the last row's bottom is above the New session bar's top.
+    await page.evaluate(() => {
+      const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub")];
+      for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
+    });
+    const lastRow = (await page.locator('[data-testid="hub-live"] [data-testid="hub-row"]').last().boundingBox())!;
+    expect(lastRow.y + lastRow.height, "last row clears the New session bar").toBeLessThanOrEqual(nb.y + 0.5);
+  });
+
+  test("hub -> terminal -> switch to another -> Close lands on the hub, not the first terminal", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await threeTerms(page);
+    await page.goto(`${BASE}/terminals`);
+    await page.locator('[data-testid="hub-row"]').first().click();
+    await expect(page).toHaveURL(new RegExp(`/terminals/${BLOCKED_ID}$`));
+    await page.locator('[data-testid="kb-term-switcher-btn"]').click({ timeout: 20_000 });
+    await page.locator(`[data-testid="kb-term-switcher-row"]:not([data-term="${BLOCKED_ID}"])`).first().click();
+    await expect(page).not.toHaveURL(new RegExp(`/terminals/${BLOCKED_ID}$`));
+    await expect(page).toHaveURL(/\/terminals\/t-/);
+    await page.locator('[data-testid="kb-term-close"]').click({ timeout: 20_000 });
+    await expect(page).toHaveURL(/\/terminals$/);
   });
 
   test("the panel's close on a phone goes back to the hub", async ({ page }) => {

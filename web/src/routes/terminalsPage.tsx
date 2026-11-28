@@ -24,6 +24,7 @@ import { loadPrefs } from "../terminal/hub/termPrefs";
 import { AttentionMarks } from "../terminal/hub/AttentionMarks";
 import {
   buildHubUrl,
+  FROM_HUB_STATE,
   filterHub,
   hubFilterOptions,
   joinHub,
@@ -52,6 +53,7 @@ function HubItem({ row, now, onEnded }: { row: HubRow; now: number; onEnded: () 
       <Link
         className="kb-hub__row"
         to={buildHubUrl({ id: term.id })}
+        state={FROM_HUB_STATE}
         data-testid="hub-row"
         data-tier={tier}
         data-term={term.id}
@@ -132,7 +134,7 @@ function HubList(): ReactElement {
   const onLaunched = useCallback(
     (id: string, harness: string) => {
       void qc.invalidateQueries({ queryKey: ["terms"] });
-      navigate(buildHubUrl({ id }), { state: { launched: { id, harness } } });
+      navigate(buildHubUrl({ id }), { state: { ...FROM_HUB_STATE, launched: { id, harness } } });
     },
     [qc, navigate],
   );

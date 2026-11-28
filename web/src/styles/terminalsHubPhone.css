@@ -6,12 +6,13 @@
 
 @media (max-width: 860px) {
   /* One column; the page itself never scrolls sideways. The bottom padding
-   * keeps the last row clear of the fixed New session bar. */
+   * keeps the last row clear of the fixed New session bar, which itself sits
+   * ABOVE the bottom tab bar (--tabbar-h + safe area) so the tabs stay tappable. */
   .kb-hub {
     box-sizing: border-box;
     min-width: 0;
     max-width: 100%;
-    padding-bottom: calc(var(--touch-min) + var(--pad-3) * 2 + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(var(--tabbar-h) + var(--touch-min) + var(--pad-3) * 2 + env(safe-area-inset-bottom, 0px));
   }
   .kb-hub__list,
   .kb-hub__item {
@@ -51,7 +52,8 @@
     overscroll-behavior-x: contain;
     scrollbar-width: none;
     margin: 0 calc(var(--pad-3) * -1);
-    padding: 0 var(--pad-3);
+    /* block padding leaves room for the chip focus outline the clip would cut */
+    padding: var(--pad-1) var(--pad-3);
     min-width: 0;
   }
   .kb-hub__filters::-webkit-scrollbar {
@@ -71,13 +73,21 @@
     position: fixed;
     left: var(--pad-3);
     right: var(--pad-3);
-    bottom: max(var(--pad-3), env(safe-area-inset-bottom, 0px));
+    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--pad-2));
     z-index: var(--z-float);
     box-sizing: border-box;
     width: auto;
     margin-left: 0;
     min-height: var(--touch-min);
     box-shadow: var(--shadow);
+  }
+  /* The status pill floats on the same shelf (right end); lift the bar clear of it
+   * only while the pill is mounted, and pad the page to match. */
+  :root:has(.pill-container) .kb-hub__new {
+    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--pad-2) + var(--touch-min) * 0.75);
+  }
+  :root:has(.pill-container) .kb-hub {
+    padding-bottom: calc(var(--tabbar-h) + var(--touch-min) * 1.75 + var(--pad-3) * 2 + env(safe-area-inset-bottom, 0px));
   }
 }
 
