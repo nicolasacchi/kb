@@ -23,6 +23,8 @@ const id = (t: string) => `[data-testid="${t}"]`;
 
 const HIDE_CURSOR = `
   *, *::before, *::after { caret-color: transparent !important; animation: none !important; transition: none !important; }
+  /* The StatusPill is a fixed bottom-right overlay that comes and goes; hide it (a mask would paint over the Drive composer). */
+  .pill-container { display: none !important; }
   .xterm-cursor-layer, .xterm-cursor, .xterm-helper-textarea { visibility: hidden !important; }
 `;
 
@@ -259,8 +261,6 @@ function masks(page: Page): Locator[] {
   return [
     // Daemon-status indicator in the Spine follows what earlier specs left behind.
     page.locator(".kb-statusind"),
-    // Bottom-right StatusPill mounts only while it has something to show.
-    page.locator(".pill-container"),
     // Any rendered <time> is a relative age.
     page.locator("time"),
   ];
@@ -268,6 +268,8 @@ function masks(page: Page): Locator[] {
 
 async function shot(page: Page, name: string): Promise<void> {
   await settle(page);
+  // A banner or a focused row can scroll the page; every golden starts at the top.
+  await page.evaluate(() => window.scrollTo(0, 0));
   await expect(page).toHaveScreenshot(name, { maxDiffPixelRatio: MAX_DIFF, mask: masks(page) });
 }
 
