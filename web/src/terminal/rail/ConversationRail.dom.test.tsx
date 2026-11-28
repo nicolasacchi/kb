@@ -8,7 +8,12 @@ vi.mock("../../lib/toast", () => ({ toast: { err: toastErr, ok: vi.fn(), info: v
 const clip = vi.hoisted(() => vi.fn());
 vi.mock("../clipboard", () => ({ tryWriteClipboardText: clip }));
 const detailMock = vi.hoisted(() => vi.fn());
+const liveMock = vi.hoisted(() => ({ rows: [] as unknown[], terms: [] as unknown[] }));
 vi.mock("../../hooks/useSessions", () => ({ useSessionDetail: detailMock }));
+
+vi.mock("../../components/ConfirmProvider", () => ({ useConfirmOptional: () => vi.fn(async () => true) }));
+vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveMock.rows, loading: false }) }));
+vi.mock("../useTerms", () => ({ useTerms: () => ({ terms: liveMock.terms, isLoading: false, isError: false }) }));
 
 import { ConversationRail } from "./ConversationRail";
 import { TermRailContext } from "./context";
@@ -55,6 +60,8 @@ beforeEach(() => {
   vi.useRealTimers();
   detailMock.mockReturnValue({ detail: { source_relative: "sessions/x.html" } });
   clip.mockResolvedValue(true);
+  liveMock.rows = [];
+  liveMock.terms = [{ id: "t1", pane_dead: false }];
   vi.spyOn(Date, "now").mockReturnValue(NOW * 1000);
 });
 afterEach(() => {
@@ -238,5 +245,38 @@ describe("ConversationRail", () => {
     mount("sid-1");
     act(() => requestPendingJump());
     await waitFor(() => expect(hasPendingJump()).toBe(false));
+  });
+
+  it("CONVRESEND: the resend actions sit beside the existing jump and copy controls", async () => {
+    mockFetch(200);
+    mount("sid-1");
+    const rows = await screen.findAllByTestId("conv-row");
+    expect(screen.getAllByTestId("conv-jump")).toHaveLength(3);
+    expect(screen.getAllByTestId("conv-copy")).toHaveLength(3);
+    expect(screen.getAllByTestId("conv-paste-prompt")).toHaveLength(3);
+    expect(screen.getAllByTestId("conv-paste-excerpt")).toHaveLength(1);
+    expect(rows[0].querySelector('[data-testid="conv-paste-excerpt"]')).toBeTruthy();
+    expect(rows[1].querySelector('[data-testid="conv-paste-excerpt"]')).toBeNull();
+    // The session detail here has no project slug: no Save to queue.
+    expect(screen.queryByTestId("conv-save-queue")).toBeNull();
+    expect(screen.queryByTestId("conv-resend-why")).toBeNull();
+  });
+
+  it("CONVRESEND: a blocked session shows ONE shared caption for every row", async () => {
+    liveMock.rows = [{ session_id: "sid-1", blocked: true }];
+    mockFetch(200);
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    expect(screen.getAllByTestId("conv-resend-why")).toHaveLength(1);
+    expect(screen.getByTestId("conv-resend-why").textContent).toBe("Session is waiting on you; answer it first");
+    for (const b of screen.getAllByTestId("conv-paste-prompt")) expect(b.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("CONVRESEND: Save to queue appears once the session names a project", async () => {
+    detailMock.mockReturnValue({ detail: { source_relative: "sessions/x.html", project_slug: "demo" } });
+    mockFetch(200);
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    expect(screen.getAllByTestId("conv-save-queue")).toHaveLength(3);
   });
 });
