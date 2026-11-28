@@ -1,0 +1,12 @@
+/* CONVRESEND — the row actions. Tokens only. */
+.kb-convrail__resend {
+  flex-wrap: wrap;
+}
+.kb-convrail__resend-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.kb-convrail__resend[data-phone="1"] .kb-convrail__resend-btn {
+  min-height: var(--touch-min);
+  min-width: var(--touch-min);
+}
