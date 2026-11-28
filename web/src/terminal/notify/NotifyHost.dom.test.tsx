@@ -106,11 +106,13 @@ describe("NotifyHost", () => {
 
   it("a toast names the terminal by the operator's hub label, else its live title", () => {
     localStorage.setItem("kb-term-labels", JSON.stringify([["b", "Deploy box"]]));
+    state.terms = [term("a"), term("b"), term("c")];
+    state.live = [lv("a"), lv("b"), lv("c")];
     const r = render(ui("/terminals/a"));
-    change(r, "/terminals/a", [lv("a", { blocked: true }), lv("b", { blocked: true })]);
+    change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true }), lv("c", { blocked: true })]);
     const msgs = toastInfo.mock.calls.map((c) => c[0]);
     expect(msgs).toContain("Deploy box (proj) needs you");
-    expect(msgs).toContain("Title a (proj) needs you");
+    expect(msgs).toContain("Title c (proj) needs you");
     expect(JSON.stringify(msgs)).not.toContain("Title b");
   });
 
