@@ -6,8 +6,8 @@
 // key repeat and IME composition. preventDefault only when it navigates.
 
 import { useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
-import { buildHubUrl, type HubRow } from "./termHub";
+import { useLocation, useNavigate } from "react-router-dom";
+import { buildHubUrl, switchNavOptions, type HubRow } from "./termHub";
 import { stepTerm } from "./switchModel";
 
 const IGNORED_TARGET =
@@ -38,8 +38,9 @@ function planFor(key: string): Plan | null {
 
 export function useSwitchKeys(rows: readonly HubRow[], currentId: string | null): void {
   const navigate = useNavigate();
-  const latest = useRef({ rows, currentId });
-  latest.current = { rows, currentId };
+  const loc = useLocation();
+  const latest = useRef({ rows, currentId, state: loc.state as unknown });
+  latest.current = { rows, currentId, state: loc.state as unknown };
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || e.repeat || e.isComposing) return;
@@ -51,7 +52,7 @@ export function useSwitchKeys(rows: readonly HubRow[], currentId: string | null)
       const next = stepTerm(r, cur, plan.dir, plan.mode);
       if (next === null || next === cur) return;
       e.preventDefault();
-      void navigate(buildHubUrl({ id: next }));
+      void navigate(buildHubUrl({ id: next }), switchNavOptions(latest.current.state));
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);

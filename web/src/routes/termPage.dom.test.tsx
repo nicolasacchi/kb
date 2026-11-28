@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 let admitted: boolean | null = true;
 vi.mock("../hooks/useArtifactHost", async (orig) => {
@@ -32,6 +32,7 @@ vi.mock("../terminal/TerminalPanel.lazy", () => ({
 }));
 
 import TermPageRoute from "./termPage";
+import { FROM_HUB_STATE, switchNavOptions } from "../terminal/hub/termHub";
 import { resetFirstPromptStash, stashFirstPrompt } from "../terminal/hub/firstPromptStash";
 
 const ROW = {
@@ -214,5 +215,76 @@ describe("/terminals/:id", () => {
     mountAt("/terminals/t1");
     fireEvent.click(await screen.findByTestId("mock-panel-close"));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/sessions"));
+  });
+});
+
+describe("/terminals/:id phone Back to the hub (HUBPHONE)", () => {
+  const phoneMedia = () =>
+    vi.stubGlobal(
+      "matchMedia",
+      (q: string) =>
+        ({ matches: true, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }) as unknown as MediaQueryList,
+    );
+  function Switcher({ to }: { to: string }) {
+    const navigate = useNavigate();
+    const l = useLocation();
+    return (
+      <button data-testid="do-switch" onClick={() => void navigate(to, switchNavOptions(l.state))}>
+        switch
+      </button>
+    );
+  }
+  function mountEntries(entries: Array<string | { pathname: string; state?: unknown }>, index: number, switchTo?: string) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={entries} initialIndex={index}>
+          {switchTo ? <Switcher to={switchTo} /> : null}
+          <Routes>
+            <Route path="/terminals/:id" element={<TermPageRoute />} />
+            <Route path="*" element={<Where />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("phone: Close pops the entry the row pushed instead of pushing or replacing another", async () => {
+    phoneMedia();
+    mountEntries(["/terminals?needs=1", { pathname: "/terminals/t1", state: FROM_HUB_STATE }], 1);
+    fireEvent.click(await screen.findByTestId("mock-panel-close"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+  });
+
+  it("phone: a cold deep link to a session-bound terminal has nothing to pop, so Close replaces it with its session page", async () => {
+    phoneMedia();
+    listRows = [{ ...ROW, session_id: "s-9" }];
+    mountEntries(["/terminals/t1"], 0);
+    fireEvent.click(await screen.findByTestId("mock-panel-close"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/sessions/s-9"));
+  });
+
+  it("phone: a cold deep link to an unbound terminal replaces itself with the hub", async () => {
+    phoneMedia();
+    mountEntries(["/terminals/t1"], 0);
+    fireEvent.click(await screen.findByTestId("mock-panel-close"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+  });
+
+  it("phone: hub -> A -> switch to B -> Close lands on the hub, not on A", async () => {
+    phoneMedia();
+    listRows = [ROW, { ...ROW, id: "t2" }];
+    mountEntries(["/terminals", { pathname: "/terminals/t1", state: FROM_HUB_STATE }], 1, "/terminals/t2");
+    fireEvent.click(await screen.findByTestId("do-switch"));
+    await waitFor(() => expect(screen.getByTestId("mock-panel")).toBeTruthy());
+    fireEvent.click(await screen.findByTestId("mock-panel-close"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+  });
+
+  it("phone: an entry NOT pushed from the hub is replaced by the hub, never popped to an unrelated page", async () => {
+    phoneMedia();
+    mountEntries(["/other", "/terminals/t1"], 1);
+    fireEvent.click(await screen.findByTestId("mock-panel-close"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
   });
 });

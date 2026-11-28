@@ -24,6 +24,7 @@ import { loadPrefs } from "../terminal/hub/termPrefs";
 import { AttentionMarks } from "../terminal/hub/AttentionMarks";
 import {
   buildHubUrl,
+  FROM_HUB_STATE,
   filterHub,
   hubFilterOptions,
   joinHub,
@@ -33,6 +34,7 @@ import {
   type HubTier,
 } from "../terminal/hub/termHub";
 import "../styles/terminalsHub.css";
+import "../styles/terminalsHubPhone.css";
 
 const TIER_LABEL: Record<HubTier, string> = {
   needs: "needs you",
@@ -51,6 +53,7 @@ function HubItem({ row, now, onEnded }: { row: HubRow; now: number; onEnded: () 
       <Link
         className="kb-hub__row"
         to={buildHubUrl({ id: term.id })}
+        state={FROM_HUB_STATE}
         data-testid="hub-row"
         data-tier={tier}
         data-term={term.id}
@@ -68,13 +71,16 @@ function HubItem({ row, now, onEnded }: { row: HubRow; now: number; onEnded: () 
         </span>
         <span className="kb-hub__age">{age}</span>
       </Link>
-      {/* End (Remove for a dead/stale row) stays reachable from the hub now that
-          /sessions no longer lists terminals; HUBACT owns the full action set. */}
-      <EndTerminalButton
-        className="kb-hub__end"
-        onEnded={onEnded}
-        target={{ termId: term.id, harness: term.harness, cwd: term.cwd, stale: term.stale || term.pane_dead }}
-      />
+      {/* HUBPHONE seam: HUBACT fills this slot (restart, duplicate, end, remove,
+          labels, pins). Today it holds End, which stays reachable from the hub
+          now that /sessions no longer lists terminals. */}
+      <div className="kb-hub__actions" data-slot="hub-row-actions">
+        <EndTerminalButton
+          className="kb-hub__end"
+          onEnded={onEnded}
+          target={{ termId: term.id, harness: term.harness, cwd: term.cwd, stale: term.stale || term.pane_dead }}
+        />
+      </div>
     </li>
   );
 }
@@ -128,7 +134,7 @@ function HubList(): ReactElement {
   const onLaunched = useCallback(
     (id: string, harness: string) => {
       void qc.invalidateQueries({ queryKey: ["terms"] });
-      navigate(buildHubUrl({ id }), { state: { launched: { id, harness } } });
+      navigate(buildHubUrl({ id }), { state: { ...FROM_HUB_STATE, launched: { id, harness } } });
     },
     [qc, navigate],
   );
