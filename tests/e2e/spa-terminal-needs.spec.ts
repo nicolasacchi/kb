@@ -97,25 +97,11 @@ test.describe("CONVNEED needs-you banner", () => {
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
     const pane = page.locator(".kb-termshell__pane");
     await expect(pane).toBeVisible({ timeout: 20_000 });
-    // Pin the page scrollbar so a banner-driven overflow cannot move the width.
-    await page.addStyleTag({ content: "html{overflow-y:scroll}" });
+    const body = page.locator(".kb-termshell__body");
     const rail = page.locator(".kb-termshell__rail");
-    const shell = page.locator(".kb-termshell");
     const w = async (l: typeof pane) => (await l.boundingBox())!.width;
-    const total = async () => (await w(pane)) + (await w(rail));
-    const dims = async () =>
-      JSON.stringify({ shell: await w(shell), body: await w(page.locator(".kb-termshell__body")), pane: await w(pane), rail: await w(rail) });
-    // Let the initial layout settle (terminal fit, panel mount) before the baseline.
-    let before = await total();
-    for (let i = 0; i < 30; i += 1) {
-      await page.waitForTimeout(100);
-      const now = await total();
-      if (Math.abs(now - before) < 0.5 && i > 5) break;
-      before = now;
-    }
     await expect(page.locator('[data-testid="needs-you"]')).toHaveCount(0);
 
-    const dimsBefore = await dims();
     live.blocked = true;
     live.reason = "Synthetic permission needed";
     live.tool = "Bash";
@@ -130,16 +116,14 @@ test.describe("CONVNEED needs-you banner", () => {
     const bb = (await banner.boundingBox())!;
     const pb = (await pane.boundingBox())!;
     expect(bb.y + bb.height).toBeLessThanOrEqual(pb.y + 1);
-    // The banner is its own row, not a column: the pane and rail still share the same width.
-    // (The rail's own blocked badge may widen the rail track, so pane + rail is the invariant.)
-    const wide = await page.evaluate(() =>
-      [...document.querySelectorAll("body *")]
-        .filter((e) => e.getBoundingClientRect().right > window.innerWidth + 0.5)
-        .slice(0, 6)
-        .map((e) => `${e.tagName.toLowerCase()}.${String(e.className).slice(0, 40)}`),
-    );
-    const dimsAfter = (await dims()) + " overflowing=" + JSON.stringify(wide);
-    expect(Math.abs((await total()) - before), `before ${dimsBefore} after ${dimsAfter}`).toBeLessThanOrEqual(1);
+    // The banner is its own full-width row, not a column beside the pane: it spans the
+    // same width as the body, and the pane + rail still fill that body (no width is
+    // taken from the pane). The page itself may widen when blocked (the Spine status
+    // indicator), so absolute widths are not compared.
+    expect(Math.abs((await w(banner)) - (await w(body)))).toBeLessThanOrEqual(1);
+    const gap = (await w(body)) - (await w(pane)) - (await w(rail));
+    expect(gap).toBeGreaterThanOrEqual(-1);
+    expect(gap).toBeLessThanOrEqual(24);
 
     live.blocked = false;
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));

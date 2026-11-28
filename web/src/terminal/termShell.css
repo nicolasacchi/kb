@@ -173,13 +173,10 @@
   min-height: 0;
 }
 
-/* CONVNEED: desktop the slot is a plain block whose width never feeds the shell's
- * intrinsic size (contain: inline-size); phone it is a fixed top strip above the modal sheet, never clipped. */
+/* CONVNEED: desktop the slot is a plain block; phone it is a fixed top strip above the modal sheet, never clipped. */
 .kb-termshell__needs {
   display: block;
   min-width: 0;
-  max-width: 100%;
-  contain: inline-size;
 }
 .kb-termshell[data-kb-term-layout="phone"] .kb-termshell__needs {
   display: block;
@@ -191,6 +188,7 @@
   max-height: 40dvh;
   overflow-y: auto;
 }
+.kb-termshell__needs:empty,
 .kb-termshell[data-kb-term-layout="phone"] .kb-termshell__needs:empty {
   display: none;
 }
