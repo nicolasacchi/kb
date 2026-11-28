@@ -1,0 +1,338 @@
+import { test, expect, type Locator, type Page } from "@playwright/test";
+import { BASE } from "./helpers";
+import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+
+// BSNAP -- visual baselines for the web terminal page over the fake-terminal
+// harness: shell + header, the right rail (one shot per registered tab), the
+// needs-you banner, and on a phone the sheet, key bar and Drive dock. Goldens
+// are generated ONLY on CI (`workflow_dispatch update_snapshots=true`, see
+// playwright.config.ts for the path template); nothing here is ever baselined
+// on a developer machine. Every network read the page makes for a surface is
+// mocked with synthetic values, and the clock is FIXED (Date only: pausing it
+// would freeze the stream and the sheet, which run on timers).
+
+// Tighter than the config-wide 0.02, like spa-visual.
+const MAX_DIFF = 0.01;
+// A fixed instant (unix seconds) every mocked age is measured from.
+const T0 = 1_760_000_000;
+const VIEWER = "ws-e2eviewer01";
+const VP = "[data-kb-term-viewport]";
+const id = (t: string) => `[data-testid="${t}"]`;
+
+const HIDE_CURSOR = `
+  *, *::before, *::after { caret-color: transparent !important; animation: none !important; transition: none !important; }
+  .xterm-cursor-layer, .xterm-cursor, .xterm-helper-textarea { visibility: hidden !important; }
+`;
+
+async function json(page: Page, url: string | RegExp, body: unknown): Promise<void> {
+  await page.route(url, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) }));
+}
+
+const convRow = (n: number, pending: boolean) => ({
+  n,
+  id: `t-0000000000${String(n).padStart(2, "0")}`,
+  ts: null,
+  prompt: `synthetic prompt ${n}`,
+  answer: pending ? null : `synthetic answer ${n}`,
+  asks: pending ? [{ kind: "ask", q: "Synthetic pending question?", options: ["alpha", "beta"], answer: null, pending: true }] : [],
+  commits: [],
+  files_touched: 0,
+  errors: 0,
+  subagents: { n: 0, errors: 0 },
+});
+
+const slateBase = (seq: number, kind: string, over: Record<string, unknown> = {}) => ({
+  seq,
+  id: `p${seq}`,
+  kind,
+  line: `synthetic ${kind} ${seq}`,
+  who: { origin: "agent", harness: "claude", session_short: "zzzz", tag: "claude/zzzz" },
+  age_secs: 240,
+  tier: "whole",
+  marks: 0,
+  pinned: false,
+  contested: false,
+  body: null,
+  marks_by: [],
+  has_sketch: false,
+  ...over,
+});
+
+/** Every read a rail tab or the needs banner makes, all synthetic and fixed. */
+async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
+  await page.route("**/api/identity", async (route) => {
+    const res = await route.fetch();
+    const j = (await res.json()) as Record<string, unknown>;
+    await route.fulfill({ response: res, json: { ...j, terminal_admitted: true } });
+  });
+  await json(page, "**/api/kbs", [{ name: "mem", path: "/synthetic", doc_count: 1, last_index_at: null, code_url: null }]);
+  await json(page, new RegExp(`/api/sessions/${SID}$`), {
+    id: "synthetic",
+    kb: "mem",
+    artifact_id: "synthetic",
+    session_id: SID,
+    started_at: T0 - 900,
+    ended_at: T0 - 120,
+    source_relative: "sessions/synthetic-visual.html",
+    project_slug: "demo",
+    memory_ids: [],
+    segment_chain: [],
+    continued_in: [],
+    checks: [{ label: "tests", cmd: "just ci", runners: [], outcome: "pass", text: "passed", after_last_edit: true }],
+    evidence: {
+      verdict: "verified",
+      phrase: "Verified: tests passed after the last edit",
+      checks_total: 1,
+      checks_after_edit: 1,
+      edits_ignored: 0,
+      uncommitted: false,
+    },
+  });
+  // Conversation: 24 rows; the last one is the pending question. capture_gen is
+  // newer than the block so the banner takes its text from the capture.
+  const rows = Array.from({ length: 24 }, (_, i) => convRow(i + 1, i === 23));
+  await page.route(`**/api/sessions/${SID}/view*`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("fields") !== "conversation") return route.fallback();
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        grammar: "session-view/1",
+        session_id: SID,
+        kb: "mem",
+        artifact_id: "synthetic",
+        turns_total: rows.length,
+        conversation: { schema: "conversation/1", total: rows.length, from: 1, next_cursor: null, capture_gen: `${T0 + 50}-24`, unchanged: false, rows },
+      }),
+    });
+  });
+  // Changes
+  await json(page, `**/api/sessions/${SID}/files`, {
+    files: [
+      { path: "src/alpha.ts", basename: "alpha.ts", action: "edit", in_corpus: false, via_subagent: false },
+      { path: "docs/beta.md", basename: "beta.md", action: "write", in_corpus: false, via_subagent: true },
+      { path: "src/gamma.ts", basename: "gamma.ts", action: "read", in_corpus: false, via_subagent: false },
+    ],
+  });
+  await json(page, `**/api/sessions/${SID}/commits`, {
+    commits: [
+      { kind: "commit", sha: "abc1234def5678", subject: "synthetic first commit", resolved: true, trailers: [] },
+      { kind: "commit", sha: "fedcba9876543", subject: "synthetic second commit", resolved: false, trailers: [] },
+    ],
+  });
+  await json(page, "**/api/session-card?*", {
+    schema: "kbc-session-card/1",
+    sid: SID,
+    now_unix: T0,
+    commits: {
+      available: true,
+      total: 1,
+      shown: 1,
+      truncated: false,
+      items: [{ repo: "synthetic", sha: "abc1234def5678", visible: true, confidence: "exact", via: "trailer", attributed_here: true }],
+    },
+  });
+  // Board
+  await json(page, /\/api\/slates\/demo\?view=board/, {
+    slug: "demo",
+    head_seq: 7,
+    topics: [],
+    folded_found_idea: 0,
+    sections: {
+      now: [slateBase(1, "now", { line: "synthetic now line" })],
+      warn: [slateBase(2, "warn")],
+      hand: [],
+      ask: [slateBase(3, "ask", { line: "synthetic agent-to-agent ask", to: "claude" }), slateBase(4, "ask", { line: "synthetic question for the operator", to: "you", answers: 0 })],
+      take: [slateBase(5, "take")],
+      found_idea: [],
+      tried: [],
+    },
+  });
+  // Knowledge
+  await json(page, new RegExp(`/api/sessions/${SID}/recalls`), {
+    recalls: [
+      { kb: "mem", id: "a", title: "ranked memory", source_relative: "m/a.html", used: false, pos: 2 },
+      { kb: "mem", id: "b", title: "unranked memory", source_relative: "m/b.html", used: false },
+    ],
+  });
+  await json(page, new RegExp(`/api/sessions/${SID}/memories`), { memories: [{ id: "w", kb: "mem", title: "written", path: "/x", source_relative: "m/w.html" }] });
+  await json(page, new RegExp(`/api/sessions/${SID}/research`), { research: [{ kind: "web", query: "a query" }] });
+  await json(page, /\/api\/memory\/recall/, {
+    ms: 1,
+    hits: [{ id: "h1", kb: "mem", title: "line one\nline two", source_relative: "m/h1.html", score: 1, salience: 1, pinned: false, path: "/p" }],
+  });
+  // Files
+  await json(page, `**/api/terms/${TERM_ID}/ls?*`, {
+    root: "cwd",
+    dir: "/work/synthetic",
+    entries: [{ name: "out.txt", kind: "file", bytes: 5, mtime_unix: T0 - 3600, hidden: false }],
+    truncated: false,
+    skipped: 0,
+  });
+  // Now + the needs banner (same live-status read). The conversation capture
+  // above is newer than the block, so the banner shows its pending question.
+  const live = {
+    session_id: SID,
+    harness: "claude",
+    holder: "agent",
+    state: "working",
+    source: "hook",
+    confidence: "observed",
+    since_unix: T0 - 120,
+    since_secs: 120,
+    resume: "claude -r synthetic",
+    term: TERM_ID,
+    blocked: o.blocked,
+    ...(o.blocked ? { blocked_tool: "Bash", blocked_since_unix: T0 - 90, detail_reason: "Synthetic permission needed" } : {}),
+    last_tool: "Edit",
+    last_tool_at: T0 - 20,
+    status: { model: "claude-opus-4-8", context_pct: 41 },
+  };
+  await json(page, "**/api/sessions/live-status", { sessions: [live] });
+  await json(page, new RegExp(`/api/sessions/${SID}/card$`), {
+    schema: "kb-session-card/1",
+    session_id: SID,
+    outcome: { available: true, last_assistant_text: "synthetic final answer", verdict: "not_extracted", checks: [], not_committed: null },
+    children: { available: true, total: 1 },
+    stats: {
+      available: true,
+      model: "claude-opus-4-8",
+      stats: {
+        input_tokens: 1000, output_tokens: 2000, cache_read_tokens: 3000, cache_write_tokens: 400, cache_hit_ratio: 0.75,
+        turns: 2, tool_calls: 5, assistant_messages: 4, usage_conflicts: 0, usage_schema_unknown: 0,
+        context_tokens: 50000, cost_usd: null,
+        time: { wall_secs: 600, active_secs: 300, turns_timed: 2, turn_mean_secs: 30, turn_median_secs: 30, turn_max_secs: 40, turn_source: "timestamps", wait_secs: null, wait_gaps: 0, wait_median_secs: null, wait_gaps_excluded: 0, pending_ask: false, clock_regressions: 0 },
+      },
+    },
+  });
+}
+
+type Open = { blocked?: boolean; drive?: boolean; theme?: "dark" | "light"; rail?: "open" | "closed"; tab?: string };
+
+/** Mock, fix the clock, open the terminal page and wait until it is still. */
+async function openTerminal(page: Page, layout: "desktop" | "phone", o: Open = {}): Promise<void> {
+  await page.clock.setFixedTime(T0 * 1000);
+  await installFakeTerminal(page, { total: 300, seedLines: 100, ...(o.drive ? { drive: true, viewer: VIEWER } : {}) });
+  await mockAll(page, { blocked: o.blocked ?? false });
+  await page.addInitScript(
+    ([theme, rail, tab]) => {
+      localStorage.setItem("kb:prefs", JSON.stringify({ theme }));
+      localStorage.setItem("kb-term-rail-open", rail === "closed" ? "0" : "1");
+      if (tab) localStorage.setItem("kb-term-rail-tab", tab);
+    },
+    [o.theme ?? "dark", o.rail ?? "open", o.tab ?? ""] as const,
+  );
+  await page.goto(`${BASE}/terminals/${TERM_ID}`);
+  await expect(page.locator(id("term-shell"))).toHaveAttribute("data-kb-term-layout", layout, { timeout: 20_000 });
+  await page.addStyleTag({ content: HIDE_CURSOR });
+  await expect(page.locator(VP)).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  // Wait for the buffer (length / viewport / base) to stop moving.
+  const attr = async (n: string) => (await page.locator(VP).getAttribute(`data-kb-term-${n}`)) ?? "";
+  let last = "";
+  let since = Date.now();
+  for (let i = 0; i < 200; i += 1) {
+    await page.waitForTimeout(50);
+    const sig = `${await attr("len")}/${await attr("vy")}/${await attr("base")}`;
+    if (sig !== last) {
+      last = sig;
+      since = Date.now();
+    } else if (Date.now() - since >= 400) break;
+  }
+}
+
+async function settle(page: Page): Promise<void> {
+  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  await page.waitForTimeout(500);
+}
+
+/** Masks: values that move with wall time or daemon state, not with styling. */
+function masks(page: Page): Locator[] {
+  return [
+    // Daemon-status indicator in the Spine follows what earlier specs left behind.
+    page.locator(".kb-statusind"),
+    // Bottom-right StatusPill mounts only while it has something to show.
+    page.locator(".pill-container"),
+    // Any rendered <time> is a relative age.
+    page.locator("time"),
+  ];
+}
+
+async function shot(page: Page, name: string): Promise<void> {
+  await settle(page);
+  await expect(page).toHaveScreenshot(name, { maxDiffPixelRatio: MAX_DIFF, mask: masks(page) });
+}
+
+const TABS = ["conversation", "changes", "board", "knowledge", "files", "commands", "now"] as const;
+
+test.describe("BSNAP terminal page (desktop 1280x720)", () => {
+  test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
+
+  test("shell and header, rail closed", async ({ page }) => {
+    await openTerminal(page, "desktop", { rail: "closed" });
+    await expect(page.locator(id("term-rail-toggle"))).toHaveAttribute("aria-expanded", "false");
+    await shot(page, "desktop-shell-closed.png");
+  });
+
+  test("shell and header, light theme", async ({ page }) => {
+    await openTerminal(page, "desktop", { theme: "light", rail: "closed" });
+    await shot(page, "desktop-shell-light.png");
+  });
+
+  for (const tab of TABS) {
+    test(`rail tab ${tab}`, async ({ page }) => {
+      await openTerminal(page, "desktop", { tab });
+      await page.locator(id(`term-tab-${tab}`)).click();
+      await expect(page.locator(id(`term-tab-${tab}`))).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator(id("term-rail-toggle"))).toHaveAttribute("aria-expanded", "true");
+      await shot(page, `desktop-rail-${tab}.png`);
+    });
+  }
+
+  test("needs-you banner", async ({ page }) => {
+    await openTerminal(page, "desktop", { blocked: true });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.locator(id("needs-you"))).toBeVisible({ timeout: 25_000 });
+    await shot(page, "desktop-needs-banner.png");
+  });
+});
+
+for (const vp of [
+  { w: 360, h: 640 },
+  { w: 390, h: 844 },
+]) {
+  test.describe(`BSNAP terminal page (phone ${vp.w}x${vp.h})`, () => {
+    test.use({ viewport: { width: vp.w, height: vp.h }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+    const tag = `phone-${vp.w}x${vp.h}`;
+
+    test("shell and header", async ({ page }) => {
+      await openTerminal(page, "phone");
+      await expect(page.locator(id("term-sheet-handle"))).toHaveAttribute("aria-expanded", "false");
+      await shot(page, `${tag}-shell.png`);
+    });
+
+    test("key bar and Drive dock", async ({ page }) => {
+      await openTerminal(page, "phone", { drive: true });
+      await expect(page.locator(id("kb-drive"))).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(id("kb-drive-keybar"))).toBeVisible();
+      await shot(page, `${tag}-drive-dock.png`);
+    });
+
+    test("sheet open on the Conversation tab", async ({ page }) => {
+      await openTerminal(page, "phone", { tab: "conversation" });
+      await page.locator(id("term-sheet-handle")).click();
+      await expect(page.locator(id("term-sheet-handle"))).toHaveAttribute("aria-expanded", "true");
+      await expect(page.locator(id("term-tab-conversation"))).toHaveAttribute("aria-selected", "true");
+      await shot(page, `${tag}-sheet-conversation.png`);
+    });
+
+    test("needs-you banner", async ({ page }) => {
+      await openTerminal(page, "phone", { blocked: true });
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(page.locator(id("needs-you"))).toBeVisible({ timeout: 25_000 });
+      await shot(page, `${tag}-needs-banner.png`);
+    });
+  });
+}
