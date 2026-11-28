@@ -1,7 +1,6 @@
 // FUTERMLIST — the End action, its button, the per-host controls and the phone
-// sheet's terminal switcher. Shared by the Terminals list, `TerminalSlot` and
-// `LaunchedTerminal` (one home for the action, #30); kept apart from `TermList`
-// so the hosts do not import the list that imports them.
+// sheet's terminal switcher. Shared by the terminal page, the hub's row actions
+// and `TerminalSlot` (one home for the action, #30).
 //
 // End = `useConfirm` (#32), then ONE `POST /api/terms/{id}/kill` through the
 // terminal-tier helper. The client never marks a terminal ended: the exit frame
@@ -21,6 +20,9 @@ export type EndTarget = {
   cwd?: string | null;
   /// The holder is gone: the action is "Remove" (clears the leftover row).
   stale?: boolean;
+  /// The process already exited (the pane is dead): "Remove" clears the ended
+  /// entry and its exit status. `stale` wins when both are set.
+  ended?: boolean;
 };
 
 /** The confirm-then-kill action. `null` outside a confirm host (nothing to end with). */
@@ -40,7 +42,13 @@ export function useEndTerm(onEnded?: () => void): {
       try {
         const where = t.cwd ? ` in ${t.cwd}` : "";
         const ok = await confirm(
-          t.stale
+          t.ended && !t.stale
+            ? {
+                title: "Remove ended terminal",
+                body: `The ${t.harness} session${where} has ended. This clears the ended entry and its exit status from the list.`,
+                confirmLabel: "Remove",
+              }
+            : t.stale
             ? {
                 title: "Remove terminal",
                 body: `No process holds this ${t.harness} terminal${where} any more. This clears the leftover entry.`,
@@ -89,7 +97,7 @@ export function EndTerminalButton({
       disabled={pending}
       onClick={() => void end(target)}
     >
-      {target.stale ? "Remove" : "End"}
+      {target.stale || target.ended ? "Remove" : "End"}
     </button>
   );
 }

@@ -4,7 +4,7 @@
 // desktop, in the phone sheet's header row on a phone, never both and never
 // before the panel is open. The phone sheet also gets the terminal switcher.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
@@ -28,7 +28,6 @@ vi.mock("../terminal/TerminalPanel.lazy", () => ({
 }));
 
 import { TerminalSlot } from "./TerminalSlot";
-import { LaunchedTerminal } from "./LaunchedTerminal";
 
 let posts: string[];
 
@@ -104,46 +103,5 @@ describe("TerminalSlot (BSHELL: a door, End lives on the /term page)", () => {
     expect(screen.queryByTestId("kb-term-end")).toBeNull();
     expect(screen.queryByTestId("mock-panel")).toBeNull();
     expect(screen.getByTestId("kb-term-open").getAttribute("href")).toBe("/terminals/t1");
-  });
-});
-
-describe("LaunchedTerminal", () => {
-  it("desktop: End above the panel, no switcher", async () => {
-    phone(false);
-    render(wrap(<LaunchedTerminal termId="t1" harness="claude" onClose={() => {}} onSwitch={() => {}} />));
-    await screen.findByTestId("mock-panel");
-    expect(screen.getAllByTestId("kb-term-end")).toHaveLength(1);
-    expect(screen.getByTestId("launched-terminal-ctl").querySelector('[data-testid="kb-term-end"]')).toBeTruthy();
-    expect(screen.queryByTestId("kb-term-switch")).toBeNull();
-  });
-
-  it("phone: the header row carries End and a switcher over the OTHER live terminals only", async () => {
-    phone(true);
-    const onSwitch = vi.fn();
-    render(wrap(<LaunchedTerminal termId="t1" harness="claude" onClose={() => {}} onSwitch={onSwitch} />));
-    await screen.findByTestId("mock-panel");
-    expect(screen.queryByTestId("launched-terminal-ctl")).toBeNull();
-    const extra = screen.getByTestId("mock-header-extra");
-    expect(extra.querySelectorAll('[data-testid="kb-term-end"]')).toHaveLength(1);
-    const sw = await waitFor(() => {
-      const el = extra.querySelector('[data-testid="kb-term-switch"]') as HTMLSelectElement | null;
-      if (!el) throw new Error("no switcher yet");
-      return el;
-    });
-    const values = Array.from(sw.options).map((o) => o.value);
-    // not itself (t1), not an ended (t3) or stale (t4) one
-    expect(values).toEqual(["", "t2"]);
-    expect(Array.from(sw.options)[1].textContent).toContain("omp");
-    expect(Array.from(sw.options)[1].textContent).toContain("beta");
-    fireEvent.change(sw, { target: { value: "t2" } });
-    expect(onSwitch).toHaveBeenCalledWith("t2");
-    expect(posts).toEqual([]);
-  });
-
-  it("phone without an onSwitch (inline launch) shows no switcher", async () => {
-    phone(true);
-    render(wrap(<LaunchedTerminal termId="t1" harness="claude" onClose={() => {}} />));
-    await screen.findByTestId("mock-panel");
-    expect(screen.queryByTestId("kb-term-switch")).toBeNull();
   });
 });

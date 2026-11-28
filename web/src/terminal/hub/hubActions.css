@@ -1,0 +1,107 @@
+/* HUBACT - the hub row's actions. Tokens only; layout is a flex box the page places. */
+.kb-hubact {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: var(--pad-2);
+  flex: none;
+}
+.kb-hubact__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+.kb-hubact__btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.kb-hubact__btn:disabled,
+.kb-hubact__item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.kb-hubact__input {
+  min-height: 36px;
+  width: 12em;
+  max-width: 40vw;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--ink);
+}
+.kb-hubact__menu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  min-width: 14em;
+  margin-top: var(--pad-1);
+  padding: var(--pad-1);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-card-hover);
+}
+.kb-hubact__item {
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.kb-hubact__item:hover:not(:disabled),
+.kb-hubact__item:focus-visible {
+  background: var(--bg-card-hi);
+}
+.kb-hubact__why {
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-hubact__btn,
+  .kb-hubact__item,
+  .kb-hubact__input {
+    min-height: 44px;
+  }
+}
+
+/* Clear ended sits in the Ended group's summary row; the note is a caption. */
+.kb-hub__clear {
+  margin-left: var(--pad-3);
+  min-height: 28px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.kb-hub__clear:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.kb-hub__note {
+  margin: var(--pad-2) 0 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-hub__clear {
+    min-height: 44px;
+  }
+}

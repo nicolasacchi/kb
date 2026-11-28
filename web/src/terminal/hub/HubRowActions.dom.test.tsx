@@ -1,0 +1,345 @@
+// @vitest-environment jsdom
+//
+// HUBACT — a hub row's actions, through the real component with a recording
+// fetch. The kill and launch routes are real server-side; here they are stubs.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import type { TermRow } from "../../api/terms";
+import { toast } from "../../lib/toast";
+
+const confirmMock = vi.hoisted(() =>
+  vi.fn<(o: { title: string; body: unknown; confirmLabel?: string }) => Promise<boolean>>(async () => true),
+);
+vi.mock("../../components/ConfirmProvider", () => ({
+  useConfirm: () => confirmMock,
+  useConfirmOptional: () => confirmMock,
+}));
+
+import { HubRowActions } from "./HubRowActions";
+import { joinHub, type HubRow } from "./termHub";
+import { loadPrefs, setLabel, togglePin } from "./termPrefs";
+
+const term = (id: string, o: Partial<TermRow> = {}): TermRow => ({
+  id,
+  harness: "claude",
+  cwd: "/w/alpha",
+  started_unix: 100,
+  resume_sid: null,
+  pane_pid: 1,
+  cols: 80,
+  rows: 24,
+  bracket_paste_flag: false,
+  pane_dead: false,
+  exit_code: null,
+  grid_owner: null,
+  conf_version: 1,
+  anchor_pid: null,
+  stale: false,
+  session_id: null,
+  ...o,
+});
+const rowOf = (t: TermRow): HubRow => joinHub([t], [], loadPrefs())[0];
+
+type Call = { method: string; url: string; body: unknown };
+let calls: Call[];
+let launchReply: () => Promise<Response>;
+let killStatus: number;
+const posts = () => calls.filter((c) => c.method === "POST");
+const launches = () => posts().filter((c) => c.url === "/api/terms");
+const kills = () => posts().filter((c) => c.url.endsWith("/kill"));
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+function Where() {
+  const l = useLocation();
+  return (
+    <>
+      <div data-testid="where">{l.pathname}</div>
+      <div data-testid="where-state">{JSON.stringify(l.state)}</div>
+    </>
+  );
+}
+
+function mount(r: HubRow, onPrefs: () => void = () => {}) {
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={["/terminals"]}>
+        <Routes>
+          <Route path="/terminals" element={<><HubRowActions row={r} onPrefs={onPrefs} /><Where /></>} />
+          <Route path="/terminals/:id" element={<Where />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+let clipboard: { writeText: ReturnType<typeof vi.fn> };
+
+beforeEach(() => {
+  localStorage.clear();
+  calls = [];
+  killStatus = 200;
+  launchReply = async () => json(200, { id: "t9" });
+  confirmMock.mockReset();
+  confirmMock.mockResolvedValue(true);
+  clipboard = { writeText: vi.fn(async () => {}) };
+  Object.defineProperty(navigator, "clipboard", { value: clipboard, configurable: true });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (method === "POST" && url === "/api/terms") return launchReply();
+      if (method === "POST") return json(killStatus, killStatus === 200 ? { exit_code: 0 } : { title: "Bad Gateway", detail: "runner down" });
+      return json(200, { terms: [] });
+    }),
+  );
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const openMenu = () => fireEvent.click(screen.getByTestId("hub-actions-menu"));
+
+describe("End and Remove", () => {
+  it("End on a live row asks first, then POSTs kill exactly once", async () => {
+    mount(rowOf(term("a1")));
+    fireEvent.click(screen.getByTestId("kb-term-end"));
+    await waitFor(() => expect(kills()).toHaveLength(1));
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(confirmMock.mock.calls[0][0].title).toBe("End terminal");
+    expect(kills()[0].url).toBe("/api/terms/a1/kill");
+  });
+
+  it("declining the confirm sends nothing", async () => {
+    confirmMock.mockResolvedValue(false);
+    mount(rowOf(term("a1")));
+    fireEvent.click(screen.getByTestId("kb-term-end"));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 30));
+    expect(posts()).toEqual([]);
+  });
+
+  it("Remove on an ended row says it clears the ended entry and exit status, then kills once", async () => {
+    mount(rowOf(term("d1", { pane_dead: true })));
+    expect(screen.getByTestId("kb-term-end").textContent).toBe("Remove");
+    fireEvent.click(screen.getByTestId("kb-term-end"));
+    await waitFor(() => expect(kills()).toHaveLength(1));
+    expect(String(confirmMock.mock.calls[0][0].body)).toMatch(/ended entry.*exit status/);
+  });
+
+  it("a failed kill toasts and leaves the page where it was", async () => {
+    killStatus = 502;
+    const err = vi.spyOn(toast, "err");
+    mount(rowOf(term("a1")));
+    fireEvent.click(screen.getByTestId("kb-term-end"));
+    await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
+    expect(String(err.mock.calls[0][0])).toContain("runner down");
+    expect(screen.getByTestId("where").textContent).toBe("/terminals");
+  });
+});
+
+describe("Duplicate and Restart", () => {
+  it("Duplicate launches the same harness and cwd with NO resume_sid, then lands on the new terminal", async () => {
+    mount(rowOf(term("a1", { harness: "omp", cwd: "/w/beta", session_id: "s-1" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-duplicate"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals/t9"));
+    expect(launches()).toHaveLength(1);
+    expect(launches()[0].body).toEqual({ harness: "omp", cwd: "/w/beta" });
+    expect(JSON.parse(screen.getByTestId("where-state").textContent ?? "null")).toEqual({
+      launched: { id: "t9", harness: "omp" },
+    });
+    expect(kills()).toEqual([]);
+  });
+
+  it("Restart resumes the bound session, lands on the new id, kills the OLD id and moves label and pin", async () => {
+    setLabel("d1", "build");
+    togglePin("d1");
+    mount(rowOf(term("d1", { pane_dead: true, session_id: "s-1", resume_sid: "ignored" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-restart"));
+    await waitFor(() => expect(kills()).toHaveLength(1));
+    expect(launches()[0].body).toEqual({ harness: "claude", cwd: "/w/alpha", resume_sid: "s-1" });
+    expect(kills()[0].url).toBe("/api/terms/d1/kill");
+    expect(confirmMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(loadPrefs().labels.d1).toBeUndefined());
+    const p = loadPrefs();
+    expect(p.labels.t9).toBe("build");
+    expect(p.pins.has("t9")).toBe(true);
+    expect(p.pins.has("d1")).toBe(false);
+  });
+
+  it("Restart is disabled, with the reason, when there is no session to resume", () => {
+    mount(rowOf(term("d1", { pane_dead: true })));
+    openMenu();
+    const b = screen.getByTestId("hub-act-restart") as HTMLButtonElement;
+    expect(b.disabled).toBe(true);
+    expect(b.textContent).toMatch(/session/);
+    fireEvent.click(b);
+    expect(posts()).toEqual([]);
+  });
+
+  it("a live row offers no Restart", () => {
+    mount(rowOf(term("a1", { session_id: "s-1" })));
+    openMenu();
+    expect(screen.queryByTestId("hub-act-restart")).toBeNull();
+  });
+
+  it("at the terminal cap the server's words are shown, nothing is killed, retried or navigated", async () => {
+    launchReply = async () =>
+      json(429, {
+        type: "urn:kb:errors:terminal-cap",
+        title: "Too Many Requests",
+        detail: "terminal limit reached: 2 of 2 live terminals; end one first",
+      });
+    const err = vi.spyOn(toast, "err");
+    mount(rowOf(term("d1", { pane_dead: true, session_id: "s-1" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-restart"));
+    await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
+    expect(String(err.mock.calls[0][0])).toBe(
+      "Terminal limit reached: terminal limit reached: 2 of 2 live terminals; end one first",
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    expect(launches()).toHaveLength(1);
+    expect(kills()).toEqual([]);
+    expect(screen.getByTestId("where").textContent).toBe("/terminals");
+  });
+
+  it("any other launch failure is a plain toast and changes nothing", async () => {
+    launchReply = async () => json(502, { title: "Bad Gateway", detail: "runner down" });
+    const err = vi.spyOn(toast, "err");
+    mount(rowOf(term("a1")));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-duplicate"));
+    await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
+    expect(String(err.mock.calls[0][0])).toBe("could not duplicate: Bad Gateway: runner down");
+    expect(screen.getByTestId("where").textContent).toBe("/terminals");
+    expect(kills()).toEqual([]);
+  });
+
+  it("a double click sends one launch", async () => {
+    let release: () => void = () => {};
+    launchReply = () =>
+      new Promise<Response>((r) => {
+        release = () => r(json(200, { id: "t9" }));
+      });
+    mount(rowOf(term("a1")));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-duplicate"));
+    // The menu closed on pick; reopen it while the launch is in flight.
+    openMenu();
+    const again = screen.getByTestId("hub-act-duplicate") as HTMLButtonElement;
+    expect(again.disabled).toBe(true);
+    fireEvent.click(again);
+    await waitFor(() => expect(launches()).toHaveLength(1));
+    await act(async () => release());
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals/t9"));
+    expect(launches()).toHaveLength(1);
+  });
+});
+
+describe("Copy attach command", () => {
+  it("writes exactly `kb-term attach <id>` and sends no request", async () => {
+    const ok = vi.spyOn(toast, "ok");
+    mount(rowOf(term("ab-12")));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-copy"));
+    await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith("kb-term attach ab-12"));
+    await waitFor(() => expect(ok).toHaveBeenCalledWith("Copied. Run it on the host machine."));
+    expect(calls).toEqual([]);
+  });
+
+  it("a clipboard failure is a toast, not silence", async () => {
+    clipboard.writeText.mockRejectedValue(new Error("denied"));
+    const err = vi.spyOn(toast, "err");
+    mount(rowOf(term("a1")));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-copy"));
+    await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
+    expect(String(err.mock.calls[0][0])).toContain("denied");
+  });
+});
+
+describe("Rename and Pin", () => {
+  it("Rename: Enter saves the label locally and tells the list; empty clears it", async () => {
+    const onPrefs = vi.fn();
+    mount(rowOf(term("a1")), onPrefs);
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    const input = (await screen.findByTestId("hub-rename-input")) as HTMLInputElement;
+    expect(input.maxLength).toBe(40);
+    fireEvent.change(input, { target: { value: "build box" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(loadPrefs().labels.a1).toBe("build box");
+    expect(onPrefs).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("hub-rename-input")).toBeNull();
+    cleanup();
+    mount(rowOf(term("a1")), onPrefs);
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    const again = (await screen.findByTestId("hub-rename-input")) as HTMLInputElement;
+    expect(again.value).toBe("build box");
+    fireEvent.change(again, { target: { value: "" } });
+    fireEvent.keyDown(again, { key: "Enter" });
+    expect(loadPrefs().labels.a1).toBeUndefined();
+  });
+
+  it("Rename: Esc cancels without saving", async () => {
+    mount(rowOf(term("a1")));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    const input = await screen.findByTestId("hub-rename-input");
+    fireEvent.change(input, { target: { value: "nope" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(loadPrefs().labels.a1).toBeUndefined();
+    expect(screen.queryByTestId("hub-rename-input")).toBeNull();
+  });
+
+  it("Pin toggles the browser-local pin, reflects aria-pressed and tells the list", () => {
+    const onPrefs = vi.fn();
+    mount(rowOf(term("a1")), onPrefs);
+    const pin = screen.getByTestId("hub-pin");
+    expect(pin.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(pin);
+    expect(loadPrefs().pins.has("a1")).toBe(true);
+    expect(onPrefs).toHaveBeenCalledTimes(1);
+    cleanup();
+    mount(rowOf(term("a1")), onPrefs);
+    expect(screen.getByTestId("hub-pin").getAttribute("aria-pressed")).toBe("true");
+    expect(posts()).toEqual([]);
+  });
+});
+
+describe("the menu", () => {
+  it("is a menu button; items are menuitems; Esc closes it and returns focus to the button", async () => {
+    mount(rowOf(term("a1")));
+    const btn = screen.getByTestId("hub-actions-menu");
+    expect(btn.getAttribute("aria-haspopup")).toBe("menu");
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(btn);
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+    const items = screen.getAllByRole("menuitem");
+    expect(items.length).toBeGreaterThan(0);
+    await waitFor(() => expect(document.activeElement).toBe(items[0]));
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(btn));
+  });
+
+  it("an outside pointer press closes it", () => {
+    mount(rowOf(term("a1")));
+    openMenu();
+    expect(screen.queryByRole("menu")).not.toBeNull();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+});

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { LiveState } from "../../api/generated/LiveState";
-import { openTermParam } from "../../components/TermList";
+import { openTermParam } from "../../lib/termId";
 import {
   HUB_PATH,
   buildHubUrl,

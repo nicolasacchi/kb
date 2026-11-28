@@ -25,7 +25,7 @@ import { useIdentity } from "../hooks/useArtifactHost";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "@kb/ui/icons";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
-import { openTermParam } from "../components/TermList";
+import { openTermParam } from "../lib/termId";
 import { ContinueInTerminal } from "../components/ContinueInTerminal";
 import { useTerms } from "../terminal/useTerms";
 import { joinHub } from "../terminal/hub/termHub";
