@@ -9,8 +9,18 @@ import { toast } from "../../lib/toast";
 import { terminalOwnsEscape } from "./escape";
 import { CAPTION } from "./planSend";
 import { KeyBar, moreToRight } from "./KeyBar";
-import { byId, maybeById, mkDrive, mount, press, rigFetch, settle, type FetchRig, type Mounted } from "./driveTestkit";
+import { byId, click, maybeById, mkDrive, mount, press, rigFetch, settle, type FetchRig, type Mounted } from "./driveTestkit";
 import type { Drive } from "./driveApi";
+import { DirectInputContext, type DirectInput } from "./directInput";
+import { createDirectLine } from "./directLine";
+import { createStickyMods } from "./stickyMods";
+import { wrap } from "../commands/palette/paletteTestkit";
+
+// CMDSHEET: the sheet's list reads the identity gate; not admitted = the shipped catalogue, no fetch.
+vi.mock("../../hooks/useArtifactHost", async (orig) => ({
+  ...(await orig<typeof import("../../hooks/useArtifactHost")>()),
+  useIdentity: () => ({ terminal_admitted: false }),
+}));
 
 let m: Mounted | null = null;
 let rig: FetchRig;
@@ -30,6 +40,10 @@ afterEach(() => {
 function bar(drive: Drive, onCaption = vi.fn(), onTyped = vi.fn()) {
   m = mount(<KeyBar drive={drive} onCaption={onCaption} onTyped={onTyped} />);
   return { onCaption, onTyped };
+}
+
+function sheetBar(drive: Drive) {
+  m = mount(wrap(<KeyBar drive={drive} onCaption={vi.fn()} onTyped={vi.fn()} />));
 }
 
 const keyBody = (i: number): unknown => rig.calls[i].json?.keys;
@@ -192,54 +206,119 @@ describe("KeyBar", () => {
     });
   });
 
-  describe("(c) the slash menu", () => {
+  describe("(c) the command sheet", () => {
     const slash = (): HTMLElement => byId(m!.host, "kb-drive-key-Slash");
+    const cmds = (): HTMLElement => byId(m!.host, "kb-drive-key-cmds");
+    const sheet = (): HTMLElement | null => maybeById(m!.host, "kb-drive-cmdsheet");
 
-    it("a held / opens the harness's menu; picking an entry pastes it and never enters", async () => {
+    it("the Cmds key toggles the sheet on pointerdown, never takes focus, and keeps the proxy focused", () => {
+      const ta = document.createElement("textarea");
+      document.body.appendChild(ta);
+      ta.focus();
+      sheetBar(mkDrive({ harness: "omp" }));
+      expect(cmds().tabIndex).toBe(-1);
+      expect(cmds().getAttribute("aria-expanded")).toBe("false");
+      expect(press(cmds(), "mousedown").defaultPrevented).toBe(true);
+      expect(sheet()).toBeNull();
+      expect(press(cmds(), "pointerdown").defaultPrevented).toBe(true);
+      expect(sheet()).not.toBeNull();
+      expect(cmds().getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(ta);
+      press(cmds(), "pointerdown");
+      expect(sheet()).toBeNull();
+      expect(document.activeElement).toBe(ta);
+      ta.remove();
+    });
+
+    // BPHONE (b): WCAG 2.5.3 - the accessible name carries the visible label; and a dialog is not a
+    // toolbar item.
+    it("the Cmds accessible name contains its visible text", () => {
+      sheetBar(mkDrive());
+      const name = cmds().getAttribute("aria-label") ?? "";
+      expect((cmds().textContent ?? "").length).toBeGreaterThan(0);
+      expect(name.toLowerCase()).toContain((cmds().textContent ?? "").trim().toLowerCase());
+      expect(name).toBe("Cmds, open commands");
+    });
+
+    it("the open sheet is a sibling of the toolbar, never inside it", () => {
+      sheetBar(mkDrive());
+      press(cmds());
+      const dialog = sheet()!;
+      expect(dialog.getAttribute("role")).toBe("dialog");
+      expect(dialog.closest('[role="toolbar"]')).toBeNull();
+      const bar = byId(m!.host, "kb-drive-keybar");
+      expect(bar.getAttribute("role")).toBe("toolbar");
+      expect(bar.contains(dialog)).toBe(false);
+      expect(dialog.parentElement).toBe(bar.parentElement);
+      expect(dialog.parentElement!.classList.contains("kb-drive__keybar-wrap")).toBe(true);
+    });
+
+    it("the sheet lists the bound harness's catalogue and a tapped row pastes it, never entering", async () => {
+      const ta = document.createElement("textarea");
+      document.body.appendChild(ta);
+      ta.focus();
+      sheetBar(mkDrive({ harness: "omp" }));
+      press(cmds());
+      const rows = [...sheet()!.querySelectorAll('[data-testid="kb-cmdp-row"]')];
+      expect(rows.map((r) => r.querySelector(".kb-cmdp__label")?.textContent)).toContain("/shake");
+      expect(sheet()!.textContent).not.toContain("/help");
+      const shake = rows.find((r) => r.querySelector(".kb-cmdp__label")?.textContent === "/shake") as HTMLElement;
+      expect(press(shake, "mousedown").defaultPrevented).toBe(true);
+      click(shake);
+      await settle();
+      expect(rig.urls()).toEqual(["/api/terms/abcd1234/paste"]);
+      expect(rig.calls[0].json).toEqual({ text: "/shake", viewer: "ws-abc1234567" });
+      expect(sheet()).toBeNull();
+      expect(document.activeElement).toBe(ta);
+      ta.remove();
+    });
+
+    it("the Close button closes the sheet without taking focus", () => {
+      const ta = document.createElement("textarea");
+      document.body.appendChild(ta);
+      ta.focus();
+      sheetBar(mkDrive());
+      press(cmds());
+      const close = byId(m!.host, "kb-drive-cmdsheet-close");
+      expect(press(close, "mousedown").defaultPrevented).toBe(true);
+      expect(press(close).defaultPrevented).toBe(true);
+      expect(sheet()).toBeNull();
+      expect(document.activeElement).toBe(ta);
+      ta.remove();
+    });
+
+    it("a held / opens the same sheet and the hold's release sends no key", async () => {
       vi.useFakeTimers();
-      bar(mkDrive({ harness: "omp" }));
-      expect(maybeById(m!.host, "kb-drive-slashmenu")).toBeNull();
+      sheetBar(mkDrive({ harness: "omp" }));
+      expect(sheet()).toBeNull();
       press(slash(), "pointerdown");
       await act(async () => {
         vi.advanceTimersByTime(449);
       });
-      expect(maybeById(m!.host, "kb-drive-slashmenu")).toBeNull();
+      expect(sheet()).toBeNull();
       await act(async () => {
         vi.advanceTimersByTime(1);
       });
       press(slash(), "pointerup");
-      const menu = byId(m!.host, "kb-drive-slashmenu");
-      expect([...menu.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
-        "/compact",
-        "/shake",
-        "/tree",
-        "Close",
-      ]);
-      press(byId(m!.host, "kb-drive-slash-shake"));
-      await settle();
-      expect(rig.urls()).toEqual(["/api/terms/abcd1234/paste"]);
-      expect(rig.calls[0].json?.text).toBe("/shake");
-      expect(maybeById(m!.host, "kb-drive-slashmenu")).toBeNull();
-      // The hold's release sent no slash key either.
-      expect(rig.calls).toHaveLength(1);
+      expect(sheet()).not.toBeNull();
+      expect(rig.calls).toHaveLength(0);
     });
 
-    it("a tap on / sends the literal Slash key and opens no menu", async () => {
+    it("a tap on / sends the literal Slash key and opens no sheet", async () => {
       vi.useFakeTimers();
-      bar(mkDrive({ harness: "omp" }));
+      sheetBar(mkDrive({ harness: "omp" }));
       press(slash(), "pointerdown");
       press(slash(), "pointerup");
       await settle();
-      expect(maybeById(m!.host, "kb-drive-slashmenu")).toBeNull();
+      expect(sheet()).toBeNull();
       expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys"]);
       expect(keyBody(0)).toEqual(["Slash"]);
     });
 
-    it("a harness with no menu treats / as an immediate key press", async () => {
-      bar(mkDrive({ harness: "codex" }));
-      press(slash(), "pointerdown");
-      await settle();
-      expect(keyBody(0)).toEqual(["Slash"]);
+    it("the old hard-coded slash menu is gone", () => {
+      sheetBar(mkDrive({ harness: "omp" }));
+      press(cmds());
+      expect(maybeById(m!.host, "kb-drive-slashmenu")).toBeNull();
     });
   });
 
@@ -343,5 +422,198 @@ describe("FUTERMPOLISH W6d: the key row that scrolls says so", () => {
       if (cw) Object.defineProperty(HTMLElement.prototype, "clientWidth", cw);
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
     }
+  });
+});
+
+// PHIN2 - the key bar over the proxy's WS path, with the sticky Ctrl.
+describe("KeyBar over the direct-typing WS path (PHIN2)", () => {
+  function directBar(over: Partial<DirectInput> = {}, drive: Drive = mkDrive()) {
+    let clock = 0;
+    const send = vi.fn((_d: string) => true);
+    const line = createDirectLine();
+    line.configure(drive.harness, drive.confirm);
+    const direct: DirectInput = {
+      send,
+      mods: createStickyMods(() => clock),
+      appCursor: () => false,
+      harness: drive.harness,
+      confirm: drive.confirm,
+      line,
+      ...over,
+    };
+    const onTyped = vi.fn();
+    m = mount(
+      wrap(
+        <DirectInputContext.Provider value={direct}>
+          <KeyBar drive={drive} onCaption={vi.fn()} onTyped={onTyped} />
+        </DirectInputContext.Provider>,
+      ),
+    );
+    return { direct, send, onTyped, tick: (ms: number) => (clock += ms) };
+  }
+  const ctrl = (): HTMLElement => byId(m!.host, "kb-drive-key-ctrl");
+  const tap = (name: string) => press(byId(m!.host, `kb-drive-key-${name}`));
+
+  it("a key is its raw bytes on the WS, with no REST call", async () => {
+    const { send, onTyped } = directBar();
+    for (const name of ["Esc", "Tab", "S-Tab", "Up", "BSpace", "C-u"]) tap(name);
+    // `/` is a hold key: a tap is pointerdown then pointerup.
+    press(byId(m!.host, "kb-drive-key-Slash"), "pointerdown");
+    press(byId(m!.host, "kb-drive-key-Slash"), "pointerup");
+    await settle();
+    expect(send.mock.calls.map((c) => c[0])).toEqual(["\x1b", "\t", "\x1b[Z", "\x1b[A", "\x7f", "\x15", "/"]);
+    expect(rig.calls).toHaveLength(0);
+    expect(onTyped).toHaveBeenCalledTimes(7);
+  });
+
+  it("the arrows follow application cursor-keys mode", () => {
+    const { send } = directBar({ appCursor: () => true });
+    tap("Up");
+    tap("Left");
+    expect(send.mock.calls.map((c) => c[0])).toEqual(["\x1bOA", "\x1bOD"]);
+  });
+
+  it("without the context the bar is the REST bar (no Ctrl button)", async () => {
+    bar(mkDrive());
+    expect(maybeById(m!.host, "kb-drive-key-ctrl")).toBeNull();
+    tap("Esc");
+    await settle();
+    expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys"]);
+  });
+
+  it("Ctrl is first in the bar and aria-pressed goes false, true (armed), true (locked), false", () => {
+    const { tick } = directBar();
+    expect(byId(m!.host, "kb-drive-keys").firstElementChild).toBe(ctrl());
+    expect(ctrl().getAttribute("aria-pressed")).toBe("false");
+    expect(ctrl().textContent).toBe("Ctrl");
+    press(ctrl());
+    expect(ctrl().getAttribute("aria-pressed")).toBe("true");
+    expect(ctrl().dataset.mod).toBe("armed");
+    tick(100);
+    press(ctrl());
+    expect(ctrl().getAttribute("aria-pressed")).toBe("true");
+    expect(ctrl().dataset.mod).toBe("locked");
+    expect(ctrl().textContent).toBe("Ctrl lock");
+    press(ctrl());
+    expect(ctrl().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("an armed Ctrl takes the next bar key once: Esc and y go plain, Up becomes Ctrl+Up", () => {
+    const { send } = directBar();
+    press(ctrl());
+    tap("Esc");
+    expect(ctrl().getAttribute("aria-pressed")).toBe("false");
+    press(ctrl());
+    tap("Up");
+    press(ctrl());
+    tap("Right");
+    tap("Right");
+    expect(send.mock.calls.map((c) => c[0])).toEqual(["\x1b", "\x1b[1;5A", "\x1b[1;5C", "\x1b[C"]);
+  });
+
+  it("a key Ctrl does not change consumes the latch and goes plain", () => {
+    const { send } = directBar();
+    press(ctrl());
+    tap("Tab");
+    tap("Tab");
+    expect(send.mock.calls.map((c) => c[0])).toEqual(["\t", "\t"]);
+    expect(ctrl().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("a locked Ctrl keeps applying until tapped off", () => {
+    const { send, tick } = directBar();
+    press(ctrl());
+    tick(100);
+    press(ctrl());
+    tap("Up");
+    tap("Down");
+    expect(send.mock.calls.map((c) => c[0])).toEqual(["\x1b[1;5A", "\x1b[1;5B"]);
+    expect(ctrl().dataset.mod).toBe("locked");
+  });
+
+  it("a refused WS send toasts and sends no REST fallback", async () => {
+    const err = vi.spyOn(toast, "err");
+    directBar({ send: vi.fn(() => false) });
+    tap("Esc");
+    await settle();
+    expect(err).toHaveBeenCalled();
+    expect(rig.calls).toHaveLength(0);
+  });
+
+  it("the Ctrl-C 600 ms hold still works and sends the byte over the WS", async () => {
+    vi.useFakeTimers();
+    const { send } = directBar();
+    const c = (): HTMLElement => byId(m!.host, "kb-drive-key-C-c");
+    press(c(), "pointerdown");
+    press(c(), "pointerup");
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(send).not.toHaveBeenCalled();
+    press(c(), "pointerdown");
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(send.mock.calls.map((x) => x[0])).toEqual(["\x03"]);
+  });
+
+  it("the Left guard still confirms on claude, and declining sends nothing", async () => {
+    const confirm = vi.fn(async () => false);
+    const { send } = directBar({}, mkDrive({ harness: "claude", confirm }));
+    tap("Left");
+    await settle();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    confirm.mockResolvedValueOnce(true);
+    tap("Left");
+    await settle();
+    expect(send.mock.calls.map((x) => x[0])).toEqual(["\x1b[D"]);
+  });
+
+  it("Enter is a CR on the WS; a typed /bg on claude asks first and only a yes sends it", async () => {
+    const confirm = vi.fn(async () => false);
+    const { send, direct } = directBar({}, mkDrive({ harness: "claude", confirm }));
+    tap("Enter");
+    expect(send.mock.calls.map((x) => x[0])).toEqual(["\r"]);
+    expect(rig.calls).toHaveLength(0);
+    send.mockClear();
+    direct.line.feed("/bg");
+    tap("Enter");
+    await settle();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    confirm.mockResolvedValueOnce(true);
+    tap("Enter");
+    await settle();
+    expect(send.mock.calls.map((x) => x[0])).toEqual(["\r"]);
+  });
+
+  it("a bar tap never blurs the focused proxy and is default-prevented", () => {
+    const ta = document.createElement("textarea");
+    document.body.appendChild(ta);
+    ta.focus();
+    directBar();
+    const ev = press(byId(m!.host, "kb-drive-key-Esc"), "pointerdown");
+    expect(ev.defaultPrevented).toBe(true);
+    expect(press(ctrl(), "pointerdown").defaultPrevented).toBe(true);
+    expect(press(ctrl(), "mousedown").defaultPrevented).toBe(true);
+    expect(ctrl().tabIndex).toBe(-1);
+    expect(document.activeElement).toBe(ta);
+    ta.remove();
+  });
+
+  it("direct typing: a sheet entry is still PASTED over REST, never entered", async () => {
+    directBar();
+    press(byId(m!.host, "kb-drive-key-cmds"));
+    const row = [...m!.host.querySelectorAll('[data-testid="kb-cmdp-row"]')].find(
+      (r) => r.querySelector(".kb-cmdp__label")?.textContent === "/compact",
+    ) as HTMLElement;
+    click(row);
+    await settle();
+    // Drive calls only: an unrelated identity read may share the stubbed fetch.
+    const drive = rig.calls.filter((c) => c.url.startsWith("/api/terms/"));
+    expect(drive.map((c) => c.url)).toEqual(["/api/terms/abcd1234/paste"]);
+    expect(drive[0].json).toMatchObject({ text: "/compact" });
+    expect(drive[0].json?.enter).toBeUndefined();
   });
 });

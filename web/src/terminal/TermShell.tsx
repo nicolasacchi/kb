@@ -28,6 +28,8 @@ import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { usePhonePanel } from "../hooks/useIsMobile";
 import { isRailTabId, railTabs, type RailTab, type RailTabId } from "./rail/registry";
 import { TermRailContext, type TermRailContextValue } from "./rail/context";
+import { NeedsYouBanner } from "./needs/NeedsYouBanner";
+import { requestPendingJump } from "./needs/pendingJump";
 import "./rail/registerTabs";
 import "./termShell.css";
 
@@ -123,10 +125,14 @@ function TabSet({
   const refs = useRef<Map<RailTabId, HTMLButtonElement>>(new Map());
   const current = tabs.find((t) => t.id === active) ?? tabs[0];
   const onKey = (e: KeyboardEvent<HTMLDivElement>): void => {
+    // Horizontal tabs: Left/Right/Home/End only (Up/Down stay with the scroller),
+    // and only from a tab itself, never a modifier combo or a nested control.
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if ((e.target as Element).getAttribute?.("role") !== "tab") return;
     const i = tabs.findIndex((t) => t.id === current?.id);
     let n = -1;
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") n = (i + 1) % tabs.length;
-    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") n = (i - 1 + tabs.length) % tabs.length;
+    if (e.key === "ArrowRight") n = (i + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") n = (i - 1 + tabs.length) % tabs.length;
     else if (e.key === "Home") n = 0;
     else if (e.key === "End") n = tabs.length - 1;
     if (n < 0) return;
@@ -138,7 +144,7 @@ function TabSet({
   };
   return (
     <>
-      <div className="kb-termshell__tabs" role="tablist" aria-label="Terminal panels" onKeyDown={onKey}>
+      <div className="kb-termshell__tabs" role="tablist" aria-orientation="horizontal" aria-label="Terminal panels" onKeyDown={onKey}>
         {tabs.map((t) => {
           const on = t.id === current?.id;
           return (
@@ -168,6 +174,7 @@ function TabSet({
           role="tabpanel"
           id={`${idBase}-panel`}
           aria-labelledby={`${idBase}-tab-${current.id}`}
+          tabIndex={0}
           className="kb-termshell__panel"
         >
           {current.node}
@@ -201,6 +208,16 @@ export function TermShell(props: TermShellProps): ReactElement {
     });
   }, []);
   const collapseSheet = useCallback(() => setSheetOpen(false), []);
+  // CONVNEED: open the Conversation tab (rail or sheet) and ask it to focus the pending row.
+  const jumpToPending = useCallback(() => {
+    selectTab("conversation");
+    if (phone) setSheetOpen(true);
+    else {
+      setOpen(true);
+      write(RAIL_OPEN_KEY, "1");
+    }
+    requestPendingJump();
+  }, [phone, selectTab]);
   // CloseWatcher / platform close request: no history entry, no listener while collapsed.
   useCloseRequest(phone && sheetOpen, collapseSheet);
 
@@ -234,6 +251,11 @@ export function TermShell(props: TermShellProps): ReactElement {
               {open ? "Hide panels" : "Show panels"}
             </button>
           )}
+        </div>
+        {/* Phone: the panel's own modal Sheet is portaled to body, above in-flow shell
+            content, so the banner rides a fixed strip at --z-modal (see termShell.css). */}
+        <div className="kb-termshell__needs" data-testid="term-needs-slot">
+          <NeedsYouBanner onJump={jumpToPending} />
         </div>
         <div className="kb-termshell__body">
           <div className="kb-termshell__pane">{props.children}</div>

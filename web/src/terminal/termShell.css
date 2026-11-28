@@ -172,3 +172,32 @@
   overflow: auto;
   min-height: 0;
 }
+
+/* CONVNEED: desktop the slot is a plain block; phone it is a fixed top strip above the modal sheet, never clipped. */
+.kb-termshell__needs {
+  display: block;
+  min-width: 0;
+}
+.kb-termshell[data-kb-term-layout="phone"] .kb-termshell__needs {
+  display: block;
+  position: fixed;
+  top: env(safe-area-inset-top, 0);
+  left: 0;
+  right: 0;
+  z-index: var(--z-modal);
+  max-height: 40dvh;
+  overflow-y: auto;
+}
+.kb-termshell__needs:empty,
+.kb-termshell[data-kb-term-layout="phone"] .kb-termshell__needs:empty {
+  display: none;
+}
+
+/* BA11Y — a visible focus ring on the rail's own controls, both themes. */
+.kb-termshell__tab:focus-visible,
+.kb-termshell__toggle:focus-visible,
+.kb-termshell__handle:focus-visible,
+.kb-termshell__panel:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
