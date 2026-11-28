@@ -6,12 +6,12 @@
 // Sheet; a body-level popover would sit behind it).
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useTerms } from "../useTerms";
 import { loadPrefs } from "../hub/termPrefs";
-import { buildHubUrl } from "../hub/termHub";
+import { buildHubUrl, switchNavOptions } from "../hub/termHub";
 import { useTermAttention } from "../notify/attention";
 import { buildSwitcher, type SwitcherRow } from "./switcherModel";
 import { chordOf, nextId, nextNeedsId } from "./switcherKeys";
@@ -28,6 +28,7 @@ export default function TermSwitcher({ currentId }: { currentId: string }): Reac
 
 function Switcher({ currentId }: { currentId: string }): ReactElement {
   const navigate = useNavigate();
+  const loc = useLocation();
   const { terms, isLoading, isError } = useTerms();
   const { rows: live } = useLiveSessions();
   const marks = useTermAttention();
@@ -54,7 +55,7 @@ function Switcher({ currentId }: { currentId: string }): ReactElement {
     currentId,
     go: (id) => {
       setOpen(false);
-      void navigate(buildHubUrl({ id }));
+      void navigate(buildHubUrl({ id }), switchNavOptions(loc.state));
     },
   };
 

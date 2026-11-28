@@ -331,6 +331,8 @@ describe("New session (HUBHOST)", () => {
     expect(posts()).toHaveLength(1);
     expect(posts()[0].body).toMatchObject({ cwd: "/tmp/x" });
     expect(JSON.parse(screen.getByTestId("where-state").textContent!)).toEqual({
+      fromHub: true,
+      depth: 1,
       launched: { id: "t9", harness: (posts()[0].body as { harness: string }).harness },
     });
     expect(spy).toHaveBeenCalledWith({ queryKey: ["terms"] });
@@ -479,5 +481,39 @@ describe("/terminals attention marks (HUBSWITCH)", () => {
     expect(within(row("b")).getByTestId("mark-finished").textContent).toContain("finished");
     expect(within(row("b")).queryByTestId("mark-asks")).toBeNull();
     expect(within(row("c")).queryByTestId("attention-marks")).toBeNull();
+  });
+});
+
+describe("/terminals phone seams (HUBPHONE)", () => {
+  it("each row wraps its End button in the named actions slot", () => {
+    m.terms = { terms: [term("a"), term("b", { cwd: "/w/two" })], isLoading: false, isError: false };
+    mount();
+    const items = screen.getAllByTestId("hub-item");
+    expect(items).toHaveLength(2);
+    for (const item of items) {
+      const slot = item.querySelector('[data-slot="hub-row-actions"]') as HTMLElement;
+      expect(slot).toBeTruthy();
+      expect(slot.classList.contains("kb-hub__actions")).toBe(true);
+      expect(slot.querySelector(".kb-hub__end")).toBeTruthy();
+      expect(item.querySelector('[data-testid="hub-row"]')?.contains(slot)).toBe(false);
+    }
+  });
+
+  it("New session is present in the loading, error and empty states, and in the list", () => {
+    m.terms = { terms: [], isLoading: true, isError: false };
+    mount();
+    expect(screen.getByTestId("hub-new")).toBeTruthy();
+    cleanup();
+    m.terms = { terms: [], isLoading: false, isError: true };
+    mount();
+    expect(screen.getByTestId("hub-new")).toBeTruthy();
+    cleanup();
+    m.terms = { terms: [], isLoading: false, isError: false };
+    mount();
+    expect(screen.getByTestId("hub-new")).toBeTruthy();
+    cleanup();
+    m.terms = { terms: [term("a")], isLoading: false, isError: false };
+    mount();
+    expect(screen.getAllByTestId("hub-new")).toHaveLength(1);
   });
 });

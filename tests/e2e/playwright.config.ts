@@ -20,7 +20,7 @@ const TERMINAL_STACK = process.env.KB_E2E_TERMINAL === "1";
 const STACK_SPEC = /spa-terminal-stack\.spec\.ts/;
 
 // T17 - the phone terminal spec runs on the phone projects only.
-const PHONE_SPEC = /spa-terminal-phone\.spec\.ts/;
+const PHONE_SPEC = /spa-terminal(s-hub)?-phone\.spec\.ts/;
 
 // v0.44 F1 -- when KB_WITNESS_DIR is set (CI), ALSO write Playwright's JSON
 // report there. scripts/ci/witness.py decides the lane from that file
