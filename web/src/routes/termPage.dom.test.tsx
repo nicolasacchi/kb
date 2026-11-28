@@ -199,3 +199,40 @@ describe("/terminals/:id", () => {
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/sessions"));
   });
 });
+
+describe("/terminals/:id phone Back to the hub (HUBPHONE)", () => {
+  const phoneMedia = () =>
+    vi.stubGlobal(
+      "matchMedia",
+      (q: string) =>
+        ({ matches: true, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }) as unknown as MediaQueryList,
+    );
+  function mountEntries(entries: string[], index: number) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={entries} initialIndex={index}>
+          <Routes>
+            <Route path="/terminals/:id" element={<TermPageRoute />} />
+            <Route path="*" element={<Where />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("phone: Close pops the entry the row pushed instead of pushing or replacing another", async () => {
+    phoneMedia();
+    mountEntries(["/terminals?needs=1", "/terminals/t1"], 1);
+    fireEvent.click(await screen.findByTestId("mock-panel-close"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+  });
+
+  it("phone: a cold deep link has nothing to pop, so Close replaces it with the hub (never /sessions)", async () => {
+    phoneMedia();
+    listRows = [{ ...ROW, session_id: "s-9" }];
+    mountEntries(["/terminals/t1"], 0);
+    fireEvent.click(await screen.findByTestId("mock-panel-close"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+  });
+});

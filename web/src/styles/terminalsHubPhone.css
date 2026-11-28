@@ -1,0 +1,94 @@
+/* HUBPHONE - the Terminals hub on a phone. Tokens only. Imported by
+ * routes/terminalsPage.tsx after terminalsHub.css, so these rules win on equal
+ * specificity. Desktop markup and rules are untouched: everything list-shaped
+ * lives in the phone media block; the launch-sheet footer rules are scoped to
+ * #kb-launch-sheet, which only the phone branch renders. */
+
+@media (max-width: 860px) {
+  /* One column; the page itself never scrolls sideways. The bottom padding
+   * keeps the last row clear of the fixed New session bar. */
+  .kb-hub {
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+    padding-bottom: calc(var(--touch-min) + var(--pad-3) * 2 + env(safe-area-inset-bottom, 0px));
+  }
+  .kb-hub__list,
+  .kb-hub__item {
+    min-width: 0;
+  }
+  .kb-hub__row {
+    min-height: var(--touch-min);
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  .kb-hub__tier {
+    min-width: 4.5em;
+  }
+  .kb-hub__meta {
+    max-width: 100%;
+  }
+
+  /* HUBACT seam: the row's action slot. Today it holds End; this rule gives it
+   * a 44 px target and nothing more. */
+  .kb-hub__actions {
+    display: flex;
+    flex: none;
+    align-items: stretch;
+    gap: var(--pad-2);
+    min-height: var(--touch-min);
+  }
+  .kb-hub__end {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+
+  /* Filters: ONE single-line strip that scrolls sideways inside itself. */
+  .kb-hub__filters {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    margin: 0 calc(var(--pad-3) * -1);
+    padding: 0 var(--pad-3);
+    min-width: 0;
+  }
+  .kb-hub__filters::-webkit-scrollbar {
+    display: none;
+  }
+  .kb-hub__chip {
+    flex: none;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-3);
+    white-space: nowrap;
+  }
+
+  /* New session: a bar fixed to the bottom edge, present in every state of the
+   * page (it lives in the header, which every state renders). The Sheet's
+   * scrim and drawer sit above it, so the launch sheet covers the bar. */
+  .kb-hub__new {
+    position: fixed;
+    left: var(--pad-3);
+    right: var(--pad-3);
+    bottom: max(var(--pad-3), env(safe-area-inset-bottom, 0px));
+    z-index: var(--z-float);
+    box-sizing: border-box;
+    width: auto;
+    margin-left: 0;
+    min-height: var(--touch-min);
+    box-shadow: var(--shadow);
+  }
+}
+
+/* The launch sheet's footer (Review / Launch / Back / Cancel) sticks to the
+ * bottom of the sheet's scroller, so a tall form (many resume rows, a long
+ * directory) scrolls ABOVE it and the confirm button is never below the fold. */
+#kb-launch-sheet .kb-launch__actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: var(--pad-2) 0 max(var(--pad-2), env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--rule);
+  background: var(--bg-panel);
+}

@@ -119,6 +119,9 @@ export default function TermPageRoute(): ReactElement {
     />
   );
   const close = (): void => {
+    // HUBPHONE: on a phone the panel's close is the hub's Back: pop the entry the row pushed
+    // (one history entry), or replace a cold deep link with the hub.
+    if (narrow) return void (location.key !== "default" ? navigate(-1) : navigate(buildHubUrl({}), { replace: true }));
     void navigate(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : "/sessions", { replace: true });
   };
 
