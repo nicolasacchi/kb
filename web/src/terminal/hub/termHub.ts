@@ -56,7 +56,7 @@ export interface HubPrefs {
 
 export const HUB_PATH = "/terminals";
 
-// Same grammar as `openTermParam` in components/TermList.tsx (a test pins the
+// Same grammar as `openTermParam` in lib/termId.ts (a test pins the
 // two against each other); kept local so this module imports no component.
 const TERM_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const RESUME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;

@@ -377,3 +377,101 @@ test.describe("HUBSWITCH switcher column", () => {
     await expect(page.locator('[data-testid="hub-switch-toggle"]')).toHaveCount(0);
   });
 });
+
+// HUBACT — row actions on /terminals. The daemon is stubbed at the route layer
+// (list, launch, kill) so an ended row and the terminal cap can be produced
+// without a harness: this pins the browser wiring, the real routes are covered
+// by the terminal stack specs. CHROMIUM desktop only.
+test.describe("HUBACT hub row actions", () => {
+  const LIVE = "t-live";
+  const DEAD = "t-dead";
+  const sid = (id: string) => (id === DEAD ? "s-dead" : "s-live");
+
+  async function stub(page: Page, opts: { cap: boolean }) {
+    const terms = [row(LIVE, { session_id: sid(LIVE) }), row(DEAD, { pane_dead: true, session_id: sid(DEAD) })];
+    const kills: string[] = [];
+    const launches: unknown[] = [];
+    await page.route("**/api/terms", async (route) => {
+      const req = route.request();
+      if (req.method() === "GET") {
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ terms }) });
+      }
+      launches.push(req.postDataJSON());
+      if (opts.cap) {
+        return route.fulfill({
+          status: 429,
+          contentType: "application/problem+json",
+          body: JSON.stringify({
+            type: "urn:kb:errors:terminal-cap",
+            title: "Too Many Requests",
+            detail: "terminal limit reached: 1 of 1 live terminals; end one first",
+          }),
+        });
+      }
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: "t-new" }) });
+    });
+    await page.route("**/api/terms/*/kill", async (route) => {
+      const id = route.request().url().split("/").slice(-2)[0];
+      kills.push(id);
+      const i = terms.findIndex((t) => t.id === id);
+      if (i >= 0) terms.splice(i, 1);
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ exit_code: null }) });
+    });
+    return { kills, launches };
+  }
+
+  test("Remove an ended row asks first and the row leaves the Ended group", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    const s = await stub(page, { cap: false });
+    await page.goto(`${BASE}/terminals`);
+    const ended = page.locator('[data-testid="hub-ended"]');
+    await expect(ended).toBeVisible({ timeout: 20_000 });
+    expect(await ended.evaluate((d) => (d as HTMLDetailsElement).open)).toBe(false);
+    await ended.locator("summary").click();
+    const item = ended.locator(`[data-testid="hub-item"][data-term="${DEAD}"]`);
+    await item.locator('[data-testid="kb-term-end"]').click();
+    await page.locator(".confirm__cancel").click();
+    await page.waitForTimeout(300);
+    expect(s.kills).toEqual([]);
+    await item.locator('[data-testid="kb-term-end"]').click();
+    await page.locator(".confirm__go").click();
+    await expect(page.locator('[data-testid="hub-ended"]')).toHaveCount(0, { timeout: 15_000 });
+    expect(s.kills).toEqual([DEAD]);
+    await expect(page.locator(`[data-testid="hub-item"][data-term="${LIVE}"]`)).toBeVisible();
+  });
+
+  test("Restart at the terminal cap shows the cap toast and changes nothing", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    const s = await stub(page, { cap: true });
+    await page.goto(`${BASE}/terminals`);
+    const ended = page.locator('[data-testid="hub-ended"]');
+    await ended.locator("summary").click({ timeout: 20_000 });
+    const item = ended.locator(`[data-testid="hub-item"][data-term="${DEAD}"]`);
+    await item.locator('[data-testid="hub-actions-menu"]').click();
+    await item.locator('[data-testid="hub-act-restart"]').click();
+    await expect(page.getByText(/Terminal limit reached: terminal limit reached/)).toBeVisible({ timeout: 15_000 });
+    expect(s.launches).toEqual([{ harness: "omp", cwd: "/synthetic", resume_sid: "s-dead" }]);
+    expect(s.kills).toEqual([]);
+    await expect(page).toHaveURL(/\/terminals$/);
+    await expect(item).toBeVisible();
+  });
+
+  test("Duplicate lands on the new terminal; Copy attach command writes text only", async ({ page, context }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    const s = await stub(page, { cap: false });
+    await page.goto(`${BASE}/terminals`);
+    const item = page.locator(`[data-testid="hub-live"] [data-testid="hub-item"][data-term="${LIVE}"]`);
+    await item.locator('[data-testid="hub-actions-menu"]').click({ timeout: 20_000 });
+    await item.locator('[data-testid="hub-act-copy"]').click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`kb-term attach ${LIVE}`);
+    expect(s.launches).toEqual([]);
+    await item.locator('[data-testid="hub-actions-menu"]').click();
+    await item.locator('[data-testid="hub-act-duplicate"]').click();
+    await expect(page).toHaveURL(/\/terminals\/t-new$/, { timeout: 15_000 });
+    expect(s.launches).toEqual([{ harness: "omp", cwd: "/synthetic" }]);
+  });
+});

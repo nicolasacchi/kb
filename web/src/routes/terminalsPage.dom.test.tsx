@@ -14,7 +14,9 @@ const m = vi.hoisted(() => ({
   terms: { terms: [] as unknown[], isLoading: false, isError: false },
   live: { rows: [] as unknown[], loading: false },
 }));
-const confirmMock = vi.hoisted(() => vi.fn(async () => false));
+const confirmMock = vi.hoisted(() =>
+  vi.fn<(o: { title: string; body: unknown; confirmLabel?: string }) => Promise<boolean>>(async () => false),
+);
 vi.mock("../components/ConfirmProvider", () => ({
   useConfirm: () => confirmMock,
   useConfirmOptional: () => confirmMock,
@@ -25,6 +27,8 @@ vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => m.live }));
 vi.mock("../hooks/useNowTick", () => ({ useNowTick: () => 1_000_000_000_000 }));
 
 import TerminalsPageRoute from "./terminalsPage";
+import { toast } from "../lib/toast";
+import { loadPrefs, setLabel } from "../terminal/hub/termPrefs";
 import { __resetMarks, setMarks } from "../terminal/notify/attention";
 
 const term = (id: string, o: Partial<TermRow> = {}): TermRow => ({
@@ -92,6 +96,7 @@ const ids = () => screen.queryAllByTestId("hub-row").map((r) => r.getAttribute("
 type Call = { method: string; url: string; body: unknown };
 let calls: Call[];
 let details: Record<string, { status: number; body: unknown }>;
+let killFail: Set<string>;
 const posts = () => calls.filter((c) => c.method === "POST");
 
 beforeAll(() => {
@@ -105,6 +110,7 @@ beforeAll(() => {
 beforeEach(() => {
   calls = [];
   details = {};
+  killFail = new Set();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string | URL, init?: RequestInit) => {
@@ -113,6 +119,7 @@ beforeEach(() => {
       calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null });
       const json = (status: number, body: unknown) =>
         new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+      if (method === "POST" && killFail.has(url)) return json(502, { title: "Bad Gateway", detail: "runner down" });
       if (method === "POST") return json(200, { id: "t9" });
       const d = /^\/api\/sessions\/([^/?]+)$/.exec(url);
       if (d) {
@@ -479,5 +486,148 @@ describe("/terminals attention marks (HUBSWITCH)", () => {
     expect(within(row("b")).getByTestId("mark-finished").textContent).toContain("finished");
     expect(within(row("b")).queryByTestId("mark-asks")).toBeNull();
     expect(within(row("c")).queryByTestId("attention-marks")).toBeNull();
+  });
+});
+
+describe("/terminals row actions (HUBACT)", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    confirmMock.mockReset();
+    confirmMock.mockResolvedValue(false);
+  });
+  const kills = () => posts().filter((c) => c.url.endsWith("/kill")).map((c) => c.url);
+  const endedFixture = () => ({
+    isLoading: false,
+    isError: false,
+    terms: [
+      term("live1", { started_unix: 300 }),
+      term("dead1", { pane_dead: true, started_unix: 200 }),
+      term("dead2", { pane_dead: true, started_unix: 100 }),
+      term("gone1", { stale: true, started_unix: 50 }),
+    ],
+  });
+
+  it("the Ended group is collapsed by default and holds dead and stale rows only", () => {
+    m.terms = endedFixture();
+    mount();
+    const ended = screen.getByTestId("hub-ended") as HTMLDetailsElement;
+    expect(ended.open).toBe(false);
+    expect(within(ended).getAllByTestId("hub-row").map((r) => r.getAttribute("data-term"))).toEqual([
+      "dead1",
+      "dead2",
+      "gone1",
+    ]);
+    expect(within(screen.getByTestId("hub-live")).getAllByTestId("hub-row")).toHaveLength(1);
+    expect(ended.querySelector("summary")?.textContent).toContain("Ended (3)");
+  });
+
+  it("Clear ended asks ONCE, then kills exactly the ended ids and never the live one", async () => {
+    m.terms = endedFixture();
+    confirmMock.mockResolvedValue(true);
+    const ok = vi.spyOn(toast, "ok");
+    mount();
+    fireEvent.click(screen.getByTestId("hub-clear-ended"));
+    await waitFor(() => expect(kills()).toHaveLength(3));
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "Remove 3 ended terminals" });
+    expect(kills()).toEqual(["/api/terms/dead1/kill", "/api/terms/dead2/kill", "/api/terms/gone1/kill"]);
+    await waitFor(() => expect(ok).toHaveBeenCalledWith("Removed 3 of 3"));
+    // the click on the summary button did not toggle the group
+    expect((screen.getByTestId("hub-ended") as HTMLDetailsElement).open).toBe(false);
+  });
+
+  it("Clear ended continues past a failure and names it", async () => {
+    m.terms = endedFixture();
+    confirmMock.mockResolvedValue(true);
+    killFail.add("/api/terms/dead1/kill");
+    const err = vi.spyOn(toast, "err");
+    mount();
+    fireEvent.click(screen.getByTestId("hub-clear-ended"));
+    await waitFor(() => expect(kills()).toHaveLength(3));
+    await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
+    expect(String(err.mock.calls[0][0])).toBe("Removed 2 of 3; could not remove dead1");
+  });
+
+  it("Clear ended declined sends nothing; it is absent when nothing has ended", async () => {
+    m.terms = endedFixture();
+    mount();
+    fireEvent.click(screen.getByTestId("hub-clear-ended"));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(posts()).toEqual([]);
+    cleanup();
+    m.terms = { isLoading: false, isError: false, terms: [term("live1")] };
+    mount();
+    expect(screen.queryByTestId("hub-clear-ended")).toBeNull();
+  });
+
+  it("Clear ended counts only the rows of the current filter", async () => {
+    m.terms = {
+      isLoading: false,
+      isError: false,
+      terms: [
+        term("dead1", { pane_dead: true, cwd: "/w/alpha" }),
+        term("dead2", { pane_dead: true, cwd: "/w/beta" }),
+      ],
+    };
+    confirmMock.mockResolvedValue(true);
+    mount("/terminals?project=beta");
+    fireEvent.click(screen.getByTestId("hub-clear-ended"));
+    await waitFor(() => expect(kills()).toHaveLength(1));
+    expect(kills()).toEqual(["/api/terms/dead2/kill"]);
+  });
+
+  it("pin and rename persist and reorder the list without a reload", () => {
+    m.terms = {
+      isLoading: false,
+      isError: false,
+      terms: [term("old", { started_unix: 100 }), term("new", { started_unix: 200 })],
+    };
+    mount();
+    expect(ids()).toEqual(["new", "old"]);
+    fireEvent.click(within(screen.getAllByTestId("hub-item")[1]).getByTestId("hub-pin"));
+    expect(ids()).toEqual(["old", "new"]);
+    expect(screen.getAllByTestId("hub-row")[0].getAttribute("data-tier")).toBe("pinned");
+    expect(loadPrefs().pins.has("old")).toBe(true);
+    const item = screen.getAllByTestId("hub-item")[0];
+    fireEvent.click(within(item).getByTestId("hub-actions-menu"));
+    fireEvent.click(within(item).getByTestId("hub-act-rename"));
+    const input = within(item).getByTestId("hub-rename-input");
+    fireEvent.change(input, { target: { value: "build box" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(within(screen.getAllByTestId("hub-item")[0]).getByText("build box")).toBeTruthy();
+    expect(loadPrefs().labels.old).toBe("build box");
+    expect(screen.getByTestId("hub-prefs-note").textContent).toMatch(/this browser/);
+  });
+
+  it("a storage event from another tab re-reads the prefs", () => {
+    m.terms = {
+      isLoading: false,
+      isError: false,
+      terms: [term("old", { started_unix: 100 }), term("new", { started_unix: 200 })],
+    };
+    mount();
+    setLabel("old", "from tab two");
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "kb-term-labels" }));
+    });
+    expect(screen.getByText("from tab two")).toBeTruthy();
+  });
+
+  it("prunes labels of gone terminals after a successful load, never on an error or an empty list", () => {
+    setLabel("gone", "stale label");
+    setLabel("a", "kept");
+    m.terms = { isLoading: false, isError: true, terms: [term("a")] };
+    mount();
+    expect(loadPrefs().labels.gone).toBe("stale label");
+    cleanup();
+    m.terms = { isLoading: false, isError: false, terms: [] };
+    mount();
+    expect(loadPrefs().labels.gone).toBe("stale label");
+    cleanup();
+    m.terms = { isLoading: false, isError: false, terms: [term("a")] };
+    mount();
+    expect(loadPrefs().labels.gone).toBeUndefined();
+    expect(loadPrefs().labels.a).toBe("kept");
   });
 });

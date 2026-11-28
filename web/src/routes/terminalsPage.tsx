@@ -6,21 +6,29 @@
 // the LaunchDialog; `?launch=1&resume=<sid>` OPENS it prefilled (a GET never
 // launches, the operator confirms) and the two params are stripped at once.
 // The dialog is mounted above every state of the page (loading, error, empty).
-// The switcher column, actions and labels/pins UI belong to later units.
+// HUBACT: every row carries HubRowActions (pin, End/Remove, restart, duplicate,
+// rename, copy attach command); labels and pins are browser-local (termPrefs)
+// and re-read on change and on a `storage` event. Ended rows (pane dead or
+// holder gone) stay in the collapsed Ended group until removed, with one
+// confirmed "Clear ended".
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { useNowTick } from "../hooks/useNowTick";
 import { relativeAge } from "../lib/time";
+import { toast } from "../lib/toast";
+import { killTerm } from "../api/terms";
 import { isLaunchHarness } from "../lib/termLaunch";
 import { useTerms } from "../terminal/useTerms";
 import { LaunchDialog } from "../terminal/hub/LaunchDialog";
-import { EndTerminalButton } from "../components/TermControls";
-import { loadPrefs } from "../terminal/hub/termPrefs";
+import { useConfirm } from "../components/ConfirmProvider";
+import { LABELS_KEY, PINS_KEY, loadPrefs, prunePrefs } from "../terminal/hub/termPrefs";
+import { HubRowActions } from "../terminal/hub/HubRowActions";
+import { isEndedRow } from "../terminal/hub/hubActions";
 import { AttentionMarks } from "../terminal/hub/AttentionMarks";
 import {
   buildHubUrl,
@@ -42,7 +50,7 @@ const TIER_LABEL: Record<HubTier, string> = {
   ended: "ended",
 };
 
-function HubItem({ row, now, onEnded }: { row: HubRow; now: number; onEnded: () => void }): ReactElement {
+function HubItem({ row, now, onPrefs }: { row: HubRow; now: number; onPrefs: () => void }): ReactElement {
   const { term, live, tier } = row;
   const since = tier === "needs" ? row.needsSince : term.started_unix;
   const age = relativeAge(since, now);
@@ -68,25 +76,34 @@ function HubItem({ row, now, onEnded }: { row: HubRow; now: number; onEnded: () 
         </span>
         <span className="kb-hub__age">{age}</span>
       </Link>
-      {/* End (Remove for a dead/stale row) stays reachable from the hub now that
-          /sessions no longer lists terminals; HUBACT owns the full action set. */}
-      <EndTerminalButton
-        className="kb-hub__end"
-        onEnded={onEnded}
-        target={{ termId: term.id, harness: term.harness, cwd: term.cwd, stale: term.stale || term.pane_dead }}
-      />
+      <HubRowActions row={row} onPrefs={onPrefs} />
     </li>
   );
 }
 
 function HubList(): ReactElement {
   const { terms, isLoading, isError } = useTerms();
+  const confirm = useConfirm();
   const live = useLiveSessions();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const loc = useLocation();
   const now = useNowTick();
-  const prefs = useMemo(() => loadPrefs(), []);
+  // Labels and pins live in this browser (termPrefs); `prefsRev` re-reads them
+  // after an action here or a change from another tab.
+  const [prefsRev, setPrefsRev] = useState(0);
+  const bumpPrefs = useCallback(() => setPrefsRev((n) => n + 1), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const prefs = useMemo(() => loadPrefs(), [prefsRev]);
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === LABELS_KEY || e.key === PINS_KEY) bumpPrefs();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [bumpPrefs]);
+  const fetching = useIsFetching({ queryKey: ["terms"] });
+  const [clearing, setClearing] = useState(false);
   const { filter } = useMemo(() => parseHubUrl(loc.pathname, loc.search), [loc.pathname, loc.search]);
 
   // Deep link, consumed ONCE: latch `launch`/`resume` from the URL we mounted
@@ -142,7 +159,14 @@ function HubList(): ReactElement {
   }, []);
 
   const all = useMemo(() => joinHub(terms, live.rows, prefs), [terms, live.rows, prefs]);
-  const { rows, endedStart } = useMemo(() => orderHub(filterHub(all, filter)), [all, filter]);
+  const { rows } = useMemo(() => orderHub(filterHub(all, filter)), [all, filter]);
+  // Drop labels/pins of terminals that are gone, but only from a SUCCESSFUL,
+  // settled, non-empty list: one failed or in-flight read must never wipe them.
+  const idKey = useMemo(() => terms.map((t) => t.id).join(","), [terms]);
+  useEffect(() => {
+    if (isLoading || isError || fetching > 0 || idKey === "") return;
+    prunePrefs(idKey.split(","));
+  }, [idKey, isLoading, isError, fetching]);
   const needsCount = useMemo(() => all.filter((r) => r.tier === "needs").length, [all]);
   const options = useMemo(() => hubFilterOptions(all), [all]);
 
@@ -170,8 +194,35 @@ function HubList(): ReactElement {
   }
 
   const filtered = filter.project !== null || filter.harness !== null || filter.needs;
-  const liveRows = rows.slice(0, endedStart);
-  const endedRows = rows.slice(endedStart);
+  const liveRows = rows.filter((r) => !isEndedRow(r));
+  const endedRows = rows.filter(isEndedRow);
+  const clearEnded = async (): Promise<void> => {
+    if (clearing || endedRows.length === 0) return;
+    const targets = endedRows.map((r) => r.term.id);
+    const n = targets.length;
+    setClearing(true);
+    try {
+      const ok = await confirm({
+        title: `Remove ${n} ended terminal${n === 1 ? "" : "s"}`,
+        body: "This clears the ended entries and their exit statuses from the list. Running terminals are not touched.",
+        confirmLabel: "Remove",
+      });
+      if (!ok) return;
+      const failed: string[] = [];
+      for (const id of targets) {
+        try {
+          await killTerm(id);
+        } catch {
+          failed.push(id);
+        }
+      }
+      refresh();
+      if (failed.length === 0) toast.ok(`Removed ${n} of ${n}`);
+      else toast.err(`Removed ${n - failed.length} of ${n}; could not remove ${failed.join(", ")}`);
+    } finally {
+      setClearing(false);
+    }
+  };
   const chip = (label: string, to: string, on: boolean, extra = ""): ReactElement => (
     <Link
       key={label + to}
@@ -228,19 +279,37 @@ function HubList(): ReactElement {
         <>
           <ul className="kb-hub__list" data-testid="hub-live">
             {liveRows.map((r) => (
-              <HubItem key={r.term.id} row={r} now={now} onEnded={refresh} />
+              <HubItem key={r.term.id} row={r} now={now} onPrefs={bumpPrefs} />
             ))}
           </ul>
           {endedRows.length > 0 && (
             <details className="kb-hub__ended" data-testid="hub-ended">
-              <summary>Ended ({endedRows.length})</summary>
+              <summary>
+                Ended ({endedRows.length})
+                <button
+                  type="button"
+                  className="kb-hub__clear"
+                  data-testid="hub-clear-ended"
+                  disabled={clearing}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void clearEnded();
+                  }}
+                >
+                  Clear ended
+                </button>
+              </summary>
               <ul className="kb-hub__list">
                 {endedRows.map((r) => (
-                  <HubItem key={r.term.id} row={r} now={now} onEnded={refresh} />
+                  <HubItem key={r.term.id} row={r} now={now} onPrefs={bumpPrefs} />
                 ))}
               </ul>
             </details>
           )}
+          <p className="kb-hub__note" data-testid="hub-prefs-note">
+            Labels and pins stay in this browser.
+          </p>
         </>
       )}
       </>
