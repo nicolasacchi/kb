@@ -175,7 +175,7 @@ describe("ConversationRail", () => {
     mockFetch(200);
     mount(undefined);
     expect(screen.getByText("No session linked yet")).toBeTruthy();
-    expect(screen.getByText(/links on the first harness beat/)).toBeTruthy();
+    expect(screen.getByText(/once the harness reports in/)).toBeTruthy();
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -292,7 +292,8 @@ describe("ConversationRail", () => {
     mockFetch(200);
     mount("sid-1");
     await screen.findAllByTestId("conv-row");
-    expect(screen.getAllByTestId("conv-save-queue")).toHaveLength(3);
+    // The project comes from the session card then the detail: it lands a tick after the rows.
+    await waitFor(() => expect(screen.getAllByTestId("conv-save-queue")).toHaveLength(3));
   });
 });
 

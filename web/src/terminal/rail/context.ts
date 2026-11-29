@@ -10,6 +10,10 @@ export interface TermRailContextValue {
   harness: string;
   /** The terminal's bound session id; absent until the first harness beat links it. */
   sid?: string;
+  /** True when `sid` is only the server's cwd guess (`session_hint`): read-only, always captioned. */
+  presumed?: boolean;
+  /** The terminal's own working directory: the project source when nothing is verified. */
+  cwd?: string;
   /** Select a registered rail tab by id (TermShell owns selection and persists it). Absent outside a shell. */
   selectTab?: (id: RailTabId) => void;
 }

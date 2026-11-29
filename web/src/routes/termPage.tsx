@@ -13,6 +13,8 @@ import { openTermParam } from "../lib/termId";
 import { TerminalControls, cwdBase } from "../components/TermControls";
 import { TermShell } from "../terminal/TermShell";
 import { useTerms } from "../terminal/useTerms";
+import { resolveBinding } from "../terminal/binding";
+import { BindingChip } from "../terminal/BindingChip";
 import { buildHubUrl, fromHubState, hubDepth, switchNavOptions } from "../terminal/hub/termHub";
 import { takeFirstPrompt } from "../terminal/hub/firstPromptStash";
 import { HubFrame } from "../terminal/hub/HubFrame";
@@ -117,7 +119,10 @@ export default function TermPageRoute(): ReactElement {
     return notFound("Terminal not found");
   }
 
-  const sessionId = row?.session_id ?? undefined;
+  // BINDFIX: `b.sid` may be the server's cwd guess (`b.presumed`): it feeds READS only. Navigation
+  // keeps the verified id.
+  const b = resolveBinding(row);
+  const sessionId = b.presumed ? undefined : b.sid;
   const controls = (
     <TerminalControls
       target={{ termId, harness, cwd: row?.cwd, stale: row?.stale === true }}
@@ -139,17 +144,18 @@ export default function TermPageRoute(): ReactElement {
 
   return (
     <HubFrame termId={termId}>
-      <TermShell key={termId} termId={termId} harness={harness} sid={sessionId} header={narrow ? undefined : controls}>
+      <TermShell key={termId} termId={termId} harness={harness} sid={b.sid} presumed={b.presumed} cwd={b.cwd} header={narrow ? undefined : controls}>
         <Suspense fallback={<StateCard kind="loading" title="Loading terminal" reason={harness} />}>
           <TerminalPanel
             termId={termId}
-            sid={sessionId ?? ""}
+            sid={b.sid ?? ""}
             harness={harness}
             initialInput={first?.id === termId ? first.text : undefined}
             onClose={close}
             headerExtra={narrow ? controls : undefined}
             headerActions={
               <>
+                {b.presumed ? <BindingChip /> : null}
                 {phonePanel ? null : <CommandsButton termId={termId} harness={harness} />}
                 <TermSwitcher currentId={termId} />
               </>
