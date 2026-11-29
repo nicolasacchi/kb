@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import WaitingChip from "../components/chrome/WaitingChip";
 import { LIVE_SESSIONS_KEY } from "./useLiveSessions";
-import { resetAttentionForTest, useDocumentTitle } from "./useDocumentTitle";
+import { resetAttentionForTest, setAttentionCount, setExtraAttention, useDocumentTitle } from "./useDocumentTitle";
 import { fetchLiveStatus, type LiveStatusRow } from "../api/sessions";
 
 vi.mock("../api/sessions", async (importOriginal) => {
@@ -91,5 +91,38 @@ describe("attention badge", () => {
     await waitFor(() => expect(clearAppBadge).toHaveBeenCalledTimes(1));
     expect(document.title).toBe("kb");
     expect(setAppBadge).not.toHaveBeenCalled();
+  });
+});
+
+// NOTIFYWIRE - the finished-unseen count is additive to the blocked count.
+describe("extra attention", () => {
+  it("sums with the blocked count in the title and the badge, and each side clears alone", () => {
+    setAttentionCount(2);
+    setExtraAttention(1);
+    expect(document.title).toBe("(3) kb");
+    expect(setAppBadge).toHaveBeenLastCalledWith(3);
+    setAttentionCount(0);
+    expect(document.title).toBe("(1) kb");
+    expect(setAppBadge).toHaveBeenLastCalledWith(1);
+    setExtraAttention(0);
+    expect(document.title).toBe("kb");
+    expect(clearAppBadge).toHaveBeenCalled();
+  });
+  it("extra alone before the first blocked count shows in the title; a zero never clears the badge early", () => {
+    setExtraAttention(0);
+    expect(clearAppBadge).not.toHaveBeenCalled();
+    setExtraAttention(2);
+    expect(document.title).toBe("(2) kb");
+    expect(setAppBadge).toHaveBeenLastCalledWith(2);
+  });
+  it("resetAttentionForTest resets extra too, and a throwing badge API is contained", () => {
+    setExtraAttention(4);
+    resetAttentionForTest();
+    setAttentionCount(0);
+    expect(document.title).toBe("kb");
+    setAppBadge.mockImplementationOnce(() => {
+      throw new Error("sync");
+    });
+    expect(() => setAttentionCount(1)).not.toThrow();
   });
 });
