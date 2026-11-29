@@ -82,6 +82,9 @@
   .kb-hubact__input {
     min-height: 44px;
   }
+  .kb-hubact__btn {
+    min-width: 44px;
+  }
 }
 
 /* Clear ended sits in the Ended group's summary row; the note is a caption. */

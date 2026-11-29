@@ -29,6 +29,11 @@
   writing-mode: vertical-rl;
   opacity: 0.85;
 }
+/* The tab's own column already gives the shell its left gutter; the shell's
+   side padding next to it shrinks so a wide grid keeps its room. */
+.kb-hubframe[data-open="0"]:not([data-phone="1"]) .kb-termshell {
+  padding-left: var(--pad-1);
+}
 .kb-hubframe__side {
   position: sticky;
   top: 0;
