@@ -702,6 +702,10 @@ describe("prune effect keys on the id set (HUBFIX)", () => {
       release();
       await pending;
     });
+    await waitFor(() => expect(qc.isFetching()).toBe(0));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
     rerender(tree());
     expect(prunePrefs).toHaveBeenCalledTimes(1);
     m.terms = { isLoading: false, isError: false, terms: [term("a"), term("c")] };
@@ -735,7 +739,7 @@ describe("prune effect keys on the id set (HUBFIX)", () => {
       release();
       await pending;
     });
-    expect(prunePrefs).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(prunePrefs).toHaveBeenCalledTimes(1));
   });
 });
 

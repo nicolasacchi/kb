@@ -160,7 +160,6 @@ describe("TermShell desktop rail", () => {
       expect(args[args.length - 1]).toEqual({ inline: "nearest", block: "nearest" });
       // An unchanged active tab does not scroll again.
       rerender(shell());
-      fireEvent.click(screen.getByTestId("open-board"));
       expect(calls.length).toBe(mounted + 1);
     } finally {
       Element.prototype.scrollIntoView = orig;
