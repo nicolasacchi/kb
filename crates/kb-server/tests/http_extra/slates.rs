@@ -1604,7 +1604,7 @@ async fn the_board_card_who_carries_the_full_session_id_only_when_known() {
     let client = reqwest::Client::new();
     let sid = "8f2a1111-2222-4333-8444-555566667777";
     assert_eq!(
-        post(&client, addr, "orchard", body("take", "mine", Some(sid)))
+        post(&client, addr, "orchard", body("now", "mine", Some(sid)))
             .await
             .0,
         201
@@ -1615,7 +1615,7 @@ async fn the_board_card_who_carries_the_full_session_id_only_when_known() {
     assert_eq!(post(&client, addr, "orchard", human).await.0, 201);
 
     let board = get_json(&client, addr, "/api/slates/orchard?view=board").await;
-    let take = &board["sections"]["take"][0];
+    let take = &board["sections"]["now"][0];
     assert_eq!(take["who"]["session_id"], sid, "{take}");
     assert_eq!(take["who"]["session_short"], "8f2a", "{take}");
     let idea = &board["sections"]["found_idea"][0];

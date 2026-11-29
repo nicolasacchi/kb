@@ -3909,12 +3909,21 @@ mod tests {
     #[test]
     fn who_carries_the_full_session_id_last_and_only_when_known() {
         let sid = "8f2a1111-2222-4333-8444-555566667777";
-        let with = stored(1, Kind::Take, "x", 5, prov("claude", Some(sid), Origin::Agent));
+        let with = stored(
+            1,
+            Kind::Take,
+            "x",
+            5,
+            prov("claude", Some(sid), Origin::Agent),
+        );
         let w = who_of(&with);
         assert_eq!(w.session_id.as_deref(), Some(sid));
         assert_eq!(w.session_short, "8f2a");
         let json = serde_json::to_string(&w).unwrap();
-        assert!(json.ends_with(&format!(r#","session_id":"{sid}"}}"#)), "{json}");
+        assert!(
+            json.ends_with(&format!(r#","session_id":"{sid}"}}"#)),
+            "{json}"
+        );
 
         let without = stored(2, Kind::Take, "x", 5, prov("spa", None, Origin::Human));
         let w2 = who_of(&without);
@@ -3927,7 +3936,8 @@ mod tests {
     /// BOARDID: a `Who` serialised before the field existed still reads.
     #[test]
     fn who_without_session_id_deserialises_to_none() {
-        let old = r#"{"origin":"agent","harness":"claude","session_short":"8f2a","tag":"claude/8f2a"}"#;
+        let old =
+            r#"{"origin":"agent","harness":"claude","session_short":"8f2a","tag":"claude/8f2a"}"#;
         let w: Who = serde_json::from_str(old).unwrap();
         assert_eq!(w.session_id, None);
         assert_eq!(serde_json::to_string(&w).unwrap(), old);
@@ -3936,7 +3946,13 @@ mod tests {
     /// BOARDID: the ledger line itself is untouched (`Who` is wire-only).
     #[test]
     fn ledger_post_json_has_no_who() {
-        let p = stored(1, Kind::Take, "x", 5, prov("claude", Some("8f2a1111"), Origin::Agent));
+        let p = stored(
+            1,
+            Kind::Take,
+            "x",
+            5,
+            prov("claude", Some("8f2a1111"), Origin::Agent),
+        );
         let json = serde_json::to_string(&p).unwrap();
         assert!(!json.contains("\"who\""), "{json}");
         assert!(json.contains(r#""session_id":"8f2a1111""#), "{json}");
