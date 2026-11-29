@@ -24,7 +24,42 @@ interface Seen {
   flags: Array<Record<string, unknown>>;
 }
 
-async function mockDaemon(page: Page, opts: { ingestStatus?: number; openFlag?: boolean } = {}): Promise<Seen> {
+// A BINDFIX-era terminal: bound to a captured session AND carrying its own cwd, whose folder
+// name is what the composer reads the project from. Registered after installFakeTerminal so it
+// wins over the fixture's `/synthetic` cwd.
+async function bindTerminal(page: Page, cwd: string): Promise<void> {
+  await page.route("**/api/terms", (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill(
+      json({
+        terms: [
+          {
+            id: TERM_ID,
+            harness: "omp",
+            cwd,
+            started_unix: 1760000000,
+            resume_sid: null,
+            pane_pid: 1,
+            cols: 120,
+            rows: 40,
+            bracket_paste_flag: false,
+            pane_dead: false,
+            exit_code: null,
+            grid_owner: null,
+            conf_version: 1,
+            anchor_pid: null,
+            stale: false,
+            session_id: SID,
+            state: "working",
+            blocked: false,
+          },
+        ],
+      }),
+    );
+  });
+}
+
+async function mockDaemon(page: Page, opts: { ingestStatus?: number; openFlag?: boolean; slug?: string } = {}): Promise<Seen> {
   const seen: Seen = { remember: [], flags: [] };
   const kb = (name: string, memory_scope: string | null) => ({
     name, path: `/x/${name}`, doc_count: 1, last_index_at: null, memory_scope,
@@ -32,7 +67,7 @@ async function mockDaemon(page: Page, opts: { ingestStatus?: number; openFlag?: 
   });
   await page.route(/\/api\/kbs(\?.*)?$/, (r) => r.fulfill(json([kb("memory", "global"), kb("proj", null)])));
   await page.route(new RegExp(`/api/sessions/${SID}(\\?.*)?$`), (r) =>
-    r.fulfill(json({ project_key: "-w-proj", first_user_prompt: "do the thing" })),
+    r.fulfill(json({ project_key: `-w-${opts.slug ?? "proj"}`, project_slug: opts.slug ?? "proj", first_user_prompt: "do the thing" })),
   );
   await page.route(new RegExp(`/api/sessions/${SID}/recalls`), (r) =>
     r.fulfill(json({ recalls: [{ kb: "mem", id: "a", title: "ranked memory", source_relative: "m/a.html", used: false, pos: 2 }] })),
@@ -67,42 +102,53 @@ for (const phone of [false, true]) {
   test.describe(`KNOWACT Knowledge actions (${phone ? "phone 390x844" : "desktop"})`, () => {
     test.use(phone ? { viewport: { width: 390, height: 844 } } : {});
 
-    test("Remember posts a session-linked, project-linked memory and clears the draft", async ({ page }) => {
-      await installFakeTerminal(page, { total: 300, seedLines: 100 });
-      await admit(page);
-      const seen = await mockDaemon(page);
-      await openKnowledge(page, phone);
-      await expect(page.locator('[data-testid="kn-remember-target"]')).toHaveText("Will save to memory, linked to proj");
-      const save = page.locator('[data-testid="kn-remember-save"]');
-      await expect(save).toBeDisabled();
-      await page.locator('[data-testid="kn-remember-text"]').fill("a durable fact");
-      await page.locator('[data-testid="kn-remember-summary"]').fill("fact summary");
-      await expect(save).toBeEnabled();
-      if (phone) {
-        for (const id of ["kn-remember-save", "kn-remember-summary"]) {
-          expect((await page.locator(`[data-testid="${id}"]`).boundingBox())?.height ?? 0, id).toBeGreaterThanOrEqual(44);
+    for (const c of [
+      { name: "project-linked", cwd: "/w/proj", target: "Will save to memory, linked to proj", linked: ["proj"], global: false },
+      { name: "plain global (explicit acknowledgement)", cwd: "/w/elsewhere", target: "Will save to memory (global, visible in every project)", linked: [], global: true },
+    ]) {
+      test(`Remember posts a session-linked ${c.name} memory and clears the draft`, async ({ page }) => {
+        await installFakeTerminal(page, { total: 300, seedLines: 100 });
+        await admit(page);
+        await bindTerminal(page, c.cwd);
+        const seen = await mockDaemon(page, { slug: c.cwd.split("/").pop() });
+        await openKnowledge(page, phone);
+        await expect(page.locator('[data-testid="kn-remember-target"]')).toHaveText(c.target);
+        const save = page.locator('[data-testid="kn-remember-save"]');
+        await expect(save).toBeDisabled();
+        await page.locator('[data-testid="kn-remember-text"]').fill("a durable fact");
+        await page.locator('[data-testid="kn-remember-summary"]').fill("fact summary");
+        if (c.global) {
+          await expect(save).toBeDisabled();
+          await page.locator('[data-testid="kn-remember-global-ack"]').check();
         }
-        for (const id of ["kn-remember-text", "kn-remember-summary"]) {
-          const fs = await page.locator(`[data-testid="${id}"]`).evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
-          expect(fs, id).toBeGreaterThanOrEqual(16);
+        await expect(save).toBeEnabled();
+        if (phone) {
+          for (const id of ["kn-remember-save", "kn-remember-summary"]) {
+            expect((await page.locator(`[data-testid="${id}"]`).boundingBox())?.height ?? 0, id).toBeGreaterThanOrEqual(44);
+          }
+          for (const id of ["kn-remember-text", "kn-remember-summary"]) {
+            const fs = await page.locator(`[data-testid="${id}"]`).evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
+            expect(fs, id).toBeGreaterThanOrEqual(16);
+          }
         }
-      }
-      await save.click();
-      await expect.poll(() => seen.remember.length).toBe(1);
-      expect(seen.remember[0]).toMatchObject({
-        body: "a durable fact",
-        summary: "fact summary",
-        session_id: SID,
-        linked_kbs: ["proj"],
-        global: false,
-        author: "you",
+        await save.click();
+        await expect.poll(() => seen.remember.length).toBe(1);
+        expect(seen.remember[0]).toMatchObject({
+          body: "a durable fact",
+          summary: "fact summary",
+          session_id: SID,
+          linked_kbs: c.linked,
+          global: c.global,
+          author: "you",
+        });
+        await expect(page.locator('[data-testid="kn-remember-text"]')).toHaveValue("");
       });
-      await expect(page.locator('[data-testid="kn-remember-text"]')).toHaveValue("");
-    });
+    }
 
     test("a refused Remember shows the error and keeps the draft", async ({ page }) => {
       await installFakeTerminal(page, { total: 300, seedLines: 100 });
       await admit(page);
+      await bindTerminal(page, "/w/proj");
       const seen = await mockDaemon(page, { ingestStatus: 500 });
       await openKnowledge(page, phone);
       await expect(page.locator('[data-testid="kn-remember-target"]')).toBeVisible();

@@ -5,10 +5,10 @@
 
 import { useId, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { StateCard } from "@kb/ui/StateCard";
 import { useKbs } from "../../../hooks/useKbs";
 import { toast } from "../../../lib/toast";
 import { useTermRail } from "../context";
+import { useTermProject } from "../../useTermProject";
 import {
   SUMMARY_MAX,
   rememberBody,
@@ -16,7 +16,6 @@ import {
   resolveProjectSlug,
   resolveRememberTarget,
 } from "./knowledgeWrite";
-import { useKnowledgeDetail } from "./useKnowledge";
 
 const KBS_KEY = ["kbs"] as const;
 
@@ -26,24 +25,28 @@ export function RememberLane({ sid: boundSid }: { sid: string | undefined }): Re
   // server's cwd-hint GUESS: it must never be written into a permanent memory
   // nor drive a lookup, so a presumed terminal is treated as unbound (cwd
   // already supplies the project).
-  const { cwd, presumed } = useTermRail() as unknown as { cwd?: string; presumed?: boolean };
+  const { cwd, presumed } = useTermRail();
   const sid = presumed ? undefined : boundSid;
+  const tp = useTermProject();
   const kbsQ = useKbs();
-  const detail = useKnowledgeDetail(sid);
   const [ackGlobal, setAckGlobal] = useState(false);
   const [text, setText] = useState("");
   const [summary, setSummary] = useState("");
   const [busy, setBusy] = useState(false);
   const uid = useId();
 
-  const awaitingProject = !cwd && !!sid && detail.isPending;
-  const projectKey = detail.data?.kind === "ok" ? detail.data.data.project_key : undefined;
+  // Any answer other than a kb list is "not usable yet" (never a throw).
+  const kbs = Array.isArray(kbsQ.data) ? kbsQ.data : null;
+  // The project: the bound session's slug when verified, else the terminal's own cwd (never the
+  // guessed session). A capture-pending or unbound terminal therefore works from cwd alone.
+  const projectHint = tp.project ?? cwd;
+  const awaitingProject = tp.loading && !tp.project && !cwd;
   const target = useMemo(() => {
-    if (!kbsQ.data) return null;
-    const p = resolveProjectSlug({ cwd, projectKey, kbs: kbsQ.data });
+    if (!kbs) return null;
+    const p = resolveProjectSlug({ cwd: projectHint, kbs });
     if (p.kind === "unknown") return { kind: "none" as const, reason: p.reason };
-    return resolveRememberTarget(kbsQ.data, p.slug);
-  }, [kbsQ.data, cwd, projectKey]);
+    return resolveRememberTarget(kbs, p.slug);
+  }, [kbs, projectHint]);
 
   const valid = text.trim() !== "" && summary.trim() !== "";
   // A plain global memory is recallable from EVERY project; the slug comes from
@@ -77,23 +80,32 @@ export function RememberLane({ sid: boundSid }: { sid: string | undefined }): Re
     }
   };
 
+  // Quiet text states, never a StateCard: a failed target list is not a red error in this tab.
   let state: ReactElement | null = null;
   if (kbsQ.isError) {
     state = (
       <div data-testid="kn-state-remember-error" className="kb-knowrail__state">
-        <StateCard
-          kind="degraded"
-          size="inline"
-          title="Could not load memory targets"
-          reason={kbsQ.error instanceof Error ? kbsQ.error.message : undefined}
-          actions={[{ label: "Retry", key: "retry", onClick: () => void qc.invalidateQueries({ queryKey: KBS_KEY }) }]}
-        />
+        <p className="kb-knowrail__fresh">Memory targets are unavailable</p>
+        <button
+          type="button"
+          className="kb-knowrail__btn"
+          data-testid="kn-remember-reload"
+          onClick={() => void qc.invalidateQueries({ queryKey: KBS_KEY })}
+        >
+          Reload targets
+        </button>
       </div>
     );
   } else if (kbsQ.isPending || awaitingProject) {
     state = (
       <div data-testid="kn-state-remember-loading" className="kb-knowrail__state">
-        <StateCard kind="loading" size="inline" title="Loading targets" />
+        <p className="kb-knowrail__fresh">Loading targets</p>
+      </div>
+    );
+  } else if (!kbs) {
+    state = (
+      <div data-testid="kn-state-remember-error" className="kb-knowrail__state">
+        <p className="kb-knowrail__fresh">Memory targets are unavailable</p>
       </div>
     );
   }

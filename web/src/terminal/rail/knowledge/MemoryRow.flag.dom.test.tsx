@@ -8,6 +8,7 @@ const toastInfo = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: toastOk, info: toastInfo } }));
 
 import { MemoryRow } from "./MemoryRow";
+import { useFlagStore } from "./flagStore";
 
 const EVIL = "<img src=x onerror=alert(1)>";
 const json = (body: unknown, status = 200) =>
@@ -67,9 +68,11 @@ describe("MemoryRow Flag", () => {
     expect(flagPosts()[0].url).toBe("/api/kb/mem/review/m1/comments");
     expect(JSON.parse(String(flagPosts()[0].init?.body))).toEqual({ body: "[kb-flag] no longer true", anchor: { kind: "file" }, author: "you" });
     expect(screen.queryByTestId("kn-flag-form")).toBeNull();
-    // Focus lands on the (still mounted, aria-disabled) Flag control, never <body>.
+    // Focus lands on the "Flagged" chip (programmatically focusable), never <body>.
+    const chip = screen.getByTestId("kn-flagged");
+    expect(chip.getAttribute("tabindex")).toBe("-1");
+    await waitFor(() => expect(document.activeElement).toBe(chip));
     const btn = screen.getByTestId("kn-flag");
-    expect(document.activeElement).toBe(btn);
     expect(btn.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(btn);
     expect(screen.queryByTestId("kn-flag-form")).toBeNull();
@@ -125,6 +128,28 @@ describe("MemoryRow Flag", () => {
     fireEvent.change(reason(), { target: { value: "outdated" } });
     fireEvent.submit(screen.getByTestId("kn-flag-form"));
     await waitFor(() => expect(flagPosts()).toHaveLength(1));
+  });
+
+  it("the flagged state follows the memory across rows and survives a remount", async () => {
+    function Two({ flip }: { flip: boolean }) {
+      const flags = useFlagStore();
+      const rows = flip ? ["b", "a"] : ["a", "b"];
+      return (
+        <ul>
+          {rows.map((k) => (
+            <MemoryRow key={k} row={row({ id: "m1", title: k })} flags={flags} />
+          ))}
+        </ul>
+      );
+    }
+    const { rerender } = render(<Two flip={false} />);
+    // Both rows are the SAME memory (mem/m1), as when it sits in two lanes.
+    fireEvent.click(screen.getAllByTestId("kn-flag")[0]);
+    fireEvent.change(reason(), { target: { value: "stale" } });
+    fireEvent.click(submit());
+    await waitFor(() => expect(screen.getAllByTestId("kn-flagged")).toHaveLength(2));
+    rerender(<Two flip={true} />);
+    expect(screen.getAllByTestId("kn-flagged")).toHaveLength(2);
   });
 
   it("a row with no kb or id gets no Flag", () => {

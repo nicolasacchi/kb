@@ -1,18 +1,19 @@
 // RAILKNOW — one memory row (injected, written or a search hit). Every string
 // is a React text node: titles and summaries are memory text, never markup.
 
-import { useRef, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import { useConfirmOptional } from "../../../components/ConfirmProvider";
 import { toast } from "../../../lib/toast";
 import { DriveError, sendText } from "../../phone/driveApi";
 import { useTermRail } from "../context";
 import { FlagForm } from "./FlagForm";
+import { flagKey, useFlagStore, type FlagStore } from "./flagStore";
 import { KnowledgeWriteError, flagMemory } from "./knowledgeWrite";
 import { flattenRef, openHref, rankLabel, rowTitle, type MemoryRowData } from "./knowledgeRows";
 
 const NEVER_CONFIRM = async (): Promise<boolean> => false;
 
-export function MemoryRow({ row }: { row: MemoryRowData }): ReactElement {
+export function MemoryRow({ row, flags }: { row: MemoryRowData; flags?: FlagStore }): ReactElement {
   const { termId, harness } = useTermRail();
   const realConfirm = useConfirmOptional();
   const confirm = realConfirm ?? NEVER_CONFIRM;
@@ -20,8 +21,21 @@ export function MemoryRow({ row }: { row: MemoryRowData }): ReactElement {
   const href = openHref(row);
   const title = rowTitle(row);
   const [flagOpen, setFlagOpen] = useState(false);
-  const [flagged, setFlagged] = useState(false);
+  // The tab's shared store when given (so every lane agrees); a private one otherwise.
+  const own = useFlagStore();
+  const store = flags ?? own;
+  const key = flagKey(row.kb, row.id);
+  const flagged = store.has(key);
+  const [focusChip, setFocusChip] = useState(false);
   const flagBtn = useRef<HTMLButtonElement>(null);
+  const chip = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    // After a successful flag the form (and its focused input) is gone: land on the chip.
+    if (focusChip && flagged) {
+      chip.current?.focus();
+      setFocusChip(false);
+    }
+  }, [focusChip, flagged]);
   const canFlag = row.kb !== "" && row.id !== "";
 
   const closeFlag = (): void => {
@@ -29,18 +43,21 @@ export function MemoryRow({ row }: { row: MemoryRowData }): ReactElement {
     // The form unmounts; hand focus back to the control that opened it.
     flagBtn.current?.focus();
   };
+  const flaggedDone = (): void => {
+    store.add(key);
+    setFlagOpen(false);
+    setFocusChip(true);
+  };
   const onFlag = async (reason: string): Promise<boolean> => {
     try {
       await flagMemory(row.kb, row.id, reason);
-      setFlagged(true);
       toast.ok("Memory flagged");
-      closeFlag();
+      flaggedDone();
       return true;
     } catch (e) {
       if (e instanceof KnowledgeWriteError && e.code === "already-flagged") {
-        setFlagged(true);
         toast.info("Already flagged");
-        closeFlag();
+        flaggedDone();
         return true;
       }
       toast.err(e instanceof Error ? e.message : "Could not flag the memory");
@@ -73,7 +90,7 @@ export function MemoryRow({ row }: { row: MemoryRowData }): ReactElement {
           </span>
         ) : null}
         {flagged ? (
-          <span className="kb-knowrail__chip" data-testid="kn-flagged">
+          <span ref={chip} tabIndex={-1} className="kb-knowrail__chip" data-testid="kn-flagged">
             Flagged
           </span>
         ) : null}

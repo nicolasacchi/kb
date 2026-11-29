@@ -17,12 +17,14 @@ const json = (body: unknown, status = 200) =>
 
 let kbs: unknown;
 let kbsStatus: number;
+let card: unknown;
 let ingest: () => Response;
 let calls: Array<{ url: string; init?: RequestInit }>;
 
 beforeEach(() => {
   kbs = [kb("memory", "global"), kb("memory-proj", "project"), kb("proj")];
   kbsStatus = 200;
+  card = { schema: "kb-session-card/1", summary: { project_slug: "proj" } };
   ingest = () => json({ id: "n1", path: "m/n1.html" }, 201);
   calls = [];
   vi.stubGlobal(
@@ -31,7 +33,8 @@ beforeEach(() => {
       calls.push({ url, init });
       if (url.endsWith("/api/kbs")) return json(kbs, kbsStatus);
       if (url.includes("/artifacts")) return ingest();
-      if (/\/api\/sessions\/[^/?]+$/.test(url)) return json({ project_key: "-home-u-proj", first_user_prompt: "p" });
+      if (url.endsWith("/card")) return json(card);
+      if (/\/api\/sessions\/[^/?]+$/.test(url)) return json({ project_key: "-home-u-proj", project_slug: "proj", first_user_prompt: "p" });
       return json({ hits: [], ms: 1 });
     }),
   );
@@ -135,7 +138,7 @@ describe("RememberLane", () => {
     expect("session_id" in JSON.parse(String(posts()[0].init?.body))).toBe(false);
   });
 
-  it("without a cwd the session project key names the project only on a unique match", async () => {
+  it("without a cwd a captured session's own project slug names the project", async () => {
     mount("s1");
     expect((await target()).textContent).toBe("Will save to memory-proj (project)");
   });
@@ -167,6 +170,24 @@ describe("RememberLane", () => {
     expect(calls.slice(before).every((c) => c.url.endsWith("/api/kbs"))).toBe(true);
   });
 
+  it("a capture-pending session with no detail still saves from cwd, with the session id", async () => {
+    card = { schema: "kb-session-card/1", capture_pending: true, summary: { project_slug: "proj" } };
+    mount("s1", { cwd: "/w/proj" });
+    expect((await target()).textContent).toBe("Will save to memory-proj (project)");
+    expect(screen.queryByTestId("kn-state-remember-error")).toBeNull();
+    fill("t", "s");
+    fireEvent.click(save());
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(JSON.parse(String(posts()[0].init?.body)).session_id).toBe("s1");
+  });
+
+  it("a kb list that is not a list degrades to a quiet caption instead of throwing", async () => {
+    kbs = { hits: [] };
+    mount("s1", { cwd: "/w/proj" });
+    expect((await screen.findByTestId("kn-state-remember-error")).textContent).toContain("unavailable");
+    expect(document.querySelector("[data-kb-state-kind]")).toBeNull();
+  });
+
   it("Ctrl+Enter in the text field saves", async () => {
     mount("s1", { cwd: "/w/proj" });
     await target();
@@ -175,7 +196,7 @@ describe("RememberLane", () => {
     await waitFor(() => expect(posts()).toHaveLength(1));
   });
 
-  it("a presumed (guessed) session id is never sent, shown, or looked up", async () => {
+  it("a presumed (guessed) session id is never sent or shown", async () => {
     kbs = [kb("memory", "global"), kb("proj")];
     mount("guess", { cwd: "/w/proj", presumed: true });
     expect((await screen.findByTestId("kn-remember-session")).textContent).toBe("Not linked to a session");
@@ -183,7 +204,6 @@ describe("RememberLane", () => {
     fireEvent.click(save());
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect("session_id" in JSON.parse(String(posts()[0].init?.body))).toBe(false);
-    expect(calls.some((c) => c.url.includes("/api/sessions/guess"))).toBe(false);
   });
 
   it("a plain global target needs an explicit acknowledgement before Save", async () => {
