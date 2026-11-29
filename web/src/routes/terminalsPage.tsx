@@ -169,8 +169,12 @@ function HubList(): ReactElement {
   // Drop labels/pins of terminals that are gone, but only from a SUCCESSFUL,
   // settled, non-empty list: one failed or in-flight read must never wipe them.
   const idKey = useMemo(() => terms.map((t) => t.id).join(","), [terms]);
+  // Once per id-set change: a fetching 0/1/0 flip over the same ids must not re-prune.
+  const lastPruned = useRef<string | null>(null);
   useEffect(() => {
     if (isLoading || isError || fetching > 0 || idKey === "") return;
+    if (lastPruned.current === idKey) return;
+    lastPruned.current = idKey;
     prunePrefs(idKey.split(","));
   }, [idKey, isLoading, isError, fetching]);
   const needsCount = useMemo(() => all.filter((r) => r.tier === "needs").length, [all]);

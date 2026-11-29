@@ -81,6 +81,10 @@ describe("rowActions", () => {
   it("attach text is exactly `kb-term attach <id>`", () => {
     expect(rowActions(row({ id: "ab-12" })).attachText).toBe("kb-term attach ab-12");
   });
+
+  it.each(["a;rm -rf x", "A1", "a b", "a".repeat(33), ""])("attach text refuses the non-plain id %j", (id) => {
+    expect(rowActions(row({ id })).attachText).toBeNull();
+  });
 });
 
 describe("problemDetail", () => {

@@ -219,6 +219,8 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
             role="menuitem"
             className="kb-hubact__item"
             data-testid="hub-act-copy"
+            disabled={acts.attachText === null}
+            title={acts.attachText === null ? "This terminal id is not a plain token" : undefined}
             onClick={pick(ctl.copyAttach)}
           >
             Copy attach command

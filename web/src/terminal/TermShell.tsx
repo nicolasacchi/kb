@@ -127,7 +127,8 @@ function TabSet({
   const current = tabs.find((t) => t.id === active) ?? tabs[0];
   const currentId = current?.id;
   // The strip is one scrolling line: keep the selected tab inside it (nearest = no
-  // movement when it is already visible, and never a page scroll).
+  // movement when it is already visible). scrollIntoView may still scroll any scrollable
+  // ancestor to reveal the tab, not only the strip, so this is minimal movement, not containment.
   useEffect(() => {
     if (currentId) refs.current.get(currentId)?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
   }, [currentId]);

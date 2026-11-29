@@ -132,6 +132,43 @@ describe("TermShell desktop rail", () => {
     expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("board");
   });
 
+  it("scrolls the selected tab into view (nearest) when the active tab changes, and not otherwise", () => {
+    const calls: Element[] = [];
+    const args: unknown[] = [];
+    // jsdom has no scrollIntoView: define it, and DELETE it afterwards (never leave an own undefined).
+    const had = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollIntoView");
+    const orig = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, a?: boolean | ScrollIntoViewOptions) {
+      calls.push(this);
+      args.push(a);
+    };
+    try {
+      function Opener() {
+        const { selectTab } = useTermRail();
+        return (
+          <button type="button" data-testid="open-board" onClick={() => selectTab?.("board")}>
+            go
+          </button>
+        );
+      }
+      registerRailTab({ id: "now", label: "Now", node: <Opener /> });
+      registerRailTab({ id: "board", label: "Board", node: <div /> });
+      window.localStorage.setItem(RAIL_TAB_KEY, "now");
+      const { rerender } = render(shell());
+      const mounted = calls.length;
+      fireEvent.click(screen.getByTestId("open-board"));
+      expect(calls.length).toBe(mounted + 1);
+      expect(calls[calls.length - 1]).toBe(screen.getByTestId("term-tab-board"));
+      expect(args[args.length - 1]).toEqual({ inline: "nearest", block: "nearest" });
+      // An unchanged active tab does not scroll again.
+      rerender(shell());
+      expect(calls.length).toBe(mounted + 1);
+    } finally {
+      if (had) Element.prototype.scrollIntoView = orig;
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
   it("a registered tab replaces its placeholder", () => {
     registerRailTab({ id: "files", label: "Files", badge: 2, node: <div data-testid="real-files" /> });
     render(shell());

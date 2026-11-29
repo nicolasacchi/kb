@@ -12,7 +12,7 @@ export interface AttnRow {
   blocked: boolean;
   /** The pane is dead: ended terminals never notify. */
   ended: boolean;
-  /** Scrubbed live title (or fallback) and project basename only. */
+  /** The operator's own label, else the scrubbed live title, else the fallback; project basename only. */
   title: string;
   project: string;
 }

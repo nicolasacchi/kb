@@ -84,7 +84,7 @@ export function buildSwitcher(
   if (rest.length > 0) groups.push({ key: "everywhere", label: GROUP_LABEL.everywhere, rows: rest });
   return {
     groups,
-    flat: groups.flatMap((g) => g.rows),
+    flat: groups.flatMap((grp) => grp.rows),
     count: rows.length,
     needs: rows.filter((r) => r.tier === "needs").length,
   };
