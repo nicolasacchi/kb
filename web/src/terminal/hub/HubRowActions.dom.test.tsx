@@ -343,3 +343,70 @@ describe("the menu", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 });
+
+// D4 (BSNAP VISFIX): at the phone width the row shows ONE actions button and Pin /
+// End / Remove live in its menu, through the same handlers and the same confirm flow.
+describe("phone width: one actions button", () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      "matchMedia",
+      (q: string) =>
+        ({ matches: true, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }) as unknown as MediaQueryList,
+    );
+  });
+
+  it("renders no direct Pin or End button, only the Actions button", () => {
+    mount(rowOf(term("a1")));
+    expect(screen.queryByTestId("hub-pin")).toBeNull();
+    expect(screen.queryByTestId("kb-term-end")).toBeNull();
+    expect(screen.getByTestId("hub-actions-menu")).toBeTruthy();
+  });
+
+  it("End is a menuitem; it asks first, then POSTs kill exactly once", async () => {
+    mount(rowOf(term("a1")));
+    openMenu();
+    const end = screen.getByTestId("kb-term-end");
+    expect(end.getAttribute("role")).toBe("menuitem");
+    expect(end.textContent).toBe("End");
+    fireEvent.click(end);
+    await waitFor(() => expect(kills()).toHaveLength(1));
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(kills()[0].url).toBe("/api/terms/a1/kill");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("an ended row's menu item says Remove", () => {
+    mount(rowOf(term("d1", { pane_dead: true })));
+    openMenu();
+    expect(screen.getByTestId("kb-term-end").textContent).toBe("Remove");
+  });
+
+  it("declining the confirm from the menu sends nothing", async () => {
+    confirmMock.mockResolvedValue(false);
+    mount(rowOf(term("a1")));
+    openMenu();
+    fireEvent.click(screen.getByTestId("kb-term-end"));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 30));
+    expect(posts()).toEqual([]);
+  });
+
+  it("Pin is a menuitem that toggles the browser-local pin and tells the list", () => {
+    const onPrefs = vi.fn();
+    mount(rowOf(term("a1")), onPrefs);
+    openMenu();
+    const pin = screen.getByTestId("hub-pin");
+    expect(pin.getAttribute("role")).toBe("menuitem");
+    expect(pin.textContent).toBe("Pin to the top");
+    fireEvent.click(pin);
+    expect(loadPrefs().pins.has("a1")).toBe(true);
+    expect(onPrefs).toHaveBeenCalledTimes(1);
+  });
+
+  it("a pinned row's menu item says Unpin", () => {
+    togglePin("a1");
+    mount(rowOf(term("a1")));
+    openMenu();
+    expect(screen.getByTestId("hub-pin").textContent).toBe("Unpin");
+  });
+});

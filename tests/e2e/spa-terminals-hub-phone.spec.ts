@@ -111,7 +111,8 @@ test.describe("HUBPHONE hub list on a phone", () => {
     await expect(rows.first().locator(".kb-hub__tier")).toHaveText("needs you");
     const fit = await page.evaluate(() => ({ inner: window.innerWidth, doc: document.documentElement.scrollWidth }));
     expect(fit.doc, "document scrollWidth").toBeLessThanOrEqual(fit.inner);
-    for (const sel of ['[data-testid="hub-live"] [data-testid="hub-row"]', '[data-testid="hub-live"] .kb-hub__end', ".kb-hub__chip"]) {
+    // BSNAP VISFIX D4: the row's only button on a phone is the one Actions button (Pin and End live in its menu).
+    for (const sel of ['[data-testid="hub-live"] [data-testid="hub-row"]', '[data-testid="hub-live"] [data-testid="hub-actions-menu"]', ".kb-hub__chip"]) {
       const boxes = await page.locator(sel).evaluateAll((els) =>
         els.map((e) => {
           const r = e.getBoundingClientRect();
@@ -129,6 +130,81 @@ test.describe("HUBPHONE hub list on a phone", () => {
     expect(bar!.height).toBeGreaterThanOrEqual(43.5);
     // The slot exists in every row (4 live + the ended one inside its closed group).
     await expect(page.locator('[data-slot="hub-row-actions"]')).toHaveCount(5);
+  });
+
+  // BSNAP VISFIX D4: ONE 44 px actions button per row; Pin and End/Remove are menu items.
+  test("360x640: one actions button per row, a legible title, an on-screen menu, End from the menu kills once", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    const TITLE_ID = "t-e2e-title";
+    await page.route("**/api/terms", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          terms: [row(TITLE_ID, { session_id: "sid-e2e-title", cwd: "/synthetic/workspace-alpha" }), row(ENDED_ID, { pane_dead: true })],
+        }),
+      });
+    });
+    let kills = 0;
+    await page.route(`**/api/terms/${TITLE_ID}/kill`, (route) => {
+      kills += 1;
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ exit_code: 0 }) });
+    });
+    await page.goto(`${BASE}/terminals`);
+    const item = page.locator(`[data-testid="hub-item"][data-term="${TITLE_ID}"]`);
+    await expect(item).toBeVisible({ timeout: 20_000 });
+
+    // One button in the actions slot; no direct Pin or End.
+    await expect(item.locator('[data-testid="hub-actions"] button')).toHaveCount(1);
+    await expect(item.locator('[data-testid="hub-pin"]')).toHaveCount(0);
+    await expect(item.locator('[data-testid="kb-term-end"]')).toHaveCount(0);
+    const menuBtn = (await item.locator('[data-testid="hub-actions-menu"]').boundingBox())!;
+    expect(menuBtn.width).toBeGreaterThanOrEqual(43.5);
+    expect(menuBtn.height).toBeGreaterThanOrEqual(43.5);
+
+    // The row link keeps the width: at least 60% of the item, and a 15-char title is not clipped.
+    const itemBox = (await item.boundingBox())!;
+    const linkBox = (await item.locator('[data-testid="hub-row"]').boundingBox())!;
+    expect(linkBox.width / itemBox.width, `link ${linkBox.width} of ${itemBox.width}`).toBeGreaterThanOrEqual(0.6);
+    const name = await item.locator(".kb-hub__name").evaluate((el) => ({ text: el.textContent ?? "", sw: el.scrollWidth, cw: el.clientWidth }));
+    expect(name.text.length).toBeGreaterThanOrEqual(12);
+    expect(name.sw, `title ${JSON.stringify(name)} is not truncated`).toBeLessThanOrEqual(name.cw);
+
+    // The menu opens inside the viewport and carries Pin and End as menu items.
+    await item.locator('[data-testid="hub-actions-menu"]').click();
+    const menu = item.locator(".kb-hubact__menu");
+    await expect(menu).toBeVisible();
+    const mb = (await menu.boundingBox())!;
+    expect(mb.x, "menu left").toBeGreaterThanOrEqual(0);
+    expect(mb.x + mb.width, "menu right").toBeLessThanOrEqual(360 + 0.5);
+    await expect(item.locator('[data-testid="hub-pin"]')).toHaveAttribute("role", "menuitem");
+    await expect(item.locator('[data-testid="kb-term-end"]')).toHaveText("End");
+
+    // End from the menu: confirm first, then exactly one kill.
+    await item.locator('[data-testid="kb-term-end"]').click();
+    await page.locator(".confirm__go").click({ timeout: 10_000 });
+    await expect.poll(() => kills, { timeout: 10_000 }).toBe(1);
+    await page.waitForTimeout(300);
+    expect(kills).toBe(1);
+  });
+
+  // BSNAP VISFIX D5: "Clear ended" is a quiet text button at the right of the summary row.
+  test("360x640: Clear ended is a borderless 44 px text button on the summary's right edge", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await threeTerms(page);
+    await page.goto(`${BASE}/terminals`);
+    const clear = page.locator('[data-testid="hub-clear-ended"]');
+    await expect(clear).toBeVisible({ timeout: 20_000 });
+    const cb = (await clear.boundingBox())!;
+    const sb = (await page.locator('[data-testid="hub-ended"] > summary').boundingBox())!;
+    expect(cb.height).toBeGreaterThanOrEqual(43.5);
+    expect(await clear.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("0px");
+    const gap = sb.x + sb.width - (cb.x + cb.width);
+    expect(gap, `right gap ${gap}`).toBeGreaterThanOrEqual(-0.5);
+    expect(gap, `right gap ${gap}`).toBeLessThanOrEqual(24);
   });
 
   test("the New session bar is also there while the list is empty", async ({ page }) => {
