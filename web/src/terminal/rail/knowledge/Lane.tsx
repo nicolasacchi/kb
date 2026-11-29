@@ -56,12 +56,12 @@ export function LaneState({
           kind="empty"
           size="inline"
           title="No session linked yet"
-          reason="This terminal links to a session on the first harness beat."
+          reason="Appears once a session reports in for this terminal."
         />
       );
       break;
     case "not-captured":
-      card = <StateCard kind="empty" size="inline" title="Not captured yet" reason="Appears after the next capture" />;
+      card = <StateCard kind="empty" size="inline" title="Not captured yet" reason="Appears after the first capture" />;
       break;
     case "empty":
       card = <StateCard kind="empty" size="inline" title="Nothing yet" reason={reason} />;

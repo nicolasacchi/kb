@@ -13,14 +13,15 @@ import { useLiveSessions } from "../../../hooks/useLiveSessions";
 import { useConversation } from "../../../hooks/useConversation";
 import { useNowTick } from "../../../hooks/useNowTick";
 import { useSessionCard } from "../../../hooks/useSessionCard";
-import { useSessionDetail } from "../../../hooks/useSessions";
 import { useSlateBoard } from "../../../hooks/useSlates";
 import { useTerms } from "../../useTerms";
 import { useTermAttention } from "../../notify/attention";
+import { PresumedCaption } from "../../BindingChip";
+import { useTermProject } from "../../useTermProject";
 import { buildHubUrl } from "../../hub/termHub";
 import { useTermRail } from "../context";
 import { isOpenAsk, splitAsks } from "../board/boardRows";
-import { buildNow, type NeedsView, type NowSection } from "./nowModel";
+import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection } from "./nowModel";
 import { NowQueueSeam } from "./NowQueueSeam";
 import "./nowRail.css";
 
@@ -102,7 +103,11 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
         </ul>
       );
     case "answer":
-      return (
+      return s.pending ? (
+        <p className="kb-nowrail__none" data-testid="now-answer-pending">
+          {s.text}
+        </p>
+      ) : (
         <p className="kb-nowrail__answer" data-testid="now-answer">
           {s.text}
         </p>
@@ -162,7 +167,7 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
     case "stats":
       return s.stats.rows.length === 0 ? (
         <p className="kb-nowrail__none" data-testid="now-stats-none">
-          Stats unavailable{s.stats.reason ? `: ${s.stats.reason}` : ""}.
+          {s.stats.pending ? AFTER_FIRST_CAPTURE : `Stats unavailable${s.stats.reason ? `: ${s.stats.reason}` : ""}.`}
         </p>
       ) : (
         <dl className="kb-nowrail__stats" data-testid="now-stats">
@@ -183,7 +188,7 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
 }
 
 export function NowRail(): ReactElement {
-  const { termId, sid, selectTab } = useTermRail();
+  const { termId, sid, presumed, selectTab } = useTermRail();
   const navigate = useNavigate();
   const nowMs = useNowTick(30_000);
   const { rows: live } = useLiveSessions();
@@ -191,9 +196,10 @@ export function NowRail(): ReactElement {
   const { card } = useSessionCard(sid ?? "");
   // The conversation is only needed to word a pending question: skip the read
   // unless the session is blocked (the Conversation tab shares the same key).
-  const conv = useConversation(row?.blocked ? sid : undefined);
-  const { detail } = useSessionDetail(sid ?? null);
-  const { board } = useSlateBoard(detail?.project_slug ?? "");
+  const conv = useConversation(row?.blocked && !presumed ? sid : undefined);
+  // BINDFIX: the project is the card's, or the terminal's own cwd (never a presumed session's).
+  const { project } = useTermProject();
+  const { board } = useSlateBoard(project ?? "");
   const { terms, isError } = useTerms();
   const marks = useTermAttention();
 
@@ -212,17 +218,19 @@ export function NowRail(): ReactElement {
         termsOk: !isError,
         live,
         marks,
+        presumed,
         nowUnix,
       }),
-    [termId, sid, row, card, conv.data, asks, terms, isError, live, marks, nowUnix],
+    [termId, sid, row, card, conv.data, asks, terms, isError, live, marks, presumed, nowUnix],
   );
 
   const open = (id: string): void => void navigate(buildHubUrl({ id }));
 
   return (
     <div className="kb-nowrail" data-testid="now-rail" data-linked={model.linked ? "1" : "0"}>
+      {presumed ? <PresumedCaption className="kb-nowrail__muted" /> : null}
       {!model.linked ? (
-        <StateCard kind="empty" size="inline" title="Not linked to a session yet" reason="This terminal links on the first harness beat." />
+        <StateCard kind="empty" size="inline" title="Not linked to a session yet" reason="The prompt queue works from this terminal's folder; the rest appears once a session reports in." />
       ) : null}
       {model.sections.map((s) =>
         s.id === "queue" ? (
