@@ -35,9 +35,17 @@
 //! checks are split into a thin async fetch + a
 //! pure decision fn (`decide_*`) so the interesting logic is unit-tested
 //! without a live daemon.
+//!
+//! The status-lane group (`status-tee-claude`, `status-ext-omp`,
+//! `status-samples-claude`, `status-samples-omp`; child module `term`) says
+//! whether the claude `statusLine` tee wrapper and the omp extension are
+//! installed and current on this host. It never writes a file; a harness that
+//! is not installed is a SKIP.
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
+
+mod term;
 
 // ============================================================ status/render
 
@@ -2762,6 +2770,21 @@ pub async fn hooks(
     checks.push(slate_marker_gc_check(cache_dir.as_deref(), now, removed));
     // i) queued remember writes + spooled captures (v0.44 X6).
     checks.push(outbox_check(cache_dir.as_deref()));
+
+    // j) terminal status lane: host-side tee/extension installed + current,
+    // and whether live sessions carry a status. Read-only; prints the fix.
+    let lane_env = term::StatusLaneEnv::from_env(&repo_path);
+    let lane_live = match &kbs {
+        Ok(_) => term::LiveProbes {
+            claude: term::probe_harness(&client, &base, "claude").await,
+            omp: term::probe_harness(&client, &base, "omp").await,
+        },
+        Err(_) => term::LiveProbes {
+            claude: term::LiveProbe::Unreachable,
+            omp: term::LiveProbe::Unreachable,
+        },
+    };
+    checks.extend(term::status_lane_checks(&lane_env, &lane_live));
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&to_json(&checks))?);
