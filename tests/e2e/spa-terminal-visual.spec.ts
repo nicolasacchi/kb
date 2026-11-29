@@ -259,6 +259,10 @@ async function settle(page: Page): Promise<void> {
 /** Masks: values that move with wall time or daemon state, not with styling. */
 function masks(page: Page): Locator[] {
   return [
+    // Phone pane text: two same-commit CI runs differed by a one-pixel column of
+    // glyph antialiasing (<= 0.01% of pixels) in the phone DOM renderer; the
+    // phone shots pin the chrome (header, sheet, key bar, dock), not pane text.
+    page.locator(VP_PHONE),
     // Daemon-status indicator in the Spine follows what earlier specs left behind.
     page.locator(".kb-statusind"),
     // Any rendered <time> is a relative age.
