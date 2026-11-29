@@ -139,16 +139,17 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
             truncated: true,
         });
     }
+    let mut diff_failed = false;
     if out.code != Some(0) {
         let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
         if err.contains("not a git repository") || err.contains("dubious ownership") {
             return Ok(state(FsDiffState::NotARepo));
         }
-        // No HEAD (and the staged retry failed too, e.g. not a repo): fall
-        // through to the probe, which classifies it.
-        if !no_head {
-            return Err(RunnerError::Io("git diff failed".to_string()));
-        }
+        // Outside a repo git's `diff` degrades to `--no-index` usage errors
+        // with no "not a git repository" text, so a failure is classified by
+        // the `ls-files` probe below (which does say it), and only a failure
+        // inside a repo is an error.
+        diff_failed = true;
     } else if !out.stdout.is_empty() {
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         if text
@@ -176,12 +177,17 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
         &rel,
         STDERR_CAP,
     )?;
+    if probe.code != Some(0) {
+        let err = String::from_utf8_lossy(&probe.stderr).to_lowercase();
+        if err.contains("not a git repository") || err.contains("dubious ownership") {
+            return Ok(state(FsDiffState::NotARepo));
+        }
+    }
+    if diff_failed {
+        return Err(RunnerError::Io("git diff failed".to_string()));
+    }
     if probe.code == Some(0) {
         return Ok(state(FsDiffState::Clean));
-    }
-    let err = String::from_utf8_lossy(&probe.stderr).to_lowercase();
-    if err.contains("not a git repository") || err.contains("dubious ownership") {
-        return Ok(state(FsDiffState::NotARepo));
     }
     if leaf_exists {
         Ok(state(FsDiffState::Untracked))
