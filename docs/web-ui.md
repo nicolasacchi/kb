@@ -16,6 +16,8 @@ For the component/hook reference, see
 | `/search` | The full search page: query, one labelled control row (mode, scope, sort), results. Cmd+K is the quick version. |
 | `/memory` | Agent memory — recall-ranked memories with decay, salience and recall counts. |
 | `/sessions` | Worklog — captured agent sessions as title, outcome and one facts line each. |
+| `/terminals` | The Terminals hub (only for a caller the terminal tier admits; see [kb-term.md](kb-term.md#the-terminals-hub)). |
+| `/terminals/<id>` | One terminal's page: pane, header, switcher and the seven-tab right rail. `/term/<id>` and `/sessions?term=<id>` redirect here. |
 | `/replay/<kb>/<sid>` | Session replay — one captured session, scrubbed beat by beat (see below). |
 | `/slates` | Slates — every coordination board, ranked by attention (see below). Sits under the Worklog door. |
 | `/slates/<slug>` | One slate's board. `?topic=` filters, `?history=1` opens the history drawer. |
@@ -51,9 +53,12 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   open comments) and the fleet metrics (requests per second, total, storage
   queue depth, per-route p50/p95), and the word reads "warn" while the fleet
   has open errors. The floating status pill exists on phones only.
-- **Five doors.** The nav is five labelled doors with `aria-current="page"`:
+- **Five doors, six for a terminal-admitted caller.** The nav is five labelled
+  doors with `aria-current="page"`:
   **Library** (`/`, and the reader), **Search**, **Memory**, **Worklog**
-  (sessions, slates, replays) and **Lists** (lists, notes). Worklog and Lists
+  (sessions, slates, replays) and **Lists** (lists, notes). When the terminal
+  tier admits you a sixth door, **Terminals** (`/terminals`), appears with a
+  badge counting blocked terminals. Worklog and Lists
   show a sub-nav row (Sessions · Slates, Lists · Notes) so a door's family
   stays one click apart. The Library's views are not doors; they are picked with
   the View control. On a phone the Spine's menu button opens a sheet with the
@@ -476,12 +481,20 @@ It is attribution, never a read receipt, and it is never a rank term.
 
 A terminal view for the operator's own sessions (off unless `[terminal]
 enabled`) is a separate, SPA-only surface; see architecture-invariants
-#11, KT amendment. For a caller the tier admits, `/sessions` carries a **New
-terminal** control under the page head (harness, working directory, Launch)
-and a session page's Resume section carries **Resume in a kb terminal**; both
-open the terminal. `/sessions` also lists the terminals with Open, End and
-`?term=<id>` deep links. The how and the limits are in
-[kb-term.md](kb-term.md#start-or-resume-from-the-web).
+#11, KT amendment. For a caller the tier admits it has one door, the
+**Terminals** hub at `/terminals`: a list of every terminal ordered by what needs
+you, a launcher (New session, with resume search and a mandatory confirm), and
+row actions (pin, rename, End or Remove, Restart, Duplicate, Clear ended). A
+terminal's own page, `/terminals/<id>`, has the pane, a one-row header (status
+chips, switcher, Commands button), a needs-you banner and a right rail of seven
+tabs in this order: **Now, Conversation, Changes, Files, Knowledge, Board,
+Commands**; on a phone the same tabs live in one bottom sheet, with a key bar,
+a Cmds sheet and the Drive dock above the keyboard. Files supports upload,
+browse, download and **Keep in kb**; the Now tab holds the per-project prompt
+queue; Settings has a **Terminal commands** editor. Desktop keys: Alt+K opens
+the command palette, Alt+Down/Alt+Up/Alt+N switch terminals, and `[` `]` `n` `N`
+step through them from the page. The full description, the limits and the
+security model are in [kb-term.md](kb-term.md#the-web-terminal-hub-page-rail).
 The panel goes full screen from its bar on desktop (native where Esc can stay
 with the terminal, a maximised overlay elsewhere) and, where the browser has
 element fullscreen, from the phone bar; see

@@ -174,6 +174,55 @@ directory.
 Verify with `kb-term doctor`, which checks the host: tmux version and sha,
 the tap binary, the omp overlay, and the `/run/kb-term` layout.
 
+## Host steps for the web terminal 2 features
+
+The Terminals hub, rail, phone input and command catalogue need nothing beyond
+the three steps above. Three optional features need an operator action on the
+kb side or on the machine that runs the harness. Every one is opt-in and none
+changes a default.
+
+1. **Files corpus (upload, download, Keep in kb).** Add a corpus whose source
+   directory is a read-write mount, then name it:
+
+   ```toml
+   [kb.files]
+   path = "/srv/files"        # a writable directory the daemon user owns
+
+   [terminal]
+   enabled = true
+
+   [terminal.files]
+   kb = "files"
+   ```
+
+   With the compose layout, add a read-write volume for that directory. Without
+   `[terminal.files]` an upload still reaches the terminal's own working area
+   and Keep in kb answers `409 terminal-files-not-configured`. See
+   [configuration.md](configuration.md#terminalfiles).
+2. **Live capture and the blocked-question capture.** The plugin never captures
+   mid-session unless asked. On the harness machine set `KB_CAPTURE_LIVE=1`
+   (and, if the default is too slow or too eager, `KB_CAPTURE_MIN_INTERVAL_SECS`)
+   in the harness's environment. A blocked session then triggers one debounced
+   capture so the pending question appears in the Conversation tab and the
+   needs-you banner. Each capture costs a re-embed and reindex of that session;
+   on a slow disk keep the interval long. Variables are listed in
+   [configuration.md](configuration.md#plugin-environment-for-the-terminal-not-kbtoml-keys).
+3. **Status chips (model, context %, cost, mode, branch).** For Claude Code,
+   wrap the user settings' `statusLine.command` with the plugin's tee, using the
+   plugin directory's absolute path:
+
+   ```json
+   { "statusLine": { "type": "command",
+     "command": "<plugin-dir>/hooks/kb-status-tee.sh -- <your current statusLine command>" } }
+   ```
+
+   Your status line keeps its output and exit code; the beat is sent by a
+   detached job, only on change, at most every `KB_STATUS_MIN_INTERVAL_SECS`.
+   For omp, fast-forward the plugin checkout and restart omp sessions: the
+   installed extension already sends the same beat. `KB_BEAT_STATUS=0` turns
+   status beats off. The daemon must be a build that includes the status beat
+   (redeploy kb); an older daemon leaves the chips empty.
+
 ## Rollback
 
 Re-run the installer with the previous archive (pin `KB_VERSION`, or the

@@ -1214,6 +1214,22 @@ in-app capture sheet there instead.
    this is a known gap in how `share_target` interacts with redirect-based
    auth and out of scope for kb itself to fix.
 
+## Web terminal (optional)
+
+The SPA's Terminals hub is off unless `[terminal] enabled = true`, and it needs
+the host-side `kb-term` runner. The install guide is
+[`kb-term-install.md`](kb-term-install.md); the keys are in
+[`configuration.md`](configuration.md#terminal). Deploy-side steps an operator
+takes beyond that, each opt-in: a writable files corpus for uploads and Keep
+in kb (`[terminal.files] kb`, a read-write bind mount for its source
+directory); live capture on the harness machine (`KB_CAPTURE_LIVE=1`) so a
+blocked session's question reaches the Conversation tab; and the status
+beat (the statusLine tee wrap for Claude Code, a plugin checkout update and
+omp restart for omp). `[terminal] max_terms` (default 8) bounds how many
+live terminals a launch may leave running. Remember the gate is a convention
+for one machine, not a boundary: keep the tier off unless you trust every
+local process.
+
 ## Hardening checklist
 
 - Bind kb-server to `127.0.0.1` only (or the docker bridge address a

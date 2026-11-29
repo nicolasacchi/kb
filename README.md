@@ -239,8 +239,10 @@ why. These are rulings, not backlog.
   (`archive/kb-desktop`), never primary distribution. Narrow carve-out
   (2026-11, off by default): when the operator enables `[terminal]`, the
   phone may drive a live agent terminal through the SPA as an operator
-  control surface; corpora stay read-only from mobile, and agents and the
-  `kb` CLI never get a terminal surface. The slate board's mobile sheet also
+  control surface; corpora stay read-only from mobile (the one exception:
+  with `[terminal.files]` set, a file you upload to or Keep from that
+  terminal is stored in the files corpus), and agents and the `kb` CLI never
+  get a terminal surface. The slate board's mobile sheet also
   answers and addresses agents' asks (2026-11, design D35): a slate post is a
   ledger line, not a corpus edit.
 - **No MCP server *yet*.** The CLI is the protocol — every harness in real use

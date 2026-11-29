@@ -326,6 +326,31 @@ a deployed reverse proxy that injects the shared token into every
 request. Everything else about #4 (identity ladder, fail-closed
 public bind) is unchanged.
 
+*KBT2 amendment (2026-11): the terminal tier grew routes, not a posture.* Every
+kbt2 route is a terminal-tier route like the rest: gate in the handler, no
+loopback bypass, token callers refused, no CLI verb (a recorded parity
+exemption), absent from the public-mirror allowlist. GETs use `gate_read`
+(`/ls`, `/file`, `/kept/{artifact_id}`, `GET /api/terms/commands`,
+`GET /api/term-prompts/{project}`); mutations use `gate` (`/files`,
+`/files/keep`, `PUT`/`DELETE /api/terms/commands`, the prompt-queue POST, PATCH
+and DELETE). The static path `/terms/commands` cannot be read as a terminal id
+because no bare `GET /terms/{id}` route exists. Files: an upload is a raw body
+(`Content-Length` required, 32 MiB, relayed to the runner in chunks of at most
+8 MiB), Keep takes a 4 KiB JSON body; downloads of session-directory files stay
+behind `gate_read`, are never persisted by the daemon, and are always
+`application/octet-stream` + `attachment` + `nosniff` + `no-store`; the sender's
+mime is never a served `Content-Type`. The runner enforces containment in the
+kernel (`openat2` beneath the recorded launch directory or the session `up/`
+area, no symlink ever followed) and refuses where `openat2` is unavailable.
+Keep-from-cwd copies a file into the files corpus (#18) only on the operator's
+explicit action. Launch is additionally bounded by `[terminal] max_terms`,
+enforced under ONE daemon-side launch lock (429 `urn:kb:errors:terminal-cap`,
+a runner error on the pre-count fails closed), with one audit line per attempt
+that never carries prompt text or the full cwd. Prompt text and catalogue text
+are never logged, evented or indexed; `term.prompts` (`{project, rev}`) and
+`term.commands` (`{rev}`) carry no text, and the server never sends a queued
+prompt to a terminal.
+
 ### 5. `<template id="kb-prompt">` convention
 
 The per-artifact prompt bundle. `kb_core::parser::extract` reads it; the outbound
@@ -386,6 +411,24 @@ scrub CAN strip it on non-loopback (opt-in per kb via
   `--all` shows it, a `drop` tombstones the whole edit chain (every version
   stays in the ledger and in `history`), and the tidy kinds (`drop`, `done`,
   `mark`) are exempt from the per-session post rate window.
+- **KBT2 amendment (2026-11) — two more members of the sidecar family, both
+  operator-only and terminal-tier.** `<state>/term-prompts/<slug>.json`
+  (`kb-term-prompts/1`, the operator's per-project saved-prompt queue; the
+  daemon-wide `prompts_lock`) and `<state>/term-commands.json`
+  (`kb-term-commands/1`, the command-catalogue overlay merged over built-in
+  defaults). Same family rules: schema-string discriminated, ONE daemon-wide lock
+  held across load-modify-write-emit (file IO on the blocking pool), tmp + fsync
+  + rename, a counter `rev` that is the ETag (never repeats), `If-Match` required
+  on a prompt PATCH and a catalogue PUT (428 without, 412 with the current `rev`
+  when stale), a no-op write neither bumps nor writes nor emits, mutated ONLY
+  through the terminal-tier routes (no CLI verb: the tier refuses token callers
+  and the state volume is not host-reachable, so there is no hand-edit path
+  either), never indexed, registered in `KbPaths::state_members` (backup, restore
+  and reset). A project whose last prompt is removed has its file deleted (the
+  64-project cap recovers; `rev` restarts at 0, so clients treat any `rev` change
+  as a reload). A file with an unknown schema or corrupt JSON is refused with a
+  typed 500 and left untouched. Caps: 8192 bytes per prompt, 100 items per
+  project, 64 projects, 16 KiB prompt bodies; 64 KiB catalogue bodies.
 - **NOTES amendment (v0.40 TN1/TN2) — a `private` comment is a NOTE: a comment
   no agent may ever see. The hide rule is STRUCTURAL, not a flag; the tags axis
   rides the same document.** An amendment to #6, not a new slot (same reason
@@ -1758,6 +1801,28 @@ term-to-session map derived from beats only; beat wire stays `v:1`
 (T13). Terminal bytes and pictures are unscrubbable, so they never
 leave this tier.
 
+*KBT2 amendment (2026-11): status, stats and the conversation view are derived,
+surfaced, never scored.* (1) A beat of event `status` carries an optional
+closed-field status object (model, context %, cost, permission mode, branch)
+merged into the in-memory registry row only: it never changes holder, state or
+lease, is never persisted, is dropped for an ended row, rides `live-status` under
+its scrub floor, and emits `session.status` only on a change. (2) `SessionStats`
+(tokens in/out, cache read/write, cache-hit ratio, turns, tool calls, the time
+model, `context_tokens`, and `cost_usd` only when the harness reported it, never
+estimated) is derived at read time from the transcript with ONE usage dedupe rule
+keyed on message id (the earlier per-record sum overcounted), persisted nowhere,
+and ridden by the session card's additive `stats` lane (memoised per capture,
+lane-wise drop-on-error); no ranking module reads it. omp capture carries cache,
+cost, duration and context in an additive per-response `harness_usage` block
+beside the unchanged `usage`. (3) `/view?fields=conversation`
+(`kb-conversation/1`) is an opt-in projection over the cached scrub-first IR,
+derived per request and absent from the default response. (4) A terminal row's
+`session_hint` (a cwd match on an unbound row) is labelled `via:"cwd"`, derived
+per request, never `verified`, never persisted. (5) With `KB_CAPTURE_LIVE=1` a
+`blocked` beat triggers one debounced, interval-bypassing capture so a pending
+question reaches the Conversation view; the default stays off and the
+loopback-only rule for `/presence` and `/{id}/live` is not relaxed.
+
 *POINTER amendment (2026-11-16, operator ruling; the lane is planned, not
 built).* "Never auto-injected" is narrowed from episodic EXISTENCE to
 episodic SUBSTANCE. The per-prompt recall hook may inject POINTERS to past
@@ -1864,6 +1929,12 @@ exactly as the SSE stream ends via `take_until`, otherwise graceful
 drain waits out `GRACEFUL_DRAIN_SECS`. The terminal holders are
 independent host processes and survive the restart; the SPA
 reconnects with its resume offset.
+
+*KBT2 amendment (2026-11): launch cap and ledgers across a restart.*
+`[terminal] max_terms` is read per request, so a config edit applies to the next
+launch without anything else; the launch lock and the prompt-ledger lock are
+in-memory and come back empty after the in-process restart, while the prompt and
+command-catalogue files on disk are untouched by it.
 
 ### 14. Versions/Diff — three sources behind one façade; the git path base is load-bearing
 
@@ -2055,6 +2126,23 @@ denormalized `attachments: Vec<Attachment>` on `Comment`/`Reply`.
   `markdown::render_comment_fragment` (`render.unsafe = false` — raw HTML
   stripped), rewrites `attachment:<aid>` refs to relative paths, copies blobs. It
   PUBLISHES private review state — SPA/CLI warn first.
+- **KBT2 amendment (2026-11): the files corpus is a second blob-bearing surface
+  with its own rule.** `[terminal.files] kb` names a configured kb whose source is
+  a writable mount (unset = the feature has no corpus). `kb_core::filestore`
+  stores an operator upload, or an explicit Keep-from-cwd, as two siblings under
+  `<YYYY>/<MM>/<termid>/`: a verbatim `*.kbblob` original (never indexed: the
+  extension map has no `kbblob`; never served as an artifact: the entry and the
+  sibling-asset walk 404 identically, with no existence oracle) and a stub
+  artifact beside it, the only indexed file of the pair. Content is
+  metadata-only by default; with the `index` opt-in, text up to 64 KiB is inlined
+  HTML-escaped inside ONE `<pre>` (never a markdown fence, no raw `<`, no
+  template tag), and for Keep-from-cwd, whose files may hold secrets, it goes
+  through the secrets scrub first. The corpus quota is 2 GiB of originals; the
+  kb copy is best effort and never fails the upload itself. The original is read
+  back only through the terminal's `gate_read` door, always as an
+  octet-stream attachment. The comment-attachment sniff allowlist above does not
+  apply here (any file type is accepted); the safety is the serve rule: never
+  inline, never a sender-chosen type.
 
 ### 19. Reading-progress follows the history lifecycle + is cumulative-idempotent
 
@@ -2267,6 +2355,22 @@ terminal byte stream is not query state. A `["terms"]` list query, when
 added, is a documented finite-staleTime exception with `term.*` SSE
 invalidation, like `["sessions","live"]`.
 
+*KBT2 amendment (2026-11): terminal queries.* The terminal queries are
+configuration or derived reads, not terminal bytes. `["term","commands"]` is
+SSE-invalidated by `term.commands` and written from the PUT response, an open
+editor draft lives in component state outside TanStack; `["term","prompts",
+project]` is invalidated by `term.prompts` (any `rev` change is a reload);
+`["term","files",termId,root,path]` is a no-SSE-tie exception with a finite
+`staleTime` (30 s) and a manual refresh, no polling, and uploads and downloads
+are imperative; the Conversation, Changes and Knowledge tabs read capture-scoped
+lanes whose only freshness is the existing sessions SSE bridge, and the Board
+rides `slate.updated`. The hub's labels and pins, the rail's open/tab state, the
+screen-reader and notification preferences are browser-local and never enter the
+cache, and the hub, switcher, badge and notifications are client-side joins of
+queries that already exist (no new fetch). Another terminal asking or finishing
+raises one toast from the existing `live-status` query joined to the terminals
+list.
+
 ### 24. One SSE connection per daemon per BROWSER — a SharedWorker owns the streams (SW-track)
 
 The daemon is HTTP/1.1-only, and Firefox caps persistent connections at 6
@@ -2319,6 +2423,14 @@ one-SSE-connection-per-browser rule governs `/api/events`. A terminal
 WebSocket is per-view by nature (one per open panel, one ticket each),
 never goes through the SharedWorker, and never carries SSE frames. It
 does not change the connection budget for events.
+
+*KBT2 amendment (2026-11): no new stream.* The switcher, the needs-you
+banner, the badge and the notifications add no stream and no SSE kind of their
+own; the two new kinds (`term.prompts`, `term.commands`) and `session.status`
+arrive through the one SharedWorker connection like every other. Key handling is
+capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
+documentation-only keymap scope that never fires while the pane has focus, so a
+key typed into the terminal always reaches the terminal.
 
 ### 25. Reading lists — derived read-state, review::Anchor reuse, no generation bumps (RL-track, v0.18)
 

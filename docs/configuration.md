@@ -385,8 +385,14 @@ enabled = true
 Limits that are not `kb.toml` keys: the runner's own settings (the quiet
 interval before `enter` presses Enter, 400 ms by default, and its 5 s
 give-up; the default grid; the cell pixel size) are `kb-termd` flags with
-built-in defaults, and the 16-socket cap, the 32 KiB paste cap and the
-8 MiB upload cap are fixed constants.
+built-in defaults, and these are fixed constants: the 16-socket cap, the
+32 KiB paste cap, the 8 MiB picture cap (`/upload`), the 32 MiB per-file
+cap for `/files`, `/file` and Keep (moved in chunks of at most 8 MiB), the
+per-session upload area of 64 files / 128 MiB, the files corpus quota of 2 GiB
+(the sum of stored originals; over it the kb copy is skipped with reason
+`quota`), the 4 KiB Keep request body,
+the 16 KiB prompt-queue body (100 items per project, 64 projects) and the
+64 KiB command-catalogue body.
 
 ### `[terminal.files]`
 
@@ -409,6 +415,34 @@ still succeeds without it.
 [terminal.files]
 kb = "files"
 ```
+
+Deploy notes for the files corpus: the `[kb.<name>]` source directory must
+be a **writable** mount (a read-only one makes every store answer `failed`),
+the daemon user must own it, and it is a normal corpus in every other
+respect, so give it the quota and backup treatment any corpus gets. Keep
+from the working area copies a file only on the operator's explicit click;
+its content is indexed only when "index content" is ticked, and then it is
+HTML-escaped and secrets-scrubbed first.
+
+### Plugin environment for the terminal (not `kb.toml` keys)
+
+These are read by the kb-memory plugin's hooks on the machine that runs the
+harness, so they go in the harness's own environment (for Claude Code, the
+`env` block of its user settings), never in `kb.toml`. The daemon has no
+matching key.
+
+| variable | default | meaning |
+|---|---|---|
+| `KB_CAPTURE_LIVE` | unset (off) | `1`/`true`/`yes` turns on mid-session captures: a throttled capture on tool use and compaction, plus ONE interval-bypassing, debounced capture when a `blocked` beat arrives, so a pending question reaches the Conversation and needs-you views. Off by default in the public plugin; each capture costs a re-embed and reindex. |
+| `KB_CAPTURE_MIN_INTERVAL_SECS` | `240` | The throttle between mid-session captures (the blocked capture bypasses it). |
+| `KB_CAPTURE_BLOCKED_DEBOUNCE_SECS` | `20` | Per-session debounce of the blocked-beat capture. |
+| `KB_STATUS_MIN_INTERVAL_SECS` | `5` | Floor between `status` beats (model, context %, cost, mode, branch); a status is sent only when it changed. |
+| `KB_STATUS_REFRESH_SECS` | `120` | An unchanged status is re-sent this often so the daemon's in-memory row stays fresh. |
+| `KB_BEAT_STATUS` | unset (on) | `0` turns every status send off (the statusLine tee, its companion and the omp extension). `KB_BEAT=0` still stops all beats. |
+
+The statusLine tee wrap and the omp extension are described in the plugin's
+hook README; the operator steps are in
+[`docs/kb-term-install.md`](kb-term-install.md#host-steps-for-the-web-terminal-2-features).
 
 **Security posture** (the full model is in
 [`docs/kb-term.md`](kb-term.md#security-model)). Terminal routes are
