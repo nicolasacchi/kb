@@ -62,6 +62,17 @@ test.describe("PHINPREF phone direct typing switch @phone", () => {
     await expect(page.locator(PROXY)).toHaveCount(0);
   });
 
+  test("at 360x640 the switch shares the Fit row and the Watch pane keeps at least 200 px", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await openPhone(page);
+    const fit = (await page.locator('[data-testid="kb-drive-fit"]').boundingBox())!;
+    const tog = (await page.locator('[data-testid="kb-drive-direct-toggle"]').boundingBox())!;
+    expect(Math.abs(tog.y - fit.y)).toBeLessThanOrEqual(2);
+    expect(tog.height).toBeGreaterThanOrEqual(43.5);
+    const watch = (await page.locator(".kb-term-phone__watch").boundingBox())!;
+    expect(watch.height).toBeGreaterThanOrEqual(200);
+  });
+
   test("Settings > Terminal switches it on and the terminal types", async ({ page }) => {
     await page.route("**/api/identity", async (route) => {
       const res = await route.fetch();

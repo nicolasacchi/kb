@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PhoneTerminal, type PhoneMode, type PhoneTerm } from "./PhoneTerminal";
 import { KeyBar } from "./KeyBar";
 import { setPhoneDirectPref } from "./phoneDirectPref";
+import { useDirectInput, type DirectInput } from "./directInput";
 import { byId, maybeById, mkDrive, press, rigFetch, type FetchRig } from "./driveTestkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -838,6 +839,25 @@ describe("PHINPREF the pref flips live, without a remount", () => {
     // the latch did not survive the flip
     act(() => setPhoneDirectPref(true));
     expect(ctrl()!.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("turning the pref off resets the shared line mirror", () => {
+    rigFetch();
+    let seen: DirectInput | null = null;
+    const Probe = (): null => {
+      seen = useDirectInput();
+      return null;
+    };
+    extraProps = { sendInput: vi.fn(() => true), renderDrive: () => createElement(Probe) };
+    mount(fakeTerm(false).term);
+    act(() => setPhoneDirectPref(true));
+    const direct = seen as DirectInput | null;
+    expect(direct).not.toBeNull();
+    act(() => direct!.line.feed("/bg"));
+    expect(direct!.line.text()).toBe("/bg");
+    act(() => setPhoneDirectPref(false));
+    act(() => setPhoneDirectPref(true));
+    expect(direct!.line.text()).toBe("");
   });
 
   it("off: the key bar is the REST one again", async () => {

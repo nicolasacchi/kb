@@ -115,9 +115,33 @@ export function DriveDock(props: DriveDockProps) {
     }
   };
 
+  // PHINPREF: the direct-typing switch rides the dock's first row (never a row of its own in portrait).
+  const directToggle = (
+    <button
+      type="button"
+      tabIndex={-1}
+      className="kb-drive__key kb-drive__direct-toggle"
+      data-testid="kb-drive-direct-toggle"
+      aria-label="Type directly"
+      aria-pressed={directOn}
+      onPointerDown={(e) => {
+        // Never steals focus: the soft keyboard and the proxy keep theirs.
+        e.preventDefault();
+        setDirectOn(!directOn);
+      }}
+      onMouseDown={(e) => e.preventDefault()}
+    >
+      {directOn ? "Use composer" : "Type directly"}
+    </button>
+  );
+
   return (
     <div className="kb-drive" data-testid="kb-drive">
-      {compact ? null : (
+      {compact ? (
+        // Full screen has no head row: the switch keeps a row of its own there (portrait only matters
+        // for the head; a landscape phone floats it, see drive.css).
+        <div className="kb-drive__direct">{directToggle}</div>
+      ) : (
         <div className="kb-drive__head">
           <button
             type="button"
@@ -160,26 +184,10 @@ export function DriveDock(props: DriveDockProps) {
                   : chipText(liveGrid, vouched)}
             </span>
           ) : null}
+          {directToggle}
         </div>
       )}
-      <div className="kb-drive__direct">
-        <button
-          type="button"
-          tabIndex={-1}
-          className="kb-drive__key kb-drive__key--wide kb-drive__direct-toggle"
-          data-testid="kb-drive-direct-toggle"
-          aria-pressed={directOn}
-          onPointerDown={(e) => {
-            // Never steals focus: the soft keyboard and the proxy keep theirs.
-            e.preventDefault();
-            setDirectOn(!directOn);
-          }}
-          onMouseDown={(e) => e.preventDefault()}
-        >
-          {directOn ? "Use composer" : "Type directly"}
-        </button>
-        <DirectHint />
-      </div>
+      <DirectHint />
       <ChoiceBar drive={drive} onTyped={onTyped} />
       <KeyBar drive={drive} onCaption={setCaption} onTyped={onTyped} repliesRef={setRepliesHost} />
       <Composer

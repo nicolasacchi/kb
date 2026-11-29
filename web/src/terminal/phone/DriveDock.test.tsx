@@ -276,6 +276,22 @@ describe("DriveDock PHINPREF: the in-terminal direct-typing switch", () => {
     ta.remove();
   });
 
+  it("sits inline in the head row (a child of the row that holds Fit), never a row of its own", () => {
+    dock(row(), () => MEASURE, { grid: GRID });
+    const head = byId(m!.host, "kb-drive-fit").parentElement!;
+    expect(head.classList.contains("kb-drive__head")).toBe(true);
+    expect(toggle().parentElement).toBe(head);
+    expect(m!.host.querySelector(".kb-drive__direct")).toBeNull();
+  });
+
+  it("keeps ONE accessible name whatever the state: constant label, aria-pressed carries the state", () => {
+    dock(row());
+    expect(toggle().getAttribute("aria-label")).toBe("Type directly");
+    press(toggle());
+    expect(toggle().getAttribute("aria-label")).toBe("Type directly");
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("is also shown in compact (full screen) mode", () => {
     dock(row(), () => MEASURE, { compact: true });
     expect(maybeById(m!.host, "kb-drive-fit")).toBeNull();

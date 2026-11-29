@@ -150,3 +150,27 @@ describe("BPHONE sessions-page terminals list padding (.kb-ses__terms)", () => {
     expect(SESSIONS).toMatch(/@media \(max-width: 860px\) \{\s*\.kb-ses__terms \{\s*padding-inline: 0;/);
   });
 });
+
+describe("PHINPREF drive.css: the switch is inline and the hint is height-gated", () => {
+  const plain = FILES.drive.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  it("the head row never wraps, Fit and the switch never shrink, the chip ellipsizes", () => {
+    expect(rule(FILES.drive, ".kb-drive__head > .kb-drive__key")).toContain("flex: none");
+    expect(rule(FILES.drive, ".kb-drive__head > .kb-drive__chip")).toContain("text-overflow: ellipsis");
+    expect(plain).toMatch(/\.kb-drive__head \{\s*flex-wrap: nowrap;/);
+    expect(rule(FILES.drive, ".kb-drive__direct-toggle")).toContain("min-height: var(--touch-min)");
+  });
+
+  it("the hint is hidden by default and shown only in portrait at >= 700 px tall", () => {
+    expect(rule(FILES.drive, ".kb-drive__hint")).toContain("display: none");
+    expect(plain).toMatch(/@media \(orientation: portrait\) and \(min-height: 700px\) \{\s*\.kb-drive__hint \{\s*display: flex;/);
+    // No landscape rule can show it again.
+    expect(plain.slice(plain.lastIndexOf("@media (pointer: coarse) and (orientation: landscape)"))).not.toContain(".kb-drive__hint");
+  });
+
+  it("the BPHONE landscape block is still the last media block of the sheet", () => {
+    const last = plain.slice(plain.lastIndexOf("@media"));
+    expect(last.startsWith("@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {")).toBe(true);
+    expect(last).toContain(".kb-drive__cmdsheet-title");
+  });
+});

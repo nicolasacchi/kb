@@ -305,47 +305,83 @@
   font-weight: 600;
 }
 
-/* PHINPREF - the in-terminal "Type directly / Use composer" switch and its one-time hint. The row
- * renders in compact (full-screen) too, unlike the head. */
+/* PHINPREF - the in-terminal "Type directly / Use composer" switch. In portrait it sits inline at
+ * the right of the head row (Fit, chip, switch): the dock gains no row. Only full screen (no head)
+ * gives it a row of its own. Fit and the switch never shrink; the grid-size chip does (ellipsis). */
+.kb-drive__head {
+  flex-wrap: nowrap;
+}
+
+.kb-drive__head > .kb-drive__key {
+  flex: none;
+}
+
+.kb-drive__head > .kb-drive__chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .kb-drive__direct {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--drv-gap);
+  justify-content: flex-end;
   min-width: 0;
+}
+
+.kb-drive__direct-toggle {
+  flex: none;
+  margin-inline-start: auto;
+  min-height: var(--touch-min);
 }
 
 .kb-drive__direct-toggle[aria-pressed="true"] {
   border-color: var(--accent);
 }
 
+/* The one-time hint is one compact line and only where height is to spare: portrait and at least
+ * 700 px tall. Shorter viewports and landscape hide it entirely (the switch is the affordance). */
 .kb-drive__hint {
-  display: flex;
-  flex-wrap: wrap;
+  display: none;
   align-items: center;
   gap: var(--drv-gap);
   min-width: 0;
+  white-space: nowrap;
   font-size: var(--drv-fs-sub);
   color: var(--ink-mute);
 }
 
+.kb-drive__hint-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (orientation: portrait) and (min-height: 700px) {
+  .kb-drive__hint {
+    display: flex;
+  }
+}
+
 /* PHINPREF - a landscape phone has no height to spare (the Watch pane keeps half the sheet): the
- * switch floats over the pane's bottom-right corner instead of taking a row, and the hint waits for
- * portrait. The pane never resizes. */
+ * switch floats over the pane's bottom-right corner instead of taking space. The pane never
+ * resizes. */
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
   .kb-drive {
     position: relative;
   }
 
   .kb-drive__direct {
+    display: contents;
+  }
+
+  .kb-drive__direct-toggle {
     position: absolute;
     right: var(--pad-2);
     bottom: 100%;
     z-index: var(--z-popover);
-  }
-
-  .kb-drive__hint {
-    display: none;
   }
 }
 
