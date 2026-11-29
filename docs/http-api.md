@@ -1613,7 +1613,11 @@ GET  /api/terms                             SPA-only terminal relays
                                             the security model:
                                             docs/kb-term.md.
 GET    /api/terms                           Relay the runner's session
-                                            list as `{"terms":[...]}`.
+                                            list as `{"terms":[...],
+                                            "max_terms":N,
+                                            "live_count":N}` (the last
+                                            two omitted on a malformed
+                                            runner list).
                                             `session_hint {session_id,
                                             via:"cwd"}` is a derived
                                             folder-match guess on unbound
