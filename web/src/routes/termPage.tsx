@@ -9,7 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useIsMobile, usePhonePanel } from "../hooks/useIsMobile";
-import { openTermParam } from "../components/TermList";
+import { openTermParam } from "../lib/termId";
 import { TerminalControls, cwdBase } from "../components/TermControls";
 import { TermShell } from "../terminal/TermShell";
 import { useTerms } from "../terminal/useTerms";
