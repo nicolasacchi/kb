@@ -195,3 +195,33 @@
 [data-kb-term-layout="phone"] .kb-filesrail__tools {
   align-items: stretch;
 }
+/* FXKEPT — the "Kept in kb" section: a filter box and anchor-as-button actions. */
+.kb-filesrail__input {
+  flex: 1 1 8rem;
+  min-width: 0;
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  padding: var(--pad-1) var(--pad-2);
+}
+a.kb-filesrail__btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+@media (pointer: coarse) {
+  .kb-filesrail__input {
+    min-height: 44px;
+  }
+  a.kb-filesrail__btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+[data-kb-term-layout="phone"] .kb-filesrail__input,
+[data-kb-term-layout="phone"] a.kb-filesrail__btn {
+  min-height: 44px;
+  min-width: 44px;
+}
