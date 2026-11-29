@@ -2,10 +2,10 @@
 
 kb-term is kb's operator-intent terminal tier: the operator starts an agent
 session (claude, codex, opencode, grok or omp; kimi support was removed) on the
-kb host with `kb-term new` (or from the SPA: the New terminal control on
-`/sessions`, the session page's Resume in a kb terminal and its Handoff
+kb host with `kb-term new` (or from the SPA: the Terminals hub's New session
+launcher, the Continue in terminal doors on session pages, and the Handoff
 panel), then watches and types into it from the SPA's
-session page (desktop or phone) and kills it from there or from a local shell,
+terminal page (desktop or phone) and kills it from there or from a local shell,
 where `kb-term attach` mirrors the same session into a native terminal. It is built for one machine in a controlled environment, it is off
 by default, and it is deliberately not a general remote shell. This page is the
 reference for how it works, what it protects, how to install it, and where it
@@ -43,10 +43,12 @@ and not stated as fact.
 
 The ruling text lives in the numbered invariants of
 [architecture-invariants.md](architecture-invariants.md): the KT amendments to
-#4 (the in-handler gate), #11 (the operator-intent terminal tier), #13 (relays
-close 1012 on an in-process restart), #23 (terminal bytes never enter the
-TanStack cache) and #24 (the per-panel terminal WebSocket sits outside the
-SharedWorker). [live-sessions.md](live-sessions.md) carries the scoped "no
+#4 (the in-handler gate and the terminal routes), #6 (the prompt-queue and
+command-catalogue sidecar ledgers), #11 (the operator-intent terminal tier, the
+status beat and the session stats lane), #13 (relays close 1012 on an in-process
+restart), #18 (the files corpus), #23 (terminal bytes never enter the TanStack
+cache; the terminal queries' freshness) and #24 (the per-panel terminal
+WebSocket sits outside the SharedWorker). [live-sessions.md](live-sessions.md) carries the scoped "no
 control" exception.
 
 ## Architecture
@@ -566,13 +568,14 @@ beat (for example a prompt that does not raise one) shows no choice bar.
 2. The harness's first beat makes the session known to the daemon at once, so
    it appears in the Now band on `/sessions` (it needs no transcript first).
    Its row title links to the session page; when `[terminal]` is admitted for
-   you and the session is bound to a terminal, the row also carries an "Open
-   terminal" link to the page's Terminal section.
+   you and the session is bound to a terminal, the terminal also appears in the
+   Terminals hub (with its status and blocked mark) and the session page's
+   Terminal section links to the terminal's own page.
 3. The session page shows a live-only card until the first capture exists:
    the header and live state, a caption saying the transcript lands at the end
-   of the session's first turn, the Terminal section and the resume command.
-   The terminal panel itself still mounts only after the explicit "Open
-   terminal" click on that page.
+   of the session's first turn, the Terminal section (a link) and the resume
+   command. The terminal panel itself mounts only on the terminal's own page
+   (`/terminals/:id`), never inside the session page.
 4. When the first capture lands, the same page becomes the full card (files,
    commits, outcome and the rest) without a reload.
 
@@ -583,70 +586,272 @@ registry and persists nothing.
 ## Start or resume from the web
 
 For a caller the terminal tier admits (`terminal_admitted` on
-`GET /api/identity`; with the tier off there is no control at all):
+`GET /api/identity`; with the tier off there is no control at all), the
+**Terminals** door in the Spine opens the hub at `/terminals`, and **New
+session** there is the one launcher (see [The Terminals
+hub](#the-terminals-hub) for the launcher, its confirm step, the optional first
+prompt and the `?launch=1&resume=<sid>` deep link). **Continue in terminal** on a
+session page or list row is a link into that launcher, never a launch: the hub
+opens the dialog prefilled from the session's own row and you confirm there. It
+appears only when the session's working directory is known, its harness is one of
+the five launchable ones and it has no live bound terminal; it launches the
+harness's own resume for that session (`resume_sid` is the session id; a bare
+continue is never sent).
 
-- **New terminal** sits under the page head on `/sessions`. Pick a harness
-  (claude, codex, omp, opencode, grok; the last two are experimental) and type
-  an absolute working directory on the daemon's host. The directory is checked
-  in the browser the way the server checks it (absolute, at most 512 bytes, no
-  control character) and a path that fails sends no request. The harness and
-  the last few directories are remembered in the browser only. Suggestions come
-  from the sessions the page already lists and from those remembered
-  directories; there is no directory-browsing route.
-- **Resume in a kb terminal** is in a session page's Resume section, beside the
-  copyable resume command and the Handoff panel. It appears only when the
-  session's working directory is known, its harness is one of the five above and
-  it has no live bound terminal. It launches the harness's own resume for that
-  session (`resume_sid` is the session id; a bare continue is never sent).
+Nothing is sent until the Launch click. A harness in a directory it has never
+trusted shows its trust prompt before any hook runs, so the new session may stay
+unbound until you answer that prompt in the terminal itself. While it is unbound
+the page says the session appears in the list once the harness starts; it
+re-reads the existing terminals list every two seconds until a session id appears,
+the pane ends or two minutes have passed (it then stops polling and says so);
+there is no extra event stream. When the row carries a session id the page links
+to that session's Terminal section; the link is never followed for you, and a
+harness may resume into a different session id than the one you resumed (the link
+names whichever id the row carries). A refused or failed launch (400, 404, 429,
+5xx) and a pane that ended (with its exit code) are shown as they are. Cancel
+while a launch is in flight aborts the request; a late answer never opens a page
+(a terminal the runner had already started stays in the hub).
 
-Both send nothing until the click. A launch from `/sessions` opens the terminal
-through the Terminals list below (the URL gets `?term=<id>`); a resume opens it
-inline at once. A harness in a directory it has never trusted shows its trust prompt before any
-hook runs, so the new session may stay unbound until you answer that prompt in
-the terminal itself. While it is unbound the panel says the session appears in
-the list once the harness starts. The page re-reads the existing terminals list
-every two seconds until a session id appears, the pane ends or two minutes have
-passed (it then stops polling and says so); there is no extra event stream. When
-the row carries a session id the panel shows a link to that session's Terminal
-section. The link is never followed for you, and a harness may resume into a
-different session id than the one you resumed; the link names whichever id the
-row carries. A refused or failed launch (400, 404, 5xx) and a pane that ended
-(with its exit code) are shown as they are. Cancel while a launch is still in
-flight aborts the request and the form closes; a late answer never opens a panel
-(a terminal the runner had already started stays in the Terminals list). If the
-terminal list cannot be read, the panel says so with a Retry button instead of
-the "appears in the list" line.
+**End** (a hub row's Actions menu, or the terminal page's header) asks first,
+naming the harness and directory, then sends one `POST /api/terms/{id}/kill`
+through the terminal gate (same-origin, intent header, no token). Cancel sends
+nothing. The client never marks the terminal ended itself: the panel's exit frame
+and the `term.ended` event do. A failure is a toast and leaves the row as it was.
+A 200 for a session whose holder was already gone counts as success. A **stale**
+or ended row offers **Remove** (the same kill, which clears the leftover entry).
+Close on the page is a plain disconnect.
 
-### The Terminals list, End and `?term=`
+## The web terminal (hub, page, rail)
 
-For an admitted caller `/sessions` lists every terminal the daemon knows (the
-existing terminals query; it never polls, and the lifecycle events refresh it).
-A row shows the harness, the directory's last segment, the state, the grid and
-its owner, and a link to the bound session, or "unbound" while the harness has
-not answered its trust prompt yet. **Open** mounts the same lazy panel (a phone
-gets the sheet) and puts `?term=<id>` in the URL: a reload, a shared link and
-Back land on the open terminal. Opening adds a history entry; the panel's Close
-replaces it, so Back never reopens a closed sheet. An id that is not a plain
-lowercase token (letters, digits, dash) opens nothing; the server still
-validates the exact id. An id the list does not contain is dropped from the URL
-with "Terminal not found", but only after a list that was read successfully: if
-the list cannot be read, `?term=` stays and the page shows an error with a
-Retry button. While a terminal is open in its panel, its row has no End button
-(the panel's End is the one).
+The SPA side of kb-term is four things: a Terminals hub, one page per terminal
+(`TermShell`), a right-hand rail of seven tabs, and the phone variants of each.
+All of it sits behind the same gate as everything else on this page
+(`terminal_admitted` on `GET /api/identity`; with the tier off there is no door,
+no badge and no route). Nothing here reads terminal bytes to decide anything: the
+rail, banner, badges and notifications are derived from the queries the SPA
+already holds (the terminals list, `live-status`, the session card and the
+capture-scoped conversation view), and each section says how fresh it is.
 
-**End** (the button on a row, above a desktop panel, in the phone sheet's own
-header row) asks first, naming the harness and directory, then sends one
-`POST /api/terms/{id}/kill` through the terminal gate (same-origin, intent
-header, no token). Cancel sends nothing. The client never marks the terminal
-ended itself: the panel's exit frame and the `term.ended` event do. A failure is
-a toast and leaves the panel and the row as they were. A 200 for a session whose
-holder was already gone counts as success. A **stale** or ended row offers
-**Remove** instead of Open (the same kill, which clears the leftover entry).
-Close stays a plain disconnect.
+### The Terminals hub
 
-The phone sheet's header row also carries a **Switch** menu over the other
-live terminals (harness and directory, "waiting" when blocked): one tap
-changes `?term=` to that terminal.
+- **The door.** The Spine has a sixth door, **Terminals**, shown only to an
+  admitted caller. Its badge is the number of blocked rows in the terminals list
+  (client-derived; no extra fetch).
+- **`/terminals`** lists every terminal the daemon knows, joined with the
+  `live-status` rows of the sessions bound to them (a left join: while live-status
+  loads or fails the list still renders from the terminal rows). Rows are
+  ordered by tier: **needs you** (oldest block first), **pinned**, **working**,
+  **idle**, then a collapsed **Ended** group (newest first). Filters (project,
+  harness, needs-you) live in the URL. A row opens `/terminals/:id`.
+- **Row actions** (the Actions menu; on a phone Pin and End/Remove sit inside it):
+  pin, rename (a browser-local label), **End** (a confirmed kill) or **Remove**
+  (the same kill, which clears an ended row), **Restart** (resume the bound
+  session in the same directory; disabled with the reason when the row never
+  bound a session), **Duplicate** (a fresh launch with the same harness and
+  directory), and **Copy attach command** (the host-local `kb-term attach <id>`).
+  **Clear ended** removes every ended row after one confirm. Labels (40
+  characters) and pins are kept in the browser only, bounded to 64 each: terminal
+  ids belong to the runner and do not roam.
+- **Launching.** **New session** opens the launcher (a modal on desktop, a sheet
+  on a phone): a working-directory field fed only by data the SPA already holds
+  (the sessions list and the directories remembered in this browser; there is no
+  directory-listing route), harness chips (claude, codex, omp; opencode and grok
+  marked experimental), a **Resume** tab that searches kb sessions, and a mandatory
+  confirm that shows the exact directory and harness before the single
+  `POST /api/terms`. There are no model, mode or autonomy fields. An optional
+  one-line **first prompt** is held in memory, pasted into the terminal **without
+  Enter** once it is live, and never appears in a URL, request body or log; a
+  multi-line prompt is refused with a caption. A launch over `[terminal]
+  max_terms` is shown (429 `terminal-cap`), never worked around.
+- **Deep links.** `/terminals?launch=1&resume=<sid>` opens the launcher prefilled;
+  the harness and directory come from that session's own row, never from the URL,
+  the two parameters are consumed at once, and a GET never launches anything.
+  Session pages and list rows carry **Continue in terminal** doors to it (shown
+  only when the session is resumable and has no live terminal). `/sessions` keeps
+  one link to the hub.
+- **On a phone** the hub is one column: a fixed **New session** bar over a
+  scrolling filter strip; Close on a terminal's panel goes back to the hub.
+
+### One page per terminal
+
+`/terminals/:id` is the terminal's own page; `/term/:id` and the old
+`/sessions?term=<id>` redirect to it (replace, so Back never bounces). The
+session page's Terminal section is only a door to it.
+
+- **Header** (one row): harness, project, state dot, the program's own title, the
+  **status chips** (model, context %, cost, permission mode, branch; each absent
+  field is an absent chip), a caption, a More menu (including the browser-local
+  screen-reader switch), the Commands button and the **switcher**. The chips are
+  the single home of status and come from the typed `status` beat through
+  `live-status` only.
+- **State overlays.** A calm card over the pane for first connect, reconnecting,
+  ended, expired and blocked. It is presentational: it never resizes the pane, so
+  tmux geometry is never renegotiated, and there is one polite announce region.
+- **Needs-you banner.** When the bound session is blocked, a banner above the pane
+  names the tool and reason from `live-status` and, once a capture at least as new
+  as the block exists, the pending question from the Conversation view. It cannot
+  be dismissed and unmounts the moment the block clears. A **Show in
+  Conversation** action jumps to the pending row.
+- **Layout.** Desktop: the pane and a collapsible right rail (open state and the
+  selected tab are remembered in this browser). Phone: a full-bleed pane, the slim
+  bar, the key row above the keyboard, and ONE non-modal bottom sheet (a handle,
+  no edge swipe) with the same tabs. The sheet closes with Escape or the
+  platform's close request and never adds a history entry. On a wide window
+  `/terminals/:id` also shows a **switcher column** beside the shell.
+- **Colour.** The terminal palette's ANSI 16 are derived from the theme tokens and
+  xterm's `minimumContrastRatio` is 4.5.
+- **Accessibility.** The pane is a labelled region; the optional screen-reader mode
+  is a browser-local switch in More; the rail tabs follow the horizontal WAI-ARIA
+  tabs pattern (Left/Right/Home/End from a focused tab).
+
+### The right rail
+
+Seven tabs in fixed order, whatever the registration order: **Now,
+Conversation, Changes, Files, Knowledge, Board, Commands**. Every tab is a read
+(or a labelled imperative action) over existing routes; text from sessions,
+slates, files and prompts is always rendered as text, never as HTML.
+
+| tab | what it shows | freshness |
+|---|---|---|
+| Now | needs-you and the pending question, current activity (last tool, background tasks, subagents), status, the latest final answer, slate asks addressed to you, sibling terminals on this project, compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
+| Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend** | as of the last capture only (the capture SSE refreshes it); never live-read |
+| Changes | files touched grouped by directory, commits, checks and the verdict; doors to kb-code only when the kb has a `code_url` | as of the last capture |
+| Files | Upload, Browse, Download, Recent (below) | listing: 30 s stale-time plus a manual refresh |
+| Knowledge | memories injected into and written by the session, a project memory search, similar past sessions, docs opened or cited; paste a memory into the terminal | per lane, each captioned |
+| Board | the project's slate: open asks first (answerable in place, posted as you through the existing slate append), takes, warnings, the NOW line, this session's own posts | live through `slate.updated` |
+| Commands | the command palette list (below) | the catalogue query, refreshed by `term.commands` |
+
+The Board matches "this session's posts" on the 4-character session short plus
+the harness, so two same-harness sessions whose shorts coincide can still share
+posts. The Now and Board tabs badge only things that need you (a blocked session,
+open asks addressed to you).
+
+**Resend** (Conversation) pastes a turn's prompt or answer excerpt back into the
+terminal. The full prompt is re-read from the capture-scoped view on click, never
+from the capped preview; the text goes through the same flatten-to-one-line and
+paste-without-Enter path as the palette, and the action is disabled while the
+bound session is waiting on you or the pane is gone.
+
+**Prompt queue** (Now). Saved to-do prompts per project, kept by the daemon so
+every device sees one list (`/api/term-prompts`, schema `kb-term-prompts/1`; text
+up to 8192 bytes, 100 items per project). Add, edit, reorder, delete, mark done.
+**Send** pastes the prompt into THIS terminal without Enter (one line; with
+bracketed paste off a line break could press Enter, so the text is flattened) and
+then marks it done; it is disabled while the bound session is blocked. Nothing is
+ever sent on its own and the daemon never writes a queued prompt to a terminal.
+Emptying a project's queue removes its ledger file, so the revision restarts at
+0: clients treat any revision change as a reload, and a stale write is answered
+412 with the current `rev`.
+
+### The switcher, notifications and keys
+
+- **Switcher.** Every terminal header carries a popover (count plus a needs-you
+  badge) listing terminals grouped **This project** / **Everywhere**, needs-you
+  first, with a mark that tells an ask from a finished turn. It reads the existing
+  terminals and live-status queries; there is no new stream.
+- **Notifications.** When ANOTHER terminal asks a question or finishes a turn, one
+  toast offers **Go to it** (a burst folds into one summary). It derives from the
+  `live-status` rows joined to the terminals list; nothing comes from terminal
+  bytes. The code also supports an optional browser Notification while the tab is
+  hidden, gated on a browser-local opt-in that defaults to off, but no control for
+  that opt-in is mounted yet, so in practice only the toast fires.
+- **Shortcuts actually bound.**
+
+  | keys | where | action |
+  |---|---|---|
+  | Alt+K | desktop terminal page | open the command palette (window capture listener, Alt alone; the pane never sees it, so a harness that uses Meta-k loses it) |
+  | Alt+Down / Alt+Up | terminal header (while mounted) | next / previous terminal |
+  | Alt+N | terminal header (while mounted) | next terminal that needs you |
+  | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal |
+  | `n` / `N` | same | next / previous terminal that needs you |
+  | Left, Right, Home, End | a focused rail tab | move between tabs |
+  | Escape | open phone sheet or palette | close it |
+
+  The `[`/`]`/`n`/`N` keys are a documentation-only scope in the keymap: one
+  listener ignores the pane, text fields, dialogs, modifier chords, repeats and
+  composition, so a key typed into the terminal always reaches the terminal.
+
+### Files and Keep in kb
+
+The Files tab (desktop rail and phone sheet) has four parts: **Upload** (one file
+at a time in the order added, with progress and Cancel; optional "Index content
+in kb"), **Browse** (the working tree, rooted at the directory the session was
+launched in, and the session's uploads, over `GET /ls`), **Download** (a plain
+fetch saved through an object-URL anchor, always an attachment) and **Recent**
+(this browser session's uploads).
+
+- An upload goes to the session's own upload area (any file type, 32 MiB per file
+  in chunks of at most 8 MiB, 64 files / 128 MiB per session) and, when
+  `[terminal.files] kb` is set, into the files corpus as a verbatim `.kbblob`
+  original plus a small stub artifact. Without that key the upload still succeeds
+  and says the kb copy was skipped. A picture dropped in the composer still uses
+  the picture-only door (8 MiB, nothing persisted by kb).
+- **Paste path** puts the file's absolute path into the terminal, shell-quoted and
+  without Enter; a path with a control character is refused. A Cancel that loses
+  the race to a finished upload shows the file as stored.
+- **Keep in kb** (on working-tree and upload rows) copies a file the agent wrote
+  into the files corpus only on your click. It is metadata-only unless "index
+  content" is ticked; then the text is HTML-escaped and secrets-scrubbed first.
+  Typed refusals (not configured, too large, changed mid-read, quota) are shown on
+  the row. A kept original is read back only through the terminal's own read gate,
+  always as an attachment.
+- Containment is the kernel's: the runner opens every path with `openat2` beneath
+  the recorded launch directory (or the upload area), never follows a symlink, and
+  refuses where `openat2` is unavailable.
+
+### The command catalogue
+
+Per-harness commands, chords and quick replies are one document
+(`kb-term-commands/1`: groups of items of kind `command`, `chord` or `reply`),
+validated identically in Rust and TypeScript against one shared golden; chord key
+names must come from the relay's key allowlist. The daemon ships defaults for
+**claude** and **omp** (omp entries the host's docs did not confirm carry an
+`unverified` flag); the operator's edits are a small overlay stored by the daemon
+(`GET/PUT/DELETE /api/terms/commands`, `If-Match` on writes, 64 KiB), so every
+device sees one catalogue. The SPA merges defaults and overlay with the same rule
+as the server (a default item is replaced in place; overlay-only items append
+after the defaults of their group; a default can be hidden but not reordered).
+
+- **Palette.** On desktop the header's Commands button and Alt+K open a searchable,
+  grouped list (a native modal dialog); the same list is the rail's Commands tab.
+  An entry with arguments shows an inline form first. **Paste** entries go in as
+  ONE flattened line without Enter; **run** entries are one paste request carrying
+  Enter, which the server may still refuse (while the bound session is blocked).
+  Claude's `/bg` and Left guards still confirm first.
+- **Phone.** The phone has no header Commands button. The **Cmds** key (and a held
+  `/`) opens the Commands sheet: a non-modal panel above the key bar, the same
+  list, so opening it never resizes the pane.
+- **Editing.** Settings has a **Terminal commands** tab (admitted callers only):
+  add, edit and hide items per harness; each change is built from the stored
+  overlay, validated, and sent as one `PUT`. An open editor draft lives in
+  component state, so a refetch cannot overwrite it. There is no CLI verb and no
+  hand-edit path: the file lives in the daemon's state volume and the terminal
+  tier refuses token callers (a recorded parity exemption).
+
+### Phone input, keys and the Drive dock
+
+The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
+[Phone](#phone), with these kbt2 changes:
+
+- **Direct typing** is still a hidden preference (`?direct=1`, remembered in the
+  browser), **not** the default: it needs a real-device acceptance that has not
+  happened. When on, the phone types into a proxy element whose input goes out as
+  ordinary WebSocket input frames under the same gate and ordered path as desktop
+  typing; xterm's own stdin stays disabled, typed bytes are never stored, the
+  cursor cell is kept inside the visible band by cursor-follow (a manual pan,
+  scroll or pinch suspends it for 2 s), and the key bar sends raw bytes over the
+  same WebSocket. With direct typing off the bar is byte-identical to before
+  (REST). `?inputdebug=1` adds a debug strip.
+- **Sticky Ctrl** (direct typing only): one tap arms it for the next key from the
+  bar or the soft keyboard, a double tap locks it, another tap releases.
+- **Typed `/bg` guard.** Direct typing keeps a mirror of the typed line; a held
+  Enter while a confirm is pending keeps the text. The guard is a convention, not
+  a boundary: a pasted line or a moved cursor makes the mirror lossy.
+- **Key bar order.** Esc, Tab, Shift+Tab, the four arrows, Enter, Backspace,
+  Ctrl-C and Ctrl-D (held 600 ms), Ctrl-U, `/` (held for the Commands sheet) and
+  Cmds. Names come from a closed vocabulary shared with the server's key allowlist.
+- **Hub and files on a phone.** See above: one-column hub, Files in the sheet with
+  Keep in kb.
 
 ## Security model
 
@@ -700,12 +905,10 @@ changes `?term=` to that terminal.
 
 ## Desktop panel
 
-The session page's Terminal section opens the panel from an "Open terminal"
-button; the panel's own Close disconnects (it never kills the session; End, above
-the panel, is the separate confirmed kill). While
-the panel is open the page column widens from the 860 px reading column to up to
-1400 px, and every box on the way down may shrink, so a wide grid cannot widen
-the page.
+The panel mounts on the terminal's own page, `/terminals/:id` (see [One page per
+terminal](#one-page-per-terminal)); the session page's Terminal section is only a
+link to it. The panel's own Close disconnects (it never kills the session; End is
+the separate confirmed kill). The sizing and fit rules below describe the pane.
 
 - **Sizing.** The panel never sends a resize on its own. It fits the **font**,
   not the grid: the largest whole font size (9 to 20 px inline) at which the whole
@@ -735,7 +938,7 @@ the page.
     client shrinks the grid with the cursor on the last row the extent reaches
     below the smaller screen. The screen is also clipped to its box in CSS, so
     that textarea cannot widen the host's scroll area either.
-  - **In view.** Opening the panel (Open terminal, a New terminal launch, Resume)
+  - **In view.** Opening the panel (a launch from the hub, Continue in terminal, or a row's Open)
     scrolls its bar to just under the app bar, once per mount, and Fit to window
     does the same (instantly) right before it measures, so the grid it fills is the
     grid that is on screen. Nothing scrolls on a re-render or a stream event;
@@ -890,8 +1093,10 @@ folds away and the key bar and composer stay.
     processes (flag, load, paste, delete), which cost 0.7-1.3 s on a loaded host.
     What remains on a Send is the 400 ms quiet guard and one round trip.
   - The key bar sends key **names** from a closed vocabulary (it includes
-    Backspace); Ctrl-C and Ctrl-D must be held (600 ms); a held `/` opens the harness's slash menu, whose entries are
-    pasted and never entered.
+    Backspace); Ctrl-C and Ctrl-D must be held (600 ms); a held `/` (or the Cmds key) opens
+    the Commands sheet: the harness's effective command catalogue, whose entries
+    are pasted (one line, no Enter) or, for run entries, sent with an Enter the
+    server may refuse (see [The command catalogue](#the-command-catalogue)).
   - Quick replies: a chip row above the composer of up to six short messages kept
     in the browser (no server state), editable with Edit. A tap goes through the same
     send plan as Send, so a reply that begins with `/` or `@` is pasted and not sent,
@@ -1146,6 +1351,18 @@ minimal `PATH` and no `KB_SESSIONS_DIR`. Put both in a user-unit drop-in (see
   and the other keeps a grid it did not choose until it fits again. Two local
   attaches still contend as before (refusal and fallback). Sustained contention
   is not characterised.
+- **Web terminal 2 (kbt2).** Direct typing on a phone is a hidden preference, not
+  the default, until the operator accepts it on a real Android Firefox and
+  Chrome; the browser-Notification opt-in has no mounted control; the Board's
+  session match is the 4-character short plus harness; the files listing and
+  every Conversation, Changes and Knowledge section are as fresh as the last
+  capture or their own query, and say so; `openat2` unavailable means file
+  access is refused (no fallback); a Files transfer relay buffers about two
+  chunks; typed Enter while a session is blocked is allowed on the WebSocket
+  path (it always was on desktop) while the REST paste/enter refusal stands;
+  two unbound terminals in one folder both get the same cwd-derived session
+  hint. See the kbt2 shipping note in [spike-findings.md](spike-findings.md) for
+  the device-test list.
 - **No local verification.** Every claim on this page that says "verified" rests
   on a GitHub-hosted CI lane named in the next section.
 

@@ -1961,3 +1961,108 @@ launch) is refused like any unknown harness. kb-code keeps `kimi` in its
 agent-author name list only so comments it already authored still read as
 agent. The `KB_HOOK_FMT=kimi` bare-stdout recall format became the
 harness-neutral `KB_HOOK_FMT=plain`, used by the shell tests.
+
+## kb-term 2 — "the terminal you live in" (kbt2)
+
+Shipped 2026-11 on top of the KBT program above, as 53 units on `main`
+(pull requests 365 to 420), each green on GitHub-hosted CI and none verified on
+a local build. Reference: [kb-term.md](kb-term.md#the-web-terminal-hub-page-rail);
+routes in the `/api/terms` and `/api/term-prompts` blocks of
+[http-api.md](http-api.md); keys in [configuration.md](configuration.md#terminal);
+deploy steps in [kb-term-install.md](kb-term-install.md#host-steps-for-the-web-terminal-2-features).
+Invariant text is amended in place (#4, #6, #11, #13, #18, #23, #24); no new
+numbered invariant was added.
+
+### What shipped, by track
+
+- **Hub (HUBCORE, HUBNAV, HUBLAUNCH, HUBGUARD, HUBDOOR, HUBHOST, HUBSWITCH,
+  HUBACT, HUBPHONE, HUBPROMPT).** A sixth Spine door and `/terminals`, a
+  launcher with resume search and a mandatory confirm, `/terminals/:id` as the
+  terminal's page (`/term/:id` redirects), row actions, a switcher column,
+  `[terminal] max_terms` under one launch lock with a typed 429 and an audit line,
+  and a one-line first prompt pasted without Enter. Labels and pins are
+  browser-local. The server-side hub designs that were dropped on review (an
+  options store, an ended ring, a `term.changed` event, remote launch) were not
+  built.
+- **One shell (BSHELL, BHEAD, BSTATE, BA11Y, BANSI, BPHONE).** `TermShell` hosts
+  everything; tabs register against a fixed seven-id registry; the header is one
+  row with status chips; state overlays never resize the pane; theme-derived ANSI
+  colours with a 4.5 contrast floor; a labelled region, a screen-reader switch and
+  WAI-ARIA tabs; a phone visual pass.
+- **Right rail (RAILNOW, CONVRAIL, RAILCHANGES, FXUI, RAILKNOW, RAILBOARD,
+  CMDPALETTE, CONVNEED, CONVRESEND, PQUI).** Now, Conversation, Changes, Files,
+  Knowledge, Board, Commands; the needs-you banner; Resend; the prompt queue.
+- **Status and stats (STATREG, STATHOOK, STATSX1-STATSX4, CONVPROJ, CONVBIND,
+  CONVLIVE).** The typed `status` beat and the claude statusLine tee and omp
+  emit; `SessionStats` with one usage dedupe rule, a time model and the card's
+  `stats` lane; the `fields=conversation` projection; the cwd `session_hint`;
+  capture on a `blocked` beat and omp mid-turn parity, both behind
+  `KB_CAPTURE_LIVE` (default off).
+- **Files (FXRUN, FXKEEP, FXUP, FXLS, FXSAVE, FXPHONE).** Chunked runner upload
+  and download, the `[terminal.files]` corpus (verbatim `.kbblob` plus a stub),
+  any-file upload, `ls`/`file` with kernel containment, Keep in kb and the
+  read-back door, and the phone Files tab.
+- **Commands and prompts (CMDSCHEMA, CMDSTORE, CMDPURE, CMDSETTINGS, CMDSHEET,
+  PQSTORE).** The `kb-term-commands/1` catalogue with shipped claude and omp
+  defaults, its daemon-held overlay and Settings editor, the phone Commands
+  sheet, and the `kb-term-prompts/1` per-project queue.
+- **Phone input (PHIN0, PHIN1, PHIN2).** Direct typing behind a hidden
+  preference, cursor-follow, the WebSocket key bar with sticky Ctrl and the typed
+  `/bg` guard.
+- **Notifications and switching (TERMSWITCH, TERMNOTIFY).** The header switcher
+  with Alt chords and the toast when another terminal asks or finishes.
+- **Verification (BSNAP, POLISH).** `spa-terminal-visual.spec.ts` snapshots of the
+  terminal page, rail tabs, banner and phone sheet. Terminal visual goldens are
+  generated on CI only, through the `update_snapshots` dispatch of the ci
+  workflow, never locally.
+
+### Measured
+
+- **Usage per record (STATSPIKE).** Claude transcripts carry usage on every
+  assistant record but repeat it per content block of one response; deduping by
+  message id is exact. The earlier per-record sum overcounted token totals by
+  roughly two to three times, a live bug fixed by STATSX1 (existing totals shift
+  down). omp carries one record per response with input, output, cache read and
+  write, cost, duration and context; the old capture adapter dropped cache and
+  cost, which STATSX3 now carries. Cost is surfaced only when the harness reports
+  it and is never estimated.
+- **Caps (CI-measured at the unit level).** Runner request/reply budgets forced
+  chunked file operations (at most 8 MiB per chunk, 32 MiB per file, a 128 MiB
+  per-session upload area, a 2 GiB files corpus). A directory listing is capped at
+  500 entries with `truncated` and `skipped` counts.
+- **Operator wait** in the time model counts only gaps within the idle threshold
+  (300 s) and reports longer gaps separately, so an overnight gap is never waiting.
+
+### Decisions recorded
+
+Typed Enter while a session is blocked is allowed on the WebSocket path (as on
+desktop before kbt2) while the REST refusal stands. The Composer stays as an
+optional long-message sheet. Commands have no CLI verb and no hand-edit path
+(the terminal tier refuses token callers and the state volume is not
+host-reachable). Files always go into kb, and agent-written files are
+metadata-only unless "index content" is ticked, then escaped and scrubbed. The
+phone has no header Commands button (the Cmds key and the rail tab are the
+entries); Alt+K is desktop-only and the palette takes it, so a harness that binds
+Meta-k does not receive it (the one accepted loss).
+
+### Not built / open
+
+- **Not shipped:** direct typing as the default on a phone (PHIN3, waiting on the
+  device list below), the bold, italic and symbol font subsets (BFONT, waiting on
+  a font-pipeline decision), a CLI verb for the catalogue, and a mounted control
+  for the browser-Notification opt-in (the preference and the code exist, the
+  toast path is what runs).
+- **Carries:** the Board's session match is the 4-character short plus harness;
+  two unbound terminals in one folder share one cwd-derived session hint; the
+  Files relay holds about two chunks in memory; `openat2` unavailable refuses file
+  access with no fallback; the capture-scoped tabs are only as fresh as the last
+  capture.
+- **Device-test list (real hardware, not verified by CI):** Android Firefox first,
+  Android Chrome second, iOS by emulation only. Direct typing: swipe typing,
+  dictation, emoji plus Backspace, IME composition against an armed Ctrl, the
+  click that raises the keyboard. Key bar: `:active` feedback on Firefox,
+  keyboard retention across taps, Ctrl+arrow bytes accepted by claude and omp.
+  Files: an Android download. Shell: the sheet's close request, the launch sheet
+  clip under `dvh`, xterm 6 screen-reader mode toggled live. Desktop: Alt+K
+  against a harness that binds Meta-k. Operator deploy checks: the statusLine
+  tee, the omp extension restart, and a writable files corpus.
