@@ -17,66 +17,16 @@ import { DriveError } from "../phone/driveApi";
 import { useTermRail } from "../rail/context";
 import { displayName } from "./displayName";
 import { crumbsOf } from "./crumbs";
-import { absPath, downloadFile, downloadKept, FILE_CAP_MESSAGE, FILE_MAX_BYTES, pastePath, type FilesRoot } from "./filesApi";
+import { absPath, downloadFile, FILE_CAP_MESSAGE, FILE_MAX_BYTES, type FilesRoot } from "./filesApi";
 import { keepAnswerProblem, keepFile, keepMessage, keepRefusal } from "./keepApi";
+import { KEPT_KEY, readKeepIndexPref, writeKeepIndexPref } from "./keptApi";
+import { KeptSection } from "./KeptSection";
+import { DownloadKept, errText, fmtBytes, fmtTime, PasteButton } from "./railShared";
 import { useRecent } from "./recentStore";
 import { cancelUpload, clearUploads, enqueueFiles, useUploadQueue } from "./uploadRunner";
 import { useFilesListing } from "./useFilesListing";
 import { fullySent, type QueueItem } from "./uploadQueue";
 import "./filesRail.css";
-
-function fmtBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
-}
-
-function fmtTime(unix: number): string {
-  return unix > 0 ? new Date(unix * 1000).toISOString().slice(0, 16).replace("T", " ") : "";
-}
-
-const errText = (e: unknown, fallback: string): string => (e instanceof DriveError ? e.detail : fallback);
-
-/** Paste a path into the terminal prompt, no Enter. A refusal is a toast with the server's words. */
-function PasteButton({ termId, text }: { termId: string; text: string }): ReactElement {
-  const [busy, setBusy] = useState(false);
-  const go = async (): Promise<void> => {
-    setBusy(true);
-    try {
-      await pastePath(termId, text);
-      toast.ok("Path pasted. Press Enter in the terminal to use it.");
-    } catch (e) {
-      toast.err(errText(e, "Could not paste the path."));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <button type="button" className="kb-filesrail__btn" data-act="paste" disabled={busy} onClick={() => void go()}>
-      Paste path into terminal
-    </button>
-  );
-}
-
-/** "Download original" for a kept file: the stored copy, through the same blob + anchor path. */
-function DownloadKept({ termId, id, name }: { termId: string; id: string; name: string }): ReactElement {
-  const [busy, setBusy] = useState(false);
-  const go = async (): Promise<void> => {
-    setBusy(true);
-    try {
-      await downloadKept(termId, id, name);
-    } catch (err) {
-      toast.err(`${displayName(name)}: ${errText(err, "Could not download the original.")}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <button type="button" className="kb-filesrail__btn" data-act="download-kept" disabled={busy} onClick={() => void go()}>
-      Download original
-    </button>
-  );
-}
 
 /**
  * The kb keep status of a file, shown honestly. The files corpus' kb name is
@@ -284,6 +234,7 @@ function EntryRow({
   const [keeping, setKeeping] = useState(false);
   const [kept, setKept] = useState<KeepAnswer | null>(null);
   const [keepErr, setKeepErr] = useState<string | null>(null);
+  const qc = useQueryClient();
   const rel = path === "" ? e.name : `${path}/${e.name}`;
   const download = async (): Promise<void> => {
     setPct(0);
@@ -315,6 +266,7 @@ function EntryRow({
       const a = await keepFile(termId, { root, path: rel, index });
       const problem = keepAnswerProblem(a);
       setKept(a);
+      if (a.kb.status === "stored") void qc.invalidateQueries({ queryKey: KEPT_KEY });
       if (problem !== null) toast.err(`${displayName(e.name)}: ${displayName(problem)}`);
     } catch (err) {
       fail(keepMessage(err));
@@ -374,7 +326,7 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
   const [root, setRoot] = useState<FilesRoot>("cwd");
   const [path, setPath] = useState("");
   const [hidden, setHidden] = useState(false);
-  const [keepIndex, setKeepIndex] = useState(false);
+  const [keepIndex, setKeepIndex] = useState(readKeepIndexPref);
   const q = useFilesListing(termId, root, path);
   const switchRoot = (r: FilesRoot): void => {
     setRoot(r);
@@ -427,7 +379,15 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
         Show hidden files
       </label>
       <label className="kb-filesrail__check">
-        <input type="checkbox" checked={keepIndex} data-testid="files-keep-index" onChange={(e) => setKeepIndex(e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={keepIndex}
+          data-testid="files-keep-index"
+          onChange={(e) => {
+            setKeepIndex(e.target.checked);
+            writeKeepIndexPref(e.target.checked);
+          }}
+        />
         Index content when keeping in kb
       </label>
       <p className="kb-filesrail__hint">Keep in kb stores a copy and a stub page. With indexing on, secrets are scrubbed from the text but check it before you rely on that.</p>
@@ -493,6 +453,7 @@ export function FilesRail(): ReactElement {
       onDrop={onDrop}
     >
       <UploadSection termId={termId} />
+      <KeptSection termId={termId} />
       <BrowseSection termId={termId} />
       <RecentSection termId={termId} />
     </div>

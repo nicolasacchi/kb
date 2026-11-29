@@ -498,6 +498,8 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
             "/terms/{id}/kept/{artifact_id}",
             get(terminal::files_read::kept_blob),
         )
+        // kbt2 FXKEPT — the list of kept files (static; `gate_read` in the handler).
+        .route("/terms/files/kept", get(terminal::files_read::kept_list))
         .route(
             "/terms/{id}/release-size",
             post(routes::terms::release_size),

@@ -1859,6 +1859,17 @@ POST   /api/terms/{id}/files/keep           Keep a file of the working
                                             "bytes","sha256","kb":{...}}`
                                             with `kb.id` the artifact id.
                                             Terminal-tier POST gate.
+GET    /api/terms/files/kept                List the files kept in the files
+                                            corpus, newest first. Query
+                                            `?limit=` (1-200, default 50)
+                                            and an opaque `?cursor=`.
+                                            `gate_read`. Answer `{"items":
+                                            [{"id","name","size","kept_at",
+                                            "term_id","mime","sha256",
+                                            "stub_rel","indexed"}],
+                                            "next_cursor","kb"}`. No
+                                            files corpus: 409
+                                            `terminal-files-not-configured`.
 GET    /api/terms/{id}/kept/{artifact_id}   Download the verbatim original
                                             of a file kept in the files
                                             corpus. `gate_read`. The path
@@ -3640,6 +3651,7 @@ GET    /api/terms/{id}/history              relay history [terminal]
 GET    /api/terms/{id}/grid                 relay grid report [terminal]
 GET    /api/terms/{id}/ls                   list the working area [terminal]
 GET    /api/terms/{id}/file                 download one file, attachment only [terminal]
+GET    /api/terms/files/kept                list kept files, newest first [terminal]
 GET    /api/terms/{id}/kept/{artifact_id}   download a kept original, attachment only [terminal]
 POST   /api/terms/{id}/release-size         release grid [terminal]
 POST   /api/terms/{id}/resize               resize grid [terminal]

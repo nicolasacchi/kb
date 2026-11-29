@@ -1,0 +1,282 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "../../lib/toast";
+import { FILE_CAP_MESSAGE, FILE_MAX_BYTES, type TransportRequest, type TransportResponse } from "./filesApi";
+import { KEPT_KEY } from "./keptApi";
+import { KeptSection } from "./KeptSection";
+import { resetRecent } from "./recentStore";
+import { resetUploads, setUploadTransport } from "./uploadRunner";
+
+const TID = "t1";
+const item = (n: number, over: Record<string, unknown> = {}) => ({
+  id: `id${n}`,
+  name: `file${n}.txt`,
+  size: 1000 + n,
+  kept_at: 1_700_000_000 - n * 60,
+  term_id: "abcd1234",
+  mime: "text/plain",
+  sha256: "a".repeat(64),
+  stub_rel: `u/f${n}.html`,
+  indexed: n % 2 === 0,
+  ...over,
+});
+const page = (items: unknown[], next: string | null = null) => ({ items, next_cursor: next, kb: "files" });
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const readBytes = (b: Blob): Promise<number[]> =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(Array.from(new Uint8Array(r.result as ArrayBuffer)));
+    r.onerror = () => reject(r.error);
+    r.readAsArrayBuffer(b);
+  });
+const flush = async (): Promise<void> => {
+  await act(async () => {
+    for (let i = 0; i < 40; i += 1) await Promise.resolve();
+  });
+};
+
+let fetchMock: ReturnType<typeof vi.fn>;
+let routes: (url: string, init?: RequestInit) => Response | Promise<Response>;
+
+function mount(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+  return { qc, ...render(<QueryClientProvider client={qc}><KeptSection termId={TID} /></QueryClientProvider>) };
+}
+const listCalls = (): string[] => fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/api/terms/files/kept"));
+
+beforeEach(() => {
+  routes = () => json(200, page([]));
+  fetchMock = vi.fn(async (u: string, init?: RequestInit) => routes(u, init));
+  vi.stubGlobal("fetch", fetchMock);
+});
+afterEach(() => {
+  cleanup();
+  resetUploads();
+  resetRecent();
+  setUploadTransport(undefined);
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("states", () => {
+  it("empty, with the intent header on the list request", async () => {
+    mount();
+    await waitFor(() => screen.getByText("Nothing kept in kb yet"));
+    const call = fetchMock.mock.calls[0];
+    expect(String(call[0])).toBe("/api/terms/files/kept?limit=50");
+    expect((call[1].headers as Record<string, string>)["X-Kb-Intent"]).toBe("terminal");
+  });
+
+  it("the typed not-configured refusal reads as not configured, with no retry", async () => {
+    routes = () => json(409, { type: "urn:kb:errors:terminal-files-not-configured", detail: "no files corpus is configured ([terminal.files] kb)" });
+    mount();
+    await waitFor(() => screen.getByText("Keeping files in kb is not configured"));
+    expect(screen.queryByText(/Use Refresh/)).toBeNull();
+  });
+
+  it("any other failure is an honest error, and Refresh recovers", async () => {
+    let fail = true;
+    routes = () => (fail ? json(500, { detail: "boom" }) : json(200, page([item(1)])));
+    mount();
+    await waitFor(() => screen.getByText("Could not list the kept files"));
+    expect(screen.getByText("The server answered 500. Use Refresh to try again.")).toBeTruthy();
+    fail = false;
+    await act(async () => fireEvent.click(screen.getByTestId("kept-refresh")));
+    await waitFor(() => screen.getByText("file1.txt"));
+  });
+});
+
+describe("rows", () => {
+  it("lists rows in the server's order with size, time and the indexed mark", async () => {
+    routes = () => json(200, page([item(1), item(2)]));
+    mount();
+    await waitFor(() => screen.getAllByTestId("kept-row"));
+    const rows = screen.getAllByTestId("kept-row");
+    expect(rows.map((r) => r.dataset.id)).toEqual(["id1", "id2"]);
+    expect(rows[0].textContent).toContain("file1.txt");
+    expect(rows[0].textContent).toContain("1001 B");
+    expect(rows[0].textContent).not.toContain("content indexed");
+    expect(rows[1].textContent).toContain("content indexed");
+  });
+
+  it("filters by name over the loaded rows, case-insensitively, and says when nothing matches", async () => {
+    routes = () => json(200, page([item(1, { name: "Report.PDF" }), item(2, { name: "notes.txt" })]));
+    mount();
+    await waitFor(() => screen.getAllByTestId("kept-row"));
+    fireEvent.change(screen.getByTestId("kept-filter"), { target: { value: "rePO" } });
+    expect(screen.getAllByTestId("kept-row").map((r) => r.dataset.id)).toEqual(["id1"]);
+    fireEvent.change(screen.getByTestId("kept-filter"), { target: { value: "zzz" } });
+    expect(screen.queryAllByTestId("kept-row")).toHaveLength(0);
+    screen.getByText("No kept file matches that name");
+    fireEvent.change(screen.getByTestId("kept-filter"), { target: { value: "" } });
+    expect(screen.getAllByTestId("kept-row")).toHaveLength(2);
+  });
+
+  it("Load more follows the cursor and appends; the button goes away at the end", async () => {
+    routes = (u) => (u.includes("cursor=c1") ? json(200, page([item(3)])) : json(200, page([item(1), item(2)], "c1")));
+    mount();
+    await waitFor(() => screen.getAllByTestId("kept-row"));
+    await act(async () => fireEvent.click(screen.getByTestId("kept-more")));
+    await waitFor(() => expect(screen.getAllByTestId("kept-row")).toHaveLength(3));
+    expect(listCalls()[1]).toBe("/api/terms/files/kept?limit=50&cursor=c1");
+    expect(screen.queryByTestId("kept-more")).toBeNull();
+  });
+
+  it("Refresh refetches once and nothing polls", async () => {
+    routes = () => json(200, page([item(1)]));
+    mount();
+    await waitFor(() => screen.getByText("file1.txt"));
+    expect(listCalls()).toHaveLength(1);
+    await act(async () => fireEvent.click(screen.getByTestId("kept-refresh")));
+    await waitFor(() => expect(listCalls()).toHaveLength(2));
+    await flush();
+    expect(listCalls()).toHaveLength(2);
+  });
+
+  it("uses the one global query key and refetches when it is invalidated", async () => {
+    routes = () => json(200, page([item(1)]));
+    const m = mount();
+    await waitFor(() => screen.getByText("file1.txt"));
+    expect(m.qc.getQueryData(KEPT_KEY)).toBeTruthy();
+    await act(async () => {
+      await m.qc.invalidateQueries({ queryKey: KEPT_KEY });
+    });
+    await waitFor(() => expect(listCalls()).toHaveLength(2));
+  });
+
+  it("a hostile name stays a text node", async () => {
+    routes = () => json(200, page([item(1, { name: "<img src=x onerror=alert(1)>‮.txt" })]));
+    const { container } = mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByTestId("kept-row").textContent).toContain("<img src=x onerror=alert(1)>\\u{202e}.txt");
+  });
+});
+
+describe("actions", () => {
+  it("Open in kb is the artifact permalink in a new tab with noreferrer", async () => {
+    routes = () => json(200, page([item(1, { stub_rel: "u/my file.html" })]));
+    mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    const a = within(screen.getByTestId("kept-row")).getByText("Open in kb") as HTMLAnchorElement;
+    expect(a.getAttribute("href")).toBe("/a/files/u/my%20file.html");
+    expect(a.target).toBe("_blank");
+    expect(a.rel).toContain("noreferrer");
+  });
+
+  it("Download fetches kept/{id} with the intent header and saves through a blob anchor", async () => {
+    routes = (u) => (u.includes("/kept/") ? new Response(new Uint8Array([1, 2]), { status: 200, headers: { "Content-Length": "2" } }) : json(200, page([item(1)])));
+    Object.assign(URL, { createObjectURL: vi.fn(() => "blob:k"), revokeObjectURL: vi.fn() });
+    const aclick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    await act(async () => fireEvent.click(within(screen.getByTestId("kept-row")).getByText("Download")));
+    await flush();
+    const call = fetchMock.mock.calls.find((c) => String(c[0]).includes("/kept/"))!;
+    expect(call[0]).toBe("/api/terms/t1/kept/id1");
+    expect((call[1].headers as Record<string, string>)["X-Kb-Intent"]).toBe("terminal");
+    expect(aclick).toHaveBeenCalledTimes(1);
+    delete (URL as unknown as Record<string, unknown>).createObjectURL;
+    delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
+  });
+});
+
+describe("send to this terminal", () => {
+  const BYTES = new Uint8Array([104, 105, 33]);
+  const stored = (name: string, path: string) => ({
+    path,
+    name,
+    bytes: 3,
+    kind: "other",
+    sha256: "b".repeat(64),
+    mime: null,
+    kb: { status: "stored", reason: null, id: "id1", stub_rel: "u/f1.html", created: false, inlined: null },
+  });
+  const okRes = (body: unknown): TransportResponse => ({ status: 200, statusText: "OK", text: JSON.stringify(body) });
+  const sendBtn = (): HTMLElement => within(screen.getByTestId("kept-row")).getByText("Send to this terminal");
+  const click = async (el: HTMLElement): Promise<void> => {
+    await act(async () => fireEvent.click(el));
+    await flush();
+  };
+  const withBlob = (over: Record<string, unknown> = {}) => {
+    routes = (u) => (u.includes("/kept/") ? new Response(BYTES, { status: 200 }) : json(200, page([item(1, over)])));
+  };
+
+  it("fetches the original, uploads it into this terminal with index off, then offers the quoted path paste", async () => {
+    withBlob({ name: "my file.txt", mime: "text/plain" });
+    const seen: TransportRequest[] = [];
+    setUploadTransport(async (req) => {
+      seen.push(req);
+      return okRes(stored("my file.txt", "/run/up/my file.txt"));
+    });
+    mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    await click(sendBtn());
+    const kept = fetchMock.mock.calls.find((c) => String(c[0]).includes("/kept/"))!;
+    expect(kept[0]).toBe("/api/terms/t1/kept/id1");
+    expect((kept[1].headers as Record<string, string>)["X-Kb-Intent"]).toBe("terminal");
+    expect(seen).toHaveLength(1);
+    expect(seen[0].url).toBe("/api/terms/t1/files?name=my%20file.txt");
+    expect(seen[0].url).not.toContain("index=1");
+    expect(seen[0].headers["X-Kb-Intent"]).toBe("terminal");
+    expect(await readBytes(seen[0].body)).toEqual(Array.from(BYTES));
+    // Re-sending never hits the keep route.
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith("/files/keep"))).toBe(false);
+    expect(screen.getByTestId("kept-runner-path").textContent).toBe("/run/up/my file.txt");
+    // The path paste is quoted, one line, no Enter.
+    await click(within(screen.getByTestId("kept-sent")).getByText("Paste path into terminal"));
+    const paste = fetchMock.mock.calls.find((c) => String(c[0]).endsWith("/paste"))!;
+    expect(JSON.parse(paste[1].body as string)).toEqual({ text: "'/run/up/my file.txt'" });
+  });
+
+  it("a kept file over the cap says so and sends no request", async () => {
+    withBlob({ size: FILE_MAX_BYTES + 1 });
+    const transport = vi.fn();
+    setUploadTransport(transport);
+    mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    await click(sendBtn());
+    expect(screen.getByTestId("kept-send-error").textContent).toBe(FILE_CAP_MESSAGE);
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes("/kept/"))).toBe(false);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("a typed upload refusal is shown on the row and toasted", async () => {
+    withBlob();
+    setUploadTransport(async () => ({
+      status: 413,
+      statusText: "Too Large",
+      text: JSON.stringify({ type: "urn:kb:errors:terminal-upload-quota", detail: "x" }),
+    }));
+    const err = vi.spyOn(toast, "err");
+    mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    await click(sendBtn());
+    expect(screen.getByTestId("kept-send-error").textContent).toMatch(/Upload area is full/);
+    expect(err).toHaveBeenCalledWith(expect.stringMatching(/file1\.txt: Upload area is full/));
+    expect(screen.queryByTestId("kept-sent")).toBeNull();
+  });
+
+  it("a missing original (404) is reported and nothing is uploaded", async () => {
+    routes = (u) => (u.includes("/kept/") ? json(404, { type: "urn:kb:errors:terminal-not-found", detail: "no such kept file" }) : json(200, page([item(1)])));
+    const transport = vi.fn();
+    setUploadTransport(transport);
+    mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    await click(sendBtn());
+    expect(screen.getByTestId("kept-send-error").textContent).toBe("no such kept file");
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("the bytes are not kept in the query cache", async () => {
+    withBlob();
+    setUploadTransport(async () => okRes(stored("file1.txt", "/run/up/file1.txt")));
+    const m = mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    await click(sendBtn());
+    const cached = JSON.stringify(m.qc.getQueryCache().getAll().map((q) => q.state.data));
+    expect(cached).not.toContain("104,105,33");
+    expect(m.qc.getQueryCache().getAll().every((q) => JSON.stringify(q.queryKey) === JSON.stringify(KEPT_KEY))).toBe(true);
+  });
+});

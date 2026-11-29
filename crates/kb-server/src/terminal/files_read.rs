@@ -441,6 +441,234 @@ pub async fn kept_blob(
     }
 }
 
+// -------------------------------------------------------- kept list (FXKEPT)
+
+/// `urn:kb:errors:terminal-kept-list-failed` — the files corpus could not be
+/// enumerated or read for the kept list.
+pub(crate) const ERR_TERMINAL_KEPT_LIST_FAILED: &str = "urn:kb:errors:terminal-kept-list-failed";
+
+/// Default and largest page of the kept list.
+const KEPT_LIST_DEFAULT: usize = 50;
+const KEPT_LIST_MAX: usize = 200;
+
+// One kept file, read from its stub artifact's own `<meta>` head. No blob
+// byte is read or hashed to build it. The stub records the terminal id
+// only, so there is no session or project here.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct KeptFile {
+    // The stub's artifact id (the `kept/{artifact_id}` door takes it).
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    // Unix seconds: the stub's indexed mtime.
+    pub kept_at: i64,
+    pub term_id: Option<String>,
+    pub mime: Option<String>,
+    pub sha256: String,
+    // The stub's path relative to the files corpus (the permalink tail).
+    pub stub_rel: String,
+    // Whether the text content was inlined (and so is searchable).
+    pub indexed: bool,
+}
+
+// The kept list answer.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct KeptFilesAnswer {
+    pub items: Vec<KeptFile>,
+    pub next_cursor: Option<String>,
+    // The files kb the rows belong to.
+    pub kb: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct KeptQuery {
+    limit: Option<String>,
+    cursor: Option<String>,
+}
+
+/// An opaque cursor: the hex of `"{mtime}:{id}"` of the last row returned.
+fn encode_cursor(mtime: i64, id: &str) -> String {
+    hex::encode(format!("{mtime}:{id}"))
+}
+
+fn decode_cursor(raw: &str) -> Option<(i64, String)> {
+    let text = String::from_utf8(hex::decode(raw).ok()?).ok()?;
+    let (m, id) = text.split_once(':')?;
+    let id_ok = !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !id_ok {
+        return None;
+    }
+    Some((m.parse::<i64>().ok()?, id.to_string()))
+}
+
+/// Read one stub into a list row; `None` for anything that is not exactly an
+/// intact file stub under the files corpus root (lane-wise drop).
+fn read_kept_row(root: &std::path::Path, id: &str, row_path: &str, mtime: i64) -> Option<KeptFile> {
+    use std::io::Read;
+    let stub = std::fs::canonicalize(row_path).ok()?;
+    if !stub.starts_with(root) || stub.extension().and_then(|e| e.to_str()) != Some("html") {
+        return None;
+    }
+    let mut html = String::new();
+    std::fs::File::open(&stub)
+        .ok()?
+        .take(STUB_MAX_BYTES)
+        .read_to_string(&mut html)
+        .ok()?;
+    if stub_meta(&html, "kb-category")? != "upload" {
+        return None;
+    }
+    let sha256 = stub_meta(&html, "kb-upload-sha256")?;
+    if sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let name = stub_meta(&html, "kb-upload-name")?;
+    if name.is_empty() {
+        return None;
+    }
+    let size = stub_meta(&html, "kb-upload-size")?.parse::<u64>().ok()?;
+    let term_id = stub_meta(&html, "kb-upload-term").filter(|t| is_valid_term_id(t));
+    let mime = stub_meta(&html, "kb-upload-mime").filter(|m| !m.is_empty());
+    let body = &html[html.find("</head>")?..];
+    let indexed = body.contains("<pre id=\"content\">");
+    let stub_rel = stub
+        .strip_prefix(root)
+        .ok()?
+        .components()
+        .map(|c| c.as_os_str().to_str().map(str::to_string))
+        .collect::<Option<Vec<_>>>()?
+        .join("/");
+    Some(KeptFile {
+        id: id.to_string(),
+        name,
+        size,
+        kept_at: mtime,
+        term_id,
+        mime,
+        sha256,
+        stub_rel,
+        indexed,
+    })
+}
+
+/// `GET /api/terms/files/kept?limit=&cursor=` — the files kept in the files
+/// corpus, newest first. Rows come from the files kb's own storage (category
+/// `upload`) and each stub's `<meta>` head; nothing new is stored. Gated by
+/// `gate_read` like every terminal GET (token callers refused, no loopback
+/// bypass). An unset or unloaded `[terminal.files] kb` is the keep route's
+/// typed `terminal-files-not-configured` refusal.
+pub async fn kept_list(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
+    headers: HeaderMap,
+    query: Result<Query<KeptQuery>, QueryRejection>,
+) -> Response<Body> {
+    if let Err(e) = gate_read(&state, &headers, &identity).await {
+        return e;
+    }
+    let Ok(Query(q)) = query else {
+        return bad_request("invalid query");
+    };
+    let limit = match q.limit.as_deref() {
+        None => KEPT_LIST_DEFAULT,
+        Some(raw) => match raw.parse::<usize>() {
+            Ok(n) if (1..=KEPT_LIST_MAX).contains(&n) => n,
+            _ => return bad_request("limit must be between 1 and 200"),
+        },
+    };
+    let after = match q.cursor.as_deref() {
+        None => None,
+        Some(raw) => match decode_cursor(raw) {
+            Some(c) => Some(c),
+            None => return bad_request("invalid cursor"),
+        },
+    };
+    let kb = state
+        .config
+        .read()
+        .await
+        .terminal
+        .files_kb()
+        .map(str::to_string);
+    let Some((kb_name, ctx)) = kb.and_then(|n| {
+        state
+            .kbs
+            .iter()
+            .find(|(k, _)| k.as_str() == n)
+            .map(|(k, c)| (k.as_str().to_string(), c))
+    }) else {
+        return no_store(crate::terminal::gate::Problem::response(
+            crate::terminal::upload::ERR_TERMINAL_FILES_NOT_CONFIGURED,
+            StatusCode::CONFLICT,
+            "Conflict",
+            "no files corpus is configured ([terminal.files] kb)".to_string(),
+        ));
+    };
+    let Ok(docs) = ctx.storage.list_docs(u32::MAX).await else {
+        return no_store(crate::terminal::gate::Problem::response(
+            ERR_TERMINAL_KEPT_LIST_FAILED,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal Server Error",
+            "the files corpus could not be listed".to_string(),
+        ));
+    };
+    // Newest first; equal mtimes break on the id so a cursor is total.
+    let mut rows: Vec<(i64, String, String)> = docs
+        .into_iter()
+        .filter(|d| d.kb_category.as_deref() == Some("upload"))
+        .map(|d| (d.mtime_unix.unwrap_or(0), d.id, d.path))
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    if let Some((cm, cid)) = after {
+        rows.retain(|(m, id, _)| *m < cm || (*m == cm && id.as_str() > cid.as_str()));
+    }
+    let source = ctx.source_path.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let root = std::fs::canonicalize(&source).ok()?;
+        let mut items: Vec<KeptFile> = Vec::new();
+        let mut more = false;
+        for (mtime, id, path) in &rows {
+            let Some(item) = read_kept_row(&root, id, path, *mtime) else {
+                continue;
+            };
+            if items.len() == limit {
+                more = true;
+                break;
+            }
+            items.push(item);
+        }
+        Some((items, more))
+    })
+    .await;
+    let Ok(Some((items, more))) = read else {
+        return no_store(crate::terminal::gate::Problem::response(
+            ERR_TERMINAL_KEPT_LIST_FAILED,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal Server Error",
+            "the files corpus could not be read".to_string(),
+        ));
+    };
+    let next_cursor = if more {
+        items.last().map(|i| encode_cursor(i.kept_at, &i.id))
+    } else {
+        None
+    };
+    let answer = KeptFilesAnswer {
+        items,
+        next_cursor,
+        kb: kb_name,
+    };
+    no_store(axum::Json(answer).into_response())
+}
+
 /// The one shape every download answer has.
 pub(crate) fn download_response(size: u64, name: &str, body: Body) -> Response<Body> {
     let mut resp = Response::new(body);
