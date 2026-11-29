@@ -68,12 +68,23 @@ describe("listing", () => {
     expect(fake.calls[0]).toMatchObject({ method: "GET", intent: "terminal" });
   });
 
-  it("flags unverified entries and switches harness", async () => {
+  it("flags only unverified entries (verified shipped defaults carry no badge) and switches harness", async () => {
+    fake = installFakeCommands({
+      overlay: {
+        harnesses: {
+          claude: {
+            groups: [{ id: "mine", label: "Mine", items: [{ id: "mine-cmd", kind: "command", label: "/mine", text: "/mine", unverified: true }] }],
+          },
+        },
+        hidden: {},
+      },
+    });
     await mount();
-    expect(within(item("help")).getByText("unverified")).toBeTruthy();
+    expect(within(item("mine-cmd")).getByText("unverified")).toBeTruthy();
+    expect(within(item("help")).queryByText("unverified")).toBeNull();
     expect(within(item("reply-continue")).queryByText("unverified")).toBeNull();
     fireEvent.click(btn("omp"));
-    expect(within(item("shake")).getByText("unverified")).toBeTruthy();
+    expect(within(item("shake")).queryByText("unverified")).toBeNull();
     expect(screen.getByTestId("tcs-item-kb-context")).toBeTruthy();
   });
 });

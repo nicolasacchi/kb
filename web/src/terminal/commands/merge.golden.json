@@ -2065,6 +2065,117 @@
      }
     }
    }
+  },
+  {
+   "name": "verified_rides_defaults_and_upsert",
+   "defaults": {
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "a",
+          "kind": "command",
+          "label": "/a",
+          "text": "/a",
+          "verified": {
+           "source": "docs",
+           "date": "2026-11-29",
+           "ref": "https://code.claude.com/docs/en/commands"
+          }
+         },
+         {
+          "id": "b",
+          "kind": "command",
+          "label": "/b",
+          "text": "/b",
+          "unverified": true
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "overlay": {
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "b",
+          "kind": "command",
+          "label": "/b2",
+          "text": "/b2",
+          "verified": {
+           "source": "help",
+           "date": "2026-11-28"
+          }
+         },
+         {
+          "id": "n",
+          "kind": "command",
+          "label": "/n",
+          "text": "/n"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    "hidden": {}
+   },
+   "effective": {
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "origin": "overlay",
+        "items": [
+         {
+          "id": "a",
+          "kind": "command",
+          "label": "/a",
+          "text": "/a",
+          "verified": {
+           "source": "docs",
+           "date": "2026-11-29",
+           "ref": "https://code.claude.com/docs/en/commands"
+          },
+          "origin": "default"
+         },
+         {
+          "id": "b",
+          "kind": "command",
+          "label": "/b2",
+          "text": "/b2",
+          "verified": {
+           "source": "help",
+           "date": "2026-11-28"
+          },
+          "origin": "overlay"
+         },
+         {
+          "id": "n",
+          "kind": "command",
+          "label": "/n",
+          "text": "/n",
+          "origin": "overlay"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   }
   }
  ]
 }
