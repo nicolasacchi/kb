@@ -48,6 +48,18 @@ describe("ownPosts", () => {
   it("is empty without a sid", () => {
     expect(ownPosts(b, undefined)).toEqual([]);
   });
+  it("two sessions with the same short but different harnesses never collide when the harness is given", () => {
+    const c = board({
+      take: [
+        card(1, "take", { who: who({ session_short: "8f2a", harness: "claude" }) }),
+        card(2, "take", { who: who({ session_short: "8f2a", harness: "omp" }) }),
+      ],
+    });
+    expect(ownPosts(c, SID, "claude").map((x) => x.seq)).toEqual([1]);
+    expect(ownPosts(c, SID, "omp").map((x) => x.seq)).toEqual([2]);
+    // Harness omitted: today's behaviour (short only).
+    expect(ownPosts(c, SID).map((x) => x.seq)).toEqual([2, 1]);
+  });
 });
 
 describe("badgeCount", () => {

@@ -112,6 +112,26 @@ describe("TermShell desktop rail", () => {
     expect(screen.getByTestId("ctx").textContent).toBe("t1|claude|-");
   });
 
+  it("the rail context's selectTab switches the shell to the named tab and persists it", () => {
+    function Opener() {
+      const { selectTab } = useTermRail();
+      return (
+        <button type="button" data-testid="open-board" onClick={() => selectTab?.("board")}>
+          go
+        </button>
+      );
+    }
+    registerRailTab({ id: "now", label: "Now", node: <Opener /> });
+    registerRailTab({ id: "board", label: "Board", node: <div data-testid="real-board" /> });
+    window.localStorage.setItem(RAIL_TAB_KEY, "now");
+    render(shell());
+    expect(screen.queryByTestId("real-board")).toBeNull();
+    fireEvent.click(screen.getByTestId("open-board"));
+    expect(screen.getByTestId("real-board")).toBeTruthy();
+    expect(screen.getByTestId("term-tab-board").getAttribute("aria-selected")).toBe("true");
+    expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("board");
+  });
+
   it("a registered tab replaces its placeholder", () => {
     registerRailTab({ id: "files", label: "Files", badge: 2, node: <div data-testid="real-files" /> });
     render(shell());
