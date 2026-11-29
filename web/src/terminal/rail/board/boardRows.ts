@@ -58,25 +58,42 @@ export function flattenAsks(g: AskGroups): SlateBoardCard[] {
 
 const SECTION_KEYS: readonly (keyof SlateBoardSections)[] = ["now", "warn", "hand", "ask", "take", "found_idea", "tried"];
 
+/** One of this session's own posts; `exact` is false when only the 4-char short (+ harness) matched. */
+export type OwnPost = { card: SlateBoardCard; exact: boolean };
+
 /**
- * This session's own agent posts across every section (never human posts). The wire carries only the
- * 4-char `session_short`, never the full id, so the match is short + harness when the harness is
- * known: two sessions of DIFFERENT harnesses can no longer collide. Two sessions of the SAME
- * harness whose shorts coincide still do (the wire cannot tell them apart).
+ * This session's own agent posts across every section (never human posts), each flagged `exact`.
+ * A card whose `who.session_id` (the author's full id) is present matches only on that id (exact,
+ * case-sensitive): a card with a DIFFERENT full id is never own, even when short + harness agree.
+ * A card without a full id (older ledger posts) falls back to the 4-char `session_short` (+ harness
+ * when known) and is flagged non-exact, so the UI can say "probably yours".
  */
-export function ownPosts(board: SlateBoardResponse, sid: string | null | undefined, harness?: string): SlateBoardCard[] {
+export function ownPostsDetailed(board: SlateBoardResponse, sid: string | null | undefined, harness?: string): OwnPost[] {
   if (!sid) return [];
   const short = sessionShort(sid);
   const seen = new Set<number>();
-  const out: SlateBoardCard[] = [];
+  const out: OwnPost[] = [];
   for (const k of SECTION_KEYS) {
     for (const c of board.sections[k] ?? []) {
-      if (c.who.origin === "human" || c.who.session_short !== short || (harness && c.who.harness !== harness) || seen.has(c.seq)) continue;
+      if (c.who.origin === "human" || seen.has(c.seq)) continue;
+      const full = c.who.session_id;
+      if (full) {
+        if (full !== sid) continue;
+        seen.add(c.seq);
+        out.push({ card: c, exact: true });
+        continue;
+      }
+      if (c.who.session_short !== short || (harness && c.who.harness !== harness)) continue;
       seen.add(c.seq);
-      out.push(c);
+      out.push({ card: c, exact: false });
     }
   }
-  return out.sort((a, b) => b.seq - a.seq);
+  return out.sort((a, b) => b.card.seq - a.card.seq);
+}
+
+/** This session's own agent posts, newest first (see `ownPostsDetailed` for the exact/probable split). */
+export function ownPosts(board: SlateBoardResponse, sid: string | null | undefined, harness?: string): SlateBoardCard[] {
+  return ownPostsDetailed(board, sid, harness).map((o) => o.card);
 }
 
 /** Open asks addressed to the operator: the only thing the tab badges. */

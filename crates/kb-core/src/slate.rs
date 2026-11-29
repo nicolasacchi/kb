@@ -2054,6 +2054,16 @@ pub struct Who {
     /// The rendered tag (`you`, `claude/4b7e`, `job:01M11…`) — the ONE
     /// place the author string is composed, so CLI, wire and board agree.
     pub tag: String,
+    /// The author's FULL session id, exactly as the ledger's `prov.session_id`
+    /// stores it, so a reader can tell two sessions whose four-character
+    /// `session_short` coincide apart. Present only when the post's own
+    /// provenance carries one (human, job and older posts may not): it is
+    /// never guessed, never backfilled and never written back to the ledger.
+    /// Appended LAST and skipped when absent, so every pre-existing response
+    /// shape stays byte-identical (the digest `text` never reads it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub session_id: Option<String>,
 }
 
 /// The newest answer on an ask, for the card and the digest (AW1).
@@ -2641,6 +2651,7 @@ fn who_of(p: &Post) -> Who {
         user: p.prov.user.clone(),
         job_id: p.prov.job_id.clone(),
         tag: author_tag(p),
+        session_id: p.prov.session_id.clone(),
     }
 }
 
@@ -2763,7 +2774,8 @@ fn sort_section(items: &mut [Projected]) {
 fn sort_asks(items: &mut [Projected], session_id: Option<&str>) {
     // `session=` on a read only marks "your own asks with new answers"
     // (rules matrix "Cursor") — matched on the same four-character short
-    // id the wire carries, since the full id is deliberately not on `Who`.
+    // id the wire carries (the optional full `Who.session_id` is not read here,
+    // so the ordering stays what it was).
     let mine_key = session_id.map(|s| session_short(Some(s)));
     items.sort_by(|a, b| {
         let mine = |p: &Projected| {
@@ -3890,6 +3902,44 @@ mod tests {
         let p: Prov =
             serde_json::from_str(r#"{"harness":"h"}"#).expect("origin is optional on the wire");
         assert_ne!(p.origin, Origin::Human);
+    }
+
+    /// BOARDID: the wire `Who` carries the ledger's full session id when the
+    /// post has one, as the LAST key, and omits it otherwise.
+    #[test]
+    fn who_carries_the_full_session_id_last_and_only_when_known() {
+        let sid = "8f2a1111-2222-4333-8444-555566667777";
+        let with = stored(1, Kind::Take, "x", 5, prov("claude", Some(sid), Origin::Agent));
+        let w = who_of(&with);
+        assert_eq!(w.session_id.as_deref(), Some(sid));
+        assert_eq!(w.session_short, "8f2a");
+        let json = serde_json::to_string(&w).unwrap();
+        assert!(json.ends_with(&format!(r#","session_id":"{sid}"}}"#)), "{json}");
+
+        let without = stored(2, Kind::Take, "x", 5, prov("spa", None, Origin::Human));
+        let w2 = who_of(&without);
+        assert_eq!(w2.session_id, None);
+        let json2 = serde_json::to_string(&w2).unwrap();
+        assert!(!json2.contains("session_id"), "{json2}");
+        assert_eq!(w2.session_short, "?");
+    }
+
+    /// BOARDID: a `Who` serialised before the field existed still reads.
+    #[test]
+    fn who_without_session_id_deserialises_to_none() {
+        let old = r#"{"origin":"agent","harness":"claude","session_short":"8f2a","tag":"claude/8f2a"}"#;
+        let w: Who = serde_json::from_str(old).unwrap();
+        assert_eq!(w.session_id, None);
+        assert_eq!(serde_json::to_string(&w).unwrap(), old);
+    }
+
+    /// BOARDID: the ledger line itself is untouched (`Who` is wire-only).
+    #[test]
+    fn ledger_post_json_has_no_who() {
+        let p = stored(1, Kind::Take, "x", 5, prov("claude", Some("8f2a1111"), Origin::Agent));
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains("\"who\""), "{json}");
+        assert!(json.contains(r#""session_id":"8f2a1111""#), "{json}");
     }
 
     fn prov(harness: &str, sid: Option<&str>, origin: Origin) -> Prov {

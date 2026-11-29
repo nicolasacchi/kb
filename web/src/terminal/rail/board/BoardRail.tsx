@@ -17,7 +17,7 @@ import { toast } from "../../../lib/toast";
 import { orderCards } from "../../../lib/slateLanes";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { useTermRail } from "../context";
-import { boardAsOf, flattenAsks, freshness, isNoSlate, isOpenAsk, ownPosts, splitAsks } from "./boardRows";
+import { boardAsOf, flattenAsks, freshness, isNoSlate, isOpenAsk, ownPostsDetailed, splitAsks } from "./boardRows";
 import "./boardRail.css";
 
 const MAX_ANSWER = 200;
@@ -118,7 +118,7 @@ export function BoardRail(): ReactElement {
 
   const groups = useMemo(() => splitAsks(board?.sections.ask ?? []), [board]);
   const asks = useMemo(() => flattenAsks(groups), [groups]);
-  const own = useMemo(() => (board ? ownPosts(board, sid, harness) : []), [board, sid, harness]);
+  const own = useMemo(() => (board ? ownPostsDetailed(board, sid, harness) : []), [board, sid, harness]);
 
   const wrap = (child: ReactElement): ReactElement => (
     <div className="kb-boardrail" data-testid="board-rail" data-phone={phone ? "1" : undefined}>
@@ -198,10 +198,15 @@ export function BoardRail(): ReactElement {
           </li>
         ))}
       </Section>
-      <Section id="mine" title="This session's posts" cards={own}>
-        {own.map((c) => (
+      <Section id="mine" title="This session's posts" cards={own.map((o) => o.card)}>
+        {own.map(({ card: c, exact }) => (
           <li key={c.seq} className="kb-boardrail__item" data-testid="board-own">
             {card(c)}
+            {exact ? null : (
+              <p className="kb-boardrail__probable" data-testid="board-own-probable">
+                probably yours
+              </p>
+            )}
           </li>
         ))}
       </Section>
