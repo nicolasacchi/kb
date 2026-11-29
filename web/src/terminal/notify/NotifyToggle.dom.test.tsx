@@ -71,6 +71,35 @@ describe("NotifyToggle", () => {
     await waitFor(() => expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(false));
     expect(screen.queryByTestId("notify-unsupported")).toBeNull();
   });
+  it("needs-sw with the pref stored: unchecked while the probe is pending, never an enabled flash, then checked once a registration resolves", async () => {
+    stub("granted", "granted");
+    localStorage.setItem(NOTIFY_KEY, "1");
+    let resolveReg: (v: unknown) => void = () => {};
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (Linux; Android 14) Chrome/130.0.0.0 Mobile Safari/537.36",
+      serviceWorker: { getRegistration: () => new Promise((res) => (resolveReg = res)) },
+    });
+    render(<NotifyToggle />);
+    const box = () => screen.getByRole("checkbox") as HTMLInputElement;
+    expect(box().checked).toBe(false);
+    expect(box().disabled).toBe(true);
+    resolveReg({});
+    await waitFor(() => expect(box().disabled).toBe(false));
+    expect(box().checked).toBe(true);
+  });
+  it("needs-sw with the pref stored and no registration stays unchecked and disabled", async () => {
+    stub("granted", "granted");
+    localStorage.setItem(NOTIFY_KEY, "1");
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (Linux; Android 14) Chrome/130.0.0.0 Mobile Safari/537.36",
+      serviceWorker: { getRegistration: () => Promise.resolve(undefined) },
+    });
+    render(<NotifyToggle />);
+    await new Promise((r) => setTimeout(r, 0));
+    const box = screen.getByRole("checkbox") as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(box.disabled).toBe(true);
+  });
   it("a supported browser never shows the unsupported sentence; denied keeps its own caption", () => {
     stub("denied", "denied");
     render(<NotifyToggle />);

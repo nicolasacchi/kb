@@ -54,7 +54,8 @@ describe("shipped defaults", () => {
     const raw = JSON.parse(nodeFs.readFileSync(here("./defaults.json"), "utf8")) as {
       harnesses: Record<string, { groups: { items: Record<string, unknown>[] }[] }>;
     };
-    const today = new Date().toISOString().slice(0, 10);
+    // One day of slack: a date written in a timezone ahead of UTC is not "future".
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
     for (const [h, cat] of Object.entries(raw.harnesses)) {
       for (const g of cat.groups) {
         for (const item of g.items) {
@@ -64,7 +65,7 @@ describe("shipped defaults", () => {
           const at = `${h}/${String(item.id)}`;
           expect(PROVENANCE_SOURCES as readonly string[], at).toContain(v.source);
           expect(validDate(v.date), at).toBe(true);
-          expect(v.date <= today, `${at}: date in the future`).toBe(true);
+          expect(v.date <= tomorrow, `${at}: date in the future`).toBe(true);
           if (v.ref !== undefined) {
             expect(v.ref.startsWith("https://"), at).toBe(true);
             expect(v.ref.length, at).toBeLessThanOrEqual(120);

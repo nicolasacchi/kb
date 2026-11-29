@@ -2059,8 +2059,9 @@ pub struct Who {
     /// `session_short` coincide apart. Present only when the post's own
     /// provenance carries one (human, job and older posts may not): it is
     /// never guessed, never backfilled and never written back to the ledger.
-    /// Appended LAST and skipped when absent, so every pre-existing response
-    /// shape stays byte-identical (the digest `text` never reads it).
+    /// An additive key, present when the post carries a session id; the
+    /// digest text, author tag and ledger are unchanged (the digest `text`
+    /// never reads it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub session_id: Option<String>,
@@ -3885,6 +3886,31 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_767_225_600;
+
+    /// `Who.session_id` is an additive key: present only when set, and it
+    /// never changes the tag (what the digest text is composed from).
+    #[test]
+    fn who_session_id_key_is_present_only_when_set() {
+        let mut who = Who {
+            origin: Origin::Agent,
+            harness: "claude".into(),
+            session_short: "4b7e".into(),
+            user: None,
+            job_id: None,
+            tag: "claude/4b7e".into(),
+            session_id: None,
+        };
+        let without = serde_json::to_value(&who).unwrap();
+        assert!(without.get("session_id").is_none());
+        who.session_id = Some("8f2a1111-2222-4333-8444-555566667777".into());
+        let with = serde_json::to_value(&who).unwrap();
+        assert_eq!(with["session_id"], "8f2a1111-2222-4333-8444-555566667777");
+        // Everything else is identical with and without the key.
+        let mut stripped = with.clone();
+        stripped.as_object_mut().unwrap().remove("session_id");
+        assert_eq!(stripped, without);
+        assert_eq!(with["tag"], "claude/4b7e");
+    }
 
     /// N5-a: `Origin` is a `Posture` type (restrictive = `Agent`); its
     /// `Default` must be that value.

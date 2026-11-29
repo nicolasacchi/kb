@@ -63,7 +63,10 @@ function warmIdentity(attempt = 0): void {
     );
   });
 }
-warmIdentity();
+// Not under the test runner: the module-load fetch and its +1 s/+2 s/... retry timers
+// would race any test that asserts an exact list of fetched URLs. The hooks below load
+// the identity themselves on mount, so no consumer depends on the warm.
+if (import.meta.env.MODE !== "test") warmIdentity();
 
 /// Returns the daemon's `artifact_host_suffix`. Until identity resolves
 /// it returns the `window.location` heuristic — correct for DNS-name

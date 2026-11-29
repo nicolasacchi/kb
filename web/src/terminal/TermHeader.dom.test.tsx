@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TermHeader, nextFolded, UNFOLD_MARGIN_PX } from "./TermHeader";
+import { TermHeader, nextFolded, UNFOLD_MARGIN_PX, verbsWidthOf } from "./TermHeader";
 import { statusChips } from "./statusChips";
 
 afterEach(cleanup);
@@ -118,6 +118,113 @@ describe("VIS2: width pressure folds Fit / Find / Full screen into More", () => 
     expect(nextFolded(true, false, 900, 900)).toBe(true);
     expect(nextFolded(true, false, 900 + UNFOLD_MARGIN_PX - 1, 900)).toBe(true);
     expect(nextFolded(true, false, 900 + UNFOLD_MARGIN_PX, 900)).toBe(false);
+  });
+
+  it("nextFolded unfolds only once the measured verbs fit (never by less than the margin)", () => {
+    // folded at 900 with 300 px of verbs: 1100 is past the 48 px margin but the verbs do not fit yet.
+    expect(nextFolded(true, false, 1100, 900, 300)).toBe(true);
+    expect(nextFolded(true, false, 1199, 900, 300)).toBe(true);
+    expect(nextFolded(true, false, 1200, 900, 300)).toBe(false);
+    // tiny verbs: the margin is still the floor.
+    expect(nextFolded(true, false, 900 + UNFOLD_MARGIN_PX - 1, 900, 10)).toBe(true);
+    expect(nextFolded(true, false, 900 + UNFOLD_MARGIN_PX, 900, 10)).toBe(false);
+    // unfolded: only truncation matters, the extra arguments are ignored.
+    expect(nextFolded(false, true, 5000, 900, 300)).toBe(true);
+    expect(nextFolded(false, false, 100, 900, 300)).toBe(false);
+  });
+
+  it("verbsWidthOf sums the verbs' boxes and is 0 without a wrapper", () => {
+    const bar = document.createElement("div");
+    expect(verbsWidthOf(bar, null)).toBe(0);
+  });
+
+  it("does not oscillate: fold, small grow stays folded, big grow unfolds with no truncated chip", () => {
+    const VERBS = 75; // each of the two verbs
+    const NEED = 700; // bar width the chips need with the verbs in the bar
+    let barW = 600;
+    let fire: () => void = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: () => void) {
+          fire = cb;
+        }
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    const barOf = (el: HTMLElement) => el.closest('[data-testid="kb-term-bar"]') as HTMLElement | null;
+    const verbsInBar = (el: HTMLElement) => barOf(el)?.getAttribute("data-folded") !== "1";
+    const chipRoom = (el: HTMLElement) => (barW >= (verbsInBar(el) ? NEED : NEED - 2 * VERBS) ? 200 : 100);
+    const sw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollWidth");
+    const cw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    const ow = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains("kb-term__schip") ? 200 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.classList.contains("kb-term__schip")) return chipRoom(this);
+        return this.getAttribute("data-testid") === "kb-term-bar" ? barW : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.tagName === "BUTTON" && this.dataset.testid !== "kb-term-close" ? VERBS : 0;
+      },
+    });
+    const resize = (w: number) => {
+      barW = w;
+      act(() => fire());
+    };
+    const truncatedChips = (c: HTMLElement) =>
+      Array.from(c.querySelectorAll<HTMLElement>(".kb-term__schip")).some((e) => e.scrollWidth > e.clientWidth);
+    try {
+      const { container } = render(
+        <TermHeader
+          compact={false}
+          harness="omp"
+          phase="live"
+          chips={statusChips({ model: "claude-opus-4-8" })}
+          more={<span>readouts</span>}
+          foldable={foldable}
+        />,
+      );
+      const bar = q(container, "kb-term-bar")!;
+      const find = () => q(container, "kb-term-find-toggle")!.getAttribute("data-placement");
+      // 600 < 700: the chips are cut, so the verbs fold; with them gone the chips fit.
+      expect(find()).toBe("menu");
+      expect(bar.getAttribute("data-folded")).toBe("1");
+      expect(truncatedChips(container)).toBe(false);
+      // A small grow (still short of fold width + both verbs = 750) stays folded: unfolding
+      // here would put the verbs back and re-cut the chips.
+      resize(660);
+      resize(740);
+      expect(find()).toBe("menu");
+      expect(truncatedChips(container)).toBe(false);
+      // A big grow unfolds, and the chips are still whole afterwards (re-measured, stays unfolded).
+      resize(760);
+      expect(find()).toBe("bar");
+      expect(bar.getAttribute("data-folded")).toBeNull();
+      expect(truncatedChips(container)).toBe(false);
+      // Shrinking again folds again, once.
+      resize(650);
+      expect(find()).toBe("menu");
+    } finally {
+      if (sw) Object.defineProperty(HTMLElement.prototype, "scrollWidth", sw);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+      if (cw) Object.defineProperty(HTMLElement.prototype, "clientWidth", cw);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+      if (ow) Object.defineProperty(HTMLElement.prototype, "offsetWidth", ow);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth;
+      vi.unstubAllGlobals();
+    }
   });
 
   it("renders each folded verb once, inside the More body, when a chip is truncated", () => {

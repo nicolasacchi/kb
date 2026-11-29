@@ -53,8 +53,9 @@ const liveRow = (sid: string, state: string, blocked: boolean) => ({
 });
 
 test.describe("NOTIFYWIRE hidden-tab title", () => {
-  test("a hidden tab shows the count for a blocked then finished terminal; opening it clears the count", async ({ page }) => {
+  test("a hidden tab shows the count for a blocked terminal and, from a count-free baseline, for a finished one; opening clears it", async ({ page }) => {
     const fx: Fx = { blocked: false, state: "working" };
+    const polls = { n: 0 };
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await admit(page);
     // Registered after the fixture, so these win: two bound terminals.
@@ -66,40 +67,58 @@ test.describe("NOTIFYWIRE hidden-tab title", () => {
         body: JSON.stringify({ terms: [termRow(TERM_ID, SID), termRow(OTHER, OTHER_SID)] }),
       });
     });
-    await page.route("**/api/sessions/live-status", (route) =>
-      route.fulfill({
+    await page.route("**/api/sessions/live-status", (route) => {
+      polls.n += 1;
+      return route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
           sessions: [liveRow(SID, "working", false), liveRow(OTHER_SID, fx.state, fx.blocked)],
         }),
-      }),
-    );
+      });
+    });
     await page.goto(`${BASE}/terminals`);
     await expect(page.locator(`[data-testid="hub-row"][data-term="${OTHER}"]`)).toBeVisible({ timeout: 20_000 });
     const before = await page.evaluate(() => document.title);
     expect(before).not.toMatch(/^\(/);
-
-    await page.evaluate(() => {
-      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-
-    fx.blocked = true;
     const title = () => page.evaluate(() => document.title);
+    const setHidden = (hidden: boolean) =>
+      page.evaluate((h) => {
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => h });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, hidden);
+    const row = page.locator(`[data-testid="hub-row"][data-term="${OTHER}"]`);
+
+    // 1. Blocked while hidden: the count appears.
+    await setHidden(true);
+    fx.blocked = true;
     await expect.poll(title, { timeout: 30_000 }).toMatch(/^\(1\) /);
 
-    // Unblocked and the turn ended: still one terminal wants a look (finished, unseen).
+    // 2. The operator comes back and opens the terminal: no count. Unblocking without
+    //    finishing (state stays "working") must leave the title count-free, so a
+    //    stale "(1)" from step 1 can never satisfy a later assertion.
     fx.blocked = false;
+    await setHidden(false);
+    await row.click();
+    await expect(page).toHaveURL(new RegExp(`/terminals/${OTHER}$`));
+    await expect.poll(title, { timeout: 15_000 }).not.toMatch(/^\(/);
+    await page.goBack();
+    await expect(row).toBeVisible({ timeout: 20_000 });
+
+    // 3. Negative control: hidden, several polls, nothing finishes: still no count.
+    await setHidden(true);
+    const seen = polls.n;
+    await expect.poll(() => polls.n, { timeout: 45_000 }).toBeGreaterThanOrEqual(seen + 3);
+    expect(await title()).not.toMatch(/^\(/);
+
+    // 4. Now it finishes in the background (turn ended, unblocked): the count is back,
+    //    observed from a count-free baseline, so only the finished-unseen path can set it.
     fx.state = "waiting";
     await expect.poll(title, { timeout: 30_000 }).toMatch(/^\(1\) /);
 
-    // Back in front of the operator: opening the terminal clears the count.
-    await page.evaluate(() => {
-      Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await page.locator(`[data-testid="hub-row"][data-term="${OTHER}"]`).click();
+    // 5. Opening that terminal clears it.
+    await setHidden(false);
+    await row.click();
     await expect(page).toHaveURL(new RegExp(`/terminals/${OTHER}$`));
     await expect.poll(title, { timeout: 15_000 }).not.toMatch(/^\(/);
   });
