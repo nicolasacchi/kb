@@ -59,7 +59,7 @@ export function setExtraAttention(n: number): void {
   apply();
   // Until the first blocked count resolves, a zero total must not clear an
   // installed app's badge (the first resolved count owns that sync).
-  if (attention === -1 && total() === 0) return;
+  if (attention === -1 && badged === -1 && total() === 0) return;
   syncBadge();
 }
 
