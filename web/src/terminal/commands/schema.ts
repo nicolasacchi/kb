@@ -15,6 +15,15 @@ export const CMD_SCHEMA = "kb-term-commands/1";
 /** The closed harness set (kb_core::sessions::HARNESSES). */
 export const HARNESS_NAMES = ["claude", "codex", "opencode", "grok", "omp"] as const;
 
+/** The closed provenance source kinds. */
+export const PROVENANCE_SOURCES = ["docs", "changelog", "help", "source"] as const;
+export type ProvenanceSource = (typeof PROVENANCE_SOURCES)[number];
+export interface ItemProvenance {
+  source: ProvenanceSource;
+  /** ISO calendar day, YYYY-MM-DD. */
+  date: string;
+  ref?: string;
+}
 export type ItemKind = "command" | "chord" | "reply";
 export interface CmdArg {
   name: string;
@@ -31,6 +40,8 @@ export interface CmdItem {
   args?: CmdArg[];
   keys?: KeyName[];
   unverified?: boolean;
+  /** Where a shipped entry was checked; exclusive with `unverified: true`. */
+  verified?: ItemProvenance;
 }
 export interface CmdGroup {
   id: string;
@@ -55,6 +66,7 @@ const MAX_DESCRIPTION = 200;
 const MAX_TEXT = 1000;
 const MAX_HINT = 60;
 const MAX_DEFAULT = 200;
+const MAX_REF = 120;
 
 type Obj = Record<string, unknown>;
 type Out = CmdError[];
@@ -348,12 +360,56 @@ function item(v: unknown, path: string, seenItems: Set<string>, out: Out): void 
   const uv = get(v, "unverified");
   if (uv !== undefined && typeof uv !== "boolean") push(out, "bad-type", seg(path, "unverified"));
 
+  const vv = get(v, "verified");
+  const vpath = seg(path, "verified");
+  if (vv !== undefined) {
+    verified(vv, vpath, out);
+    if (isObj(vv) && get(v, "unverified") === true) push(out, "conflicting-provenance", vpath);
+  }
+
   unknownFields(
     v,
-    ["id", "kind", "label", "description", "text", "mode", "args", "keys", "unverified"],
+    ["id", "kind", "label", "description", "text", "mode", "args", "keys", "unverified", "verified"],
     path,
     out,
   );
+}
+
+/** `YYYY-MM-DD` naming a real calendar day (1000..=9999); twin of `valid_date` in commands.rs. */
+export function validDate(s: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const dim = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+  return y >= 1000 && dim !== undefined && d >= 1 && d <= dim;
+}
+
+function verified(v: unknown, path: string, out: Out): void {
+  if (!isObj(v)) {
+    push(out, "bad-type", path);
+    return;
+  }
+  const sp = seg(path, "source");
+  const src = get(v, "source");
+  if (src === undefined) push(out, "missing-field", sp);
+  else if (typeof src !== "string") push(out, "bad-type", sp);
+  else if (!(PROVENANCE_SOURCES as readonly string[]).includes(src)) push(out, "bad-source", sp);
+  const dp = seg(path, "date");
+  const date = get(v, "date");
+  if (date === undefined) push(out, "missing-field", dp);
+  else if (typeof date !== "string") push(out, "bad-type", dp);
+  else if (!validDate(date)) push(out, "bad-date", dp);
+  const rp = seg(path, "ref");
+  const ref = get(v, "ref");
+  if (ref !== undefined) {
+    if (typeof ref !== "string") push(out, "bad-type", rp);
+    else if (cpLen(ref) > MAX_REF) push(out, "too-long", rp);
+    else if (!ref.startsWith("https://")) push(out, "bad-source", rp);
+  }
+  unknownFields(v, ["source", "date", "ref"], path, out);
 }
 
 function arg(v: unknown, path: string, seenNames: Set<string>, used: Set<string>, out: Out): void {

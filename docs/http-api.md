@@ -1055,10 +1055,64 @@ GET  /api/sessions/{session_id}/card        A3 — the ONE read model
                                             `reason`, never a 500);
                                             NO transcript body or raw turns
                                             ever ride the card; the
-                                            `terminal` lane is the constant
-                                            `{available: false, reason: "no
-                                            terminal runner"}` until the
-                                            kb-term track fills it. The
+                                            `terminal` lane is
+                                            `{available, admitted, term_id?,
+                                            harness?, state?, blocked?,
+                                            via?, reason?}`: filled from
+                                            the live registry's
+                                            terminal binding (`via:
+                                            "root"` on a child session)
+                                            and `{available: false,
+                                            reason}` when none, with
+                                            `admitted` the caller's own
+                                            terminal-tier admission.
+                                            kbt2 adds a `stats` lane
+                                            (additive): `{available,
+                                            reason?, model?, stats?}`
+                                            where `stats` is the
+                                            deterministic `SessionStats`
+                                            over the NEWEST capture's
+                                            transcript: `input_tokens`,
+                                            `output_tokens`,
+                                            `cache_read_tokens`,
+                                            `cache_write_tokens`,
+                                            `cache_hit_ratio` (null on a
+                                            zero denominator), `turns`
+                                            (human), `tool_calls`,
+                                            `assistant_messages`,
+                                            `usage_conflicts`,
+                                            `usage_schema_unknown`,
+                                            `context_tokens` (the
+                                            context the LAST
+                                            main-thread non-synthetic
+                                            record held; never a
+                                            percentage, the window is
+                                            not in a transcript),
+                                            `cost_usd` (only what the
+                                            harness reported, omp today;
+                                            never estimated from a price
+                                            table, null for Claude) and
+                                            `time` (`wall_secs`,
+                                            `active_secs`, per-turn
+                                            mean/median/max with
+                                            `turn_source`, operator
+                                            wait with its gap counts,
+                                            `pending_ask`,
+                                            `clock_regressions`). Token
+                                            usage is deduped by message
+                                            id, so a response repeated
+                                            across content blocks counts
+                                            once. Computed per request
+                                            (memoised per capture, never
+                                            persisted), lane-wise
+                                            drop-on-error (`available:
+                                            false` with reason `capture
+                                            not found`, `capture
+                                            unreadable`, or `no capture
+                                            yet` on a live-only card);
+                                            surfaced, never scored, and
+                                            never a rank, sort or
+                                            filter term. The
                                             daemon fills `text` (plain,
                                             <= 80-char lines); the CLI
                                             prints it verbatim and never
@@ -1613,7 +1667,11 @@ GET  /api/terms                             SPA-only terminal relays
                                             the security model:
                                             docs/kb-term.md.
 GET    /api/terms                           Relay the runner's session
-                                            list as `{"terms":[...]}`.
+                                            list as `{"terms":[...],
+                                            "max_terms":N,
+                                            "live_count":N}` (the last
+                                            two omitted on a malformed
+                                            runner list).
                                             `session_hint {session_id,
                                             via:"cwd"}` is a derived
                                             folder-match guess on unbound
@@ -1653,6 +1711,30 @@ POST   /api/terms                           Launch: body `{harness,
                                             token is 400 too; nothing
                                             reaches the runner on a 400.
                                             201 with the runner's reply.
+                                            Cap (HUBGUARD): the
+                                            runner's own `list` is
+                                            counted (rows whose pane
+                                            died do not count) and the
+                                            spawn runs under ONE
+                                            daemon-side lock, so
+                                            concurrent launches cannot
+                                            both pass. At or over
+                                            `[terminal] max_terms`
+                                            (default 8; `0` refuses
+                                            every launch) the answer is
+                                            429 problem type
+                                            `urn:kb:errors:terminal-cap`
+                                            and nothing reaches the
+                                            runner; a runner error on
+                                            the pre-count fails closed.
+                                            The gate runs first and
+                                            unchanged. Every attempt
+                                            that passed the gate writes
+                                            one audit log line (harness,
+                                            last cwd component, resume
+                                            sid, identity, outcome;
+                                            never prompt or handoff
+                                            text, never the full cwd).
 POST   /api/terms/{id}/ticket               Mint a single-use
                                             WebSocket ticket: the runner's
                                             list must contain `id` (else
@@ -1781,6 +1863,17 @@ POST   /api/terms/{id}/files/keep           Keep a file of the working
                                             "bytes","sha256","kb":{...}}`
                                             with `kb.id` the artifact id.
                                             Terminal-tier POST gate.
+GET    /api/terms/files/kept                List the files kept in the files
+                                            corpus, newest first. Query
+                                            `?limit=` (1-200, default 50)
+                                            and an opaque `?cursor=`.
+                                            `gate_read`. Answer `{"items":
+                                            [{"id","name","size","kept_at",
+                                            "term_id","mime","sha256",
+                                            "stub_rel","indexed"}],
+                                            "next_cursor","kb"}`. No
+                                            files corpus: 409
+                                            `terminal-files-not-configured`.
 GET    /api/terms/{id}/kept/{artifact_id}   Download the verbatim original
                                             of a file kept in the files
                                             corpus. `gate_read`. The path
@@ -2169,6 +2262,17 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             `"live" | "ended"` only on
                                             a `sizechanged` frame or on
                                             ended.
+                                            Two more kinds, both
+                                            payload-minimal and one per
+                                            durable mutation:
+                                            `term.prompts`
+                                            `{project, rev}` (the
+                                            prompt queue changed) and
+                                            `term.commands` `{rev}` (the
+                                            command catalogue overlay
+                                            changed). Neither carries
+                                            prompt or catalogue text;
+                                            clients refetch.
                                             Error table: unreachable or
                                             timed-out runner → 503
                                             `terminal-runner-unavailable`
@@ -3551,11 +3655,48 @@ GET    /api/terms/{id}/history              relay history [terminal]
 GET    /api/terms/{id}/grid                 relay grid report [terminal]
 GET    /api/terms/{id}/ls                   list the working area [terminal]
 GET    /api/terms/{id}/file                 download one file, attachment only [terminal]
+GET    /api/terms/files/kept                list kept files, newest first [terminal]
 GET    /api/terms/{id}/kept/{artifact_id}   download a kept original, attachment only [terminal]
 POST   /api/terms/{id}/release-size         release grid [terminal]
 POST   /api/terms/{id}/resize               resize grid [terminal]
 POST   /api/terms/{id}/viewer-close         close spa viewer [terminal]
 GET    /api/terms/media/{sha256}            stored terminal picture [terminal]
+                                            Prompt queue (PQSTORE): the
+                                            operator's per-project saved
+                                            to-do prompts, kept by the
+                                            daemon so every device sees
+                                            one list (ledger schema
+                                            `kb-term-prompts/1`, one
+                                            file per project in the
+                                            state dir, never indexed,
+                                            registered in backup and
+                                            reset). `{project}` is a
+                                            project slug (the slate
+                                            slug grammar). GET uses `gate_read`;
+                                            POST/PATCH/DELETE use
+                                            `gate`; token callers are
+                                            refused and the loopback
+                                            bypass does not apply (as
+                                            for every terminal route).
+                                            Bodies are capped at 16 KiB
+                                            (413). `rev` is the ETag and
+                                            moves on every mutation. The
+                                            daemon never sends a queued
+                                            prompt to a terminal and
+                                            never logs, events or
+                                            indexes its text; the SPA's
+                                            Send pastes it with no Enter.
+                                            Typed errors: `bad-text`
+                                            400, `queue-full` 409 (100
+                                            items, done ones included),
+                                            `too-many-projects` 409,
+                                            `prompt-not-found` 404,
+                                            `prompts-stale` 412,
+                                            `precondition-required` 428,
+                                            `prompts-corrupt` /
+                                            `prompts-io` 500 (a ledger
+                                            with an unknown schema is
+                                            left untouched).
 GET    /api/term-prompts/{project}          a project's saved prompt queue
                                             {project, rev, items:[{id, text,
                                             created_at, done_at, order}]} +
@@ -3571,8 +3712,9 @@ PATCH  /api/term-prompts/{project}/{item}   {text?, done?, position?} (>=1,
                                             REQUIRED (428 without, 412
                                             `prompts-stale` + current ETag
                                             and a numeric `rev` in the body
-                                            when stale); a no-op bumps and
-                                            emits nothing [terminal]
+                                            when stale); a no-op (nothing
+                                            changed) does not bump,
+                                            write or emit [terminal]
 DELETE /api/term-prompts/{project}/{item}   remove an item, answer the queue;
                                             If-Match honoured when sent
                                             (412 when stale). Removing the

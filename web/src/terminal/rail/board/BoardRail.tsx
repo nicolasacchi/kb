@@ -18,7 +18,7 @@ import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { PresumedCaption } from "../../BindingChip";
 import { useTermProject } from "../../useTermProject";
 import { useTermRail } from "../context";
-import { boardAsOf, flattenAsks, freshness, isNoSlate, isOpenAsk, ownPosts, splitAsks } from "./boardRows";
+import { boardAsOf, flattenAsks, freshness, isNoSlate, isOpenAsk, ownPostsDetailed, splitAsks } from "./boardRows";
 import "./boardRail.css";
 
 const MAX_ANSWER = 200;
@@ -123,7 +123,7 @@ export function BoardRail(): ReactElement {
   const asks = useMemo(() => flattenAsks(groups), [groups]);
   // This session's posts need a captured session: none is read for S0 (no sid) or S1 (no capture yet).
   const showOwn = tp.state === "captured" && !tp.failed;
-  const own = useMemo(() => (board && showOwn ? ownPosts(board, sid, harness) : []), [board, sid, harness, showOwn]);
+  const own = useMemo(() => (board && showOwn ? ownPostsDetailed(board, sid, harness) : []), [board, sid, harness, showOwn]);
 
   const wrap = (child: ReactElement): ReactElement => (
     <div className="kb-boardrail" data-testid="board-rail" data-phone={phone ? "1" : undefined}>
@@ -211,10 +211,15 @@ export function BoardRail(): ReactElement {
         ))}
       </Section>
       {tp.state === "captured" ? (
-        <Section id="mine" title="This session's posts" cards={own}>
-          {own.map((c) => (
+        <Section id="mine" title="This session's posts" cards={own.map((o) => o.card)}>
+          {own.map(({ card: c, exact }) => (
             <li key={c.seq} className="kb-boardrail__item" data-testid="board-own">
               {card(c)}
+              {exact ? null : (
+                <p className="kb-boardrail__probable" data-testid="board-own-probable">
+                  probably yours
+                </p>
+              )}
             </li>
           ))}
         </Section>

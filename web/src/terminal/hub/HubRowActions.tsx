@@ -121,7 +121,7 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
             title={row.pinned ? "Unpin" : "Pin to the top (this browser only)"}
             onClick={ctl.pin}
           >
-            <Icon.Pin aria-hidden="true" />
+            <Icon.Pin aria-hidden="true" width={14} height={14} />
           </button>
           {canEnd ? (
             <button
@@ -219,6 +219,8 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
             role="menuitem"
             className="kb-hubact__item"
             data-testid="hub-act-copy"
+            disabled={acts.attachText === null}
+            title={acts.attachText === null ? "This terminal id is not a plain token" : undefined}
             onClick={pick(ctl.copyAttach)}
           >
             Copy attach command

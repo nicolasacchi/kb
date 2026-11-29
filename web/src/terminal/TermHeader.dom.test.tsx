@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { TermHeader } from "./TermHeader";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TermHeader, nextFolded, UNFOLD_MARGIN_PX } from "./TermHeader";
 import { statusChips } from "./statusChips";
 
 afterEach(cleanup);
@@ -82,5 +82,109 @@ describe("TermHeader (compact / phone)", () => {
   it("renders no extra row without actions or extra", () => {
     const { container } = render(<TermHeader compact harness="claude" phase="live" chips={[]} />);
     expect(q(container, "kb-term-phone-extra")).toBeNull();
+  });
+});
+
+describe("VIS2: caption only when it says more than the phase", () => {
+  it("a caption equal to the phase is not rendered (one 'live' in the bar)", () => {
+    const { container } = render(<TermHeader compact={false} harness="omp" phase="live" caption="live" chips={[]} />);
+    expect(q(container, "kb-term-caption")).toBeNull();
+    expect(container.textContent?.match(/live/g)).toHaveLength(1);
+  });
+
+  it("a different caption (reconnecting, blocked, exit code) still renders", () => {
+    const { container } = render(
+      <TermHeader compact={false} harness="omp" phase="reconnecting" caption="reconnecting in 3s" chips={[]} />,
+    );
+    expect(q(container, "kb-term-caption")!.textContent).toBe("reconnecting in 3s");
+  });
+});
+
+describe("VIS2: width pressure folds Fit / Find / Full screen into More", () => {
+  const foldable = (placement: "bar" | "menu") => (
+    <>
+      <button data-testid="kb-term-find-toggle" data-placement={placement}>
+        Find
+      </button>
+      <button data-testid="kb-term-fullscreen" data-placement={placement}>
+        Full screen
+      </button>
+    </>
+  );
+
+  it("nextFolded folds on truncation and unfolds only 48 px past the fold width", () => {
+    expect(nextFolded(false, true, 900, 0)).toBe(true);
+    expect(nextFolded(false, false, 900, 0)).toBe(false);
+    expect(nextFolded(true, false, 900, 900)).toBe(true);
+    expect(nextFolded(true, false, 900 + UNFOLD_MARGIN_PX - 1, 900)).toBe(true);
+    expect(nextFolded(true, false, 900 + UNFOLD_MARGIN_PX, 900)).toBe(false);
+  });
+
+  it("renders each folded verb once, inside the More body, when a chip is truncated", () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    const sw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollWidth");
+    const cw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains("kb-term__schip") ? 200 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains("kb-term__schip") ? 100 : 500;
+      },
+    });
+    try {
+      const chips = statusChips({ model: "claude-opus-4-8" });
+      const { container } = render(
+        <TermHeader compact={false} harness="omp" phase="live" chips={chips} more={<span>readouts</span>} foldable={foldable}>
+          <button data-testid="kb-term-close">Close</button>
+        </TermHeader>,
+      );
+      const body = container.querySelector(".kb-term__more-body")!;
+      expect(container.querySelectorAll('[data-testid="kb-term-find-toggle"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-testid="kb-term-fullscreen"]')).toHaveLength(1);
+      expect(body.querySelector('[data-testid="kb-term-find-toggle"]')!.getAttribute("data-placement")).toBe("menu");
+      expect(body.querySelector('[data-testid="kb-term-fullscreen"]')).not.toBeNull();
+      expect(q(container, "kb-term-bar")!.contains(q(container, "kb-term-close"))).toBe(true);
+      expect(body.contains(q(container, "kb-term-close"))).toBe(false);
+    } finally {
+      // jsdom defines these on Element.prototype, so without an own descriptor the override is deleted.
+      if (sw) Object.defineProperty(HTMLElement.prototype, "scrollWidth", sw);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+      if (cw) Object.defineProperty(HTMLElement.prototype, "clientWidth", cw);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("without truncation the verbs stay in the bar", () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    try {
+      const { container } = render(
+        <TermHeader compact={false} harness="omp" phase="live" chips={statusChips({ model: "m" })} more={<span>x</span>} foldable={foldable} />,
+      );
+      const find = q(container, "kb-term-find-toggle")!;
+      expect(find.getAttribute("data-placement")).toBe("bar");
+      expect(container.querySelector(".kb-term__more-body")!.contains(find)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -829,3 +829,321 @@ async fn the_first_use_sweeps_an_aged_spool_and_spares_a_fresh_one() {
     assert!(!old.exists(), "aged spool must be swept on first use");
     assert!(fresh.exists(), "a fresh spool belongs to a live request");
 }
+
+// ------------------------------------------------------- kept list (FXKEPT)
+
+/// Write a hand-made file stub (the filestore's own layout) at `rel` under
+/// the files corpus with a fixed mtime.
+#[allow(clippy::too_many_arguments)]
+fn write_stub(
+    root: &std::path::Path,
+    rel: &str,
+    category: &str,
+    name: &str,
+    size: &str,
+    term: &str,
+    inline: bool,
+    mtime: i64,
+) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let sha = format!("{:0>64}", format!("{:x}", mtime.unsigned_abs()));
+    let content = if inline {
+        "<pre id=\"content\">hello</pre>\n"
+    } else {
+        ""
+    };
+    let html = format!(
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<title>{name}</title>\n\
+<meta name=\"kb-category\" content=\"{category}\">\n\
+<meta name=\"kb-upload-sha256\" content=\"{sha}\">\n\
+<meta name=\"kb-upload-mime\" content=\"text/plain\">\n\
+<meta name=\"kb-upload-size\" content=\"{size}\">\n\
+<meta name=\"kb-upload-term\" content=\"{term}\">\n\
+<meta name=\"kb-upload-name\" content=\"{name}\">\n\
+</head><body>\n<h1 id=\"upload\">{name}</h1>\n{content}</body></html>\n"
+    );
+    std::fs::write(&path, html).unwrap();
+    let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime.unsigned_abs()))
+        .unwrap();
+}
+
+fn list_req(addr: std::net::SocketAddr, query: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::new()
+        .get(format!("http://{addr}/api/terms/files/kept{query}"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal")
+}
+
+/// The list once it holds `want` rows (the watcher indexes asynchronously).
+async fn list_ready(addr: std::net::SocketAddr, want: usize) -> serde_json::Value {
+    common::poll_until("the kept list indexed", || async move {
+        let resp = list_req(addr, "?limit=200").send().await.ok()?;
+        if resp.status().as_u16() != 200 {
+            return None;
+        }
+        let v: serde_json::Value = resp.json().await.ok()?;
+        (v["items"].as_array()?.len() == want).then_some(v)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_kept_list_is_newest_first_with_stub_fields_and_skips_non_stubs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot_with(&fake.socket, true, |root, _| {
+        write_stub(
+            root,
+            "u/old.html",
+            "upload",
+            "old.txt",
+            "10",
+            "abcd1234",
+            false,
+            1_700_000_100,
+        );
+        write_stub(
+            root,
+            "u/new.html",
+            "upload",
+            "new <b>.txt",
+            "2048",
+            "abcd1234",
+            true,
+            1_700_000_300,
+        );
+        // Equal mtimes: the tie breaks on the id, ascending.
+        write_stub(
+            root,
+            "u/tie-a.html",
+            "upload",
+            "tie-a.txt",
+            "1",
+            "abcd1234",
+            false,
+            1_700_000_200,
+        );
+        write_stub(
+            root,
+            "u/tie-b.html",
+            "upload",
+            "tie-b.txt",
+            "1",
+            "abcd1234",
+            false,
+            1_700_000_200,
+        );
+        // Skipped: another category, a bad terminal id keeps the row (term null),
+        // a forged stub (non-numeric size), a stub without a name.
+        write_stub(
+            root,
+            "u/other.html",
+            "note",
+            "other.txt",
+            "1",
+            "abcd1234",
+            false,
+            1_700_000_400,
+        );
+        write_stub(
+            root,
+            "u/forged.html",
+            "upload",
+            "forged.txt",
+            "NaN",
+            "abcd1234",
+            false,
+            1_700_000_500,
+        );
+        write_stub(
+            root,
+            "u/badterm.html",
+            "upload",
+            "badterm.txt",
+            "5",
+            "BAD ID!",
+            false,
+            1_700_000_050,
+        );
+        write_stub(
+            root,
+            "u/noname.html",
+            "upload",
+            "",
+            "5",
+            "abcd1234",
+            false,
+            1_700_000_600,
+        );
+    })
+    .await;
+    let v = list_ready(st.addr, 5).await;
+    assert_eq!(v["kb"], "files");
+    assert!(v["next_cursor"].is_null());
+    let items = v["items"].as_array().unwrap();
+    let names: Vec<&str> = items.iter().map(|i| i["name"].as_str().unwrap()).collect();
+    assert_eq!(names[0], "new <b>.txt", "{names:?}");
+    assert_eq!(names[3], "old.txt", "{names:?}");
+    assert_eq!(names[4], "badterm.txt", "{names:?}");
+    // Equal mtimes: id ascending.
+    assert_eq!(items[1]["kept_at"], 1_700_000_200);
+    assert_eq!(items[2]["kept_at"], 1_700_000_200);
+    assert!(
+        items[1]["id"].as_str() < items[2]["id"].as_str(),
+        "{items:?}"
+    );
+    // Fields.
+    let new = &items[0];
+    assert_eq!(new["size"], 2048);
+    assert_eq!(new["kept_at"], 1_700_000_300);
+    assert_eq!(new["term_id"], "abcd1234");
+    assert_eq!(new["mime"], "text/plain");
+    assert_eq!(new["indexed"], true);
+    assert_eq!(new["stub_rel"], "u/new.html");
+    assert_eq!(new["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(items[3]["indexed"], false);
+    assert!(items[4]["term_id"].is_null(), "a bad term id is not echoed");
+    // The list never dials the runner.
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn kept_list_pages_by_cursor_and_walks_every_row_exactly_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot_with(&fake.socket, true, |root, _| {
+        for i in 0..52i64 {
+            // Pairs share an mtime so the cursor must carry the tie-break.
+            let mtime = 1_700_000_000 + i / 2;
+            write_stub(
+                root,
+                &format!("u/f{i:02}.html"),
+                "upload",
+                &format!("f{i:02}.txt"),
+                "1",
+                "abcd1234",
+                false,
+                mtime,
+            );
+        }
+    })
+    .await;
+    let all = list_ready(st.addr, 52).await;
+    let all_ids: Vec<String> = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .collect();
+
+    // Default page is 50, then the rest.
+    let first: serde_json::Value = list_req(st.addr, "")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(first["items"].as_array().unwrap().len(), 50);
+    let cur = first["next_cursor"].as_str().unwrap().to_string();
+    let second: serde_json::Value = list_req(st.addr, &format!("?cursor={cur}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(second["items"].as_array().unwrap().len(), 2);
+    assert!(second["next_cursor"].is_null());
+
+    // A walk with limit 7 returns every row exactly once, in order.
+    let mut seen: Vec<String> = Vec::new();
+    let mut query = "?limit=7".to_string();
+    loop {
+        let page: serde_json::Value = list_req(st.addr, &query)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        for i in page["items"].as_array().unwrap() {
+            seen.push(i["id"].as_str().unwrap().to_string());
+        }
+        match page["next_cursor"].as_str() {
+            Some(c) => query = format!("?limit=7&cursor={c}"),
+            None => break,
+        }
+    }
+    assert_eq!(seen, all_ids);
+}
+
+#[tokio::test]
+async fn kept_list_validates_limit_and_cursor_and_200_is_the_ceiling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot(&fake, true).await;
+    for q in [
+        "?limit=201",
+        "?limit=0",
+        "?limit=abc",
+        "?limit=-1",
+        "?cursor=zz",
+        "?cursor=",
+        "?cursor=6e6f2d636f6c6f6e",
+    ] {
+        let resp = list_req(st.addr, q).send().await.unwrap();
+        let (status, urn) = problem(resp).await;
+        assert_eq!(status, 400, "{q}");
+        assert_eq!(urn, "urn:kb:errors:bad-request", "{q}");
+    }
+    let resp = list_req(st.addr, "?limit=200").send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(hdr(&resp, "cache-control"), "no-store");
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 0);
+    assert!(v["next_cursor"].is_null());
+}
+
+#[tokio::test]
+async fn kept_list_without_a_files_corpus_is_the_keep_routes_typed_409() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot(&fake, false).await;
+    let resp = list_req(st.addr, "").send().await.unwrap();
+    let (status, urn) = problem(resp).await;
+    assert_eq!(status, 409);
+    assert_eq!(urn, "urn:kb:errors:terminal-files-not-configured");
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn the_static_kept_route_is_never_captured_by_an_id_route() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot(&fake, true).await;
+    // `files` is a valid terminal id: the static list route wins its own
+    // path and answers without dialling the runner ...
+    let resp = list_req(st.addr, "").send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert!(v["items"].is_array());
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+    // ... while `/terms/files/read` still reaches the `{id}` route (it dials
+    // the runner and never answers with the list shape).
+    let resp = reqwest::Client::new()
+        .get(format!("http://{}/api/terms/files/read", st.addr))
+        .header("Origin", format!("http://{}", st.addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    let text = resp.text().await.unwrap_or_default();
+    assert!(!text.contains("\"items\""), "{text}");
+    assert!(
+        fake.conns.load(Ordering::SeqCst) >= 1,
+        "the id route must dial the runner"
+    );
+}
