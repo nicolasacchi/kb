@@ -18,7 +18,9 @@ import type { Drive } from "./driveApi";
 import { chipText, ownerClass, trustedOwner } from "../gridOwner";
 import { releaseGrid, takeGrid, type GridCtx } from "../takeGrid";
 import { fitDims, type PhoneMeasure } from "./fitPhone";
+import { DirectHint } from "./DirectHint";
 import { KeyBar } from "./KeyBar";
+import { usePhoneDirectPref } from "./phoneDirectPref";
 import { LANDSCAPE_PHONE_QUERY } from "./queries";
 import { useLandscapePhone } from "./useLandscapePhone";
 import "./drive.css";
@@ -63,6 +65,7 @@ export function DriveDock(props: DriveDockProps) {
   const [fitting, setFitting] = useState(false);
   // POLISH2: in a landscape phone the quick replies join the key row.
   const landscape = useLandscapePhone();
+  const [directOn, setDirectOn] = usePhoneDirectPref();
   const [repliesHost, setRepliesHost] = useState<HTMLElement | null>(null);
 
   const drive = useMemo<Drive>(() => ({ termId, harness, viewer, confirm }), [termId, harness, viewer, confirm]);
@@ -159,6 +162,24 @@ export function DriveDock(props: DriveDockProps) {
           ) : null}
         </div>
       )}
+      <div className="kb-drive__direct">
+        <button
+          type="button"
+          tabIndex={-1}
+          className="kb-drive__key kb-drive__key--wide kb-drive__direct-toggle"
+          data-testid="kb-drive-direct-toggle"
+          aria-pressed={directOn}
+          onPointerDown={(e) => {
+            // Never steals focus: the soft keyboard and the proxy keep theirs.
+            e.preventDefault();
+            setDirectOn(!directOn);
+          }}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          {directOn ? "Use composer" : "Type directly"}
+        </button>
+        <DirectHint />
+      </div>
       <ChoiceBar drive={drive} onTyped={onTyped} />
       <KeyBar drive={drive} onCaption={setCaption} onTyped={onTyped} repliesRef={setRepliesHost} />
       <Composer

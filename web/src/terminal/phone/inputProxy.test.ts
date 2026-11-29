@@ -158,7 +158,7 @@ describe("variant persistence", () => {
 });
 
 /** A core wired to a fake element value and a recording socket. */
-function rig(variant: ProxyVariant = DEFAULT_VARIANT, opts: { accept?: () => boolean } = {}) {
+function rig(variant: ProxyVariant = DEFAULT_VARIANT, opts: { accept?: () => boolean; onNotice?: (m: string) => void } = {}) {
   const sent: string[] = [];
   const log: DebugEvent[] = [];
   const sets: string[] = [];
@@ -173,6 +173,7 @@ function rig(variant: ProxyVariant = DEFAULT_VARIANT, opts: { accept?: () => boo
     log: (e) => log.push(e),
     setValue: (v) => sets.push(v),
     now: () => clock,
+    ...(opts.onNotice ? { onNotice: opts.onNotice } : {}),
   });
   const input = (value: string, inputType = "insertText", isComposing = false) =>
     core.onInput({ value, inputType, data: null, isComposing });
@@ -327,15 +328,33 @@ describe("core: Enter and the key table", () => {
 });
 
 describe("core: paste", () => {
-  it("sends text only, newlines as Enter", () => {
-    const r = rig();
-    expect(r.core.onPaste("a\nb\r\nc", false)).toBe(true);
-    expect(r.sent).toEqual(["a\rb\rc"]);
+  it("PHINPREF: a multi-line paste without bracketed paste is ONE flat line, never a bare CR, and says so", () => {
+    const onNotice = vi.fn();
+    const r = rig(DEFAULT_VARIANT, { onNotice });
+    expect(r.core.onPaste("a\nb\r\nc\n", false)).toBe(true);
+    expect(r.sent).toEqual(["a b c"]);
+    expect(r.sent.join("")).not.toContain("\r");
+    expect(onNotice).toHaveBeenCalledTimes(1);
+    expect(onNotice.mock.calls[0][0]).toMatch(/bracketed paste/);
   });
-  it("wraps in bracketed paste only when the terminal asked for it", () => {
+  it("PHINPREF: a single-line paste is unchanged and silent", () => {
+    const onNotice = vi.fn();
+    const r = rig(DEFAULT_VARIANT, { onNotice });
+    r.core.onPaste("just one line", false);
+    expect(r.sent).toEqual(["just one line"]);
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+  it("PHINPREF: a paste of only a newline sends nothing", () => {
     const r = rig();
+    r.core.onPaste("\n", false);
+    expect(r.sent).toEqual([]);
+  });
+  it("wraps in bracketed paste (CR bodies, no notice) only when the terminal asked for it", () => {
+    const onNotice = vi.fn();
+    const r = rig(DEFAULT_VARIANT, { onNotice });
     r.core.onPaste("x\ny", true);
     expect(r.sent).toEqual(["\x1b[200~x\ry\x1b[201~"]);
+    expect(onNotice).not.toHaveBeenCalled();
   });
 });
 

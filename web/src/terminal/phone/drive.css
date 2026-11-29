@@ -319,3 +319,27 @@
     display: none;
   }
 }
+
+/* PHINPREF - the in-terminal "Type directly / Use composer" switch and its one-time hint. The row
+ * renders in compact (full-screen) too, unlike the head. */
+.kb-drive__direct {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--drv-gap);
+  min-width: 0;
+}
+
+.kb-drive__direct-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+.kb-drive__hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--drv-gap);
+  min-width: 0;
+  font-size: var(--drv-fs-sub);
+  color: var(--ink-mute);
+}
