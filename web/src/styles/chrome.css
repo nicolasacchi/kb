@@ -350,7 +350,13 @@
 }
 .kb-search-mini__placeholder {
   flex: 1;
+  min-width: 0;
   text-align: left;
+  /* One line at every width: a narrow bar clips it with an ellipsis instead of
+     wrapping, and its min-content stays small so it cannot widen the app grid. */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .kb-search-mini .kbd {
   margin-left: auto;

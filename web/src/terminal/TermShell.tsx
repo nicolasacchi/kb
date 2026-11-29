@@ -16,6 +16,7 @@
 
 import {
   useCallback,
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -124,6 +125,12 @@ function TabSet({
 }): ReactElement {
   const refs = useRef<Map<RailTabId, HTMLButtonElement>>(new Map());
   const current = tabs.find((t) => t.id === active) ?? tabs[0];
+  const currentId = current?.id;
+  // The strip is one scrolling line: keep the selected tab inside it (nearest = no
+  // movement when it is already visible, and never a page scroll).
+  useEffect(() => {
+    if (currentId) refs.current.get(currentId)?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+  }, [currentId]);
   const onKey = (e: KeyboardEvent<HTMLDivElement>): void => {
     // Horizontal tabs: Left/Right/Home/End only (Up/Down stay with the scroller),
     // and only from a tab itself, never a modifier combo or a nested control.
