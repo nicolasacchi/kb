@@ -475,3 +475,75 @@ async fn gate_unchanged_for_launch() {
         "a gate refusal logs no launch line"
     );
 }
+
+// ------------------------------------------------- MAXTERMS: list facts
+
+async fn list_terms(addr: std::net::SocketAddr) -> serde_json::Value {
+    let resp = tokio::time::timeout(
+        DEADLINE,
+        reqwest::Client::new()
+            .get(format!("http://{addr}/api/terms"))
+            .header("Origin", format!("http://{addr}"))
+            .header("x-kb-intent", "terminal")
+            .send(),
+    )
+    .await
+    .expect("list deadline")
+    .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    resp.json().await.unwrap()
+}
+
+#[tokio::test]
+async fn list_reports_cap_and_live_count_up_to_the_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), vec![], ListMode::Rows);
+    let (_t, addr) = boot(fake.socket.clone(), Some(3), false).await;
+    for n in 1..=3u64 {
+        let (status, v) = launch(addr, &body("/work/proj")).await;
+        assert_eq!(status, 201, "{v}");
+        let l = list_terms(addr).await;
+        assert_eq!(l["max_terms"], 3, "{l}");
+        assert_eq!(l["live_count"], n, "{l}");
+    }
+    let l = list_terms(addr).await;
+    assert_eq!(l["live_count"], l["max_terms"], "{l}");
+    let (status, v) = launch(addr, &body("/work/proj")).await;
+    assert_eq!(status, 429, "{v}");
+    assert_eq!(v["type"], "urn:kb:errors:terminal-cap", "{v}");
+    assert_eq!(fake.launches(), 3);
+}
+
+#[tokio::test]
+async fn list_live_count_excludes_dead_panes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(
+        tmp.path(),
+        vec![row("aaaa0001", false), row("aaaa0002", true)],
+        ListMode::Rows,
+    );
+    let (_t, addr) = boot(fake.socket.clone(), Some(5), false).await;
+    let l = list_terms(addr).await;
+    assert_eq!(l["live_count"], 1, "{l}");
+    assert_eq!(l["terms"].as_array().unwrap().len(), 2, "{l}");
+}
+
+#[tokio::test]
+async fn list_reports_zero_cap_as_zero() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), vec![], ListMode::Rows);
+    let (_t, addr) = boot(fake.socket.clone(), Some(0), false).await;
+    let l = list_terms(addr).await;
+    assert_eq!(l["max_terms"], 0, "{l}");
+    assert_eq!(l["live_count"], 0, "{l}");
+}
+
+#[tokio::test]
+async fn list_omits_facts_on_a_malformed_runner_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), vec![], ListMode::Malformed);
+    let (_t, addr) = boot(fake.socket.clone(), Some(3), false).await;
+    let l = list_terms(addr).await;
+    assert!(l.get("max_terms").is_none(), "{l}");
+    assert!(l.get("live_count").is_none(), "{l}");
+}
