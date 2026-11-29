@@ -23,9 +23,9 @@ const okConv = (q: string, gen = `${SINCE + 1}-1`) => ({
   },
 });
 
-function mount(sid: string | undefined, onJump = vi.fn()) {
+function mount(sid: string | undefined, onJump = vi.fn(), presumed = false) {
   const ui = () => (
-    <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid }}>
+    <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid, presumed }}>
       <NeedsYouBanner onJump={onJump} />
     </TermRailContext.Provider>
   );
@@ -44,6 +44,15 @@ afterEach(() => {
 });
 
 describe("NeedsYouBanner", () => {
+  it("BINDFIX: a presumed (hinted) session never raises the banner, even while blocked", () => {
+    liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
+    mount("sid-1", vi.fn(), true);
+    expect(screen.queryByTestId("needs-you")).toBeNull();
+    cleanup();
+    mount("sid-1");
+    expect(screen.getByTestId("needs-you")).toBeTruthy();
+  });
+
   it("renders the capture question as a text node with options and the capture caption", () => {
     liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
     const evil = "<img src=x onerror=alert(1)>";

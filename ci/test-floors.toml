@@ -15,7 +15,7 @@
 #   nextest 3962 run (9 skipped)        web vitest 1451     web-code vitest 3162
 
 [e2e]
-executed = 731 # kbt2 PALE2E +20, CONVPAGE +3 (merged floors)
+executed = 733 # kbt2 PALE2E +20, CONVPAGE +3, BINDFIX +2 (merged floors)
 
 [code-e2e]
 executed = 315

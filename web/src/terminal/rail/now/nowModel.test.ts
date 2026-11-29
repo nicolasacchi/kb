@@ -294,3 +294,28 @@ describe("asks and badge", () => {
     expect(nowBadge(null)).toBeUndefined();
   });
 });
+
+describe("BINDFIX: presumed and capture-pending sessions", () => {
+  const pendingCard = { capture_pending: true, outcome: { available: false }, stats: { available: false, reason: "no capture" }, children: { available: false } } as unknown as SessionCard;
+
+  it("a presumed binding never derives a needs-you section, whatever the guessed row says", () => {
+    const r = row({ blocked: true, blocked_since_unix: NOW - 10 });
+    expect(buildNow({ termId: "t1", sid: SID, row: r, nowUnix: NOW, presumed: true }).sections.map((s) => s.id)).not.toContain("needs");
+    expect(buildNow({ termId: "t1", sid: SID, row: r, nowUnix: NOW }).sections.map((s) => s.id)).toContain("needs");
+  });
+
+  it("a live-only card says the answer and the stats appear after the first capture", () => {
+    const m = buildNow({ termId: "t1", sid: SID, row: row(), card: pendingCard, nowUnix: NOW });
+    const answer = m.sections.find((s) => s.id === "answer");
+    expect(answer && answer.id === "answer" ? [answer.text, answer.pending] : null).toEqual(["Appears after the first capture", true]);
+    const st = m.sections.find((s) => s.id === "stats");
+    expect(st && st.id === "stats" ? st.stats.pending : null).toBe(true);
+  });
+
+  it("a captured card never carries the pending marks", () => {
+    const m = buildNow({ termId: "t1", sid: SID, row: row(), card: card({ outcome: { available: false, reason: "x" } }), nowUnix: NOW });
+    expect(m.sections.some((s) => s.id === "answer")).toBe(false);
+    const st = m.sections.find((s) => s.id === "stats");
+    expect(st && st.id === "stats" ? "pending" in st.stats : null).toBe(false);
+  });
+});

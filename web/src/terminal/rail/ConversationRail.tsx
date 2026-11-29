@@ -12,8 +12,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import type { ConvRow } from "../../api/generated/ConvRow";
 import { conversationKey, useConversation } from "../../hooks/useConversation";
-import { useSessionDetail } from "../../hooks/useSessions";
 import { clearPendingJump, hasPendingJump, usePendingJumpTick } from "../needs/pendingJump";
+import { PresumedCaption } from "../BindingChip";
+import { useTermProject } from "../useTermProject";
 import { useTermRail } from "./context";
 import { useResend } from "./resend/useResend";
 import { ConversationList, type ConvListHandle } from "./ConversationList";
@@ -30,11 +31,15 @@ const FILTER_LABEL: Record<ConvFilter, string> = {
 };
 
 export function ConversationRail(): ReactElement {
-  const { sid, termId, harness } = useTermRail();
+  const { sid, termId, harness, presumed } = useTermRail();
   const qc = useQueryClient();
-  const q = useConversation(sid);
-  const { detail } = useSessionDetail(sid ?? null);
-  const resend = useResend({ termId, harness, sid, projectSlug: detail?.project_slug });
+  // BINDFIX: the detail (jump links) is read only once the card says captured; the queue project of
+  // a presumed binding is the terminal's own cwd, never the guessed session's. /view is fetched
+  // only for a captured session: a live-only (capture_pending) one has none and would 404.
+  const { detail, project, state: bound, failed } = useTermProject();
+  const q = useConversation(bound === "captured" ? sid : undefined);
+  const resend = useResend({ termId, harness, sid, projectSlug: project, presumed });
+  const note = presumed ? <PresumedCaption className="kb-convrail__hint" /> : null;
   const paging = useConvPaging(sid, q.data);
   const [filter, setFilter] = useState<ConvFilter>("all");
   const [mine, setMine] = useState(false);
@@ -113,8 +118,29 @@ export function ConversationRail(): ReactElement {
           kind="empty"
           size="inline"
           title="No session linked yet"
-          reason="This terminal has no bound session; it links on the first harness beat."
+          reason="A session appears here once the harness reports in for this terminal."
         />
+      </div>
+    );
+  }
+  if (bound === "pending") {
+    return (
+      <div className="kb-convrail" data-testid="conv-rail">
+        <StateCard
+          kind="empty"
+          size="inline"
+          title="No capture yet"
+          reason="Appears after the first capture"
+        />
+        {note}
+      </div>
+    );
+  }
+  if (bound === "unknown" && failed) {
+    return (
+      <div className="kb-convrail" data-testid="conv-rail">
+        <StateCard kind="degraded" size="inline" title="Could not load the conversation" />
+        {note}
       </div>
     );
   }
@@ -150,8 +176,9 @@ export function ConversationRail(): ReactElement {
           kind="empty"
           size="inline"
           title="No capture yet"
-          reason="Turns appear here after the session's first capture."
+          reason="Appears after the first capture"
         />
+        {note}
       </div>
     );
   }
@@ -161,6 +188,7 @@ export function ConversationRail(): ReactElement {
     return (
       <div className="kb-convrail" data-testid="conv-rail">
         <StateCard kind="empty" size="inline" title="No turns yet" />
+        {note}
       </div>
     );
   }
@@ -170,6 +198,7 @@ export function ConversationRail(): ReactElement {
 
   return (
     <div className="kb-convrail" data-testid="conv-rail">
+      {note}
       <div className="kb-convrail__bar">
         <div className="kb-convrail__filters" role="radiogroup" aria-label="Filter turns">
           {CONV_FILTERS.map((f) => (

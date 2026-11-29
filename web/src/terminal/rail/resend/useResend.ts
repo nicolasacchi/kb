@@ -56,13 +56,17 @@ function detailOf(e: unknown): string {
   return e instanceof Error ? e.message : "Send failed";
 }
 
+const PRESUMED_CAPTION = "The session link is presumed; the full prompt is read only from a verified session.";
+
 export function useResend(args: {
   termId: string;
   harness: string;
   sid: string | undefined;
   projectSlug: string | null | undefined;
+  /** BINDFIX: the sid is a guess (session_hint). It never gates a send and its turn text is never fetched. */
+  presumed?: boolean;
 }): ResendApi {
-  const { termId, harness, sid } = args;
+  const { termId, harness, sid, presumed = false } = args;
   const project = sid ? validProject(args.projectSlug) : null;
   // Outside a provider (a bare unit mount) the Claude guard declines: nothing is sent.
   const confirm = useConfirmOptional() ?? declineAll;
@@ -70,7 +74,7 @@ export function useResend(args: {
   const { terms, isLoading: termsLoading } = useTerms();
   const { rows: live } = useLiveSessions();
   const row = terms.find((t) => t.id === termId);
-  const blocked = sid ? (live.find((r) => r.session_id === sid)?.blocked ?? false) : false;
+  const blocked = sid && !presumed ? (live.find((r) => r.session_id === sid)?.blocked ?? false) : false;
   const state = resendState({ termId, paneDead: row ? row.pane_dead : null, blocked, loading: termsLoading });
   const actions = usePromptActions(project ?? "");
   const [busy, setBusy] = useState(false);
@@ -129,6 +133,10 @@ export function useResend(args: {
   const fullPrompt = useCallback(
     async (row: ConvRow, signal: AbortSignal): Promise<string | null> => {
       if (!sid) return null;
+      if (presumed) {
+        setNote({ id: row.id, text: PRESUMED_CAPTION });
+        return null;
+      }
       try {
         return await fetchTurnPrompt(sid, row.n, signal);
       } catch {
@@ -136,7 +144,7 @@ export function useResend(args: {
         return null;
       }
     },
-    [sid],
+    [sid, presumed],
   );
 
   const pastePrompt = useCallback(

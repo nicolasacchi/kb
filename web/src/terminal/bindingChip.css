@@ -1,0 +1,11 @@
+/* BINDFIX: the "linked by folder" chip in the pane header (a guess, so it reads as one). */
+.kb-term-binding {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--pad-2);
+  border: 1px dashed var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+  white-space: nowrap;
+}

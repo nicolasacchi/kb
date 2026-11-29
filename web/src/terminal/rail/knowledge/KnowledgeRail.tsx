@@ -26,6 +26,7 @@ import {
   useKnowledgeSearch,
   useKnowledgeSimilar,
 } from "./useKnowledge";
+import { PresumedCaption } from "../../BindingChip";
 import "./knowledge.css";
 
 function errMsg(e: unknown): string {
@@ -292,9 +293,10 @@ function ResearchLane({ sid }: { sid: string | undefined }): ReactElement {
 }
 
 export function KnowledgeRail(): ReactElement {
-  const { sid } = useTermRail();
+  const { sid, presumed } = useTermRail();
   return (
     <div className="kb-knowrail" data-testid="knowledge-rail">
+      {presumed ? <PresumedCaption className="kb-knowrail__fresh" /> : null}
       <InjectedLane sid={sid} />
       <WrittenLane sid={sid} />
       <SearchLane />
