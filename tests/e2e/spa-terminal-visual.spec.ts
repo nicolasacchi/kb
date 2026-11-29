@@ -269,7 +269,13 @@ function masks(page: Page): Locator[] {
 async function shot(page: Page, name: string): Promise<void> {
   await settle(page);
   // A banner or a focused row can scroll the page; every golden starts at the top.
-  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.evaluate(() => {
+    window.scrollTo(0, 0);
+    // The shell may sit in a scrolling app container (the Spine is sticky above it).
+    for (let el = document.querySelector<HTMLElement>('[data-testid="term-shell"]'); el; el = el.parentElement) el.scrollTop = 0;
+    document.scrollingElement?.scrollTo(0, 0);
+  });
+  await page.waitForTimeout(100);
   await expect(page).toHaveScreenshot(name, { maxDiffPixelRatio: MAX_DIFF, mask: masks(page) });
 }
 
