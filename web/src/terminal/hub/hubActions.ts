@@ -7,6 +7,7 @@
 // row has none the action is disabled with the reason, never guessed.
 
 import { isLaunchHarness, validateCwd } from "../../lib/termLaunch";
+import { openTermParam } from "../../lib/termId";
 import { resumeRefusal } from "./launchResume";
 import type { HubRow } from "./termHub";
 
@@ -20,8 +21,12 @@ export interface RowActions {
   duplicate: boolean;
   end: boolean;
   remove: boolean;
-  /** Exactly the host-local command the Copy action writes to the clipboard. */
-  attachText: string;
+  /**
+   * Exactly the host-local command the Copy action writes to the clipboard, or
+   * null when the id is not a plain token (it is interpolated into a shell
+   * command, so anything outside the `openTermParam` grammar is refused).
+   */
+  attachText: string | null;
 }
 
 /** Ended = the pane died or the holder is gone; `kill` is what clears it. */
@@ -50,7 +55,7 @@ export function rowActions(row: HubRow): RowActions {
     duplicate: isLaunchHarness(row.term.harness) && validateCwd(row.term.cwd) === null,
     end: !ended,
     remove: ended,
-    attachText: `kb-term attach ${row.term.id}`,
+    attachText: openTermParam(row.term.id) === null ? null : `kb-term attach ${row.term.id}`,
   };
 }
 
