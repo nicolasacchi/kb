@@ -16,7 +16,8 @@ tag: string,
  * `session_short` coincide apart. Present only when the post's own
  * provenance carries one (human, job and older posts may not): it is
  * never guessed, never backfilled and never written back to the ledger.
- * Appended LAST and skipped when absent, so every pre-existing response
- * shape stays byte-identical (the digest `text` never reads it).
+ * An additive key, present when the post carries a session id; the
+ * digest text, author tag and ledger are unchanged (the digest `text`
+ * never reads it).
  */
 session_id?: string, };
