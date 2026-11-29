@@ -24,7 +24,7 @@ executed = 315
 executed = 5730
 
 [web-vitest]
-executed = 3865
+executed = 4190 # kbt2 POLISH (#420): witness 4196-4197 executed, suggested 4190
 
 [web-code-vitest]
 executed = 3570

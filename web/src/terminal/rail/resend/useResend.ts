@@ -28,6 +28,13 @@ import { resendState, type ResendState } from "./resendModel";
 export const LOAD_FAILED = "Could not load the full prompt";
 export const TOO_LONG_CAPTION = "Too long for the queue";
 export const SAVED_CAPTION = "Saved to the queue";
+/** The server's cap on `ConvRow.prompt` (CONV_PROMPT_CAP): a preview this long may have been cut. */
+export const PROMPT_PREVIEW_CAP = 160;
+
+/** True when the row's visible prompt may be a cut preview of a longer prompt. */
+export function previewMayBeCut(row: ConvRow): boolean {
+  return [...row.prompt].length >= PROMPT_PREVIEW_CAP;
+}
 
 export interface ResendApi {
   state: ResendState;
@@ -60,11 +67,11 @@ export function useResend(args: {
   // Outside a provider (a bare unit mount) the Claude guard declines: nothing is sent.
   const confirm = useConfirmOptional() ?? declineAll;
   const phone = usePhonePanel();
-  const { terms } = useTerms();
+  const { terms, isLoading: termsLoading } = useTerms();
   const { rows: live } = useLiveSessions();
   const row = terms.find((t) => t.id === termId);
   const blocked = sid ? (live.find((r) => r.session_id === sid)?.blocked ?? false) : false;
-  const state = resendState({ termId, paneDead: row ? row.pane_dead : null, blocked });
+  const state = resendState({ termId, paneDead: row ? row.pane_dead : null, blocked, loading: termsLoading });
   const actions = usePromptActions(project ?? "");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ id: string; text: string } | null>(null);
@@ -93,7 +100,7 @@ export function useResend(args: {
   }, []);
 
   const send = useCallback(
-    async (id: string, text: string): Promise<void> => {
+    async (id: string, text: string, preview?: string): Promise<void> => {
       const line = flattenToLine(text);
       if (line === "") {
         toast.info("Nothing to send");
@@ -109,7 +116,10 @@ export function useResend(args: {
         return;
       }
       if (declined) return;
-      setNote({ id, text: line !== text.trim() ? FLATTENED_CAPTION : PASTED_CAPTION });
+      const base = line !== text.trim() ? FLATTENED_CAPTION : PASTED_CAPTION;
+      // The paste is the FULL prompt: when it is longer than the preview the row shows, say how much went in.
+      const more = preview !== undefined && [...line].length > [...preview].length;
+      setNote({ id, text: more ? `${base} (${[...line].length} characters pasted)` : base });
       if (phone) refocusTermInput();
       else focusTerminalPane();
     },
@@ -134,7 +144,7 @@ export function useResend(args: {
       guarded(async (signal) => {
         if (!stateRef.current.ok) return;
         const text = await fullPrompt(row, signal);
-        if (text !== null && !signal.aborted) await send(row.id, text);
+        if (text !== null && !signal.aborted) await send(row.id, text, row.prompt);
       }),
     [guarded, fullPrompt, send],
   );

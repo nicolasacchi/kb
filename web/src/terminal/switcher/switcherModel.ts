@@ -5,6 +5,7 @@
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { joinHub, orderHub, type HubPrefs, type HubRow } from "../hub/termHub";
+import { groupSwitcher } from "../hub/switchModel";
 import type { TermMarks } from "../notify/attention";
 
 /** `asks`: the terminal needs the operator. `finished`: a turn ended unseen. */
@@ -54,9 +55,11 @@ export function buildSwitcher(
 ): SwitcherModel {
   const joined = joinHub(terms, live, prefs);
   const ordered = orderHub(joined);
-  const liveRows = ordered.rows.slice(0, ordered.endedStart);
   const project = joined.find((r) => r.term.id === currentId)?.project ?? null;
-  const rows: SwitcherRow[] = liveRows.map((hub) => {
+  // ONE ordering rule: the hub's `groupSwitcher` (this project, then everywhere; ended dropped;
+  // needs-you leads each group). `flat` is exactly `flattenSwitcher`'s walk.
+  const g = groupSwitcher(ordered.rows, project);
+  const toRow = (hub: HubRow): SwitcherRow => {
     const current = hub.term.id === currentId;
     const m = Object.prototype.hasOwnProperty.call(marks, hub.term.id) ? marks[hub.term.id] : undefined;
     const asks = m?.asks === true || hub.tier === "needs";
@@ -72,11 +75,11 @@ export function buildSwitcher(
       current,
       hub,
     };
-  });
-  // Order is orderHub's, never a second one (needs rows already lead each group).
+  };
+  const mine = g.thisProject.map(toRow);
+  const rest = g.everywhere.map(toRow);
+  const rows = [...mine, ...rest];
   const groups: SwitcherGroup[] = [];
-  const mine = project === null ? [] : rows.filter((r) => r.project === project);
-  const rest = project === null ? rows : rows.filter((r) => r.project !== project);
   if (mine.length > 0) groups.push({ key: "project", label: GROUP_LABEL.project, rows: mine });
   if (rest.length > 0) groups.push({ key: "everywhere", label: GROUP_LABEL.everywhere, rows: rest });
   return {

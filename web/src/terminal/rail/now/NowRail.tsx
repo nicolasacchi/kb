@@ -44,7 +44,7 @@ function Head({ title, fresh, id }: { title: string; fresh: string; id: string }
   );
 }
 
-function Body({ s, onOpen }: { s: NowSection; onOpen: (termId: string) => void }): ReactElement | null {
+function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: string) => void; onOpenBoard?: () => void }): ReactElement | null {
   switch (s.id) {
     case "needs":
       return (
@@ -115,8 +115,14 @@ function Body({ s, onOpen }: { s: NowSection; onOpen: (termId: string) => void }
       ) : (
         <div>
           <p className="kb-nowrail__lead" data-testid="now-asks-count">
-            {s.open.length} open {s.open.length === 1 ? "ask" : "asks"} for you. Open the Board tab to answer.
+            {s.open.length} open {s.open.length === 1 ? "ask" : "asks"} for you.
+            {onOpenBoard ? null : " Open the Board tab to answer."}
           </p>
+          {onOpenBoard ? (
+            <button type="button" className="kb-nowrail__sib" data-testid="now-open-board" onClick={onOpenBoard}>
+              Open in Board
+            </button>
+          ) : null}
           <ul className="kb-nowrail__list" role="list">
             {s.open.map((c) => (
               <li key={c.seq} data-testid="now-ask">
@@ -177,7 +183,7 @@ function Body({ s, onOpen }: { s: NowSection; onOpen: (termId: string) => void }
 }
 
 export function NowRail(): ReactElement {
-  const { termId, sid } = useTermRail();
+  const { termId, sid, selectTab } = useTermRail();
   const navigate = useNavigate();
   const nowMs = useNowTick(30_000);
   const { rows: live } = useLiveSessions();
@@ -224,7 +230,7 @@ export function NowRail(): ReactElement {
         ) : (
           <section key={s.id} className="kb-nowrail__section" data-testid={`now-sec-${s.id}`} aria-label={s.title}>
             <Head id={s.id} title={s.title} fresh={s.fresh} />
-            <Body s={s} onOpen={open} />
+            <Body s={s} onOpen={open} onOpenBoard={selectTab ? () => selectTab("board") : undefined} />
           </section>
         ),
       )}

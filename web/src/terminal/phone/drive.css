@@ -84,7 +84,8 @@
 }
 
 /* BPHONE - pressed and focus. A key acts on pointerdown and never takes focus, so the pressed
- * look is `:active` (declared BEFORE the Ctrl states, which keep winning), and the ring is for
+ * look is `:active`, and the sticky-Ctrl states win over it by SPECIFICITY (the pressed variants
+ * below), not by source order, and the ring is for
  * the controls a keyboard can reach (Fit, Release, Send, the composer). */
 .kb-drive__key:active:not(:disabled),
 .kb-drive__send:active:not(:disabled) {
@@ -105,14 +106,18 @@
   color: var(--accent-fg);
 }
 
-/* PHIN2 - the sticky Ctrl: armed = accent, locked = accent plus a heavier rule. */
-.kb-drive__key--mod[data-mod="armed"] {
+/* PHIN2 - the sticky Ctrl: armed = accent, locked = accent plus a heavier rule. The `:active`
+ * variants repeat the look at higher specificity than the generic pressed rule, so a pressed
+ * armed key stays armed and a pressed locked key stays locked (and the two stay distinct). */
+.kb-drive__key--mod[data-mod="armed"],
+.kb-drive__key--mod[data-mod="armed"]:active:not(:disabled) {
   border-color: var(--accent-bor);
   background: var(--accent-bg);
   color: var(--accent-fg);
 }
 
-.kb-drive__key--mod[data-mod="locked"] {
+.kb-drive__key--mod[data-mod="locked"],
+.kb-drive__key--mod[data-mod="locked"]:active:not(:disabled) {
   border-color: var(--accent);
   border-width: calc(var(--drv-bw) * 2);
   background: var(--accent-bg);
