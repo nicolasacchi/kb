@@ -1,0 +1,160 @@
+/* SHAREFILES — /send-file and the Upload entry. Tokens only; one column; 44px targets. */
+.kb-sendfile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  max-width: 640px;
+  margin: 0 auto;
+  padding: var(--pad-3);
+  color: var(--ink);
+  min-width: 0;
+}
+.kb-sendfile__title {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+.kb-sendfile__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  min-width: 0;
+}
+.kb-sendfile__h {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+.kb-sendfile__meta,
+.kb-sendfile-entry__hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+  overflow-wrap: anywhere;
+}
+.kb-sendfile__err {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--err);
+  overflow-wrap: anywhere;
+}
+.kb-sendfile__ok {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.kb-sendfile__list,
+.kb-sendfile__menulist {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-sendfile__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  padding: var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+}
+.kb-sendfile__row[data-status="too-large"],
+.kb-sendfile__row[data-status="refused"],
+.kb-sendfile__row[data-status="error"] {
+  border-color: var(--err);
+}
+.kb-sendfile__rowhead {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-sendfile__name {
+  overflow-wrap: anywhere;
+  font-size: var(--fs-sm);
+}
+.kb-sendfile__size {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+.kb-sendfile__tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+}
+.kb-sendfile__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+.kb-sendfile__field select {
+  min-height: 44px;
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+}
+.kb-sendfile__btn,
+.kb-sendfile-entry__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: var(--pad-1) var(--pad-3);
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  text-decoration: none;
+}
+.kb-sendfile__btn:hover:not(:disabled),
+.kb-sendfile-entry__btn:hover {
+  border-color: var(--accent);
+}
+.kb-sendfile__btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.kb-sendfile__btn--primary {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.kb-sendfile__btn--quiet {
+  color: var(--ink-mute);
+}
+.kb-sendfile__menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+}
+.kb-sendfile__result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+}
+.kb-sendfile-entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+}
+.kb-sendfile-entry--row .kb-sendfile-entry__btn {
+  width: 100%;
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.kb-sendfile-entry__input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}

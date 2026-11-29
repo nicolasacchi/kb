@@ -9,6 +9,7 @@ import { DRAFT_TAG } from "../lib/draft";
 import { buildPastedFile, type PasteFormat } from "../lib/pasteFile";
 import { toast } from "../lib/toast";
 import { Icon } from "@kb/ui/icons";
+import { UploadEntry } from "../terminal/sendfile/UploadEntry";
 
 // U4 (v0.25 quick capture) — the SPA's "get a file into a kb" sheet. A
 // native <dialog> via .showModal() (focus trap + ::backdrop + Escape),
@@ -176,6 +177,8 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
         </header>
 
         <div className="cp__modal-body capture-sheet__body">
+          {/* SHAREFILES: any file into a terminal's kept-files path (terminal tier only). */}
+          <UploadEntry onNavigate={onClose} />
           <div
             className="capture-sheet__drop"
             onDragOver={(e: RDragEvent<HTMLDivElement>) => e.preventDefault()}

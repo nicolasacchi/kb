@@ -58,6 +58,8 @@ const SessionPageRoute = lazy(() => import("./routes/sessionPage"));
 const TermPageRoute = lazy(() => import("./routes/termPage"));
 // HUBDOOR — the Terminals hub list page and the legacy /term/:id redirect.
 const TerminalsPageRoute = lazy(() => import("./routes/terminalsPage"));
+// SHAREFILES — confirm + send files picked on the phone into a terminal upload.
+const UploadFileRoute = lazy(() => import("./routes/uploadFile"));
 const NotesRoute = lazy(() => import("./routes/notes"));
 const SearchRoute = lazy(() => import("./routes/search"));
 const InboxRoute = lazy(() => import("./routes/inbox"));
@@ -360,6 +362,14 @@ export default function App() {
           }
         />
         <Route path="/term/:id" element={<TermRedirect />} />
+        <Route
+          path="/send-file"
+          element={
+            <RailShell rail={false}>
+              <UploadFileRoute />
+            </RailShell>
+          }
+        />
         {/* A4 — one session's page (`kb-session-card/1`). Full page, not a
             sheet; no hotkey — `g s` stays on /sessions. */}
         <Route
