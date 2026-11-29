@@ -7,7 +7,7 @@ import type { DiffState } from "./diffApi";
 
 export type DiffLineKind = "add" | "del" | "hunk" | "meta" | "ctx";
 
-export interface DiffLine {
+export interface DiffRowModel {
   kind: DiffLineKind;
   text: string;
 }
@@ -18,10 +18,10 @@ export interface DiffLine {
  * hunk a line beginning with `+`/`-` is an addition/removal even when it
  * reads `--- x` (a removed `-- x` line). A new `diff --git` ends the hunk.
  */
-export function classifyDiff(text: string): DiffLine[] {
+export function classifyDiff(text: string): DiffRowModel[] {
   const raw = text.split("\n");
   if (raw.length > 0 && raw[raw.length - 1] === "") raw.pop();
-  const out: DiffLine[] = [];
+  const out: DiffRowModel[] = [];
   let inHunk = false;
   for (const line of raw) {
     if (line.startsWith("diff --git ")) {
@@ -50,7 +50,7 @@ export interface DiffStats {
   removed: number;
 }
 
-export function diffStats(lines: readonly DiffLine[]): DiffStats {
+export function diffStats(lines: readonly DiffRowModel[]): DiffStats {
   let added = 0;
   let removed = 0;
   for (const l of lines) {
