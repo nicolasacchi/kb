@@ -18,6 +18,7 @@ import { resetUploads, setUploadTransport } from "../files/uploadRunner";
 import { DriveError } from "../phone/driveApi";
 import { clearHandoff, setHandoff } from "./handoff";
 import SendFilePage from "./SendFilePage";
+import { UploadEntry } from "./UploadEntry";
 
 const term = (id: string, o: Partial<TermRow> = {}): TermRow => ({
   id,
@@ -67,6 +68,19 @@ function mount(search = "") {
     </QueryClientProvider>,
   );
 }
+function mountWithEntry() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={["/send-file"]}>
+        <UploadEntry />
+        <Routes>
+          <Route path="/send-file" element={<SendFilePage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
 const setOnline = (v: boolean) => Object.defineProperty(navigator, "onLine", { value: v, configurable: true });
 
 beforeEach(() => {
@@ -99,6 +113,29 @@ describe("states", () => {
     mount();
     expect(screen.getByTestId("share-state-empty")).toBeTruthy();
     expect(screen.getByTestId("upload-entry-input")).toBeTruthy();
+  });
+  it("empty: picking from the empty-state input shows the chosen files in place", async () => {
+    mount();
+    const input = screen.getByTestId("upload-entry-input") as HTMLInputElement;
+    Object.defineProperty(input, "files", { value: [new File(["a"], "a.pdf"), new File(["b"], "b.json")], configurable: true });
+    await act(async () => {
+      fireEvent.change(input);
+    });
+    expect(screen.queryByTestId("share-state-empty")).toBeNull();
+    expect(screen.getAllByTestId("send-row")).toHaveLength(2);
+  });
+  it("a second hand-off while files are already held replaces them", async () => {
+    setHandoff([file("a.pdf")]);
+    mountWithEntry();
+    expect(screen.getAllByTestId("send-row")).toHaveLength(1);
+    const input = screen.getAllByTestId("upload-entry-input")[0] as HTMLInputElement;
+    Object.defineProperty(input, "files", { value: [new File(["x"], "x.png"), new File(["y"], "y.png")], configurable: true });
+    await act(async () => {
+      fireEvent.change(input);
+    });
+    const names = screen.getAllByTestId("send-row").map((r) => r.textContent ?? "");
+    expect(names).toHaveLength(2);
+    expect(names[0]).toContain("x.png");
   });
   it("no-terminal: explains and links to /terminals, no Upload button", () => {
     m.terms = { terms: [term("t1", { pane_dead: true }), term("t2", { stale: true })], isLoading: false, isError: false };
@@ -193,6 +230,40 @@ describe("states", () => {
     const rows = screen.getAllByTestId("send-row");
     expect(within(rows[0]).queryByTestId("send-retry")).toBeNull();
     expect(within(rows[1]).getByTestId("send-retry")).toBeTruthy();
+  });
+});
+
+describe("failure kinds", () => {
+  it("a typed 500 is retryable (Retry shown), a 400 is refused (no Retry)", async () => {
+    setUploadTransport(async (r) =>
+      r.url.includes("name=a.pdf") ? fail(500, { type: "urn:kb:errors:boom", detail: "kept store exploded" }) : fail(400, { detail: "bad name" }),
+    );
+    setHandoff([file("a.pdf"), file("b.pdf")]);
+    mount();
+    await act(async () => fireEvent.click(screen.getByTestId("send-upload")));
+    await flush();
+    const rows = screen.getAllByTestId("send-row");
+    expect(within(rows[0]).getByTestId("send-retry")).toBeTruthy();
+    expect(within(rows[1]).queryByTestId("send-retry")).toBeNull();
+    expect(rows[1].dataset.status).toBe("refused");
+  });
+  it("partial wording does not call a non-retryable row retryable, and Retry is disabled offline", async () => {
+    setUploadTransport(async (r) =>
+      r.url.includes("name=a.pdf") ? ok(answer("a.pdf")) : r.url.includes("name=b.pdf") ? fail(415, { detail: "nope" }) : fail(503, { detail: "x" }),
+    );
+    setHandoff([file("a.pdf"), file("b.pdf"), file("c.pdf")]);
+    mount();
+    await act(async () => fireEvent.click(screen.getByTestId("send-upload")));
+    await flush();
+    const txt = screen.getByTestId("share-state-partial").textContent ?? "";
+    expect(txt).toContain("1 of 3 sent");
+    expect(txt).toContain("1 can be retried");
+    expect(txt).toContain("1 cannot be sent");
+    await act(async () => {
+      setOnline(false);
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect((screen.getByTestId("send-retry") as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

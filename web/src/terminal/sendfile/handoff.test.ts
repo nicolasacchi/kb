@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { clearHandoff, peekHandoff, setHandoff, takeHandoff } from "./handoff";
+import { clearHandoff, peekHandoff, setHandoff } from "./handoff";
 
 const f = (n: string): File => new File(["x"], n);
 
@@ -11,10 +11,9 @@ describe("hand-off store", () => {
     expect(peekHandoff().map((x) => x.name)).toEqual(["a", "b"]);
     expect(peekHandoff()).toHaveLength(2);
   });
-  it("take delivers once, then the store is empty", () => {
+  it("clear empties the store", () => {
     setHandoff([f("a")]);
-    expect(takeHandoff()).toHaveLength(1);
-    expect(takeHandoff()).toHaveLength(0);
+    clearHandoff();
     expect(peekHandoff()).toHaveLength(0);
   });
   it("set replaces, never appends, and copies its input", () => {

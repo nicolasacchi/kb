@@ -35,6 +35,28 @@ describe("classifyFailure", () => {
   ])("%s -> %s", (m, status) => expect(classifyFailure(m).status).toBe(status));
 });
 
+describe("classifyFailure with an HTTP status", () => {
+  it.each([
+    [0, "error"],
+    [500, "error"],
+    [502, "error"],
+    [408, "error"],
+    [429, "error"],
+    [400, "refused"],
+    [415, "refused"],
+    [409, "refused"],
+  ])("status %i -> %s whatever the message", (st, kind) => expect(classifyFailure("some typed detail", st).status).toBe(kind));
+  it("the quota line stays retryable on 413 and the cap line stays too-large", () => {
+    expect(classifyFailure("Upload area is full (128 MiB per session).", 413).status).toBe("error");
+    expect(classifyFailure(FILE_CAP_MESSAGE, 413).status).toBe("too-large");
+  });
+  it("buildRows reads the status off the queue item", () => {
+    const a = file("a");
+    expect(buildRows([a], [item(a, { status: "error", error: "boom", errorStatus: 502 })])[0].status).toBe("error");
+    expect(buildRows([a], [item(a, { status: "error", error: "boom", errorStatus: 422 })])[0].status).toBe("refused");
+  });
+});
+
 describe("buildRows", () => {
   it("is ready, too-large and refused before anything is sent", () => {
     const rows = buildRows([file("a"), big(), file("empty", 0)], []);

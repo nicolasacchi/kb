@@ -34,9 +34,15 @@ export interface SendRow {
 const BARE_STATUS = /^\d{3}\b/;
 
 /** Sort a failed upload's message into retryable `error`, `too-large` or `refused`. */
-export function classifyFailure(message: string | null): { status: RowStatus; message: string } {
+export function classifyFailure(message: string | null, httpStatus: number | null = null): { status: RowStatus; message: string } {
   const m = message ?? GENERIC_MESSAGE;
   if (m === FILE_CAP_MESSAGE) return { status: "too-large", message: m };
+  if (httpStatus !== null) {
+    // The status is authoritative: transport (0), 5xx, 408 and 429 may clear on a retry;
+    // any other 4xx is a typed refusal a retry cannot change (413 quota is the one retryable 4xx here).
+    const transient = httpStatus === 0 || httpStatus >= 500 || httpStatus === 408 || httpStatus === 429 || m === QUOTA_MESSAGE;
+    return { status: transient || httpStatus < 400 ? "error" : "refused", message: m };
+  }
   if (m === NETWORK_MESSAGE || m === QUOTA_MESSAGE || m === RUNNER_MESSAGE || m === GENERIC_MESSAGE || BARE_STATUS.test(m)) {
     return { status: "error", message: m };
   }
@@ -69,7 +75,7 @@ export function buildRows(files: readonly File[], items: readonly QueueItem[]): 
       case "cancelled":
         return { key, file, status: "ready", message: null, result: null };
       default: {
-        const c = classifyFailure(item.error);
+        const c = classifyFailure(item.error, item.errorStatus ?? null);
         return { key, file, status: c.status, message: c.message, result: null };
       }
     }
@@ -81,6 +87,8 @@ export interface Summary {
   done: number;
   /** Rows that will never be sent as they stand (error, refused, too-large). */
   failed: number;
+  /** The failed rows a Retry can help (error only). */
+  retryable: number;
   /** Rows still to send or in flight. */
   pending: number;
   /** Rows the Upload button will send. */
@@ -92,9 +100,10 @@ export interface Summary {
 export function summarize(rows: readonly SendRow[]): Summary {
   const done = rows.filter((r) => r.status === "done").length;
   const failed = rows.filter((r) => r.status === "error" || r.status === "refused" || r.status === "too-large").length;
+  const retryable = rows.filter((r) => r.status === "error").length;
   const pending = rows.filter((r) => r.status === "queued" || r.status === "uploading").length;
   const sendable = rows.filter((r) => r.status === "ready").length;
-  return { total: rows.length, done, failed, pending, sendable, partial: pending === 0 && sendable === 0 && done > 0 && failed > 0 };
+  return { total: rows.length, done, failed, retryable, pending, sendable, partial: pending === 0 && sendable === 0 && done > 0 && failed > 0 };
 }
 
 export function formatBytes(n: number): string {

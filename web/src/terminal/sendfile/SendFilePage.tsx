@@ -5,7 +5,7 @@
 // upload URL is made here.
 
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIdentity } from "../../hooks/useArtifactHost";
@@ -42,7 +42,7 @@ function useOnline(): boolean {
   return online;
 }
 
-function Row({ row, onRemove, onRetry, canEdit }: { row: SendRow; onRemove: () => void; onRetry: () => void; canEdit: boolean }): ReactElement {
+function Row({ row, onRemove, onRetry, canEdit, online }: { row: SendRow; onRemove: () => void; onRetry: () => void; canEdit: boolean; online: boolean }): ReactElement {
   const { file, status, message, result } = row;
   return (
     <li className="kb-sendfile__row" data-testid="send-row" data-status={status}>
@@ -74,7 +74,7 @@ function Row({ row, onRemove, onRetry, canEdit }: { row: SendRow; onRemove: () =
       ) : null}
       <div className="kb-sendfile__tools">
         {status === "error" ? (
-          <button type="button" className="kb-sendfile__btn" data-testid="send-retry" onClick={onRetry}>
+          <button type="button" className="kb-sendfile__btn" data-testid="send-retry" disabled={!online} onClick={onRetry}>
             Retry
           </button>
         ) : null}
@@ -199,7 +199,7 @@ function SendFileBody(): ReactElement {
       </p>
       <ul className="kb-sendfile__list">
         {rows.map((r) => (
-          <Row key={r.key} row={r} canEdit={!locked} onRemove={() => remove(r.file)} onRetry={() => retry(r.file)} />
+          <Row key={r.key} row={r} online={online} canEdit={!locked} onRemove={() => remove(r.file)} onRetry={() => retry(r.file)} />
         ))}
       </ul>
       {!locked ? (
@@ -245,7 +245,12 @@ function SendFileBody(): ReactElement {
       ) : null}
       {sum.partial ? (
         <p className="kb-sendfile__err" role="status" data-testid="share-state-partial">
-          {sum.done} of {sum.total} sent. Retry the failed ones or leave them out.
+          {sum.done} of {sum.total} sent.{" "}
+          {sum.retryable > 0
+            ? sum.retryable === sum.failed
+              ? "Retry the failed ones or leave them out."
+              : `${sum.retryable} can be retried; the other ${sum.failed - sum.retryable} cannot be sent.`
+            : `The other ${sum.failed} cannot be sent.`}
         </p>
       ) : null}
       {sum.pending === 0 && sum.done === sum.total && sum.total > 0 ? (
@@ -283,6 +288,8 @@ function SendFileBody(): ReactElement {
 
 export default function SendFilePage(): ReactElement {
   const identity = useIdentity();
+  // A new navigation (even to this same path) is a new hand-off: remount the body so it re-reads it.
+  const loc = useLocation();
   if (identity === null) return <StateCard kind="loading" title="Loading" />;
   return (
     <section className="kb-sendfile" aria-label="Send files to a terminal" data-testid="send-file-root">
@@ -295,7 +302,7 @@ export default function SendFilePage(): ReactElement {
           </p>
         </div>
       ) : (
-        <SendFileBody />
+        <SendFileBody key={loc.key} />
       )}
     </section>
   );

@@ -20,10 +20,3 @@ export function peekHandoff(): File[] {
 export function clearHandoff(): void {
   held = [];
 }
-
-/** Read and clear in one step: a hand-off is delivered at most once. */
-export function takeHandoff(): File[] {
-  const f = held;
-  held = [];
-  return f;
-}
