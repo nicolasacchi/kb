@@ -50,13 +50,18 @@
   gap: var(--pad-1);
   padding: var(--pad-1);
   border-bottom: 1px solid var(--rule);
-  /* Seven tabs do not fit the 360px rail: scroll sideways, never wrap or clip. */
-  overflow-x: auto;
-  scrollbar-width: thin;
+  /* VIS2: every tab is an icon (the selected one also names itself), so all
+   * seven share the strip with no sideways scroll; a tab that still cannot fit
+   * shrinks instead of hiding. */
+  min-width: 0;
 }
 .kb-termshell__tabs > .kb-termshell__tab {
-  flex: 0 0 auto;
+  flex: 1 1 0;
+  min-width: 0;
   white-space: nowrap;
+}
+.kb-termshell__tabs > .kb-termshell__tab[aria-selected="true"] {
+  flex: 2.5 1 auto;
 }
 .kb-termshell__tab,
 .kb-termshell__toggle,
@@ -69,6 +74,30 @@
   padding: var(--pad-1) var(--pad-2);
   cursor: pointer;
 }
+.kb-termshell__tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-1);
+  min-height: 32px;
+  /* Icon-only tabs are narrow: 4 px sides keep seven of them inside a 280 px rail. */
+  padding: var(--pad-1);
+}
+.kb-termshell__tab[aria-selected="true"] {
+  padding-inline: var(--pad-2);
+}
+.kb-termshell__tab-icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.kb-termshell__tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .kb-termshell__tab[aria-selected="true"] {
   border-color: var(--accent);
 }
@@ -77,9 +106,19 @@
 .kb-termshell__handle:hover {
   border-color: var(--accent);
 }
+/* The count overlays the icon's corner. */
 .kb-termshell__badge {
-  margin-left: var(--pad-1);
+  position: absolute;
+  top: calc(var(--pad-2) * -1);
+  right: calc(var(--pad-2) * -1);
+  min-width: var(--pad-3);
+  padding: 0 var(--pad-1);
+  border-radius: var(--radius-pill);
+  background: var(--bg-panel);
   color: var(--warn);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  text-align: center;
 }
 .kb-termshell__panel {
   max-height: 70dvh;
