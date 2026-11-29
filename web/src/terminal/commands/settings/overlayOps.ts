@@ -12,6 +12,7 @@
 
 import type { OvGroup } from "../../../api/generated/OvGroup";
 import type { OvItem } from "../../../api/generated/OvItem";
+import type { Provenance } from "../../../api/generated/Provenance";
 import type { OverlayPut } from "../../../api/generated/OverlayPut";
 import { KEY_NAMES } from "../../phone/keys";
 import { DEFAULT_CATALOGUE } from "../defaults";
@@ -253,6 +254,14 @@ export interface ItemFields {
   keys: string[];
   args: ArgField[];
   unverified: boolean;
+  /**
+   * Edit only: the provenance the edited item carried, and the kind + text it was
+   * checked against. `itemFromFields` keeps `verified` while both are unchanged and
+   * otherwise drops it and marks the item `unverified: true` (a changed command was
+   * not checked by whoever verified the old one). Absent for a new item.
+   */
+  verified?: Provenance;
+  verifiedFor?: { kind: ItemKind; text: string; keys: string[] };
 }
 
 export const BLANK_FIELDS: ItemFields = {
@@ -269,14 +278,21 @@ export const BLANK_FIELDS: ItemFields = {
 export function fieldsFromItem(i: OvItem): ItemFields {
   return {
     label: i.label,
-    kind: (i.kind === "chord" || i.kind === "reply" ? i.kind : "command") as ItemKind,
+    kind: itemKindOf(i),
     text: i.text ?? "",
     mode: i.mode === "run" ? "run" : "paste",
     description: i.description ?? "",
     keys: [...(i.keys ?? [])],
     args: (i.args ?? []).map((a) => ({ name: a.name, hint: a.hint, default: a.default ?? "" })),
     unverified: i.unverified === true,
+    ...(i.verified !== undefined
+      ? { verified: i.verified, verifiedFor: { kind: itemKindOf(i), text: i.text ?? "", keys: [...(i.keys ?? [])] } }
+      : {}),
   };
+}
+
+function itemKindOf(i: OvItem): ItemKind {
+  return (i.kind === "chord" || i.kind === "reply" ? i.kind : "command") as ItemKind;
 }
 
 /** The item the form describes. Only fields the kind allows are emitted. */
@@ -292,7 +308,17 @@ export function itemFromFields(id: string, f: ItemFields): OvItem {
       item.args = f.args.map((a) => (a.default !== "" ? { name: a.name, hint: a.hint, default: a.default } : { name: a.name, hint: a.hint }));
     }
   }
-  if (f.unverified) item.unverified = true;
+  // Provenance follows the thing it vouched for: kept while the kind and the command
+  // text (a chord: its keys) are untouched, so a label/description/mode edit keeps it;
+  // when either changes it is dropped and the item is marked unverified.
+  const was = f.verifiedFor;
+  const unchanged =
+    f.verified !== undefined &&
+    was !== undefined &&
+    was.kind === f.kind &&
+    (f.kind === "chord" ? was.keys.join("\u0000") === f.keys.join("\u0000") : was.text === f.text);
+  if (unchanged && !f.unverified) item.verified = f.verified;
+  else if (f.unverified || f.verified !== undefined) item.unverified = true;
   return item;
 }
 
