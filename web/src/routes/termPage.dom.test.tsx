@@ -21,15 +21,21 @@ vi.mock("../components/ConfirmProvider", () => ({
 }));
 vi.mock("../terminal/TerminalPanel.lazy", () => ({
   __esModule: true,
-  default: (p: { termId: string; sid: string; harness: string; onClose?: () => void; headerExtra?: React.ReactNode; initialInput?: string }) => (
+  default: (p: { termId: string; sid: string; harness: string; onClose?: () => void; headerExtra?: React.ReactNode; headerActions?: React.ReactNode; initialInput?: string }) => (
     <div data-testid="mock-panel" data-initial={p.initialInput ?? "<none>"} data-term={p.termId} data-sid={p.sid} data-harness={p.harness}>
       <div data-testid="mock-panel-extra">{p.headerExtra}</div>
+      <div data-testid="mock-panel-actions">{p.headerActions}</div>
       <button type="button" data-testid="mock-panel-close" onClick={() => p.onClose?.()}>
         Close
       </button>
     </div>
   ),
 }));
+
+// BINDFIX: the header actions render here so the presumed chip can be asserted; the two
+// neighbours are not under test and need their own providers.
+vi.mock("../terminal/switcher/TermSwitcher", () => ({ __esModule: true, default: () => null }));
+vi.mock("../terminal/commands/palette/CommandsButton", () => ({ CommandsButton: () => null }));
 
 import TermPageRoute from "./termPage";
 import { FROM_HUB_STATE, switchNavOptions } from "../terminal/hub/termHub";
@@ -215,6 +221,27 @@ describe("/terminals/:id", () => {
     mountAt("/terminals/t1");
     fireEvent.click(await screen.findByTestId("mock-panel-close"));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/sessions"));
+  });
+});
+
+describe("/terminals/:id presumed binding (BINDFIX)", () => {
+  const HINT = { session_id: "s-guess", via: "cwd" };
+
+  it("a hint-only row reads from the guessed sid, shows the linked-by-folder chip, and Close never targets the guess", async () => {
+    listRows = [{ ...ROW, session_id: null, session_hint: HINT }];
+    mountAt("/terminals/t1");
+    const panel = await screen.findByTestId("mock-panel");
+    expect(panel.getAttribute("data-sid")).toBe("s-guess");
+    expect(screen.getByTestId("binding-presumed").textContent).toBe("Session linked by folder");
+    fireEvent.click(screen.getByTestId("mock-panel-close"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/sessions"));
+  });
+
+  it("a verified id wins over a hint and shows no chip", async () => {
+    listRows = [{ ...ROW, session_id: "s-9", session_hint: HINT }];
+    mountAt("/terminals/t1");
+    expect((await screen.findByTestId("mock-panel")).getAttribute("data-sid")).toBe("s-9");
+    expect(screen.queryByTestId("binding-presumed")).toBeNull();
   });
 });
 

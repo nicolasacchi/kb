@@ -40,6 +40,10 @@ export interface TermShellProps {
   termId: string;
   harness: string;
   sid?: string;
+  /** BINDFIX: `sid` is the server's cwd guess, not a verified binding. */
+  presumed?: boolean;
+  /** BINDFIX: the terminal's own cwd (the rail's project source when nothing is verified). */
+  cwd?: string;
   header?: ReactNode;
   /** The pane. */
   children: ReactNode;
@@ -204,8 +208,8 @@ export function TermShell(props: TermShellProps): ReactElement {
     write(RAIL_TAB_KEY, id);
   }, []);
   const railCtx = useMemo<TermRailContextValue>(
-    () => ({ termId: props.termId, harness: props.harness, sid: props.sid, selectTab }),
-    [props.termId, props.harness, props.sid, selectTab],
+    () => ({ termId: props.termId, harness: props.harness, sid: props.sid, presumed: props.presumed, cwd: props.cwd, selectTab }),
+    [props.termId, props.harness, props.sid, props.presumed, props.cwd, selectTab],
   );
   const toggleRail = useCallback(() => {
     setOpen((o) => {
