@@ -1,0 +1,472 @@
+import { test, expect, type Locator, type Page } from "@playwright/test";
+import { BASE } from "./helpers";
+import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+
+// BSNAP -- visual baselines for the web terminal page over the fake-terminal
+// harness: shell + header, the right rail (one shot per registered tab), the
+// needs-you banner, and on a phone the sheet, key bar and Drive dock. Goldens
+// are generated ONLY on CI (`workflow_dispatch update_snapshots=true`, see
+// playwright.config.ts for the path template); nothing here is ever baselined
+// on a developer machine.
+// Every network read the page makes for a surface is
+// mocked with synthetic values, and the clock is FIXED (Date only: pausing it
+// would freeze the stream and the sheet, which run on timers).
+
+// Tighter than the config-wide 0.02, like spa-visual.
+const MAX_DIFF = 0.01;
+// A fixed instant (unix seconds) every mocked age is measured from.
+const T0 = 1_760_000_000;
+const VIEWER = "ws-e2eviewer01";
+// The desktop panel is `[data-kb-term]`; the phone view is `[data-kb-term-viewport]`.
+const VP_DESKTOP = "[data-kb-term]";
+const VP_PHONE = "[data-kb-term-viewport]";
+const id = (t: string) => `[data-testid="${t}"]`;
+
+const HIDE_CURSOR = `
+  *, *::before, *::after { caret-color: transparent !important; animation: none !important; transition: none !important; }
+  /* The StatusPill is a fixed bottom-right overlay that comes and goes. It is HIDDEN, not masked: a mask rectangle at its fixed position would paint over the phone Drive composer and key bar this suite exists to pin. */
+  .pill-container { display: none !important; }
+  .xterm-cursor-layer, .xterm-cursor, .xterm-helper-textarea { visibility: hidden !important; }
+`;
+
+async function json(page: Page, url: string | RegExp, body: unknown): Promise<void> {
+  await page.route(url, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) }));
+}
+
+const convRow = (n: number, pending: boolean) => ({
+  n,
+  id: `t-0000000000${String(n).padStart(2, "0")}`,
+  ts: null,
+  prompt: `synthetic prompt ${n}`,
+  answer: pending ? null : `synthetic answer ${n}`,
+  asks: pending ? [{ kind: "ask", q: "Synthetic pending question?", options: ["alpha", "beta"], answer: null, pending: true }] : [],
+  commits: [],
+  files_touched: 0,
+  errors: 0,
+  subagents: { n: 0, errors: 0 },
+});
+
+const slateBase = (seq: number, kind: string, over: Record<string, unknown> = {}) => ({
+  seq,
+  id: `p${seq}`,
+  kind,
+  line: `synthetic ${kind} ${seq}`,
+  who: { origin: "agent", harness: "claude", session_short: "zzzz", tag: "claude/zzzz" },
+  age_secs: 240,
+  tier: "whole",
+  marks: 0,
+  pinned: false,
+  contested: false,
+  body: null,
+  marks_by: [],
+  has_sketch: false,
+  ...over,
+});
+
+/** Every read a rail tab or the needs banner makes, all synthetic and fixed. */
+async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
+  await page.route("**/api/identity", async (route) => {
+    const res = await route.fetch();
+    const j = (await res.json()) as Record<string, unknown>;
+    await route.fulfill({ response: res, json: { ...j, terminal_admitted: true } });
+  });
+  await json(page, "**/api/kbs", [{ name: "mem", path: "/synthetic", doc_count: 1, last_index_at: null, code_url: null }]);
+  await json(page, new RegExp(`/api/sessions/${SID}$`), {
+    id: "synthetic",
+    kb: "mem",
+    artifact_id: "synthetic",
+    session_id: SID,
+    started_at: T0 - 900,
+    ended_at: T0 - 120,
+    source_relative: "sessions/synthetic-visual.html",
+    project_slug: "demo",
+    memory_ids: [],
+    segment_chain: [],
+    continued_in: [],
+    checks: [{ label: "tests", cmd: "just ci", runners: [], outcome: "pass", text: "passed", after_last_edit: true }],
+    evidence: {
+      verdict: "verified",
+      phrase: "Verified: tests passed after the last edit",
+      checks_total: 1,
+      checks_after_edit: 1,
+      edits_ignored: 0,
+      uncommitted: false,
+    },
+  });
+  // Conversation: 24 rows; the last one is the pending question. capture_gen is
+  // newer than the block so the banner takes its text from the capture.
+  const rows = Array.from({ length: 24 }, (_, i) => convRow(i + 1, i === 23));
+  await page.route(`**/api/sessions/${SID}/view*`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("fields") !== "conversation") return route.fallback();
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        grammar: "session-view/1",
+        session_id: SID,
+        kb: "mem",
+        artifact_id: "synthetic",
+        turns_total: rows.length,
+        conversation: { schema: "conversation/1", total: rows.length, from: 1, next_cursor: null, capture_gen: `${T0 + 50}-24`, unchanged: false, rows },
+      }),
+    });
+  });
+  // Changes
+  await json(page, `**/api/sessions/${SID}/files`, {
+    files: [
+      { path: "src/alpha.ts", basename: "alpha.ts", action: "edit", in_corpus: false, via_subagent: false },
+      { path: "docs/beta.md", basename: "beta.md", action: "write", in_corpus: false, via_subagent: true },
+      { path: "src/gamma.ts", basename: "gamma.ts", action: "read", in_corpus: false, via_subagent: false },
+    ],
+  });
+  await json(page, `**/api/sessions/${SID}/commits`, {
+    commits: [
+      { kind: "commit", sha: "abc1234def5678", subject: "synthetic first commit", resolved: true, trailers: [] },
+      { kind: "commit", sha: "fedcba9876543", subject: "synthetic second commit", resolved: false, trailers: [] },
+    ],
+  });
+  await json(page, "**/api/session-card?*", {
+    schema: "kbc-session-card/1",
+    sid: SID,
+    now_unix: T0,
+    commits: {
+      available: true,
+      total: 1,
+      shown: 1,
+      truncated: false,
+      items: [{ repo: "synthetic", sha: "abc1234def5678", visible: true, confidence: "exact", via: "trailer", attributed_here: true }],
+    },
+  });
+  // Board
+  await json(page, /\/api\/slates\/demo\?view=board/, {
+    slug: "demo",
+    head_seq: 7,
+    topics: [],
+    folded_found_idea: 0,
+    sections: {
+      now: [slateBase(1, "now", { line: "synthetic now line" })],
+      warn: [slateBase(2, "warn")],
+      hand: [],
+      ask: [slateBase(3, "ask", { line: "synthetic agent-to-agent ask", to: "claude" }), slateBase(4, "ask", { line: "synthetic question for the operator", to: "you", answers: 0 })],
+      take: [slateBase(5, "take")],
+      found_idea: [],
+      tried: [],
+    },
+  });
+  // Knowledge
+  await json(page, new RegExp(`/api/sessions/${SID}/recalls`), {
+    recalls: [
+      { kb: "mem", id: "a", title: "ranked memory", source_relative: "m/a.html", used: false, pos: 2 },
+      { kb: "mem", id: "b", title: "unranked memory", source_relative: "m/b.html", used: false },
+    ],
+  });
+  await json(page, new RegExp(`/api/sessions/${SID}/memories`), { memories: [{ id: "w", kb: "mem", title: "written", path: "/x", source_relative: "m/w.html" }] });
+  await json(page, new RegExp(`/api/sessions/${SID}/research`), { research: [{ kind: "web", query: "a query" }] });
+  await json(page, /\/api\/memory\/recall/, {
+    ms: 1,
+    hits: [{ id: "h1", kb: "mem", title: "line one\nline two", source_relative: "m/h1.html", score: 1, salience: 1, pinned: false, path: "/p" }],
+  });
+  // Files
+  await json(page, `**/api/terms/${TERM_ID}/ls?*`, {
+    root: "cwd",
+    dir: "/work/synthetic",
+    entries: [{ name: "out.txt", kind: "file", bytes: 5, mtime_unix: T0 - 3600, hidden: false }],
+    truncated: false,
+    skipped: 0,
+  });
+  // Now + the needs banner (same live-status read). The conversation capture
+  // above is newer than the block, so the banner shows its pending question.
+  const live = {
+    session_id: SID,
+    harness: "claude",
+    holder: "agent",
+    state: "working",
+    source: "hook",
+    confidence: "observed",
+    since_unix: T0 - 120,
+    since_secs: 120,
+    resume: "claude -r synthetic",
+    term: TERM_ID,
+    blocked: o.blocked,
+    ...(o.blocked ? { blocked_tool: "Bash", blocked_since_unix: T0 - 90, detail_reason: "Synthetic permission needed" } : {}),
+    last_tool: "Edit",
+    last_tool_at: T0 - 20,
+    status: { model: "claude-opus-4-8", context_pct: 41 },
+  };
+  await json(page, "**/api/sessions/live-status", { sessions: [live] });
+  await json(page, new RegExp(`/api/sessions/${SID}/card$`), {
+    schema: "kb-session-card/1",
+    session_id: SID,
+    outcome: { available: true, last_assistant_text: "synthetic final answer", verdict: "not_extracted", checks: [], not_committed: null },
+    children: { available: true, total: 1 },
+    stats: {
+      available: true,
+      model: "claude-opus-4-8",
+      stats: {
+        input_tokens: 1000, output_tokens: 2000, cache_read_tokens: 3000, cache_write_tokens: 400, cache_hit_ratio: 0.75,
+        turns: 2, tool_calls: 5, assistant_messages: 4, usage_conflicts: 0, usage_schema_unknown: 0,
+        context_tokens: 50000, cost_usd: null,
+        time: { wall_secs: 600, active_secs: 300, turns_timed: 2, turn_mean_secs: 30, turn_median_secs: 30, turn_max_secs: 40, turn_source: "timestamps", wait_secs: null, wait_gaps: 0, wait_median_secs: null, wait_gaps_excluded: 0, pending_ask: false, clock_regressions: 0 },
+      },
+    },
+  });
+}
+
+type Open = { blocked?: boolean; drive?: boolean; theme?: "dark" | "light"; rail?: "open" | "closed"; tab?: string };
+
+/** Mock, fix the clock, open the terminal page and wait until it is still. */
+async function openTerminal(page: Page, layout: "desktop" | "phone", o: Open = {}): Promise<void> {
+  await page.clock.setFixedTime(T0 * 1000);
+  await installFakeTerminal(page, { total: 300, seedLines: 100, ...(o.drive ? { drive: true, viewer: VIEWER } : {}) });
+  await mockAll(page, { blocked: o.blocked ?? false });
+  await page.addInitScript(
+    ([theme, rail, tab]) => {
+      localStorage.setItem("kb:prefs", JSON.stringify({ theme }));
+      localStorage.setItem("kb-term-rail-open", rail === "closed" ? "0" : "1");
+      if (tab) localStorage.setItem("kb-term-rail-tab", tab);
+    },
+    [o.theme ?? "dark", o.rail ?? "open", o.tab ?? ""] as const,
+  );
+  await page.goto(`${BASE}/terminals/${TERM_ID}`);
+  await expect(page.locator(id("term-shell"))).toHaveAttribute("data-kb-term-layout", layout, { timeout: 20_000 });
+  await page.addStyleTag({ content: HIDE_CURSOR });
+  const VP = layout === "phone" ? VP_PHONE : VP_DESKTOP;
+  await expect(page.locator(VP)).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  // Wait for the buffer (phone: length / viewport / base; desktop: applied
+  // stream offset) to stop moving.
+  const attr = async (n: string) => (await page.locator(VP).getAttribute(`data-kb-term-${n}`)) ?? "";
+  const sigNow = async () =>
+    layout === "phone" ? `${await attr("len")}/${await attr("vy")}/${await attr("base")}` : `${await attr("offset")}/${await attr("resets")}`;
+  let last = "";
+  let since = Date.now();
+  for (let i = 0; i < 200; i += 1) {
+    await page.waitForTimeout(50);
+    const sig = await sigNow();
+    if (sig !== last) {
+      last = sig;
+      since = Date.now();
+    } else if (Date.now() - since >= 400) break;
+  }
+}
+
+async function settle(page: Page): Promise<void> {
+  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  await page.waitForTimeout(500);
+}
+
+/** Masks: values that move with wall time or daemon state, not with styling. */
+function masks(page: Page): Locator[] {
+  return [
+    // Phone pane text: two same-commit CI runs differed by a one-pixel column of
+    // glyph antialiasing (<= 0.01% of pixels) in the phone DOM renderer; the
+    // phone shots pin the chrome (header, sheet, key bar, dock), not pane text.
+    page.locator(VP_PHONE),
+    // Daemon-status indicator in the Spine follows what earlier specs left behind.
+    page.locator(".kb-statusind"),
+    // Any rendered <time> is a relative age.
+    page.locator("time"),
+  ];
+}
+
+async function shot(page: Page, name: string): Promise<void> {
+  await settle(page);
+  // A banner or a focused row can scroll the page; every golden starts at the top.
+  await page.evaluate(() => {
+    window.scrollTo(0, 0);
+    // The shell may sit in a scrolling app container (the Spine is sticky above it).
+    for (let el = document.querySelector<HTMLElement>('[data-testid="term-shell"]'); el; el = el.parentElement) el.scrollTop = 0;
+    document.scrollingElement?.scrollTo(0, 0);
+  });
+  await page.waitForTimeout(100);
+  await expect(page).toHaveScreenshot(name, { maxDiffPixelRatio: MAX_DIFF, mask: masks(page) });
+}
+
+const TABS = ["conversation", "changes", "board", "knowledge", "files", "commands", "now"] as const;
+
+test.describe("BSNAP terminal page (desktop 1280x720)", () => {
+  test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
+
+  test("shell and header, rail closed", async ({ page }) => {
+    await openTerminal(page, "desktop", { rail: "closed" });
+    await expect(page.locator(id("term-rail-toggle"))).toHaveAttribute("aria-expanded", "false");
+    await shot(page, "desktop-shell-closed.png");
+  });
+
+  test("shell and header, light theme", async ({ page }) => {
+    await openTerminal(page, "desktop", { theme: "light", rail: "closed" });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await shot(page, "desktop-shell-light.png");
+  });
+
+  for (const tab of TABS) {
+    test(`rail tab ${tab}`, async ({ page }) => {
+      await openTerminal(page, "desktop", { tab });
+      await page.locator(id(`term-tab-${tab}`)).click();
+      await expect(page.locator(id(`term-tab-${tab}`))).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator(id("term-rail-toggle"))).toHaveAttribute("aria-expanded", "true");
+      await shot(page, `desktop-rail-${tab}.png`);
+    });
+  }
+
+  test("needs-you banner", async ({ page }) => {
+    await openTerminal(page, "desktop", { blocked: true });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.locator(id("needs-you"))).toBeVisible({ timeout: 25_000 });
+    await shot(page, "desktop-needs-banner.png");
+  });
+});
+
+type Box = { x: number; y: number; width: number; height: number };
+
+async function box(page: Page, selector: string): Promise<Box> {
+  const b = await page.locator(selector).first().boundingBox();
+  expect(b, `${selector} has a box`).not.toBeNull();
+  return b!;
+}
+
+function overlap(a: Box, b: Box): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+/** Blocked terminal with the needs-you banner showing: the widest state of the page. */
+async function openBlocked(page: Page, rail: "open" | "closed"): Promise<void> {
+  await openTerminal(page, "desktop", { blocked: true, rail });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.locator(id("needs-you"))).toBeVisible({ timeout: 25_000 });
+}
+
+// VISFIX geometry: the goldens pin the pixels, these pin the defects they showed.
+for (const vp of [
+  { w: 1280, h: 720 },
+  { w: 1440, h: 900 },
+]) {
+  test.describe(`BSNAP VISFIX layout (desktop ${vp.w}x${vp.h})`, () => {
+    test.use({ viewport: { width: vp.w, height: vp.h }, reducedMotion: "reduce" });
+
+    // D1: the collapsed switcher tab owns a gutter; nothing sits under it.
+    test("the collapsed Terminals tab overlaps neither the End button nor the pane title", async ({ page }) => {
+      await openBlocked(page, "open");
+      await expect(page.locator(id("hub-switch-toggle"))).toHaveAttribute("aria-expanded", "false");
+      const toggle = await box(page, id("hub-switch-toggle"));
+      const end = await box(page, id("kb-term-end"));
+      const title = await box(page, id("kb-term-harness"));
+      expect(overlap(toggle, end), `toggle ${JSON.stringify(toggle)} vs End ${JSON.stringify(end)}`).toBe(false);
+      expect(overlap(toggle, title), `toggle ${JSON.stringify(toggle)} vs title ${JSON.stringify(title)}`).toBe(false);
+      // The tab sits left of the shell, not over it.
+      const shell = await box(page, id("term-shell"));
+      expect(toggle.x + toggle.width).toBeLessThanOrEqual(shell.x + 0.5);
+    });
+  });
+}
+
+test.describe("BSNAP VISFIX layout (desktop 1280x720, banner shown)", () => {
+  test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
+
+  // D2: no horizontal overflow, with the rail open and closed.
+  for (const rail of ["open", "closed"] as const) {
+    test(`no horizontal overflow with the rail ${rail}; banner and its button are inside the window`, async ({ page }) => {
+      await openBlocked(page, rail);
+      const m = await page.evaluate(() => {
+        const view = document.querySelector<HTMLElement>("main#main .view");
+        const spine = document.querySelector<HTMLElement>(".kb-spine");
+        return {
+          inner: window.innerWidth,
+          doc: document.documentElement.scrollWidth,
+          view: view ? { sw: view.scrollWidth, cw: view.clientWidth } : null,
+          spine: spine ? { sw: spine.scrollWidth, cw: spine.clientWidth, right: spine.getBoundingClientRect().right } : null,
+          offenders: Array.from(document.querySelectorAll<HTMLElement>("body *"))
+            .filter((el) => el.getBoundingClientRect().right > window.innerWidth + 0.5 && getComputedStyle(el).position !== "fixed")
+            .slice(0, 6)
+            .map((el) => `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 40)}`),
+        };
+      });
+      const why = JSON.stringify(m);
+      expect(m.doc, `document scrollWidth ${why}`).toBeLessThanOrEqual(m.inner);
+      expect(m.view?.sw, `view scrollWidth ${why}`).toBeLessThanOrEqual(m.view?.cw ?? 0);
+      expect(m.spine?.right, `spine fits ${why}`).toBeLessThanOrEqual(m.inner + 0.5);
+      const banner = await box(page, id("needs-you"));
+      const jump = await box(page, id("needs-you-jump"));
+      expect(banner.x + banner.width, "banner right border inside").toBeLessThanOrEqual(m.inner + 0.5);
+      expect(jump.x + jump.width, "Show in Conversation inside").toBeLessThanOrEqual(m.inner + 0.5);
+      if (rail === "open") {
+        const r = await box(page, ".kb-termshell__rail");
+        expect(r.x + r.width, "rail right edge inside").toBeLessThanOrEqual(m.inner + 0.5);
+      }
+    });
+  }
+
+  // D2: all seven tabs are reachable inside the rail's box; the selected one is scrolled into view.
+  test("each of the seven rail tabs is fully inside the rail once selected", async ({ page }) => {
+    await openBlocked(page, "open");
+    for (const tab of TABS) {
+      await page.locator(id(`term-tab-${tab}`)).click();
+      await expect(page.locator(id(`term-tab-${tab}`))).toHaveAttribute("aria-selected", "true");
+      await expect
+        .poll(
+          async () => {
+            const r = await box(page, ".kb-termshell__rail");
+            const t = await box(page, id(`term-tab-${tab}`));
+            return t.x >= r.x - 0.5 && t.x + t.width <= r.x + r.width + 0.5;
+          },
+          { message: `tab ${tab} inside the rail`, timeout: 5_000 },
+        )
+        .toBe(true);
+    }
+  });
+
+  // D3: the Spine search launcher stays one line next to the blocked chip.
+  test("the Spine search box is one line beside the blocked chip", async ({ page }) => {
+    await openBlocked(page, "open");
+    await expect(page.locator(".kb-spine")).toBeVisible();
+    const spine = await box(page, ".kb-spine");
+    const search = await box(page, ".kb-spine .kb-search-mini");
+    expect(search.height, "search box height").toBeLessThanOrEqual(44);
+    expect(search.y).toBeGreaterThanOrEqual(spine.y - 0.5);
+    expect(search.y + search.height).toBeLessThanOrEqual(spine.y + spine.height + 0.5);
+    const lines = await page.locator(".kb-search-mini__placeholder").evaluate((el) => {
+      const lh = parseFloat(getComputedStyle(el).lineHeight) || parseFloat(getComputedStyle(el).fontSize) * 1.5;
+      return el.getBoundingClientRect().height / lh;
+    });
+    expect(lines, "placeholder lines").toBeLessThan(1.6);
+  });
+});
+
+for (const vp of [
+  { w: 360, h: 640 },
+  { w: 390, h: 844 },
+]) {
+  test.describe(`BSNAP terminal page (phone ${vp.w}x${vp.h})`, () => {
+    test.use({ viewport: { width: vp.w, height: vp.h }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+    const tag = `phone-${vp.w}x${vp.h}`;
+
+    // The pane text is masked (see masks()), so this pins the sheet handle, the
+    // key bar and the Drive dock; the phone header row is NOT pinned. The dock
+    // renders without `drive: true` (that flag only fakes the POST routes), so
+    // one shot covers both; a separate "drive" golden was a byte duplicate.
+    test("shell, key bar and Drive dock", async ({ page }) => {
+      await openTerminal(page, "phone");
+      await expect(page.locator(id("term-sheet-handle"))).toHaveAttribute("aria-expanded", "false");
+      await expect(page.locator(id("kb-drive"))).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(id("kb-drive-keybar"))).toBeVisible();
+      await shot(page, `${tag}-shell.png`);
+    });
+
+    test("sheet open on the Conversation tab", async ({ page }) => {
+      await openTerminal(page, "phone", { tab: "conversation" });
+      await page.locator(id("term-sheet-handle")).click();
+      await expect(page.locator(id("term-sheet-handle"))).toHaveAttribute("aria-expanded", "true");
+      await expect(page.locator(id("term-tab-conversation"))).toHaveAttribute("aria-selected", "true");
+      await shot(page, `${tag}-sheet-conversation.png`);
+    });
+
+    test("needs-you banner", async ({ page }) => {
+      await openTerminal(page, "phone", { blocked: true });
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(page.locator(id("needs-you"))).toBeVisible({ timeout: 25_000 });
+      await shot(page, `${tag}-needs-banner.png`);
+    });
+  });
+}

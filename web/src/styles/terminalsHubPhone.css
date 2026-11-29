@@ -22,6 +22,9 @@
     min-height: var(--touch-min);
     min-width: 0;
     box-sizing: border-box;
+    /* Tighter gutters give the title the width the single actions button freed. */
+    gap: var(--pad-1) var(--pad-2);
+    padding: var(--pad-2);
   }
   .kb-hub__tier {
     min-width: 4.5em;
@@ -30,8 +33,9 @@
     max-width: 100%;
   }
 
-  /* HUBACT seam: the row's action slot. Today it holds End; this rule gives it
-   * a 44 px target and nothing more. */
+  /* HUBACT seam: the row's action slot. On a phone it holds ONE 44 px actions
+   * button (Pin and End/Remove live in its menu); this rule gives it a 44 px
+   * target and nothing more. */
   .kb-hub__actions {
     display: flex;
     flex: none;

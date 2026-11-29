@@ -25,12 +25,35 @@ describe("hub phone rules (HUBPHONE)", () => {
     expect(phone.length).toBeGreaterThan(200);
   });
 
-  it("rows, the action slot and End are 44 px targets", () => {
+  it("rows and the action slot are 44 px targets; the Actions button and its menu items are 44 px too", () => {
     expect(rule(phone, ".kb-hub__row")).toMatch(/min-height:\s*var\(--touch-min\)/);
     expect(rule(phone, ".kb-hub__actions")).toMatch(/min-height:\s*var\(--touch-min\)/);
-    const end = rule(phone, ".kb-hub__end");
-    expect(end).toMatch(/min-width:\s*var\(--touch-min\)/);
-    expect(end).toMatch(/min-height:\s*var\(--touch-min\)/);
+    // The row's only button on a phone is the Actions button (Pin and End live in its menu).
+    const actions = read("./hubActions.css");
+    const coarse = actions.slice(actions.indexOf("@media (pointer: coarse), (max-width: 860px)"));
+    expect(rule(coarse, ".kb-hubact__btn")).toMatch(/min-height:\s*44px/);
+    expect(rule(coarse, ".kb-hubact__item")).toMatch(/min-height:\s*44px/);
+  });
+
+  it("the row link keeps the width: tight row gutters, and the menu never exceeds the screen", () => {
+    expect(rule(phone, ".kb-hub__row")).toMatch(/gap:\s*var\(--pad-1\)\s+var\(--pad-2\)/);
+    expect(rule(phone, ".kb-hub__row")).toMatch(/padding:\s*var\(--pad-2\)\s*;/);
+    const actions = read("./hubActions.css");
+    expect(rule(actions, ".kb-hubact__menu")).toMatch(/max-width:\s*calc\(100vw - 2 \* var\(--pad-3\)\)/);
+  });
+
+  it("Clear ended is a quiet, borderless text button on the right of a flex summary row", () => {
+    const actions = read("./hubActions.css");
+    const block = actions.slice(actions.indexOf("@media (max-width: 860px)"));
+    expect(rule(block, ".kb-hub__ended > summary")).toMatch(/display:\s*flex/);
+    expect(rule(block, ".kb-hub__ended > summary")).toMatch(/justify-content:\s*space-between/);
+    const clear = rule(block, ".kb-hub__ended > summary .kb-hub__clear");
+    expect(clear).toMatch(/border:\s*0/);
+    expect(clear).toMatch(/background:\s*transparent/);
+    expect(clear).toMatch(/margin-left:\s*auto/);
+    // The 44 px target stays from the coarse/phone rule.
+    const coarse = actions.slice(actions.lastIndexOf("@media (pointer: coarse), (max-width: 860px)"));
+    expect(rule(coarse, ".kb-hub__clear")).toMatch(/min-height:\s*44px/);
   });
 
   it("the filter strip is one line that scrolls sideways, chips are 44 px", () => {

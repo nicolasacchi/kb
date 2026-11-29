@@ -350,7 +350,13 @@
 }
 .kb-search-mini__placeholder {
   flex: 1;
+  min-width: 0;
   text-align: left;
+  /* One line at every width: a narrow bar clips it with an ellipsis instead of
+     wrapping, and its min-content stays small so it cannot widen the app grid. */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .kb-search-mini .kbd {
   margin-left: auto;
@@ -437,6 +443,25 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+}
+
+/* 1201-1280px with a BLOCKED chip showing: the bar's rigid clusters plus the
+ * chip's text are wider than the window, which widened the whole app grid and
+ * clipped the page at the right. Only while that chip is present, its text
+ * collapses to the icon (title and aria-label keep it named) and the doors
+ * take the tablet padding. Without the chip nothing here applies. */
+@media (min-width: 1201px) and (max-width: 1280px) {
+  .kb-waiting--blocked .kb-waiting__text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .kb-spine:has(.kb-waiting--blocked) .kb-door {
+    padding: 0 var(--pad-1);
   }
 }
 

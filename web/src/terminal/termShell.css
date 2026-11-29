@@ -23,13 +23,13 @@
 }
 .kb-termshell__body {
   display: grid;
-  grid-template-columns: 1fr minmax(var(--term-rail-w), 360px);
+  grid-template-columns: minmax(0, 1fr) minmax(var(--term-rail-w), 340px);
   gap: var(--pad-3);
   flex: 1 1 auto;
   min-width: 0;
 }
 .kb-termshell[data-rail="closed"] .kb-termshell__body {
-  grid-template-columns: 1fr 0;
+  grid-template-columns: minmax(0, 1fr) 0;
   gap: 0;
 }
 .kb-termshell__pane {

@@ -3,10 +3,14 @@
 // Restart (ended rows), Duplicate, Rename and Copy attach command. Browser-local
 // labels and pins (termPrefs) change through `onPrefs`, which the hub list
 // uses to re-read them. The root is a plain flex box so the phone layout can
-// place it; nothing here assumes a position.
+// place it; nothing here assumes a position. At the phone width (the same
+// 860 px breakpoint the hub's phone CSS uses) the row shows ONE 44 px actions
+// button: Pin and End/Remove move into the menu (same handlers, same testids),
+// so the row link keeps the width the title needs.
 
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
+import { useIsMobile } from "../../hooks/useIsMobile";
 import { MAX_LABEL_CHARS } from "./termPrefs";
 import { isEndedRow, rowActions } from "./hubActions";
 import { useHubRowActions } from "./useHubActions";
@@ -17,6 +21,8 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
   const ctl = useHubRowActions(row, onPrefs);
   const acts = rowActions(row);
   const ended = isEndedRow(row);
+  const phone = useIsMobile();
+  const canEnd = ctl.canEnd && (acts.end || acts.remove);
   const menuId = useId();
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -104,28 +110,32 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
           onBlur={() => setRenaming(false)}
         />
       ) : null}
-      <button
-        type="button"
-        className="kb-hubact__btn kb-hubact__pin"
-        data-testid="hub-pin"
-        aria-pressed={row.pinned}
-        aria-label={row.pinned ? "Unpin terminal" : "Pin terminal"}
-        title={row.pinned ? "Unpin" : "Pin to the top (this browser only)"}
-        onClick={ctl.pin}
-      >
-        <Icon.Pin aria-hidden="true" />
-      </button>
-      {ctl.canEnd && (acts.end || acts.remove) ? (
-        <button
-          type="button"
-          className="kb-hub__end kb-term__end"
-          data-testid="kb-term-end"
-          disabled={ctl.busy}
-          onClick={() => void ctl.end()}
-        >
-          {ended ? "Remove" : "End"}
-        </button>
-      ) : null}
+      {phone ? null : (
+        <>
+          <button
+            type="button"
+            className="kb-hubact__btn kb-hubact__pin"
+            data-testid="hub-pin"
+            aria-pressed={row.pinned}
+            aria-label={row.pinned ? "Unpin terminal" : "Pin terminal"}
+            title={row.pinned ? "Unpin" : "Pin to the top (this browser only)"}
+            onClick={ctl.pin}
+          >
+            <Icon.Pin aria-hidden="true" />
+          </button>
+          {canEnd ? (
+            <button
+              type="button"
+              className="kb-hub__end kb-term__end"
+              data-testid="kb-term-end"
+              disabled={ctl.busy}
+              onClick={() => void ctl.end()}
+            >
+              {ended ? "Remove" : "End"}
+            </button>
+          ) : null}
+        </>
+      )}
       <button
         ref={trigger}
         type="button"
@@ -147,6 +157,30 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
       </button>
       {open ? (
         <div id={menuId} className="kb-hubact__menu" role="menu" aria-label="Terminal actions" onKeyDown={onMenuKey}>
+          {phone ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="kb-hubact__item"
+              data-testid="hub-pin"
+              data-pinned={row.pinned ? "1" : "0"}
+              onClick={pick(ctl.pin)}
+            >
+              {row.pinned ? "Unpin" : "Pin to the top"}
+            </button>
+          ) : null}
+          {phone && canEnd ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="kb-hubact__item kb-hubact__item--end"
+              data-testid="kb-term-end"
+              disabled={ctl.busy}
+              onClick={pick(ctl.end)}
+            >
+              {ended ? "Remove" : "End"}
+            </button>
+          ) : null}
           {ended ? (
             <button
               type="button"
