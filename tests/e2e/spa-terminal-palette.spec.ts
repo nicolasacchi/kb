@@ -185,6 +185,8 @@ test.describe("PALE2E desktop command palette", () => {
     await expect(labels(page)).toHaveCount(0);
     await expect(page.getByText("No match")).toBeVisible();
 
+    // A type=search field swallows the first Esc to clear itself; empty it so Esc reaches the dialog.
+    await searchOf(page).fill("");
     await page.keyboard.press("Escape");
     await expect(dialogOf(page)).toHaveCount(0);
     await openPalette(page);
