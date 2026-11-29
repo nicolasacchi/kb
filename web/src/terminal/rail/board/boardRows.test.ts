@@ -60,7 +60,7 @@ describe("ownPosts", () => {
     // Harness omitted: today's behaviour (short only).
     expect(ownPosts(c, SID).map((x) => x.seq)).toEqual([2, 1]);
   });
-  it("an empty harness on either side matches by short only", () => {
+  it("only an EMPTY harness on either side is unknown (match by short only); a differing non-empty card harness still excludes", () => {
     const c = board({
       take: [
         card(1, "take", { who: who({ session_short: "8f2a", harness: "" }) }),

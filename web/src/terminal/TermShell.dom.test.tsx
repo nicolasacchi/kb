@@ -135,6 +135,8 @@ describe("TermShell desktop rail", () => {
   it("scrolls the selected tab into view (nearest) when the active tab changes, and not otherwise", () => {
     const calls: Element[] = [];
     const args: unknown[] = [];
+    // jsdom has no scrollIntoView: define it, and DELETE it afterwards (never leave an own undefined).
+    const had = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollIntoView");
     const orig = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = function (this: Element, a?: boolean | ScrollIntoViewOptions) {
       calls.push(this);
@@ -162,7 +164,8 @@ describe("TermShell desktop rail", () => {
       rerender(shell());
       expect(calls.length).toBe(mounted + 1);
     } finally {
-      Element.prototype.scrollIntoView = orig;
+      if (had) Element.prototype.scrollIntoView = orig;
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
     }
   });
 
