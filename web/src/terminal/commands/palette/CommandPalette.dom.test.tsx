@@ -66,6 +66,17 @@ describe("CommandPalette", () => {
     expect(within(dlg).getByText("unverified")).toBeTruthy();
   });
 
+  it("a verified row has a quiet title and no badge; an unverified row keeps the badge", async () => {
+    const dlg = await openPalette("omp");
+    const rows = within(dlg).getAllByTestId("kb-cmdp-row");
+    const shake = rows.find((r) => r.textContent?.includes("/shake"));
+    const tree = rows.find((r) => r.textContent?.includes("/tree"));
+    expect(shake?.textContent).toContain("unverified");
+    expect(shake?.getAttribute("title")).toContain("Not checked");
+    expect(tree?.textContent).not.toContain("unverified");
+    expect(tree?.getAttribute("title")).toBe("Checked against the official documentation on 2026-11-29");
+  });
+
   it("an unknown harness says so", async () => {
     mountPage("codex");
     fireEvent.click(screen.getByTestId("kb-term-commands-btn"));

@@ -5898,6 +5898,504 @@
      "path": "/harnesses/claude/groups/0/items/0/extra"
     }
    ]
+  },
+  {
+   "name": "accept-verified",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": "docs",
+           "date": "2026-11-29",
+           "ref": "https://code.claude.com/docs/en/commands"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": []
+  },
+  {
+   "name": "accept-verified-minimal",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": "docs",
+           "date": "2026-11-29"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": []
+  },
+  {
+   "name": "bad-type-verified",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": "docs"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": [
+    {
+     "code": "bad-type",
+     "path": "/harnesses/claude/groups/0/items/0/verified"
+    }
+   ]
+  },
+  {
+   "name": "bad-source",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": "blog",
+           "date": "2026-11-29"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": [
+    {
+     "code": "bad-source",
+     "path": "/harnesses/claude/groups/0/items/0/verified/source"
+    }
+   ]
+  },
+  {
+   "name": "bad-type-verified-source",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": 3,
+           "date": "2026-11-29"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": [
+    {
+     "code": "bad-type",
+     "path": "/harnesses/claude/groups/0/items/0/verified/source"
+    }
+   ]
+  },
+  {
+   "name": "missing-verified-source",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "date": "2026-11-29"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": [
+    {
+     "code": "missing-field",
+     "path": "/harnesses/claude/groups/0/items/0/verified/source"
+    }
+   ]
+  },
+  {
+   "name": "bad-date",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": "docs",
+           "date": "2026-02-30"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": [
+    {
+     "code": "bad-date",
+     "path": "/harnesses/claude/groups/0/items/0/verified/date"
+    }
+   ]
+  },
+  {
+   "name": "bad-date-shape",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": "docs",
+           "date": "29/11/2026"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": [
+    {
+     "code": "bad-date",
+     "path": "/harnesses/claude/groups/0/items/0/verified/date"
+    }
+   ]
+  },
+  {
+   "name": "bad-type-verified-date",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": "docs",
+           "date": 20261129
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": [
+    {
+     "code": "bad-type",
+     "path": "/harnesses/claude/groups/0/items/0/verified/date"
+    }
+   ]
+  },
+  {
+   "name": "bad-verified-ref-scheme",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": "docs",
+           "date": "2026-11-29",
+           "ref": "http://example.com/x"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": [
+    {
+     "code": "bad-source",
+     "path": "/harnesses/claude/groups/0/items/0/verified/ref"
+    }
+   ]
+  },
+  {
+   "name": "too-long-verified-ref",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": "docs",
+           "date": "2026-11-29",
+           "ref": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": [
+    {
+     "code": "too-long",
+     "path": "/harnesses/claude/groups/0/items/0/verified/ref"
+    }
+   ]
+  },
+  {
+   "name": "bad-type-verified-ref",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": "docs",
+           "date": "2026-11-29",
+           "ref": 7
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": [
+    {
+     "code": "bad-type",
+     "path": "/harnesses/claude/groups/0/items/0/verified/ref"
+    }
+   ]
+  },
+  {
+   "name": "unknown-field-verified",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": "docs",
+           "date": "2026-11-29",
+           "extra": 1
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": [
+    {
+     "code": "unknown-field",
+     "path": "/harnesses/claude/groups/0/items/0/verified/extra"
+    }
+   ]
+  },
+  {
+   "name": "conflicting-provenance",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": "docs",
+           "date": "2026-11-29"
+          },
+          "unverified": true
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": [
+    {
+     "code": "conflicting-provenance",
+     "path": "/harnesses/claude/groups/0/items/0/verified"
+    }
+   ]
+  },
+  {
+   "name": "accept-verified-with-unverified-false",
+   "doc": {
+    "schema": "kb-term-commands/1",
+    "harnesses": {
+     "claude": {
+      "groups": [
+       {
+        "id": "g",
+        "label": "G",
+        "items": [
+         {
+          "id": "c",
+          "kind": "command",
+          "label": "C",
+          "text": "/help",
+          "verified": {
+           "source": "docs",
+           "date": "2026-11-29"
+          },
+          "unverified": false
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "errors": []
   }
  ]
 }
