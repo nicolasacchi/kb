@@ -11,24 +11,31 @@ let baseTitle = SUFFIX;
 // installed app's badge outlives the page.
 let attention = -1;
 
-function apply(): void {
-  document.title = titleWithBadge(baseTitle, Math.max(0, attention));
+// NOTIFYWIRE: terminals that finished a turn and were not opened since. Owned by
+// the terminal notify host and summed in on top of the blocked count, so the
+// two writers never overwrite each other.
+let extra = 0;
+// The last total pushed to the app badge (-1 = nothing pushed yet).
+let badged = -1;
+
+function total(): number {
+  return Math.max(0, attention) + extra;
 }
 
-// FUTERMATTN: the "(n) " tab-title prefix and the installed-app badge. Called
-// from the live-status consumer; it opens no query or stream of its own.
-export function setAttentionCount(n: number): void {
-  const next = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
-  const changed = next !== attention;
-  attention = next;
-  apply();
-  if (!changed || typeof navigator === "undefined") return;
+function apply(): void {
+  document.title = titleWithBadge(baseTitle, total());
+}
+
+function syncBadge(): void {
+  const next = total();
+  if (next === badged || typeof navigator === "undefined") return;
+  badged = next;
   try {
-  const nav = navigator as Navigator & {
-    setAppBadge?: (n: number) => Promise<void>;
-    clearAppBadge?: () => Promise<void>;
-  };
-  // The Badging API is best effort (installed PWAs); a refusal is not an error.
+    const nav = navigator as Navigator & {
+      setAppBadge?: (n: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    // The Badging API is best effort (installed PWAs); a refusal is not an error.
     if (next > 0) void nav.setAppBadge?.(next)?.catch(() => {});
     else void nav.clearAppBadge?.()?.catch(() => {});
   } catch {
@@ -36,9 +43,31 @@ export function setAttentionCount(n: number): void {
   }
 }
 
+// FUTERMATTN: the "(n) " tab-title prefix and the installed-app badge. Called
+// from the live-status consumer; it opens no query or stream of its own.
+export function setAttentionCount(n: number): void {
+  attention = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+  apply();
+  syncBadge();
+}
+
+// NOTIFYWIRE: the finished-unseen count, additive to the blocked count above.
+export function setExtraAttention(n: number): void {
+  const next = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+  if (next === extra) return;
+  extra = next;
+  apply();
+  // Until the first blocked count resolves, a zero total must not clear an
+  // installed app's badge (the first resolved count owns that sync).
+  if (attention === -1 && total() === 0) return;
+  syncBadge();
+}
+
 // Test seam: forget the published count (back to unknown).
 export function resetAttentionForTest(): void {
   attention = -1;
+  extra = 0;
+  badged = -1;
 }
 
 // Sets document.title to `<title> · kb`, or just "kb" when title is
