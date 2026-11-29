@@ -18,7 +18,7 @@ export const HARNESS_NAMES = ["claude", "codex", "opencode", "grok", "omp"] as c
 /** The closed provenance source kinds. */
 export const PROVENANCE_SOURCES = ["docs", "changelog", "help", "source"] as const;
 export type ProvenanceSource = (typeof PROVENANCE_SOURCES)[number];
-export interface Provenance {
+export interface ItemProvenance {
   source: ProvenanceSource;
   /** ISO calendar day, YYYY-MM-DD. */
   date: string;
@@ -41,7 +41,7 @@ export interface CmdItem {
   keys?: KeyName[];
   unverified?: boolean;
   /** Where a shipped entry was checked; exclusive with `unverified: true`. */
-  verified?: Provenance;
+  verified?: ItemProvenance;
 }
 export interface CmdGroup {
   id: string;
