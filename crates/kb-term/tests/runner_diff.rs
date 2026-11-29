@@ -79,7 +79,10 @@ fn shim(body: &str) -> (tempfile::TempDir, OsString) {
     let f = d.path().join("git");
     std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let p = d.path().as_os_str().to_os_string();
+    // The shim first, then the real PATH, so the script can find `sleep`.
+    let mut p = d.path().as_os_str().to_os_string();
+    p.push(":");
+    p.push(real_path());
     (d, p)
 }
 
