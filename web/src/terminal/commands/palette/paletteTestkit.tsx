@@ -40,7 +40,7 @@ export const CATALOGUE: EffectiveCatalogue = {
         },
       ],
     },
-    omp: { groups: [{ id: "omp", label: "omp", origin: "default", items: [it({ id: "shake", label: "/shake", text: "/shake", unverified: true })] }] },
+    omp: { groups: [{ id: "omp", label: "omp", origin: "default", items: [it({ id: "shake", label: "/shake", text: "/shake", unverified: true }), it({ id: "tree", label: "/tree", text: "/tree", verified: { source: "docs", date: "2026-11-29" } })] }] },
   },
 };
 

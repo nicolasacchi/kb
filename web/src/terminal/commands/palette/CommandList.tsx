@@ -12,7 +12,7 @@ import { toast } from "../../../lib/toast";
 import { CAPTION } from "../../phone/planSend";
 import type { Drive } from "../../phone/driveApi";
 import { termCommandsQueryOptions } from "../settings/useTermCommands";
-import { effectiveCatalogue, forHarness, type Effective, groupEntries, searchEntries, toKeystrokes, type Entry, type Keystrokes } from "../catalog";
+import { effectiveCatalogue, forHarness, type Effective, groupEntries, provenanceCaption, searchEntries, toKeystrokes, type Entry, type Keystrokes } from "../catalog";
 import { sendEntry, unsendable } from "./sendEntry";
 import "./palette.css";
 
@@ -275,6 +275,7 @@ export function CommandList(props: CommandListProps): ReactElement {
                       className="kb-cmdp__row"
                       data-active={i === activeIdx ? "" : undefined}
                       data-testid="kb-cmdp-row"
+                      title={provenanceCaption(e.item)}
                       onMouseDown={(ev) => ev.preventDefault()}
                       onClick={() => {
                         setActive(i);

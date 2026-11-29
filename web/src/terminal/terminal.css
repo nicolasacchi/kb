@@ -404,6 +404,12 @@
   white-space: nowrap;
 }
 
+/* VIS2: a verb folded into the More menu fills the menu's width, text left. */
+.kb-term__btn--menu {
+  align-self: stretch;
+  text-align: left;
+}
+
 /* The phone's chips sit after the caption in its sub row. */
 .kb-term-phone__sub .kb-term__chips {
   flex: 0 1 auto;
