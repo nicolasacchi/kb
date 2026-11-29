@@ -277,7 +277,7 @@ describe("DriveDock PHINPREF: the in-terminal direct-typing switch", () => {
   });
 
   it("sits inline in the head row (a child of the row that holds Fit), never a row of its own", () => {
-    dock(row(), () => MEASURE, { grid: GRID });
+    dock(row(), () => MEASURE, { grid: { cols: 120, rows: 40 } });
     const head = byId(m!.host, "kb-drive-fit").parentElement!;
     expect(head.classList.contains("kb-drive__head")).toBe(true);
     expect(toggle().parentElement).toBe(head);
