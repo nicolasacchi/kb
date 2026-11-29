@@ -107,12 +107,11 @@ export function KeptSection({ termId }: { termId: string }): ReactElement {
     body = <StateCard kind="loading" size="inline" title="Loading kept files" />;
   } else if (q.isError) {
     const err = q.error;
-    const retry = [{ label: "Retry", key: "kept-retry", onClick: () => void q.refetch() }];
     body =
       err instanceof DriveError && err.type === KEPT_NOT_CONFIGURED ? (
         <StateCard kind="degraded" size="inline" title="Keeping files in kb is not configured" reason={displayName(err.detail)} />
       ) : (
-        <StateCard kind="degraded" size="inline" title="Could not list the kept files" reason={err instanceof DriveError && err.status > 0 ? `The server answered ${err.status}.` : "Request failed."} actions={retry} />
+        <StateCard kind="degraded" size="inline" title="Could not list the kept files" reason={err instanceof DriveError && err.status > 0 ? `The server answered ${err.status}. Use Refresh to try again.` : "Request failed. Use Refresh to try again."} />
       );
   } else if (rows.length === 0) {
     body = <StateCard kind="empty" size="inline" title="Nothing kept in kb yet" reason="Use Keep in kb on a file below, or upload one." />;

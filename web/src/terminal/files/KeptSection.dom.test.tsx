@@ -72,17 +72,17 @@ describe("states", () => {
     routes = () => json(409, { type: "urn:kb:errors:terminal-files-not-configured", detail: "no files corpus is configured ([terminal.files] kb)" });
     mount();
     await waitFor(() => screen.getByText("Keeping files in kb is not configured"));
-    expect(document.querySelector('[data-kb-action="kept-retry"]')).toBeNull();
+    expect(screen.queryByText(/Use Refresh/)).toBeNull();
   });
 
-  it("any other failure is an honest error with a working retry", async () => {
+  it("any other failure is an honest error, and Refresh recovers", async () => {
     let fail = true;
     routes = () => (fail ? json(500, { detail: "boom" }) : json(200, page([item(1)])));
     mount();
     await waitFor(() => screen.getByText("Could not list the kept files"));
-    expect(screen.getByText("The server answered 500.")).toBeTruthy();
+    expect(screen.getByText("The server answered 500. Use Refresh to try again.")).toBeTruthy();
     fail = false;
-    fireEvent.click(document.querySelector('[data-kb-action="kept-retry"]')!);
+    await act(async () => fireEvent.click(screen.getByTestId("kept-refresh")));
     await waitFor(() => screen.getByText("file1.txt"));
   });
 });
