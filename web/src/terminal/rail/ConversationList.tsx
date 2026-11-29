@@ -366,6 +366,15 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
         if (el) land(el);
         else if (frames < 60) {
           frames += 1;
+          // The library's own scroll did not mount the row yet (or an
+          // environment never fires scroll events for a scrollTop write):
+          // put the row at the top of the scroller ourselves and say so.
+          const sc = scrollerRef.current;
+          const start = windowed ? (winRef.current?.startOf(idx) ?? null) : null;
+          if (frames === 3 && sc && start !== null) {
+            sc.scrollTop = Math.max(0, start - sc.clientHeight / 2);
+            sc.dispatchEvent(new Event("scroll"));
+          }
           later(poll);
         }
       };
