@@ -35,6 +35,7 @@ import {
   validateCwd,
 } from "../../lib/termLaunch";
 import { useTerms } from "../useTerms";
+import { TermLimitNote, useAtCap } from "./TermLimitNote";
 import { firstPromptIssue, firstPromptPresent, firstPromptText } from "./firstPrompt";
 import { stashFirstPrompt } from "./firstPromptStash";
 import {
@@ -103,6 +104,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     staleTime: 60_000,
   });
   const { terms } = useTerms();
+  const { atCap } = useAtCap();
   const groups = useMemo(() => groupCwdsByProject(sessionsQ.data?.sessions ?? []), [sessionsQ.data]);
   const suggestions = useMemo(
     () =>
@@ -342,6 +344,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           {error}
         </p>
       )}
+      <TermLimitNote variant="launch" />
       <div className="kb-launch__actions">
         <button type="button" className="kb-launch__btn" data-testid="launch-back" onClick={back}>
           Back
@@ -350,7 +353,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           type="button"
           className="kb-launch__btn kb-launch__btn--go"
           data-testid="launch-confirm"
-          disabled={launching || promptIssue !== null}
+          disabled={launching || promptIssue !== null || atCap}
           onClick={launch}
         >
           {launching ? "Launching…" : "Launch"}

@@ -191,13 +191,51 @@ export async function launchTerm(body: LaunchBody, signal?: AbortSignal): Promis
  * list is refused 403 and no row ever reaches the panel.
  */
 export async function listTerms(signal?: AbortSignal): Promise<TermRow[]> {
+  const { terms, limit } = await listTermsEnvelope(signal);
+  setTermsLimit(limit);
+  return terms;
+}
+
+/** The `[terminal] max_terms` facts the list route reports (absent on an older daemon). */
+export type TermsLimit = { max: number; live: number };
+
+function nonNegInt(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0;
+}
+
+/** `GET /api/terms` with the additive limit fields kept: `limit` is null unless BOTH are valid. */
+export async function listTermsEnvelope(
+  signal?: AbortSignal,
+): Promise<{ terms: TermRow[]; limit: TermsLimit | null }> {
   const res = await fetch(`${currentDaemonBase()}/api/terms`, {
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
     signal,
   });
   if (!res.ok) throw await termsError(res);
-  const body = (await res.json()) as { terms?: TermRow[] };
-  return body.terms ?? [];
+  const body = (await res.json()) as { terms?: TermRow[]; max_terms?: unknown; live_count?: unknown };
+  const limit =
+    nonNegInt(body.max_terms) && nonNegInt(body.live_count)
+      ? { max: body.max_terms, live: body.live_count }
+      : null;
+  return { terms: body.terms ?? [], limit };
+}
+
+// The limit rides beside the `["terms"]` query (whose cache value stays a
+// `TermRow[]`): the list read publishes it here, `useTermsLimit` subscribes.
+let termsLimit: TermsLimit | null = null;
+const limitListeners = new Set<() => void>();
+
+export function setTermsLimit(next: TermsLimit | null): void {
+  if (termsLimit?.max === next?.max && termsLimit?.live === next?.live) return;
+  termsLimit = next;
+  limitListeners.forEach((l) => l());
+}
+export function getTermsLimit(): TermsLimit | null {
+  return termsLimit;
+}
+export function subscribeTermsLimit(l: () => void): () => void {
+  limitListeners.add(l);
+  return () => limitListeners.delete(l);
 }
 
 /**

@@ -41,7 +41,9 @@ use crate::terminal::gate::{
 use crate::terminal::keys_allow::{
     is_named_key, is_valid_viewer_id, ERR_TERMINAL_BAD_KEY, MAX_KEYS_PER_REQUEST,
 };
-use crate::terminal::launch_guard::{audit_fields, cap_refusal, count_live, emit_audit, Outcome};
+use crate::terminal::launch_guard::{
+    at_cap, audit_fields, cap_facts, cap_refusal, count_live, emit_audit, Outcome,
+};
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
 use crate::terminal::wire::{Harness, RunnerReply, RunnerRequest};
 use axum::Extension;
@@ -177,6 +179,10 @@ fn serialize_items(items: &[TermItem], envelope: &serde_json::Value) -> serde_js
 #[derive(Debug, Serialize)]
 struct TermsList {
     terms: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_terms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_count: Option<u64>,
 }
 
 /// Map one runner reply into an HTTP response. `List` wraps `data` as
@@ -573,8 +579,11 @@ pub async fn list(
             // Typed boundary: a parseable list refreshes the directory and
             // is enriched on its typed fields; a malformed one relays
             // verbatim — never a directory wipe, never an enrichment pass.
+            let cap = state.config.read().await.terminal.max_terms();
+            let mut facts: Option<(u64, u64)> = None;
             let terms = match parse_term_items(&data) {
                 Some(mut items) => {
+                    facts = Some(cap_facts(&items, cap));
                     refresh_directory(&state, &data, now_unix);
                     enrich_terms(&state, &mut items, now_unix);
                     attach_session_hints(&state, &mut items, now_unix).await;
@@ -582,7 +591,14 @@ pub async fn list(
                 }
                 None => data,
             };
-            no_store(axum::Json(TermsList { terms }).into_response())
+            no_store(
+                axum::Json(TermsList {
+                    terms,
+                    max_terms: facts.map(|(_, c)| c),
+                    live_count: facts.map(|(l, _)| l),
+                })
+                .into_response(),
+            )
         }
         Ok(RunnerReply::Err { code, message }) => runner_err(&code, &message),
     }
@@ -719,7 +735,7 @@ async fn launch_admitted(
                 None => return (runner_bad_reply(), Outcome::RunnerError),
             },
         };
-        if live >= cap {
+        if at_cap(live, cap) {
             return (cap_refusal(live, cap), Outcome::RefusedCap);
         }
         call(state, &req).await
