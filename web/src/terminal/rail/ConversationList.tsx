@@ -1,0 +1,418 @@
+// CONVPAGE — the scrolling list of the Conversation rail. Text nodes only.
+//
+// ONE scroller (`conv-scroll`) for both modes so its scrollTop survives the
+// switch: at or below WINDOW_THRESHOLD rows the list is plain; above it the
+// rows are windowed with the repo's virtualiser (@tanstack/react-virtual, the
+// VirtualList pattern), keyed by turn id so a prepend keeps every measured
+// size. A prepend keeps the row the operator was looking at where it was: the
+// first visible row id + its offset are recorded on scroll and restored after
+// the rows change (virtual coordinates first, then a few animation frames of
+// DOM drift correction).
+
+import {
+  forwardRef,
+  useImperativeHandle,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactElement,
+  type Ref,
+} from "react";
+import { useVirtualizer, type VirtualizerOptions } from "@tanstack/react-virtual";
+import type { ConvRow } from "../../api/generated/ConvRow";
+import { toast } from "../../lib/toast";
+import { tryWriteClipboardText } from "../clipboard";
+import { ResendActions } from "./resend/ResendActions";
+import type { ResendApi } from "./resend/useResend";
+import { WINDOW_THRESHOLD } from "./convPages";
+import { copyText, excerpt } from "./conversationRows";
+
+export type MatchMark = "current" | "match" | undefined;
+
+export interface ConvListHandle {
+  /** Scroll the row into the middle of the scroller; false when the id is not in the list. */
+  scrollToId: (id: string, align?: "center" | "nearest") => boolean;
+  scrollEdge: (edge: "top" | "bottom") => void;
+  /** Scroll to (windowed: mount) the row, then focus it. */
+  focusRow: (id: string) => void;
+  captureAnchor: () => void;
+}
+
+export type VirtualOverrides = Partial<VirtualizerOptions<HTMLDivElement, HTMLElement>>;
+
+interface Props {
+  rows: readonly ConvRow[];
+  hrefFor: (row: ConvRow) => string | null;
+  resend: ResendApi;
+  mine: boolean;
+  matches: ReadonlySet<string>;
+  current: string | null;
+  /** Test seam only (jsdom measures zero): merged over the virtualiser options. */
+  virtualOptions?: VirtualOverrides;
+}
+
+const ESTIMATE_ROW_PX = 140;
+const OVERSCAN = 6;
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+interface RowProps {
+  row: ConvRow;
+  href: string | null;
+  resend: ResendApi;
+  mine: boolean;
+  mark: MatchMark;
+  windowedIndex?: number;
+  style?: CSSProperties;
+  measureRef?: Ref<HTMLLIElement>;
+}
+
+function Row({ row, href, resend, mine, mark, windowedIndex, style, measureRef }: RowProps): ReactElement {
+  const onCopy = async (): Promise<void> => {
+    if (!(await tryWriteClipboardText(copyText(row)))) toast.err("Could not copy to the clipboard");
+  };
+  return (
+    <li
+      className={windowedIndex === undefined ? "kb-convrail__row" : "kb-convrail__row kb-convrail__row--win"}
+      data-testid="conv-row"
+      data-turn={row.id}
+      data-match={mark}
+      data-index={windowedIndex}
+      style={style}
+      ref={measureRef}
+    >
+      <div className="kb-convrail__card">
+        <div className="kb-convrail__head">
+          <span className="kb-convrail__n">#{row.n}</span>
+          <span className="kb-convrail__tools">
+            {href ? (
+              <a
+                className="kb-convrail__btn"
+                data-testid="conv-jump"
+                href={href}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={`Open turn ${row.n} in the session reader`}
+              >
+                Open turn
+              </a>
+            ) : null}
+            <button
+              type="button"
+              className="kb-convrail__btn"
+              data-testid="conv-copy"
+              aria-label={`Copy excerpt of turn ${row.n} (prompt and answer as shown)`}
+              onClick={() => void onCopy()}
+            >
+              Copy excerpt
+            </button>
+          </span>
+        </div>
+        <ResendActions row={row} resend={resend} />
+        <p className="kb-convrail__prompt">{row.prompt}</p>
+        {mine ? null : row.answer === null ? (
+          <p className="kb-convrail__answer kb-convrail__answer--none">No answer yet</p>
+        ) : (
+          <p className="kb-convrail__answer">{excerpt(row.answer)}</p>
+        )}
+        {row.asks.length > 0 ? (
+          <ul className="kb-convrail__asks" role="list">
+            {row.asks.map((a, i) => (
+              <li key={i} className="kb-convrail__ask" data-testid="conv-ask" data-kind={a.kind}>
+                <span className="kb-convrail__q">{a.q}</span>
+                {a.options.length > 0 ? <span className="kb-convrail__opts">{a.options.join(" · ")}</span> : null}
+                {a.pending ? (
+                  <span className="kb-convrail__chip kb-convrail__chip--pending" data-pending="true">
+                    Pending
+                  </span>
+                ) : a.answer !== null ? (
+                  <span className="kb-convrail__chip">{a.answer}</span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <div className="kb-convrail__meta">
+          {row.commits.map((c) => (
+            <span key={c} className="kb-convrail__chip kb-convrail__chip--sha" data-testid="conv-commit">
+              {c.slice(0, 7)}
+            </span>
+          ))}
+          {row.files_touched > 0 ? <span className="kb-convrail__count">{plural(row.files_touched, "file")}</span> : null}
+          {row.errors > 0 ? <span className="kb-convrail__count">{plural(row.errors, "error")}</span> : null}
+          {row.subagents.n > 0 ? <span className="kb-convrail__count">{plural(row.subagents.n, "subagent")}</span> : null}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+interface WindowedHandle {
+  scrollToIndex: (index: number, align: "start" | "center" | "end" | "auto") => void;
+  startOf: (index: number) => number | null;
+}
+
+interface WindowedProps extends Omit<Props, "virtualOptions"> {
+  scrollerRef: { current: HTMLDivElement | null };
+  overrides?: VirtualOverrides;
+  markOf: (id: string) => MatchMark;
+}
+
+const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function WindowedBody(
+  { rows, hrefFor, resend, mine, scrollerRef, overrides, markOf },
+  handleRef,
+) {
+  const virt = useVirtualizer<HTMLDivElement, HTMLLIElement>({
+    count: rows.length,
+    getScrollElement: () => scrollerRef.current,
+    estimateSize: () => ESTIMATE_ROW_PX,
+    overscan: OVERSCAN,
+    getItemKey: (i) => rows[i]?.id ?? i,
+    ...(overrides as Partial<VirtualizerOptions<HTMLDivElement, HTMLLIElement>> | undefined),
+  });
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      scrollToIndex: (index, align) => virt.scrollToIndex(index, { align }),
+      // `measurementsCache` is refreshed by every render's getTotalSize()/getVirtualItems().
+      startOf: (index) => (virt as unknown as { measurementsCache?: { start: number }[] }).measurementsCache?.[index]?.start ?? null,
+    }),
+    [virt],
+  );
+  return (
+    <ul
+      className="kb-convrail__list kb-convrail__list--win"
+      role="list"
+      style={{ height: `${virt.getTotalSize()}px` }}
+    >
+      {virt.getVirtualItems().map((v) => {
+        const r = rows[v.index];
+        if (!r) return null;
+        return (
+          <Row
+            key={r.id}
+            row={r}
+            href={hrefFor(r)}
+            resend={resend}
+            mine={mine}
+            mark={markOf(r.id)}
+            windowedIndex={v.index}
+            style={{ transform: `translateY(${v.start}px)` }}
+            measureRef={virt.measureElement}
+          />
+        );
+      })}
+    </ul>
+  );
+});
+
+interface Anchor {
+  id: string;
+  offset: number;
+}
+
+export const ConversationList = forwardRef<ConvListHandle, Props>(function ConversationList(
+  { rows, hrefFor, resend, mine, matches, current, virtualOptions },
+  handleRef,
+) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  // The scroller is the PARENT of the windowed body, so its ref attaches after
+  // the body's layout effects: the virtualiser would mount without a scroll
+  // element. Holding the element in state renders the body once it exists.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const setScrollerRef = useCallback((el: HTMLDivElement | null): void => {
+    scrollerRef.current = el;
+    setScroller(el);
+  }, []);
+  const winRef = useRef<WindowedHandle | null>(null);
+  const anchorRef = useRef<Anchor | null>(null);
+  const settlingRef = useRef(false);
+  const settleGenRef = useRef(0);
+  const prevFirstRef = useRef<string | null>(null);
+  const windowed = rows.length > WINDOW_THRESHOLD;
+
+  const markOf = (id: string): MatchMark => (id === current ? "current" : matches.has(id) ? "match" : undefined);
+
+  const rowEls = (): HTMLElement[] =>
+    scrollerRef.current ? Array.from(scrollerRef.current.querySelectorAll<HTMLElement>('[data-testid="conv-row"]')) : [];
+  const rowEl = (id: string): HTMLElement | null => rowEls().find((e) => e.dataset.turn === id) ?? null;
+
+  const captureAnchor = (): void => {
+    const sc = scrollerRef.current;
+    if (!sc || settlingRef.current) return;
+    const top = sc.getBoundingClientRect().top;
+    for (const el of rowEls()) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom > top + 1) {
+        anchorRef.current = { id: el.dataset.turn ?? "", offset: r.top - top };
+        return;
+      }
+    }
+  };
+
+  // An explicit scroll (match, edge, focus) outranks a pending anchor settle.
+  const cancelSettle = (): void => {
+    settleGenRef.current += 1;
+    settlingRef.current = false;
+  };
+
+  const restoreAnchor = (): void => {
+    const sc = scrollerRef.current;
+    const a = anchorRef.current ? { ...anchorRef.current } : null;
+    if (!sc || !a || a.id === "") return;
+    const idx = rows.findIndex((r) => r.id === a.id);
+    if (idx < 0) return;
+    if (windowed) {
+      const start = winRef.current?.startOf(idx) ?? null;
+      const listTop = sc.querySelector<HTMLElement>("ul")?.offsetTop ?? 0;
+      if (start !== null) sc.scrollTop = start + listTop - a.offset;
+    }
+    const drift = (): number => {
+      const el = rowEl(a.id);
+      if (!el || !sc) return 0;
+      return el.getBoundingClientRect().top - sc.getBoundingClientRect().top - a.offset;
+    };
+    const d0 = drift();
+    if (Math.abs(d0) > 0.5) sc.scrollTop += d0;
+    if (typeof requestAnimationFrame !== "function") return;
+    settlingRef.current = true;
+    const gen = settleGenRef.current;
+    let frames = 0;
+    const settle = (): void => {
+      if (gen !== settleGenRef.current) return;
+      const d = drift();
+      if (Math.abs(d) > 0.5) sc.scrollTop += d;
+      frames += 1;
+      if (frames < 4) requestAnimationFrame(settle);
+      else {
+        settlingRef.current = false;
+        captureAnchor();
+      }
+    };
+    requestAnimationFrame(settle);
+  };
+
+  // After every row change: a prepend restores the recorded anchor; anything
+  // else just refreshes it.
+  useLayoutEffect(() => {
+    const first = rows.length > 0 ? rows[0].id : null;
+    const prevFirst = prevFirstRef.current;
+    prevFirstRef.current = first;
+    if (prevFirst !== null && first !== null && prevFirst !== first && rows.some((r, i) => i > 0 && r.id === prevFirst)) {
+      restoreAnchor();
+      return;
+    }
+    captureAnchor();
+    // restoreAnchor/captureAnchor read refs and `rows` of this very render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows]);
+
+  useImperativeHandle(handleRef, () => ({
+    scrollToId: (id, align = "center") => {
+      cancelSettle();
+      const idx = rows.findIndex((r) => r.id === id);
+      if (idx < 0) return false;
+      if (windowed) {
+        winRef.current?.scrollToIndex(idx, align === "center" ? "center" : "auto");
+        return true;
+      }
+      const sc = scrollerRef.current;
+      const el = rowEl(id);
+      if (!sc || !el) return false;
+      const delta = el.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+      const want = align === "center" ? (sc.clientHeight - el.offsetHeight) / 2 : 0;
+      sc.scrollTop += delta - want;
+      return true;
+    },
+    scrollEdge: (edge) => {
+      cancelSettle();
+      const sc = scrollerRef.current;
+      if (!sc) return;
+      if (edge === "top") {
+        sc.scrollTop = 0;
+      } else if (windowed) {
+        winRef.current?.scrollToIndex(rows.length - 1, "end");
+      } else {
+        sc.scrollTop = sc.scrollHeight;
+      }
+    },
+    focusRow: (id) => {
+      cancelSettle();
+      const idx = rows.findIndex((r) => r.id === id);
+      if (idx < 0) return;
+      const land = (el: HTMLElement): void => {
+        el.tabIndex = -1;
+        el.scrollIntoView?.({ block: "nearest" });
+        el.focus();
+      };
+      const now = rowEl(id);
+      if (now) {
+        land(now);
+        return;
+      }
+      if (windowed) winRef.current?.scrollToIndex(idx, "center");
+      // The virtualiser mounts the row after the scroll lands: poll a few frames.
+      const later = (fn: () => void): void => {
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(fn);
+        else setTimeout(fn, 16);
+      };
+      let frames = 0;
+      const poll = (): void => {
+        const el = rowEl(id);
+        if (el) land(el);
+        else if (frames < 60) {
+          frames += 1;
+          // The library's own scroll did not mount the row yet (or an
+          // environment never fires scroll events for a scrollTop write):
+          // put the row at the top of the scroller ourselves and say so.
+          const sc = scrollerRef.current;
+          const start = windowed ? (winRef.current?.startOf(idx) ?? null) : null;
+          if (frames === 3 && sc && start !== null) {
+            sc.scrollTop = Math.max(0, start - sc.clientHeight / 2);
+            sc.dispatchEvent(new Event("scroll"));
+          }
+          later(poll);
+        }
+      };
+      later(poll);
+    },
+    captureAnchor,
+  }));
+
+  return (
+    <div
+      className="kb-convrail__scroll"
+      data-testid="conv-scroll"
+      data-windowed={windowed ? "true" : "false"}
+      ref={setScrollerRef}
+      onScroll={captureAnchor}
+    >
+      {windowed ? (
+        scroller === null ? null : (
+        <WindowedBody
+          ref={winRef}
+          rows={rows}
+          hrefFor={hrefFor}
+          resend={resend}
+          mine={mine}
+          matches={matches}
+          current={current}
+          scrollerRef={scrollerRef}
+          overrides={virtualOptions}
+          markOf={markOf}
+        />
+        )
+      ) : (
+        <ul className="kb-convrail__list" role="list">
+          {rows.map((r) => (
+            <Row key={r.id} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+});

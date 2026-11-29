@@ -161,13 +161,40 @@ describe("NotifyHost", () => {
     expect(toastInfo).toHaveBeenCalledTimes(1);
   });
 
-  it("a transient error resets the baseline: recovery causes no storm", () => {
+  it("a failed poll keeps the marks, the title count and the baseline; recovery notifies only the real transition", () => {
     const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    expect(peekMarks().b).toEqual({ asks: false, finishedUnseen: true });
+    expect(document.title).toBe("(1) kb");
+    toastInfo.mockReset();
     state.isError = true;
-    change(r, "/terminals/a", [lv("a"), lv("b")]);
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    expect(peekMarks().b).toEqual({ asks: false, finishedUnseen: true });
+    expect(document.title).toBe("(1) kb");
     state.isError = false;
-    change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true })]);
-    expect(toastInfo).not.toHaveBeenCalled();
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting", blocked: true })]);
+    expect(peekMarks().b?.finishedUnseen).toBe(true);
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(toastInfo.mock.calls[0][0]).toBe("Title b (proj) needs you");
+  });
+
+  it("a successful list still prunes: a terminal that left the list loses its mark", () => {
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    expect(peekMarks().b).toBeDefined();
+    change(r, "/terminals/a", [lv("a")], [term("a")]);
+    expect(peekMarks().b).toBeUndefined();
+    expect(document.title).toBe("kb");
+  });
+
+  it("losing admission still resets everything", () => {
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    state.admitted = false;
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    expect(peekMarks().b).toBeUndefined();
+    expect(document.title).toBe("kb");
   });
 
   it("ended terminals never notify", () => {

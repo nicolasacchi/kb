@@ -14,6 +14,7 @@ import { SESSION_CARD_KEY, useSessionCard } from "../../../hooks/useSessionCard"
 import { useCodeLane } from "../../../hooks/useCodeLane";
 import { useCodeUrlForKb } from "../../../hooks/useCodeUrlForKb";
 import { useSessionDetail } from "../../../hooks/useSessions";
+import { PresumedCaption } from "../../BindingChip";
 import { useTermRail } from "../context";
 import { ChecksLazy } from "./ChecksLazy";
 import {
@@ -33,8 +34,10 @@ import {
 import "./changesRail.css";
 
 function Wrap({ children }: { children: ReactElement }): ReactElement {
+  const { presumed } = useTermRail();
   return (
     <div className="kb-chgrail" data-testid="changes-rail">
+      {presumed ? <PresumedCaption className="kb-chgrail__hint" /> : null}
       {children}
     </div>
   );
@@ -86,7 +89,7 @@ export function ChangesRail(): ReactElement {
           kind="empty"
           size="inline"
           title="No session linked yet"
-          reason="This terminal has no bound session; it links on the first harness beat."
+          reason="A session appears here once the harness reports in for this terminal."
         />
       </Wrap>
     );

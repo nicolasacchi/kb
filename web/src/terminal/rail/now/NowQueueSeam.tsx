@@ -11,12 +11,12 @@ import { StateCard } from "@kb/ui/StateCard";
 import { useConfirm } from "../../../components/ConfirmProvider";
 import { useLiveSessions } from "../../../hooks/useLiveSessions";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
-import { useSessionDetail } from "../../../hooks/useSessions";
 import type { Drive } from "../../phone/driveApi";
 import { PromptsApiError, type PromptItem } from "../../prompts/promptsApi";
-import { byteLength, COUNT_NEAR_BYTES, MAX_PROMPT_BYTES, moveTarget, splitItems, textOk, validProject } from "../../prompts/promptsModel";
+import { byteLength, COUNT_NEAR_BYTES, MAX_PROMPT_BYTES, moveTarget, splitItems, textOk } from "../../prompts/promptsModel";
 import { FLATTENED_CAPTION, MARK_FAILED_CAPTION, sendPrompt } from "../../prompts/sendPrompt";
 import { usePromptActions, useTermPrompts } from "../../prompts/usePrompts";
+import { useTermProject } from "../../useTermProject";
 import { useTermRail } from "../context";
 import "./nowRail.css";
 import "./nowQueue.css";
@@ -26,9 +26,9 @@ export const BLOCKED_CAPTION = "Session is waiting on you; answer it first";
 export const PASTED_CAPTION = "Pasted into the terminal. Press Enter there to send it.";
 
 export function NowQueueSeam(): ReactElement {
-  const { sid } = useTermRail();
-  const { detail } = useSessionDetail(sid ?? null);
-  const project = sid ? validProject(detail?.project_slug) : null;
+  // BINDFIX: the queue is per PROJECT, usable before any capture: the project is the terminal's
+  // own cwd until a verified, captured session names it (never the presumed session's).
+  const { project, loading } = useTermProject();
   return (
     <section className="kb-nowrail__section kb-nowq" data-testid="now-queue" data-seam="pqui" aria-label="Prompt queue">
       <header className="kb-nowrail__sechead">
@@ -37,9 +37,13 @@ export function NowQueueSeam(): ReactElement {
           synced by the daemon
         </span>
       </header>
-      {project === null ? (
+      {project === null && loading ? (
+        <p className="kb-nowrail__none" data-testid="now-queue-loading">
+          Loading the queue
+        </p>
+      ) : project === null ? (
         <p className="kb-nowrail__none" data-testid="now-queue-unbound">
-          Link this terminal to a project to use the queue
+          No project folder is known for this terminal yet, so the queue is unavailable
         </p>
       ) : (
         <Queue project={project} />
@@ -49,11 +53,12 @@ export function NowQueueSeam(): ReactElement {
 }
 
 function Queue({ project }: { project: string }): ReactElement {
-  const { termId, harness, sid } = useTermRail();
+  const { termId, harness, sid, presumed } = useTermRail();
   const confirm = useConfirm();
   const phone = usePhonePanel();
   const { rows: live } = useLiveSessions();
-  const blocked = sid ? (live.find((r) => r.session_id === sid)?.blocked ?? false) : false;
+  // A presumed session's blocked flag is a guess: it never gates a Send (the paste targets the terminal).
+  const blocked = sid && !presumed ? (live.find((r) => r.session_id === sid)?.blocked ?? false) : false;
   const q = useTermPrompts(project);
   const act = usePromptActions(project);
   const { open, done } = splitItems(q.data);

@@ -2,32 +2,26 @@
 // human turn of the terminal's bound session (prompt, final-answer excerpt,
 // asks, commits), read from the capture-scoped `fields=conversation`
 // projection. Derived and honest: freshness is "as of the last capture", never
-// live. All text is rendered as text nodes. No xterm import (registerTabs.ts
-// keeps this out of the terminal chunk).
+// live. CONVPAGE adds paging back through the whole session (older pages are
+// client state validated against the newest window), a find box over the
+// LOADED excerpts, and a windowed list. All text is rendered as text nodes. No
+// xterm import (registerTabs.ts keeps this out of the terminal chunk).
 
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import type { ConvRow } from "../../api/generated/ConvRow";
 import { conversationKey, useConversation } from "../../hooks/useConversation";
-import { useSessionDetail } from "../../hooks/useSessions";
-import { toast } from "../../lib/toast";
-import { tryWriteClipboardText } from "../clipboard";
 import { clearPendingJump, hasPendingJump, usePendingJumpTick } from "../needs/pendingJump";
+import { PresumedCaption } from "../BindingChip";
+import { useTermProject } from "../useTermProject";
 import { useTermRail } from "./context";
-import { ResendActions } from "./resend/ResendActions";
-import { useResend, type ResendApi } from "./resend/useResend";
-import {
-  CONV_FILTERS,
-  LIVE_CAPTURE_HINT,
-  copyText,
-  excerpt,
-  filterRows,
-  freshnessText,
-  jumpHref,
-  windowCaption,
-  type ConvFilter,
-} from "./conversationRows";
+import { useResend } from "./resend/useResend";
+import { ConversationList, type ConvListHandle } from "./ConversationList";
+import { ConvPagerBar, ConvSearchBar } from "./ConvPagerBar";
+import { matchIds, matchCountText, shownRows, stepMatch } from "./convSearch";
+import { useConvPaging } from "./useConvPaging";
+import { CONV_FILTERS, LIVE_CAPTURE_HINT, freshnessText, jumpHref, type ConvFilter } from "./conversationRows";
 import "./conversationRail.css";
 
 const FILTER_LABEL: Record<ConvFilter, string> = {
@@ -36,107 +30,70 @@ const FILTER_LABEL: Record<ConvFilter, string> = {
   answers: "Answers",
 };
 
-function plural(n: number, word: string): string {
-  return `${n} ${word}${n === 1 ? "" : "s"}`;
-}
-
-function Row({ row, href, resend }: { row: ConvRow; href: string | null; resend: ResendApi }): ReactElement {
-  const onCopy = async (): Promise<void> => {
-    if (!(await tryWriteClipboardText(copyText(row)))) toast.err("Could not copy to the clipboard");
-  };
-  return (
-    <li className="kb-convrail__row" data-testid="conv-row" data-turn={row.id}>
-      <div className="kb-convrail__head">
-        <span className="kb-convrail__n">#{row.n}</span>
-        <span className="kb-convrail__tools">
-          {href ? (
-            <a
-              className="kb-convrail__btn"
-              data-testid="conv-jump"
-              href={href}
-              target="_blank"
-              rel="noreferrer"
-              aria-label={`Open turn ${row.n} in the session reader`}
-            >
-              Open
-            </a>
-          ) : null}
-          <button
-            type="button"
-            className="kb-convrail__btn"
-            data-testid="conv-copy"
-            aria-label={`Copy turn ${row.n}`}
-            onClick={() => void onCopy()}
-          >
-            Copy
-          </button>
-        </span>
-      </div>
-      <ResendActions row={row} resend={resend} />
-      <p className="kb-convrail__prompt">{row.prompt}</p>
-      {row.answer === null ? (
-        <p className="kb-convrail__answer kb-convrail__answer--none">No answer yet</p>
-      ) : (
-        <p className="kb-convrail__answer">{excerpt(row.answer)}</p>
-      )}
-      {row.asks.length > 0 ? (
-        <ul className="kb-convrail__asks" role="list">
-          {row.asks.map((a, i) => (
-            <li key={i} className="kb-convrail__ask" data-testid="conv-ask" data-kind={a.kind}>
-              <span className="kb-convrail__q">{a.q}</span>
-              {a.options.length > 0 ? (
-                <span className="kb-convrail__opts">{a.options.join(" · ")}</span>
-              ) : null}
-              {a.pending ? (
-                <span className="kb-convrail__chip kb-convrail__chip--pending" data-pending="true">
-                  Pending
-                </span>
-              ) : a.answer !== null ? (
-                <span className="kb-convrail__chip">{a.answer}</span>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <div className="kb-convrail__meta">
-        {row.commits.map((c) => (
-          <span key={c} className="kb-convrail__chip kb-convrail__chip--sha" data-testid="conv-commit">
-            {c.slice(0, 7)}
-          </span>
-        ))}
-        {row.files_touched > 0 ? <span className="kb-convrail__count">{plural(row.files_touched, "file")}</span> : null}
-        {row.errors > 0 ? <span className="kb-convrail__count">{plural(row.errors, "error")}</span> : null}
-        {row.subagents.n > 0 ? <span className="kb-convrail__count">{plural(row.subagents.n, "subagent")}</span> : null}
-      </div>
-    </li>
-  );
-}
-
 export function ConversationRail(): ReactElement {
-  const { sid, termId, harness } = useTermRail();
+  const { sid, termId, harness, presumed } = useTermRail();
   const qc = useQueryClient();
-  const q = useConversation(sid);
-  const { detail } = useSessionDetail(sid ?? null);
-  const resend = useResend({ termId, harness, sid, projectSlug: detail?.project_slug });
+  // BINDFIX: the detail (jump links) is read only once the card says captured; the queue project of
+  // a presumed binding is the terminal's own cwd, never the guessed session's. /view is fetched
+  // only for a captured session: a live-only (capture_pending) one has none and would 404.
+  const { detail, project, state: bound, failed } = useTermProject();
+  const q = useConversation(bound === "captured" ? sid : undefined);
+  const resend = useResend({ termId, harness, sid, projectSlug: project, presumed });
+  const note = presumed ? <PresumedCaption className="kb-convrail__hint" /> : null;
+  const paging = useConvPaging(sid, q.data);
   const [filter, setFilter] = useState<ConvFilter>("all");
+  const [mine, setMine] = useState(false);
+  const [query, setQuery] = useState("");
+  const [pinned, setPinned] = useState<string | null>(null);
   const [now, setNow] = useState<number>(() => Date.now());
-  const rootRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<ConvListHandle | null>(null);
   const jumpTick = usePendingJumpTick();
 
+  const shown = useMemo<ConvRow[]>(() => shownRows(paging.rows, filter), [paging.rows, filter]);
+  const ids = useMemo(() => matchIds(shown, query, mine), [shown, query, mine]);
+  const idSet = useMemo(() => new Set(ids), [ids]);
+  const currentId = pinned !== null && idSet.has(pinned) ? pinned : (ids[0] ?? null);
+
+  // The current match scrolls into view when it changes (typing, next/prev);
+  // pinning it keeps it from moving while older matches load in front of it.
+  useEffect(() => {
+    if (currentId === null) return;
+    if (pinned !== currentId) setPinned(currentId);
+    listRef.current?.scrollToId(currentId, "center");
+    // `pinned` is the effect's own output, not a trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentId]);
+
+  const onQuery = (v: string): void => {
+    setQuery(v);
+    setPinned(null);
+  };
+  const onStep = (dir: 1 | -1): void => {
+    if (ids.length === 0) return;
+    const at = currentId === null ? -1 : ids.indexOf(currentId);
+    const next = stepMatch(ids.length, at, dir);
+    if (next < 0) return;
+    const id = ids[next];
+    setPinned(id);
+    listRef.current?.scrollToId(id, "center");
+  };
+  const currentIdx = currentId === null ? -1 : ids.indexOf(currentId);
+
   // CONVNEED: a jump request from the needs-you banner scrolls to and focuses
-  // the pending row once rows are rendered. A non-ready state leaves the
-  // request alive only while a capture may still land (loading); a terminal
-  // state (none/empty/error) or a missing pending row clears it.
+  // the pending row once rows are rendered. The row is found by DATA (the
+  // pending ask on a held row), so a windowed list that has not mounted it
+  // still works. A non-ready state leaves the request alive only while a
+  // capture may still land (loading); a terminal state (none/empty/error) or a
+  // missing pending row clears it.
   useEffect(() => {
     if (!hasPendingJump()) return;
-    const root = rootRef.current;
-    if (!root) {
+    const ready = q.data?.kind === "ok" && paging.rows.length > 0;
+    if (!ready) {
       if (!q.isPending) clearPendingJump();
       return;
     }
-    const chip = root.querySelector('[data-pending="true"]');
-    const row = chip?.closest<HTMLElement>('[data-testid="conv-row"]') ?? null;
-    if (!row) {
+    const pending = shown.find((r) => r.asks.some((a) => a.pending));
+    if (!pending) {
       if (filter !== "all") {
         setFilter("all");
         return;
@@ -145,10 +102,8 @@ export function ConversationRail(): ReactElement {
       return;
     }
     clearPendingJump();
-    row.tabIndex = -1;
-    row.scrollIntoView?.({ block: "nearest" });
-    row.focus();
-  }, [jumpTick, q.data, q.isPending, filter]);
+    listRef.current?.focusRow(pending.id);
+  }, [jumpTick, q.data, q.isPending, filter, shown, paging.rows.length]);
 
   // A local re-render tick for the freshness caption: a timer, never a fetch.
   useEffect(() => {
@@ -163,8 +118,29 @@ export function ConversationRail(): ReactElement {
           kind="empty"
           size="inline"
           title="No session linked yet"
-          reason="This terminal has no bound session; it links on the first harness beat."
+          reason="A session appears here once the harness reports in for this terminal."
         />
+      </div>
+    );
+  }
+  if (bound === "pending") {
+    return (
+      <div className="kb-convrail" data-testid="conv-rail">
+        <StateCard
+          kind="empty"
+          size="inline"
+          title="No capture yet"
+          reason="Appears after the first capture"
+        />
+        {note}
+      </div>
+    );
+  }
+  if (bound === "unknown" && failed) {
+    return (
+      <div className="kb-convrail" data-testid="conv-rail">
+        <StateCard kind="degraded" size="inline" title="Could not load the conversation" />
+        {note}
       </div>
     );
   }
@@ -200,28 +176,29 @@ export function ConversationRail(): ReactElement {
           kind="empty"
           size="inline"
           title="No capture yet"
-          reason="Turns appear here after the session's first capture."
+          reason="Appears after the first capture"
         />
+        {note}
       </div>
     );
   }
 
   const { conversation, kb } = q.data;
-  const rows = conversation.rows;
-  if (rows.length === 0) {
+  if (paging.rows.length === 0) {
     return (
       <div className="kb-convrail" data-testid="conv-rail">
         <StateCard kind="empty" size="inline" title="No turns yet" />
+        {note}
       </div>
     );
   }
-  const shown = filterRows(rows, filter);
   const stale = q.isError;
-  const win = windowCaption(conversation.total, rows.length);
   const rel = detail?.source_relative;
+  const hrefFor = (r: ConvRow): string | null => (rel && kb ? jumpHref(kb, rel, r.id) : null);
 
   return (
-    <div className="kb-convrail" data-testid="conv-rail" ref={rootRef}>
+    <div className="kb-convrail" data-testid="conv-rail">
+      {note}
       <div className="kb-convrail__bar">
         <div className="kb-convrail__filters" role="radiogroup" aria-label="Filter turns">
           {CONV_FILTERS.map((f) => (
@@ -238,6 +215,25 @@ export function ConversationRail(): ReactElement {
             </button>
           ))}
         </div>
+        <ConvSearchBar
+          paging={paging}
+          query={query}
+          onQuery={onQuery}
+          mine={mine}
+          onMine={setMine}
+          count={ids.length}
+          countText={matchCountText(ids.length, currentIdx)}
+          onStep={onStep}
+        />
+        <ConvPagerBar
+          paging={paging}
+          onFirst={() => {
+            void paging.jumpFirst().then((ok) => {
+              if (ok) listRef.current?.scrollEdge("top");
+            });
+          }}
+          onLatest={() => listRef.current?.scrollEdge("bottom")}
+        />
         <p className="kb-convrail__fresh" data-testid="conv-fresh">
           {freshnessText(conversation.capture_gen, now)}
         </p>
@@ -247,7 +243,6 @@ export function ConversationRail(): ReactElement {
             Refresh failed; showing the last loaded turns.
           </p>
         ) : null}
-        {win ? <p className="kb-convrail__hint" data-testid="conv-window">{win}</p> : null}
         {resend.state.ok ? null : (
           <p className="kb-convrail__hint" data-testid="conv-resend-why">
             {resend.state.caption}
@@ -262,11 +257,15 @@ export function ConversationRail(): ReactElement {
           actions={[{ label: "Show all", key: "show-all", onClick: () => setFilter("all") }]}
         />
       ) : (
-        <ul className="kb-convrail__list" role="list">
-          {shown.map((r) => (
-            <Row key={r.id} row={r} href={rel && kb ? jumpHref(kb, rel, r.id) : null} resend={resend} />
-          ))}
-        </ul>
+        <ConversationList
+          ref={listRef}
+          rows={shown}
+          hrefFor={hrefFor}
+          resend={resend}
+          mine={mine}
+          matches={idSet}
+          current={currentId}
+        />
       )}
     </div>
   );

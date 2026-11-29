@@ -14,6 +14,8 @@ export interface QueueItem {
   loaded: number;
   total: number;
   error: string | null;
+  /** HTTP status of the failure (0 = client/transport), null when none or unknown. */
+  errorStatus?: number | null;
   result: FileUploadAnswer | null;
   /** True when the user pressed Cancel but the request had already finished: the file IS stored. */
   late: boolean;
@@ -74,8 +76,8 @@ export const landed = (s: QueueState, id: number, result: FileUploadAnswer): Que
 export const fullySent = (i: QueueItem): boolean => i.total > 0 && i.loaded >= i.total;
 
 /** An error never stalls the queue: the next queued file is still sent. */
-export const fail = (s: QueueState, id: number, error: string): QueueState =>
-  patch(s, id, (i) => (i.status === "uploading" || i.status === "queued" ? { ...i, status: "error", error } : i));
+export const fail = (s: QueueState, id: number, error: string, errorStatus: number | null = null): QueueState =>
+  patch(s, id, (i) => (i.status === "uploading" || i.status === "queued" ? { ...i, status: "error", error, errorStatus } : i));
 
 /** Cancel a queued or in-flight item (the runner aborts the request for the latter). */
 export const cancel = (s: QueueState, id: number): QueueState =>
