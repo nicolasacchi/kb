@@ -290,8 +290,9 @@ describe("Alt+K", () => {
 
   it("the landscape sheet rule folds the description but never the provenance caption", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const fs = (globalThis as any).process.getBuiltinModule("node:fs") as { readFileSync(p: string, e: "utf8"): string };
-    const css = fs.readFileSync(decodeURIComponent(new URL("./palette.css", import.meta.url).pathname), "utf8");
+    const proc = (globalThis as any).process as { cwd(): string; getBuiltinModule(n: string): unknown };
+    const fs = proc.getBuiltinModule("node:fs") as { readFileSync(p: string, e: "utf8"): string };
+    const css = fs.readFileSync(`${proc.cwd()}/src/terminal/commands/palette/palette.css`, "utf8");
     const media = css.slice(css.indexOf("@media (pointer: coarse) and (orientation: landscape)"));
     expect(media).toContain(".kb-cmdp--sheet .kb-cmdp__desc");
     expect(media).not.toContain("kb-cmdp__prov");

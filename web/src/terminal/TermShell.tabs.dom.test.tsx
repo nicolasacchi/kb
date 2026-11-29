@@ -37,12 +37,12 @@ describe("rail tab names and badges", () => {
     expect(screen.getByTestId("term-tab-board").getAttribute("aria-label")).toBe("Board, 1 pending");
     expect(screen.getByTestId("term-tab-files").getAttribute("aria-label")).toBe("Files, 2 pending");
     expect(screen.getByRole("tab", { name: "Board, 1 pending" })).toBeTruthy();
-    expect(screen.getByTestId("term-tab-conversation").getAttribute("aria-label")).toBe("Conversation");
+    expect(screen.getByTestId("term-tab-changes").getAttribute("aria-label")).toBe("Changes");
     // Then selected.
     fireEvent.click(screen.getByTestId("term-tab-board"));
     expect(screen.getByTestId("term-tab-board").getAttribute("aria-label")).toBe("Board, 1 pending");
-    fireEvent.click(screen.getByTestId("term-tab-conversation"));
-    expect(screen.getByTestId("term-tab-conversation").getAttribute("aria-label")).toBeNull();
+    fireEvent.click(screen.getByTestId("term-tab-changes"));
+    expect(screen.getByTestId("term-tab-changes").getAttribute("aria-label")).toBeNull();
   });
 
   it("the selected tab's badge follows its label in flow; an unselected tab's badge stays on the icon", () => {
