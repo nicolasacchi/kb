@@ -161,9 +161,9 @@ describe("PHINPREF drive.css: the switch is inline and the hint is height-gated"
     expect(rule(FILES.drive, ".kb-drive__direct-toggle")).toContain("min-height: var(--touch-min)");
   });
 
-  it("the hint is hidden by default and shown only in portrait at >= 700 px tall", () => {
+  it("the hint is hidden by default and shown only at >= 700 px tall (a landscape phone is under 600)", () => {
     expect(rule(FILES.drive, ".kb-drive__hint")).toContain("display: none");
-    expect(plain).toMatch(/@media \(orientation: portrait\) and \(min-height: 700px\) \{\s*\.kb-drive__hint \{\s*display: flex;/);
+    expect(plain).toMatch(/@media \(min-height: 700px\) \{\s*\.kb-drive__hint \{\s*display: flex;/);
     // No landscape rule can show it again.
     expect(plain.slice(plain.lastIndexOf("@media (pointer: coarse) and (orientation: landscape)"))).not.toContain(".kb-drive__hint");
   });

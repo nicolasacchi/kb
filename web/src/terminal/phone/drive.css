@@ -359,7 +359,7 @@
   text-overflow: ellipsis;
 }
 
-@media (orientation: portrait) and (min-height: 700px) {
+@media (min-height: 700px) {
   .kb-drive__hint {
     display: flex;
   }
