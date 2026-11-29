@@ -8,6 +8,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import { toast } from "../../lib/toast";
 import { displayName } from "./displayName";
+import { DriveError } from "../phone/driveApi";
 import { fileRefusal, uploadFile, uploadMessage, type UploadTransport } from "./filesApi";
 import { KEPT_KEY } from "./keptApi";
 import { addRecent } from "./recentStore";
@@ -87,7 +88,7 @@ async function pump(termId: string, qc: QueryClient): Promise<void> {
           set(termId, Q.cancel(entry(termId).state, item.id));
         } else {
           const msg = uploadMessage(err);
-          set(termId, Q.fail(entry(termId).state, item.id, msg));
+          set(termId, Q.fail(entry(termId).state, item.id, msg, err instanceof DriveError ? err.status : null));
           toast.err(`${displayName(item.file.name)}: ${msg}`);
         }
       } finally {
