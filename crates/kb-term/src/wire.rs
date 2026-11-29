@@ -847,6 +847,16 @@ pub enum Request {
         /// Bytes wanted (at most the chunk cap; clipped at end of file).
         len: u64,
     },
+    /// Unified diff of one file of a session's launch working directory
+    /// against HEAD (CHGDIFF). READ-ONLY: the runner resolves `path` strictly
+    /// inside the launch cwd, runs git with a fixed argv and answers
+    /// [`FsDiffData`] (an expected state is an `ok` reply, never an error).
+    FsDiff {
+        /// Session id.
+        id: String,
+        /// File, relative to the launch cwd or absolute under it.
+        path: String,
+    },
     /// Tell the tap that `viewer` just typed (T18). The phone's composer,
     /// key bar and choice bar travel over REST, not the WebSocket, so the
     /// relay reports the typing device here; the tap releases an OSC 52
@@ -1042,6 +1052,44 @@ pub struct FsGetData {
     pub mtime_unix: i64,
     /// The file's own name (final path component).
     pub name: String,
+}
+
+/// Outcome of an `fs_diff` (CHGDIFF). Every expected state is a typed
+/// value of an `ok` reply, so the relay never turns one into a 5xx.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FsDiffState {
+    /// The file differs from HEAD; `diff` carries the unified diff.
+    Diff,
+    /// No difference from HEAD.
+    Clean,
+    /// Not tracked by git (no diff to show).
+    Untracked,
+    /// Git reports a binary difference.
+    Binary,
+    /// The diff exceeded the byte cap: no body, `bytes` is what was seen.
+    TooLarge,
+    /// The launch cwd is not inside a usable git work tree.
+    NotARepo,
+    /// No `git` executable on the runner's PATH.
+    NoGit,
+    /// The path names nothing (not tracked, not on disk).
+    PathNotFound,
+}
+
+/// Success payload for `fs_diff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsDiffData {
+    /// The outcome.
+    pub state: FsDiffState,
+    /// The unified diff text; present only for `diff`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    /// Size of the diff text (`diff`), or the bytes seen before the cap
+    /// stopped git (`too-large`); 0 otherwise.
+    pub bytes: u64,
+    /// True iff the cap was hit (`too-large`).
+    pub truncated: bool,
 }
 
 /// Header payload of a successful `media` reply (`{"len": N}`). The

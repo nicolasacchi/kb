@@ -110,6 +110,8 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         // FXLS — a chunk read: the runner opens, reads up to 8 MiB and
         // writes it back; a listing walks at most a few thousand entries.
         RunnerRequest::FsGet { .. } | RunnerRequest::FsLs { .. } => Duration::from_secs(30),
+        // CHGDIFF — the runner's own git deadline is 10 s.
+        RunnerRequest::FsDiff { .. } => Duration::from_secs(30),
         RunnerRequest::List {} => Duration::from_secs(30),
         _ => base,
     };
@@ -912,6 +914,11 @@ mod tests {
             path: String::new(),
         };
         assert_eq!(op_budget(&ls, base), Duration::from_secs(30));
+        let diff = RunnerRequest::FsDiff {
+            id: "abcd1234".to_string(),
+            path: "a.txt".to_string(),
+        };
+        assert_eq!(op_budget(&diff, base), Duration::from_secs(30));
         // A longer configured base is never shortened.
         assert_eq!(
             op_budget(&get, Duration::from_secs(90)),

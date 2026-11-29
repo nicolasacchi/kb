@@ -17,6 +17,7 @@
 
 pub mod anchor;
 pub mod config;
+pub mod diff;
 pub mod discovery;
 pub mod enter;
 pub mod files;
