@@ -104,7 +104,8 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
         &rel,
         DIFF_MAX_BYTES,
     )?;
-    let out = if out.code != Some(0) && is_no_head(&out.stderr) {
+    let no_head = out.code != Some(0) && is_no_head(&out.stderr);
+    let out = if no_head {
         // A repo with no commit yet has no HEAD: the staged state against the
         // empty tree is the honest diff (`--cached` needs no HEAD).
         ctx.run(
@@ -143,7 +144,11 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
         if err.contains("not a git repository") || err.contains("dubious ownership") {
             return Ok(state(FsDiffState::NotARepo));
         }
-        return Err(RunnerError::Io("git diff failed".to_string()));
+        // No HEAD (and the staged retry failed too, e.g. not a repo): fall
+        // through to the probe, which classifies it.
+        if !no_head {
+            return Err(RunnerError::Io("git diff failed".to_string()));
+        }
     } else if !out.stdout.is_empty() {
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         if text

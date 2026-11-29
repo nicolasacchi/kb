@@ -62,7 +62,7 @@ export function DiffBody({ termId, path, id }: DiffBodyProps): ReactElement {
         </div>
       </div>
     );
-  } else if (q.data) {
+  } else if (q.data && q.data.state !== "diff") {
     const w = stateWords(q.data.state, q.data.bytes);
     content = <StateCard kind={w.kind} size="inline" title={w.title} reason={w.reason} />;
   } else {
