@@ -198,7 +198,9 @@ test.describe("CONVRESEND phone 390x844 coarse", () => {
     expect(await proxyFocused()).toBe(true);
     await row2.locator('[data-testid="conv-paste-prompt"]').tap();
     await expect(row2.locator('[data-testid="conv-resend-note"]')).toBeVisible();
-    expect(await proxyFocused()).toBe(true);
+    // Polled: the paste path hands focus back asynchronously, so a single read right after the
+    // note appears raced it (failed on main twice while passing on PR runs).
+    await expect.poll(proxyFocused).toBe(true);
     expect((stats.drive as Drive).filter((d) => d.op === "paste")).toHaveLength(1);
   });
 });

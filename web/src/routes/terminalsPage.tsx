@@ -12,6 +12,7 @@
 // holder gone) stay in the collapsed Ended group until removed, with one
 // confirmed "Clear ended".
 
+import { TermLimitNote } from "../terminal/hub/TermLimitNote";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
@@ -254,6 +255,7 @@ function HubList(): ReactElement {
             {needsCount} need you
           </span>
         )}
+        <TermLimitNote variant="hub" />
         <button
           ref={newBtn}
           type="button"

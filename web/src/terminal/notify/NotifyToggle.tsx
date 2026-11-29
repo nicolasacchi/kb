@@ -24,7 +24,11 @@ export function NotifyToggle(): ReactElement {
     };
   }, [support]);
   const usable = support === "ok" || (support === "needs-sw" && swReady);
-  const [on, setOn] = useState(() => usable && getNotifyPref());
+  // `on` is DERIVED at render from the stored pref (and `usable`, applied below), so it
+  // is right the moment the async support probe resolves; state holds only the result
+  // of the operator's own click.
+  const [clicked, setOn] = useState<boolean | null>(null);
+  const on = clicked ?? getNotifyPref();
   const [denied, setDenied] = useState(
     () => support !== "unsupported" && Notification.permission === "denied",
   );

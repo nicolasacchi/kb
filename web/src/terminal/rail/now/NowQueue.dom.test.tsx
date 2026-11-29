@@ -260,13 +260,14 @@ describe("NowQueueSeam", () => {
 
   it("an unbound terminal, or a session with no valid project, makes no request", async () => {
     const { unmount } = render(mount(null));
-    expect(screen.getByTestId("now-queue-unbound").textContent).toBe("Link this terminal to a project to use the queue");
+    expect(screen.getByTestId("now-queue-unbound").textContent).toBe("No project folder is known for this terminal yet, so the queue is unavailable");
     unmount();
     detailMock.detail = { project_slug: "Not A Slug" };
     render(mount("sid-1"));
-    expect(screen.getByTestId("now-queue-unbound")).toBeTruthy();
+    expect(await screen.findByTestId("now-queue-unbound")).toBeTruthy();
     await act(async () => {});
-    expect(srv.calls).toHaveLength(0);
+    // Only the session card read (a 404 here) may have been made: no queue request.
+    expect(srv.calls.filter((c) => c.url.includes("/api/term-prompts"))).toHaveLength(0);
   });
 
   it("shows the empty state for a project with no prompts", async () => {

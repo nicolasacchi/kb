@@ -23,7 +23,9 @@ export const FRESH_CAPTURE = "From the last capture";
 export const FRESH_PENDING = "Question text appears after the next capture";
 
 export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement | null {
-  const { sid } = useTermRail();
+  // BINDFIX: a presumed (hinted) session never raises the banner: a guessed "needs you" is worse than none.
+  const { sid: railSid, presumed } = useTermRail();
+  const sid = presumed ? undefined : railSid;
   const { rows } = useLiveSessions();
   const row = sid ? rows.find((r) => r.session_id === sid) : undefined;
   const blocked = row?.blocked === true;
