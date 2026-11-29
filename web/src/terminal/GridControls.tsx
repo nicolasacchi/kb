@@ -26,10 +26,13 @@ export interface GridControlsProps {
   /** The runner's answer to a take (`kb-term`) or a release (null): the owner now. */
   onOwner?: (owner: string | null) => void;
   onTook?: () => void;
+  /** VIS2: where the header renders these verbs: in the bar (default) or folded into the More menu. */
+  placement?: "bar" | "menu";
 }
 
 export function GridControls(props: GridControlsProps) {
-  const { termId, harness, viewer, owner, measureWindow, say, onOwner, onTook, onBeforeFit } = props;
+  const { termId, harness, viewer, owner, measureWindow, say, onOwner, onTook, onBeforeFit, placement } = props;
+  const btn = placement === "menu" ? "kb-term__btn kb-term__btn--menu" : "kb-term__btn";
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -71,13 +74,13 @@ export function GridControls(props: GridControlsProps) {
 
   return (
     <>
-      <button type="button" className="kb-term__btn" data-testid="kb-term-fit" disabled={busy} onClick={() => void fit()}>
+      <button type="button" className={btn} data-testid="kb-term-fit" disabled={busy} onClick={() => void fit()}>
         Fit to window
       </button>
       {ownerClass(owner) === "web" ? (
         <button
           type="button"
-          className="kb-term__btn"
+          className={btn}
           data-testid="kb-term-release"
           disabled={busy}
           onClick={() => void release()}

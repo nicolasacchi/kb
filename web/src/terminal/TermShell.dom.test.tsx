@@ -73,7 +73,8 @@ describe("TermShell desktop rail", () => {
   it("has seven tabs with the placeholder panel and roving arrow keys", () => {
     render(shell());
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual([
+    // VIS2: icon-only tabs keep their name through aria-label; only the selected one shows its label.
+    expect(tabs.map((t) => t.getAttribute("aria-label") ?? t.textContent)).toEqual([
       "Now",
       "Conversation",
       "Changes",
@@ -82,6 +83,11 @@ describe("TermShell desktop rail", () => {
       "Board",
       "Commands",
     ]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["", "Conversation", "", "", "", "", ""]);
+    expect(tabs.map((t) => t.getAttribute("title"))).toEqual(["Now", "Conversation", "Changes", "Files", "Knowledge", "Board", "Commands"]);
+    expect(tabs.every((t) => t.querySelector("svg") !== null)).toBe(true);
+    expect(tabs[1].getAttribute("aria-label")).toBeNull();
+    expect(tabs[0].getAttribute("aria-label")).toBe("Now");
     expect(screen.getByRole("tablist")).toBeTruthy();
     expect(screen.getByTestId("rail-placeholder-conversation").textContent).toBe("Coming soon");
     expect(tabs.map((t) => t.getAttribute("tabindex"))).toEqual(["-1", "0", "-1", "-1", "-1", "-1", "-1"]);
