@@ -2,7 +2,9 @@
 .kb-hubact {
   position: relative;
   display: flex;
-  align-items: stretch;
+  /* VIS2: the actions fill the row's height and centre their buttons on it. */
+  align-items: center;
+  align-self: stretch;
   gap: var(--pad-2);
   flex: none;
 }
@@ -10,9 +12,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
+  /* Pin and More are 36 px squares (the coarse rule below raises them to 44). */
+  width: 36px;
+  height: 36px;
   min-width: 36px;
   min-height: 36px;
-  padding: 0 var(--pad-2);
+  padding: 0;
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
   background: var(--bg-panel);
@@ -21,7 +27,11 @@
 }
 .kb-hubact__btn[aria-pressed="true"] {
   border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 18%, transparent);
   color: var(--accent);
+}
+.kb-hubact__btn:hover:not(:disabled) {
+  border-color: var(--accent-soft);
 }
 .kb-hubact__btn:disabled,
 .kb-hubact__item:disabled {

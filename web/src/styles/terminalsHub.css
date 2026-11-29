@@ -166,8 +166,16 @@
   flex: 1 1 auto;
   min-width: 0;
 }
+/* VIS2: the action slot is as tall as the row card and centres its buttons on it. */
+.kb-hub__actions {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  flex: none;
+}
 .kb-hub__end {
   flex: none;
+  height: 36px;
   min-height: 36px;
   padding: 0 var(--pad-3);
   border: 1px solid var(--rule);

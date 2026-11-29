@@ -935,37 +935,42 @@ export function TerminalPanel(props: TerminalPanelProps) {
             ) : null}
           </>
         }
+        foldable={(placement) => (
+          <>
+            <GridControls
+              placement={placement}
+              termId={props.termId}
+              harness={props.harness}
+              viewer={viewer}
+              owner={gridOwner ?? null}
+              measureWindow={measureWindow}
+              onBeforeFit={() => {
+                // Measure the box the reader can see: bring the panel up first (not in full screen).
+                if (!fullRef.current) scrollPanelIntoView(panelEl, { instant: true });
+              }}
+              say={say}
+              onOwner={onOwner}
+            />
+            <button
+              type="button"
+              className={placement === "menu" ? "kb-term__btn kb-term__btn--menu" : "kb-term__btn"}
+              data-testid="kb-term-find-toggle"
+              onClick={() => (findOpen ? closeFind() : setFindOpen(true))}
+            >
+              Find
+            </button>
+            <button
+              type="button"
+              className={placement === "menu" ? "kb-term__btn kb-term__btn--menu" : "kb-term__btn"}
+              data-testid="kb-term-fullscreen"
+              aria-pressed={fs.on}
+              onClick={fs.toggle}
+            >
+              {fs.on ? "Exit full screen" : "Full screen"}
+            </button>
+          </>
+        )}
       >
-        <GridControls
-          termId={props.termId}
-          harness={props.harness}
-          viewer={viewer}
-          owner={gridOwner ?? null}
-          measureWindow={measureWindow}
-          onBeforeFit={() => {
-            // Measure the box the reader can see: bring the panel up first (not in full screen).
-            if (!fullRef.current) scrollPanelIntoView(panelEl, { instant: true });
-          }}
-          say={say}
-          onOwner={onOwner}
-        />
-        <button
-          type="button"
-          className="kb-term__btn"
-          data-testid="kb-term-find-toggle"
-          onClick={() => (findOpen ? closeFind() : setFindOpen(true))}
-        >
-          Find
-        </button>
-        <button
-          type="button"
-          className="kb-term__btn"
-          data-testid="kb-term-fullscreen"
-          aria-pressed={fs.on}
-          onClick={fs.toggle}
-        >
-          {fs.on ? "Exit full screen" : "Full screen"}
-        </button>
         <button
           type="button"
           className="kb-term__btn"

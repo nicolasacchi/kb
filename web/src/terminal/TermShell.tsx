@@ -25,6 +25,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { Icon } from "@kb/ui/icons";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { usePhonePanel } from "../hooks/useIsMobile";
 import { isRailTabId, railTabs, type RailTab, type RailTabId } from "./rail/registry";
@@ -102,11 +103,30 @@ function LiveBadge({ use }: { use: () => number | undefined }): ReactElement | n
   return <BadgeSpan n={use()} />;
 }
 
-function tabLabel(t: RailTab): ReactNode {
+/** VIS2: one glyph per rail tab (the whole map lives here; unknown ids never occur, RailTabId is closed). */
+const TAB_ICON: Record<RailTabId, (p: { "aria-hidden": true }) => ReactElement> = {
+  now: (p) => <Icon.Clock {...p} />,
+  conversation: (p) => <Icon.Comment {...p} />,
+  changes: (p) => <Icon.Branch {...p} />,
+  files: (p) => <Icon.Folder {...p} />,
+  knowledge: (p) => <Icon.Facts {...p} />,
+  board: (p) => <Icon.Slate {...p} />,
+  commands: (p) => <Icon.TerminalHub {...p} />,
+};
+
+/**
+ * Icon for every tab; only the selected one also shows its label, so all seven
+ * fit the 280-340 px rail with no sideways scroll. The others keep their name
+ * through aria-label/title on the button. The badge overlays the icon.
+ */
+function tabLabel(t: RailTab, selected: boolean): ReactNode {
   return (
     <>
-      {t.label}
-      {t.useBadge ? <LiveBadge use={t.useBadge} /> : <BadgeSpan n={t.badge} />}
+      <span className="kb-termshell__tab-icon">
+        {TAB_ICON[t.id]({ "aria-hidden": true })}
+        {t.useBadge ? <LiveBadge use={t.useBadge} /> : <BadgeSpan n={t.badge} />}
+      </span>
+      {selected ? <span className="kb-termshell__tab-label">{t.label}</span> : null}
     </>
   );
 }
@@ -165,6 +185,8 @@ function TabSet({
               aria-controls={`${idBase}-panel`}
               tabIndex={on ? 0 : -1}
               className="kb-termshell__tab"
+              aria-label={on ? undefined : t.label}
+              title={t.label}
               data-testid={`term-tab-${t.id}`}
               ref={(el) => {
                 if (el) refs.current.set(t.id, el);
@@ -172,7 +194,7 @@ function TabSet({
               }}
               onClick={() => onSelect(t.id)}
             >
-              {tabLabel(t)}
+              {tabLabel(t, on)}
             </button>
           );
         })}

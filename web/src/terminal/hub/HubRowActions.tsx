@@ -121,7 +121,7 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
             title={row.pinned ? "Unpin" : "Pin to the top (this browser only)"}
             onClick={ctl.pin}
           >
-            <Icon.Pin aria-hidden="true" />
+            <Icon.Pin aria-hidden="true" width={14} height={14} />
           </button>
           {canEnd ? (
             <button

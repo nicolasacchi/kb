@@ -31,7 +31,17 @@ const NEEDS_LABEL: Record<NeedsView["kind"], string> = {
   waiting: "Waiting for you",
 };
 
-function Head({ title, fresh, id }: { title: string; fresh: string; id: string }): ReactElement {
+function Head({
+  title,
+  fresh,
+  id,
+  action,
+}: {
+  title: string;
+  fresh: string;
+  id: string;
+  action?: ReactElement | null;
+}): ReactElement {
   return (
     <header className="kb-nowrail__sechead">
       <h3 className="kb-nowrail__h">{title}</h3>
@@ -40,6 +50,7 @@ function Head({ title, fresh, id }: { title: string; fresh: string; id: string }
           {fresh}
         </span>
       ) : null}
+      {action ?? null}
     </header>
   );
 }
@@ -118,11 +129,6 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
             {s.open.length} open {s.open.length === 1 ? "ask" : "asks"} for you.
             {onOpenBoard ? null : " Open the Board tab to answer."}
           </p>
-          {onOpenBoard ? (
-            <button type="button" className="kb-nowrail__sib" data-testid="now-open-board" onClick={onOpenBoard}>
-              Open in Board
-            </button>
-          ) : null}
           <ul className="kb-nowrail__list" role="list">
             {s.open.map((c) => (
               <li key={c.seq} data-testid="now-ask">
@@ -229,7 +235,19 @@ export function NowRail(): ReactElement {
           <NowQueueSeam key="queue" />
         ) : (
           <section key={s.id} className="kb-nowrail__section" data-testid={`now-sec-${s.id}`} aria-label={s.title}>
-            <Head id={s.id} title={s.title} fresh={s.fresh} />
+            <Head
+              id={s.id}
+              title={s.title}
+              fresh={s.fresh}
+              action={
+                // VIS2: the door to the Board is a quiet link on the section's header row.
+                s.id === "asks" && s.open.length > 0 && selectTab ? (
+                  <button type="button" className="kb-nowrail__link" data-testid="now-open-board" onClick={() => selectTab("board")}>
+                    Open in Board
+                  </button>
+                ) : null
+              }
+            />
             <Body s={s} onOpen={open} onOpenBoard={selectTab ? () => selectTab("board") : undefined} />
           </section>
         ),
