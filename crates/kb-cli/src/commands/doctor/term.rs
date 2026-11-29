@@ -879,10 +879,10 @@ mod tests {
     #[test]
     fn live_rows_parse_ignores_capture_rows_and_null_status() {
         let body = br#"{"sessions":[
-            {"source":"hook","status":{"model":"m"}},
-            {"source":"hook","status":null},
-            {"source":"hook"},
-            {"source":"capture"}]}"#;
+            {"source":"hook","state":"working","status":{"model":"m"}},
+            {"source":"hook","state":"waiting","status":null},
+            {"source":"hook","state":"cold"},
+            {"source":"capture","state":"working"}]}"#;
         assert_eq!(
             parse_live_rows(body),
             LiveProbe::Rows {
