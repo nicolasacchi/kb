@@ -44,7 +44,7 @@ const MAX_DEFAULT: usize = 200;
 
 /// Every code the validator can emit (the golden must cover each one).
 #[cfg(test)]
-const ALL_CODES: [&str; 19] = [
+const ALL_CODES: [&str; 22] = [
     "bad-type",
     "missing-field",
     "bad-schema",
@@ -64,6 +64,9 @@ const ALL_CODES: [&str; 19] = [
     "bad-arg",
     "bad-placeholder",
     "bad-key",
+    "bad-source",
+    "bad-date",
+    "conflicting-provenance",
 ];
 
 fn push(out: &mut Vec<CmdError>, code: &'static str, path: &str) {
@@ -478,6 +481,15 @@ fn item(v: &Value, path: &str, seen_items: &mut HashSet<String>, out: &mut Vec<C
         }
     }
 
+    // verified (CATVERIFY): where a shipped entry was checked.
+    let vpath = seg(path, "verified");
+    if let Some(v) = it.get("verified") {
+        verified(v, &vpath, out);
+        if v.is_object() && it.get("unverified") == Some(&Value::Bool(true)) {
+            push(out, "conflicting-provenance", &vpath);
+        }
+    }
+
     unknown_fields(
         it,
         &[
@@ -490,10 +502,84 @@ fn item(v: &Value, path: &str, seen_items: &mut HashSet<String>, out: &mut Vec<C
             "args",
             "keys",
             "unverified",
+            "verified",
         ],
         path,
         out,
     );
+}
+
+/// The closed provenance source kinds.
+const SOURCES: [&str; 4] = ["docs", "changelog", "help", "source"];
+const MAX_REF: usize = 120;
+
+/// `YYYY-MM-DD` naming a real calendar day (1000..=9999).
+fn valid_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    if !(digits(0..4) && digits(5..7) && digits(8..10)) {
+        return false;
+    }
+    let y: u32 = s[0..4].parse().unwrap_or(0);
+    let m: u32 = s[5..7].parse().unwrap_or(0);
+    let d: u32 = s[8..10].parse().unwrap_or(0);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let dim = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return false,
+    };
+    y >= 1000 && (1..=dim).contains(&d)
+}
+
+fn verified(v: &Value, path: &str, out: &mut Vec<CmdError>) {
+    let Some(o) = v.as_object() else {
+        push(out, "bad-type", path);
+        return;
+    };
+    let spath = seg(path, "source");
+    match o.get("source") {
+        None => push(out, "missing-field", &spath),
+        Some(Value::String(s)) => {
+            if !SOURCES.contains(&s.as_str()) {
+                push(out, "bad-source", &spath);
+            }
+        }
+        Some(_) => push(out, "bad-type", &spath),
+    }
+    let dpath = seg(path, "date");
+    match o.get("date") {
+        None => push(out, "missing-field", &dpath),
+        Some(Value::String(s)) => {
+            if !valid_date(s) {
+                push(out, "bad-date", &dpath);
+            }
+        }
+        Some(_) => push(out, "bad-type", &dpath),
+    }
+    let rpath = seg(path, "ref");
+    match o.get("ref") {
+        None => {}
+        Some(Value::String(s)) => {
+            if s.chars().count() > MAX_REF {
+                push(out, "too-long", &rpath);
+            } else if !s.starts_with("https://") {
+                push(out, "bad-source", &rpath);
+            }
+        }
+        Some(_) => push(out, "bad-type", &rpath),
+    }
+    unknown_fields(o, &["source", "date", "ref"], path, out);
 }
 
 fn arg(
@@ -615,28 +701,36 @@ mod tests {
     }
 
     #[test]
-    fn shipped_defaults_flag_everything_unverified_but_the_extension_commands() {
+    fn shipped_defaults_carry_provenance() {
         let doc: Value = serde_json::from_str(DEFAULTS).unwrap();
-        let verified = ["kb-context", "kb-desk", "kb-slate", "kb-distill"];
-        for name in verified {
+        // The omp extension commands are registered by the kb-memory hook itself.
+        for name in ["kb-context", "kb-desk", "kb-slate", "kb-distill"] {
             assert!(
                 OMP_HOOK.contains(&format!("cmd(\"{name}\"")),
                 "{name} missing in the omp hook"
             );
         }
+        let mut seen = 0;
         for (_, h) in doc["harnesses"].as_object().unwrap() {
             for g in h["groups"].as_array().unwrap() {
                 for it in g["items"].as_array().unwrap() {
                     let id = it["id"].as_str().unwrap();
                     let kind = it["kind"].as_str().unwrap();
+                    if kind == "reply" {
+                        continue;
+                    }
+                    seen += 1;
                     let flagged = it["unverified"] == json!(true);
-                    if kind == "command" || kind == "chord" {
-                        let is_verified = kind == "command" && verified.contains(&id);
-                        assert_eq!(flagged, !is_verified, "{id}");
+                    let has = it.get("verified").is_some();
+                    assert!(flagged ^ has, "{id}: exactly one of verified / unverified");
+                    if has {
+                        assert!(SOURCES.contains(&it["verified"]["source"].as_str().unwrap()));
+                        assert!(valid_date(it["verified"]["date"].as_str().unwrap()), "{id}");
                     }
                 }
             }
         }
+        assert!(seen > 0);
     }
 
     #[test]

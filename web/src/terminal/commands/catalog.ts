@@ -59,7 +59,28 @@ function toEff(item: OvItem, origin: Origin): EffItem {
   if (item.args !== undefined) out.args = item.args.map((a) => ({ ...a }));
   if (item.keys !== undefined) out.keys = [...item.keys];
   if (item.unverified !== undefined) out.unverified = item.unverified;
+  if (item.verified !== undefined) out.verified = { ...item.verified };
   return out;
+}
+
+const SOURCE_WORDS: Record<string, string> = {
+  docs: "the official documentation",
+  changelog: "the official changelog",
+  help: "the binary's --help output",
+  source: "the public source",
+};
+
+/**
+ * The quiet one-line provenance of a catalogue entry (row `title`), or undefined
+ * for an entry that records neither (a user overlay entry). Never a badge.
+ */
+export function provenanceCaption(item: EffItem): string | undefined {
+  if (item.verified !== undefined) {
+    const via = SOURCE_WORDS[item.verified.source] ?? item.verified.source;
+    return `Checked against ${via} on ${item.verified.date}`;
+  }
+  if (item.unverified === true) return "Not checked against the harness's documentation";
+  return undefined;
 }
 
 /** The effective catalogue: the server's merge rule (see command_store.rs `merge`). */
