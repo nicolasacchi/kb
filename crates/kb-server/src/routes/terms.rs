@@ -591,12 +591,14 @@ pub async fn list(
                 }
                 None => data,
             };
-            no_store(axum::Json(TermsList {
+            no_store(
+                axum::Json(TermsList {
                     terms,
                     max_terms: facts.map(|(_, c)| c),
                     live_count: facts.map(|(l, _)| l),
                 })
-                .into_response())
+                .into_response(),
+            )
         }
         Ok(RunnerReply::Err { code, message }) => runner_err(&code, &message),
     }
