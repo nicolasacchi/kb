@@ -1,7 +1,9 @@
 //! `kb doctor --hooks` status-lane rows: are the two HOST-side pieces the
 //! terminal status chips depend on installed, current, and feeding the
-//! daemon? Pure diagnosis. Nothing here writes a file, spawns a process or
-//! executes an artifact; the fix is printed text for the operator.
+//! daemon? Pure diagnosis. Nothing here writes a file or executes an
+//! artifact; the only process spawned is `git rev-parse` (via
+//! `super::git_toplevel`, in `find_reference_hooks`) to locate the checkout.
+//! The fix is printed text for the operator.
 //!
 //! * claude: the `statusLine` wrapper `kb-status-tee.sh` (settings are edited
 //!   by hand; only `statusLine.command` is ever read from settings.json, and
@@ -12,8 +14,11 @@
 //! The reference copy is read from DISK (`<checkout>/plugins/kb-memory/hooks`),
 //! never embedded: `plugins/` is in `.dockerignore`.
 //!
-//! The absent-harness case is a SKIP, not a WARN: this check set has no INFO
-//! level and `--strict` never trips on SKIP.
+//! The absent-harness AND the never-opted-in case (the harness dir exists but
+//! the tee / extension was never installed; both are opt-in steps) are a SKIP
+//! carrying the fix hint, not a WARN: this check set has no INFO level and
+//! `--strict` never trips on SKIP. WARN is for an installed-but-broken
+//! artifact (missing tee path, stale copy, dangling symlink).
 
 use super::{CheckStatus, HookCheck};
 use std::io::Read;
@@ -30,6 +35,9 @@ const READ_CAP: u64 = 4 * 1024 * 1024;
 #[derive(Debug, Clone, Default)]
 pub(super) struct StatusLaneEnv {
     pub home: Option<PathBuf>,
+    /// Claude Code's config dir: `$CLAUDE_CONFIG_DIR` (documented by Claude
+    /// Code as the override for `~/.claude`), else `<home>/.claude`.
+    pub claude_dir: Option<PathBuf>,
     pub omp_agent_dir: Option<PathBuf>,
     /// `<checkout>/plugins/kb-memory/hooks`, when a checkout was found.
     pub reference_hooks_dir: Option<PathBuf>,
@@ -43,11 +51,14 @@ impl StatusLaneEnv {
                 .map(PathBuf::from)
         }
         let home = var("HOME");
+        let claude_dir =
+            var("CLAUDE_CONFIG_DIR").or_else(|| home.as_ref().map(|h| h.join(".claude")));
         let omp_agent_dir = var("PI_CODING_AGENT_DIR")
             .or_else(|| var("OMP_AGENT_DIR"))
             .or_else(|| home.as_ref().map(|h| h.join(".omp").join("agent")));
         Self {
             home,
+            claude_dir,
             omp_agent_dir,
             reference_hooks_dir: find_reference_hooks(repo),
         }
@@ -71,8 +82,16 @@ fn find_reference_hooks(repo: &Path) -> Option<PathBuf> {
 /// What `GET /api/sessions/live-status?harness=<h>` said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LiveProbe {
+    /// Transport failure (connect/timeout/body read).
     Unreachable,
-    Rows { total: usize, with_status: usize },
+    /// The daemon answered with a non-2xx status.
+    Refused(u16),
+    /// A 2xx answer whose body is not the live-status shape.
+    Malformed,
+    Rows {
+        total: usize,
+        with_status: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -87,6 +106,16 @@ struct LiveRowLite {
     status: Option<serde_json::Value>,
     #[serde(default)]
     source: Option<String>,
+    /// `LiveState` wire value (snake_case). A missing or unknown value is
+    /// not counted.
+    #[serde(default)]
+    state: Option<String>,
+}
+
+/// The four states of a session that is still running; `finished` and
+/// `presumed_ended` rows are history, not live sessions.
+fn is_live_state(state: Option<&str>) -> bool {
+    matches!(state, Some("working" | "stalled" | "waiting" | "cold"))
 }
 
 #[derive(serde::Deserialize)]
@@ -95,8 +124,9 @@ struct LiveStatusLite {
     sessions: Vec<LiveRowLite>,
 }
 
-/// Counts only registry-fed rows: a Tier-0 row rebuilt from a landed capture
-/// (`source: "capture"`) is not a live session.
+/// Counts only registry-fed rows in a live state: a Tier-0 row rebuilt from a
+/// landed capture (`source: "capture"`) and a `finished`/`presumed_ended` row
+/// are not live sessions.
 fn parse_live_rows(body: &[u8]) -> LiveProbe {
     match serde_json::from_slice::<LiveStatusLite>(body) {
         Ok(l) => {
@@ -104,6 +134,7 @@ fn parse_live_rows(body: &[u8]) -> LiveProbe {
                 .sessions
                 .iter()
                 .filter(|r| r.source.as_deref() != Some("capture"))
+                .filter(|r| is_live_state(r.state.as_deref()))
                 .collect();
             LiveProbe::Rows {
                 total: live.len(),
@@ -113,7 +144,7 @@ fn parse_live_rows(body: &[u8]) -> LiveProbe {
                     .count(),
             }
         }
-        Err(_) => LiveProbe::Unreachable,
+        Err(_) => LiveProbe::Malformed,
     }
 }
 
@@ -126,9 +157,9 @@ pub(super) async fn probe_harness(
     let Ok(resp) = client.get(&url).send().await else {
         return LiveProbe::Unreachable;
     };
-    let Ok(resp) = resp.error_for_status() else {
-        return LiveProbe::Unreachable;
-    };
+    if !resp.status().is_success() {
+        return LiveProbe::Refused(resp.status().as_u16());
+    }
     match resp.bytes().await {
         Ok(b) => parse_live_rows(&b),
         Err(_) => LiveProbe::Unreachable,
@@ -240,20 +271,64 @@ fn status_line_command(settings: &serde_json::Value) -> Option<&str> {
     settings.get("statusLine")?.get("command")?.as_str()
 }
 
-/// The token naming the tee. Surrounding quotes are stripped; nothing else
-/// from the command is ever surfaced.
-fn tee_token(cmd: &str) -> Option<&str> {
-    cmd.split_whitespace()
-        .find(|t| t.contains(TEE_NAME))
-        .map(|t| t.trim_matches(|c| c == '"' || c == '\''))
+/// The tee named by a `statusLine.command`: the raw token (surrounding quotes
+/// stripped; nothing else from the command is ever surfaced) and whether it
+/// is the script argument of an interpreter (`bash`, `sh`, `zsh`, `env`),
+/// in which case the file need not carry an exec bit.
+#[derive(Debug, PartialEq, Eq)]
+struct TeeRef<'a> {
+    raw: &'a str,
+    via_interpreter: bool,
+}
+
+fn tee_token(cmd: &str) -> Option<TeeRef<'_>> {
+    let toks: Vec<&str> = cmd.split_whitespace().collect();
+    let i = toks.iter().position(|t| t.contains(TEE_NAME))?;
+    let via_interpreter = i > 0
+        && matches!(
+            toks[i - 1]
+                .trim_matches(|c| c == '"' || c == '\'')
+                .rsplit('/')
+                .next(),
+            Some("bash" | "sh" | "zsh" | "env")
+        );
+    Some(TeeRef {
+        raw: toks[i].trim_matches(|c| c == '"' || c == '\''),
+        via_interpreter,
+    })
+}
+
+/// Expands a leading `~`, `~/`, `$HOME` or `${HOME}` against `home` (no other
+/// variable is ever expanded). `None` when the result is not a plain absolute
+/// path: relative, or still carrying `$`, a backtick or a glob character.
+fn resolve_tee_path(raw: &str, home: &Path) -> Option<PathBuf> {
+    let rest = if raw == "~" {
+        Some("")
+    } else {
+        raw.strip_prefix("~/")
+            .or_else(|| raw.strip_prefix("${HOME}"))
+            .or_else(|| raw.strip_prefix("$HOME"))
+    };
+    let expanded = match rest {
+        Some(r) => format!(
+            "{}/{}",
+            home.display().to_string().trim_end_matches('/'),
+            r.trim_start_matches('/')
+        ),
+        None => raw.to_string(),
+    };
+    if expanded.contains(['$', '`', '*', '?', '[', '{', '(', ';', '|', '&']) {
+        return None;
+    }
+    let p = PathBuf::from(expanded);
+    p.is_absolute().then_some(p)
 }
 
 pub(super) fn claude_row(env: &StatusLaneEnv) -> (HookCheck, bool) {
     const ID: &str = "status-tee-claude";
-    let Some(home) = &env.home else {
+    let (Some(home), Some(claude_dir)) = (&env.home, &env.claude_dir) else {
         return (HookCheck::skip(ID, "cannot resolve home"), false);
     };
-    let claude_dir = home.join(".claude");
     if !claude_dir.is_dir() {
         return (
             HookCheck::skip(ID, "claude not installed on this host"),
@@ -267,31 +342,45 @@ pub(super) fn claude_row(env: &StatusLaneEnv) -> (HookCheck, bool) {
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
     let Some(settings) = parsed else {
         return (
-            HookCheck::warn(
+            HookCheck::skip(
                 ID,
-                "~/.claude/settings.json is missing or unparseable; statusLine is not wrapped by the tee",
+                "~/.claude/settings.json is missing or unparseable; statusLine is not wrapped by the tee \
+                 (opt-in: not installed)",
             )
             .with_fix(fix),
             true,
         );
     };
-    let Some(tee) = status_line_command(&settings).and_then(tee_token) else {
+    let Some(tee_ref) = status_line_command(&settings).and_then(tee_token) else {
         return (
-            HookCheck::warn(ID, "statusLine is not wrapped by the tee").with_fix(fix),
+            HookCheck::skip(
+                ID,
+                "statusLine is not wrapped by the tee (opt-in: not installed)",
+            )
+            .with_fix(fix),
             true,
         );
     };
-    let tee = PathBuf::from(tee);
-    if !is_executable(&tee) {
+    let Some(tee) = resolve_tee_path(tee_ref.raw, home) else {
         return (
-            HookCheck::warn(
-                ID,
-                format!(
-                    "wrapped tee path {} is missing or not executable",
-                    tee.display()
-                ),
-            )
-            .with_fix(fix),
+            HookCheck::skip(ID, "tee path not a plain path; not checked"),
+            true,
+        );
+    };
+    let usable = if tee_ref.via_interpreter {
+        tee.is_file()
+    } else {
+        is_executable(&tee)
+    };
+    if !usable {
+        let need = if tee_ref.via_interpreter {
+            "missing or not a file"
+        } else {
+            "missing or not executable"
+        };
+        return (
+            HookCheck::warn(ID, format!("wrapped tee path {} is {need}", tee.display()))
+                .with_fix(fix),
             true,
         );
     }
@@ -336,7 +425,14 @@ pub(super) fn omp_row(env: &StatusLaneEnv) -> (HookCheck, bool) {
         } else {
             "omp extension is not installed"
         };
-        return (HookCheck::warn(ID, what).with_fix(fix), true);
+        // A dangling symlink is a broken install (WARN); no file at all is
+        // the never-opted-in case (SKIP, same fix hint).
+        let row = if is_link {
+            HookCheck::warn(ID, what)
+        } else {
+            HookCheck::skip(ID, format!("{what} (opt-in)"))
+        };
+        return (row.with_fix(fix), true);
     }
     let reference = env
         .reference_hooks_dir
@@ -364,6 +460,14 @@ pub(super) fn decide_samples(
         LiveProbe::Unreachable => HookCheck::skip(
             id,
             "kb daemon unreachable - not checkable (GET /api/sessions/live-status)",
+        ),
+        LiveProbe::Refused(code) => HookCheck::skip(
+            id,
+            format!("daemon answered {code} - not checkable (GET /api/sessions/live-status)"),
+        ),
+        LiveProbe::Malformed => HookCheck::skip(
+            id,
+            "daemon answer was not the live-status shape - not checkable (GET /api/sessions/live-status)",
         ),
         LiveProbe::Rows { total: 0, .. } => {
             HookCheck::skip(id, format!("no live {harness} session to sample"))
@@ -431,6 +535,7 @@ mod tests {
         write_exec(&hooks.join(TEE_NAME), REF_TEE);
         fs::write(hooks.join(EXT_SRC_NAME), REF_EXT).unwrap();
         let env = StatusLaneEnv {
+            claude_dir: Some(home.join(".claude")),
             omp_agent_dir: Some(home.join(".omp/agent")),
             home: Some(home),
             reference_hooks_dir: with_ref.then(|| hooks.clone()),
@@ -486,7 +591,7 @@ mod tests {
             CCase(
                 "settings missing",
                 |f| fs::create_dir_all(f.env.home.as_ref().unwrap().join(".claude")).unwrap(),
-                CheckStatus::Warn,
+                CheckStatus::Skip,
                 Some(TEE_NAME),
                 "missing or unparseable",
             ),
@@ -498,14 +603,14 @@ mod tests {
                         r#"{"statusLine":{"type":"command","command":"echo hi"}}"#,
                     )
                 },
-                CheckStatus::Warn,
+                CheckStatus::Skip,
                 Some(TEE_NAME),
                 "not wrapped",
             ),
             CCase(
                 "command is not a string",
                 |f| settings(f, r#"{"statusLine":{"command":["a","b"]}}"#),
-                CheckStatus::Warn,
+                CheckStatus::Skip,
                 Some(TEE_NAME),
                 "not wrapped",
             ),
@@ -581,7 +686,7 @@ mod tests {
         assert!(row.detail.contains("no kb plugin checkout found"));
         settings(&f, r#"{"statusLine":{"command":"echo hi"}}"#);
         let (row, _) = claude_row(&f.env);
-        assert_eq!(row.status, CheckStatus::Warn);
+        assert_eq!(row.status, CheckStatus::Skip);
         assert!(row.fix.unwrap().contains("README.md"));
     }
 
@@ -594,7 +699,7 @@ mod tests {
                 |f| {
                     ext_dir(f);
                 },
-                CheckStatus::Warn,
+                CheckStatus::Skip,
                 "not installed",
             ),
             OCase(
@@ -643,7 +748,7 @@ mod tests {
             assert_eq!(row.id, "status-ext-omp", "{name}");
             assert_eq!(row.status, want, "{name}: {}", row.detail);
             assert!(row.detail.contains(detail), "{name}: {}", row.detail);
-            if want == CheckStatus::Warn {
+            if want == CheckStatus::Warn || detail == "not installed" && name != "absent" {
                 let fix = row.fix.unwrap();
                 assert!(
                     fix.contains(&f.hooks.join(INSTALL_OMP_NAME).display().to_string()),
@@ -702,7 +807,7 @@ mod tests {
             &format!("{{\"statusLine\":{{\"command\":\"run --token {CANARY}\"}}}}"),
         );
         let rows = status_lane_checks(&env, &live);
-        assert_eq!(rows[0].status, CheckStatus::Warn);
+        assert_eq!(rows[0].status, CheckStatus::Skip);
         for r in &rows {
             assert!(!r.detail.contains(CANARY));
             assert!(!r.fix.clone().unwrap_or_default().contains(CANARY));
@@ -729,6 +834,16 @@ mod tests {
         let g = fx(true);
         let rows = status_lane_checks(&g.env, &live);
         assert!(rows.iter().all(|r| r.status == CheckStatus::Skip));
+        assert_eq!(super::super::strict_exit_code(&rows, true), 0);
+        // harness dirs present but never opted in: SKIP, strict stays 0
+        let n = fx(true);
+        fs::create_dir_all(n.env.home.as_ref().unwrap().join(".claude")).unwrap();
+        ext_dir(&n);
+        let rows = status_lane_checks(&n.env, &live);
+        assert!(
+            rows.iter().all(|r| r.status == CheckStatus::Skip),
+            "{rows:?}"
+        );
         assert_eq!(super::super::strict_exit_code(&rows, true), 0);
         // not checkable (no reference)
         let h = fx(false);
@@ -775,6 +890,136 @@ mod tests {
                 with_status: 1
             }
         );
-        assert_eq!(parse_live_rows(b"not json"), LiveProbe::Unreachable);
+        assert_eq!(parse_live_rows(b"not json"), LiveProbe::Malformed);
+    }
+
+    #[test]
+    fn live_rows_count_only_live_states() {
+        let row =
+            |state: &str| format!(r#"{{"source":"hook","state":"{state}","status":{{"m":1}}}}"#);
+        let all = [
+            "working",
+            "stalled",
+            "waiting",
+            "cold",
+            "finished",
+            "presumed_ended",
+        ];
+        let body = format!(
+            r#"{{"sessions":[{}, {{"source":"hook","status":{{"m":1}}}}, {{"source":"hook","state":"bogus","status":{{"m":1}}}}]}}"#,
+            all.iter().map(|s| row(s)).collect::<Vec<_>>().join(",")
+        );
+        assert_eq!(
+            parse_live_rows(body.as_bytes()),
+            LiveProbe::Rows {
+                total: 4,
+                with_status: 4
+            }
+        );
+        // Only finished rows: nothing live to sample.
+        let body = format!(
+            r#"{{"sessions":[{},{}]}}"#,
+            row("finished"),
+            row("presumed_ended")
+        );
+        assert_eq!(
+            parse_live_rows(body.as_bytes()),
+            LiveProbe::Rows {
+                total: 0,
+                with_status: 0
+            }
+        );
+    }
+
+    #[test]
+    fn refused_and_malformed_probes_say_what_happened() {
+        let r = decide_samples("claude", true, true, LiveProbe::Refused(401));
+        assert_eq!(r.status, CheckStatus::Skip);
+        assert!(r.detail.contains("daemon answered 401"), "{}", r.detail);
+        assert!(!r.detail.contains("unreachable"));
+        let m = decide_samples("omp", true, true, LiveProbe::Malformed);
+        assert_eq!(m.status, CheckStatus::Skip);
+        assert!(
+            m.detail.contains("not the live-status shape"),
+            "{}",
+            m.detail
+        );
+    }
+
+    #[test]
+    fn tee_token_and_path_resolution() {
+        let t = tee_token("bash /x/kb-status-tee.sh -- echo hi").unwrap();
+        assert_eq!(t.raw, "/x/kb-status-tee.sh");
+        assert!(t.via_interpreter);
+        let t = tee_token("\"/x/kb-status-tee.sh\" -- echo").unwrap();
+        assert!(!t.via_interpreter);
+        assert_eq!(t.raw, "/x/kb-status-tee.sh");
+        assert!(tee_token("echo hi").is_none());
+        let home = Path::new("/h");
+        let r = |s| resolve_tee_path(s, home);
+        assert_eq!(
+            r("~/a/kb-status-tee.sh"),
+            Some(PathBuf::from("/h/a/kb-status-tee.sh"))
+        );
+        assert_eq!(r("$HOME/a"), Some(PathBuf::from("/h/a")));
+        assert_eq!(r("${HOME}/a"), Some(PathBuf::from("/h/a")));
+        assert_eq!(r("/abs/a"), Some(PathBuf::from("/abs/a")));
+        assert_eq!(r("rel/a"), None);
+        assert_eq!(r("$OTHER/a"), None);
+        assert_eq!(r("/a/$(x)/b"), None);
+        assert_eq!(r("/a/*/b"), None);
+    }
+
+    #[test]
+    fn claude_tee_forms_resolve_like_the_harness_would() {
+        // `~` and `$HOME` forms point at a real tee: no WARN.
+        for form in ["~", "$HOME", "${HOME}"] {
+            let f = fx(true);
+            let home = f.env.home.clone().unwrap();
+            let p = home.join("bin").join(TEE_NAME);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            write_exec(&p, REF_TEE);
+            let cmd = format!("{form}/bin/{TEE_NAME} -- echo hi");
+            settings(&f, &format!(r#"{{"statusLine":{{"command":"{cmd}"}}}}"#));
+            let (row, _) = claude_row(&f.env);
+            assert_eq!(row.status, CheckStatus::Pass, "{form}: {}", row.detail);
+        }
+        // Interpreter prefix: a non-executable file is fine.
+        let f = fx(true);
+        let p = f._t.path().join("cache").join(TEE_NAME);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, REF_TEE).unwrap();
+        settings(
+            &f,
+            &format!(
+                r#"{{"statusLine":{{"command":"bash {} -- echo hi"}}}}"#,
+                p.display()
+            ),
+        );
+        let (row, _) = claude_row(&f.env);
+        assert_eq!(row.status, CheckStatus::Pass, "{}", row.detail);
+        // The same non-executable file without an interpreter is a WARN.
+        settings(&f, &wrap(&p));
+        let (row, _) = claude_row(&f.env);
+        assert_eq!(row.status, CheckStatus::Warn, "{}", row.detail);
+        // An unresolvable path is a SKIP, never a WARN.
+        for cmd in ["rel/kb-status-tee.sh -- x", "$OTHER/kb-status-tee.sh -- x"] {
+            settings(&f, &format!(r#"{{"statusLine":{{"command":"{cmd}"}}}}"#));
+            let (row, _) = claude_row(&f.env);
+            assert_eq!(row.status, CheckStatus::Skip, "{cmd}");
+            assert!(row.detail.contains("not a plain path"), "{}", row.detail);
+        }
+    }
+
+    #[test]
+    fn claude_config_dir_override_locates_settings() {
+        let mut f = fx(true);
+        let alt = f._t.path().join("alt-claude");
+        fs::create_dir_all(&alt).unwrap();
+        fs::write(alt.join("settings.json"), wrap(&f.hooks.join(TEE_NAME))).unwrap();
+        f.env.claude_dir = Some(alt);
+        let (row, present) = claude_row(&f.env);
+        assert!(present);
+        assert_eq!(row.status, CheckStatus::Pass, "{}", row.detail);
     }
 }
