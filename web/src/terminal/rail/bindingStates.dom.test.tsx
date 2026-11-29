@@ -306,6 +306,7 @@ describe("a presumed session id never reaches a write", () => {
     world.sessions[GUESS] = "s2";
     mount("queue", PRESUMED);
     const input = await screen.findByTestId("queue-input");
+    await screen.findByText("No saved prompts");
     fireEvent.change(input, { target: { value: "saved" } });
     fireEvent.click(screen.getByTestId("queue-add"));
     await waitFor(() => expect(screen.getAllByTestId("queue-item")).toHaveLength(1));
