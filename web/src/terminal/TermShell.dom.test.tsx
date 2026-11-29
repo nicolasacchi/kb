@@ -73,7 +73,8 @@ describe("TermShell desktop rail", () => {
   it("has seven tabs with the placeholder panel and roving arrow keys", () => {
     render(shell());
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual([
+    // VIS2: icon-only tabs keep their name through aria-label; only the selected one shows its label.
+    expect(tabs.map((t) => t.getAttribute("aria-label") ?? t.textContent)).toEqual([
       "Now",
       "Conversation",
       "Changes",
@@ -82,6 +83,11 @@ describe("TermShell desktop rail", () => {
       "Board",
       "Commands",
     ]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["", "Conversation", "", "", "", "", ""]);
+    expect(tabs.map((t) => t.getAttribute("title"))).toEqual(["Now", "Conversation", "Changes", "Files", "Knowledge", "Board", "Commands"]);
+    expect(tabs.every((t) => t.querySelector("svg") !== null)).toBe(true);
+    expect(tabs[1].getAttribute("aria-label")).toBeNull();
+    expect(tabs[0].getAttribute("aria-label")).toBe("Now");
     expect(screen.getByRole("tablist")).toBeTruthy();
     expect(screen.getByTestId("rail-placeholder-conversation").textContent).toBe("Coming soon");
     expect(tabs.map((t) => t.getAttribute("tabindex"))).toEqual(["-1", "0", "-1", "-1", "-1", "-1", "-1"]);
@@ -130,6 +136,43 @@ describe("TermShell desktop rail", () => {
     expect(screen.getByTestId("real-board")).toBeTruthy();
     expect(screen.getByTestId("term-tab-board").getAttribute("aria-selected")).toBe("true");
     expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("board");
+  });
+
+  it("scrolls the selected tab into view (nearest) when the active tab changes, and not otherwise", () => {
+    const calls: Element[] = [];
+    const args: unknown[] = [];
+    // jsdom has no scrollIntoView: define it, and DELETE it afterwards (never leave an own undefined).
+    const had = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollIntoView");
+    const orig = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, a?: boolean | ScrollIntoViewOptions) {
+      calls.push(this);
+      args.push(a);
+    };
+    try {
+      function Opener() {
+        const { selectTab } = useTermRail();
+        return (
+          <button type="button" data-testid="open-board" onClick={() => selectTab?.("board")}>
+            go
+          </button>
+        );
+      }
+      registerRailTab({ id: "now", label: "Now", node: <Opener /> });
+      registerRailTab({ id: "board", label: "Board", node: <div /> });
+      window.localStorage.setItem(RAIL_TAB_KEY, "now");
+      const { rerender } = render(shell());
+      const mounted = calls.length;
+      fireEvent.click(screen.getByTestId("open-board"));
+      expect(calls.length).toBe(mounted + 1);
+      expect(calls[calls.length - 1]).toBe(screen.getByTestId("term-tab-board"));
+      expect(args[args.length - 1]).toEqual({ inline: "nearest", block: "nearest" });
+      // An unchanged active tab does not scroll again.
+      rerender(shell());
+      expect(calls.length).toBe(mounted + 1);
+    } finally {
+      if (had) Element.prototype.scrollIntoView = orig;
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
   });
 
   it("a registered tab replaces its placeholder", () => {

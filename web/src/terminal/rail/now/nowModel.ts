@@ -69,7 +69,12 @@ export interface StatsView {
   available: boolean;
   reason: string | null;
   rows: StatRow[];
+  /** BINDFIX: the session is live-only (no capture yet): the figures appear after the first capture. */
+  pending?: true;
 }
+
+/** The one wording for a figure that needs a capture the session does not have yet. */
+export const AFTER_FIRST_CAPTURE = "Appears after the first capture";
 
 interface Base<K extends NowSectionId> {
   id: K;
@@ -80,7 +85,7 @@ export type NowSection =
   | (Base<"needs"> & { needs: NeedsView })
   | (Base<"activity"> & { activity: ActivityView })
   | (Base<"status"> & { chips: StatusChip[] })
-  | (Base<"answer"> & { text: string })
+  | (Base<"answer"> & { text: string; pending?: true })
   | (Base<"asks"> & { open: SlateBoardCard[] })
   | (Base<"siblings"> & { siblings: SiblingView[] })
   | (Base<"stats"> & { stats: StatsView })
@@ -109,6 +114,8 @@ export interface NowInput {
   termsOk?: boolean;
   live?: readonly LiveStatusRow[];
   marks?: TermMarks;
+  /** BINDFIX: `sid` is the server's cwd guess: a guessed "needs you" is never shown. */
+  presumed?: boolean;
   nowUnix: number;
 }
 
@@ -249,6 +256,7 @@ export function deriveStats(card: SessionCard | null | undefined, row: LiveStatu
     available: rows.length > 0,
     reason: lane && !lane.available ? (lane.reason ?? "unavailable") : card ? null : "loading",
     rows,
+    ...(card?.capture_pending && rows.length === 0 ? { pending: true as const } : {}),
   };
 }
 
@@ -287,7 +295,7 @@ export function buildNow(i: NowInput): NowModel {
   const out: NowSection[] = [];
   const row = i.row ?? null;
   if (linked) {
-    if (row?.blocked) {
+    if (row?.blocked && !i.presumed) {
       out.push({ id: "needs", title: "Needs you", fresh: LIVE_FRESH, needs: deriveNeeds(row, i.conv, i.nowUnix) });
     }
     const act = deriveActivity(row, i.card, i.nowUnix);
@@ -299,6 +307,8 @@ export function buildNow(i: NowInput): NowModel {
     const o = i.card?.outcome;
     if (o?.available && typeof o.last_assistant_text === "string" && o.last_assistant_text.trim() !== "") {
       out.push({ id: "answer", title: "Latest answer", fresh: CAPTURE_FRESH, text: clamp(o.last_assistant_text, ANSWER_CLAMP) });
+    } else if (i.card?.capture_pending) {
+      out.push({ id: "answer", title: "Latest answer", fresh: CAPTURE_FRESH, text: AFTER_FIRST_CAPTURE, pending: true });
     }
     if (i.asks) {
       out.push({ id: "asks", title: "Asks for you", fresh: SLATE_FRESH, open: [...i.asks] });

@@ -15,6 +15,9 @@ import { deriveAttention, transitions, type AttnEvent, type AttnRow } from "./de
 import { setMarks, __resetMarks, type TermMarks } from "./attention";
 import { eventLabel, eventTag, eventText, eventUrl } from "./notifyText";
 import { getNotifyPref } from "./notifyPref";
+import { setExtraAttention } from "../../hooks/useDocumentTitle";
+import { finishedUnseenCount } from "./attentionCount";
+import { findSwRegistration, markNotifyConstructorBroken, notifySupport } from "./notifySupport";
 
 function hidden(): boolean {
   return typeof document !== "undefined" && document.hidden === true;
@@ -37,16 +40,24 @@ export default function NotifyHost(): null {
   const navRef = useRef(navigate);
   navRef.current = navigate;
 
-  const ready = admitted && !isLoading && !isError && !liveLoading;
+  // NOTIFYWIRE: the finished-unseen count rides the tab title / app badge on top of
+  // the blocked count; leaving the app root drops it.
+  useEffect(() => () => setExtraAttention(0), []);
+
+  // `settled`: both reads delivered. A loading/errored refetch is NOT a reason to
+  // forget: only a non-admitted state resets; a failed poll keeps every mark.
+  const settled = !isLoading && !isError && !liveLoading;
   const viewed = parseHubUrl(pathname, "").id ?? legacyId(pathname);
 
   useEffect(() => {
-    if (!ready) {
+    if (!admitted) {
       prevRef.current = null;
       finishedRef.current = new Set();
       __resetMarks();
+      setExtraAttention(0);
       return;
     }
+    if (!settled) return;
     // The operator's hub labels name a terminal in toasts exactly as they do in the hub (label, else title).
     const rows: AttnRow[] = joinHub(terms, live, loadPrefs()).map((h) => ({
       termId: h.term.id,
@@ -68,7 +79,8 @@ export default function NotifyHost(): null {
     }
     for (const id of [...fin]) {
       const r = ids.get(id);
-      if (r === undefined || r.ended || (!isHidden && id === viewed)) fin.delete(id);
+      // An unbound terminal's only signal IS its dead pane, so that mark outlives it until opened.
+      if (r === undefined || (r.ended && r.sid !== null) || (!isHidden && id === viewed)) fin.delete(id);
     }
     const next: Record<string, { asks: boolean; finishedUnseen: boolean }> = {};
     for (const r of rows) {
@@ -77,6 +89,7 @@ export default function NotifyHost(): null {
       if (asks || fu) next[r.termId] = { asks, finishedUnseen: fu };
     }
     setMarks(next as TermMarks);
+    setExtraAttention(finishedUnseenCount(next as TermMarks));
     prevRef.current = rows;
 
     const wantOs = isHidden && getNotifyPref() && osGranted();
@@ -86,7 +99,7 @@ export default function NotifyHost(): null {
       toast.info(text, { label: eventLabel(e), onClick: () => navRef.current(url) });
       if (wantOs) osNotify(e, text, () => navRef.current(url));
     }
-  }, [ready, terms, live, viewed, vis]);
+  }, [admitted, settled, terms, live, viewed, vis]);
 
   return null;
 }
@@ -101,18 +114,37 @@ function osGranted(): boolean {
 }
 
 function osNotify(e: AttnEvent, body: string, go: () => void): void {
-  try {
-    const n = new Notification("kb terminal", { body, tag: eventTag(e) });
-    n.onclick = () => {
-      try {
-        window.focus();
-      } catch {
-        // ignore
-      }
-      go();
-      n.close?.();
-    };
-  } catch {
-    // a notification failure never breaks the toast path
+  const support = notifySupport();
+  if (support === "ok") {
+    try {
+      const n = new Notification("kb terminal", { body, tag: eventTag(e) });
+      n.onclick = () => {
+        try {
+          window.focus();
+        } catch {
+          // ignore
+        }
+        go();
+        n.close?.();
+      };
+    } catch {
+      // Android Chrome throws "Illegal constructor": remember it, never retry; the
+      // toast, banner and tab title still carry the event.
+      markNotifyConstructorBroken();
+    }
+    return;
+  }
+  if (support === "needs-sw") {
+    // Only a registration the app does not make today could show it; best effort.
+    void findSwRegistration().then(
+      (reg) => {
+        try {
+          void reg?.showNotification("kb terminal", { body, tag: eventTag(e) });
+        } catch {
+          // ignore
+        }
+      },
+      () => {},
+    );
   }
 }

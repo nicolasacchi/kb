@@ -11,13 +11,14 @@ import { useId, useMemo, useState, type FormEvent, type ReactElement } from "rea
 import { StateCard } from "@kb/ui/StateCard";
 import type { SlateBoardCard } from "../../../api/slateTypes";
 import SlateCard from "../../../components/slate/SlateCard";
-import { useSessionDetail } from "../../../hooks/useSessions";
 import { SPA_PROV, useSlateBoard, useSlatePost } from "../../../hooks/useSlates";
 import { toast } from "../../../lib/toast";
 import { orderCards } from "../../../lib/slateLanes";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
+import { PresumedCaption } from "../../BindingChip";
+import { useTermProject } from "../../useTermProject";
 import { useTermRail } from "../context";
-import { boardAsOf, flattenAsks, freshness, isNoSlate, isOpenAsk, ownPosts, splitAsks } from "./boardRows";
+import { boardAsOf, flattenAsks, freshness, isNoSlate, isOpenAsk, ownPostsDetailed, splitAsks } from "./boardRows";
 import "./boardRail.css";
 
 const MAX_ANSWER = 200;
@@ -101,8 +102,10 @@ function Section({
 
 export function BoardRail(): ReactElement {
   const { sid, harness } = useTermRail();
-  const { detail, loading: detailLoading } = useSessionDetail(sid ?? null);
-  const slug = detail?.project_slug ?? "";
+  // BINDFIX: the project is the session card's (verified) or the terminal's own cwd (nothing
+  // bound, no capture yet, or a presumed binding): never the hinted session's detail.
+  const tp = useTermProject();
+  const slug = tp.project ?? "";
   const { board, loading, error } = useSlateBoard(slug);
   const phone = usePhonePanel();
   const [answering, setAnswering] = useState<number | null>(null);
@@ -118,20 +121,29 @@ export function BoardRail(): ReactElement {
 
   const groups = useMemo(() => splitAsks(board?.sections.ask ?? []), [board]);
   const asks = useMemo(() => flattenAsks(groups), [groups]);
-  const own = useMemo(() => (board ? ownPosts(board, sid, harness) : []), [board, sid, harness]);
+  // This session's posts need a captured session: none is read for S0 (no sid) or S1 (no capture yet).
+  const showOwn = tp.state === "captured" && !tp.failed;
+  const own = useMemo(() => (board && showOwn ? ownPostsDetailed(board, sid, harness) : []), [board, sid, harness, showOwn]);
 
   const wrap = (child: ReactElement): ReactElement => (
     <div className="kb-boardrail" data-testid="board-rail" data-phone={phone ? "1" : undefined}>
+      {tp.presumed ? <PresumedCaption className="kb-boardrail__none" /> : null}
       {child}
     </div>
   );
   const empty = (title: string, reason?: string): ReactElement =>
     wrap(<StateCard kind="empty" size="inline" title={title} reason={reason} />);
 
-  if (!sid) return empty("No session linked yet", "This terminal has no bound session; it links on the first harness beat.");
-  if (detailLoading) return wrap(<StateCard kind="loading" size="inline" title="Loading the session" />);
-  if (!detail) return wrap(<StateCard kind="degraded" size="inline" title="Could not load the session" reason="The board needs the session's project." />);
-  if (!slug) return empty("No slate for this project");
+  if (tp.loading) return wrap(<StateCard kind="loading" size="inline" title="Loading the session" />);
+  // A genuine failure to read a captured session keeps its degraded card; "no capture yet" is not one.
+  if (tp.failed && !tp.presumed && tp.state !== "none") {
+    return wrap(<StateCard kind="degraded" size="inline" title="Could not load the session" reason="The board needs the session's project." />);
+  }
+  if (!slug) {
+    return sid
+      ? empty("No slate for this project")
+      : empty("No session linked yet", "This terminal has no session or project folder to show a board for yet.");
+  }
   if (loading) return wrap(<StateCard kind="loading" size="inline" title="Loading the board" />);
   if (!board) {
     if (isNoSlate(error)) return empty("No slate for this project", "Nothing has been posted to it yet.");
@@ -198,13 +210,29 @@ export function BoardRail(): ReactElement {
           </li>
         ))}
       </Section>
-      <Section id="mine" title="This session's posts" cards={own}>
-        {own.map((c) => (
-          <li key={c.seq} className="kb-boardrail__item" data-testid="board-own">
-            {card(c)}
-          </li>
-        ))}
-      </Section>
+      {tp.state === "captured" ? (
+        <Section id="mine" title="This session's posts" cards={own.map((o) => o.card)}>
+          {own.map(({ card: c, exact }) => (
+            <li key={c.seq} className="kb-boardrail__item" data-testid="board-own">
+              {card(c)}
+              {exact ? null : (
+                <p className="kb-boardrail__probable" data-testid="board-own-probable">
+                  probably yours
+                </p>
+              )}
+            </li>
+          ))}
+        </Section>
+      ) : tp.state === "pending" ? (
+        <section className="kb-boardrail__section" data-testid="board-sec-mine" aria-label="This session's posts">
+          <header className="kb-boardrail__sechead">
+            <h3 className="kb-boardrail__h">This session's posts</h3>
+          </header>
+          <p className="kb-boardrail__none" data-testid="board-mine-pending">
+            Appears after the first capture
+          </p>
+        </section>
+      ) : null}
     </>,
   );
 }

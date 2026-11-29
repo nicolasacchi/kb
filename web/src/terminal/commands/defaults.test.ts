@@ -1,9 +1,9 @@
-// CMDSCHEMA — the shipped defaults validate clean, and nothing that is not
-// read from this repo's own sources claims to be verified.
+// CMDSCHEMA — the shipped defaults validate clean, and every command or chord
+// records where it was verified or says it was not.
 
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CATALOGUE } from "./defaults";
-import { validateCatalogue } from "./schema";
+import { PROVENANCE_SOURCES, validateCatalogue, validDate } from "./schema";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const nodeFs = (globalThis as any).process.getBuiltinModule("node:fs") as {
@@ -12,7 +12,7 @@ const nodeFs = (globalThis as any).process.getBuiltinModule("node:fs") as {
 const here = (rel: string): string => decodeURIComponent(new URL(rel, import.meta.url).pathname);
 
 /** The omp extension commands registered by the kb-memory plugin's hook. */
-const VERIFIED = ["kb-context", "kb-desk", "kb-slate", "kb-distill"];
+const HOOK_REGISTERED = ["kb-context", "kb-desk", "kb-slate", "kb-distill"];
 
 describe("shipped defaults", () => {
   // Twin: `shipped_defaults_validate_clean` (kb-server `terminal/commands.rs`).
@@ -24,21 +24,64 @@ describe("shipped defaults", () => {
     expect(Object.keys(DEFAULT_CATALOGUE.harnesses).sort()).toEqual(["claude", "omp"]);
   });
 
-  it("flag every command and chord unverified except the four omp extension commands", () => {
+  // Twin: `shipped_defaults_carry_provenance` (kb-server `terminal/commands.rs`).
+  it("every command and chord carries exactly one of verified / unverified", () => {
     const hook = nodeFs.readFileSync(here("../../../../plugins/kb-memory/hooks/kb-omp.ts"), "utf8");
-    for (const name of VERIFIED) expect(hook.includes(`cmd("${name}"`), name).toBe(true);
-    const seen: string[] = [];
+    for (const name of HOOK_REGISTERED) expect(hook.includes(`cmd("${name}"`), name).toBe(true);
+    let seen = 0;
     for (const [h, cat] of Object.entries(DEFAULT_CATALOGUE.harnesses)) {
       for (const g of cat.groups) {
         for (const item of g.items) {
           if (item.kind === "reply") continue;
-          const verified = h === "omp" && item.kind === "command" && VERIFIED.includes(item.id);
-          expect(item.unverified === true, `${h}/${item.id}`).toBe(!verified);
-          if (verified) seen.push(item.id);
+          seen++;
+          const flagged = item.unverified === true;
+          const has = item.verified !== undefined;
+          expect(flagged !== has, `${h}/${item.id}: exactly one of verified / unverified`).toBe(true);
         }
       }
     }
-    expect(seen.sort()).toEqual([...VERIFIED].sort());
+    expect(seen).toBeGreaterThan(0);
+  });
+
+  it("the omp extension commands are verified against the hook source", () => {
+    const omp = DEFAULT_CATALOGUE.harnesses.omp.groups.flatMap((g) => g.items);
+    for (const name of HOOK_REGISTERED) {
+      expect(omp.find((i) => i.id === name)?.verified?.source, name).toBe("source");
+    }
+  });
+
+  it("the raw defaults carry a closed source, a real past ISO date and a short https ref", () => {
+    const raw = JSON.parse(nodeFs.readFileSync(here("./defaults.json"), "utf8")) as {
+      harnesses: Record<string, { groups: { items: Record<string, unknown>[] }[] }>;
+    };
+    // One day of slack: a date written in a timezone ahead of UTC is not "future".
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    for (const [h, cat] of Object.entries(raw.harnesses)) {
+      for (const g of cat.groups) {
+        for (const item of g.items) {
+          if (item.kind === "reply") continue;
+          const v = item.verified as { source: string; date: string; ref?: string } | undefined;
+          if (v === undefined) continue;
+          const at = `${h}/${String(item.id)}`;
+          expect(PROVENANCE_SOURCES as readonly string[], at).toContain(v.source);
+          expect(validDate(v.date), at).toBe(true);
+          expect(v.date <= tomorrow, `${at}: date in the future`).toBe(true);
+          if (v.ref !== undefined) {
+            expect(v.ref.startsWith("https://"), at).toBe(true);
+            expect(v.ref.length, at).toBeLessThanOrEqual(120);
+          }
+          expect(Object.keys(v).every((k) => ["source", "date", "ref"].includes(k)), at).toBe(true);
+        }
+      }
+    }
+  });
+
+  it("an item flagged unverified that also carries verified is a conflict", () => {
+    const base = { id: "x", kind: "command", label: "/x", text: "/x" };
+    const both = { ...base, unverified: true, verified: { source: "docs", date: "2026-11-29" } };
+    const cat = (item: object) => ({ schema: "kb-term-commands/1", harnesses: { claude: { groups: [{ id: "g", label: "G", items: [item] }] } } });
+    expect(validateCatalogue(cat(both)).map((e) => e.code)).toEqual(["conflicting-provenance"]);
+    expect(validateCatalogue(cat(base))).toEqual([]); // a user overlay entry needs neither
   });
 
   it("every command is a paste (slash text goes in as a paste, never a run) with a description", () => {

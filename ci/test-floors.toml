@@ -15,7 +15,7 @@
 #   nextest 3962 run (9 skipped)        web vitest 1451     web-code vitest 3162
 
 [e2e]
-executed = 708 # kbt2 BSNAP VISFIX: witness 717 executed, floor 9 under (POLISH's margin)
+executed = 733 # kbt2 PALE2E +20, CONVPAGE +3, BINDFIX +2 (merged floors)
 
 [code-e2e]
 executed = 315
@@ -24,7 +24,7 @@ executed = 315
 executed = 5730
 
 [web-vitest]
-executed = 4190 # kbt2 POLISH (#420): witness 4196-4197 executed, suggested 4190
+executed = 4287 # kbt2 CONVPAGE: witness 4296 executed, floor 9 under
 
 [web-code-vitest]
 executed = 3570

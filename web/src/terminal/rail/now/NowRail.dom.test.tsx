@@ -118,7 +118,12 @@ describe("NowRail", () => {
       </MemoryRouter>
     );
     const { unmount } = render(<NowRail />, { wrapper: seam });
-    fireEvent.click(screen.getByTestId("now-open-board"));
+    // VIS2: the link sits on the section's header row, not in the body as a card.
+    const link = screen.getByTestId("now-open-board");
+    expect(link.closest(".kb-nowrail__sechead")).not.toBeNull();
+    expect(link.className).toBe("kb-nowrail__link");
+    expect(link.closest('[data-testid="now-sec-asks"]')?.querySelector(".kb-nowrail__sib")).toBeNull();
+    fireEvent.click(link);
     expect(selectTab).toHaveBeenCalledExactlyOnceWith("board");
     unmount();
     render(<NowRail />, { wrapper: wrap(SID) });
@@ -218,5 +223,15 @@ describe("useNowBadge", () => {
     expect(off.result.current).toBeUndefined();
     const unbound = renderHook(() => useNowBadge(), { wrapper: wrap(undefined) });
     expect(unbound.result.current).toBeUndefined();
+  });
+
+  it("BINDFIX: a presumed session never earns a badge, even while blocked", () => {
+    live.rows = [liveRow({ blocked: true })];
+    const guess = ({ children }: { children: ReactNode }) => (
+      <MemoryRouter>
+        <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: SID, presumed: true }}>{children}</TermRailContext.Provider>
+      </MemoryRouter>
+    );
+    expect(renderHook(() => useNowBadge(), { wrapper: guess }).result.current).toBeUndefined();
   });
 });

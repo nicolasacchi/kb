@@ -9,4 +9,15 @@ export type Who = { origin: Origin, harness: string, session_short: string, user
  * The rendered tag (`you`, `claude/4b7e`, `job:01M11…`) — the ONE
  * place the author string is composed, so CLI, wire and board agree.
  */
-tag: string, };
+tag: string, 
+/**
+ * The author's FULL session id, exactly as the ledger's `prov.session_id`
+ * stores it, so a reader can tell two sessions whose four-character
+ * `session_short` coincide apart. Present only when the post's own
+ * provenance carries one (human, job and older posts may not): it is
+ * never guessed, never backfilled and never written back to the ledger.
+ * An additive key, present when the post carries a session id; the
+ * digest text, author tag and ledger are unchanged (the digest `text`
+ * never reads it).
+ */
+session_id?: string, };

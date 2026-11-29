@@ -1055,10 +1055,64 @@ GET  /api/sessions/{session_id}/card        A3 — the ONE read model
                                             `reason`, never a 500);
                                             NO transcript body or raw turns
                                             ever ride the card; the
-                                            `terminal` lane is the constant
-                                            `{available: false, reason: "no
-                                            terminal runner"}` until the
-                                            kb-term track fills it. The
+                                            `terminal` lane is
+                                            `{available, admitted, term_id?,
+                                            harness?, state?, blocked?,
+                                            via?, reason?}`: filled from
+                                            the live registry's
+                                            terminal binding (`via:
+                                            "root"` on a child session)
+                                            and `{available: false,
+                                            reason}` when none, with
+                                            `admitted` the caller's own
+                                            terminal-tier admission.
+                                            kbt2 adds a `stats` lane
+                                            (additive): `{available,
+                                            reason?, model?, stats?}`
+                                            where `stats` is the
+                                            deterministic `SessionStats`
+                                            over the NEWEST capture's
+                                            transcript: `input_tokens`,
+                                            `output_tokens`,
+                                            `cache_read_tokens`,
+                                            `cache_write_tokens`,
+                                            `cache_hit_ratio` (null on a
+                                            zero denominator), `turns`
+                                            (human), `tool_calls`,
+                                            `assistant_messages`,
+                                            `usage_conflicts`,
+                                            `usage_schema_unknown`,
+                                            `context_tokens` (the
+                                            context the LAST
+                                            main-thread non-synthetic
+                                            record held; never a
+                                            percentage, the window is
+                                            not in a transcript),
+                                            `cost_usd` (only what the
+                                            harness reported, omp today;
+                                            never estimated from a price
+                                            table, null for Claude) and
+                                            `time` (`wall_secs`,
+                                            `active_secs`, per-turn
+                                            mean/median/max with
+                                            `turn_source`, operator
+                                            wait with its gap counts,
+                                            `pending_ask`,
+                                            `clock_regressions`). Token
+                                            usage is deduped by message
+                                            id, so a response repeated
+                                            across content blocks counts
+                                            once. Computed per request
+                                            (memoised per capture, never
+                                            persisted), lane-wise
+                                            drop-on-error (`available:
+                                            false` with reason `capture
+                                            not found`, `capture
+                                            unreadable`, or `no capture
+                                            yet` on a live-only card);
+                                            surfaced, never scored, and
+                                            never a rank, sort or
+                                            filter term. The
                                             daemon fills `text` (plain,
                                             <= 80-char lines); the CLI
                                             prints it verbatim and never
@@ -1613,7 +1667,11 @@ GET  /api/terms                             SPA-only terminal relays
                                             the security model:
                                             docs/kb-term.md.
 GET    /api/terms                           Relay the runner's session
-                                            list as `{"terms":[...]}`.
+                                            list as `{"terms":[...],
+                                            "max_terms":N,
+                                            "live_count":N}` (the last
+                                            two omitted on a malformed
+                                            runner list).
                                             `session_hint {session_id,
                                             via:"cwd"}` is a derived
                                             folder-match guess on unbound
@@ -1653,6 +1711,30 @@ POST   /api/terms                           Launch: body `{harness,
                                             token is 400 too; nothing
                                             reaches the runner on a 400.
                                             201 with the runner's reply.
+                                            Cap (HUBGUARD): the
+                                            runner's own `list` is
+                                            counted (rows whose pane
+                                            died do not count) and the
+                                            spawn runs under ONE
+                                            daemon-side lock, so
+                                            concurrent launches cannot
+                                            both pass. At or over
+                                            `[terminal] max_terms`
+                                            (default 8; `0` refuses
+                                            every launch) the answer is
+                                            429 problem type
+                                            `urn:kb:errors:terminal-cap`
+                                            and nothing reaches the
+                                            runner; a runner error on
+                                            the pre-count fails closed.
+                                            The gate runs first and
+                                            unchanged. Every attempt
+                                            that passed the gate writes
+                                            one audit log line (harness,
+                                            last cwd component, resume
+                                            sid, identity, outcome;
+                                            never prompt or handoff
+                                            text, never the full cwd).
 POST   /api/terms/{id}/ticket               Mint a single-use
                                             WebSocket ticket: the runner's
                                             list must contain `id` (else
@@ -1781,6 +1863,17 @@ POST   /api/terms/{id}/files/keep           Keep a file of the working
                                             "bytes","sha256","kb":{...}}`
                                             with `kb.id` the artifact id.
                                             Terminal-tier POST gate.
+GET    /api/terms/files/kept                List the files kept in the files
+                                            corpus, newest first. Query
+                                            `?limit=` (1-200, default 50)
+                                            and an opaque `?cursor=`.
+                                            `gate_read`. Answer `{"items":
+                                            [{"id","name","size","kept_at",
+                                            "term_id","mime","sha256",
+                                            "stub_rel","indexed"}],
+                                            "next_cursor","kb"}`. No
+                                            files corpus: 409
+                                            `terminal-files-not-configured`.
 GET    /api/terms/{id}/kept/{artifact_id}   Download the verbatim original
                                             of a file kept in the files
                                             corpus. `gate_read`. The path
@@ -2169,6 +2262,17 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             `"live" | "ended"` only on
                                             a `sizechanged` frame or on
                                             ended.
+                                            Two more kinds, both
+                                            payload-minimal and one per
+                                            durable mutation:
+                                            `term.prompts`
+                                            `{project, rev}` (the
+                                            prompt queue changed) and
+                                            `term.commands` `{rev}` (the
+                                            command catalogue overlay
+                                            changed). Neither carries
+                                            prompt or catalogue text;
+                                            clients refetch.
                                             Error table: unreachable or
                                             timed-out runner → 503
                                             `terminal-runner-unavailable`
@@ -2414,7 +2518,7 @@ POST /api/sessions/threads/save                                         P8 — s
 GET  /api/slates                            every slate: {slug, head_seq, generation, updated_unix, closed, topics[], counts{now,warn,hand_unack,ask_open,take_live,take_stale,take_contested,found,idea,tried}, ask_for_you, sessions_served, generation_posts}. `ask_for_you` = open asks with `to == "you"` and zero answers (the operator's unanswered addressed asks; shown beside, never summed into, the attention chip). `generation_posts` = posts in the CURRENT generation's ledger (drops to 0 on `rotate`; `head_seq` never resets). The board's attention chip = hand_unack + ask_open + take_contested + take_stale, summed CLIENT-side — the daemon never sums an attention number for you.
 GET  /api/slates/{slug}                     the digest (THE projection, `kb_core::slate::project`). `text` is byte-identical to what `kb slate open` prints. `?mode=full|hybrid` (hybrid = the session-start injection block), `?budget=` CHARACTERS not tokens (default 6,000 full / 2,000 hybrid — the daemon links no tokenizer, so a token budget would be a character budget in costume), `?topic=`, `?all=1` (no truncation), `?session=` (marks "your own asks with new answers"; NEVER written), `?since=` (the client-side cursor; drives the `seen #a → #b` header only). Response = SlateDigest + {generation, closed}.
 GET  /api/slates/{slug}?view=board[&topic=][&all=1] the SPA board projection: every shown post as a BoardCard = Projected + {body, marks_by[], has_sketch}. NEVER budget-truncated — the board scrolls. SLATE2: found/idea posts older than 14 days (unpinned, unmarked) are folded out of `sections.found_idea` and counted in `folded_found_idea`; `all=1` lists them. The digest read carries the same fold as `found_idea_folded` (off under `?all=1`). `has_sketch` is a ```mermaid fence in the body (D21: there is no `sketch` kind).
-ASK ADDRESSING (AW): an `ask` may carry `to` (`you` · a harness from the closed six · `any`); `Projected.to` (ask/hand) and `Projected.last_answer {seq, line, who, age_secs}` (newest undropped answer over the edit chain; `answers` is counted over the chain too) ride the digest and board reads. Read-only `kb slate wait` is a CLI loop over the slate SSE stream (`/api/events?filter=slug:<slug>`) plus the ledger read (`…/posts`). `ask_for_you` is 0 on a closed slate and counts a logical ask once (edit chain); a `done` on any version of an ask closes every version. The per-prompt delta carries new answers and dones on the reading session's OWN asks in full.
+ASK ADDRESSING (AW): an `ask` may carry `to` (`you` · a harness from the closed six · `any`); `Projected.to` (ask/hand) and `Projected.last_answer {seq, line, who, age_secs}` (newest undropped answer over the edit chain; `answers` is counted over the chain too) ride the digest and board reads. Read-only `kb slate wait` is a CLI loop over the slate SSE stream (`/api/events?filter=slug:<slug>`) plus the ledger read (`…/posts`). `ask_for_you` is 0 on a closed slate and counts a logical ask once (edit chain); a `done` on any version of an ask closes every version. The per-prompt delta carries new answers and dones on the reading session's OWN asks in full. every `who` object (a post's author, `last_answer`) carries an additive `session_id` — the author's full session id, present only when the post's provenance carries one; the digest `text`, the author tag and the ledger are unchanged.
 GET  /api/slates/{slug}/posts[?since=&limit=]   RAW Post[] after a sequence number — the watch loop's refetch, the one read that hands back the ledger as written (minus the scrub floor).
 GET  /api/slates/{slug}/posts/{id-or-seq}   one post unfolded: the body, its refs as display strings, and the thread beneath it (answers, done, drops, the edit that replaced it). `post:#n` resolves to that post's line, `kb:<kb>/<id>` and `mem:<id>` to a title, `session:<sid>` to the newest capture's title; `path:`/`job:`/`commit:`/`plan:` render verbatim with `resolved:false` — the daemon has no tree and never guesses.
 GET  /api/slates/{slug}/delta[?since=&session=&budget=&limit=&kinds=]   the per-prompt lane: `{posts, hides:[{hide,by,reason,who,why}], text, truncated, filtered}`. `?kinds=` (D26) is a csv over the twelve kind words that narrows the posts AND the hides (a hide passes when its TARGET carries one of the kinds) and renders `text` from the narrowed set — the push adapters ask for `now,warn,hand,ask,answer` and leave found/idea/tried pull-only; an unknown word is a 400 `bad-kind`, never a silently empty delta, and an absent/empty `?kinds=` is `filtered:false`. `hides` is what makes a delta consumer's fold agree with a full projection (a later post can hide an earlier one). NO echo line and no digest header (the full digest's job); a non-empty `text` opens with the two-line untrusted-data frame — the digest's own sentence without its legend, counted inside `budget` — and an empty delta is still `""`. With `?session=`, new answers and other sessions' non-abandoned dones on that session's OWN asks (resolved over the edit chain) render in full right after the frame as `ANSWER #n → your ask #m · [who age · operator's answer|input to weigh]: <line>` (body capped at 600 chars) and `DONE #n closed your ask #m · [who age]: <line>`; the session's own posts are excluded and `?kinds=` narrows them too. Hooks and `kb slate delta` read this, never `…/posts`.
@@ -3551,11 +3655,48 @@ GET    /api/terms/{id}/history              relay history [terminal]
 GET    /api/terms/{id}/grid                 relay grid report [terminal]
 GET    /api/terms/{id}/ls                   list the working area [terminal]
 GET    /api/terms/{id}/file                 download one file, attachment only [terminal]
+GET    /api/terms/files/kept                list kept files, newest first [terminal]
 GET    /api/terms/{id}/kept/{artifact_id}   download a kept original, attachment only [terminal]
 POST   /api/terms/{id}/release-size         release grid [terminal]
 POST   /api/terms/{id}/resize               resize grid [terminal]
 POST   /api/terms/{id}/viewer-close         close spa viewer [terminal]
 GET    /api/terms/media/{sha256}            stored terminal picture [terminal]
+                                            Prompt queue (PQSTORE): the
+                                            operator's per-project saved
+                                            to-do prompts, kept by the
+                                            daemon so every device sees
+                                            one list (ledger schema
+                                            `kb-term-prompts/1`, one
+                                            file per project in the
+                                            state dir, never indexed,
+                                            registered in backup and
+                                            reset). `{project}` is a
+                                            project slug (the slate
+                                            slug grammar). GET uses `gate_read`;
+                                            POST/PATCH/DELETE use
+                                            `gate`; token callers are
+                                            refused and the loopback
+                                            bypass does not apply (as
+                                            for every terminal route).
+                                            Bodies are capped at 16 KiB
+                                            (413). `rev` is the ETag and
+                                            moves on every mutation. The
+                                            daemon never sends a queued
+                                            prompt to a terminal and
+                                            never logs, events or
+                                            indexes its text; the SPA's
+                                            Send pastes it with no Enter.
+                                            Typed errors: `bad-text`
+                                            400, `queue-full` 409 (100
+                                            items, done ones included),
+                                            `too-many-projects` 409,
+                                            `prompt-not-found` 404,
+                                            `prompts-stale` 412,
+                                            `precondition-required` 428,
+                                            `prompts-corrupt` /
+                                            `prompts-io` 500 (a ledger
+                                            with an unknown schema is
+                                            left untouched).
 GET    /api/term-prompts/{project}          a project's saved prompt queue
                                             {project, rev, items:[{id, text,
                                             created_at, done_at, order}]} +
@@ -3571,8 +3712,9 @@ PATCH  /api/term-prompts/{project}/{item}   {text?, done?, position?} (>=1,
                                             REQUIRED (428 without, 412
                                             `prompts-stale` + current ETag
                                             and a numeric `rev` in the body
-                                            when stale); a no-op bumps and
-                                            emits nothing [terminal]
+                                            when stale); a no-op (nothing
+                                            changed) does not bump,
+                                            write or emit [terminal]
 DELETE /api/term-prompts/{project}/{item}   remove an item, answer the queue;
                                             If-Match honoured when sent
                                             (412 when stale). Removing the

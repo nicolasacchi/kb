@@ -26,6 +26,8 @@ vi.mock("../../lib/toast", () => ({ toast: { info: toastInfo, ok: vi.fn(), err: 
 import NotifyHost from "./NotifyHost";
 import { peekMarks, __resetMarks } from "./attention";
 import { NOTIFY_KEY } from "./notifyPref";
+import { __resetNotifySupport } from "./notifySupport";
+import { resetAttentionForTest } from "../../hooks/useDocumentTitle";
 
 const term = (id: string, p: Record<string, unknown> = {}) => ({
   id,
@@ -72,6 +74,9 @@ beforeEach(() => {
   __resetMarks();
   setHidden(false);
   localStorage.clear();
+  __resetNotifySupport();
+  resetAttentionForTest();
+  document.title = "kb";
 });
 afterEach(() => {
   cleanup();
@@ -156,13 +161,40 @@ describe("NotifyHost", () => {
     expect(toastInfo).toHaveBeenCalledTimes(1);
   });
 
-  it("a transient error resets the baseline: recovery causes no storm", () => {
+  it("a failed poll keeps the marks, the title count and the baseline; recovery notifies only the real transition", () => {
     const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    expect(peekMarks().b).toEqual({ asks: false, finishedUnseen: true });
+    expect(document.title).toBe("(1) kb");
+    toastInfo.mockReset();
     state.isError = true;
-    change(r, "/terminals/a", [lv("a"), lv("b")]);
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    expect(peekMarks().b).toEqual({ asks: false, finishedUnseen: true });
+    expect(document.title).toBe("(1) kb");
     state.isError = false;
-    change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true })]);
-    expect(toastInfo).not.toHaveBeenCalled();
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting", blocked: true })]);
+    expect(peekMarks().b?.finishedUnseen).toBe(true);
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(toastInfo.mock.calls[0][0]).toBe("Title b (proj) needs you");
+  });
+
+  it("a successful list still prunes: a terminal that left the list loses its mark", () => {
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    expect(peekMarks().b).toBeDefined();
+    change(r, "/terminals/a", [lv("a")], [term("a")]);
+    expect(peekMarks().b).toBeUndefined();
+    expect(document.title).toBe("kb");
+  });
+
+  it("losing admission still resets everything", () => {
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    state.admitted = false;
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    expect(peekMarks().b).toBeUndefined();
+    expect(document.title).toBe("kb");
   });
 
   it("ended terminals never notify", () => {
@@ -305,5 +337,97 @@ describe("NotifyHost Notification click and summary", () => {
     change(r, "/terminals/a", ids.map((i) => lv(i, { blocked: i !== "a" })));
     expect(made).toHaveLength(1);
     expect(made[0].opts.tag).toBe("kb-term-summary");
+  });
+});
+
+describe("NotifyHost NOTIFYWIRE", () => {
+  it("a Notification constructor that throws (Android Chrome) still toasts, never escapes, and is tried once", () => {
+    let attempts = 0;
+    class Throws {
+      static permission = "granted";
+      constructor() {
+        attempts += 1;
+        throw new TypeError("Illegal constructor");
+      }
+    }
+    vi.stubGlobal("Notification", Throws);
+    localStorage.setItem(NOTIFY_KEY, "1");
+    setHidden(true);
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true })]);
+    change(r, "/terminals/a", [lv("a"), lv("b", { blocked: false }), lv("c", { blocked: false })]);
+    state.terms = [term("a"), term("b"), term("c")];
+    change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true }), lv("c", { state: "waiting" })]);
+    expect(toastInfo.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(attempts).toBe(1);
+  });
+
+  it("a hidden finished event puts the count in the title; becoming visible on that terminal restores it exactly", () => {
+    setHidden(true);
+    const before = document.title;
+    const r = render(ui("/terminals/b"));
+    change(r, "/terminals/b", [lv("a"), lv("b", { state: "waiting" })]);
+    expect(document.title).toBe("(1) kb");
+    setHidden(false);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(document.title).toBe(before);
+  });
+
+  it("the finished count clears when the operator opens that terminal", () => {
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+    expect(document.title).toBe("(1) kb");
+    act(() => go("/terminals/b"));
+    change(r, "/terminals/b", [lv("a"), lv("b", { state: "waiting" })]);
+    expect(document.title).toBe("kb");
+  });
+
+  it("an unbound terminal whose pane dies is one finished toast and a title count", () => {
+    state.terms = [term("a"), term("u", { session_id: null })];
+    state.live = [lv("a")];
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a")], [term("a"), term("u", { session_id: null, pane_dead: true })]);
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(toastInfo.mock.calls[0][0]).toMatch(/finished$/);
+    expect(document.title).toBe("(1) kb");
+  });
+
+  describe("app badge", () => {
+    const setAppBadge = vi.fn();
+    const clearAppBadge = vi.fn();
+    beforeEach(() => {
+      setAppBadge.mockReset().mockResolvedValue(undefined);
+      clearAppBadge.mockReset().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "setAppBadge", { configurable: true, value: setAppBadge });
+      Object.defineProperty(navigator, "clearAppBadge", { configurable: true, value: clearAppBadge });
+    });
+    afterEach(() => {
+      delete (navigator as unknown as Record<string, unknown>).setAppBadge;
+      delete (navigator as unknown as Record<string, unknown>).clearAppBadge;
+    });
+    it("follows the finished count and clears when it drops", () => {
+      const r = render(ui("/terminals/a"));
+      change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+      expect(setAppBadge).toHaveBeenLastCalledWith(1);
+      act(() => go("/terminals/b"));
+      change(r, "/terminals/b", [lv("a"), lv("b", { state: "waiting" })]);
+      expect(clearAppBadge).toHaveBeenCalled();
+    });
+    it("a rejected badge call is swallowed", async () => {
+      setAppBadge.mockRejectedValue(new Error("nope"));
+      const r = render(ui("/terminals/a"));
+      change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+      await Promise.resolve();
+      expect(document.title).toBe("(1) kb");
+    });
+    it("an absent Badging API is fine", () => {
+      delete (navigator as unknown as Record<string, unknown>).setAppBadge;
+      delete (navigator as unknown as Record<string, unknown>).clearAppBadge;
+      const r = render(ui("/terminals/a"));
+      change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+      expect(document.title).toBe("(1) kb");
+    });
   });
 });

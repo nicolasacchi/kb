@@ -14,7 +14,11 @@
               "description": "Show the available commands and shortcuts",
               "text": "/help",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "compact",
@@ -23,7 +27,11 @@
               "description": "Summarise the conversation to free context",
               "text": "/compact",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "clear",
@@ -32,7 +40,11 @@
               "description": "Start a fresh conversation",
               "text": "/clear",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "model",
@@ -41,7 +53,11 @@
               "description": "Choose the model",
               "text": "/model",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "resume",
@@ -50,25 +66,37 @@
               "description": "Resume an earlier conversation",
               "text": "/resume",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "cost",
               "kind": "command",
               "label": "/cost",
-              "description": "Show token usage and cost",
+              "description": "Show session cost and usage (alias of /usage)",
               "text": "/cost",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "context",
               "kind": "command",
               "label": "/context",
-              "description": "Show how the context window is used",
+              "description": "Visualize context window usage as a colored grid",
               "text": "/context",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "memory",
@@ -77,7 +105,11 @@
               "description": "Edit the memory files",
               "text": "/memory",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "status",
@@ -86,7 +118,11 @@
               "description": "Show version, model and account status",
               "text": "/status",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "config",
@@ -95,7 +131,11 @@
               "description": "Open the settings",
               "text": "/config",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "permissions",
@@ -104,25 +144,37 @@
               "description": "View or change tool permissions",
               "text": "/permissions",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "agents",
               "kind": "command",
               "label": "/agents",
-              "description": "Manage sub-agents",
+              "description": "Subagents: ask Claude to create or manage them",
               "text": "/agents",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "review",
               "kind": "command",
               "label": "/review",
-              "description": "Review a pull request",
+              "description": "Review the current diff or a pull request (alias of /code-review)",
               "text": "/review",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "init",
@@ -131,16 +183,24 @@
               "description": "Create a project guidance file",
               "text": "/init",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "mcp",
               "kind": "command",
               "label": "/mcp",
-              "description": "Manage tool server connections",
+              "description": "Manage MCP server connections",
               "text": "/mcp",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "rewind",
@@ -149,7 +209,11 @@
               "description": "Rewind the conversation or code to an earlier point",
               "text": "/rewind",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             },
             {
               "id": "exit",
@@ -158,7 +222,11 @@
               "description": "End the session",
               "text": "/exit",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
             }
           ]
         },
@@ -174,18 +242,26 @@
               "keys": [
                 "Esc"
               ],
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/interactive-mode"
+              }
             },
             {
               "id": "esc-esc",
               "kind": "chord",
               "label": "Esc Esc",
-              "description": "Press Escape twice, which opens the rewind picker",
+              "description": "Press Escape twice: clears a typed draft, or opens the rewind menu when the input is empty",
               "keys": [
                 "Esc",
                 "Esc"
               ],
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/interactive-mode"
+              }
             },
             {
               "id": "cycle-mode",
@@ -195,17 +271,25 @@
               "keys": [
                 "S-Tab"
               ],
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/interactive-mode"
+              }
             },
             {
               "id": "interrupt",
               "kind": "chord",
               "label": "Ctrl-C",
-              "description": "Interrupt the running task",
+              "description": "Interrupt the running task, or clear the prompt when idle",
               "keys": [
                 "C-c"
               ],
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://code.claude.com/docs/en/interactive-mode"
+              }
             }
           ]
         },
@@ -253,7 +337,11 @@
               "label": "/kb-context",
               "description": "Budgeted context pack for a task",
               "text": "/kb-context",
-              "mode": "paste"
+              "mode": "paste",
+              "verified": {
+                "source": "source",
+                "date": "2026-11-29"
+              }
             },
             {
               "id": "kb-desk",
@@ -261,7 +349,11 @@
               "label": "/kb-desk",
               "description": "List desk drafts across all projects",
               "text": "/kb-desk",
-              "mode": "paste"
+              "mode": "paste",
+              "verified": {
+                "source": "source",
+                "date": "2026-11-29"
+              }
             },
             {
               "id": "kb-slate",
@@ -269,7 +361,11 @@
               "label": "/kb-slate",
               "description": "Shared working state of this project",
               "text": "/kb-slate",
-              "mode": "paste"
+              "mode": "paste",
+              "verified": {
+                "source": "source",
+                "date": "2026-11-29"
+              }
             },
             {
               "id": "kb-distill",
@@ -277,7 +373,11 @@
               "label": "/kb-distill",
               "description": "Distil this session into durable memories",
               "text": "/kb-distill",
-              "mode": "paste"
+              "mode": "paste",
+              "verified": {
+                "source": "source",
+                "date": "2026-11-29"
+              }
             }
           ]
         },
@@ -292,25 +392,37 @@
               "description": "Summarise the conversation to free context",
               "text": "/compact",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://github.com/can1357/oh-my-pi/blob/main/docs/compaction.md"
+              }
             },
             {
               "id": "shake",
               "kind": "command",
               "label": "/shake",
-              "description": "Trim the conversation history",
+              "description": "Locally shrink the history by eliding old tool output",
               "text": "/shake",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://github.com/can1357/oh-my-pi/blob/main/docs/compaction.md"
+              }
             },
             {
               "id": "tree",
               "kind": "command",
               "label": "/tree",
-              "description": "Browse the conversation tree",
+              "description": "Browse the session tree and jump to an earlier point",
               "text": "/tree",
               "mode": "paste",
-              "unverified": true
+              "verified": {
+                "source": "docs",
+                "date": "2026-11-29",
+                "ref": "https://github.com/can1357/oh-my-pi/blob/main/docs/tree.md"
+              }
             }
           ]
         },

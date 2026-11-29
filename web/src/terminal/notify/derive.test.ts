@@ -79,4 +79,22 @@ describe("deriveAttention", () => {
       { kind: "summary", count: 4, asks: 2, finished: 2 },
     ]);
   });
+  // NOTIFYWIRE: an unbound terminal has no live-status row, so only its dead pane is a signal.
+  it("unbound row alive -> pane dead gives exactly one finished, titled from the term row", () => {
+    const r = deriveAttention(
+      [row("a", { sid: null, state: null })],
+      [row("a", { sid: null, state: null, ended: true, title: "starting…", project: "proj" })],
+      null,
+    );
+    expect(r.events).toEqual([{ kind: "finished", termId: "a", title: "starting…", project: "proj" }]);
+  });
+  it("unbound dead in both snapshots, or the viewed one, stays silent", () => {
+    const dead = row("a", { sid: null, state: null, ended: true });
+    expect(deriveAttention([dead], [dead], null).events).toEqual([]);
+    expect(deriveAttention([row("a", { sid: null, state: null })], [dead], "a").events).toEqual([]);
+  });
+  it("unbound blocked or working->waiting gives none (the documented limit)", () => {
+    expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, blocked: true })], null).events).toEqual([]);
+    expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, state: "waiting" })], null).events).toEqual([]);
+  });
 });
