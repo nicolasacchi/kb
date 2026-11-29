@@ -214,6 +214,7 @@ export function CommandList(props: CommandListProps): ReactElement {
           className="kb-cmdp__searchtoggle"
           data-testid="kb-cmdp-searchtoggle"
           aria-expanded={searchOpen}
+          aria-controls={searchOpen ? `${uid}-search` : undefined}
           onPointerDown={(ev) => ev.preventDefault()}
           onMouseDown={(ev) => ev.preventDefault()}
           onClick={() => {
@@ -232,6 +233,7 @@ export function CommandList(props: CommandListProps): ReactElement {
       {showSearch && (
         <input
           className="kb-cmdp__search"
+          id={`${uid}-search`}
           type="search"
           role="combobox"
           aria-label="Search commands"

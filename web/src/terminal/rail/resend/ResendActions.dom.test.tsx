@@ -13,13 +13,13 @@ const h = vi.hoisted(() => ({
   focusPane: vi.fn(),
   phone: { on: false },
   live: { rows: [] as unknown[] },
-  terms: { rows: [] as unknown[] },
+  terms: { rows: [] as unknown[], loading: false },
 }));
 vi.mock("../../../lib/toast", () => ({ toast: { err: h.toastErr, ok: vi.fn(), info: h.toastInfo } }));
 vi.mock("../../../components/ConfirmProvider", () => ({ useConfirmOptional: () => vi.fn(async () => true) }));
 vi.mock("../../../hooks/useIsMobile", () => ({ usePhonePanel: () => h.phone.on }));
 vi.mock("../../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: h.live.rows, loading: false }) }));
-vi.mock("../../useTerms", () => ({ useTerms: () => ({ terms: h.terms.rows, isLoading: false, isError: false }) }));
+vi.mock("../../useTerms", () => ({ useTerms: () => ({ terms: h.terms.rows, isLoading: h.terms.loading, isError: false }) }));
 vi.mock("../../commands/palette/CommandList", () => ({ refocusTermInput: h.refocus }));
 vi.mock("../../commands/palette/sendEntry", () => ({ focusTerminalPane: h.focusPane }));
 vi.mock("../../prompts/usePrompts", () => ({ usePromptActions: () => ({ add: h.add }) }));
@@ -69,6 +69,7 @@ beforeEach(() => {
   h.phone.on = false;
   h.live.rows = [{ session_id: "sid-1", blocked: false }];
   h.terms.rows = [{ id: "t1", pane_dead: false }];
+  h.terms.loading = false;
   h.sendText.mockResolvedValue({ kind: "sent" });
   h.add.mockResolvedValue({});
   stubView(200, turnsBody(FULL));
@@ -93,9 +94,19 @@ describe("Paste prompt", () => {
     expect(drive.termId).toBe("t1");
     expect(drive.viewer).toBeNull();
     expect(h.pressEnter).not.toHaveBeenCalled();
-    expect(await screen.findByTestId("conv-resend-note")).toHaveProperty("textContent", FLATTENED_CAPTION);
+    expect(await screen.findByTestId("conv-resend-note")).toHaveProperty("textContent", `${FLATTENED_CAPTION} (${200 + 1 + "second line".length} characters pasted)`);
     expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toContain("fields=turns&turns=3..3");
     expect(h.focusPane).toHaveBeenCalledTimes(1);
+  });
+
+  it("the button says Paste full prompt only when the preview may be cut (at the server's 160 cap)", () => {
+    const { unmount } = render(<Harness rows={[row()]} />);
+    expect(screen.getByTestId("conv-paste-prompt").textContent).toBe("Paste full prompt");
+    expect(screen.getByTestId("conv-paste-prompt").getAttribute("aria-label")).toBe("Paste the full prompt of turn 3 into the terminal");
+    unmount();
+    render(<Harness rows={[row({ prompt: "short" })]} />);
+    expect(screen.getByTestId("conv-paste-prompt").textContent).toBe("Paste prompt");
+    expect(screen.getByTestId("conv-paste-prompt").getAttribute("aria-label")).toBe("Paste the prompt of turn 3 into the terminal");
   });
 
   it("a single-line prompt gets the plain pasted caption", async () => {
@@ -214,6 +225,18 @@ describe("gate", () => {
     expect(screen.getByTestId("conv-paste-prompt").hasAttribute("disabled")).toBe(true);
     unmount();
     h.terms.rows = [];
+    render(<Harness rows={[row()]} />);
+    expect(screen.getByTestId("conv-resend-why").textContent).toBe("Terminal is not running");
+  });
+
+  it("a terminals list still loading reads Loading terminal, not not running; settled and missing still reads not running", () => {
+    h.terms.rows = [];
+    h.terms.loading = true;
+    const { unmount } = render(<Harness rows={[row()]} />);
+    expect(screen.getByTestId("conv-resend-why").textContent).toBe("Loading terminal...");
+    expect(screen.getByTestId("conv-paste-prompt").hasAttribute("disabled")).toBe(true);
+    unmount();
+    h.terms.loading = false;
     render(<Harness rows={[row()]} />);
     expect(screen.getByTestId("conv-resend-why").textContent).toBe("Terminal is not running");
   });

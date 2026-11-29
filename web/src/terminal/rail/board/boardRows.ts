@@ -58,15 +58,20 @@ export function flattenAsks(g: AskGroups): SlateBoardCard[] {
 
 const SECTION_KEYS: readonly (keyof SlateBoardSections)[] = ["now", "warn", "hand", "ask", "take", "found_idea", "tried"];
 
-/** This session's own agent posts across every section (never human posts; matched on the 4-char `session_short`). */
-export function ownPosts(board: SlateBoardResponse, sid: string | null | undefined): SlateBoardCard[] {
+/**
+ * This session's own agent posts across every section (never human posts). The wire carries only the
+ * 4-char `session_short`, never the full id, so the match is short + harness when the harness is
+ * known: two sessions of DIFFERENT harnesses can no longer collide. Two sessions of the SAME
+ * harness whose shorts coincide still do (the wire cannot tell them apart).
+ */
+export function ownPosts(board: SlateBoardResponse, sid: string | null | undefined, harness?: string): SlateBoardCard[] {
   if (!sid) return [];
   const short = sessionShort(sid);
   const seen = new Set<number>();
   const out: SlateBoardCard[] = [];
   for (const k of SECTION_KEYS) {
     for (const c of board.sections[k] ?? []) {
-      if (c.who.origin === "human" || c.who.session_short !== short || seen.has(c.seq)) continue;
+      if (c.who.origin === "human" || c.who.session_short !== short || (harness && c.who.harness !== harness) || seen.has(c.seq)) continue;
       seen.add(c.seq);
       out.push(c);
     }

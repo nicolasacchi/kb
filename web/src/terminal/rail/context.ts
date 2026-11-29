@@ -3,12 +3,15 @@
 // context around both the desktop rail and the phone layer. Pure: no fetching.
 
 import { createContext, useContext } from "react";
+import type { RailTabId } from "./registry";
 
 export interface TermRailContextValue {
   termId: string;
   harness: string;
   /** The terminal's bound session id; absent until the first harness beat links it. */
   sid?: string;
+  /** Select a registered rail tab by id (TermShell owns selection and persists it). Absent outside a shell. */
+  selectTab?: (id: RailTabId) => void;
 }
 
 export const TermRailContext = createContext<TermRailContextValue>({ termId: "", harness: "" });

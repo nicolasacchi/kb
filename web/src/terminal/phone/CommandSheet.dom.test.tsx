@@ -233,6 +233,7 @@ describe("CommandSheet search toggle (landscape phone)", () => {
     await ready();
     const t = screen.getByTestId("kb-cmdp-searchtoggle");
     expect(t.getAttribute("aria-expanded")).toBe("false");
+    expect(t.hasAttribute("aria-controls")).toBe(false);
     expect(document.querySelector(".kb-cmdp__search")).toBeNull();
     // The press itself never moves focus off the proxy.
     expect(fireEvent.mouseDown(t)).toBe(false);
@@ -242,6 +243,10 @@ describe("CommandSheet search toggle (landscape phone)", () => {
     const field = document.querySelector(".kb-cmdp__search") as HTMLInputElement;
     expect(field).not.toBeNull();
     expect(document.activeElement).toBe(field);
+    // aria-controls names the revealed input (set only while it is mounted; collapsed it points at nothing).
+    expect(field.id).not.toBe("");
+    expect(t.getAttribute("aria-controls")).toBe(field.id);
+    expect(document.getElementById(t.getAttribute("aria-controls") as string)).toBe(field);
     fireEvent.change(field, { target: { value: "zzz-no-such" } });
     expect(screen.getByText("No match")).toBeTruthy();
     fireEvent.click(t);

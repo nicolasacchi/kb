@@ -70,10 +70,36 @@ describe("BPHONE drive.css", () => {
     expect(FILES.drive).toMatch(/\.kb-drive__key:active:not\(:disabled\)/);
     expect(FILES.drive).toMatch(/\.kb-drive__key:focus-visible/);
     expect(FILES.phone).toMatch(/\.kb-term-phone__btn:focus-visible/);
-    expect(FILES.drive.indexOf(".kb-drive__key:active")).toBeLessThan(FILES.drive.indexOf('.kb-drive__key--mod[data-mod="armed"]'));
     // Armed and locked are accent states (PHIN2): still declared.
-    expect(rule(FILES.drive, '.kb-drive__key--mod[data-mod="armed"]')).toContain("var(--accent-bg)");
-    expect(rule(FILES.drive, '.kb-drive__key--mod[data-mod="locked"]')).toContain("var(--accent)");
+    expect(rule(FILES.drive, '.kb-drive__key--mod[data-mod="armed"],\n.kb-drive__key--mod[data-mod="armed"]:active:not(:disabled)')).toContain("var(--accent-bg)");
+    expect(rule(FILES.drive, '.kb-drive__key--mod[data-mod="locked"],\n.kb-drive__key--mod[data-mod="locked"]:active:not(:disabled)')).toContain("var(--accent)");
+  });
+
+  it("the pressed Ctrl states outrank the generic :active rule by specificity, and armed vs locked stay distinct pressed", () => {
+    // Specificity (a, b, c) packed as a*10000 + b*100 + c: classes/attributes/pseudo-classes count in b.
+    const spec = (sel: string): number => {
+      const flat = sel.replace(/:not\(([^)]*)\)/g, " $1 ");
+      const b = (flat.match(/\.[\w-]+|\[[^\]]+\]|:(?!:)[\w-]+/g) ?? []).length;
+      return b * 100;
+    };
+    const generic = ".kb-drive__key:active:not(:disabled)";
+    for (const mod of ["armed", "locked"]) {
+      const base = `.kb-drive__key--mod[data-mod="${mod}"]`;
+      const pressed = `${base}:active:not(:disabled)`;
+      expect(spec(pressed), mod).toBeGreaterThan(spec(generic));
+      expect(spec(base), mod).toBeLessThanOrEqual(spec(generic)); // proves the base alone would lose
+      // The pressed selector shares the base's rule list, so it carries the same look.
+      expect(rule(FILES.drive, `${base},\n${pressed}`), mod).toContain("var(--accent-bg)");
+    }
+    const both = (m: string): string => {
+      const b = `.kb-drive__key--mod[data-mod="${m}"]`;
+      return rule(FILES.drive, `${b},\n${b}:active:not(:disabled)`);
+    };
+    const locked = both("locked");
+    const armed = both("armed");
+    expect(locked).toContain("border-width: calc(var(--drv-bw) * 2)");
+    expect(armed).not.toContain("border-width");
+    expect(locked).toContain("font-weight: 600");
   });
 
   it("one radius, gap, border and type-step token set serves keys, chips, the composer and the title bar", () => {
@@ -119,7 +145,7 @@ describe("BPHONE landscape command sheet", () => {
   });
 });
 
-describe("BPHONE terminals list padding (TermList)", () => {
+describe("BPHONE sessions-page terminals list padding (.kb-ses__terms)", () => {
   it("drops the list's own inline gutter on a phone", () => {
     expect(SESSIONS).toMatch(/@media \(max-width: 860px\) \{\s*\.kb-ses__terms \{\s*padding-inline: 0;/);
   });

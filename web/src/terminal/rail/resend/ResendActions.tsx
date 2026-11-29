@@ -5,12 +5,14 @@
 
 import type { ReactElement } from "react";
 import type { ConvRow } from "../../../api/generated/ConvRow";
-import type { ResendApi } from "./useResend";
+import { previewMayBeCut, type ResendApi } from "./useResend";
 import "./resend.css";
 
 export function ResendActions({ row, resend }: { row: ConvRow; resend: ResendApi }): ReactElement {
   const { state, busy, project, phone, note } = resend;
   const off = busy || !state.ok;
+  // The row shows a capped preview; the paste is the whole prompt, so say so when they can differ.
+  const full = previewMayBeCut(row);
   const noFocus = phone
     ? {
         tabIndex: -1,
@@ -25,13 +27,13 @@ export function ResendActions({ row, resend }: { row: ConvRow; resend: ResendApi
           type="button"
           className="kb-convrail__btn kb-convrail__resend-btn"
           data-testid="conv-paste-prompt"
-          aria-label={`Paste the prompt of turn ${row.n} into the terminal`}
+          aria-label={`Paste the ${full ? "full " : ""}prompt of turn ${row.n} into the terminal`}
           disabled={off}
           aria-disabled={off}
           onClick={() => void resend.pastePrompt(row)}
           {...noFocus}
         >
-          Paste prompt
+          {full ? "Paste full prompt" : "Paste prompt"}
         </button>
         {row.answer !== null ? (
           <button

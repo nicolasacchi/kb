@@ -110,6 +110,22 @@ describe("NowRail", () => {
     expect(screen.queryByTestId("now-sec-needs")).toBeNull();
   });
 
+  it("Open in Board selects the board tab through the rail's selectTab seam; no seam, no button", () => {
+    const selectTab = vi.fn();
+    const seam = ({ children }: { children: ReactNode }) => (
+      <MemoryRouter>
+        <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: SID, selectTab }}>{children}</TermRailContext.Provider>
+      </MemoryRouter>
+    );
+    const { unmount } = render(<NowRail />, { wrapper: seam });
+    fireEvent.click(screen.getByTestId("now-open-board"));
+    expect(selectTab).toHaveBeenCalledExactlyOnceWith("board");
+    unmount();
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(screen.queryByTestId("now-open-board")).toBeNull();
+    expect(screen.getByTestId("now-asks-count").textContent).toContain("Open the Board tab to answer.");
+  });
+
   it("shows the needs-you section with the pending question only when blocked", () => {
     live.rows = [liveRow({ blocked: true, blocked_since_unix: NOW - 90, detail_reason: "reason text" })];
     convMock.data = {

@@ -100,7 +100,7 @@ function Section({
 }
 
 export function BoardRail(): ReactElement {
-  const { sid } = useTermRail();
+  const { sid, harness } = useTermRail();
   const { detail, loading: detailLoading } = useSessionDetail(sid ?? null);
   const slug = detail?.project_slug ?? "";
   const { board, loading, error } = useSlateBoard(slug);
@@ -118,7 +118,7 @@ export function BoardRail(): ReactElement {
 
   const groups = useMemo(() => splitAsks(board?.sections.ask ?? []), [board]);
   const asks = useMemo(() => flattenAsks(groups), [groups]);
-  const own = useMemo(() => (board ? ownPosts(board, sid) : []), [board, sid]);
+  const own = useMemo(() => (board ? ownPosts(board, sid, harness) : []), [board, sid, harness]);
 
   const wrap = (child: ReactElement): ReactElement => (
     <div className="kb-boardrail" data-testid="board-rail" data-phone={phone ? "1" : undefined}>

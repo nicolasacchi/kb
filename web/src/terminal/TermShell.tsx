@@ -192,15 +192,14 @@ export function TermShell(props: TermShellProps): ReactElement {
   const [sheetOpen, setSheetOpen] = useState(false);
   const layerRef = useRef<HTMLDivElement | null>(null);
   const tabs = railTabs();
-  const railCtx = useMemo<TermRailContextValue>(
-    () => ({ termId: props.termId, harness: props.harness, sid: props.sid }),
-    [props.termId, props.harness, props.sid],
-  );
-
   const selectTab = useCallback((id: RailTabId) => {
     setTab(id);
     write(RAIL_TAB_KEY, id);
   }, []);
+  const railCtx = useMemo<TermRailContextValue>(
+    () => ({ termId: props.termId, harness: props.harness, sid: props.sid, selectTab }),
+    [props.termId, props.harness, props.sid, selectTab],
+  );
   const toggleRail = useCallback(() => {
     setOpen((o) => {
       write(RAIL_OPEN_KEY, o ? "0" : "1");

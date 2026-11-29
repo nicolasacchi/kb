@@ -10,12 +10,11 @@ import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useNotifyTerms } from "./useNotifyTerms";
 import { toast } from "../../lib/toast";
 import { joinHub, parseHubUrl } from "../hub/termHub";
+import { loadPrefs } from "../hub/termPrefs";
 import { deriveAttention, transitions, type AttnEvent, type AttnRow } from "./derive";
 import { setMarks, __resetMarks, type TermMarks } from "./attention";
 import { eventLabel, eventTag, eventText, eventUrl } from "./notifyText";
 import { getNotifyPref } from "./notifyPref";
-
-const NO_PREFS = { labels: {}, pins: new Set<string>() };
 
 function hidden(): boolean {
   return typeof document !== "undefined" && document.hidden === true;
@@ -48,7 +47,8 @@ export default function NotifyHost(): null {
       __resetMarks();
       return;
     }
-    const rows: AttnRow[] = joinHub(terms, live, NO_PREFS).map((h) => ({
+    // The operator's hub labels name a terminal in toasts exactly as they do in the hub (label, else title).
+    const rows: AttnRow[] = joinHub(terms, live, loadPrefs()).map((h) => ({
       termId: h.term.id,
       sid: h.term.session_id ?? null,
       state: h.live?.state ?? h.term.state ?? null,
