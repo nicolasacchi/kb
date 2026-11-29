@@ -1,0 +1,154 @@
+// KNOWACT — the "Remember" composer of the Knowledge tab. Saves one memory
+// through the same route as `kb remember`, scoped to the terminal's project,
+// and states where it will land before the operator presses Save. The draft
+// lives in component state only. No terminal bytes, no confirm dialog.
+
+import { useId, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactElement } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { StateCard } from "@kb/ui/StateCard";
+import { fetchKbs } from "../../../api/client";
+import type { KbSummary } from "../../../api/generated/KbSummary";
+import { toast } from "../../../lib/toast";
+import { useTermRail } from "../context";
+import {
+  SUMMARY_MAX,
+  rememberBody,
+  rememberToKb,
+  resolveProjectSlug,
+  resolveRememberTarget,
+} from "./knowledgeWrite";
+import { useKnowledgeDetail } from "./useKnowledge";
+
+const KBS_KEY = ["kbs"] as const;
+
+async function loadKbs(signal?: AbortSignal): Promise<KbSummary[]> {
+  const r = await fetchKbs(signal);
+  if (!Array.isArray(r)) throw new Error("Unexpected response from /api/kbs");
+  return r;
+}
+
+export function RememberLane({ sid }: { sid: string | undefined }): ReactElement {
+  const qc = useQueryClient();
+  // `cwd` arrives with the rail binding; absent it, the session's project key is the fallback.
+  const { cwd } = useTermRail() as unknown as { cwd?: string };
+  const kbsQ = useQuery({ queryKey: KBS_KEY, queryFn: ({ signal }) => loadKbs(signal) });
+  const detail = useKnowledgeDetail(sid);
+  const [text, setText] = useState("");
+  const [summary, setSummary] = useState("");
+  const [busy, setBusy] = useState(false);
+  const uid = useId();
+
+  const awaitingProject = !cwd && !!sid && detail.isPending;
+  const projectKey = detail.data?.kind === "ok" ? detail.data.data.project_key : undefined;
+  const target = useMemo(() => {
+    if (!kbsQ.data) return null;
+    const p = resolveProjectSlug({ cwd, projectKey, kbs: kbsQ.data });
+    if (p.kind === "unknown") return { kind: "none" as const, reason: p.reason };
+    return resolveRememberTarget(kbsQ.data, p.slug);
+  }, [kbsQ.data, cwd, projectKey]);
+
+  const valid = text.trim() !== "" && summary.trim() !== "";
+  const canSave = valid && !busy && target?.kind === "ok";
+
+  const save = async (): Promise<void> => {
+    if (!canSave || target?.kind !== "ok") return;
+    setBusy(true);
+    try {
+      await rememberToKb(target.kb, rememberBody({ text, summary, sid, target }));
+      setText("");
+      setSummary("");
+      toast.ok("Memory saved");
+    } catch (e) {
+      toast.err(e instanceof Error ? e.message : "Could not save the memory");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const onSubmit = (e: FormEvent): void => {
+    e.preventDefault();
+    void save();
+  };
+  const onTextKey = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      void save();
+    }
+  };
+
+  let state: ReactElement | null = null;
+  if (kbsQ.isError) {
+    state = (
+      <div data-testid="kn-state-remember-error" className="kb-knowrail__state">
+        <StateCard
+          kind="degraded"
+          size="inline"
+          title="Could not load memory targets"
+          reason={kbsQ.error instanceof Error ? kbsQ.error.message : undefined}
+          actions={[{ label: "Retry", key: "retry", onClick: () => void qc.invalidateQueries({ queryKey: KBS_KEY }) }]}
+        />
+      </div>
+    );
+  } else if (kbsQ.isPending || awaitingProject) {
+    state = (
+      <div data-testid="kn-state-remember-loading" className="kb-knowrail__state">
+        <StateCard kind="loading" size="inline" title="Loading targets" />
+      </div>
+    );
+  }
+
+  return (
+    <section className="kb-knowrail__lane" data-testid="kn-lane-remember" aria-label="Remember">
+      <h3 className="kb-knowrail__h">Remember</h3>
+      <p className="kb-knowrail__fresh" data-testid="kn-fresh-remember">
+        Saves a new memory · POST artifacts
+      </p>
+      {state ?? (
+        <form className="kb-knowrail__form" onSubmit={onSubmit} data-testid="kn-remember-form">
+          <p
+            className="kb-knowrail__target"
+            data-testid="kn-remember-target"
+            data-state={target?.kind === "ok" ? "ok" : "none"}
+          >
+            {target?.kind === "ok" ? target.caption : (target?.reason ?? "")}
+          </p>
+          <p className="kb-knowrail__fresh" data-testid="kn-remember-session">
+            {sid ? "Linked to this session" : "Not linked to a session"}
+          </p>
+          <label className="kb-knowrail__label" htmlFor={`${uid}-text`}>
+            Memory
+          </label>
+          <textarea
+            id={`${uid}-text`}
+            className="kb-knowrail__input kb-knowrail__textarea"
+            data-testid="kn-remember-text"
+            rows={4}
+            placeholder="What should be remembered"
+            value={text}
+            disabled={target?.kind !== "ok"}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={onTextKey}
+          />
+          <label className="kb-knowrail__label" htmlFor={`${uid}-summary`}>
+            One-line summary (required)
+          </label>
+          <input
+            id={`${uid}-summary`}
+            type="text"
+            className="kb-knowrail__input"
+            data-testid="kn-remember-summary"
+            maxLength={SUMMARY_MAX}
+            placeholder="Shown in recall results"
+            value={summary}
+            disabled={target?.kind !== "ok"}
+            onChange={(e) => setSummary(e.target.value)}
+          />
+          <div className="kb-knowrail__tools">
+            <button type="submit" className="kb-knowrail__btn" data-testid="kn-remember-save" disabled={!canSave}>
+              {busy ? "Saving" : "Save memory"}
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,136 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+const toastErr = vi.hoisted(() => vi.fn());
+const toastOk = vi.hoisted(() => vi.fn());
+const toastInfo = vi.hoisted(() => vi.fn());
+vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: toastOk, info: toastInfo } }));
+
+import { MemoryRow } from "./MemoryRow";
+
+const EVIL = "<img src=x onerror=alert(1)>";
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": status >= 400 ? "application/problem+json" : "application/json" } });
+
+let open: unknown[];
+let write: () => Response;
+let calls: Array<{ url: string; init?: RequestInit }>;
+
+beforeEach(() => {
+  open = [];
+  write = () => json({ id: "c1" }, 201);
+  calls = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (init?.method === "POST") return write();
+      return json({ comments: open });
+    }),
+  );
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  toastErr.mockReset();
+  toastOk.mockReset();
+  toastInfo.mockReset();
+});
+
+const row = (over: Record<string, unknown> = {}) => ({ kb: "mem", id: "m1", title: "a memory", source_relative: "m/m1.html", ...over });
+const flagPosts = () => calls.filter((c) => c.init?.method === "POST");
+const reason = () => screen.getByTestId("kn-flag-reason") as HTMLInputElement;
+const submit = () => screen.getByTestId("kn-flag-submit") as HTMLButtonElement;
+
+describe("MemoryRow Flag", () => {
+  it("Flag opens an inline form; an empty reason blocks submit and writes nothing", () => {
+    render(<ul><MemoryRow row={row()} /></ul>);
+    const btn = screen.getByTestId("kn-flag");
+    expect(btn.getAttribute("aria-label")).toBe("Flag a memory as wrong or outdated");
+    fireEvent.click(btn);
+    expect(submit().disabled).toBe(true);
+    fireEvent.change(reason(), { target: { value: "   " } });
+    expect(submit().disabled).toBe(true);
+    fireEvent.submit(screen.getByTestId("kn-flag-form"));
+    expect(calls).toHaveLength(0);
+  });
+
+  it("success posts one [kb-flag] comment, closes the form and shows the chip", async () => {
+    render(<ul><MemoryRow row={row()} /></ul>);
+    fireEvent.click(screen.getByTestId("kn-flag"));
+    fireEvent.change(reason(), { target: { value: "no longer true" } });
+    fireEvent.click(submit());
+    await waitFor(() => expect(screen.getByTestId("kn-flagged").textContent).toBe("Flagged"));
+    expect(toastOk).toHaveBeenCalled();
+    expect(flagPosts()).toHaveLength(1);
+    expect(flagPosts()[0].url).toBe("/api/kb/mem/review/m1/comments");
+    expect(JSON.parse(String(flagPosts()[0].init?.body))).toEqual({ body: "[kb-flag] no longer true", anchor: { kind: "file" }, author: "you" });
+    expect(screen.queryByTestId("kn-flag-form")).toBeNull();
+  });
+
+  it("an already-open flag toasts info, writes nothing and shows the chip", async () => {
+    open = [{ comment_id: "c0", body: "[kb-flag] earlier" }];
+    render(<ul><MemoryRow row={row()} /></ul>);
+    fireEvent.click(screen.getByTestId("kn-flag"));
+    fireEvent.change(reason(), { target: { value: "again" } });
+    fireEvent.click(submit());
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledWith("Already flagged"));
+    expect(flagPosts()).toHaveLength(0);
+    expect(screen.getByTestId("kn-flagged")).toBeTruthy();
+  });
+
+  it.each([409, 500])("a %i keeps the form and its text and toasts the failure", async (status) => {
+    write = () => json({ title: "Nope", detail: `refused ${status}` }, status);
+    render(<ul><MemoryRow row={row()} /></ul>);
+    fireEvent.click(screen.getByTestId("kn-flag"));
+    fireEvent.change(reason(), { target: { value: "keep this text" } });
+    fireEvent.click(submit());
+    await waitFor(() => expect(toastErr).toHaveBeenCalledWith(`refused ${status}`));
+    expect(reason().value).toBe("keep this text");
+    expect(screen.queryByTestId("kn-flagged")).toBeNull();
+    expect(submit().disabled).toBe(false);
+  });
+
+  it("Escape closes the form and returns focus to the Flag button", async () => {
+    render(<ul><MemoryRow row={row()} /></ul>);
+    const btn = screen.getByTestId("kn-flag");
+    fireEvent.click(btn);
+    expect(document.activeElement).toBe(reason());
+    fireEvent.keyDown(reason(), { key: "Escape" });
+    expect(screen.queryByTestId("kn-flag-form")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("kn-flag")));
+  });
+
+  it("the controls sit in Tab order: open, paste, Flag, then reason, Submit, Cancel", () => {
+    const { container } = render(<ul><MemoryRow row={row()} /></ul>);
+    const order = () =>
+      Array.from(container.querySelectorAll<HTMLElement>("a[href],button:not([disabled]),input")).map((e) => e.getAttribute("data-testid"));
+    expect(order()).toEqual(["kn-open", "kn-paste", "kn-flag"]);
+    fireEvent.click(screen.getByTestId("kn-flag"));
+    fireEvent.change(reason(), { target: { value: "x" } });
+    expect(order()).toEqual(["kn-open", "kn-paste", "kn-flag", "kn-flag-reason", "kn-flag-submit", "kn-flag-cancel"]);
+    expect(Array.from(container.querySelectorAll("[tabindex]")).filter((e) => (e as HTMLElement).tabIndex > 0)).toHaveLength(0);
+  });
+
+  it("submitting the form (what Enter in the reason does) posts once", async () => {
+    render(<ul><MemoryRow row={row()} /></ul>);
+    fireEvent.click(screen.getByTestId("kn-flag"));
+    fireEvent.change(reason(), { target: { value: "outdated" } });
+    fireEvent.submit(screen.getByTestId("kn-flag-form"));
+    await waitFor(() => expect(flagPosts()).toHaveLength(1));
+  });
+
+  it("a row with no kb or id gets no Flag", () => {
+    render(<ul><MemoryRow row={row({ id: "" })} /></ul>);
+    expect(screen.queryByTestId("kn-flag")).toBeNull();
+  });
+
+  it("a markup title stays text", () => {
+    const { container } = render(<ul><MemoryRow row={row({ title: EVIL })} /></ul>);
+    fireEvent.click(screen.getByTestId("kn-flag"));
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByTestId("kn-title").textContent).toBe(EVIL);
+    expect(screen.getByTestId("kn-flag-reason").getAttribute("aria-label")).toBe(`Reason for flagging ${EVIL}`);
+  });
+});

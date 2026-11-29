@@ -1,11 +1,13 @@
 // RAILKNOW — one memory row (injected, written or a search hit). Every string
 // is a React text node: titles and summaries are memory text, never markup.
 
-import { useState, type ReactElement } from "react";
+import { useRef, useState, type ReactElement } from "react";
 import { useConfirmOptional } from "../../../components/ConfirmProvider";
 import { toast } from "../../../lib/toast";
 import { DriveError, sendText } from "../../phone/driveApi";
 import { useTermRail } from "../context";
+import { FlagForm } from "./FlagForm";
+import { KnowledgeWriteError, flagMemory } from "./knowledgeWrite";
 import { flattenRef, openHref, rankLabel, rowTitle, type MemoryRowData } from "./knowledgeRows";
 
 const NEVER_CONFIRM = async (): Promise<boolean> => false;
@@ -17,6 +19,34 @@ export function MemoryRow({ row }: { row: MemoryRowData }): ReactElement {
   const [busy, setBusy] = useState(false);
   const href = openHref(row);
   const title = rowTitle(row);
+  const [flagOpen, setFlagOpen] = useState(false);
+  const [flagged, setFlagged] = useState(false);
+  const flagBtn = useRef<HTMLButtonElement>(null);
+  const canFlag = row.kb !== "" && row.id !== "";
+
+  const closeFlag = (): void => {
+    setFlagOpen(false);
+    // The form unmounts; hand focus back to the control that opened it.
+    flagBtn.current?.focus();
+  };
+  const onFlag = async (reason: string): Promise<boolean> => {
+    try {
+      await flagMemory(row.kb, row.id, reason);
+      setFlagged(true);
+      toast.ok("Memory flagged");
+      closeFlag();
+      return true;
+    } catch (e) {
+      if (e instanceof KnowledgeWriteError && e.code === "already-flagged") {
+        setFlagged(true);
+        toast.info("Already flagged");
+        closeFlag();
+        return true;
+      }
+      toast.err(e instanceof Error ? e.message : "Could not flag the memory");
+      return false;
+    }
+  };
 
   const onPaste = async (): Promise<void> => {
     if (busy || termId === "") return;
@@ -40,6 +70,11 @@ export function MemoryRow({ row }: { row: MemoryRowData }): ReactElement {
         {row.showRank ? (
           <span className="kb-knowrail__chip" data-testid="kn-rank">
             {rankLabel(row.pos)}
+          </span>
+        ) : null}
+        {flagged ? (
+          <span className="kb-knowrail__chip" data-testid="kn-flagged">
+            Flagged
           </span>
         ) : null}
         {row.used ? (
@@ -75,7 +110,21 @@ export function MemoryRow({ row }: { row: MemoryRowData }): ReactElement {
         >
           Paste reference
         </button>
+        {canFlag && !flagged ? (
+          <button
+            ref={flagBtn}
+            type="button"
+            className="kb-knowrail__btn"
+            data-testid="kn-flag"
+            aria-expanded={flagOpen}
+            aria-label={`Flag ${title} as wrong or outdated`}
+            onClick={() => setFlagOpen((o) => !o)}
+          >
+            Flag
+          </button>
+        ) : null}
       </div>
+      {flagOpen ? <FlagForm title={title} onSubmit={onFlag} onCancel={closeFlag} /> : null}
     </li>
   );
 }

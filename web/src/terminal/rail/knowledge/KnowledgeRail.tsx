@@ -10,6 +10,7 @@ import type { MemoryScope } from "../../../api/client";
 import { useTermRail } from "../context";
 import { LaneFrame, LaneState } from "./Lane";
 import { MemoryRow } from "./MemoryRow";
+import { RememberLane } from "./RememberLane";
 import {
   RESEARCH_CAP,
   fromRecall,
@@ -298,6 +299,7 @@ export function KnowledgeRail(): ReactElement {
       <InjectedLane sid={sid} />
       <WrittenLane sid={sid} />
       <SearchLane />
+      <RememberLane sid={sid} />
       <SimilarLane sid={sid} />
       <ResearchLane sid={sid} />
     </div>
