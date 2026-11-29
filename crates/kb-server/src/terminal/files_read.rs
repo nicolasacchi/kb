@@ -451,34 +451,34 @@ pub(crate) const ERR_TERMINAL_KEPT_LIST_FAILED: &str = "urn:kb:errors:terminal-k
 const KEPT_LIST_DEFAULT: usize = 50;
 const KEPT_LIST_MAX: usize = 200;
 
-/// One kept file, read from its stub artifact's own `<meta>` head. No blob
-/// byte is read or hashed to build it. The stub records the terminal id
-/// only, so there is no session or project here.
+// One kept file, read from its stub artifact's own `<meta>` head. No blob
+// byte is read or hashed to build it. The stub records the terminal id
+// only, so there is no session or project here.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct KeptFile {
-    /// The stub's artifact id (the `kept/{artifact_id}` door takes it).
+    // The stub's artifact id (the `kept/{artifact_id}` door takes it).
     pub id: String,
     pub name: String,
     pub size: u64,
-    /// Unix seconds: the stub's indexed mtime.
+    // Unix seconds: the stub's indexed mtime.
     pub kept_at: i64,
     pub term_id: Option<String>,
     pub mime: Option<String>,
     pub sha256: String,
-    /// The stub's path relative to the files corpus (the permalink tail).
+    // The stub's path relative to the files corpus (the permalink tail).
     pub stub_rel: String,
-    /// Whether the text content was inlined (and so is searchable).
+    // Whether the text content was inlined (and so is searchable).
     pub indexed: bool,
 }
 
-/// The kept list answer.
+// The kept list answer.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct KeptFilesAnswer {
     pub items: Vec<KeptFile>,
     pub next_cursor: Option<String>,
-    /// The files kb the rows belong to.
+    // The files kb the rows belong to.
     pub kb: String,
 }
 
