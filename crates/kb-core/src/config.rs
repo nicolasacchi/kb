@@ -264,7 +264,7 @@ pub const BROWSE_ROOTS_MAX: usize = 8;
 /// Lexically validate and normalise one `browse_roots` entry: non-blank,
 /// no NUL, absolute, not `/`, no `.` or `..` segment. Returns the
 /// normalised form (repeated and trailing slashes collapsed).
-pub fn normalize_browse_root(raw: &Path) -> Result<PathBuf, String> {
+pub fn normalize_browse_root(raw: &Path) -> std::result::Result<PathBuf, String> {
     let s = raw
         .to_str()
         .ok_or_else(|| "must be valid UTF-8".to_string())?;
