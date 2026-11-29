@@ -44,17 +44,20 @@ export default function NotifyHost(): null {
   // the blocked count; leaving the app root drops it.
   useEffect(() => () => setExtraAttention(0), []);
 
-  const ready = admitted && !isLoading && !isError && !liveLoading;
+  // `settled`: both reads delivered. A loading/errored refetch is NOT a reason to
+  // forget: only a non-admitted state resets; a failed poll keeps every mark.
+  const settled = !isLoading && !isError && !liveLoading;
   const viewed = parseHubUrl(pathname, "").id ?? legacyId(pathname);
 
   useEffect(() => {
-    if (!ready) {
+    if (!admitted) {
       prevRef.current = null;
       finishedRef.current = new Set();
       __resetMarks();
       setExtraAttention(0);
       return;
     }
+    if (!settled) return;
     // The operator's hub labels name a terminal in toasts exactly as they do in the hub (label, else title).
     const rows: AttnRow[] = joinHub(terms, live, loadPrefs()).map((h) => ({
       termId: h.term.id,
@@ -96,7 +99,7 @@ export default function NotifyHost(): null {
       toast.info(text, { label: eventLabel(e), onClick: () => navRef.current(url) });
       if (wantOs) osNotify(e, text, () => navRef.current(url));
     }
-  }, [ready, terms, live, viewed, vis]);
+  }, [admitted, settled, terms, live, viewed, vis]);
 
   return null;
 }
