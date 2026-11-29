@@ -305,21 +305,6 @@
   font-weight: 600;
 }
 
-/* BPHONE - a landscape phone (the capture condition twin of POLISH2 above): the sheet is capped
- * at half the 412 px height, so the head folds to one 44 px row (the title goes, the Search
- * toggle takes its place) and the list shows at least three whole 44 px rows. The sheet stays
- * an overlay: the Watch pane never resizes. */
-@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
-  .kb-drive__cmdsheet-head {
-    padding-block: 0;
-    justify-content: flex-end;
-  }
-
-  .kb-drive__cmdsheet-title {
-    display: none;
-  }
-}
-
 /* PHINPREF - the in-terminal "Type directly / Use composer" switch and its one-time hint. The row
  * renders in compact (full-screen) too, unlike the head. */
 .kb-drive__direct {
@@ -347,7 +332,7 @@
 /* PHINPREF - a landscape phone has no height to spare (the Watch pane keeps half the sheet): the
  * switch floats over the pane's bottom-right corner instead of taking a row, and the hint waits for
  * portrait. The pane never resizes. */
-@media (max-height: 599px) and (orientation: landscape) and (pointer: coarse) {
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
   .kb-drive {
     position: relative;
   }
@@ -360,6 +345,21 @@
   }
 
   .kb-drive__hint {
+    display: none;
+  }
+}
+
+/* BPHONE - a landscape phone (the capture condition twin of POLISH2 above): the sheet is capped
+ * at half the 412 px height, so the head folds to one 44 px row (the title goes, the Search
+ * toggle takes its place) and the list shows at least three whole 44 px rows. The sheet stays
+ * an overlay: the Watch pane never resizes. */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
+  .kb-drive__cmdsheet-head {
+    padding-block: 0;
+    justify-content: flex-end;
+  }
+
+  .kb-drive__cmdsheet-title {
     display: none;
   }
 }
