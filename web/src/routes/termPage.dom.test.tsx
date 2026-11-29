@@ -96,8 +96,12 @@ beforeEach(() => {
   );
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () =>
-      listStatus === 200
+    vi.fn(async (input: unknown) =>
+      // BINDFIX: the shell's rail tabs now read the board/queue of the terminal's folder; only
+      // the terminal list is answered, everything else is a plain 404.
+      !/\/api\/terms(\?|$)/.test(String(input))
+        ? new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } })
+        : listStatus === 200
         ? new Response(JSON.stringify({ terms: listRows }), { status: 200, headers: { "Content-Type": "application/json" } })
         : new Response(JSON.stringify({ title: "Bad Gateway", detail: "down" }), {
             status: listStatus,

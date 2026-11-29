@@ -129,7 +129,7 @@ function installFetch(): void {
         return res(method === "POST" ? 201 : 200, { project: "demo", rev: method === "POST" ? 1 : 0, items });
       }
       if (/\/api\/terms\/[^/]+\/paste$/.test(url)) return res(200, {});
-      if (url.includes("/api/recall")) return res(200, { ms: 1, hits: [] });
+      if (url.includes("/api/memory/recall")) return res(200, { ms: 1, hits: [] });
       return res(404, {});
     }),
   );
