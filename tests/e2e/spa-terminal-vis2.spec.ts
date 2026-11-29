@@ -1,0 +1,315 @@
+import { test, expect, type Locator, type Page } from "@playwright/test";
+import { BASE } from "./helpers";
+import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+
+// VIS2 -- the second visual pass on the web terminal. The BSNAP goldens pin the
+// pixels; these geometry and DOM assertions pin each defect those goldens
+// showed (V1 rail tabs, V2 Now link, V3 hub row actions, V4 phone grip, V6
+// header fold, V7 duplicate "live"; V5 lives in spa-terminal-visual.spec.ts).
+// Every read is synthetic. CHROMIUM only.
+
+const T0 = Math.floor(Date.now() / 1000);
+const id = (t: string) => `[data-testid="${t}"]`;
+const TABS = ["now", "conversation", "changes", "files", "knowledge", "board", "commands"] as const;
+
+type Box = { x: number; y: number; width: number; height: number };
+
+async function box(page: Page | Locator, selector?: string): Promise<Box> {
+  const loc = selector === undefined ? (page as Locator) : (page as Page).locator(selector);
+  const b = await loc.first().boundingBox();
+  expect(b, `${selector ?? "locator"} has a box`).not.toBeNull();
+  return b!;
+}
+
+const inside = (inner: Box, outer: Box, tol = 0.5): boolean =>
+  inner.x >= outer.x - tol &&
+  inner.y >= outer.y - tol &&
+  inner.x + inner.width <= outer.x + outer.width + tol &&
+  inner.y + inner.height <= outer.y + outer.height + tol;
+
+const json = (page: Page, url: string | RegExp, body: unknown) =>
+  page.route(url, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) }));
+
+const slatePost = (seq: number, kind: string, over: Record<string, unknown> = {}) => ({
+  seq,
+  id: `p${seq}`,
+  kind,
+  line: `synthetic ${kind} ${seq}`,
+  who: { origin: "agent", harness: "claude", session_short: "zzzz", tag: "claude/zzzz" },
+  age_secs: 240,
+  tier: "whole",
+  marks: 0,
+  pinned: false,
+  contested: false,
+  body: null,
+  marks_by: [],
+  has_sketch: false,
+  ...over,
+});
+
+async function admit(page: Page): Promise<void> {
+  await page.route("**/api/identity", async (route) => {
+    const res = await route.fetch();
+    const j = (await res.json()) as Record<string, unknown>;
+    await route.fulfill({ response: res, json: { ...j, terminal_admitted: true } });
+  });
+}
+
+/** Five status chips (model, ctx, cost, mode, branch): enough to press the header at 1280 with the rail open. */
+async function mockTerminal(page: Page): Promise<void> {
+  await admit(page);
+  await json(page, "**/api/kbs", [{ name: "mem", path: "/synthetic", doc_count: 1, last_index_at: null, code_url: null }]);
+  await json(page, new RegExp(`/api/sessions/${SID}$`), {
+    id: "synthetic",
+    kb: "mem",
+    artifact_id: "synthetic",
+    session_id: SID,
+    started_at: T0 - 900,
+    ended_at: T0 - 120,
+    source_relative: "sessions/synthetic-vis2.html",
+    project_slug: "demo",
+    memory_ids: [],
+    segment_chain: [],
+    continued_in: [],
+    checks: [],
+  });
+  await json(page, /\/api\/slates\/demo\?view=board/, {
+    slug: "demo",
+    head_seq: 7,
+    topics: [],
+    folded_found_idea: 0,
+    sections: {
+      now: [],
+      warn: [],
+      hand: [],
+      ask: [slatePost(4, "ask", { line: "synthetic question for the operator", to: "you", answers: 0 })],
+      take: [],
+      found_idea: [],
+      tried: [],
+    },
+  });
+  await json(page, "**/api/sessions/live-status", {
+    sessions: [
+      {
+        session_id: SID,
+        harness: "claude",
+        holder: "agent",
+        state: "working",
+        source: "hook",
+        confidence: "observed",
+        since_unix: T0 - 120,
+        since_secs: 120,
+        resume: "claude -r synthetic",
+        term: TERM_ID,
+        blocked: false,
+        last_tool: "Edit",
+        last_tool_at: T0 - 20,
+        status: { model: "claude-opus-4-8", context_pct: 42, cost_usd: 12.34, permission_mode: "bypass", branch: "feature/vis2-polish" },
+      },
+    ],
+  });
+}
+
+async function openShell(page: Page, layout: "desktop" | "phone", tab = "now"): Promise<Awaited<ReturnType<typeof installFakeTerminal>>> {
+  const stats = await installFakeTerminal(page, { total: 300, seedLines: 100 });
+  await mockTerminal(page);
+  await page.addInitScript((t) => {
+    localStorage.setItem("kb:prefs", JSON.stringify({ theme: "dark" }));
+    localStorage.setItem("kb-term-rail-open", "1");
+    localStorage.setItem("kb-term-rail-tab", t);
+  }, tab);
+  await page.goto(`${BASE}/terminals/${TERM_ID}`);
+  await expect(page.locator(id("term-shell"))).toHaveAttribute("data-kb-term-layout", layout, { timeout: 20_000 });
+  const vp = layout === "phone" ? "[data-kb-term-viewport]" : "[data-kb-term]";
+  await expect(page.locator(vp)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  return stats;
+}
+
+for (const vp of [
+  { w: 1280, h: 720 },
+  { w: 1440, h: 900 },
+]) {
+  test.describe(`VIS2 desktop ${vp.w}x${vp.h}`, () => {
+    test.use({ viewport: { width: vp.w, height: vp.h }, reducedMotion: "reduce" });
+
+    // V1: all seven tabs are visible inside the rail at once, no sideways scroll.
+    test("V1 all seven rail tabs sit inside the rail box with no scrolling", async ({ page }) => {
+      await openShell(page, "desktop");
+      const rail = await box(page, ".kb-termshell__rail");
+      for (const t of TABS) {
+        const b = await box(page, id(`term-tab-${t}`));
+        expect(inside(b, rail), `tab ${t} ${JSON.stringify(b)} inside rail ${JSON.stringify(rail)}`).toBe(true);
+        expect(b.width, `tab ${t} has width`).toBeGreaterThan(16);
+      }
+      const strip = await page.locator(".kb-termshell__tabs").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
+      expect(strip.sw, "the strip does not scroll").toBeLessThanOrEqual(strip.cw);
+      // Icon-only tabs keep their name; the selected one shows its label.
+      await expect(page.locator(id("term-tab-board"))).toHaveAttribute("aria-label", "Board");
+      await expect(page.locator(id("term-tab-now"))).toContainText("Now");
+    });
+
+    // V2: Open in Board is a small link on the asks header row.
+    test("V2 Open in Board is a quiet link on the section's header row", async ({ page }) => {
+      await openShell(page, "desktop");
+      await page.locator(id("term-tab-now")).click();
+      const link = page.locator(id("now-open-board"));
+      await expect(link).toBeVisible({ timeout: 25_000 });
+      const lb = await box(link);
+      const sec = await box(page, id("now-sec-asks"));
+      const head = await box(page, `${id("now-sec-asks")} .kb-nowrail__sechead`);
+      expect(lb.width, "not a full-width box").toBeLessThan(sec.width * 0.5);
+      expect(inside(lb, head), `link ${JSON.stringify(lb)} inside header ${JSON.stringify(head)}`).toBe(true);
+    });
+  });
+}
+
+test.describe("VIS2 header (desktop 1280x720, rail open)", () => {
+  test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
+
+  // V6: the status chips are whole; the verbs fold into More and still work.
+  test("V6 chips are not truncated with the rail open; Fit, Find and Full screen live in More", async ({ page }) => {
+    await openShell(page, "desktop");
+    const chips = page.locator(".kb-term__bar .kb-term__schip");
+    await expect(chips).toHaveCount(5, { timeout: 25_000 });
+    await expect
+      .poll(
+        () => chips.evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent)),
+        { message: "no chip is ellipsized", timeout: 10_000 },
+      )
+      .toEqual([]);
+    await expect(page.locator('.kb-term__schip[data-chip="context"]')).toHaveText("ctx 42%");
+    await page.locator(`${id("kb-term-more")} > summary`).click();
+    const body = page.locator(".kb-term__more-body");
+    for (const t of ["kb-term-fit", "kb-term-find-toggle", "kb-term-fullscreen"]) {
+      await expect(body.locator(id(t))).toBeVisible();
+      await expect(page.locator(id(t))).toHaveCount(1);
+    }
+    await body.locator(id("kb-term-fullscreen")).click();
+    await expect(page.locator("[data-kb-term-fullscreen]")).toHaveCount(1);
+  });
+
+  // V7: one "live" word in the header, and a real caption still shows.
+  test("V7 the bar says live once; a reconnect caption still shows", async ({ page }) => {
+    const stats = await openShell(page, "desktop");
+    const live = await page.locator(id("kb-term-bar")).innerText();
+    expect(live.match(/\blive\b/gi) ?? [], `bar text ${JSON.stringify(live)}`).toHaveLength(1);
+    await expect(page.locator(id("kb-term-caption"))).toHaveCount(0);
+    stats.refuse(503);
+    stats.dropNow();
+    await expect(page.locator(id("kb-term-caption"))).toContainText("reconnecting", { timeout: 20_000 });
+  });
+});
+
+test.describe("VIS2 hub row actions (desktop 1280x720)", () => {
+  test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
+
+  const term = (tid: string, o: Record<string, unknown> = {}) => ({
+    id: tid,
+    harness: "omp",
+    cwd: "/synthetic",
+    started_unix: T0 - 3600,
+    resume_sid: null,
+    pane_pid: 1,
+    cols: 120,
+    rows: 40,
+    bracket_paste_flag: false,
+    pane_dead: false,
+    exit_code: null,
+    grid_owner: null,
+    conf_version: 1,
+    anchor_pid: null,
+    stale: false,
+    session_id: null,
+    state: "working",
+    blocked: false,
+    ...o,
+  });
+
+  // V3: actions fill the row, are 36 px squares, the pin glyph is 14 px, pressed is visible.
+  test("V3 the row actions are centred on the row, 36 px square, with a visible pressed pin", async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await admit(page);
+    await page.route("**/api/terms", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ terms: [term(TERM_ID), term("t-vis2-b", { harness: "claude", cwd: "/synthetic/alpha" })] }),
+      });
+    });
+    await page.route(/\/api\/sessions\?/, (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: [], next_cursor: null }) }),
+    );
+    await page.goto(`${BASE}/terminals`);
+    await expect(page.locator(id("hub-item"))).toHaveCount(2, { timeout: 20_000 });
+    const items = page.locator(id("hub-item"));
+    for (let i = 0; i < 2; i += 1) {
+      const item = await box(items.nth(i));
+      const row = await box(items.nth(i).locator(id("hub-row")));
+      const rowMid = row.y + row.height / 2;
+      for (const t of ["hub-pin", "hub-actions-menu", "kb-term-end"]) {
+        const b = await box(items.nth(i).locator(id(t)));
+        expect(b.y, `${t} top inside item`).toBeGreaterThanOrEqual(item.y - 0.5);
+        expect(b.y + b.height, `${t} bottom inside item`).toBeLessThanOrEqual(item.y + item.height + 0.5);
+        expect(Math.abs(b.y + b.height / 2 - rowMid), `${t} is centred on the row card`).toBeLessThanOrEqual(1.5);
+        expect(b.height, `${t} is 36 px tall`).toBe(36);
+      }
+      for (const t of ["hub-pin", "hub-actions-menu"]) {
+        const b = await box(items.nth(i).locator(id(t)));
+        expect(b.width, `${t} is square`).toBe(36);
+      }
+      const svg = await box(items.nth(i).locator(`${id("hub-pin")} svg`));
+      expect(svg.width, "pin icon at the standard size").toBeGreaterThanOrEqual(14);
+    }
+    await items.first().locator(id("hub-pin")).click();
+    const pressed = page.locator(`${id("hub-pin")}[aria-pressed="true"]`);
+    await expect(pressed).toHaveCount(1);
+    const colour = (l: Locator) => l.evaluate((el) => getComputedStyle(el).borderTopColor);
+    const on = await colour(pressed);
+    const off = await colour(page.locator(`${id("hub-pin")}[aria-pressed="false"]`).first());
+    expect(on, "a pressed pin has its own border colour").not.toBe(off);
+  });
+});
+
+for (const vp of [
+  { w: 360, h: 640 },
+  { w: 390, h: 844 },
+]) {
+  test.describe(`VIS2 phone ${vp.w}x${vp.h}`, () => {
+    test.use({ viewport: { width: vp.w, height: vp.h }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+
+    // V4: the collapsed grip clears the Drive dock and the header row.
+    test("V4 the collapsed grip overlaps no Drive dock or header control", async ({ page }) => {
+      await openShell(page, "phone");
+      await expect(page.locator(id("kb-drive"))).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(id("term-sheet-handle"))).toHaveAttribute("aria-expanded", "false");
+      const hits = await page.evaluate(() => {
+        const g = document.querySelector('[data-testid="term-sheet-handle"]')!.getBoundingClientRect();
+        const bad: string[] = [];
+        const scope = document.querySelectorAll('[data-testid="kb-drive"] *, .kb-term-phone__bar *, .kb-term-phone__sub *');
+        scope.forEach((el) => {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) return;
+          const hit = r.left < g.right && g.left < r.right && r.top < g.bottom && g.top < r.bottom;
+          if (hit) bad.push(`${el.tagName.toLowerCase()}[${el.getAttribute("data-testid") ?? el.className}]`);
+        });
+        return bad;
+      });
+      expect(hits, "grip overlaps").toEqual([]);
+    });
+
+    // V1 on the phone: the sheet's tabs are all inside the sheet.
+    test("V1 all seven sheet tabs sit inside the open sheet", async ({ page }) => {
+      await openShell(page, "phone", "conversation");
+      await page.locator(id("term-sheet-handle")).click();
+      await expect(page.locator(id("term-tab-conversation"))).toBeVisible();
+      const sheet = await box(page, id("term-sheet"));
+      for (const t of TABS) {
+        const b = await box(page, id(`term-tab-${t}`));
+        expect(inside(b, sheet), `tab ${t} ${JSON.stringify(b)} inside sheet ${JSON.stringify(sheet)}`).toBe(true);
+      }
+      const strip = await page.locator(".kb-termshell__tabs").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
+      expect(strip.sw).toBeLessThanOrEqual(strip.cw);
+    });
+  });
+}

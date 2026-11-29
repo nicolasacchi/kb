@@ -27,6 +27,8 @@ const HIDE_CURSOR = `
   /* The StatusPill is a fixed bottom-right overlay that comes and goes. It is HIDDEN, not masked: a mask rectangle at its fixed position would paint over the phone Drive composer and key bar this suite exists to pin. */
   .pill-container { display: none !important; }
   .xterm-cursor-layer, .xterm-cursor, .xterm-helper-textarea { visibility: hidden !important; }
+  /* Phone pane text: two same-commit CI runs differed by a one-pixel column of glyph antialiasing in the phone DOM renderer. The text layers are made invisible IN PLACE (layout kept) instead of masked: the phone viewport element is as tall as the whole buffer and reaches above the header, so a mask rectangle on it (or on .xterm-screen) painted over the title, switcher and close row. */
+  [data-kb-term-viewport] .xterm-rows, [data-kb-term-viewport] .xterm-decoration-container, [data-kb-term-viewport] canvas { visibility: hidden !important; }
 `;
 
 async function json(page: Page, url: string | RegExp, body: unknown): Promise<void> {
@@ -260,10 +262,8 @@ async function settle(page: Page): Promise<void> {
 /** Masks: values that move with wall time or daemon state, not with styling. */
 function masks(page: Page): Locator[] {
   return [
-    // Phone pane text: two same-commit CI runs differed by a one-pixel column of
-    // glyph antialiasing (<= 0.01% of pixels) in the phone DOM renderer; the
-    // phone shots pin the chrome (header, sheet, key bar, dock), not pane text.
-    page.locator(VP_PHONE),
+    // Phone pane text is hidden in place by HIDE_CURSOR (not masked): the phone
+    // shots pin the chrome (header, sheet, key bar, dock), not pane text.
     // Daemon-status indicator in the Spine follows what earlier specs left behind.
     page.locator(".kb-statusind"),
     // Any rendered <time> is a relative age.
@@ -442,8 +442,8 @@ for (const vp of [
     test.use({ viewport: { width: vp.w, height: vp.h }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
     const tag = `phone-${vp.w}x${vp.h}`;
 
-    // The pane text is masked (see masks()), so this pins the sheet handle, the
-    // key bar and the Drive dock; the phone header row is NOT pinned. The dock
+    // The pane text is hidden (see HIDE_CURSOR), so this pins the header row, the
+    // sheet handle, the key bar and the Drive dock. The dock
     // renders without `drive: true` (that flag only fakes the POST routes), so
     // one shot covers both; a separate "drive" golden was a byte duplicate.
     test("shell, key bar and Drive dock", async ({ page }) => {
@@ -451,6 +451,14 @@ for (const vp of [
       await expect(page.locator(id("term-sheet-handle"))).toHaveAttribute("aria-expanded", "false");
       await expect(page.locator(id("kb-drive"))).toBeVisible({ timeout: 15_000 });
       await expect(page.locator(id("kb-drive-keybar"))).toBeVisible();
+      // VIS2 V5: no mask rectangle may cover the header row (title, switcher, close).
+      const bar = await box(page, ".kb-term-phone__bar");
+      for (const m of masks(page)) {
+        for (let i = 0; i < (await m.count()); i += 1) {
+          const mb = await m.nth(i).boundingBox();
+          if (mb) expect(overlap(mb, bar), `a mask ${JSON.stringify(mb)} covers the header ${JSON.stringify(bar)}`).toBe(false);
+        }
+      }
       await shot(page, `${tag}-shell.png`);
     });
 
