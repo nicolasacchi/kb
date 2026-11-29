@@ -16,6 +16,12 @@
 .kb-boardrail__none {
   font-style: italic;
 }
+.kb-boardrail__probable {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+  overflow-wrap: anywhere;
+}
 .kb-boardrail__section {
   display: flex;
   flex-direction: column;

@@ -111,6 +111,32 @@ describe("BoardRail", () => {
     expect(screen.getByTestId("board-sec-mine").textContent).toContain("doing the thing");
   });
 
+  it("This session's posts: exact rows carry no caveat, fallback rows say probably yours, a colliding session's post is absent", async () => {
+    boardReply = {
+      status: 200,
+      body: board(
+        {
+          take: [
+            card(1, "take", { line: "exact mine", who: who({ session_short: "8f2a", session_id: SID }) }),
+            card(2, "take", { line: "other session", who: who({ session_short: "8f2a", session_id: "8f2a9999-2222-4333-8444-555566667777" }) }),
+            card(3, "take", { line: "old post", who: who({ session_short: "8f2a" }) }),
+          ],
+        },
+        3,
+      ),
+    };
+    mount();
+    await screen.findByTestId("board-sec-mine");
+    const rows = screen.getAllByTestId("board-own");
+    expect(rows).toHaveLength(2);
+    const mine = screen.getByTestId("board-sec-mine");
+    expect(mine.textContent).not.toContain("other session");
+    const exact = rows.find((r) => r.textContent?.includes("exact mine"));
+    const old = rows.find((r) => r.textContent?.includes("old post"));
+    expect(exact?.textContent).not.toContain("probably yours");
+    expect(old?.textContent).toContain("probably yours");
+  });
+
   it("orders asks: operator-open first, other open, answered muted last", async () => {
     mount();
     await screen.findByTestId("board-sec-asks");
