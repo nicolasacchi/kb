@@ -18,6 +18,7 @@ vi.mock("../useTerms", () => ({ useTerms: () => ({ terms: liveMock.terms, isLoad
 import { ConversationRail } from "./ConversationRail";
 import { TermRailContext } from "./context";
 import { requestPendingJump, resetPendingJumpForTests, hasPendingJump } from "../needs/pendingJump";
+import { mkRows, serverWindow } from "./convServer.testkit";
 
 const NOW = 1_700_000_000;
 const rowsBody = {
@@ -44,6 +45,19 @@ const rowsBody = {
 
 function mockFetch(status: number, body: unknown = { kb: "demo", conversation: rowsBody }) {
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: status < 400, status, json: async () => body })));
+}
+// A fetch that answers like the server: tail window without conv_from, forward
+// window with it (the same windowing the stub kit mirrors).
+function serverFetch(all: ReturnType<typeof mkRows>, gen = `${NOW - 300}-${all.length}`) {
+  const f = vi.fn(async (url: string) => {
+    const u = new URL(url, "http://x");
+    const from = u.searchParams.get("conv_from");
+    const limit = Number(u.searchParams.get("conv_limit") ?? "100");
+    const w = serverWindow(all, gen, { from: from === null ? undefined : Number(from), limit });
+    return { ok: true, status: 200, json: async () => ({ kb: "demo", conversation: { schema: "conversation/1", unchanged: false, ...w } }) };
+  });
+  vi.stubGlobal("fetch", f);
+  return f;
 }
 function mount(sid: string | undefined) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -150,10 +164,11 @@ describe("ConversationRail", () => {
     await waitFor(() => expect(toastErr).toHaveBeenCalled());
   });
 
-  it("window caption when the capture holds more turns than shown", async () => {
+  it("the loaded caption names N of M turns, replacing the old window caption", async () => {
     mockFetch(200, { kb: "demo", conversation: { ...rowsBody, total: 250 } });
     mount("sid-1");
-    expect((await screen.findByTestId("conv-window")).textContent).toBe("Showing last 3 of 250 turns");
+    expect((await screen.findByTestId("conv-loaded")).textContent).toBe("3 of 250 turns loaded");
+    expect(screen.queryByTestId("conv-window")).toBeNull();
   });
 
   it("no bound session", () => {
@@ -278,5 +293,124 @@ describe("ConversationRail", () => {
     mount("sid-1");
     await screen.findAllByTestId("conv-row");
     expect(screen.getAllByTestId("conv-save-queue")).toHaveLength(3);
+  });
+});
+
+describe("CONVPAGE paging, search and row labels", () => {
+  it("rows say Open turn and Copy excerpt, and the aria label says what is copied", async () => {
+    mockFetch(200);
+    mount("sid-1");
+    const rows = await screen.findAllByTestId("conv-row");
+    const jump = rows[0].querySelector('[data-testid="conv-jump"]') as HTMLElement;
+    expect(jump.textContent).toBe("Open turn");
+    const copy = rows[0].querySelector('[data-testid="conv-copy"]') as HTMLElement;
+    expect(copy.textContent).toBe("Copy excerpt");
+    expect(copy.getAttribute("aria-label")).toBe("Copy excerpt of turn 1 (prompt and answer as shown)");
+  });
+
+  it("all turns held: no Load earlier", async () => {
+    mockFetch(200);
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    expect(screen.getByTestId("conv-loaded").textContent).toBe("3 of 3 turns loaded");
+    expect(screen.queryByTestId("conv-load-earlier")).toBeNull();
+  });
+
+  it("Load earlier merges the older page by turn id, updates the caption and hides itself when all are held", async () => {
+    const all = mkRows(130);
+    serverFetch(all);
+    mount("sid-1");
+    expect(await screen.findAllByTestId("conv-row")).toHaveLength(100);
+    expect(screen.getByTestId("conv-loaded").textContent).toBe("100 of 130 turns loaded");
+    fireEvent.click(screen.getByTestId("conv-load-earlier"));
+    await waitFor(() => expect(screen.getAllByTestId("conv-row")).toHaveLength(130));
+    expect(screen.getByTestId("conv-loaded").textContent).toBe("130 of 130 turns loaded");
+    expect(screen.queryByTestId("conv-load-earlier")).toBeNull();
+    expect(screen.getAllByTestId("conv-row")[0].getAttribute("data-turn")).toBe(all[0].id);
+  });
+
+  it("Jump to first loads everything before the held rows", async () => {
+    serverFetch(mkRows(130));
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    fireEvent.click(screen.getByTestId("conv-jump-first"));
+    await waitFor(() => expect(screen.getByTestId("conv-loaded").textContent).toBe("130 of 130 turns loaded"));
+  });
+
+  it("Jump to first refuses above the cap and says so", async () => {
+    serverFetch(mkRows(2500));
+    mount("sid-1");
+    await screen.findAllByTestId("conv-jump-first");
+    fireEvent.click(screen.getByTestId("conv-jump-first"));
+    expect((await screen.findByTestId("conv-page-note")).textContent).toBe("Too many turns to load (2,500 above 2,000)");
+  });
+
+  it("Jump to latest is always offered", async () => {
+    mockFetch(200);
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    expect(screen.getByTestId("conv-jump-latest").textContent).toBe("Jump to latest");
+    fireEvent.click(screen.getByTestId("conv-jump-latest"));
+  });
+
+  it("search marks matches, counts them and next/previous wrap", async () => {
+    mockFetch(200);
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    expect(screen.queryByTestId("conv-search-count")).toBeNull();
+    fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "IR" } });
+    expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 2");
+    const marks = () => screen.getAllByTestId("conv-row").map((r) => r.getAttribute("data-match"));
+    expect(marks()).toEqual(["current", null, "match"]);
+    fireEvent.click(screen.getByTestId("conv-search-next"));
+    expect(screen.getByTestId("conv-search-count").textContent).toBe("2 of 2");
+    expect(marks()).toEqual(["match", null, "current"]);
+    fireEvent.click(screen.getByTestId("conv-search-next"));
+    expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 2");
+    fireEvent.click(screen.getByTestId("conv-search-prev"));
+    expect(screen.getByTestId("conv-search-count").textContent).toBe("2 of 2");
+    fireEvent.keyDown(screen.getByTestId("conv-search"), { key: "Enter", shiftKey: true });
+    expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 2");
+  });
+
+  it("Mine only hides answer excerpts and makes search match prompts only", async () => {
+    mockFetch(200);
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "done" } });
+    expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 1");
+    const mine = screen.getByTestId("conv-filter-mine");
+    expect(mine.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(mine);
+    expect(mine.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("conv-search-count").textContent).toBe("0 matches");
+    expect(screen.getAllByTestId("conv-row")[0].textContent).not.toContain("done one");
+    expect(screen.getAllByTestId("conv-row")[0].textContent).toContain("first");
+  });
+
+  it("the radio filter and the search compose: the search runs over the filtered rows", async () => {
+    mockFetch(200);
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "ir" } });
+    expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 2");
+    fireEvent.click(screen.getByTestId("conv-filter-answers"));
+    expect(screen.getAllByTestId("conv-row")).toHaveLength(1);
+    expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 1");
+  });
+
+  it("with turns not loaded the search says so and Load all fetches the rest", async () => {
+    const all = mkRows(130);
+    serverFetch(all);
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    expect(screen.queryByTestId("conv-search-partial")).toBeNull();
+    fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "prompt 5" } });
+    expect(screen.getByTestId("conv-search-partial").textContent).toContain("Searching 100 of 130 loaded turns");
+    const before = screen.getByTestId("conv-search-count").textContent;
+    fireEvent.click(screen.getByTestId("conv-load-all"));
+    await waitFor(() => expect(screen.getByTestId("conv-loaded").textContent).toBe("130 of 130 turns loaded"));
+    expect(screen.queryByTestId("conv-search-partial")).toBeNull();
+    expect(screen.getByTestId("conv-search-count").textContent).not.toBe(before);
   });
 });

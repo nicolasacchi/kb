@@ -47,7 +47,31 @@
   padding: 0;
   list-style: none;
 }
+/* CONVPAGE: ONE scroller for plain and windowed lists, so its scrollTop
+   survives the switch at the window threshold. */
+.kb-convrail__scroll {
+  position: relative;
+  max-height: min(60dvh, 40rem);
+  overflow-y: auto;
+  overflow-anchor: none;
+  min-width: 0;
+}
+.kb-convrail__list--win {
+  position: relative;
+  display: block;
+}
 .kb-convrail__row {
+  min-width: 0;
+}
+.kb-convrail__row--win {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  padding-bottom: var(--pad-2);
+  box-sizing: border-box;
+}
+.kb-convrail__card {
   display: flex;
   flex-direction: column;
   gap: var(--pad-1);
@@ -56,6 +80,45 @@
   border-radius: var(--radius-sm);
   background: var(--bg-card);
   min-width: 0;
+}
+.kb-convrail__row[data-match="match"] > .kb-convrail__card {
+  border-color: var(--rule-hi);
+}
+.kb-convrail__row[data-match="current"] > .kb-convrail__card {
+  border-color: var(--accent);
+}
+.kb-convrail__pager,
+.kb-convrail__search {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+}
+.kb-convrail__pagerbtns,
+.kb-convrail__searchrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1);
+}
+.kb-convrail__input {
+  flex: 1 1 8rem;
+  min-width: 0;
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  padding: var(--pad-1) var(--pad-2);
+}
+.kb-convrail__filter[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+.kb-convrail__btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.kb-convrail__hint--warn {
+  color: var(--warn);
 }
 .kb-convrail__head {
   display: flex;

@@ -53,12 +53,12 @@ export function freshnessText(captureGen: string, nowMs: number): string {
 
 export const LIVE_CAPTURE_HINT = "Live capture may be off: new turns appear after the next capture.";
 
-/** "Showing last K of T turns" when the window is narrower than the capture; else null. */
-export function windowCaption(total: number, shown: number): string | null {
-  return total > shown ? `Showing last ${shown} of ${total} turns` : null;
+/** "N of M turns loaded": N distinct held rows, M the newest window's total. */
+export function loadedCaption(loaded: number, total: number): string {
+  return `${loaded} of ${Math.max(total, loaded)} turns loaded`;
 }
 
-/** Plain text of one turn for the clipboard: prompt, blank line, answer. */
+/** Plain text of one turn for the clipboard: the prompt and answer EXCERPTS the wire carries, blank-line separated. */
 export function copyText(row: ConvRow): string {
   return row.answer === null ? row.prompt : `${row.prompt}\n\n${row.answer}`;
 }

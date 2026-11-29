@@ -7,7 +7,7 @@ import {
   filterRows,
   freshnessText,
   jumpHref,
-  windowCaption,
+  loadedCaption,
 } from "./conversationRows";
 
 const row = (n: number, over: Partial<ConvRow> = {}): ConvRow => ({
@@ -68,10 +68,11 @@ describe("freshness", () => {
   });
 });
 
-describe("windowCaption / copyText / jumpHref", () => {
-  it("captions only a narrowed window", () => {
-    expect(windowCaption(250, 100)).toBe("Showing last 100 of 250 turns");
-    expect(windowCaption(3, 3)).toBeNull();
+describe("loadedCaption / copyText / jumpHref", () => {
+  it("the loaded caption names N of M, never fewer than N", () => {
+    expect(loadedCaption(100, 250)).toBe("100 of 250 turns loaded");
+    expect(loadedCaption(3, 3)).toBe("3 of 3 turns loaded");
+    expect(loadedCaption(4, 3)).toBe("4 of 4 turns loaded");
   });
   it("copy text is prompt, blank line, answer; prompt alone without an answer", () => {
     expect(copyText(row(1))).toBe("prompt 1\n\nanswer 1");
