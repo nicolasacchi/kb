@@ -305,8 +305,8 @@
   font-weight: 600;
 }
 
-/* PHINPREF - the in-terminal "Type directly / Use composer" switch. In portrait it sits inline at
- * the right of the head row (Fit, chip, switch): the dock gains no row. Only full screen (no head)
+/* PHINPREF - the in-terminal "Type directly / Use composer" switch. In portrait it sits inline after
+ * the chip in the head row (Fit, chip, switch), left of the sheet grip that rides the right edge: the dock gains no row. Only full screen (no head)
  * gives it a row of its own. Fit and the switch never shrink; the grid-size chip does (ellipsis). */
 .kb-drive__head {
   flex-wrap: nowrap;
@@ -332,7 +332,6 @@
 
 .kb-drive__direct-toggle {
   flex: none;
-  margin-inline-start: auto;
   min-height: var(--touch-min);
 }
 
@@ -340,7 +339,7 @@
   border-color: var(--accent);
 }
 
-/* The one-time hint is one compact line and only where height is to spare: portrait and at least
+/* The one-time hint is one compact line and only where height is to spare: at least
  * 700 px tall. Shorter viewports and landscape hide it entirely (the switch is the affordance). */
 .kb-drive__hint {
   display: none;

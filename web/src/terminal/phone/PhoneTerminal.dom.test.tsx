@@ -841,7 +841,7 @@ describe("PHINPREF the pref flips live, without a remount", () => {
     expect(ctrl()!.getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("turning the pref off resets the shared line mirror", () => {
+  it("turning the pref off resets the shared line mirror", async () => {
     rigFetch();
     let seen: DirectInput | null = null;
     const Probe = (): null => {
@@ -858,6 +858,8 @@ describe("PHINPREF the pref flips live, without a remount", () => {
     act(() => setPhoneDirectPref(false));
     act(() => setPhoneDirectPref(true));
     expect(direct!.line.text()).toBe("");
+    // Let the mount's own async work (the identity probe) land on THIS test's fetch rig, not the next one's.
+    for (let i = 0; i < 4; i += 1) await act(async () => Promise.resolve());
   });
 
   it("off: the key bar is the REST one again", async () => {
