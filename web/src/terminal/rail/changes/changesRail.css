@@ -200,3 +200,9 @@
 .kb-chgdiff__line--meta {
   color: var(--ink-mute);
 }
+
+.kb-chgdiff__stale {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--warn);
+}

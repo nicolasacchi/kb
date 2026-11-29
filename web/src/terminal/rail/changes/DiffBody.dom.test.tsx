@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { DiffBody } from "./DiffBody";
@@ -122,6 +122,17 @@ describe("DiffBody states", () => {
     expect(screen.getByText("No terminal")).toBeTruthy();
     expect((screen.getByTestId("changes-diff-refresh") as HTMLButtonElement).disabled).toBe(true);
     expect((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(0);
+  });
+
+  it("a failed Refresh keeps the old diff and says so", async () => {
+    answer = { status: 200, body: state("diff", { diff: "@@ -1 +1 @@\n-a\n+b\n", bytes: 17 }) };
+    mount();
+    await screen.findByTestId("changes-diff-lines");
+    expect(screen.queryByTestId("changes-diff-stale")).toBeNull();
+    answer = { status: 500, body: { detail: "boom" } };
+    fireEvent.click(screen.getByTestId("changes-diff-refresh"));
+    expect(await screen.findByTestId("changes-diff-stale")).toBeTruthy();
+    expect(screen.getByTestId("changes-diff-lines")).toBeTruthy();
   });
 
   it("Refresh is enabled once loaded", async () => {

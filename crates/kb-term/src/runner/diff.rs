@@ -19,6 +19,12 @@
 //! with `--no-ext-diff --no-textconv --no-color --no-renames`. The ONLY
 //! caller-derived element is the validated relative path, passed after `--`
 //! and with `--literal-pathspecs` so no pathspec magic or glob applies.
+//! Residual exposure, stated honestly: a `filter.<name>.clean` command in the
+//! repo's own `.git/config` (selected by a `.gitattributes` line) is run by
+//! git when it hashes a work-tree file, and git has no switch to disable it.
+//! Writing `.git/config` already implies same-uid code execution, so this is
+//! recorded rather than defended.
+//!
 //! Git gets a wall-clock deadline and a stdout byte cap; on either it is
 //! killed (the whole process group) and reaped.
 //!
@@ -98,6 +104,32 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
         &rel,
         DIFF_MAX_BYTES,
     )?;
+    let out = if out.code != Some(0) && is_no_head(&out.stderr) {
+        // A repo with no commit yet has no HEAD: the staged state against the
+        // empty tree is the honest diff (`--cached` needs no HEAD).
+        ctx.run(
+            &[
+                "--no-pager",
+                "--literal-pathspecs",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.pager=cat",
+                "-c",
+                "diff.external=",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--cached",
+            ],
+            &rel,
+            DIFF_MAX_BYTES,
+        )?
+    } else {
+        out
+    };
     if out.capped {
         return Ok(FsDiffData {
             state: FsDiffState::TooLarge,
@@ -111,14 +143,7 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
         if err.contains("not a git repository") || err.contains("dubious ownership") {
             return Ok(state(FsDiffState::NotARepo));
         }
-        // A repo with no commit yet has no HEAD: fall through to the
-        // tracked/untracked probe below instead of failing.
-        let no_head = err.contains("ambiguous argument 'head'")
-            || err.contains("unknown revision")
-            || err.contains("bad revision 'head'");
-        if !no_head {
-            return Err(RunnerError::Io("git diff failed".to_string()));
-        }
+        return Err(RunnerError::Io("git diff failed".to_string()));
     } else if !out.stdout.is_empty() {
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         if text
@@ -158,6 +183,13 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
     } else {
         Ok(state(FsDiffState::PathNotFound))
     }
+}
+
+fn is_no_head(stderr: &[u8]) -> bool {
+    let err = String::from_utf8_lossy(stderr).to_lowercase();
+    err.contains("ambiguous argument 'head'")
+        || err.contains("unknown revision")
+        || err.contains("bad revision 'head'")
 }
 
 /// Validate `path` against `root` and return the clean relative path, or

@@ -308,3 +308,22 @@ fn a_hung_git_is_killed_at_the_deadline() {
         t.elapsed()
     );
 }
+
+#[test]
+fn a_repo_with_no_commit_diffs_the_staged_file_against_the_empty_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("s.txt"), "staged\n").unwrap();
+    std::fs::write(root.join("u.txt"), "loose\n").unwrap();
+    git(&root, &["add", "s.txt"]);
+    let d = diff(&root, "s.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::Diff, "a staged file is not 'clean'");
+    assert!(d.diff.unwrap().contains("+staged"));
+    assert_eq!(diff(&root, "u.txt").unwrap().state, FsDiffState::Untracked);
+    assert_eq!(
+        diff(&root, "nope.txt").unwrap().state,
+        FsDiffState::PathNotFound
+    );
+}

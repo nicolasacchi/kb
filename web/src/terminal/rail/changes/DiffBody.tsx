@@ -90,6 +90,11 @@ export function DiffBody({ termId, path, id }: DiffBodyProps): ReactElement {
           {q.isFetching && !q.isPending ? "Refreshing" : "Refresh"}
         </button>
       </div>
+      {q.isError && q.data ? (
+        <p className="kb-chgdiff__stale" role="status" data-testid="changes-diff-stale">
+          Refresh failed; showing the last diff.
+        </p>
+      ) : null}
       {content}
     </div>
   );
