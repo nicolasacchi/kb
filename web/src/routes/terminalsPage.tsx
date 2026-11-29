@@ -25,7 +25,6 @@ import { killTerm } from "../api/terms";
 import { isLaunchHarness } from "../lib/termLaunch";
 import { useTerms } from "../terminal/useTerms";
 import { LaunchDialog } from "../terminal/hub/LaunchDialog";
-import { UploadEntry } from "../terminal/sendfile/UploadEntry";
 import { useConfirm } from "../components/ConfirmProvider";
 import { LABELS_KEY, PINS_KEY, loadPrefs, prunePrefs } from "../terminal/hub/termPrefs";
 import { HubRowActions } from "../terminal/hub/HubRowActions";
@@ -260,7 +259,6 @@ function HubList(): ReactElement {
         >
           New session
         </button>
-        <UploadEntry variant="compact" />
       </header>
       {state}
       {state === null && (
