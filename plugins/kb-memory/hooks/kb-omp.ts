@@ -136,8 +136,17 @@ export function statusDecision(
   return age >= refreshMs;
 }
 
-/** A context-usage reading as a whole 0..100 percent, or undefined when unusable. */
+/**
+ * A context-usage reading as a whole 0..100 percent, or undefined when unusable.
+ * omp's ExtensionContext.getContextUsage() returns {tokens, contextWindow, percent}
+ * and reports percent 0 when the model's window is unknown (contextWindow 0):
+ * that is "no reading", not 0 %, so it is dropped.
+ */
 export function contextPct(raw: unknown): number | undefined {
+  if (raw && typeof raw === "object" && "contextWindow" in raw) {
+    const w = (raw as any).contextWindow;
+    if (typeof w !== "number" || !(w > 0)) return undefined;
+  }
   const v =
     typeof raw === "number"
       ? raw

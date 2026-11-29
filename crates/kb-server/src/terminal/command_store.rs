@@ -101,6 +101,19 @@ pub struct OvArg {
     pub default: Option<String>,
 }
 
+// Where a shipped entry was checked: the closed `source` kind, the ISO date and
+// an optional public reference (CATVERIFY). Beside `unverified`, never with it.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Provenance {
+    pub source: String,
+    pub date: String,
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub url: Option<String>,
+}
+
 // One catalogue entry as the overlay stores it (the CMDSCHEMA item shape).
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +140,9 @@ pub struct OvItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub unverified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub verified: Option<Provenance>,
 }
 
 // One group of entries.
@@ -193,6 +209,9 @@ pub struct EffItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub unverified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub verified: Option<Provenance>,
     pub origin: EffOrigin,
 }
 
@@ -394,6 +413,7 @@ fn to_eff(item: OvItem, origin: EffOrigin) -> EffItem {
         args: item.args,
         keys: item.keys,
         unverified: item.unverified,
+        verified: item.verified,
         origin,
     }
 }

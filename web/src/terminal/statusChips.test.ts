@@ -44,6 +44,38 @@ describe("statusChips", () => {
     }
   });
 
+  // The values below are what a documented statusLine payload can carry early in
+  // a session (null) or what a broken producer could send; none may render.
+  it("degrades every unusable value to an absent chip, never 0 / NaN / a guess", () => {
+    const bad = [null, undefined, "41", "NaN", Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, {}, [], true];
+    for (const v of bad) {
+      const info = { context_pct: v, cost_usd: v } as unknown as Parameters<typeof statusChips>[0];
+      expect(statusChips(info), String(v)).toEqual([]);
+    }
+    expect(statusChips({ context_pct: -1 })).toEqual([]);
+    expect(statusChips({ context_pct: 101 })).toEqual([]);
+    expect(statusChips({ cost_usd: -0.01 })).toEqual([]);
+  });
+
+  it("keeps a real 0 for context and cost", () => {
+    expect(statusChips({ context_pct: 0, cost_usd: 0 }).map((c) => c.label)).toEqual(["ctx 0%", "$0.00"]);
+  });
+
+  it("an empty or non-string model, an empty branch and an unknown mode give no chip", () => {
+    const info = { model: "", branch: "", permission_mode: "banana" } as unknown as Parameters<typeof statusChips>[0];
+    expect(statusChips(info)).toEqual([]);
+    expect(statusChips({ model: 5 } as unknown as Parameters<typeof statusChips>[0])).toEqual([]);
+  });
+
+  it("a status shaped like the documented payload's derived fields renders exactly those chips", () => {
+    // context_window.used_percentage 8, cost.total_cost_usd 0.01234 as the tee sends them.
+    expect(statusChips({ model: "Synthetic 1", context_pct: 8, cost_usd: 0.01 }).map((c) => c.label)).toEqual([
+      "Synthetic 1",
+      "ctx 8%",
+      "$0.01",
+    ]);
+  });
+
   it("keeps markup in a model name as plain text", () => {
     const [chip] = statusChips({ model: "<b>x</b>" });
     expect(chip?.label).toBe("<b>x</b>");

@@ -10,7 +10,7 @@
 #      going straight through and its exit code returned unchanged -- the
 #      visible status line is whatever the wrapped command prints, nothing else;
 #   3. then forks ONE detached background job that derives the status object
-#      (model, context %, cost, permission mode, git branch) and hands it to
+#      (model, context %, cost, git branch) and hands it to
 #      `kb-beat.sh <harness> status`, which owns the floor/dedupe marker and the
 #      curl. Nothing in step 3 can delay, alter or fail the visible line.
 #
@@ -18,8 +18,12 @@
 # KB_SESSIONS_DIR, no jq/curl, or a daemon that is down: a silent pure
 # pass-through (the beat is fire-and-forget).
 #
-# The fields are read tolerantly from the statusLine JSON (names vary by Claude
-# Code version); an absent field is omitted, never null- or zero-filled.
+# The field paths are the documented statusLine payload (model.display_name /
+# model.id, context_window.used_percentage, cost.total_cost_usd,
+# workspace.current_dir / cwd). The permission mode is NOT a statusLine field;
+# kb-beat.sh sends it from the prompt / turn_end hook input. An absent, null,
+# non-numeric or out-of-range field is omitted, never null-, zero- or
+# clamp-filled (used_percentage is documented as null early in a session).
 #
 # Env: KB_STATUS_MIN_INTERVAL_SECS (5), KB_STATUS_REFRESH_SECS (120),
 # KB_STATUS_NOW (epoch override, tests) -- read by kb-beat.sh.
@@ -53,14 +57,15 @@ _tee_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || _tee_dir
   if [ -r "$_tee_dir/kb-hook-lib.sh" ]; then . "$_tee_dir/kb-hook-lib.sh" 2>/dev/null || true; fi
   derived="$(printf '%s' "$input" | jq -c '
     def num: if type == "number" then . else null end;
+    def pct: num | if . != null and . >= 0 and . <= 100 then . else null end;
+    def usd: num | if . != null and . >= 0 then . else null end;
     def str: if type == "string" and . != "" then . else null end;
     def get(f): try f catch null;
     { session_id: get(.session_id | str),
       cwd: get((.workspace.current_dir // .cwd) | str),
       status: ({ model: get((.model | if type == "object" then (.display_name // .id) else . end) | str),
-                 context_pct: get(.context_window.used_percentage | num),
-                 cost_usd: get(.cost.total_cost_usd | num),
-                 permission_mode: get(.permission_mode | str) }
+                 context_pct: get(.context_window.used_percentage | pct),
+                 cost_usd: get(.cost.total_cost_usd | usd) }
                | with_entries(select(.value != null))) }
     | select(.session_id != null)' 2>/dev/null)" || exit 0
   [ -n "$derived" ] || exit 0

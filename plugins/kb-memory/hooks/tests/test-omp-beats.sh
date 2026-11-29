@@ -578,6 +578,11 @@ test("statusDecision: first send, floor, change, refresh, empty", () => {
 test("contextPct accepts a number or {percent} in 0..100 and nothing else", () => {
   expect(M.contextPct(41.6)).toBe(42);
   expect(M.contextPct({ percent: 7 })).toBe(7);
+  expect(M.contextPct({ tokens: 100, contextWindow: 1000, percent: 10 })).toBe(10);
+  // unknown window: omp reports percent 0, which is no reading
+  for (const bad of [{ tokens: 5, contextWindow: 0, percent: 0 }, { contextWindow: "x", percent: 3 }]) {
+    expect(M.contextPct(bad)).toBeUndefined();
+  }
   for (const bad of [undefined, null, "9", -1, 101, NaN, {}, { percent: "3" }]) {
     expect(M.contextPct(bad)).toBeUndefined();
   }
