@@ -116,11 +116,12 @@ function Row({ row, href, resend }: { row: ConvRow; href: string | null; resend:
 export function ConversationRail(): ReactElement {
   const { sid, termId, harness, presumed } = useTermRail();
   const qc = useQueryClient();
-  const q = useConversation(sid);
   // BINDFIX: the detail (jump links) is read only once the card says captured; the queue project of
-  // a presumed binding is the terminal's own cwd, never the guessed session's.
-  const { detail, project } = useTermProject();
-  const resend = useResend({ termId, harness, sid, projectSlug: project });
+  // a presumed binding is the terminal's own cwd, never the guessed session's. /view is fetched
+  // only for a captured session: a live-only (capture_pending) one has none and would 404.
+  const { detail, project, state: bound, failed } = useTermProject();
+  const q = useConversation(bound === "captured" ? sid : undefined);
+  const resend = useResend({ termId, harness, sid, projectSlug: project, presumed });
   const note = presumed ? <PresumedCaption className="kb-convrail__hint" /> : null;
   const [filter, setFilter] = useState<ConvFilter>("all");
   const [now, setNow] = useState<number>(() => Date.now());
@@ -169,6 +170,27 @@ export function ConversationRail(): ReactElement {
           title="No session linked yet"
           reason="A session appears here once the harness reports in for this terminal."
         />
+      </div>
+    );
+  }
+  if (bound === "pending") {
+    return (
+      <div className="kb-convrail" data-testid="conv-rail">
+        <StateCard
+          kind="empty"
+          size="inline"
+          title="No capture yet"
+          reason="Appears after the first capture"
+        />
+        {note}
+      </div>
+    );
+  }
+  if (bound === "unknown" && failed) {
+    return (
+      <div className="kb-convrail" data-testid="conv-rail">
+        <StateCard kind="degraded" size="inline" title="Could not load the conversation" />
+        {note}
       </div>
     );
   }

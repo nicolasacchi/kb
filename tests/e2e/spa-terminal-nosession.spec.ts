@@ -182,6 +182,10 @@ test.describe("BINDFIX no-session terminal", () => {
   });
 
   test("a hint-only row shows the linked-by-folder label and still works from the folder", async ({ page }) => {
+    const viewReads: string[] = [];
+    page.on("request", (r) => {
+      if (/\/api\/sessions\/[^/]+\/view/.test(r.url())) viewReads.push(r.url());
+    });
     await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true });
     const { writes } = await mockWorld(page, { session_hint: { session_id: HINT_SID, via: "cwd" } }, true);
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
@@ -199,5 +203,11 @@ test.describe("BINDFIX no-session terminal", () => {
     await expect(page.locator('[data-testid="board-ask"]')).toHaveCount(1);
     await expect(page.locator('[data-testid="board-mine-pending"]')).toHaveText("Appears after the first capture");
     await expect(degraded(page)).toHaveCount(0);
+
+    // Conversation of a capture-pending binding: designed empty state, and /view is never fetched.
+    await page.locator('[data-testid="term-tab-conversation"]').click();
+    await expect(page.locator('[data-testid="conv-rail"]').getByText("Appears after the first capture")).toBeVisible();
+    await expect(degraded(page)).toHaveCount(0);
+    expect(viewReads).toEqual([]);
   });
 });

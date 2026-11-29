@@ -325,16 +325,26 @@ describe("a presumed session id never reaches a write", () => {
     await waitFor(() => expect(writes().some((w) => w.url.includes("/api/slates/demo/posts"))).toBe(true));
     clean();
   });
-  it("resend pastes into the terminal and saves to the cwd project's queue", async () => {
+  it("presumed resend: excerpt pastes to the terminal; the guessed session's full prompt is never read or saved", async () => {
     world.sessions[GUESS] = "s2";
     mount("conversation", PRESUMED);
-    const rows = await screen.findAllByTestId("conv-row");
-    expect(rows).toHaveLength(1);
+    expect(await screen.findAllByTestId("conv-row")).toHaveLength(1);
     await waitFor(() => expect(screen.getByTestId("conv-save-queue")).toBeTruthy());
+    world.calls = [];
     fireEvent.click(screen.getByTestId("conv-paste-prompt"));
-    await waitFor(() => expect(writes().some((w) => /\/api\/terms\/t1\/paste$/.test(w.url))).toBe(true));
+    await screen.findByTestId("conv-resend-note");
     fireEvent.click(screen.getByTestId("conv-save-queue"));
-    await waitFor(() => expect(writes().some((w) => w.url.endsWith("/api/term-prompts/demo"))).toBe(true));
+    await waitFor(() => expect(screen.getByTestId("conv-resend-note").textContent).toContain("presumed"));
+    expect(world.calls.some((c) => c.url.includes("fields=turns"))).toBe(false);
+    expect(writes()).toEqual([]);
+    fireEvent.click(screen.getByTestId("conv-paste-excerpt"));
+    await waitFor(() => expect(writes().some((w) => /\/api\/terms\/t1\/paste$/.test(w.url))).toBe(true));
+    clean();
+  });
+  it("S1 conversation never fetches /view", async () => {
+    mount("conversation", S1);
+    expect(await screen.findByText("Appears after the first capture")).toBeTruthy();
+    expect(world.calls.some((c) => /\/api\/sessions\/[^/]+\/view/.test(c.url))).toBe(false);
     clean();
   });
 });
