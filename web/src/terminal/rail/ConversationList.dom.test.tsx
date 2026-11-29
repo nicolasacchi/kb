@@ -87,7 +87,8 @@ describe("ConversationList windowing", () => {
     const sel = `[data-turn="${rows[1500].id}"]`;
     expect(container.querySelector(sel)).toBeNull();
     ref.current?.focusRow(rows[1500].id);
-    await waitFor(() => expect(document.activeElement?.getAttribute("data-turn")).toBe(rows[1500].id));
+    await waitFor(() => expect(container.querySelector(sel)).not.toBeNull(), { timeout: 3000 });
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-turn")).toBe(rows[1500].id), { timeout: 3000 });
     expect(container.querySelector(`${sel} [data-pending="true"]`)).not.toBeNull();
   });
 

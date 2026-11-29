@@ -355,17 +355,21 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
         return;
       }
       if (windowed) winRef.current?.scrollToIndex(idx, "center");
-      if (typeof requestAnimationFrame !== "function") return;
+      // The virtualiser mounts the row after the scroll lands: poll a few frames.
+      const later = (fn: () => void): void => {
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(fn);
+        else setTimeout(fn, 16);
+      };
       let frames = 0;
       const poll = (): void => {
         const el = rowEl(id);
         if (el) land(el);
-        else if (frames < 30) {
+        else if (frames < 60) {
           frames += 1;
-          requestAnimationFrame(poll);
+          later(poll);
         }
       };
-      requestAnimationFrame(poll);
+      later(poll);
     },
     captureAnchor,
   }));
