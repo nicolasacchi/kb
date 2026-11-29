@@ -176,7 +176,8 @@ const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function Windowed
     handleRef,
     () => ({
       scrollToIndex: (index, align) => virt.scrollToIndex(index, { align }),
-      startOf: (index) => virt.getMeasurements()[index]?.start ?? null,
+      // `measurementsCache` is refreshed by every render's getTotalSize()/getVirtualItems().
+      startOf: (index) => (virt as unknown as { measurementsCache?: { start: number }[] }).measurementsCache?.[index]?.start ?? null,
     }),
     [virt],
   );
