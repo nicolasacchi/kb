@@ -63,6 +63,10 @@ const SECTION_KEYS: readonly (keyof SlateBoardSections)[] = ["now", "warn", "han
  * 4-char `session_short`, never the full id, so the match is short + harness when the harness is
  * known: two sessions of DIFFERENT harnesses can no longer collide. Two sessions of the SAME
  * harness whose shorts coincide still do (the wire cannot tell them apart).
+ *
+ * Both harness vocabularies (the terminal's and the card's `who.harness`) come from
+ * `kb_core::sessions::HARNESSES`. An EMPTY harness on either side is "unknown", never a mismatch:
+ * the match then falls back to the short alone, so a legacy card or terminal never hides posts.
  */
 export function ownPosts(board: SlateBoardResponse, sid: string | null | undefined, harness?: string): SlateBoardCard[] {
   if (!sid) return [];
@@ -71,7 +75,7 @@ export function ownPosts(board: SlateBoardResponse, sid: string | null | undefin
   const out: SlateBoardCard[] = [];
   for (const k of SECTION_KEYS) {
     for (const c of board.sections[k] ?? []) {
-      if (c.who.origin === "human" || c.who.session_short !== short || (harness && c.who.harness !== harness) || seen.has(c.seq)) continue;
+      if (c.who.origin === "human" || c.who.session_short !== short || (harness && c.who.harness && c.who.harness !== harness) || seen.has(c.seq)) continue;
       seen.add(c.seq);
       out.push(c);
     }
