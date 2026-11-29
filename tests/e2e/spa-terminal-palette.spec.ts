@@ -112,8 +112,7 @@ test.describe("PALE2E desktop command palette", () => {
     await expect(searchOf(page)).toBeVisible();
   });
 
-  // PRODUCT DEFECT (observed on CI): after opening, the search combobox is "inactive" (not focused).
-  test.fixme("the search field holds focus as soon as the dialog opens", async ({ page }) => {
+  test("the search field holds focus as soon as the dialog opens", async ({ page }) => {
     await openTerminal(page, "claude");
     await page.locator(BTN).click();
     await expect(dialogOf(page)).toBeVisible();
