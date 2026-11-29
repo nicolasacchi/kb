@@ -43,7 +43,7 @@ afterEach(() => {
   toastOk.mockReset();
 });
 
-function mount(sid: string | undefined, rail: Partial<TermRailContextValue> & { cwd?: string } = {}, qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+function mount(sid: string | undefined, rail: Partial<TermRailContextValue> & { cwd?: string; presumed?: boolean } = {}, qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   const value = { termId: "t1", harness: "claude", sid, ...rail } as TermRailContextValue;
   render(
     <QueryClientProvider client={qc}>
@@ -175,7 +175,34 @@ describe("RememberLane", () => {
     await waitFor(() => expect(posts()).toHaveLength(1));
   });
 
-  it("a [memories] invalidation after a save refetches the project-memory search lane", async () => {
+  it("a presumed (guessed) session id is never sent, shown, or looked up", async () => {
+    kbs = [kb("memory", "global"), kb("proj")];
+    mount("guess", { cwd: "/w/proj", presumed: true });
+    expect((await screen.findByTestId("kn-remember-session")).textContent).toBe("Not linked to a session");
+    fill("t", "s");
+    fireEvent.click(save());
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect("session_id" in JSON.parse(String(posts()[0].init?.body))).toBe(false);
+    expect(calls.some((c) => c.url.includes("/api/sessions/guess"))).toBe(false);
+  });
+
+  it("a plain global target needs an explicit acknowledgement before Save", async () => {
+    kbs = [kb("memory", "global")];
+    mount("s1", { cwd: "/w/elsewhere" });
+    await target();
+    fill("t", "s");
+    expect(save().disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("kn-remember-global-ack"));
+    expect(save().disabled).toBe(false);
+    fireEvent.click(save());
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(JSON.parse(String(posts()[0].init?.body)).global).toBe(true);
+    await waitFor(() => expect((screen.getByTestId("kn-remember-global-ack") as HTMLInputElement).checked).toBe(false));
+  });
+
+  it("a save itself pokes no cache; only a [memories] invalidation (the SSE bridge's job) refetches the search lane", async () => {
+    // What this proves: RememberLane does not invalidate on its own (the bridge
+    // owns that, #23), and the search lane's key sits under the ["memories"] prefix.
     function Probe() {
       useKnowledgeSearch("project", "needle");
       return null;
@@ -183,11 +210,19 @@ describe("RememberLane", () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={qc}>
-        <Probe />
+        <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: "s1", cwd: "/w/proj" } as unknown as TermRailContextValue}>
+          <Probe />
+          <RememberLane sid="s1" />
+        </TermRailContext.Provider>
       </QueryClientProvider>,
     );
     const recalls = () => calls.filter((c) => c.url.includes("/api/memory/recall")).length;
     await waitFor(() => expect(recalls()).toBe(1));
+    await target();
+    fill("t", "s");
+    fireEvent.click(save());
+    await waitFor(() => expect(toastOk).toHaveBeenCalledWith("Memory saved"));
+    expect(recalls()).toBe(1);
     await qc.invalidateQueries({ queryKey: ["memories"] });
     await waitFor(() => expect(recalls()).toBe(2));
   });

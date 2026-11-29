@@ -67,6 +67,12 @@ describe("MemoryRow Flag", () => {
     expect(flagPosts()[0].url).toBe("/api/kb/mem/review/m1/comments");
     expect(JSON.parse(String(flagPosts()[0].init?.body))).toEqual({ body: "[kb-flag] no longer true", anchor: { kind: "file" }, author: "you" });
     expect(screen.queryByTestId("kn-flag-form")).toBeNull();
+    // Focus lands on the (still mounted, aria-disabled) Flag control, never <body>.
+    const btn = screen.getByTestId("kn-flag");
+    expect(document.activeElement).toBe(btn);
+    expect(btn.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(btn);
+    expect(screen.queryByTestId("kn-flag-form")).toBeNull();
   });
 
   it("an already-open flag toasts info, writes nothing and shows the chip", async () => {

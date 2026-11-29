@@ -110,17 +110,21 @@ export function MemoryRow({ row }: { row: MemoryRowData }): ReactElement {
         >
           Paste reference
         </button>
-        {canFlag && !flagged ? (
+        {canFlag ? (
+          // Stays mounted once flagged (aria-disabled, not disabled) so focus has a home.
           <button
             ref={flagBtn}
             type="button"
             className="kb-knowrail__btn"
             data-testid="kn-flag"
             aria-expanded={flagOpen}
-            aria-label={`Flag ${title} as wrong or outdated`}
-            onClick={() => setFlagOpen((o) => !o)}
+            aria-disabled={flagged || undefined}
+            aria-label={flagged ? `${title} is flagged` : `Flag ${title} as wrong or outdated`}
+            onClick={() => {
+              if (!flagged) setFlagOpen((o) => !o);
+            }}
           >
-            Flag
+            {flagged ? "Flagged" : "Flag"}
           </button>
         ) : null}
       </div>

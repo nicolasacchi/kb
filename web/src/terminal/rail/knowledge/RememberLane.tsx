@@ -4,10 +4,9 @@
 // lives in component state only. No terminal bytes, no confirm dialog.
 
 import { useId, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactElement } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
-import { fetchKbs } from "../../../api/client";
-import type { KbSummary } from "../../../api/generated/KbSummary";
+import { useKbs } from "../../../hooks/useKbs";
 import { toast } from "../../../lib/toast";
 import { useTermRail } from "../context";
 import {
@@ -21,18 +20,17 @@ import { useKnowledgeDetail } from "./useKnowledge";
 
 const KBS_KEY = ["kbs"] as const;
 
-async function loadKbs(signal?: AbortSignal): Promise<KbSummary[]> {
-  const r = await fetchKbs(signal);
-  if (!Array.isArray(r)) throw new Error("Unexpected response from /api/kbs");
-  return r;
-}
-
-export function RememberLane({ sid }: { sid: string | undefined }): ReactElement {
+export function RememberLane({ sid: boundSid }: { sid: string | undefined }): ReactElement {
   const qc = useQueryClient();
-  // `cwd` arrives with the rail binding; absent it, the session's project key is the fallback.
-  const { cwd } = useTermRail() as unknown as { cwd?: string };
-  const kbsQ = useQuery({ queryKey: KBS_KEY, queryFn: ({ signal }) => loadKbs(signal) });
+  // `cwd` and `presumed` arrive with the rail binding. A presumed sid is the
+  // server's cwd-hint GUESS: it must never be written into a permanent memory
+  // nor drive a lookup, so a presumed terminal is treated as unbound (cwd
+  // already supplies the project).
+  const { cwd, presumed } = useTermRail() as unknown as { cwd?: string; presumed?: boolean };
+  const sid = presumed ? undefined : boundSid;
+  const kbsQ = useKbs();
   const detail = useKnowledgeDetail(sid);
+  const [ackGlobal, setAckGlobal] = useState(false);
   const [text, setText] = useState("");
   const [summary, setSummary] = useState("");
   const [busy, setBusy] = useState(false);
@@ -48,7 +46,10 @@ export function RememberLane({ sid }: { sid: string | undefined }): ReactElement
   }, [kbsQ.data, cwd, projectKey]);
 
   const valid = text.trim() !== "" && summary.trim() !== "";
-  const canSave = valid && !busy && target?.kind === "ok";
+  // A plain global memory is recallable from EVERY project; the slug comes from
+  // the cwd's folder name (not the git main root), so make that an explicit act.
+  const plainGlobal = target?.kind === "ok" && target.scope === "global" && target.linked_kbs.length === 0;
+  const canSave = valid && !busy && target?.kind === "ok" && (!plainGlobal || ackGlobal);
 
   const save = async (): Promise<void> => {
     if (!canSave || target?.kind !== "ok") return;
@@ -57,6 +58,7 @@ export function RememberLane({ sid }: { sid: string | undefined }): ReactElement
       await rememberToKb(target.kb, rememberBody({ text, summary, sid, target }));
       setText("");
       setSummary("");
+      setAckGlobal(false);
       toast.ok("Memory saved");
     } catch (e) {
       toast.err(e instanceof Error ? e.message : "Could not save the memory");
@@ -142,6 +144,17 @@ export function RememberLane({ sid }: { sid: string | undefined }): ReactElement
             disabled={target?.kind !== "ok"}
             onChange={(e) => setSummary(e.target.value)}
           />
+          {plainGlobal ? (
+            <label className="kb-knowrail__label" data-testid="kn-remember-global-ack-label">
+              <input
+                type="checkbox"
+                data-testid="kn-remember-global-ack"
+                checked={ackGlobal}
+                onChange={(e) => setAckGlobal(e.target.checked)}
+              />{" "}
+              Save as a global memory, visible in every project
+            </label>
+          ) : null}
           <div className="kb-knowrail__tools">
             <button type="submit" className="kb-knowrail__btn" data-testid="kn-remember-save" disabled={!canSave}>
               {busy ? "Saving" : "Save memory"}

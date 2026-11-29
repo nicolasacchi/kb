@@ -78,7 +78,15 @@ for (const phone of [false, true]) {
       await page.locator('[data-testid="kn-remember-text"]').fill("a durable fact");
       await page.locator('[data-testid="kn-remember-summary"]').fill("fact summary");
       await expect(save).toBeEnabled();
-      if (phone) expect((await save.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      if (phone) {
+        for (const id of ["kn-remember-save", "kn-remember-summary"]) {
+          expect((await page.locator(`[data-testid="${id}"]`).boundingBox())?.height ?? 0, id).toBeGreaterThanOrEqual(44);
+        }
+        for (const id of ["kn-remember-text", "kn-remember-summary"]) {
+          const fs = await page.locator(`[data-testid="${id}"]`).evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
+          expect(fs, id).toBeGreaterThanOrEqual(16);
+        }
+      }
       await save.click();
       await expect.poll(() => seen.remember.length).toBe(1);
       expect(seen.remember[0]).toMatchObject({
@@ -116,7 +124,13 @@ for (const phone of [false, true]) {
       await page.keyboard.press("Enter");
       const reason = page.locator('[data-testid="kn-flag-reason"]');
       await expect(reason).toBeFocused();
-      if (phone) expect((await page.locator('[data-testid="kn-flag-submit"]').boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      if (phone) {
+        for (const id of ["kn-flag-submit", "kn-flag-cancel", "kn-flag-reason"]) {
+          expect((await page.locator(`[data-testid="${id}"]`).boundingBox())?.height ?? 0, id).toBeGreaterThanOrEqual(44);
+        }
+        const fs = await reason.evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
+        expect(fs).toBeGreaterThanOrEqual(16);
+      }
       await expect(page.locator('[data-testid="kn-flag-submit"]')).toBeDisabled();
       await reason.fill("out of date");
       await page.keyboard.press("Enter");
