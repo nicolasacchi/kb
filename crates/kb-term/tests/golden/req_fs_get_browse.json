@@ -1,0 +1,1 @@
+{"op":"fs_get","id":"abcd1234","root":"browse:0","path":"notes.txt","offset":0,"len":8388608,"browse_roots":["/srv/a"]}

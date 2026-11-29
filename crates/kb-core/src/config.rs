@@ -246,9 +246,107 @@ pub struct TerminalFilesSection {
     /// (a writable mount). `None`/blank = off.
     #[serde(default)]
     pub kb: Option<String>,
+
+    /// BROWSEROOT — extra absolute directories the terminal Files tab may
+    /// browse and download from, beside the terminal's launch directory.
+    /// Empty (the default) = the Files tab sees only the launch directory
+    /// and the upload area, exactly as before. Validated at load (see
+    /// [`validate_browse_roots`]); the runner resolves each entry with
+    /// `realpath` when it opens it, since this daemon may not see the
+    /// host's file system.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub browse_roots: Vec<PathBuf>,
+}
+
+/// Most `[terminal.files] browse_roots` entries.
+pub const BROWSE_ROOTS_MAX: usize = 8;
+
+/// Lexically validate and normalise one `browse_roots` entry: non-blank,
+/// no NUL, absolute, not `/`, no `.` or `..` segment. Returns the
+/// normalised form (repeated and trailing slashes collapsed).
+pub fn normalize_browse_root(raw: &Path) -> Result<PathBuf, String> {
+    let s = raw
+        .to_str()
+        .ok_or_else(|| "must be valid UTF-8".to_string())?;
+    if s.trim().is_empty() {
+        return Err("must not be empty".to_string());
+    }
+    if s.contains('\0') {
+        return Err("must not contain a NUL byte".to_string());
+    }
+    if !s.starts_with('/') {
+        return Err("must be an absolute path".to_string());
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in s.split('/') {
+        match seg {
+            "" => {}
+            "." | ".." => return Err("must not contain a `.` or `..` component".to_string()),
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return Err("must not be `/`".to_string());
+    }
+    Ok(PathBuf::from(format!("/{}", parts.join("/"))))
+}
+
+/// Validate a whole `browse_roots` list: each entry through
+/// [`normalize_browse_root`], no duplicates after normalising, at most
+/// [`BROWSE_ROOTS_MAX`] entries. Returns `(index, message)` per problem.
+pub fn validate_browse_roots(roots: &[PathBuf]) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    if roots.len() > BROWSE_ROOTS_MAX {
+        out.push((
+            BROWSE_ROOTS_MAX,
+            format!("at most {BROWSE_ROOTS_MAX} browse_roots are allowed"),
+        ));
+    }
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for (i, r) in roots.iter().enumerate() {
+        match normalize_browse_root(r) {
+            Err(m) => out.push((i, m)),
+            Ok(n) => {
+                if seen.contains(&n) {
+                    out.push((
+                        i,
+                        format!("duplicate of an earlier entry (`{}`)", n.display()),
+                    ));
+                } else {
+                    seen.push(n);
+                }
+            }
+        }
+    }
+    out
 }
 
 impl TerminalSection {
+    /// `[terminal.files] browse_roots` as configured (empty by default).
+    pub fn browse_roots(&self) -> &[PathBuf] {
+        self.files
+            .as_ref()
+            .map(|f| f.browse_roots.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// The normalised browse roots as the strings sent to the runner, one
+    /// per configured entry and in order (so an index means the same thing
+    /// everywhere). An entry that fails validation is passed through
+    /// verbatim: load-time validation refuses the config first, and the
+    /// runner re-validates every entry and refuses a bad one.
+    pub fn browse_root_strings(&self) -> Vec<String> {
+        self.browse_roots()
+            .iter()
+            .map(|r| {
+                normalize_browse_root(r)
+                    .unwrap_or_else(|_| r.clone())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
     /// The kb that receives terminal file uploads: `[terminal.files] kb`,
     /// trimmed; blank or absent = `None` (off).
     pub fn files_kb(&self) -> Option<&str> {
@@ -2655,6 +2753,14 @@ impl KbConfig {
                     ));
                 }
             }
+        }
+
+        // [terminal.files] browse_roots: lexical validation (BROWSEROOT).
+        for (i, msg) in validate_browse_roots(self.terminal.browse_roots()) {
+            issues.push(ValidationIssue::hard(
+                format!("/terminal/files/browse_roots/{i}"),
+                format!("browse_roots: {msg}"),
+            ));
         }
 
         // [terminal.files] kb must name a configured corpus.
@@ -5155,6 +5261,7 @@ mod tests {
             let s = TerminalSection {
                 files: Some(TerminalFilesSection {
                     kb: Some(blank.to_string()),
+                    ..Default::default()
                 }),
                 ..Default::default()
             };
@@ -5176,6 +5283,7 @@ mod tests {
             .any(|i| i.pointer == "/terminal/files/kb"));
         c.terminal.files = Some(TerminalFilesSection {
             kb: Some("files".to_string()),
+            ..Default::default()
         });
         let hard: Vec<_> = c
             .validate()
@@ -5192,6 +5300,87 @@ mod tests {
             .validate()
             .iter()
             .any(|i| i.pointer == "/terminal/files/kb"));
+    }
+
+    fn browse_cfg(roots: &[&str]) -> KbConfig {
+        let mut c = KbConfig::default();
+        c.terminal.files = Some(TerminalFilesSection {
+            browse_roots: roots.iter().map(PathBuf::from).collect(),
+            ..Default::default()
+        });
+        c
+    }
+
+    fn browse_issues(c: &KbConfig) -> Vec<ValidationIssue> {
+        c.validate()
+            .into_iter()
+            .filter(|i| i.pointer.starts_with("/terminal/files/browse_roots"))
+            .collect()
+    }
+
+    #[test]
+    fn browse_roots_default_is_empty() {
+        assert!(TerminalSection::default().browse_roots().is_empty());
+        let absent: KbConfig = toml::from_str("[terminal]\nenabled = true\n").unwrap();
+        assert!(absent.terminal.browse_roots().is_empty());
+        let table_only: KbConfig = toml::from_str("[terminal.files]\nkb = \"files\"\n").unwrap();
+        assert!(table_only.terminal.browse_roots().is_empty());
+        assert!(browse_issues(&KbConfig::default()).is_empty());
+        // An empty list is not serialised at all (a saved config stays
+        // byte-identical for an operator who never set the key).
+        let none = toml::to_string(&TerminalFilesSection::default()).unwrap();
+        assert!(!none.contains("browse_roots"), "{none}");
+        // A populated list round-trips.
+        let c: KbConfig =
+            toml::from_str("[terminal.files]\nbrowse_roots = [\"/srv/a\", \"/srv/b/\"]\n").unwrap();
+        assert_eq!(c.terminal.browse_roots().len(), 2);
+        assert_eq!(c.terminal.browse_root_strings(), vec!["/srv/a", "/srv/b"]);
+        let back: TerminalSection = toml::from_str(&toml::to_string(&c.terminal).unwrap()).unwrap();
+        assert_eq!(back.browse_roots().len(), 2);
+    }
+
+    #[test]
+    fn browse_roots_valid_list_passes_validation() {
+        let c = browse_cfg(&["/srv/a", "/srv/b/", "//srv//c"]);
+        assert!(browse_issues(&c).is_empty(), "{:?}", browse_issues(&c));
+        assert_eq!(
+            c.terminal.browse_root_strings(),
+            vec!["/srv/a", "/srv/b", "/srv/c"]
+        );
+    }
+
+    #[test]
+    fn browse_roots_each_rejection_is_a_hard_issue_naming_the_key() {
+        let nine: Vec<String> = (0..9).map(|i| format!("/srv/r{i}")).collect();
+        let nine_refs: Vec<&str> = nine.iter().map(String::as_str).collect();
+        let cases: Vec<(&str, Vec<&str>)> = vec![
+            ("relative", vec!["srv/a"]),
+            ("dot-relative", vec!["./a"]),
+            ("root", vec!["/"]),
+            ("root-slashes", vec!["///"]),
+            ("empty", vec![""]),
+            ("blank", vec!["   "]),
+            ("dotdot", vec!["/srv/../etc"]),
+            ("dot", vec!["/srv/./a"]),
+            ("trailing-dotdot", vec!["/srv/a/.."]),
+            ("duplicate", vec!["/srv/a", "/srv/a"]),
+            ("duplicate-after-normalising", vec!["/srv/a", "/srv/a/"]),
+            ("nul", vec!["/srv/a\0b"]),
+            ("nine-entries", nine_refs),
+        ];
+        for (label, roots) in cases {
+            let issues = browse_issues(&browse_cfg(&roots));
+            assert!(!issues.is_empty(), "{label}: must be rejected");
+            assert!(issues.iter().all(ValidationIssue::is_hard), "{label}");
+            assert!(
+                issues.iter().all(|i| i.message.contains("browse_roots")),
+                "{label}: the message names the key: {issues:?}"
+            );
+        }
+        // Eight entries is the cap, not over it.
+        let eight: Vec<String> = (0..8).map(|i| format!("/srv/r{i}")).collect();
+        let refs: Vec<&str> = eight.iter().map(String::as_str).collect();
+        assert!(browse_issues(&browse_cfg(&refs)).is_empty());
     }
 
     #[test]

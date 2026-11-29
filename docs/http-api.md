@@ -1887,15 +1887,34 @@ GET    /api/terms/{id}/ls                   List one directory of the
                                             Query `?path=` (relative to the
                                             root, or absolute and then under
                                             it; default the root itself) and
-                                            `&root=cwd|up` (default `cwd`:
+                                            `&root=cwd|up|browse:<n>`
+                                            (default `cwd`:
                                             the directory the session was
                                             LAUNCHED in, as recorded at
                                             launch; `up`: the session's
-                                            upload area). Answers
+                                            upload area; `browse:<n>`: the
+                                            n-th operator-configured
+                                            `[terminal.files] browse_roots`
+                                            entry, an index past the list is
+                                            404 `urn:kb:errors:terminal-unknown-root`
+                                            with the runner not dialled; a
+                                            path on the runner's hard deny
+                                            list, namely `.env` files, key
+                                            material and `.git/objects`, is
+                                            403 `urn:kb:errors:terminal-denied`
+                                            on every root but `up`; a runner
+                                            too old to know the key answers
+                                            a browse request 501
+                                            `urn:kb:errors:terminal-runner-too-old`).
+                                            Answers
                                             `{"root","dir","entries":[{
                                             "name","kind":"file"|"dir",
                                             "bytes","mtime_unix","hidden"}],
-                                            "truncated","skipped"}`:
+                                            "truncated","skipped"}` plus,
+                                            only when extra roots are
+                                            configured, `"browse_roots":[{
+                                            "index","label"}]` (the basename
+                                            of each root, never its path):
                                             directories first, then files,
                                             each bytewise by name; at most
                                             500 entries and `truncated:true`
@@ -1918,7 +1937,8 @@ GET    /api/terms/{id}/ls                   List one directory of the
                                             `urn:kb:errors:terminal-not-a-file`,
                                             a missing path 404. `path` over
                                             4096 bytes, with a NUL, or a
-                                            `root` other than `cwd`/`up` is
+                                            `root` other than `cwd`/`up`/
+                                            `browse:<n>` is
                                             400 and the runner is not
                                             dialled. Terminal-tier read gate
                                             (`gate_read`: the

@@ -224,6 +224,16 @@ fn runner_err_parts(code: &str, message: &str) -> (StatusCode, &'static str, Str
             StatusCode::FORBIDDEN,
             crate::terminal::files_read::ERR_TERMINAL_OUTSIDE_ROOT,
         ),
+        // BROWSEROOT: a `browse:<n>` root the request did not carry, and a
+        // path on the hard deny list.
+        "unknown-root" => (
+            StatusCode::NOT_FOUND,
+            crate::terminal::files_read::ERR_TERMINAL_UNKNOWN_ROOT,
+        ),
+        "denied" => (
+            StatusCode::FORBIDDEN,
+            crate::terminal::files_read::ERR_TERMINAL_DENIED,
+        ),
         "tap-timeout" | "tmux-version" => (
             StatusCode::SERVICE_UNAVAILABLE,
             ERR_TERMINAL_RUNNER_UNAVAILABLE,
@@ -1574,6 +1584,9 @@ mod tests {
         // FXLS: a non-file path is 422, a path outside the working area 403.
         assert_eq!(status("not-a-file"), 422);
         assert_eq!(status("outside-root"), 403);
+        // BROWSEROOT: an unknown browse root is 404, a denied path 403.
+        assert_eq!(status("unknown-root"), 404);
+        assert_eq!(status("denied"), 403);
         assert_eq!(status("tap-timeout"), 503);
         assert_eq!(status("tmux-version"), 503);
         assert_eq!(status("tmux-failed"), 502);
