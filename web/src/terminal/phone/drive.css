@@ -343,3 +343,23 @@
   font-size: var(--drv-fs-sub);
   color: var(--ink-mute);
 }
+
+/* PHINPREF - a landscape phone has no height to spare (the Watch pane keeps half the sheet): the
+ * switch floats over the pane's bottom-right corner instead of taking a row, and the hint waits for
+ * portrait. The pane never resizes. */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
+  .kb-drive {
+    position: relative;
+  }
+
+  .kb-drive__direct {
+    position: absolute;
+    right: var(--pad-2);
+    bottom: 100%;
+    z-index: var(--z-popover);
+  }
+
+  .kb-drive__hint {
+    display: none;
+  }
+}
