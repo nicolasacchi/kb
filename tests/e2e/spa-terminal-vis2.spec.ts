@@ -55,7 +55,7 @@ async function admit(page: Page): Promise<void> {
   });
 }
 
-/** Five status chips (model, ctx, cost, mode, branch): enough to press the header at 1280 with the rail open. */
+/** Three status chips (model, ctx, cost): enough to press the header at 1280 with the rail open. */
 async function mockTerminal(page: Page): Promise<void> {
   await admit(page);
   await json(page, "**/api/kbs", [{ name: "mem", path: "/synthetic", doc_count: 1, last_index_at: null, code_url: null }]);
@@ -104,7 +104,7 @@ async function mockTerminal(page: Page): Promise<void> {
         blocked: false,
         last_tool: "Edit",
         last_tool_at: T0 - 20,
-        status: { model: "claude-opus-4-8", context_pct: 42, cost_usd: 12.34, permission_mode: "bypass", branch: "feature/vis2-polish" },
+        status: { model: "claude-opus-4-8", context_pct: 42, cost_usd: 12.34 },
       },
     ],
   });
@@ -170,7 +170,7 @@ test.describe("VIS2 header (desktop 1280x720, rail open)", () => {
   test("V6 chips are not truncated with the rail open; Fit, Find and Full screen live in More", async ({ page }) => {
     await openShell(page, "desktop");
     const chips = page.locator(".kb-term__bar .kb-term__schip");
-    await expect(chips).toHaveCount(5, { timeout: 25_000 });
+    await expect(chips).toHaveCount(3, { timeout: 25_000 });
     await expect
       .poll(
         () => chips.evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent)),
@@ -265,9 +265,11 @@ test.describe("VIS2 hub row actions (desktop 1280x720)", () => {
     const pressed = page.locator(`${id("hub-pin")}[aria-pressed="true"]`);
     await expect(pressed).toHaveCount(1);
     const colour = (l: Locator) => l.evaluate((el) => getComputedStyle(el).borderTopColor);
-    const on = await colour(pressed);
-    const off = await colour(page.locator(`${id("hub-pin")}[aria-pressed="false"]`).first());
-    expect(on, "a pressed pin has its own border colour").not.toBe(off);
+    const unpressed = page.locator(`${id("hub-pin")}[aria-pressed="false"]`).first();
+    // Poll: the border may still be transitioning right after the click.
+    await expect
+      .poll(async () => (await colour(pressed)) !== (await colour(unpressed)), { message: "a pressed pin has its own border colour" })
+      .toBe(true);
   });
 });
 

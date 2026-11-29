@@ -158,8 +158,11 @@ describe("VIS2: width pressure folds Fit / Find / Full screen into More", () => 
       expect(q(container, "kb-term-bar")!.contains(q(container, "kb-term-close"))).toBe(true);
       expect(body.contains(q(container, "kb-term-close"))).toBe(false);
     } finally {
+      // jsdom defines these on Element.prototype, so without an own descriptor the override is deleted.
       if (sw) Object.defineProperty(HTMLElement.prototype, "scrollWidth", sw);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
       if (cw) Object.defineProperty(HTMLElement.prototype, "clientWidth", cw);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
       vi.unstubAllGlobals();
     }
   });
