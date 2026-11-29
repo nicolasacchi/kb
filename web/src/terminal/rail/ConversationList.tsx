@@ -12,8 +12,10 @@
 import {
   forwardRef,
   useImperativeHandle,
+  useCallback,
   useLayoutEffect,
   useRef,
+  useState,
   type CSSProperties,
   type ReactElement,
   type Ref,
@@ -218,6 +220,14 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
   handleRef,
 ) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  // The scroller is the PARENT of the windowed body, so its ref attaches after
+  // the body's layout effects: the virtualiser would mount without a scroll
+  // element. Holding the element in state renders the body once it exists.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const setScrollerRef = useCallback((el: HTMLDivElement | null): void => {
+    scrollerRef.current = el;
+    setScroller(el);
+  }, []);
   const winRef = useRef<WindowedHandle | null>(null);
   const anchorRef = useRef<Anchor | null>(null);
   const settlingRef = useRef(false);
@@ -365,10 +375,11 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
       className="kb-convrail__scroll"
       data-testid="conv-scroll"
       data-windowed={windowed ? "true" : "false"}
-      ref={scrollerRef}
+      ref={setScrollerRef}
       onScroll={captureAnchor}
     >
       {windowed ? (
+        scroller === null ? null : (
         <WindowedBody
           ref={winRef}
           rows={rows}
@@ -381,6 +392,7 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
           overrides={virtualOptions}
           markOf={markOf}
         />
+        )
       ) : (
         <ul className="kb-convrail__list" role="list">
           {rows.map((r) => (
