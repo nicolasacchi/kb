@@ -12,7 +12,7 @@ export interface AttnRow {
   blocked: boolean;
   /** The pane is dead: ended terminals never notify. */
   ended: boolean;
-  /** Scrubbed live title (or fallback) and project basename only. */
+  /** The operator's own label, else the scrubbed live title, else the fallback; project basename only. */
   title: string;
   project: string;
 }
@@ -28,7 +28,19 @@ const WORKING = new Set<LiveState>(["working", "stalled"]);
 const TURN_END = new Set<LiveState>(["waiting", "finished"]);
 
 function eligible(r: AttnRow, viewedId: string | null): boolean {
-  return r.sid !== null && !r.ended && r.termId !== viewedId;
+  if (r.termId === viewedId) return false;
+  // An unbound terminal (no session id) is judged by its pane alone: see unboundEnded.
+  return r.sid === null || !r.ended;
+}
+
+/**
+ * NOTIFYWIRE limit: a terminal with no bound session id has no live-status row
+ * (the join is by session id), so it has no ask or turn signal at all. The one
+ * thing its own term row still says is `pane_dead`; "alive then dead" is
+ * reported as finished. Never asks, never working/waiting.
+ */
+function unboundEnded(r: AttnRow, p: AttnRow): boolean {
+  return r.sid === null && r.ended && !p.ended;
 }
 
 /**
@@ -56,6 +68,10 @@ export function transitions(
     const p = before.get(r.termId);
     if (p === undefined || p.ended) continue; // appeared in this snapshot: baseline only
     const base = { termId: r.termId, title: r.title, project: r.project };
+    if (r.sid === null) {
+      if (unboundEnded(r, p)) found.push({ kind: "finished", ...base });
+      continue;
+    }
     if (r.blocked) {
       if (!p.blocked) found.push({ kind: "asks", ...base });
     } else if (

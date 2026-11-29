@@ -67,6 +67,10 @@ export type OwnPost = { card: SlateBoardCard; exact: boolean };
  * case-sensitive): a card with a DIFFERENT full id is never own, even when short + harness agree.
  * A card without a full id (older ledger posts) falls back to the 4-char `session_short` (+ harness
  * when known) and is flagged non-exact, so the UI can say "probably yours".
+ *
+ * Both harness vocabularies (the terminal's and the card's `who.harness`) come from
+ * `kb_core::sessions::HARNESSES`. An EMPTY harness on either side is "unknown", never a mismatch:
+ * the fallback then matches on the short alone, so a legacy card or terminal never hides posts.
  */
 export function ownPostsDetailed(board: SlateBoardResponse, sid: string | null | undefined, harness?: string): OwnPost[] {
   if (!sid) return [];
@@ -83,7 +87,7 @@ export function ownPostsDetailed(board: SlateBoardResponse, sid: string | null |
         out.push({ card: c, exact: true });
         continue;
       }
-      if (c.who.session_short !== short || (harness && c.who.harness !== harness)) continue;
+      if (c.who.session_short !== short || (harness && c.who.harness && c.who.harness !== harness)) continue;
       seen.add(c.seq);
       out.push({ card: c, exact: false });
     }

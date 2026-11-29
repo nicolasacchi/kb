@@ -150,9 +150,9 @@ fi
 tee_call "$(fixture status-full.json s-full)" KB_STATUS_NOW=1000
 wait_count 1
 st="$(last_status)"
-want='{"model":"Synthetic 1","context_pct":42,"cost_usd":1.23,"permission_mode":"plan","branch":"feat/demo"}'
+want='{"model":"Synthetic 1","context_pct":42,"cost_usd":1.23,"branch":"feat/demo"}'
 [ "$(printf '%s' "$st" | jq -cS .)" = "$(printf '%s' "$want" | jq -cS .)" ] \
-  && ok "full statusLine JSON derives model, ctx %, cost, mode and branch" \
+  && ok "full statusLine JSON derives model, ctx %, cost and branch" \
   || bad "full derivation: $st"
 body="$(tail -1 "$SHIM_LOG")"
 if [ "$(printf '%s' "$body" | jq -r '.event')" = status ] && [ "$(printf '%s' "$body" | jq -r '.session_id')" = s-full ] \
@@ -190,15 +190,62 @@ sleep 0.5
 tee_call '{"workspace":{"current_dir":"/x"},"model":{"id":"m"}}' KB_STATUS_NOW=1000
 [ "$(count)" = 0 ] && ok "no session_id: no beat" || bad "session-less input beat anyway"
 
-for pair in default:default plan:plan acceptEdits:accept bypassPermissions:bypass dontAsk:other; do
-  raw="${pair%%:*}"
-  want="${pair##*:}"
+# permission_mode is NOT a documented statusLine field: the tee never reads it,
+# even when a payload carries one (kb-beat.sh sends it from prompt / turn_end).
+: >"$SHIM_LOG"
+tee_call "$(fixture status-full.json s-pm | jq -c '.permission_mode="plan"')" KB_STATUS_NOW=1000
+wait_count 1
+[ "$(last_status | jq 'has("permission_mode")')" = false ] \
+  && ok "a permission_mode in the payload is ignored (not a statusLine field)" \
+  || bad "permission_mode leaked: $(last_status)"
+
+# the documented payload shape (synthetic, copied from the statusLine page's example)
+: >"$SHIM_LOG"
+tee_call "$(fixture claude-statusline.json s-doc)" KB_STATUS_NOW=1000
+wait_count 1
+want='{"model":"Synthetic 1","context_pct":8,"cost_usd":0.01,"branch":"feat/demo"}'
+[ "$(last_status | jq -cS .)" = "$(printf '%s' "$want" | jq -cS .)" ] \
+  && ok "the documented statusLine payload derives model, ctx %, cost and branch" \
+  || bad "documented payload: $(last_status)"
+
+# used_percentage is null early in a session: omitted, never 0
+: >"$SHIM_LOG"
+tee_call "$(fixture claude-statusline-early.json s-early)" KB_STATUS_NOW=1000
+wait_count 1
+st="$(last_status)"
+[ "$(printf '%s' "$st" | jq 'has("context_pct")')" = false ] && [ "$(printf '%s' "$st" | jq -r '.model')" = "Synthetic 1" ] \
+  && ok "a null used_percentage is omitted, never zero-filled" || bad "null used_percentage: $st"
+
+# per-field degrade matrix: missing, null, numeric string, "NaN", negative, over 100
+i=0
+for v in 'null' '"41"' '"NaN"' '-1' '101' '[]' '{}' 'true'; do
+  i=$((i + 1))
   : >"$SHIM_LOG"
-  tee_call "$(fixture status-full.json "s-pm-$raw" | jq -c --arg m "$raw" '.permission_mode=$m')" KB_STATUS_NOW=1000
+  tee_call "$(fixture claude-statusline.json "s-badpct-$i" | jq -c --argjson v "$v" '.context_window.used_percentage=$v')" KB_STATUS_NOW=1000
   wait_count 1
-  got="$(last_status | jq -r '.permission_mode')"
-  [ "$got" = "$want" ] && ok "permission_mode $raw maps to $want" || bad "permission_mode $raw -> $got (want $want)"
+  [ "$(last_status | jq 'has("context_pct")')" = false ] \
+    && ok "context_pct $v is omitted" || bad "context_pct $v sent: $(last_status)"
 done
+for v in 'null' '"1.5"' '"NaN"' '-0.5' '{}' 'false'; do
+  i=$((i + 1))
+  : >"$SHIM_LOG"
+  tee_call "$(fixture claude-statusline.json "s-badcost-$i" | jq -c --argjson v "$v" '.cost.total_cost_usd=$v')" KB_STATUS_NOW=1000
+  wait_count 1
+  [ "$(last_status | jq 'has("cost_usd")')" = false ] \
+    && ok "cost_usd $v is omitted" || bad "cost_usd $v sent: $(last_status)"
+done
+: >"$SHIM_LOG"
+tee_call "$(fixture claude-statusline.json s-gone | jq -c 'del(.context_window, .cost, .model)')" KB_STATUS_NOW=1000
+wait_count 1
+[ "$(last_status | jq -c 'keys')" = '["branch"]' ] \
+  && ok "missing context_window, cost and model leave only the branch" || bad "missing sections: $(last_status)"
+# a real zero is a value, not an absence
+: >"$SHIM_LOG"
+tee_call "$(fixture claude-statusline.json s-zero | jq -c '.context_window.used_percentage=0 | .cost.total_cost_usd=0')" KB_STATUS_NOW=1000
+wait_count 1
+st="$(last_status)"
+[ "$(printf '%s' "$st" | jq -r '.context_pct')" = 0 ] && [ "$(printf '%s' "$st" | jq -r '.cost_usd')" = 0 ] \
+  && ok "a real 0 for context and cost is kept" || bad "real zeros: $st"
 
 # --- 7. throttle / dedupe ---------------------------------------------------------
 : >"$SHIM_LOG"

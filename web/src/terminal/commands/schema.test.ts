@@ -55,6 +55,9 @@ describe("kb-term-commands/1 validator", () => {
       "bad-arg",
       "bad-placeholder",
       "bad-key",
+      "bad-source",
+      "bad-date",
+      "conflicting-provenance",
     ]) {
       expect(codes.has(code), code).toBe(true);
     }
