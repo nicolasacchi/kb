@@ -340,15 +340,24 @@ describe("toKeystrokes", () => {
   });
 
   it("unverified_surfaces", () => {
-    const eff = effectiveCatalogue(null);
+    const eff = effectiveCatalogue({
+      harnesses: {
+        omp: { groups: [{ id: "mine", label: "Mine", items: [{ id: "mine-cmd", kind: "command", label: "/mine", text: "/mine", unverified: true }] }] },
+      },
+      hidden: {},
+    });
     const omp = forHarness(eff, "omp");
+    const mine = omp.find((e) => e.item.id === "mine-cmd");
     const compact = omp.find((e) => e.item.id === "compact");
     const slate = omp.find((e) => e.item.id === "kb-slate");
+    expect(mine, "omp mine").toBeDefined();
     expect(compact, "omp compact").toBeDefined();
     expect(slate, "omp kb-slate").toBeDefined();
-    expect(toKeystrokes(compact as Entry)).toMatchObject({ unverified: true });
+    expect(toKeystrokes(mine as Entry)).toMatchObject({ unverified: true });
+    // shipped defaults are verified now: the flag follows `unverified`, not `verified`
+    expect(toKeystrokes(compact as Entry)).toMatchObject({ unverified: false });
     expect(toKeystrokes(slate as Entry)).toMatchObject({ unverified: false });
-    const hit = searchEntries(omp, "compact").find((e) => e.item.id === "compact");
+    const hit = searchEntries(omp, "mine").find((e) => e.item.id === "mine-cmd");
     expect(hit?.item.unverified).toBe(true);
   });
 });

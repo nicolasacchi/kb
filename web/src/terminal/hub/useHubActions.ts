@@ -125,8 +125,13 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void): HubRowContro
   );
 
   const copyAttach = useCallback(async (): Promise<void> => {
+    const text = rowActions(row).attachText;
+    if (text === null) {
+      toast.err("Not copied: this terminal id is not a plain token.");
+      return;
+    }
     try {
-      await navigator.clipboard.writeText(rowActions(row).attachText);
+      await navigator.clipboard.writeText(text);
       toast.ok("Copied. Run it on the host machine.");
     } catch (e) {
       toast.err(`could not copy: ${e instanceof Error ? e.message : String(e)}`);

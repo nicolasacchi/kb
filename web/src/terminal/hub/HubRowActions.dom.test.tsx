@@ -18,6 +18,7 @@ vi.mock("../../components/ConfirmProvider", () => ({
 }));
 
 import { HubRowActions } from "./HubRowActions";
+import { useHubRowActions, type HubRowController } from "./useHubActions";
 import { joinHub, type HubRow } from "./termHub";
 import { loadPrefs, setLabel, togglePin } from "./termPrefs";
 
@@ -245,7 +246,62 @@ describe("Duplicate and Restart", () => {
   });
 });
 
+describe("guarded (same-tick)", () => {
+  it("two synchronous invocations before a re-render send one launch", async () => {
+    let release: () => void = () => {};
+    launchReply = () =>
+      new Promise<Response>((r) => {
+        release = () => r(json(200, { id: "t9" }));
+      });
+    let ctl: HubRowController | null = null;
+    function Probe() {
+      ctl = useHubRowActions(rowOf(term("a1")), () => {});
+      return null;
+    }
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <Probe />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      void ctl!.duplicate();
+      void ctl!.duplicate();
+    });
+    expect(launches()).toHaveLength(1);
+    await act(async () => release());
+  });
+});
+
 describe("Copy attach command", () => {
+  it("a bad id never reaches the clipboard: Copy is disabled and the controller toasts", async () => {
+    const err = vi.spyOn(toast, "err");
+    mount(rowOf(term("a;rm -rf x")));
+    openMenu();
+    const copy = screen.getByTestId("hub-act-copy") as HTMLButtonElement;
+    expect(copy.disabled).toBe(true);
+    expect(copy.title).toMatch(/plain token/);
+    fireEvent.click(copy);
+    expect(clipboard.writeText).not.toHaveBeenCalled();
+    cleanup();
+    let ctl: HubRowController | null = null;
+    function Probe() {
+      ctl = useHubRowActions(rowOf(term("a;rm -rf x")), () => {});
+      return null;
+    }
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <Probe />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await act(async () => ctl!.copyAttach());
+    expect(clipboard.writeText).not.toHaveBeenCalled();
+    expect(err).toHaveBeenCalledWith("Not copied: this terminal id is not a plain token.");
+  });
+
   it("writes exactly `kb-term attach <id>` and sends no request", async () => {
     const ok = vi.spyOn(toast, "ok");
     mount(rowOf(term("ab-12")));
