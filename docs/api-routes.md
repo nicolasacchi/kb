@@ -255,6 +255,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | DELETE | `/api/terms/commands` | `terminal::command_store::delete` |
 | GET | `/api/terms/commands` | `terminal::command_store::get` |
 | PUT | `/api/terms/commands` | `terminal::command_store::put` |
+| GET | `/api/terms/files/kept` | `terminal::files_read::kept_list` |
 | GET | `/api/terms/media/{sha256}` | `terminal::media::serve` |
 | POST | `/api/terms/{id}/enter` | `routes::terms::enter` |
 | GET | `/api/terms/{id}/file` | `terminal::files_read::file` |
