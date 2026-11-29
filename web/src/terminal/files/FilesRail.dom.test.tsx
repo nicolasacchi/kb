@@ -54,6 +54,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  globalThis.localStorage.clear();
   resetUploads();
   resetRecent();
   setUploadTransport(undefined);
@@ -627,5 +628,92 @@ describe("breadcrumb follows the viewport", () => {
     mount();
     await descend();
     expect(labels()).toEqual(["Working tree", "a", "b", "c"]);
+  });
+});
+
+// FXKEPT: the "Kept in kb" section sits in the Files tab; a successful Keep or
+// stored upload refreshes it; the Keep dialog's index choice persists.
+describe("kept in kb (FXKEPT)", () => {
+  const KEPT_ANSWER = { name: "a.txt", bytes: 12, sha256: "abc", kb: kbOf({ id: "kid1", stub_rel: "files/a.txt.html" }) };
+  const keptItem = { id: "kid1", name: "a.txt", size: 12, kept_at: 1_700_000_000, term_id: "t1", mime: null, sha256: "a".repeat(64), stub_rel: "files/a.txt.html", indexed: false };
+  const route = (keepRes: () => Response) => (u: string, init?: RequestInit): Response => {
+    if (u.includes("/api/terms/files/kept")) return json(200, { items: [keptItem], next_cursor: null, kb: "files" });
+    if (u.endsWith("/files/keep")) return keepRes();
+    if (u.includes("/ls?")) return json(200, ls("/w", [ent("a.txt")]));
+    void init;
+    return json(200, {});
+  };
+  const listCalls = (): number => fetchMock.mock.calls.filter((c) => String(c[0]).includes("/api/terms/files/kept")).length;
+  const keepBtn = (): HTMLElement => within(screen.getByTestId("files-entry")).getByText("Keep in kb");
+
+  it("shows the section above Browse and refetches it after a successful Keep", async () => {
+    routes = route(() => json(200, KEPT_ANSWER));
+    mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    expect(screen.getByTestId("kept-section").compareDocumentPosition(screen.getByLabelText("Browse")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => screen.getByTestId("files-entry"));
+    expect(listCalls()).toBe(1);
+    await act(async () => fireEvent.click(keepBtn()));
+    await waitFor(() => expect(listCalls()).toBe(2));
+  });
+
+  it("does not refetch the list after a Keep that stored nothing", async () => {
+    routes = route(() => json(200, { ...KEPT_ANSWER, kb: kbOf({ status: "skipped", reason: "not-configured", id: null, stub_rel: null }) }));
+    mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    await waitFor(() => screen.getByTestId("files-entry"));
+    await act(async () => fireEvent.click(keepBtn()));
+    await flush();
+    expect(listCalls()).toBe(1);
+  });
+
+  it("refetches the list after an upload the server stored in kb", async () => {
+    routes = route(() => json(200, KEPT_ANSWER));
+    setUploadTransport(async () => ok(answer("a.pdf")));
+    mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    expect(listCalls()).toBe(1);
+    await pick(file("a.pdf"));
+    await waitFor(() => expect(listCalls()).toBe(2));
+  });
+
+  it("persists the Keep index choice per browser and restores it", async () => {
+    routes = route(() => json(200, KEPT_ANSWER));
+    const m = mount();
+    await waitFor(() => screen.getByTestId("files-entry"));
+    const box = (): HTMLInputElement => screen.getByTestId("files-keep-index") as HTMLInputElement;
+    expect(box().checked).toBe(false);
+    fireEvent.click(box());
+    expect(localStorage.getItem("kb.term.files.keepIndex")).toBe("1");
+    m.unmount();
+    mount();
+    await waitFor(() => screen.getByTestId("files-entry"));
+    expect(box().checked).toBe(true);
+    fireEvent.click(box());
+    expect(localStorage.getItem("kb.term.files.keepIndex")).toBe("0");
+  });
+
+  it("a corrupt stored value reads as off", async () => {
+    localStorage.setItem("kb.term.files.keepIndex", "{not json");
+    routes = route(() => json(200, KEPT_ANSWER));
+    mount();
+    await waitFor(() => screen.getByTestId("files-entry"));
+    expect((screen.getByTestId("files-keep-index") as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("storage that throws neither crashes the tab nor changes the default", async () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("denied");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("denied");
+    });
+    routes = route(() => json(200, KEPT_ANSWER));
+    mount();
+    await waitFor(() => screen.getByTestId("files-entry"));
+    const box = screen.getByTestId("files-keep-index") as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    expect(box.checked).toBe(true);
   });
 });

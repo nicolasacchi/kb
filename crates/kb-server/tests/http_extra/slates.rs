@@ -1595,6 +1595,33 @@ async fn the_board_view_carries_bodies_and_is_never_truncated() {
     assert_eq!(board["head_seq"], 41);
 }
 
+/// BOARDID: a board card's `who` carries the author's FULL session id when
+/// the post's provenance has one (appended last) and omits the key when it
+/// has none; the short id and tag are unchanged.
+#[tokio::test]
+async fn the_board_card_who_carries_the_full_session_id_only_when_known() {
+    let (_tmp, addr, _paths) = boot().await;
+    let client = reqwest::Client::new();
+    let sid = "8f2a1111-2222-4333-8444-555566667777";
+    assert_eq!(
+        post(&client, addr, "orchard", body("now", "mine", Some(sid)))
+            .await
+            .0,
+        201
+    );
+    let mut human = body("idea", "from the board", None);
+    human["prov"]["harness"] = json!("spa");
+    human["prov"]["origin"] = json!("human");
+    assert_eq!(post(&client, addr, "orchard", human).await.0, 201);
+
+    let board = get_json(&client, addr, "/api/slates/orchard?view=board").await;
+    let take = &board["sections"]["now"][0];
+    assert_eq!(take["who"]["session_id"], sid, "{take}");
+    assert_eq!(take["who"]["session_short"], "8f2a", "{take}");
+    let idea = &board["sections"]["found_idea"][0];
+    assert!(idea["who"].get("session_id").is_none(), "{idea}");
+}
+
 /// The digest's own contract (§9 + §5): `text` is the rendered block, the
 /// untrusted-data sentence is always in it, and `?all=1` never truncates.
 #[tokio::test]

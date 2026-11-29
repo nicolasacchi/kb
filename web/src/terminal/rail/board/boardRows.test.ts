@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { badgeCount, boardAsOf, flattenAsks, freshness, isNoSlate, ownPosts, sessionShort, splitAsks } from "./boardRows";
+import { badgeCount, boardAsOf, flattenAsks, freshness, isNoSlate, ownPosts, ownPostsDetailed, sessionShort, splitAsks } from "./boardRows";
 import { SID, board, card, who } from "./boardRows.testkit";
 
 describe("sessionShort mirrors the server rule", () => {
@@ -71,6 +71,44 @@ describe("ownPosts", () => {
     expect(ownPosts(c, SID, "").map((x) => x.seq)).toEqual([2, 1]);
     // Empty card harness with a known terminal harness is kept; a differing one still excludes.
     expect(ownPosts(c, SID, "claude").map((x) => x.seq)).toEqual([1]);
+  });
+});
+
+describe("ownPosts with the full session id (BOARDID)", () => {
+  const A = "8f2a1111-2222-4333-8444-555566667777";
+  const B = "8f2a9999-2222-4333-8444-555566667777";
+  const mk = (id: string | undefined, over: Record<string, string> = {}) => who({ session_short: "8f2a", ...(id ? { session_id: id } : {}), ...over });
+
+  it("two same-harness sessions with a colliding short are told apart by the full id", () => {
+    const b = board({
+      take: [card(1, "take", { who: mk(A) }), card(2, "take", { who: mk(B) })],
+      now: [card(3, "now", { who: mk(B) })],
+    });
+    expect(ownPostsDetailed(b, A, "claude")).toEqual([{ card: b.sections.take[0], exact: true }]);
+    expect(ownPosts(b, B, "claude").map((c) => c.seq)).toEqual([3, 2]);
+  });
+
+  it("a card with a different full id is never own even when short and harness match", () => {
+    const b = board({ take: [card(1, "take", { who: mk(B) })] });
+    expect(ownPosts(b, A, "claude")).toEqual([]);
+    expect(ownPosts(b, A)).toEqual([]);
+  });
+
+  it("cards without a full id fall back to the short and are flagged non-exact; mixed boards keep both", () => {
+    const b = board({
+      take: [card(1, "take", { who: mk(undefined) }), card(2, "take", { who: mk(A) }), card(3, "take", { who: mk(B) })],
+    });
+    expect(ownPostsDetailed(b, A, "claude").map((o) => [o.card.seq, o.exact])).toEqual([
+      [2, true],
+      [1, false],
+    ]);
+  });
+
+  it("the full id match is case-sensitive and never matches a human post", () => {
+    const b = board({
+      take: [card(1, "take", { who: mk(A.toUpperCase()) }), card(2, "take", { who: mk(A, { origin: "human", harness: "spa" }) })],
+    });
+    expect(ownPosts(b, A, "claude")).toEqual([]);
   });
 });
 
