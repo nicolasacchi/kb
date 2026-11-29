@@ -1,0 +1,172 @@
+import { test, expect, type Page } from "@playwright/test";
+import { BASE } from "./helpers";
+import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+
+// HUBFIX -- the Ended group's "Clear ended" button lives inside <summary>, and
+// the rail/banner geometry at the two widths between the 1200 px media rule and
+// the 1280 px the visual spec measures. CHROMIUM desktop only, fake tap.
+
+const DEAD_A = "t-e2e-dead1";
+const DEAD_B = "t-e2e-dead2";
+const T0 = 1_760_000_000;
+const id = (t: string) => `[data-testid="${t}"]`;
+
+function row(termId: string, o: Record<string, unknown> = {}) {
+  return {
+    id: termId,
+    harness: "omp",
+    cwd: "/synthetic",
+    started_unix: 1760000000,
+    resume_sid: null,
+    pane_pid: 1,
+    cols: 120,
+    rows: 40,
+    bracket_paste_flag: false,
+    pane_dead: false,
+    exit_code: null,
+    grid_owner: null,
+    conf_version: 1,
+    anchor_pid: null,
+    stale: false,
+    session_id: null,
+    state: "working",
+    blocked: false,
+    ...o,
+  };
+}
+
+async function oneLiveTwoEnded(page: Page): Promise<void> {
+  await page.route("**/api/terms", (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        terms: [row(TERM_ID), row(DEAD_A, { pane_dead: true, exit_code: 0 }), row(DEAD_B, { pane_dead: true, exit_code: 1 })],
+      }),
+    });
+  });
+}
+
+test.describe("HUBFIX Clear ended inside <summary>", () => {
+  for (const start of ["closed", "open"] as const) {
+    test(`a mouse click activates it and does not toggle the group (starting ${start})`, async ({ page }) => {
+      await installFakeTerminal(page, { total: 300, seedLines: 100 });
+      await oneLiveTwoEnded(page);
+      await page.goto(`${BASE}/terminals`);
+      const group = page.locator(`details${id("hub-ended")}`);
+      await expect(group).toHaveCount(1, { timeout: 20_000 });
+      if (start === "open") await group.locator("summary").click({ position: { x: 10, y: 10 } });
+      await expect(group).toHaveJSProperty("open", start === "open");
+      const btn = page.locator(id("hub-clear-ended"));
+      await btn.evaluate((el) => {
+        (window as unknown as { __clears: number }).__clears = 0;
+        el.addEventListener("click", () => ((window as unknown as { __clears: number }).__clears += 1));
+      });
+      await btn.click();
+      await expect(page.getByRole("dialog")).toBeVisible({ timeout: 5_000 });
+      expect(await page.evaluate(() => (window as unknown as { __clears: number }).__clears)).toBe(1);
+      await expect(group).toHaveJSProperty("open", start === "open");
+    });
+  }
+
+  for (const key of ["Enter", "Space"] as const) {
+    test(`keyboard ${key} on it activates it once and leaves the group as it was`, async ({ page }) => {
+      await installFakeTerminal(page, { total: 300, seedLines: 100 });
+      await oneLiveTwoEnded(page);
+      await page.goto(`${BASE}/terminals`);
+      const group = page.locator(`details${id("hub-ended")}`);
+      await expect(group).toHaveCount(1, { timeout: 20_000 });
+      const btn = page.locator(id("hub-clear-ended"));
+      await btn.evaluate((el) => {
+        (window as unknown as { __clears: number }).__clears = 0;
+        el.addEventListener("click", () => ((window as unknown as { __clears: number }).__clears += 1));
+      });
+      await btn.focus();
+      await page.keyboard.press(key);
+      await expect(page.getByRole("dialog")).toBeVisible({ timeout: 5_000 });
+      expect(await page.evaluate(() => (window as unknown as { __clears: number }).__clears)).toBe(1);
+      await expect(group).toHaveJSProperty("open", false);
+    });
+  }
+});
+
+// The widest state of the terminal page: a blocked terminal with the needs-you banner.
+async function openBlocked(page: Page, rail: "open" | "closed"): Promise<void> {
+  await page.clock.setFixedTime(T0 * 1000);
+  await installFakeTerminal(page, { total: 300, seedLines: 100 });
+  await page.route("**/api/terms", (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ terms: [row(TERM_ID, { session_id: SID, blocked: true })] }),
+    });
+  });
+  await page.route("**/api/sessions/live-status", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        sessions: [
+          {
+            session_id: SID,
+            harness: "claude",
+            holder: "agent",
+            state: "working",
+            source: "hook",
+            confidence: "observed",
+            since_unix: T0 - 120,
+            since_secs: 120,
+            resume: "claude -r synthetic",
+            term: TERM_ID,
+            blocked: true,
+            blocked_tool: "Bash",
+            blocked_since_unix: T0 - 90,
+            detail_reason: "Synthetic permission needed",
+            last_tool: "Edit",
+            last_tool_at: T0 - 20,
+          },
+        ],
+      }),
+    }),
+  );
+  await page.addInitScript((r) => localStorage.setItem("kb-term-rail-open", r === "closed" ? "0" : "1"), rail);
+  await page.goto(`${BASE}/terminals/${TERM_ID}`);
+  await expect(page.locator(id("term-shell"))).toHaveAttribute("data-kb-term-layout", "desktop", { timeout: 20_000 });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.locator(id("needs-you"))).toBeVisible({ timeout: 25_000 });
+}
+
+// D3: the chrome.css rule that keeps the page from overflowing between 861 and 1280 px.
+for (const width of [1201, 1240]) {
+  test.describe(`HUBFIX geometry at ${width}x720 (banner shown)`, () => {
+    test.use({ viewport: { width, height: 720 }, reducedMotion: "reduce" });
+    for (const rail of ["open", "closed"] as const) {
+      test(`no horizontal overflow with the rail ${rail}`, async ({ page }) => {
+        await openBlocked(page, rail);
+        const m = await page.evaluate(() => {
+          const view = document.querySelector<HTMLElement>("main#main .view");
+          const spine = document.querySelector<HTMLElement>(".kb-spine");
+          const r = (s: string) => document.querySelector<HTMLElement>(s)?.getBoundingClientRect();
+          return {
+            inner: window.innerWidth,
+            doc: document.documentElement.scrollWidth,
+            view: view ? { sw: view.scrollWidth, cw: view.clientWidth } : null,
+            spineRight: spine ? spine.getBoundingClientRect().right : 0,
+            bannerRight: r('[data-testid="needs-you"]')?.right ?? 0,
+            jumpRight: r('[data-testid="needs-you-jump"]')?.right ?? 0,
+            railRight: r(".kb-termshell__rail")?.right ?? 0,
+          };
+        });
+        const why = JSON.stringify(m);
+        expect(m.doc, `document scrollWidth ${why}`).toBeLessThanOrEqual(m.inner);
+        expect(m.view?.sw, `view scrollWidth ${why}`).toBeLessThanOrEqual(m.view?.cw ?? 0);
+        expect(m.spineRight, `spine fits ${why}`).toBeLessThanOrEqual(m.inner + 0.5);
+        expect(m.bannerRight, `banner inside ${why}`).toBeLessThanOrEqual(m.inner + 0.5);
+        expect(m.jumpRight, `banner button inside ${why}`).toBeLessThanOrEqual(m.inner + 0.5);
+        if (rail === "open") expect(m.railRight, `rail inside ${why}`).toBeLessThanOrEqual(m.inner + 0.5);
+      });
+    }
+  });
+}

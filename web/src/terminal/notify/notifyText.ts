@@ -1,5 +1,6 @@
 // TERMNOTIFY - the one place notification wording is built. Inputs are the
-// scrubbed live title and a project basename only.
+// title (the operator's own label, else the scrubbed live title, else the
+// fallback) and a project basename only.
 
 import type { AttnEvent } from "./derive";
 import { buildHubUrl } from "../hub/termHub";

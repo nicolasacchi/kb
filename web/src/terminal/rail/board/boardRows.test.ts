@@ -60,6 +60,18 @@ describe("ownPosts", () => {
     // Harness omitted: today's behaviour (short only).
     expect(ownPosts(c, SID).map((x) => x.seq)).toEqual([2, 1]);
   });
+  it("an empty harness on either side matches by short only", () => {
+    const c = board({
+      take: [
+        card(1, "take", { who: who({ session_short: "8f2a", harness: "" }) }),
+        card(2, "take", { who: who({ session_short: "8f2a", harness: "omp" }) }),
+      ],
+    });
+    // Empty terminal harness: short only.
+    expect(ownPosts(c, SID, "").map((x) => x.seq)).toEqual([2, 1]);
+    // Empty card harness with a known terminal harness is kept; a differing one still excludes.
+    expect(ownPosts(c, SID, "claude").map((x) => x.seq)).toEqual([1]);
+  });
 });
 
 describe("badgeCount", () => {

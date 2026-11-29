@@ -24,11 +24,15 @@ vi.mock("../components/ConfirmProvider", () => ({
 vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => m.identity }));
 vi.mock("../terminal/useTerms", () => ({ useTerms: () => m.terms }));
 vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => m.live }));
+vi.mock("../terminal/hub/termPrefs", async (orig) => {
+  const a = await orig<typeof import("../terminal/hub/termPrefs")>();
+  return { ...a, prunePrefs: vi.fn(a.prunePrefs) };
+});
 vi.mock("../hooks/useNowTick", () => ({ useNowTick: () => 1_000_000_000_000 }));
 
 import TerminalsPageRoute from "./terminalsPage";
 import { toast } from "../lib/toast";
-import { loadPrefs, setLabel } from "../terminal/hub/termPrefs";
+import { loadPrefs, prunePrefs, setLabel } from "../terminal/hub/termPrefs";
 import { __resetMarks, setMarks } from "../terminal/notify/attention";
 
 const term = (id: string, o: Partial<TermRow> = {}): TermRow => ({
@@ -523,6 +527,33 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(ended.querySelector("summary")?.textContent).toContain("Ended (3)");
   });
 
+  it("Ended rows and the group's open state persist after a refetch", () => {
+    m.terms = endedFixture();
+    const qc = new QueryClient();
+    const tree = () => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <Routes>
+            <Route path="/terminals" element={<TerminalsPageRoute />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(tree());
+    const ended = () => screen.getByTestId("hub-ended") as HTMLDetailsElement;
+    ended().open = true;
+    expect(within(ended()).getAllByTestId("hub-row")).toHaveLength(3);
+    // Same ids, new array identity (what a refetch hands the page).
+    m.terms = endedFixture();
+    rerender(tree());
+    expect(ended().open).toBe(true);
+    expect(within(ended()).getAllByTestId("hub-row").map((r) => r.getAttribute("data-term"))).toEqual([
+      "gone1",
+      "dead1",
+      "dead2",
+    ]);
+  });
+
   it("Clear ended asks ONCE, then kills exactly the ended ids and never the live one", async () => {
     m.terms = endedFixture();
     confirmMock.mockResolvedValue(true);
@@ -631,6 +662,80 @@ describe("/terminals row actions (HUBACT)", () => {
     mount();
     expect(loadPrefs().labels.gone).toBeUndefined();
     expect(loadPrefs().labels.a).toBe("kept");
+  });
+});
+
+describe("prune effect keys on the id set (HUBFIX)", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(prunePrefs).mockClear();
+  });
+  const setup = () => {
+    const qc = new QueryClient();
+    const tree = () => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <Routes>
+            <Route path="/terminals" element={<TerminalsPageRoute />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    return { qc, tree };
+  };
+
+  it("a fetching 0 -> 1 -> 0 flip over the same ids prunes once; a changed id prunes again", async () => {
+    m.terms = { isLoading: false, isError: false, terms: [term("a"), term("b")] };
+    const { qc, tree } = setup();
+    const { rerender } = render(tree());
+    expect(prunePrefs).toHaveBeenCalledTimes(1);
+    let release: () => void = () => {};
+    let pending: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      pending = qc.fetchQuery({
+        queryKey: ["terms"],
+        queryFn: () => new Promise<unknown>((r) => { release = () => r([]); }),
+      });
+    });
+    expect(prunePrefs).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      release();
+      await pending;
+    });
+    rerender(tree());
+    expect(prunePrefs).toHaveBeenCalledTimes(1);
+    m.terms = { isLoading: false, isError: false, terms: [term("a"), term("c")] };
+    rerender(tree());
+    expect(prunePrefs).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(prunePrefs).mock.calls[1][0]).toEqual(["a", "c"]);
+  });
+
+  it("never prunes while fetching, on error, or with empty ids", async () => {
+    const { qc, tree } = setup();
+    m.terms = { isLoading: false, isError: true, terms: [term("a")] };
+    render(tree());
+    expect(prunePrefs).not.toHaveBeenCalled();
+    cleanup();
+    m.terms = { isLoading: false, isError: false, terms: [] };
+    render(tree());
+    expect(prunePrefs).not.toHaveBeenCalled();
+    cleanup();
+    m.terms = { isLoading: false, isError: false, terms: [term("a")] };
+    let release: () => void = () => {};
+    let pending: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      pending = qc.fetchQuery({
+        queryKey: ["terms"],
+        queryFn: () => new Promise<unknown>((r) => { release = () => r([]); }),
+      });
+    });
+    render(tree());
+    expect(prunePrefs).not.toHaveBeenCalled();
+    await act(async () => {
+      release();
+      await pending;
+    });
+    expect(prunePrefs).toHaveBeenCalledTimes(1);
   });
 });
 
