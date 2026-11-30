@@ -18,6 +18,7 @@
 
 use serde_json::{json, Value};
 
+use crate::runner::diff;
 use crate::runner::discovery;
 use crate::runner::enter::QuietSource;
 use crate::runner::files;
@@ -473,6 +474,15 @@ async fn dispatch_inner<S: Supervisor>(
                 blocking(move || files::fs_ls_with(&root_dir, &root_name, &path, denies)).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        // CHGDIFF: a read-only per-file diff against HEAD. Expected states
+        // (not a repo, untracked, binary, ...) are `ok` replies; only a
+        // refusal (outside the cwd, not a regular file) is an error.
+        Request::FsDiff { id, path } => {
+            let (root_dir, _) = fs_root(runner, id, "cwd", &[]).await?;
+            let path = path.clone();
+            let data = blocking(move || diff::fs_diff(&root_dir, &path)).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
         // `fs_get` carries raw bytes after its header line (the `media`
         // framing); the connection handler answers it
         // (`server::respond_fs_get`) before dispatch.
@@ -600,6 +610,25 @@ mod parse_tests {
                 grace_secs: None
             }
         );
+    }
+
+    /// CHGDIFF version skew: a runner that predates an op answers it as a
+    /// `bad-request` whose message starts `bad request: unknown variant
+    /// `<op>``. kb-server's `GET /api/terms/{id}/diff` matches exactly that
+    /// shape to say `runner-too-old`; this test pins the wording it relies on.
+    #[test]
+    fn an_unknown_op_answers_bad_request_naming_the_variant() {
+        let err = parse_request(br#"{"v":1,"op":"zz_future_op","id":"abcd1234","path":"a"}"#)
+            .expect_err("unknown op");
+        assert_eq!(err.code(), "bad-request");
+        assert!(
+            err.message()
+                .starts_with("bad request: unknown variant `zz_future_op`"),
+            "unexpected message: {}",
+            err.message()
+        );
+        // And this runner knows the op it ships.
+        assert!(parse_request(br#"{"op":"fs_diff","id":"abcd1234","path":"a"}"#).is_ok());
     }
 }
 

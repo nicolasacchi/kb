@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ChecksSection } from "../../../routes/sessions";
 import { ChangesRail } from "./ChangesRail";
 import { TermRailContext } from "../context";
+import { fileDiffOptions } from "./useFileDiff";
 
 const NOW = 1_700_000_000;
 const SID = "sid-1";
@@ -20,6 +21,9 @@ interface World {
   codeUrl: string | null;
   lane: unknown;
   fetched: string[];
+  /** CHGDIFF: the scripted `/diff` answer and the requests it received. */
+  diff: { status: number; body: unknown };
+  diffReqs: { url: string; headers: Record<string, string> }[];
 }
 
 const detailBase = (over: Detail = {}): Detail => ({
@@ -59,6 +63,10 @@ const LANE = {
   },
 };
 
+const DIFF_TEXT =
+  "diff --git a/src/a.ts b/src/a.ts\nindex 111..222 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,3 +1,3 @@\n keep\n-old <img src=x onerror=alert(1)>\n+new\n--- not a header\n";
+const DIFF_OK = { state: "diff", diff: DIFF_TEXT, bytes: DIFF_TEXT.length, truncated: false };
+
 let world: World;
 const res = (status: number, body: unknown) => ({
   ok: status < 400,
@@ -72,9 +80,13 @@ const res = (status: number, body: unknown) => ({
 function install(): void {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: unknown) => {
+    vi.fn(async (input: unknown, init?: { headers?: Record<string, string> }) => {
       const url = String(input);
       world.fetched.push(url);
+      if (url.includes("/api/terms/")) {
+        world.diffReqs.push({ url, headers: { ...(init?.headers ?? {}) } });
+        return res(world.diff.status, world.diff.body);
+      }
       if (url.includes("/api/session-card")) return res(200, world.lane);
       if (url.endsWith("/api/kbs")) {
         return res(200, [{ name: "mem", path: "/m", doc_count: 1, last_index_at: null, code_url: world.codeUrl }]);
@@ -91,11 +103,11 @@ function install(): void {
 }
 
 let qc: QueryClient;
-function mount(sid: string | undefined) {
+function mount(sid: string | undefined, termId = "t1") {
   qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid }}>
+      <TermRailContext.Provider value={{ termId, harness: "claude", sid }}>
         <ChangesRail />
       </TermRailContext.Provider>
     </QueryClientProvider>,
@@ -111,6 +123,8 @@ beforeEach(() => {
     codeUrl: CODE,
     lane: structuredClone(LANE),
     fetched: [],
+    diff: { status: 200, body: DIFF_OK },
+    diffReqs: [],
   };
   install();
   vi.spyOn(Date, "now").mockReturnValue(NOW * 1000);
@@ -254,5 +268,103 @@ describe("ChangesRail", () => {
     await qc.invalidateQueries({ queryKey: ["session", SID] });
     await waitFor(() => expect(screen.getAllByTestId("changes-commit")).toHaveLength(3));
     expect(screen.getByText("brand new")).toBeTruthy();
+  });
+  describe("CHGDIFF per-file diff", () => {
+    const diffCalls = () => world.diffReqs.length;
+
+    it("collapsed: edited rows carry a closed toggle, reads none, and nothing is fetched", async () => {
+      mount(SID);
+      const toggles = await screen.findAllByTestId("changes-diff-toggle");
+      expect(toggles).toHaveLength(2);
+      for (const t of toggles) {
+        expect(t.getAttribute("aria-expanded")).toBe("false");
+        expect(t.getAttribute("aria-controls")).toMatch(/^kb-chgdiff-/);
+        expect(t.tagName).toBe("BUTTON");
+      }
+      fireEvent.click(screen.getByTestId("changes-toggle-reads"));
+      // The read row is plain text: still two toggles, three rows.
+      expect(screen.getAllByTestId("changes-file")).toHaveLength(3);
+      expect(screen.getAllByTestId("changes-diff-toggle")).toHaveLength(2);
+      expect(screen.queryByTestId("changes-diff")).toBeNull();
+      expect(diffCalls()).toBe(0);
+    });
+
+    it("expands on activation, sends the intent header, classes lines, collapses on the second activation", async () => {
+      mount(SID);
+      const [first] = await screen.findAllByTestId("changes-diff-toggle");
+      fireEvent.click(first);
+      const body = await screen.findByTestId("changes-diff");
+      expect(first.getAttribute("aria-expanded")).toBe("true");
+      expect(first.getAttribute("aria-controls")).toBe(body.id);
+      await waitFor(() => expect(body.getAttribute("data-state")).toBe("diff"));
+      expect(diffCalls()).toBe(1);
+      const req = world.diffReqs[0];
+      expect(req.url).toContain("/api/terms/t1/diff?path=");
+      expect(req.url).toContain(encodeURIComponent("docs/<script>x.md"));
+      expect(req.headers["X-Kb-Intent"]).toBe("terminal");
+      const kinds = Array.from(body.querySelectorAll("[data-kind]")).map((n) => n.getAttribute("data-kind"));
+      expect(kinds).toEqual(["meta", "meta", "meta", "meta", "hunk", "ctx", "del", "add", "del"]);
+      expect(screen.getByTestId("changes-diff-stats").textContent).toBe("+1 -2");
+      // XSS: the hostile text is a text node, never an element.
+      expect(body.querySelector("img")).toBeNull();
+      expect(body.textContent).toContain("<img src=x onerror=alert(1)>");
+      fireEvent.click(first);
+      expect(screen.queryByTestId("changes-diff")).toBeNull();
+      expect(first.getAttribute("aria-expanded")).toBe("false");
+    });
+
+    it("keeps one file open at a time", async () => {
+      mount(SID);
+      const toggles = await screen.findAllByTestId("changes-diff-toggle");
+      fireEvent.click(toggles[0]);
+      await screen.findByTestId("changes-diff");
+      fireEvent.click(toggles[1]);
+      await waitFor(() => expect(screen.getAllByTestId("changes-diff")).toHaveLength(1));
+      expect(toggles[0].getAttribute("aria-expanded")).toBe("false");
+      expect(toggles[1].getAttribute("aria-expanded")).toBe("true");
+    });
+
+    it("Refresh refetches; collapsing issues no further request", async () => {
+      mount(SID);
+      const [first] = await screen.findAllByTestId("changes-diff-toggle");
+      fireEvent.click(first);
+      await waitFor(() => expect(screen.getByTestId("changes-diff").getAttribute("data-state")).toBe("diff"));
+      fireEvent.click(screen.getByTestId("changes-diff-refresh"));
+      await waitFor(() => expect(diffCalls()).toBe(2));
+      fireEvent.click(first);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(diffCalls()).toBe(2);
+    });
+
+    it("the query is on demand, short-lived and unpolled", () => {
+      const open = fileDiffOptions("t1", "src/a.ts", true);
+      expect(open.queryKey).toEqual(["term", "diff", "t1", "src/a.ts"]);
+      expect(open.staleTime).toBe(10_000);
+      expect(open.gcTime).toBe(30_000);
+      expect(open.retry).toBe(false);
+      expect(open.enabled).toBe(true);
+      expect(open.refetchInterval).toBeUndefined();
+      expect(fileDiffOptions("t1", "src/a.ts", false).enabled).toBe(false);
+      expect(fileDiffOptions("", "src/a.ts", true).enabled).toBe(false);
+    });
+
+    it("no terminal: a designed card and no request", async () => {
+      mount(SID, "");
+      const [first] = await screen.findAllByTestId("changes-diff-toggle");
+      fireEvent.click(first);
+      expect(await screen.findByText("No terminal")).toBeTruthy();
+      expect(diffCalls()).toBe(0);
+    });
+
+    it("a refusal and an outage get their own cards with Retry", async () => {
+      world.diff = { status: 403, body: { type: "urn:kb:errors:terminal-outside-root", detail: "outside" } };
+      mount(SID);
+      const [first] = await screen.findAllByTestId("changes-diff-toggle");
+      fireEvent.click(first);
+      expect(await screen.findByText("Outside the working directory")).toBeTruthy();
+      world.diff = { status: 200, body: { state: "clean", bytes: 0, truncated: false } };
+      fireEvent.click(screen.getByText("Retry"));
+      expect(await screen.findByText("No changes")).toBeTruthy();
+    });
   });
 });
