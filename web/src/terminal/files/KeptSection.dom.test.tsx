@@ -22,7 +22,7 @@ const item = (n: number, over: Record<string, unknown> = {}) => ({
   indexed: n % 2 === 0,
   ...over,
 });
-const page = (items: unknown[], next: string | null = null) => ({ items, next_cursor: next, kb: "files" });
+const page = (items: unknown[], next: string | null = null, truncated?: boolean) => ({ items, next_cursor: next, kb: "files", ...(truncated ? { truncated } : {}) });
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const readBytes = (b: Blob): Promise<number[]> =>
   new Promise((resolve, reject) => {
@@ -154,6 +154,31 @@ describe("rows", () => {
   });
 });
 
+describe("truncated list", () => {
+  it("says the list shows the newest 1000 only when the first page is truncated", async () => {
+    routes = () => json(200, page([item(1)], null, true));
+    mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    expect(screen.getByTestId("kept-truncated").textContent).toBe("Showing the newest 1000 kept files");
+  });
+
+  it("has no caption on a small corpus", async () => {
+    routes = () => json(200, page([item(1)]));
+    mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    expect(screen.queryByTestId("kept-truncated")).toBeNull();
+  });
+
+  it("keeps the caption while Load more appends a page that omits the flag", async () => {
+    routes = (u) => (u.includes("cursor=c1") ? json(200, page([item(3)])) : json(200, page([item(1), item(2)], "c1", true)));
+    mount();
+    await waitFor(() => screen.getAllByTestId("kept-row"));
+    await act(async () => fireEvent.click(screen.getByTestId("kept-more")));
+    await waitFor(() => expect(screen.getAllByTestId("kept-row")).toHaveLength(3));
+    expect(screen.getByTestId("kept-truncated")).toBeTruthy();
+  });
+});
+
 describe("actions", () => {
   it("Open in kb is the artifact permalink in a new tab with noreferrer", async () => {
     routes = () => json(200, page([item(1, { stub_rel: "u/my file.html" })]));
@@ -278,5 +303,85 @@ describe("send to this terminal", () => {
     const cached = JSON.stringify(m.qc.getQueryCache().getAll().map((q) => q.state.data));
     expect(cached).not.toContain("104,105,33");
     expect(m.qc.getQueryCache().getAll().every((q) => JSON.stringify(q.queryKey) === JSON.stringify(KEPT_KEY))).toBe(true);
+  });
+
+  const upKey = ["term", "files", TID, "up"];
+  const spyInvalidate = (qc: QueryClient) => vi.spyOn(qc, "invalidateQueries");
+  const invalidatedUp = (spy: ReturnType<typeof spyInvalidate>): boolean => spy.mock.calls.some((c) => JSON.stringify((c[0] as { queryKey: unknown }).queryKey) === JSON.stringify(upKey));
+
+  it("a successful send refreshes the up/ listing", async () => {
+    withBlob();
+    setUploadTransport(async () => okRes(stored("file1.txt", "/run/up/file1.txt")));
+    const m = mount();
+    const spy = spyInvalidate(m.qc);
+    await waitFor(() => screen.getByTestId("kept-row"));
+    expect(invalidatedUp(spy)).toBe(false);
+    await click(sendBtn());
+    screen.getByTestId("kept-sent");
+    expect(invalidatedUp(spy)).toBe(true);
+  });
+
+  it("a failed send does not refresh the up/ listing, and toasts plus alerts", async () => {
+    routes = (u) => (u.includes("/kept/") ? json(500, { detail: "boom" }) : json(200, page([item(1)])));
+    const transport = vi.fn();
+    setUploadTransport(transport);
+    const err = vi.spyOn(toast, "err");
+    const m = mount();
+    const spy = spyInvalidate(m.qc);
+    await waitFor(() => screen.getByTestId("kept-row"));
+    await click(sendBtn());
+    expect(screen.getByTestId("kept-send-error").getAttribute("role")).toBe("alert");
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(invalidatedUp(spy)).toBe(false);
+    expect(screen.queryByText("Cancel")).toBeNull();
+  });
+
+  it("Cancel aborts the in-flight upload, clears busy, says so quietly and refreshes up/", async () => {
+    withBlob();
+    let signal: AbortSignal | undefined;
+    setUploadTransport(
+      (req) =>
+        new Promise((_resolve, reject) => {
+          signal = req.signal;
+          req.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+        }),
+    );
+    const err = vi.spyOn(toast, "err");
+    const m = mount();
+    const spy = spyInvalidate(m.qc);
+    await waitFor(() => screen.getByTestId("kept-row"));
+    await click(sendBtn());
+    expect((sendBtn() as HTMLButtonElement).disabled).toBe(true);
+    const cancel = within(screen.getByTestId("kept-row")).getByText("Cancel");
+    expect(cancel.getAttribute("data-act")).toBe("kept-send-cancel");
+    await click(cancel);
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByTestId("kept-send-cancelled").textContent).toBe("Send cancelled. The file may already be in up/.");
+    expect((sendBtn() as HTMLButtonElement).disabled).toBe(false);
+    expect(within(screen.getByTestId("kept-row")).queryByText("Cancel")).toBeNull();
+    expect(err).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("kept-send-error")).toBeNull();
+    expect(invalidatedUp(spy)).toBe(true);
+  });
+
+  it("unmounting aborts the in-flight send", async () => {
+    withBlob();
+    let signal: AbortSignal | undefined;
+    setUploadTransport(
+      (req) =>
+        new Promise((_resolve, reject) => {
+          signal = req.signal;
+          req.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+        }),
+    );
+    const err = vi.spyOn(toast, "err");
+    const m = mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    await click(sendBtn());
+    expect(signal?.aborted).toBe(false);
+    m.unmount();
+    await flush();
+    expect(signal?.aborted).toBe(true);
+    expect(err).not.toHaveBeenCalled();
   });
 });
