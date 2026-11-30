@@ -305,11 +305,15 @@ for (const vp of [
       await openShell(page, "phone", "conversation");
       await page.locator(id("term-sheet-handle")).click();
       await expect(page.locator(id("term-tab-conversation"))).toBeVisible();
-      const sheet = await box(page, id("term-sheet"));
-      for (const t of TABS) {
-        const b = await box(page, id(`term-tab-${t}`));
-        expect(inside(b, sheet), `tab ${t} ${JSON.stringify(b)} inside sheet ${JSON.stringify(sheet)}`).toBe(true);
-      }
+      // The sheet opens with a transition: a box read mid-flight is the grip-height sheet while the
+      // tabs are read a moment later at their final place. Retry until one consistent reading holds.
+      await expect(async () => {
+        const sheet = await box(page, id("term-sheet"));
+        for (const t of TABS) {
+          const b = await box(page, id(`term-tab-${t}`));
+          expect(inside(b, sheet), `tab ${t} ${JSON.stringify(b)} inside sheet ${JSON.stringify(sheet)}`).toBe(true);
+        }
+      }).toPass({ timeout: 10_000 });
       const strip = await page.locator(".kb-termshell__tabs").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
       expect(strip.sw).toBeLessThanOrEqual(strip.cw);
     });
