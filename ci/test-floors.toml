@@ -10,21 +10,17 @@
 # lane that is well above its floor the witness prints a suggested new value;
 # raising it is a one-line PR.
 #
-# Seeded from run 37058708851 (main, 2026-10-02):
-#   e2e 288 passed / 1 skipped          code-e2e 251 passed / 3 skipped
-#   nextest 3962 run (9 skipped)        web vitest 1451     web-code vitest 3162
-
 [e2e]
-executed = 811 # kbt2 BFONT: witness 817 executed, floor 6 under (was 800)
+executed = 811 # kbt2 DOCS3: witness 817 executed, floor 6 under (BFONT already raised it)
 
 [code-e2e]
 executed = 315
 
 [nextest]
-executed = 6110 # kbt2 FILESMIN: witness 6118 executed, suggested floor 6110
+executed = 6124 # kbt2 DOCS3: witness 6130 executed, floor 6 under (was 6110)
 
 [web-vitest]
-executed = 4768 # kbt2 BFONT: witness 4774 executed, floor 6 under (was 4699)
+executed = 4780 # kbt2 DOCS3: witness 4786 executed, floor 6 under (was 4768)
 
 [web-code-vitest]
 executed = 3570
@@ -51,10 +47,7 @@ executed = 340
 executed = 30
 
 
-# T25 — the real-stack terminal end-to-end lane (tests/e2e/spa-terminal-stack.spec.ts,
-# the `term-e2e` job, KB_E2E_TERMINAL=1). Seeded under the spec's case count
-# (27 cases, ~10% under); raised to the witness-suggested value of the first
-# fully green run. FXTESTS: 30 executed on the green run -> 30 - 30%5 - 5 = 25
-# (the witness formula; the run was too close to the floor to print it).
+# T25 - the real-stack terminal end-to-end lane (tests/e2e/spa-terminal-stack.spec.ts,
+# the `term-e2e` job, KB_E2E_TERMINAL=1). DOCS3 witness: 56 executed, floor 50.
 [term-e2e]
 executed = 50

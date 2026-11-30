@@ -695,7 +695,7 @@ session page's Terminal section is only a door to it.
   as the block exists, the pending question from the Conversation view. It cannot
   be dismissed on desktop and unmounts the moment the block clears. A **Show in
   Conversation** action jumps to the pending row. On a phone it is one line
-  ("Question - first line") under the measured header, so it never covers Close,
+  ("Question · first line") under the measured header, so it never covers Close,
   End, Terminals or Read, with a **Show** (the full card) and a **Dismiss** that
   hides that one ask only; the dismissal is browser memory (never stored) and a
   new ask shows again.
@@ -782,7 +782,10 @@ no polling or SSE; one expanded at a time). Reads stay plain text. Every typed
 state has its own card: no changes, untracked, binary, too large (over 256 KiB),
 not in a repository, git not installed, file not found, and "update the host
 runner" for `runner-too-old`. Only the launch directory is diffed and the runner
-deny list applies (see [Files and Keep in kb](#files-and-keep-in-kb)).
+deny list applies (see [Files and Keep in kb](#files-and-keep-in-kb)). A diff
+describes exactly one path: a name that is a directory, was a directory that is
+now gone, or changed type answers "not a file" (a name that covers a denied file
+answers denied instead); all of a request's git calls share one 10 s deadline.
 
 **Knowledge: Remember and Flag.** **Remember** is a composer (text plus a
 required one-line summary) that saves a memory through the existing
@@ -886,10 +889,10 @@ fetch saved through an object-URL anchor, always an attachment) and **Recent**
   shows a **Location** switcher (the launch directory, then each extra root by
   basename; the browser never sees a host path). An extra root is download-only
   (no Keep, no Paste). The runner refuses `.env` files, key material and
-  `.git/objects` on every root except the upload area with a typed `denied`
-  answer; the exact list, and why the rules are relative-path rules that an
-  operator can defeat by allow-listing a `.ssh` or `.git/objects` directory
-  itself, are in [configuration.md](configuration.md#terminalfiles). A runner that
+  `objects` below a `.git` directory on every root except the upload area with a
+  typed `denied` answer; the exact list is in
+  [configuration.md](configuration.md#terminalfiles), which also says why a
+  root whose real path is inside `.ssh` or `.git` is refused when it is opened. A runner that
   predates the key answers a browse request with 501 `runner-too-old`.
 - **Send a file from the phone.** The capture sheet, the empty `/send-file`
   page and the Terminals hub header (compact variant) have an **Upload a file** entry, shown only to a terminal-admitted caller:
@@ -968,7 +971,10 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
   the cursor cell is kept inside the visible band by cursor-follow (a manual pan,
   scroll or pinch suspends it for 2 s), and the key bar sends raw bytes over the
   same WebSocket. With direct typing off the bar is byte-identical to before
-  (REST). `?inputdebug=1` adds a debug strip.
+  (REST). `?inputdebug=1` adds a debug strip. While direct typing is off, the dock
+  shows a one-time hint (remembered in localStorage as `kb.term.phoneDirectHint`)
+  with **Try it** (turns it on) and **Dismiss**; both act on `click`, so a finger
+  that lands on them while scrolling changes nothing.
 - **Direct-only keys.** In direct mode the key bar adds **S-Enter** (new line
   without sending: `ESC [ 13 ; 2 u`, the sequence the desktop panel writes for
   Shift+Enter) and Home, End, PgUp, PgDn and Delete (Home and End follow the
@@ -1088,9 +1094,19 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
     does the same (instantly) right before it measures, so the grid it fills is the
     grid that is on screen. Nothing scrolls on a re-render or a stream event;
     reduced motion turns the open animation off.
-- **Fonts.** The stream opens after the webfont loads (bounded at 1.5 s); a face
-  that arrives later makes the panel re-measure and refit. The stack ends in
-  system symbol faces before the generic family; no font files are added.
+- **Fonts.** The stream opens after the webfonts load, every face under the same
+  single 1500 ms bound; a face that arrives later makes the panel re-measure and
+  refit. The stack is JetBrains Mono (real 400, 700, 400 italic and 700 italic
+  latin faces), then **KB Terminal Symbols**, then system symbol faces before the
+  generic family. KB Terminal Symbols is two woff2 files with disjoint ranges, each
+  declared normal and italic across weights 100 to 900: box drawing and block
+  elements (U+2500-259F, taken from JetBrains Mono) and powerline (U+E0A0-E0A3 and
+  U+E0B0-E0D7, from the Nerd Fonts symbols font, rescaled to a 0.6 em advance).
+  Braille (U+2800-28FF) is not shipped: no source covers it, so it stays on system
+  fonts. Every face has the same 0.6 em advance, so the cell metrics did not
+  change (a build gate checks it). Side effect: any monospace text at weight 700
+  elsewhere in the SPA now uses the real bold face. See
+  [Terminal font assets](#terminal-font-assets).
 - **Fit to window.** A bar button. It measures the host at a 14 px reference font,
   clamps to the daemon's bounds (20 to 500 columns, 5 to 200 rows) and posts the
   existing `take-size` with the viewer id from the `hello` frame. It is only ever
@@ -1228,7 +1244,9 @@ folds away and the key bar and composer stay.
   - **Landscape Fit.** In landscape a floating **Fit to phone** sits over the pane's
     bottom-left corner, since the grid-controls row is folded away.
   - **Paste collapses the rail sheet.** A successful paste (the paste button, or a
-    resend) collapses the sheet to its grip; a refused paste leaves it open, and
+    resend), a successful Paste reference on a Knowledge row and a successful Send
+    from the Now queue collapse the sheet to its grip; a refused or failed one
+    leaves it open, and
     **Send to this terminal** (an upload, not a paste) does not collapse it.
   - **Touch targets and narrow screens.** Every button, link and summary in the sheet
     and phone header is at least 44 px. Below 400 px the selected tab's label is not
@@ -1561,3 +1579,24 @@ Specific pins cited by this page:
   `config.rs::every_terminal_key_is_documented`.
 - The local mirror flags a truncated capture:
   `term_int_attach.rs::attach_t4_truncated_capture_is_flagged`.
+
+## Terminal font assets
+
+The terminal faces under `web/public/fonts/` are generated, never edited by hand.
+Only the `fonts-regen` workflow produces them: on a pull request, the label
+`fonts-print-hashes` prints the pinned archives' sha256 and contents without
+committing, and the label `regen-fonts` verifies every pin, builds the faces and
+commits them; after merge the same two modes run through `workflow_dispatch`. It
+runs on a hosted runner with SHA-pinned actions and fails closed on a missing or
+mismatched pin.
+
+- **Inputs.** `fonts.lock` pins each upstream archive by exact-version URL and
+  sha256 (JetBrains Mono and the Nerd Fonts symbols-only font); the Python
+  toolchain is pinned in `requirements-fonts.txt` and installed with
+  `--require-hashes`.
+- **Build.** `build-terminal-fonts.py` cuts the two KB Terminal Symbols files,
+  scales glyphs to the 0.6 em advance and records the metrics in
+  `terminal-metrics.json`, which a test checks against the committed faces.
+- **Licences.** JetBrains Mono is SIL OFL 1.1. The powerline glyphs come from the
+  Nerd Fonts symbols table under MIT. The licence texts are in
+  `web/public/fonts/licenses/`. No other Nerd Fonts glyph set is shipped.

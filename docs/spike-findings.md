@@ -2108,6 +2108,20 @@ added.
   rows (`truncated: true` on the wire, a caption in the section) and skips rows whose
   original is gone; Send to this terminal gained Cancel and an `up/` refresh; Changes
   rows gained a chevron.
+- **Pre-deploy review fixes (REVFIX2, #455, 2026-11-30).** The hard deny list
+  now covers every basename starting or ending `.env` (so `.envrc` and
+  `.env.example`), a `.env` path component, and `objects` at any depth below a
+  `.git` component; a browse root inside `.ssh` or `.git` is refused with
+  `denied`; a diff describes exactly one path (a deleted or replaced directory or
+  a type change is `not-a-file`, a denied name below it is `denied`) under one 10 s
+  git deadline per request; only the old runner's own two messages map to 501
+  `runner-too-old`, other bad-requests stay 400. Phone: the direct-typing hint
+  acts on click, the sheet collapses after a successful Knowledge paste or queue
+  Send, and the Find bar clears its match selection when focus leaves it.
+  Bookmarks are shown only for turn ids matching `t-` plus 1 to 12 hex digits.
+  Not done: Remember-lane project resolution against the CLI, `global` flag
+  parity, flag state across tab switches, the kept-list full scan and the git
+  clean-filter residual.
 - **Diagnosis.** `kb doctor --hooks` gained the four status-lane rows
   (`status-tee-claude`, `status-ext-omp`, `status-samples-claude`,
   `status-samples-omp`); not-installed and never-opted-in harnesses are SKIP.
@@ -2131,8 +2145,8 @@ added.
 CLI-parity-exempt, like registers: no server state, no CLI verb, no kb-code
 concept. The new terminal routes are SPA-only like the rest of the tier (token
 callers refused, no loopback bypass, no CLI verb). The browse-root denies are
-relative-path rules, so an operator who allow-lists a `.ssh` or `.git/objects`
-directory itself defeats them. A `filter.<name>.clean` command in a repository's
+judged on the path below the root; since REVFIX2 the runner refuses a root whose
+real path has a `.ssh` or `.git` component at open. A `filter.<name>.clean` command in a repository's
 own `.git/config` is run by git during a diff and cannot be disabled; recorded,
 not defended.
 

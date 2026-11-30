@@ -419,28 +419,36 @@ browse_roots = ["/srv/shared/reports"]
 ```
 
 The runner applies a fixed hard deny list on every root except the per-session
-upload area (`up`): it never serves `.env` or `.env.*` files, `*.pem` or `*.key`
-files (extension compared ASCII case-insensitively), a file named `id_*` that
-does not end in `.pub` and sits below a `.ssh` directory component, or anything
-below a `.git/objects` directory. This covers the launch directory too, and
+upload area (`up`): it never serves a file whose name starts with `.env`
+(`.env`, `.env.example`, `.envrc`, `.env-prod`, `.environment`) or ends with
+`.env`, anything below a directory named `.env`, `*.pem` or `*.key` files
+(extension compared ASCII case-insensitively), a file named `id_*` that does not
+end in `.pub` and sits below a `.ssh` directory component, or anything below an
+`objects` directory at any depth under a `.git` component. `.env.example` stays
+denied: the rule fails closed. This covers the launch directory too, and
 the per-file diff (`GET /api/terms/{id}/diff`), since a diff body is file
 content. A denied read is a typed `denied` refusal (403); listings omit such
 entries and count them in `skipped`; a denied path that does not exist is
 still `denied` (no existence oracle). Keep from the launch directory goes
 through the same check, so those files cannot be copied into the files corpus.
 
-**The denies are relative-path rules.** They look at the path components
-below the root the runner opened, not at where that root lives on disk. An
-operator who allow-lists a root that is itself a `.ssh` directory (its
-`id_ed25519` is then `id_ed25519` with no `.ssh` component) or a
-`.git/objects` directory defeats them: the files inside are served. Do not
-do that; allow-list the parent of a project, never a key or object directory.
+**Roots inside `.ssh` or `.git` are refused.** The denies look at the path
+components below the root the runner opened, so a root that is itself a key or
+object directory would make its files look ordinary. The runner therefore
+resolves each configured root with `realpath` (a symlink into such a directory
+counts) and refuses one whose real path has a `.ssh` or `.git` component with a
+typed `denied` answer (403) when the root is opened. A root that merely
+contains a `.git` directory below it (an ordinary project) is allowed, and its
+`.git/objects` stays denied. The launch directory is not checked this way.
 Extra roots are download-only in the SPA (no Keep, no Paste).
 
 The runner and the daemon deploy separately: a runner older than this key
 answers a browse request (only a request that carries a `browse:` root sends
 the list) with 501 `urn:kb:errors:terminal-runner-too-old` ("update the
-runner") and still serves the launch directory.
+runner") and still serves the launch directory. Only the old runner's own
+refusal maps to it (the unknown field `browse_roots`, or the pre-browse-root
+"root must be `cwd` or `up`" wording, and only when the request sent roots);
+any other `bad-request` from the runner stays a 400 with the runner's message.
 
 Deploy notes for the files corpus: the `[kb.<name>]` source directory must
 be a **writable** mount (a read-only one makes every store answer `failed`),
