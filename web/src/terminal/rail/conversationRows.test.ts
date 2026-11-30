@@ -34,6 +34,14 @@ describe("filterRows", () => {
     expect(filterRows([row(4, { answer: "" })], "answers")).toHaveLength(1));
 });
 
+describe("filterRows bookmarks (CONV2)", () => {
+  const rows = [row(1), row(2), row(3)];
+  it("keeps only the rows whose turn id is bookmarked", () => {
+    expect(filterRows(rows, "bookmarks", new Set([rows[2].id, rows[0].id])).map((r) => r.n)).toEqual([1, 3]);
+  });
+  it("without a bookmark set it keeps nothing", () => expect(filterRows(rows, "bookmarks")).toEqual([]));
+});
+
 describe("excerpt", () => {
   it("leaves short text alone and collapses whitespace", () => expect(excerpt("a  b\n c")).toBe("a b c"));
   it("cuts long text at a word edge with an ellipsis", () => {

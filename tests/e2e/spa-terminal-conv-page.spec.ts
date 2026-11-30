@@ -232,6 +232,7 @@ test.describe("CONVPAGE Conversation paging desktop 1280x720", () => {
     const server: Server = { all: turns(300), gen: `${Math.floor(Date.now() / 1000)}-300`, calls: [] };
     await openConversation(page, server);
 
+    await page.locator('[data-testid="conv-search-toggle"]').click();
     await page.locator('[data-testid="conv-search"]').fill("zebrafish");
     await expect(page.locator('[data-testid="conv-search-count"]')).toHaveText("0 matches");
     await expect(page.locator('[data-testid="conv-search-partial"]')).toContainText("Searching 100 of 300 loaded turns");

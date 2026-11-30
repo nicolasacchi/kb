@@ -192,3 +192,101 @@
   font-size: var(--fs-xs);
   color: var(--ink-mute);
 }
+
+/* CONV2 — the compact header: row 1 = filters + Mine + search toggle, row 2 = one
+   quiet meta line + compact buttons. Everything else renders only when present. */
+.kb-convrail__row1 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+.kb-convrail__filters {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.kb-convrail__row2 {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+.kb-convrail__meta-line {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+  /* Wraps to at most two lines instead of eliding: touch has no tooltip, and a 44px button row
+     already leaves room for the second line. */
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.kb-convrail__row2 > .kb-convrail__pagerbtns {
+  flex: none;
+  flex-wrap: nowrap;
+}
+.kb-convrail__iconbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-1);
+}
+.kb-convrail__flip {
+  display: inline-flex;
+  transform: scaleX(-1);
+}
+[data-bm-cursor="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.kb-convrail__bmcount {
+  font-size: var(--fs-xs);
+}
+.kb-convrail__star[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.kb-convrail__star[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+.kb-convrail__filter[aria-checked="true"] svg {
+  color: var(--accent);
+}
+.kb-convrail__searchrow > .kb-convrail__btn {
+  flex: none;
+}
+
+/* Phone sheet and coarse pointers: every header button, row action and star is a 44px target. */
+@media (pointer: coarse) {
+  .kb-convrail__filter,
+  .kb-convrail__btn,
+  .kb-convrail__input,
+  .kb-convrail__card button,
+  .kb-convrail__card a {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .kb-convrail__filter {
+    padding: 0 var(--pad-1);
+  }
+}
+[data-kb-term-layout="phone"] .kb-convrail__filter,
+[data-kb-term-layout="phone"] .kb-convrail__btn,
+[data-kb-term-layout="phone"] .kb-convrail__input,
+[data-kb-term-layout="phone"] .kb-convrail__card button,
+[data-kb-term-layout="phone"] .kb-convrail__card a {
+  min-height: 44px;
+  min-width: 44px;
+}
+[data-kb-term-layout="phone"] .kb-convrail__filter {
+  padding: 0 var(--pad-1);
+}
+[data-kb-term-layout="phone"] .kb-convrail__bar {
+  gap: 0;
+}
