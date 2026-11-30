@@ -49,6 +49,15 @@ export function PhoneFindBar({ term, onClose, restoreFocus }: PhoneFindBarProps)
 
   useEffect(() => {
     input.current?.focus();
+    // Any unmount (Read mode, a different term, Close) must not leave a stale selection behind:
+    // the direct-typing proxy's Ctrl/Cmd+C reads `hasSelection` and would copy instead of sending ^C.
+    return () => {
+      try {
+        termRef.current.clearSelection?.();
+      } catch {
+        // a disposed terminal has no selection left to clear
+      }
+    };
   }, []);
 
   const close = (): void => {

@@ -90,6 +90,29 @@ describe("Conversation resend calls onPasted", () => {
     expect(onPasted).not.toHaveBeenCalled();
   });
 
+  it("never for an empty line (nothing to paste)", async () => {
+    const onPasted = vi.fn();
+    const empty: ConvRow = { ...row, answer: "   " };
+    function EmptyResend(): ReactElement {
+      const resend = useResend({ termId: "t1", harness: "omp", sid: "sid-1", projectSlug: "demo" });
+      return <ResendActions row={empty} resend={resend} />;
+    }
+    render(withPasted(<EmptyResend />, onPasted));
+    fireEvent.click(screen.getByTestId("conv-paste-excerpt"));
+    await waitFor(() => expect(h.toastInfo).toHaveBeenCalledWith("Nothing to send"));
+    expect(h.sendText).not.toHaveBeenCalled();
+    expect(onPasted).not.toHaveBeenCalled();
+  });
+
+  it("never when the full-prompt read fails", async () => {
+    const onPasted = vi.fn();
+    render(withPasted(<Resend />, onPasted));
+    fireEvent.click(screen.getByTestId("conv-paste-prompt"));
+    await waitFor(() => expect(h.toastErr).toHaveBeenCalled());
+    expect(h.sendText).not.toHaveBeenCalled();
+    expect(onPasted).not.toHaveBeenCalled();
+  });
+
   it("works without a callback (desktop context)", async () => {
     render(withPasted(<Resend />, undefined));
     fireEvent.click(screen.getByTestId("conv-paste-excerpt"));

@@ -140,6 +140,17 @@ describe("PhoneFindBar", () => {
     }
   });
 
+  it("unmounting from outside (Read mode, another terminal) clears the selection", () => {
+    const { term, calls } = fake();
+    const { unmount } = render(<PhoneFindBar term={term} onClose={() => {}} />);
+    type("beta");
+    fireEvent.click(screen.getByTestId("kb-term-phone-find-next"));
+    expect(calls.select).toHaveBeenCalled();
+    calls.clear.mockClear();
+    unmount();
+    expect(calls.clear).toHaveBeenCalledTimes(1);
+  });
+
   it("every control is a button or the field; there is no way to send input from it", () => {
     const { term } = fake();
     render(<PhoneFindBar term={term} onClose={() => {}} />);
