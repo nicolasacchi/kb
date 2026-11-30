@@ -221,7 +221,10 @@ changes a default.
    For omp, fast-forward the plugin checkout and restart omp sessions: the
    installed extension already sends the same beat. `KB_BEAT_STATUS=0` turns
    status beats off. The daemon must be a build that includes the status beat
-   (redeploy kb); an older daemon leaves the chips empty.
+   (redeploy kb); an older daemon leaves the chips empty. `kb doctor --hooks`
+   reports the host half in four rows (`status-tee-claude`, `status-ext-omp`,
+   `status-samples-claude`, `status-samples-omp`); see [cli.md](cli.md). A
+   harness you never wired reads as SKIP, not WARN.
 
 ## Rollback
 

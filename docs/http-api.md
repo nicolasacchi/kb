@@ -1671,7 +1671,18 @@ GET    /api/terms                           Relay the runner's session
                                             "max_terms":N,
                                             "live_count":N}` (the last
                                             two omitted on a malformed
-                                            runner list).
+                                            runner list). `live_count` is
+                                            the rows whose pane has not
+                                            died, counted by the very
+                                            function the launch cap uses,
+                                            so `live_count >= max_terms`
+                                            is exactly when a launch
+                                            would be 429; `max_terms: 0`
+                                            means launching is disabled.
+                                            An older daemon omits both
+                                            fields and the SPA then shows
+                                            neither the "N of M" header
+                                            note nor the at-cap caption.
                                             `session_hint {session_id,
                                             via:"cwd"}` is a derived
                                             folder-match guess on unbound
@@ -1871,9 +1882,27 @@ GET    /api/terms/files/kept                List the files kept in the files
                                             [{"id","name","size","kept_at",
                                             "term_id","mime","sha256",
                                             "stub_rel","indexed"}],
-                                            "next_cursor","kb"}`. No
-                                            files corpus: 409
-                                            `terminal-files-not-configured`.
+                                            "next_cursor","kb"}`
+                                            (`next_cursor` is `null` on
+                                            the last page; `term_id` and
+                                            `mime` may be `null`). Rows
+                                            are the files corpus's
+                                            `upload` stubs, ordered by
+                                            the stub's mtime (`kept_at`)
+                                            then id; a stub that is not
+                                            a well-formed kb file stub
+                                            is skipped, never a 500. No
+                                            blob byte is read or hashed
+                                            for the list. A `limit`
+                                            outside 1-200 or an invalid
+                                            `cursor` is 400. No files
+                                            corpus: 409
+                                            `urn:kb:errors:terminal-files-not-configured`
+                                            (the runner is not dialled);
+                                            a corpus that cannot be
+                                            listed or read: 500
+                                            `urn:kb:errors:terminal-kept-list-failed`.
+                                            `Cache-Control: no-store`.
 GET    /api/terms/{id}/kept/{artifact_id}   Download the verbatim original
                                             of a file kept in the files
                                             corpus. `gate_read`. The path
@@ -1991,6 +2020,90 @@ GET    /api/terms/{id}/file                 Download one regular file of the
                                             with `download`. Errors as for
                                             `/ls`; a directory is
                                             422 not-a-file.
+GET    /api/terms/{id}/diff                 The working-tree diff of ONE
+                                            file of the terminal's launch
+                                            directory against HEAD (the
+                                            Changes tab's per-file view).
+                                            Query `?path=` only (required,
+                                            relative to the launch
+                                            directory or absolute under it,
+                                            at most 4096 bytes, no NUL);
+                                            there is no `root` and any
+                                            other parameter is 400, so
+                                            only the launch directory is
+                                            diffed. `gate_read` is the
+                                            first statement (tier enabled
+                                            else a bodiless 404, the
+                                            `X-Kb-Intent: terminal` header,
+                                            exact-if-present Origin,
+                                            `Sec-Fetch-Site` same-origin/
+                                            none, no token callers, no
+                                            loopback bypass); a refused or
+                                            malformed request never dials
+                                            the runner. Relays the runner
+                                            op `fs_diff`. Expected states
+                                            are 200 `{"state","diff"?,
+                                            "bytes","truncated"}` with
+                                            `state` one of `diff` (`diff`
+                                            is the unified text), `clean`
+                                            (tracked, unchanged),
+                                            `untracked`, `binary`,
+                                            `too-large` (the diff exceeds
+                                            256 KiB: no body, `truncated:
+                                            true`), `not-a-repo`, `no-git`
+                                            (git is not on the runner's
+                                            PATH), `path-not-found` and
+                                            `runner-too-old` (see below).
+                                            A deleted tracked file is a
+                                            `diff`; a repo with no commit
+                                            yet diffs the staged state.
+                                            Refusals, all before git runs:
+                                            403 `urn:kb:errors:terminal-outside-root`
+                                            (a `..` component or a path
+                                            outside the launch directory),
+                                            403 `urn:kb:errors:terminal-denied`
+                                            (the runner's hard deny list:
+                                            `.env` files, key material,
+                                            `.git/objects`; see
+                                            docs/configuration.md
+                                            `[terminal.files]`), 422
+                                            `urn:kb:errors:terminal-not-a-file`
+                                            (a directory, or a symlink or
+                                            other special file: symlinks
+                                            are never followed), 404
+                                            unknown terminal, 400 bad
+                                            request, runner down 503.
+                                            Version skew: the runner
+                                            deploys separately; a runner
+                                            that predates `fs_diff`
+                                            answers a `bad-request`
+                                            naming the unknown op, which
+                                            the relay turns into a 200
+                                            `{"state":"runner-too-old"}`
+                                            (any other `bad-request`
+                                            stays 400): update the host
+                                            `kb-termd`. The runner is
+                                            read-only here and runs git
+                                            from a fixed argv with a
+                                            cleared environment, no
+                                            user/system config, a 10 s
+                                            deadline (the process group
+                                            is killed) and no external
+                                            diff, textconv or pager.
+                                            Residual exposure: a
+                                            `filter.<name>.clean` command
+                                            in the repository's own
+                                            `.git/config`, selected by a
+                                            `.gitattributes` line, is run
+                                            by git itself when it hashes a
+                                            work-tree file and git has no
+                                            switch to disable it; writing
+                                            `.git/config` already implies
+                                            code execution as the runner's
+                                            user, so this is recorded, not
+                                            defended. `Cache-Control:
+                                            no-store`; nothing persisted,
+                                            no SSE event.
 POST   /api/terms/{id}/paste                Body `{text, enter?, viewer?}`; decoded
                                             text over 32 KiB is 413
                                             (the cap counts bytes, so
