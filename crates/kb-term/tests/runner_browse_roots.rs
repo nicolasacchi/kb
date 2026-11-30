@@ -391,14 +391,17 @@ async fn denied_dotenv_files_are_refused_on_every_denying_root_and_listed_nowher
             "denied",
             "{root}"
         );
+        // REVFIX2: the wider dotenv spellings are denied too.
+        for name in [".envrc", "prod.env", ".env-prod", "a/.env/inside.txt"] {
+            write(&d, name, b"export A=1");
+            assert_eq!(
+                refused(&mut r, &mut w, &s.get(root, name)).await,
+                "denied",
+                "{root} {name}"
+            );
+        }
         // Near misses are served.
-        write(&d, ".envrc", b"export A=1");
         write(&d, "env.txt", b"plain");
-        assert_eq!(
-            read_ok(&mut r, &mut w, &s.get(root, ".envrc")).await,
-            b"export A=1",
-            "{root}"
-        );
         assert_eq!(
             read_ok(&mut r, &mut w, &s.get(root, "env.txt")).await,
             b"plain",
@@ -540,7 +543,15 @@ async fn listings_omit_denied_files_and_count_them_in_skipped() {
     let (mut r, mut w) = open(&s.sock).await;
     for root in DENYING {
         let d = s.dir(root);
-        for name in [".env", ".env.local", "a.pem", "b.key", "ok.txt", ".envrc"] {
+        for name in [
+            ".env.local",
+            "a.pem",
+            "b.key",
+            "ok.txt",
+            ".envrc",
+            "prod.env",
+            ".env/inner.txt",
+        ] {
             write(&d, name, b"x");
         }
         let ls = call(&mut r, &mut w, &s.ls(root, "")).await;
@@ -552,16 +563,85 @@ async fn listings_omit_denied_files_and_count_them_in_skipped() {
             .collect();
         for n in &names {
             assert!(
-                ![".env", ".env.local", "a.pem", "b.key"].contains(n),
+                ![".env", ".env.local", "a.pem", "b.key", ".envrc", "prod.env"].contains(n),
                 "{root}: {n} listed"
             );
         }
-        assert!(
-            names.contains(&"ok.txt") && names.contains(&".envrc"),
-            "{root}: {names:?}"
+        assert!(names.contains(&"ok.txt"), "{root}: {names:?}");
+        // The `.env/` directory is hidden like the files, and a listing of
+        // it is refused.
+        assert!(!names.contains(&".env"), "{root}: {names:?}");
+        assert!(ls["data"]["skipped"].as_u64().unwrap() >= 6, "{root}: {ls}");
+        assert_eq!(
+            refused(&mut r, &mut w, &s.ls(root, ".env")).await,
+            "denied",
+            "{root}"
         );
-        assert!(ls["data"]["skipped"].as_u64().unwrap() >= 4, "{root}: {ls}");
     }
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn nested_git_object_stores_are_denied_at_any_depth() {
+    let s = serve_runner(true).await;
+    let (mut r, mut w) = open(&s.sock).await;
+    for root in DENYING {
+        let d = s.dir(root);
+        write(&d, ".git/modules/m/objects/ab/cd", b"blob");
+        write(&d, ".git/worktrees/w/objects/x", b"blob");
+        write(&d, ".git/modules/m/config", b"[core]");
+        for p in [".git/modules/m/objects/ab/cd", ".git/worktrees/w/objects/x"] {
+            assert_eq!(
+                refused(&mut r, &mut w, &s.get(root, p)).await,
+                "denied",
+                "{root} {p}"
+            );
+        }
+        assert_eq!(
+            refused(&mut r, &mut w, &s.ls(root, ".git/modules/m/objects")).await,
+            "denied",
+            "{root}"
+        );
+        assert_eq!(
+            read_ok(&mut r, &mut w, &s.get(root, ".git/modules/m/config")).await,
+            b"[core]",
+            "{root}"
+        );
+    }
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn a_browse_root_inside_ssh_or_a_git_directory_is_denied() {
+    let s = serve_runner(true).await;
+    let (mut r, mut w) = open(&s.sock).await;
+    let base = s.cwd.parent().unwrap().to_path_buf();
+    let ssh = base.join("home/.ssh/box");
+    let gitmod = base.join("repo/.git/modules/m");
+    for d in [&ssh, &gitmod] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("ok.txt"), b"x").unwrap();
+    }
+    for d in [&ssh, &gitmod] {
+        let line = format!(
+            "{{\"v\":1,\"op\":\"fs_ls\",\"id\":\"{ID}\",\"root\":\"browse:0\",\"path\":\"\",\"browse_roots\":[{:?}]}}",
+            d.to_str().unwrap()
+        );
+        assert_eq!(refused(&mut r, &mut w, &line).await, "denied", "{d:?}");
+        let line = format!(
+            "{{\"v\":1,\"op\":\"fs_get\",\"id\":\"{ID}\",\"root\":\"browse:0\",\"path\":\"ok.txt\",\"offset\":0,\"len\":8,\"browse_roots\":[{:?}]}}",
+            d.to_str().unwrap()
+        );
+        assert_eq!(refused(&mut r, &mut w, &line).await, "denied", "{d:?}");
+    }
+    // A symlink that RESOLVES into a `.ssh` directory is judged on the real path.
+    let link = base.join("innocent");
+    std::os::unix::fs::symlink(&ssh, &link).unwrap();
+    let line = format!(
+        "{{\"v\":1,\"op\":\"fs_ls\",\"id\":\"{ID}\",\"root\":\"browse:0\",\"path\":\"\",\"browse_roots\":[{:?}]}}",
+        link.to_str().unwrap()
+    );
+    assert_eq!(refused(&mut r, &mut w, &line).await, "denied");
     s.stop().await;
 }
 

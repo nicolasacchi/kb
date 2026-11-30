@@ -169,12 +169,15 @@ pub fn split_path(root: &Path, path: &str) -> Result<(PathBuf, String), RunnerEr
     Ok((rel, clean.join("/")))
 }
 
-/// The hard deny list (BROWSEROOT): whether the lexically cleaned relative
-/// path `rel` (the display form [`split_path`] returns) names something the
-/// runner never serves from a denied-capable root. Pure.
+/// The hard deny list (BROWSEROOT, REVFIX2): whether the lexically cleaned
+/// relative path `rel` (the display form [`split_path`] returns) names
+/// something the runner never serves from a denied-capable root. Pure.
 ///
-/// * a `.git` component directly followed by `objects` (the object store);
-/// * a basename `.env` or starting `.env.`;
+/// * an `objects` component anywhere below a `.git` component (the object
+///   store, including `.git/modules/<n>/objects` and worktree stores);
+/// * any component named `.env` (a dotenv-as-directory), a basename starting
+///   `.env` (`.env`, `.env.local`, `.envrc`, `.env-prod`) or ending `.env`
+///   (`prod.env`). `.env.example` stays denied on purpose (fail closed);
 /// * a basename extension `pem` or `key`, ASCII case-insensitive;
 /// * a basename starting `id_` and not ending `.pub` below a `.ssh`
 ///   directory component.
@@ -186,20 +189,25 @@ pub fn denied(rel: &Path) -> bool {
             _ => None,
         })
         .collect();
+    let git_objects = || {
+        comps
+            .iter()
+            .position(|n| n.to_str() == Some(".git"))
+            .map(|i| comps[i + 1..].iter().any(|n| n.to_str() == Some("objects")))
+            .unwrap_or(false)
+    };
     let Some(last) = comps.last().and_then(|n| n.to_str()) else {
         // A non-UTF-8 name never reaches here from a listing (those are
         // skipped); a read of one is judged on the components that parse.
-        return comps
-            .windows(2)
-            .any(|w| w[0].to_str() == Some(".git") && w[1].to_str() == Some("objects"));
+        return git_objects() || comps.iter().any(|n| n.to_str() == Some(".env"));
     };
-    if comps
-        .windows(2)
-        .any(|w| w[0].to_str() == Some(".git") && w[1].to_str() == Some("objects"))
-    {
+    if git_objects() {
         return true;
     }
-    if last == ".env" || last.starts_with(".env.") {
+    if comps.iter().any(|n| n.to_str() == Some(".env"))
+        || last.starts_with(".env")
+        || last.ends_with(".env")
+    {
         return true;
     }
     if let Some((_, ext)) = last.rsplit_once('.') {
@@ -670,6 +678,18 @@ mod tests {
             ".git/objects",
             ".git/objects/ab/cd",
             "repo/.git/objects/pack/p.pack",
+            ".envrc",
+            "a/.envrc",
+            ".env-prod",
+            ".environment",
+            "prod.env",
+            "x/prod.env",
+            ".env/anything",
+            "a/.env/b/c.txt",
+            ".env.example",
+            ".git/modules/m/objects",
+            ".git/modules/m/objects/ab/cd",
+            ".git/worktrees/w/objects/x",
         ] {
             assert!(denied(Path::new(rel)), "{rel} must be denied");
         }
@@ -678,8 +698,6 @@ mod tests {
             "a.txt",
             "env",
             "env.production",
-            ".envrc",
-            ".environment",
             "pem",
             "key",
             "keys.txt",
@@ -696,6 +714,10 @@ mod tests {
             "objects/x",
             "x.git/objects/y",
             ".gitx/objects/y",
+            "myenv",
+            "envrc",
+            "x.env/y",
+            ".git/modules/m/config",
         ] {
             assert!(!denied(Path::new(rel)), "{rel} must be allowed");
         }

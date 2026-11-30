@@ -211,14 +211,28 @@ fn runner_too_old() -> Response<Body> {
     ))
 }
 
+/// What an old runner's `bad-request` says to a request that carries the
+/// `browse_roots` field (serde's `deny_unknown_fields` wording) ...
+const OLD_RUNNER_UNKNOWN_FIELD: &str = "unknown field `browse_roots`";
+/// ... or to a `browse:<n>` root (the pre-BROWSEROOT `Root::parse` text; the
+/// current wording, which also names `browse:<n>`, must NOT match).
+const OLD_RUNNER_ROOT_WORDING: &str = "root must be `cwd` or `up`";
+
 /// The refusal for a runner `err`: a `bad-request` to a request that
-/// carried extra roots is version skew (an old runner rejects the unknown
-/// field), anything else maps as ever. The match is on the code only.
+/// carried extra roots is version skew ONLY when its message is the old
+/// runner's own (an unknown `browse_roots` field or the old root grammar);
+/// every other `bad-request` stays a 400 carrying the runner's message.
 fn refusal(code: &str, message: &str, sent: &[String]) -> Response<Body> {
-    if code == "bad-request" && !sent.is_empty() {
+    if is_old_runner_refusal(code, message, sent) {
         return runner_too_old();
     }
     runner_err(code, message)
+}
+
+fn is_old_runner_refusal(code: &str, message: &str, sent: &[String]) -> bool {
+    code == "bad-request"
+        && !sent.is_empty()
+        && (message.contains(OLD_RUNNER_UNKNOWN_FIELD) || message.contains(OLD_RUNNER_ROOT_WORDING))
 }
 
 /// Map a failed runner call to its response (never carries the socket path).
@@ -948,6 +962,30 @@ pub(crate) fn content_disposition(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_old_runners_own_bad_request_is_version_skew() {
+        let sent = vec!["/srv/a".to_string()];
+        let none: Vec<String> = Vec::new();
+        for m in [
+            "unknown field `browse_roots`, expected one of `id`, `root`, `path`",
+            "root must be `cwd` or `up`",
+        ] {
+            assert!(is_old_runner_refusal("bad-request", m, &sent), "{m}");
+            // No roots sent: never a skew claim.
+            assert!(!is_old_runner_refusal("bad-request", m, &none), "{m}");
+            // Another code is never skew.
+            assert!(!is_old_runner_refusal("io", m, &sent), "{m}");
+        }
+        for m in [
+            "path contains a NUL byte",
+            "root must be `cwd`, `up` or `browse:<n>`",
+            "unknown field `other`",
+            "",
+        ] {
+            assert!(!is_old_runner_refusal("bad-request", m, &sent), "{m}");
+        }
+    }
 
     #[test]
     fn download_names_are_a_sanitised_final_component() {

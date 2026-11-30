@@ -101,7 +101,8 @@ pub(crate) async fn fs_root<S: Supervisor>(
 
 /// Re-validate (the list arrives over the socket) and `realpath` one
 /// browse root: absolute, not `/`, no `.`/`..` segment, no NUL, and the
-/// resolved path must be a directory. Blocking.
+/// resolved path must be a directory and must not lie in a `.ssh` or `.git`
+/// directory (`denied`). Blocking.
 fn resolve_browse_root(entry: &str) -> Result<std::path::PathBuf, RunnerError> {
     let bad = entry.is_empty()
         || entry.contains('\0')
@@ -118,6 +119,17 @@ fn resolve_browse_root(entry: &str) -> Result<std::path::PathBuf, RunnerError> {
     if real == std::path::Path::new("/") || !real.is_dir() {
         return Err(RunnerError::NotFound(
             "the browse root is not available".to_string(),
+        ));
+    }
+    // A root whose own real path sits in a `.ssh` or `.git` directory would
+    // make every file under it look ordinary to the root-relative deny list:
+    // refuse it up front (typed, never silently dropped).
+    if real
+        .components()
+        .any(|c| matches!(c, std::path::Component::Normal(n) if n == ".ssh" || n == ".git"))
+    {
+        return Err(RunnerError::Denied(
+            "keys, .env files and git objects are never served".to_string(),
         ));
     }
     Ok(real)
