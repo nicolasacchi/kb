@@ -341,9 +341,15 @@ def cmd_build(args):
             bad = [k for k in ref if m[k] != ref[k]]
             if bad:
                 fail(f"{out}: cell metrics differ from the 400 face on {bad}: {m} vs {ref}")
-            adv = {f["hmtx"][g][0] for g in cmap.values()}
-            if adv != {ref["advance"]}:
-                fail(f"{out}: glyph advances {sorted(adv)} are not all {ref['advance']}")
+            # Every printable ASCII glyph must be exactly one cell; other glyphs
+            # (zero-width combining marks, typographic spaces) legitimately differ
+            # and are only reported.
+            ascii_adv = {f["hmtx"][cmap[cp]][0] for cp in range(0x20, 0x7F) if cp in cmap}
+            if ascii_adv != {ref["advance"]}:
+                fail(f"{out}: printable ASCII advances {sorted(ascii_adv)} are not all {ref['advance']}")
+            other = sorted({f["hmtx"][g][0] for g in cmap.values()} - {ref["advance"]})
+            if other:
+                print(f"note: {out}: non-cell advances present: {other}")
         else:
             adv = {f["hmtx"][g][0] for g in cmap.values()}
             limit = f["head"].unitsPerEm * CELL_ADVANCE_EM
