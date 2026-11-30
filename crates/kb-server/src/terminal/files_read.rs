@@ -425,6 +425,52 @@ fn stub_meta(html: &str, name: &str) -> Option<String> {
     )
 }
 
+/// The single sibling `<stem>.<ext>.kbblob` (ext: 1-8 of `[a-z0-9]`) among
+/// `names`, the file names of the stub's directory. `None` when there is none
+/// or more than one (an ambiguous original is no original).
+fn sibling_blob_name<'a>(names: &'a [String], stem: &str) -> Option<&'a str> {
+    let mut found: Option<&str> = None;
+    for fname in names {
+        let Some(ext) = fname
+            .strip_prefix(stem)
+            .and_then(|r| r.strip_prefix('.'))
+            .and_then(|r| r.strip_suffix(".kbblob"))
+        else {
+            continue;
+        };
+        let ext_ok = (1..=8).contains(&ext.len())
+            && ext
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        if !ext_ok {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(fname.as_str());
+    }
+    found
+}
+
+/// The names in `dir` that are valid UTF-8 (the only ones a blob can have).
+fn dir_names(dir: &std::path::Path) -> Option<Vec<String>> {
+    Some(
+        std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect(),
+    )
+}
+
+/// The path of the stub's one intact sibling blob (see
+/// [`sibling_blob_name`]); `None` otherwise. Not read, not hashed.
+fn sibling_blob(dir: &std::path::Path, stem: &str) -> Option<std::path::PathBuf> {
+    let names = dir_names(dir)?;
+    Some(dir.join(sibling_blob_name(&names, stem)?))
+}
+
 /// Locate and read the kept original for the stub at `row_path` (the
 /// indexed path of the document an artifact id resolved to) under the
 /// files corpus `source_root`. `None` for anything that is not exactly a
@@ -466,33 +512,7 @@ fn read_kept(
     if !stem.starts_with(&sha[..12]) {
         return None;
     }
-    // The single sibling `<stem>.<ext>.kbblob` (ext: 1-8 of [a-z0-9]).
-    let mut found: Option<std::path::PathBuf> = None;
-    for entry in std::fs::read_dir(stub.parent()?).ok()?.flatten() {
-        let fname = entry.file_name();
-        let Some(fname) = fname.to_str() else {
-            continue;
-        };
-        let Some(ext) = fname
-            .strip_prefix(stem.as_str())
-            .and_then(|r| r.strip_prefix('.'))
-            .and_then(|r| r.strip_suffix(".kbblob"))
-        else {
-            continue;
-        };
-        let ext_ok = (1..=8).contains(&ext.len())
-            && ext
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-        if !ext_ok {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(entry.path());
-    }
-    let blob = found?;
+    let blob = sibling_blob(stub.parent()?, &stem)?;
     let meta = std::fs::symlink_metadata(&blob).ok()?;
     if !meta.is_file() || meta.len() > FILE_MAX_BYTES {
         return None;
@@ -578,6 +598,11 @@ pub(crate) const ERR_TERMINAL_KEPT_LIST_FAILED: &str = "urn:kb:errors:terminal-k
 /// Default and largest page of the kept list.
 const KEPT_LIST_DEFAULT: usize = 50;
 const KEPT_LIST_MAX: usize = 200;
+/// The most `upload` rows the list ever walks (newest first). More rows than
+/// this and the answer says `truncated`; the SPA mirrors the number in its
+/// caption. The storage scan itself (`list_docs`) still reads the whole
+/// corpus: only the per-stub file reads are bounded.
+pub const KEPT_ROWS_CAP: usize = 1000;
 
 // One kept file, read from its stub artifact's own `<meta>` head. No blob
 // byte is read or hashed to build it. The stub records the terminal id
@@ -608,6 +633,19 @@ pub struct KeptFilesAnswer {
     pub next_cursor: Option<String>,
     // The files kb the rows belong to.
     pub kb: String,
+    // True when the corpus holds more kept rows than [`KEPT_ROWS_CAP`] and
+    // the oldest were left out. Absent when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub truncated: bool,
+}
+
+/// Keep only the first `cap` rows (callers pass them newest first). True when
+/// rows were dropped.
+fn cap_rows<T>(rows: &mut Vec<T>, cap: usize) -> bool {
+    let over = rows.len() > cap;
+    rows.truncate(cap);
+    over
 }
 
 #[derive(Debug, Deserialize)]
@@ -634,8 +672,17 @@ fn decode_cursor(raw: &str) -> Option<(i64, String)> {
 }
 
 /// Read one stub into a list row; `None` for anything that is not exactly an
-/// intact file stub under the files corpus root (lane-wise drop).
-fn read_kept_row(root: &std::path::Path, id: &str, row_path: &str, mtime: i64) -> Option<KeptFile> {
+/// intact file stub under the files corpus root (lane-wise drop), and for a
+/// stub whose original is gone or ambiguous (no one regular-file sibling
+/// `.kbblob`): such a row would only offer a download that 404s, so it is
+/// skipped, not listed. `dirs` memoises directory listings for one walk.
+fn read_kept_row(
+    root: &std::path::Path,
+    id: &str,
+    row_path: &str,
+    mtime: i64,
+    dirs: &mut std::collections::HashMap<std::path::PathBuf, Option<Vec<String>>>,
+) -> Option<KeptFile> {
     use std::io::Read;
     let stub = std::fs::canonicalize(row_path).ok()?;
     if !stub.starts_with(root) || stub.extension().and_then(|e| e.to_str()) != Some("html") {
@@ -663,6 +710,16 @@ fn read_kept_row(root: &std::path::Path, id: &str, row_path: &str, mtime: i64) -
         return None;
     }
     let size = stub_meta(&html, "kb-upload-size")?.parse::<u64>().ok()?;
+    let stem = stub.file_stem()?.to_str()?;
+    let dir = stub.parent()?;
+    let names = dirs
+        .entry(dir.to_path_buf())
+        .or_insert_with(|| dir_names(dir))
+        .as_deref()?;
+    let blob = dir.join(sibling_blob_name(names, stem)?);
+    if !std::fs::symlink_metadata(&blob).ok()?.is_file() {
+        return None;
+    }
     let term_id = stub_meta(&html, "kb-upload-term").filter(|t| is_valid_term_id(t));
     let mime = stub_meta(&html, "kb-upload-mime").filter(|m| !m.is_empty());
     let body = &html[html.find("</head>")?..];
@@ -755,6 +812,9 @@ pub async fn kept_list(
         .map(|d| (d.mtime_unix.unwrap_or(0), d.id, d.path))
         .collect();
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    // Bound the per-stub work: only the newest KEPT_ROWS_CAP rows are ever
+    // walked, on every page, so a cursor into the cut-off region is empty.
+    let truncated = cap_rows(&mut rows, KEPT_ROWS_CAP);
     if let Some((cm, cid)) = after {
         rows.retain(|(m, id, _)| *m < cm || (*m == cm && id.as_str() > cid.as_str()));
     }
@@ -763,8 +823,9 @@ pub async fn kept_list(
         let root = std::fs::canonicalize(&source).ok()?;
         let mut items: Vec<KeptFile> = Vec::new();
         let mut more = false;
+        let mut dirs = std::collections::HashMap::new();
         for (mtime, id, path) in &rows {
-            let Some(item) = read_kept_row(&root, id, path, *mtime) else {
+            let Some(item) = read_kept_row(&root, id, path, *mtime, &mut dirs) else {
                 continue;
             };
             if items.len() == limit {
@@ -793,6 +854,7 @@ pub async fn kept_list(
         items,
         next_cursor,
         kb: kb_name,
+        truncated,
     };
     no_store(axum::Json(answer).into_response())
 }
@@ -933,5 +995,60 @@ mod tests {
             assert!(HeaderValue::from_str(&v).is_ok(), "{v}");
             assert!(!v.contains('\n') && !v.contains('\r'), "{v}");
         }
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn sibling_blob_needs_exactly_one_well_formed_blob_for_the_stem() {
+        // One intact blob.
+        let n = names(&["aa.html", "aa.txt.kbblob", "bb.txt.kbblob"]);
+        assert_eq!(sibling_blob_name(&n, "aa"), Some("aa.txt.kbblob"));
+        // None at all (the ghost row).
+        assert_eq!(sibling_blob_name(&names(&["aa.html"]), "aa"), None);
+        // Two blobs for one stem are ambiguous.
+        let two = names(&["aa.txt.kbblob", "aa.pdf.kbblob"]);
+        assert_eq!(sibling_blob_name(&two, "aa"), None);
+        // Malformed extensions never count: empty, too long, upper case, dotted.
+        for bad in [
+            "aa..kbblob",
+            "aa.abcdefghi.kbblob",
+            "aa.TXT.kbblob",
+            "aa.t.x.kbblob",
+        ] {
+            assert_eq!(sibling_blob_name(&names(&[bad]), "aa"), None, "{bad}");
+        }
+        // A malformed sibling does not make a good one ambiguous.
+        let mixed = names(&["aa.TXT.kbblob", "aa.txt.kbblob"]);
+        assert_eq!(sibling_blob_name(&mixed, "aa"), Some("aa.txt.kbblob"));
+        // A longer stem sharing the prefix is not this stem's blob.
+        assert_eq!(sibling_blob_name(&names(&["aab.txt.kbblob"]), "aa"), None);
+    }
+
+    #[test]
+    fn cap_rows_keeps_the_head_and_reports_only_a_real_overflow() {
+        let mut v: Vec<u32> = (0..5).collect();
+        assert!(!cap_rows(&mut v, 5), "exactly the cap is not truncated");
+        assert_eq!(v.len(), 5);
+        assert!(cap_rows(&mut v, 3));
+        assert_eq!(v, vec![0, 1, 2]);
+        let mut empty: Vec<u32> = Vec::new();
+        assert!(!cap_rows(&mut empty, 3));
+    }
+
+    #[test]
+    fn truncated_is_on_the_wire_only_when_true() {
+        let mk = |truncated| KeptFilesAnswer {
+            items: Vec::new(),
+            next_cursor: None,
+            kb: "files".to_string(),
+            truncated,
+        };
+        let off = serde_json::to_value(mk(false)).unwrap();
+        assert!(off.get("truncated").is_none(), "{off}");
+        let on = serde_json::to_value(mk(true)).unwrap();
+        assert_eq!(on["truncated"], true);
     }
 }
