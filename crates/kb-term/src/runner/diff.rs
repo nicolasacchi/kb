@@ -139,7 +139,17 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
     }
 
     // Step 2: the body (skipped when nothing is covered: it would be empty).
-    let out = if covered_empty {
+    // A name pass that FAILED proved nothing about the covered set, so no
+    // body is read either (fail closed): its own exit and stderr are
+    // classified below exactly as a failed body would be.
+    let out = if names.code != Some(0) {
+        Out {
+            code: names.code,
+            stdout: Vec::new(),
+            stderr: names.stderr,
+            capped: false,
+        }
+    } else if covered_empty {
         Out {
             code: Some(0),
             stdout: Vec::new(),
