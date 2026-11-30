@@ -1,7 +1,7 @@
 # Regenerate the terminal woff2 faces in CI and push the result to the branch.
 #
 # WHY THIS EXISTS: the web terminal ships real bold/italic JetBrains Mono and a
-# small symbol subset (box drawing, braille, powerline). Font binaries never
+# small symbol subset (box drawing, powerline). Font binaries never
 # enter the repo from a developer machine: they are produced HERE, from pinned
 # upstream release archives verified against sha256 pins in
 # web/public/fonts/fonts.lock, subset with a hash-pinned fonttools, and

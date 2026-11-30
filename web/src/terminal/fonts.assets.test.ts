@@ -98,7 +98,7 @@ describe("generated terminal faces", () => {
     expect(total).toBeLessThanOrEqual(160 * 1000);
   });
 
-  it("keeps the 400 face's cell metrics on every JetBrains Mono face (the cell ratio is unchanged)", () => {
+  it("keeps one set of cell metrics across the new JetBrains Mono faces (equality with the 400 face is a build gate)", () => {
     expect(jbm.length).toBe(3);
     const ref = jbm[0];
     for (const f of jbm) {

@@ -32,7 +32,8 @@ loopback-served, sometimes air-gapped installs) without depending on any
 third-party CDN — the same reasoning behind the empty API base URL and the
 lack of a service worker.
 
-Each face is distributed under the SIL Open Font License 1.1 by its
+Each face, except the powerline glyphs of the terminal symbol face (MIT, see
+`licenses/`), is distributed under the SIL Open Font License 1.1 by its
 upstream project (linked above); redistributing the built `.woff2` subsets
 alongside this SPA is permitted under that license. See each upstream repo
 for the full `OFL.txt` text.
