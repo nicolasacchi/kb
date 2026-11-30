@@ -1,0 +1,43 @@
+/* PHONEMIN - 44 px touch targets for the phone chrome the rail tabs and the panel share.
+ * One phone-scoped sheet instead of edits in every tab's own stylesheet: it only ever
+ * RAISES a minimum (never sets a width or a height), so each tab's layout stays its own.
+ * Imported from TermShell.tsx. Tokens only. Scope:
+ *   - the rail sheet: tab strip, every tab's buttons, links and disclosure summaries;
+ *   - the phone header (`.kb-term-phone` is the panel's phone root, portaled outside the
+ *     shell) including the terminal switcher's rows. */
+.kb-termshell[data-kb-term-layout="phone"] .kb-termshell__sheet-body :is(button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"]),
+.kb-term-phone :is(.kb-term-phone__bar, .kb-term-phone__extra) :is(button, a[href], summary, [role="button"], [role="menuitem"]),
+.kb-term-phone .kb-term-switcher__pop :is(button, a[href], [role="menuitem"], [role="option"]) {
+  box-sizing: border-box;
+  min-height: var(--touch-min);
+  min-width: var(--touch-min);
+}
+
+/* A link is an inline box: it must be a flex box for a minimum height to apply. */
+.kb-termshell[data-kb-term-layout="phone"] .kb-termshell__sheet-body a[href],
+.kb-term-phone :is(.kb-term-phone__bar, .kb-term-phone__extra) a[href] {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Seven tabs at 44 px each fill a 360 px strip: the selected tab's label would be clipped to
+ * a fragment, so below 400 px it keeps its accessible name but is not painted (the accent
+ * border says which tab is open). Wider phones keep the label. */
+@media (max-width: 399px) {
+  .kb-termshell[data-kb-term-layout="phone"] .kb-termshell__tab-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* The 44 px tab strip and pills cost the open sheet ~10 px of list at 360x640 (CONV2 pins 120 px
+ * of visible list there): give the portrait sheet a little more height. Landscape keeps 50dvh. */
+@media (orientation: portrait) {
+  .kb-termshell[data-kb-term-layout="phone"] .kb-termshell__sheet[data-open="1"] {
+    max-height: calc(50dvh + var(--touch-min) / 3);
+  }
+}

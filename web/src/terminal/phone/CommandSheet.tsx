@@ -21,6 +21,7 @@ import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { CommandList, refocusTermInput as refocusProxy } from "../commands/palette/CommandList";
 import type { Drive } from "./driveApi";
 import { useLandscapePhone } from "./useLandscapePhone";
+import { usePhoneFind } from "./phoneFind";
 
 export interface CommandSheetProps {
   drive: Drive;
@@ -41,6 +42,8 @@ export function CommandSheet({ drive, onClose, onTyped }: CommandSheetProps) {
   useCloseRequest(true, close);
   // A landscape phone has no room for the search field next to three rows: it sits behind a toggle.
   const landscape = useLandscapePhone();
+  // PHONEMIN: Find in the terminal's buffer (Watch mode only: the context is absent otherwise).
+  const find = usePhoneFind();
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key !== "Escape") return;
@@ -62,6 +65,23 @@ export function CommandSheet({ drive, onClose, onTyped }: CommandSheetProps) {
     >
       <div className="kb-drive__cmdsheet-head">
         <p className="kb-drive__cmdsheet-title">Commands</p>
+        {find ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            className="kb-drive__key"
+            data-testid="kb-term-phone-find"
+            onPointerDown={(e) => e.preventDefault()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              // Opening Find moves focus to its field on purpose: no refocus of the proxy here.
+              onClose();
+              find.open();
+            }}
+          >
+            Find
+          </button>
+        ) : null}
         <button
           type="button"
           tabIndex={-1}

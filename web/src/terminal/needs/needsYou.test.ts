@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationResult, LiveStatusRow } from "../../api/sessions";
-import { captureMtime, deriveNeeds, GENERIC_NEEDS_TEXT } from "./needsYou";
+import { captureMtime, deriveNeeds, firstLine, GENERIC_NEEDS_TEXT, needsKey, type NeedsYou } from "./needsYou";
 
 const SINCE = 1_700_000_000;
 
@@ -91,5 +91,23 @@ describe("deriveNeeds", () => {
     const evil = "<img src=x onerror=alert(1)>";
     const n = deriveNeeds(live(), conv(`${SINCE}-2`, { q: evil }));
     expect(n?.text).toBe(evil);
+  });
+});
+
+describe("PHONEMIN needsKey / firstLine", () => {
+  const base: NeedsYou = { kind: "question", text: "Which one?", options: [], source: "capture", sinceUnix: 5 };
+
+  it("is stable for the same ask and differs when the session, the block, the kind or the text differs", () => {
+    expect(needsKey(base, "s1")).toBe(needsKey({ ...base, options: ["a"], source: "beat" }, "s1"));
+    expect(needsKey(base, "s1")).not.toBe(needsKey(base, "s2"));
+    expect(needsKey(base, "s1")).not.toBe(needsKey({ ...base, sinceUnix: 6 }, "s1"));
+    expect(needsKey(base, "s1")).not.toBe(needsKey({ ...base, kind: "plan" }, "s1"));
+    expect(needsKey(base, "s1")).not.toBe(needsKey({ ...base, text: "Another?" }, "s1"));
+  });
+
+  it("firstLine is the first non-empty trimmed line", () => {
+    expect(firstLine("\n  \n  hello  \nworld")).toBe("hello");
+    expect(firstLine("one line")).toBe("one line");
+    expect(firstLine(" \n ")).toBe("");
   });
 });

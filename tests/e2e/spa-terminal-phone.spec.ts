@@ -1417,6 +1417,8 @@ test.describe("CONVNEED phone needs-you banner @phone", () => {
     const banner = page.locator('[data-testid="needs-you"]');
     await expect(banner).toBeVisible({ timeout: 25_000 });
     await expect(banner).toBeInViewport();
+    // PHONEMIN: the phone strip starts as one line; Show opens the card with the jump button.
+    await page.locator('[data-testid="needs-you-toggle"]').tap();
     const jump = page.locator('[data-testid="needs-you-jump"]');
     const box = (await jump.boundingBox())!;
     expect(box.height).toBeGreaterThanOrEqual(44);

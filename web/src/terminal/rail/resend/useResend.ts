@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConvRow } from "../../../api/generated/ConvRow";
 import { useConfirmOptional } from "../../../components/ConfirmProvider";
+import { useTermRail } from "../context";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { useLiveSessions } from "../../../hooks/useLiveSessions";
 import { toast } from "../../../lib/toast";
@@ -71,6 +72,7 @@ export function useResend(args: {
   // Outside a provider (a bare unit mount) the Claude guard declines: nothing is sent.
   const confirm = useConfirmOptional() ?? declineAll;
   const phone = usePhonePanel();
+  const { onPasted } = useTermRail();
   const { terms, isLoading: termsLoading } = useTerms();
   const { rows: live } = useLiveSessions();
   const row = terms.find((t) => t.id === termId);
@@ -124,10 +126,11 @@ export function useResend(args: {
       // The paste is the FULL prompt: when it is longer than the preview the row shows, say how much went in.
       const more = preview !== undefined && [...line].length > [...preview].length;
       setNote({ id, text: more ? `${base} (${[...line].length} characters pasted)` : base });
+      onPasted?.();
       if (phone) refocusTermInput();
       else focusTerminalPane();
     },
-    [termId, harness, confirm, phone],
+    [termId, harness, confirm, phone, onPasted],
   );
 
   const fullPrompt = useCallback(

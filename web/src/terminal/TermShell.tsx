@@ -32,8 +32,10 @@ import { isRailTabId, railTabs, type RailTab, type RailTabId } from "./rail/regi
 import { TermRailContext, type TermRailContextValue } from "./rail/context";
 import { NeedsYouBanner } from "./needs/NeedsYouBanner";
 import { requestPendingJump } from "./needs/pendingJump";
+import { useNeedsTop } from "./needs/useNeedsTop";
 import "./rail/registerTabs";
 import "./termShell.css";
+import "./phone/sheetTouch.css";
 
 export type Chip = { id: string; label: string; tone?: "ok" | "warn" | "err" };
 
@@ -252,14 +254,27 @@ export function TermShell(props: TermShellProps): ReactElement {
   const [open, setOpen] = useState<boolean>(readOpen);
   const [sheetOpen, setSheetOpen] = useState(false);
   const layerRef = useRef<HTMLDivElement | null>(null);
+  const needsSlotRef = useRef<HTMLDivElement | null>(null);
+  useNeedsTop(needsSlotRef, phone);
   const tabs = railTabs();
   const selectTab = useCallback((id: RailTabId) => {
     setTab(id);
     write(RAIL_TAB_KEY, id);
   }, []);
+  // PHONEMIN: a successful paste from inside the phone sheet drops it to its grip so the result shows.
+  // Desktop provides no callback at all (the field stays undefined).
+  const onPasted = useCallback(() => setSheetOpen(false), []);
   const railCtx = useMemo<TermRailContextValue>(
-    () => ({ termId: props.termId, harness: props.harness, sid: props.sid, presumed: props.presumed, cwd: props.cwd, selectTab }),
-    [props.termId, props.harness, props.sid, props.presumed, props.cwd, selectTab],
+    () => ({
+      termId: props.termId,
+      harness: props.harness,
+      sid: props.sid,
+      presumed: props.presumed,
+      cwd: props.cwd,
+      selectTab,
+      ...(phone ? { onPasted } : {}),
+    }),
+    [props.termId, props.harness, props.sid, props.presumed, props.cwd, selectTab, phone, onPasted],
   );
   const toggleRail = useCallback(() => {
     setOpen((o) => {
@@ -313,8 +328,9 @@ export function TermShell(props: TermShellProps): ReactElement {
           )}
         </div>
         {/* Phone: the panel's own modal Sheet is portaled to body, above in-flow shell
-            content, so the banner rides a fixed strip at --z-modal (see termShell.css). */}
-        <div className="kb-termshell__needs" data-testid="term-needs-slot">
+            content, so the banner rides a fixed strip at --z-modal, offset to sit under the
+            measured header (see termShell.css and useNeedsTop). */}
+        <div className="kb-termshell__needs" data-testid="term-needs-slot" ref={needsSlotRef}>
           <NeedsYouBanner onJump={jumpToPending} />
         </div>
         <div className="kb-termshell__body">
