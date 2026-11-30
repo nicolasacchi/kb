@@ -636,7 +636,7 @@ pub struct KeptFilesAnswer {
     // True when the corpus holds more kept rows than [`KEPT_ROWS_CAP`] and
     // the oldest were left out. Absent when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(feature = "ts-export", ts(optional))]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
     pub truncated: bool,
 }
 
