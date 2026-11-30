@@ -165,3 +165,17 @@ describe("MemoryRow Flag", () => {
     expect(screen.getByTestId("kn-flag-reason").getAttribute("aria-label")).toBe(`Reason for flagging ${EVIL}`);
   });
 });
+
+describe("MemoryRow Flag focus", () => {
+  it("keeps the reason input focused against a late competing focus", () => {
+    render(<ul><MemoryRow row={row()} /></ul>);
+    fireEvent.click(screen.getByTestId("kn-flag"));
+    expect(document.activeElement).toBe(reason());
+    const d = document.createElement("div");
+    d.tabIndex = -1;
+    document.body.appendChild(d);
+    d.focus();
+    expect(document.activeElement).toBe(reason());
+    d.remove();
+  });
+});
