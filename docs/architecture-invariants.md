@@ -351,6 +351,26 @@ are never logged, evented or indexed; `term.prompts` (`{project, rev}`) and
 `term.commands` (`{rev}`) carry no text, and the server never sends a queued
 prompt to a terminal.
 
+*KBT2 addendum (2026-11-30): later routes, same gate.* `GET /api/terms/files/kept`
+(the kept-files list) and `GET /api/terms/{id}/diff?path=` (a per-file diff of the
+launch directory against HEAD, runner op `fs_diff`) are `gate_read` routes like
+`/ls` and `/file`, with `Cache-Control: no-store` and nothing persisted. Terminal
+file listing and download accept an operator allow-list of extra roots
+(`[terminal.files] browse_roots`, empty by default, at most 8, validated
+lexically at load, `realpath`ed by the runner; Keep and the diff stay on the
+launch directory), and listing, download, Keep-from-cwd and the diff apply a
+fixed runner-side hard deny list (`.env`, `.env.*`, `*.pem`, `*.key`, `id_*`
+private keys under a `.ssh` component, `.git/objects`) on every root except the
+upload area, as a typed `denied` 403 before the file is opened or git is run;
+the browser sees an extra root only as an index and a basename label. The denies
+are RELATIVE-path rules, so allow-listing a `.ssh` or `.git/objects` directory
+itself defeats them. Runner and daemon deploy separately: an old runner answers a
+browse request 501 `runner-too-old` and the diff op as a 200 `runner-too-old`
+state (the relay maps exactly the unknown-variant `bad-request` to it; any other
+`bad-request` stays 400). The diff runs git from a fixed argv with a cleared
+environment, a 10 s deadline and a 256 KiB cap; a `filter.<name>.clean` command
+in the repository's own `.git/config` still runs, which git cannot disable.
+
 ### 5. `<template id="kb-prompt">` convention
 
 The per-artifact prompt bundle. `kb_core::parser::extract` reads it; the outbound
@@ -1106,7 +1126,7 @@ segment head, else the row's own id) on every surface (`GET /api/sessions`,
 the detail route, the card's `summary.resume`, and live-status registry
 rows resolved through `sessions_root_of`). The CLI prints the daemon's
 `text` verbatim and never renders a lane (`kb sessions card`; the
-slate-digest precedent). The `terminal` lane is the constant
+slate-digest precedent). The `terminal` lane is
 registry-derived (`terminal_lane`: `{available: false, reason: "terminal disabled"}`
 with the tier off, `"not running in kb-term"` with no bound terminal, else the
 bound term id, harness, state and `admitted`, with `via: "root"` for a child
@@ -1821,7 +1841,13 @@ derived per request and absent from the default response. (4) A terminal row's
 per request, never `verified`, never persisted. (5) With `KB_CAPTURE_LIVE=1` a
 `blocked` beat triggers one debounced, interval-bypassing capture so a pending
 question reaches the Conversation view; the default stays off and the
-loopback-only rule for `/presence` and `/{id}/live` is not relaxed.
+loopback-only rule for `/presence` and `/{id}/live` is not relaxed. (6) The
+SPA reads a `session_hint` only as a PRESUMED binding: reads (rail tabs, status
+chips) and an explicit label, never a write target, resume token, send gate,
+needs-you banner or notification, so the hint stays derived and unverified end to
+end. (7) `GET /api/terms` carries `max_terms` and `live_count`, derived per
+request from the runner's list by the one function the launch cap uses; nothing
+is persisted.
 
 *POINTER amendment (2026-11-16, operator ruling; the lane is planned, not
 built).* "Never auto-injected" is narrowed from episodic EXISTENCE to
@@ -2369,7 +2395,14 @@ screen-reader and notification preferences are browser-local and never enter the
 cache, and the hub, switcher, badge and notifications are client-side joins of
 queries that already exist (no new fetch). Another terminal asking or finishing
 raises one toast from the existing `live-status` query joined to the terminals
-list.
+list. Later additions follow the same rules: `["term","files","kept"]` (the kept
+list) and `["term","diff",termId,path]` (on demand, 10 s `staleTime`, enabled
+only while a row is open) are no-SSE-tie exceptions with a finite `staleTime`, no
+polling and no persistence; `max_terms`/`live_count` ride a tiny module store
+written by the terminals-list read (no new query, stream or invalidation); older
+Conversation pages are rail state validated against each new newest window, not
+cache entries; Conversation bookmarks, the phone direct-typing preference and the
+keep-index choice are browser-local (localStorage), never sent to the daemon.
 
 ### 24. One SSE connection per daemon per BROWSER — a SharedWorker owns the streams (SW-track)
 

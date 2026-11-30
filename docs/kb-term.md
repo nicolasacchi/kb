@@ -662,7 +662,10 @@ capture-scoped conversation view), and each section says how fresh it is.
   one-line **first prompt** is held in memory, pasted into the terminal **without
   Enter** once it is live, and never appears in a URL, request body or log; a
   multi-line prompt is refused with a caption. A launch over `[terminal]
-  max_terms` is shown (429 `terminal-cap`), never worked around.
+  max_terms` is shown (429 `terminal-cap`), never worked around: the hub header
+  reads "N of M terminals" from `live_count` and `max_terms` on `GET /api/terms`,
+  and the confirm step disables Launch at the cap with a caption. A daemon that
+  predates those two fields simply shows neither.
 - **Deep links.** `/terminals?launch=1&resume=<sid>` opens the launcher prefilled;
   the harness and directory come from that session's own row, never from the URL,
   the two parameters are consumed at once, and a GET never launches anything.
@@ -714,17 +717,80 @@ slates, files and prompts is always rendered as text, never as HTML.
 | tab | what it shows | freshness |
 |---|---|---|
 | Now | needs-you and the pending question, current activity (last tool, background tasks, subagents), status, the latest final answer, slate asks addressed to you, sibling terminals on this project, compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
-| Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend** | as of the last capture only (the capture SSE refreshes it); never live-read |
-| Changes | files touched grouped by directory, commits, checks and the verdict; doors to kb-code only when the kb has a `code_url` | as of the last capture |
-| Files | Upload, Browse, Download, Recent (below) | listing: 30 s stale-time plus a manual refresh |
-| Knowledge | memories injected into and written by the session, a project memory search, similar past sessions, docs opened or cited; paste a memory into the terminal | per lane, each captioned |
+| Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend**; paging, search and browser-local bookmarks (below) | as of the last capture only (the capture SSE refreshes it); never live-read |
+| Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
+| Files | Upload, Browse (with a Location switcher when `browse_roots` is set), Download, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
+| Knowledge | memories injected into and written by the session, a project memory search, a Remember composer, similar past sessions, docs opened or cited; paste a memory into the terminal; Flag on a memory row | per lane, each captioned |
 | Board | the project's slate: open asks first (answerable in place, posted as you through the existing slate append), takes, warnings, the NOW line, this session's own posts | live through `slate.updated` |
 | Commands | the command palette list (below) | the catalogue query, refreshed by `term.commands` |
 
-The Board matches "this session's posts" on the 4-character session short plus
-the harness, so two same-harness sessions whose shorts coincide can still share
-posts. The Now and Board tabs badge only things that need you (a blocked session,
-open asks addressed to you).
+"This session's posts" on the Board matches the author's full session id exactly
+when the post carries one (`who.session_id` on the slate wire, an additive field
+present only when the post's provenance has a session id; see
+[http-api.md](http-api.md) and [slate.md](slate.md)). A post without one (older
+posts, human posts) falls back to the 4-character session short plus the
+harness, and those fallback rows are captioned "probably yours", because two
+same-harness sessions whose shorts coincide could otherwise be mistaken for one.
+The Now and Board tabs badge only things that need you (a blocked session, open
+asks addressed to you).
+
+**Presumed versus captured binding.** A terminal's `session_id` is the verified
+binding (a beat the daemon matched to the pane). After a daemon restart a row may
+have none but carry `session_hint {session_id, via:"cwd"}`: a per-request guess
+(same harness, exactly the same working directory), never verified. The SPA treats
+that hint as a **presumed** binding and labels it: a "Session linked by folder"
+chip in the pane header and a one-line caption at the top of each rail tab that
+reads the guessed session. A presumed sid feeds READS only (the rail tabs and the
+status chips). It is never a write target or body, never gates a send (the blocked
+flag is ignored), never a resume token, and never raises the needs-you banner, the
+Now badge or a notification; the full text of a turn is not fetched for Resend
+(the excerpt paste still works, and the full-prompt action says "presumed"). The
+Remember composer treats a presumed terminal as unbound, and Conversation
+bookmarks are switched off (no star, no storage key). The prompt queue and the
+Board address the terminal's own folder (the working directory's last segment)
+before any session is captured, and the tabs that truly need a capture say
+"Appears after the first capture". The first verified beat replaces the hint.
+
+**Conversation paging, search and bookmarks.** Until a session is paged the tab
+shows the newest 100 turns. **Load earlier** pages backwards and a
+`N of M turns loaded` caption says how much is held, with First / Latest jumps.
+The server pages only backwards from the tail window, so older pages are client
+state in the rail: each is validated against every new newest window and dropped
+with a caption when the session rewound, shrank, or no longer overlaps. Search
+is client-side over the loaded excerpts only (count, next/previous, Enter and
+Shift+Enter) and offers **Load all** (stops at 2,000 turns and says so);
+**Mine only** is a prompt-only view, not an author filter. A list over 150 rows
+is windowed. The header is two compact rows (filter pills All, Questions,
+Answers, Bookmarks, a Mine toggle and a search toggle; then one meta line with
+Earlier, First and Latest and an info toggle for the live-capture hint).
+**Bookmarks** are a star per turn, kept in this browser's localStorage under
+`kb-term-conv-bookmarks:<session id>` (stable `t-<12 hex>` turn ids; 200 per
+session, 100 sessions with oldest-session eviction; an unavailable storage falls
+back to memory). They are never sent to the server and have no CLI or kb-code
+twin: a recorded CLI-parity exemption, like registers. A Bookmarks filter
+composes with search and Mine only, and bookmarked turns that are not currently
+loaded are listed with a Load all action.
+
+**Changes: per-file diff.** The file name of an edited row is a toggle that
+expands the working-tree diff of that file against HEAD, fetched on demand from
+`GET /api/terms/{id}/diff?path=` (key `["term","diff",id,path]`, 10 s stale time,
+no polling or SSE; one expanded at a time). Reads stay plain text. Every typed
+state has its own card: no changes, untracked, binary, too large (over 256 KiB),
+not in a repository, git not installed, file not found, and "update the host
+runner" for `runner-too-old`. Only the launch directory is diffed and the runner
+deny list applies (see [Files and Keep in kb](#files-and-keep-in-kb)).
+
+**Knowledge: Remember and Flag.** **Remember** is a composer (text plus a
+required one-line summary) that saves a memory through the existing
+`POST /api/kb/{kb}/artifacts`, scoped like `kb remember`: the target ladder
+mirrors the CLI's (a project corpus wins; a single or `memory` global corpus
+linked to the project; none disables the composer with a reason) and a visible
+"Will save to ..." line names it. The project is the working directory's folder
+name; a worktree's folder name can differ from the git main-checkout name the CLI
+uses. **Flag** on a memory row opens an inline form with a required reason and
+files an ordinary `[kb-flag]` comment through the existing review-comments route,
+after the same open-flag read the CLI does (an open flag means nothing is
+written). No new routes, no SSE stream; drafts live in component state only.
 
 **Resend** (Conversation) pastes a turn's prompt or answer excerpt back into the
 terminal. The full prompt is re-read from the capture-scoped view on click, never
@@ -752,9 +818,18 @@ Emptying a project's queue removes its ledger file, so the revision restarts at
 - **Notifications.** When ANOTHER terminal asks a question or finishes a turn, one
   toast offers **Go to it** (a burst folds into one summary). It derives from the
   `live-status` rows joined to the terminals list; nothing comes from terminal
-  bytes. The code also supports an optional browser Notification while the tab is
-  hidden, gated on a browser-local opt-in that defaults to off, but no control for
-  that opt-in is mounted yet, so in practice only the toast fires.
+  bytes; a failed poll keeps every mark and the baseline. Terminals not bound to
+  a session report only pane death. The optional system Notification (tab hidden)
+  is gated on a browser-local opt-in that defaults to off, set by the **Notify me
+  when another terminal needs me** switch in Settings > Terminal. System
+  notifications use the `Notification` constructor only where it works: with no
+  `Notification` API, or on Android Chrome (constructor throws, and the app
+  registers no service worker), the switch is disabled with the sentence "System
+  notifications are not available in this browser; you will still get the in-app
+  banner and tab title". The tab-title count and the installed-app badge are
+  blocked sessions plus terminals that finished a turn and were not opened since
+  (`useDocumentTitle` owns the `(n) ` prefix; the finished count is added by the
+  notify host and dropped when the app root unmounts).
 - **Shortcuts actually bound.**
 
   | keys | where | action |
@@ -789,6 +864,34 @@ fetch saved through an object-URL anchor, always an attachment) and **Recent**
 - **Paste path** puts the file's absolute path into the terminal, shell-quoted and
   without Enter; a path with a control character is refused. A Cancel that loses
   the race to a finished upload shows the file as stored.
+- **Kept in kb.** A section of the Files tab lists what Keep and uploads stored
+  in the files corpus (`GET /api/terms/files/kept`, newest first, paged): filter by
+  name, **Download** (the verbatim original, always an attachment), **Open in
+  kb** and **Send to this terminal** (re-sent through the upload route; the
+  server dedupes byte-identical content). The Keep dialog's "index content" choice
+  is remembered per browser (`kb.term.files.keepIndex`, default off). The list
+  carries the stub's terminal id only, no session or project, and reads no blob
+  bytes.
+- **Extra browse roots.** With `[terminal.files] browse_roots` set, the Files tab
+  shows a **Location** switcher (the launch directory, then each extra root by
+  basename; the browser never sees a host path). An extra root is download-only
+  (no Keep, no Paste). The runner refuses `.env` files, key material and
+  `.git/objects` on every root except the upload area with a typed `denied`
+  answer; the exact list, and why the rules are relative-path rules that an
+  operator can defeat by allow-listing a `.ssh` or `.git/objects` directory
+  itself, are in [configuration.md](configuration.md#terminalfiles). A runner that
+  predates the key answers a browse request with 501 `runner-too-old`.
+- **Send a file from the phone.** The capture sheet (and the empty `/send-file`
+  page) has an **Upload a file** entry, shown only to a terminal-admitted caller:
+  a multi-file picker with no `accept`. The picked files are handed in memory to
+  `/send-file`, a SPA-only confirm page (no server route): names and sizes, a
+  destination terminal picker (open terminals only), Upload, then **Send path to a
+  terminal** (shell-quoted, no Enter) and an **Open Files tab** link. Uploads use
+  the existing `POST /api/terms/{id}/files` (32 MiB cap, typed refusals, intent
+  header; `index=false`). A reload loses the in-memory hand-off and shows "No files
+  selected". The OS share sheet cannot deliver a non-text file: the manifest
+  `share_target` is a navigation POST to `/capture`, which cannot carry the
+  terminal intent header, so this picker is the fallback.
 - **Keep in kb** (on working-tree and upload rows) copies a file the agent wrote
   into the files corpus only on your click. It is metadata-only unless "index
   content" is ticked; then the text is HTML-escaped and secrets-scrubbed first.
@@ -805,13 +908,21 @@ Per-harness commands, chords and quick replies are one document
 (`kb-term-commands/1`: groups of items of kind `command`, `chord` or `reply`),
 validated identically in Rust and TypeScript against one shared golden; chord key
 names must come from the relay's key allowlist. The daemon ships defaults for
-**claude** and **omp** (omp entries the host's docs did not confirm carry an
-`unverified` flag); the operator's edits are a small overlay stored by the daemon
+**claude** and **omp** (each shipped command and chord carries provenance, see below); the operator's edits are a small overlay stored by the daemon
 (`GET/PUT/DELETE /api/terms/commands`, `If-Match` on writes, 64 KiB), so every
 device sees one catalogue. The SPA merges defaults and overlay with the same rule
 as the server (a default item is replaced in place; overlay-only items append
 after the defaults of their group; a default can be hidden but not reordered).
 
+- **Provenance.** Every shipped command or chord carries exactly one of
+  `verified {source, date, ref?}` (`source` is `docs`, `changelog`, `help` or
+  `source`; `date` is `YYYY-MM-DD`; `ref` is at most 120 bytes) or `unverified:
+  true`; both on one item is refused (`conflicting-provenance`) and `reply` items
+  and the operator's own overlay items need neither. A verified row shows no badge
+  and a quiet `title` ("Checked against ... on <date>"); an unverified row keeps
+  the badge and a "Not checked" title. Editing an overlay item's text, kind or
+  chord keys drops its `verified`. The status tee reads only documented
+  statusLine fields (`permission_mode` comes from the prompt/turn_end hook input).
 - **Palette.** On desktop the header's Commands button and Alt+K open a searchable,
   grouped list (a native modal dialog); the same list is the rail's Commands tab.
   An entry with arguments shows an inline form first. **Paste** entries go in as
@@ -821,7 +932,8 @@ after the defaults of their group; a default can be hidden but not reordered).
 - **Phone.** The phone has no header Commands button. The **Cmds** key (and a held
   `/`) opens the Commands sheet: a non-modal panel above the key bar, the same
   list, so opening it never resizes the pane.
-- **Editing.** Settings has a **Terminal commands** tab (admitted callers only):
+- **Editing.** Settings has a **Terminal** tab (browser-local preferences, below)
+  and a **Terminal commands** tab (admitted callers only):
   add, edit and hide items per harness; each change is built from the stored
   overlay, validated, and sent as one `PUT`. An open editor draft lives in
   component state, so a refetch cannot overwrite it. There is no CLI verb and no
@@ -833,15 +945,28 @@ after the defaults of their group; a default can be hidden but not reordered).
 The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
 [Phone](#phone), with these kbt2 changes:
 
-- **Direct typing** is still a hidden preference (`?direct=1`, remembered in the
-  browser), **not** the default: it needs a real-device acceptance that has not
-  happened. When on, the phone types into a proxy element whose input goes out as
-  ordinary WebSocket input frames under the same gate and ordered path as desktop
-  typing; xterm's own stdin stays disabled, typed bytes are never stored, the
-  cursor cell is kept inside the visible band by cursor-follow (a manual pan,
+- **Direct typing** is a browser-local preference that is **off by default**
+  (it still needs a real-device acceptance). Three surfaces set it: the checkbox
+  **Type directly in the terminal on this phone** in Settings > Terminal, the dock's
+  **Type directly / Use composer** row, and a one-shot `?direct=1|0` seed that is
+  stripped from the URL after it is read. It lives in localStorage
+  (`kb.term.phoneDirect`, `1` = on) and a mounted phone terminal follows a change
+  without a reload. When on, the phone types into a proxy element whose input goes
+  out as ordinary WebSocket input frames under the same gate and ordered path as
+  desktop typing; xterm's own stdin stays disabled, typed bytes are never stored,
+  the cursor cell is kept inside the visible band by cursor-follow (a manual pan,
   scroll or pinch suspends it for 2 s), and the key bar sends raw bytes over the
   same WebSocket. With direct typing off the bar is byte-identical to before
   (REST). `?inputdebug=1` adds a debug strip.
+- **Direct-only keys.** In direct mode the key bar adds **S-Enter** (new line
+  without sending: `ESC [ 13 ; 2 u`, the sequence the desktop panel writes for
+  Shift+Enter) and Home, End, PgUp, PgDn and Delete (Home and End follow the
+  pane's cursor-keys mode). These are raw WebSocket bytes, not REST key names:
+  the relay's key list stays closed.
+- **Paste rule (direct mode).** A paste is sent as a bracketed paste when the pane
+  enabled bracketed paste; otherwise it is flattened to one line (trailing newline
+  dropped, interior breaks to a space) with a notice, because a bare line break
+  would press Enter.
 - **Sticky Ctrl** (direct typing only): one tap arms it for the next key from the
   bar or the soft keyboard, a double tap locks it, another tap releases.
 - **Typed `/bg` guard.** Direct typing keeps a mirror of the typed line; a held
@@ -852,6 +977,15 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
   Cmds. Names come from a closed vocabulary shared with the server's key allowlist.
 - **Hub and files on a phone.** See above: one-column hub, Files in the sheet with
   Keep in kb.
+
+### Settings > Terminal
+
+Settings has a **Terminal** tab for a terminal-admitted caller. It holds the two
+browser-local preferences described above: the phone direct-typing checkbox
+(default off, with the caption "Experimental until tested on your device") and the
+**Notify me when another terminal needs me** switch (default off; it asks the
+browser for permission from the click and stores the choice only when granted).
+Nothing in it is sent to the daemon.
 
 ## Security model
 
@@ -1351,10 +1485,11 @@ minimal `PATH` and no `KB_SESSIONS_DIR`. Put both in a user-unit drop-in (see
   and the other keeps a grid it did not choose until it fits again. Two local
   attaches still contend as before (refusal and fallback). Sustained contention
   is not characterised.
-- **Web terminal 2 (kbt2).** Direct typing on a phone is a hidden preference, not
-  the default, until the operator accepts it on a real Android Firefox and
-  Chrome; the browser-Notification opt-in has no mounted control; the Board's
-  session match is the 4-character short plus harness; the files listing and
+- **Web terminal 2 (kbt2).** Direct typing on a phone is a Settings preference that
+  stays off by default until the operator accepts it on a real Android Firefox and
+  Chrome; system notifications do not work on Android Chrome (the toggle says so);
+  the Board's session match is the full session id when a post has one and the
+  4-character short plus harness otherwise (captioned); the files listing and
   every Conversation, Changes and Knowledge section are as fresh as the last
   capture or their own query, and say so; `openat2` unavailable means file
   access is refused (no fallback); a Files transfer relay buffers about two

@@ -18,6 +18,7 @@ For the component/hook reference, see
 | `/sessions` | Worklog — captured agent sessions as title, outcome and one facts line each. |
 | `/terminals` | The Terminals hub (only for a caller the terminal tier admits; see [kb-term.md](kb-term.md#the-terminals-hub)). |
 | `/terminals/<id>` | One terminal's page: pane, header, switcher and the seven-tab right rail. `/term/<id>` and `/sessions?term=<id>` redirect here. |
+| `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
 | `/replay/<kb>/<sid>` | Session replay — one captured session, scrubbed beat by beat (see below). |
 | `/slates` | Slates — every coordination board, ranked by attention (see below). Sits under the Worklog door. |
 | `/slates/<slug>` | One slate's board. `?topic=` filters, `?history=1` opens the history drawer. |
@@ -490,8 +491,12 @@ chips, switcher, Commands button), a needs-you banner and a right rail of seven
 tabs in this order: **Now, Conversation, Changes, Files, Knowledge, Board,
 Commands**; on a phone the same tabs live in one bottom sheet, with a key bar,
 a Cmds sheet and the Drive dock above the keyboard. Files supports upload,
-browse, download and **Keep in kb**; the Now tab holds the per-project prompt
-queue; Settings has a **Terminal commands** editor. Desktop keys: Alt+K opens
+browse (with extra operator-allow-listed locations), download, a **Kept in kb**
+list and **Keep in kb**; Changes expands an edited file to its diff; Conversation
+pages, searches and bookmarks turns (bookmarks stay in the browser); Knowledge can
+Remember a memory and Flag one; the Now tab holds the per-project prompt queue;
+Settings has a **Terminal** tab (phone direct typing, off by default, and the
+notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K opens
 the command palette, Alt+Down/Alt+Up/Alt+N switch terminals, and `[` `]` `n` `N`
 step through them from the page. The full description, the limits and the
 security model are in [kb-term.md](kb-term.md#the-web-terminal-hub-page-rail).
