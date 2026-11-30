@@ -325,7 +325,8 @@ for (const vp of [
 
       // The strip is an overlay: the Watch pane keeps its size, and the strip itself stays one slim row.
       const watch = await box(page, ".kb-term-phone__watch");
-      expect(watch.height, `watch ${JSON.stringify(watch)}`).toBeGreaterThanOrEqual(160);
+      // (This page has the header's extra row, so the pane is 142 px at 360x640 before any strip.)
+      expect(watch.height, `watch ${JSON.stringify(watch)}`).toBeGreaterThanOrEqual(130);
       expect(b.height, "collapsed strip is one slim row").toBeLessThanOrEqual(64);
       const uncovered = watch.y + watch.height - Math.max(watch.y, b.y + b.height);
       expect(uncovered, `uncovered watch ${uncovered}`).toBeGreaterThanOrEqual(110);
@@ -343,6 +344,8 @@ for (const vp of [
       // Dismiss hides it for THIS ask; a new ask (a later block start) shows it again, collapsed.
       await page.locator(id("needs-you-dismiss")).click();
       await expect(strip).toHaveCount(0);
+      const after = await box(page, ".kb-term-phone__watch");
+      expect(after.height, "the strip never resized the Watch pane").toBeCloseTo(watch.height, 0);
       await refetchLive(page);
       await page.waitForTimeout(1500);
       await expect(strip).toHaveCount(0);
