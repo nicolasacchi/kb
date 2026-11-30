@@ -1,0 +1,126 @@
+# Regenerate the terminal woff2 faces in CI and push the result to the branch.
+#
+# WHY THIS EXISTS: the web terminal ships real bold/italic JetBrains Mono and a
+# small symbol subset (box drawing, braille, powerline). Font binaries never
+# enter the repo from a developer machine: they are produced HERE, from pinned
+# upstream release archives verified against sha256 pins in
+# web/public/fonts/fonts.lock, subset with a hash-pinned fonttools, and
+# committed by the bot (DCO sign-off included). Modelled on lockfile-regen.yml.
+#
+# HOW TO USE (a dispatchable workflow must exist on the default branch, so on a
+# feature branch use the labels):
+#   label `fonts-print-hashes` : download the archives and PRINT their sha256 and
+#                                the archive contents/licences; never commits.
+#                                Use once to fill fonts.lock in a reviewed commit.
+#   label `regen-fonts`        : verify every pin (refuses an empty pin or a
+#                                mismatch), build, commit the woff2 + licences +
+#                                terminal-metrics.json to the PR branch.
+# After merge: `gh workflow run fonts-regen.yml -f mode=print-hashes|regen`.
+# A push made with GITHUB_TOKEN does not trigger other workflows: push an
+# empty follow-up commit afterwards.
+#
+# SAFETY: the label paths run only for same-repo PRs; the branch name reaches
+# the shell through an env var, never interpolated into the script; GitHub-hosted
+# runners only; actions are pinned by full commit SHA.
+name: fonts-regen
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "print-hashes (never commits) or regen (verify pins, build, commit)"
+        type: choice
+        options:
+          - print-hashes
+          - regen
+        default: print-hashes
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: fonts-regen-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  print-hashes:
+    permissions:
+      contents: read
+    name: print archive hashes and contents (no commit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'print-hashes') ||
+      (github.event.label.name == 'fonts-print-hashes' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          persist-credentials: false
+
+      - name: Install the pinned subsetter toolchain (hash-checked)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes --no-deps --only-binary=:all: \
+            -r web/public/fonts/requirements-fonts.txt
+
+      - name: Download the pinned archives and print their sha256
+        run: |
+          python3 -I web/public/fonts/build-terminal-fonts.py fetch \
+            --dest "$RUNNER_TEMP/dl" --print-only
+
+      - name: Report archive contents, licences, coverage and face metrics
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -I web/public/fonts/build-terminal-fonts.py report \
+            --dl "$RUNNER_TEMP/dl"
+
+  regen:
+    permissions:
+      contents: write
+    name: verify pins, subset the terminal faces and commit them
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'regen') ||
+      (github.event.label.name == 'regen-fonts' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+
+      - name: Install the pinned subsetter toolchain (hash-checked)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes --no-deps --only-binary=:all: \
+            -r web/public/fonts/requirements-fonts.txt
+
+      - name: Download and verify the pinned archives (fails closed)
+        run: |
+          python3 -I web/public/fonts/build-terminal-fonts.py fetch --dest "$RUNNER_TEMP/dl"
+
+      - name: Build the woff2 faces
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -I web/public/fonts/build-terminal-fonts.py build \
+            --dl "$RUNNER_TEMP/dl" --out web/public/fonts
+
+      - name: Commit and push the generated fonts
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+        run: |
+          git add -N -- web/public/fonts
+          if git diff --quiet -- web/public/fonts; then
+            echo "fonts already current; nothing to push"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- web/public/fonts/*.woff2 web/public/fonts/terminal-metrics.json web/public/fonts/licenses
+          git commit -s -m "chore(spa): regenerate terminal font faces in CI (fonts-regen)"
+          git push origin "HEAD:refs/heads/${HEAD_REF}"

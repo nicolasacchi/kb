@@ -1,0 +1,7 @@
+# Pinned upstream archives for the terminal faces (see build-terminal-fonts.py).
+# One line per archive: <name> <exact-version release URL> <sha256 of the archive>
+# The fonts-regen workflow FAILS CLOSED on a missing/empty pin or a mismatch.
+# Pin values come from the workflow's print-hashes mode, reviewed in a commit
+# of their own; never edit a pin to make a run pass.
+jetbrains-mono.zip https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip
+nerd-fonts-symbols.zip https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/NerdFontsSymbolsOnly.zip
