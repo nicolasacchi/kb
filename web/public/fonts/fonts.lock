@@ -3,5 +3,5 @@
 # The fonts-regen workflow FAILS CLOSED on a missing/empty pin or a mismatch.
 # Pin values come from the workflow's print-hashes mode, reviewed in a commit
 # of their own; never edit a pin to make a run pass.
-jetbrains-mono.zip https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip
-nerd-fonts-symbols.zip https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/NerdFontsSymbolsOnly.zip
+jetbrains-mono.zip https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf
+nerd-fonts-symbols.zip https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/NerdFontsSymbolsOnly.zip fdca3682534f6f65e1ccb2345b0362ccf67d9b8eca7c8025330946e93e2473bc

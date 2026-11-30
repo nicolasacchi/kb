@@ -40,7 +40,9 @@ LATIN = (
     "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,"
     "U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD"
 )
-BOX_BRAILLE = "U+2500-259F,U+2800-28FF"
+# JetBrains Mono covers box drawing and block elements completely but has no braille
+# (print-hashes report: U+2800-28FF 0/256), so braille stays on system fonts.
+BOX = "U+2500-259F"
 POWERLINE = "U+E0A0-E0A3,U+E0B0-E0D7"
 
 BUDGET_BYTES = 160 * 1000
@@ -53,7 +55,7 @@ OUTPUTS = [
     ("JetBrainsMono-700-normal-latin.woff2", JBM_ZIP, "JetBrainsMono-Bold.ttf", LATIN, "JetBrains Mono"),
     ("JetBrainsMono-400-italic-latin.woff2", JBM_ZIP, "JetBrainsMono-Italic.ttf", LATIN, "JetBrains Mono"),
     ("JetBrainsMono-700-italic-latin.woff2", JBM_ZIP, "JetBrainsMono-BoldItalic.ttf", LATIN, "JetBrains Mono"),
-    ("KbTermSymbols-box-braille.woff2", JBM_ZIP, "JetBrainsMono-Regular.ttf", BOX_BRAILLE, "KB Terminal Symbols"),
+    ("KbTermSymbols-box.woff2", JBM_ZIP, "JetBrainsMono-Regular.ttf", BOX, "KB Terminal Symbols"),
     ("KbTermSymbols-powerline.woff2", NERD_ZIP, "SymbolsNerdFontMono-Regular.ttf", POWERLINE, "KB Terminal Symbols"),
 ]
 REFERENCE_MEMBER = "JetBrainsMono-Regular.ttf"
