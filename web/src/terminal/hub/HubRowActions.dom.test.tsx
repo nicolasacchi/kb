@@ -358,6 +358,13 @@ describe("Rename and Pin", () => {
     expect(screen.queryByTestId("hub-rename-input")).toBeNull();
   });
 
+  it("the Pin glyph is drawn at 18 px, not the 14 px default", () => {
+    mount(rowOf(term("a1")));
+    const svg = screen.getByTestId("hub-pin").querySelector("svg") as SVGElement;
+    expect(svg.getAttribute("width")).toBe("18");
+    expect(svg.getAttribute("height")).toBe("18");
+  });
+
   it("Pin toggles the browser-local pin, reflects aria-pressed and tells the list", () => {
     const onPrefs = vi.fn();
     mount(rowOf(term("a1")), onPrefs);
