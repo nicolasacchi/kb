@@ -359,17 +359,23 @@ file listing and download accept an operator allow-list of extra roots
 (`[terminal.files] browse_roots`, empty by default, at most 8, validated
 lexically at load, `realpath`ed by the runner; Keep and the diff stay on the
 launch directory), and listing, download, Keep-from-cwd and the diff apply a
-fixed runner-side hard deny list (`.env`, `.env.*`, `*.pem`, `*.key`, `id_*`
-private keys under a `.ssh` component, `.git/objects`) on every root except the
-upload area, as a typed `denied` 403 before the file is opened or git is run;
-the browser sees an extra root only as an index and a basename label. The denies
-are RELATIVE-path rules, so allow-listing a `.ssh` or `.git/objects` directory
-itself defeats them. Runner and daemon deploy separately: an old runner answers a
-browse request 501 `runner-too-old` and the diff op as a 200 `runner-too-old`
-state (the relay maps exactly the unknown-variant `bad-request` to it; any other
-`bad-request` stays 400). The diff runs git from a fixed argv with a cleared
-environment, a 10 s deadline and a 256 KiB cap; a `filter.<name>.clean` command
-in the repository's own `.git/config` still runs, which git cannot disable.
+fixed runner-side hard deny list (any basename starting or ending `.env`, any
+`.env` path component, `*.pem`, `*.key`, `id_*` private keys under a `.ssh`
+component, an `objects` component anywhere below a `.git` component) on every
+root except the upload area, as a typed `denied` 403 before the file is opened
+or git is run; the browser sees an extra root only as an index and a basename
+label. The denies are judged on the path below the root, so the runner refuses
+at open (typed `denied`) a browse root whose real path, after `realpath`, has a
+`.ssh` or `.git` component. Runner and daemon deploy separately: an old runner
+answers a browse request 501 `runner-too-old` and the diff op as a 200
+`runner-too-old` state. A browse request is mapped only when it sent extra roots
+and the runner's `bad-request` is one of the old runner's two messages (the
+unknown field `browse_roots`, or the pre-browse-root "root must be `cwd` or `up`"
+wording); the diff op is mapped only on the unknown-variant message for
+`fs_diff`; every other `bad-request` stays 400. The diff runs git from a fixed
+argv with a cleared environment, one 10 s deadline for the whole request and a
+256 KiB cap; a `filter.<name>.clean` command in the repository's own
+`.git/config` still runs, which git cannot disable.
 
 ### 5. `<template id="kb-prompt">` convention
 
