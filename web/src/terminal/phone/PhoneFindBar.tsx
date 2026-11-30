@@ -1,0 +1,142 @@
+// PHONEMIN — the phone's find bar: query, match note, Prev, Next, Close, above the Drive dock.
+//
+// Reuses the desktop Find's search (`../find.ts`) over the terminal's own buffer and marks the
+// current match with `term.select`. It never writes a byte to the socket and never touches the
+// grid size. Focus: opening focuses the field (the direct-typing proxy blurs, accepted); closing
+// returns focus to the proxy only when `restoreFocus` says it is on, else leaves focus alone.
+// Close = the Close button, Escape in the field, or the platform close request (no history entry).
+
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { useCloseRequest } from "@kb/ui/useCloseRequest";
+import { findNext, FIND_START, type FindHit, type FindLineSource } from "../find";
+import { findNote } from "./phoneFind";
+
+/** The slice of the xterm Terminal the bar uses (a fake in the dom test). */
+export interface FindTerm {
+  readonly rows: number;
+  readonly buffer: {
+    readonly active: {
+      readonly length: number;
+      readonly baseY: number;
+      readonly viewportY: number;
+      getLine(y: number): { translateToString(trimRight?: boolean): string } | undefined;
+    };
+  };
+  scrollLines(n: number): void;
+  select?(column: number, row: number, length: number): void;
+  clearSelection?(): void;
+}
+
+export interface PhoneFindBarProps {
+  term: FindTerm;
+  onClose: () => void;
+  /** Called when the bar closes: refocus the direct-typing proxy (the caller knows whether it is on). */
+  restoreFocus?: () => void;
+}
+
+function sourceOf(term: FindTerm): FindLineSource {
+  const buf = term.buffer.active;
+  return { length: buf.length, lineToString: (y) => buf.getLine(y)?.translateToString(true) ?? "" };
+}
+
+export function PhoneFindBar({ term, onClose, restoreFocus }: PhoneFindBarProps): ReactElement {
+  const [query, setQuery] = useState("");
+  const [note, setNote] = useState("");
+  const input = useRef<HTMLInputElement | null>(null);
+  const hit = useRef<FindHit>(FIND_START);
+  const termRef = useRef(term);
+  termRef.current = term;
+
+  useEffect(() => {
+    input.current?.focus();
+  }, []);
+
+  const close = (): void => {
+    try {
+      termRef.current.clearSelection?.();
+    } catch {
+      // a disposed terminal has no selection left to clear
+    }
+    onClose();
+    restoreFocus?.();
+  };
+  // Android Back / Escape anywhere closes the bar first (no history entry, a no-op without CloseWatcher).
+  useCloseRequest(true, close);
+
+  const reveal = (h: FindHit): void => {
+    const t = termRef.current;
+    const buf = t.buffer.active;
+    // Keep the match on screen: scroll only when it is outside the visible rows, centred.
+    if (h.line < buf.viewportY || h.line >= buf.viewportY + t.rows) {
+      const target = Math.min(Math.max(h.line - Math.floor(t.rows / 2), 0), buf.baseY);
+      t.scrollLines(target - buf.viewportY);
+    }
+    t.select?.(h.col, h.line, h.length);
+  };
+
+  const step = (dir: 1 | -1): void => {
+    const t = termRef.current;
+    if (query === "") {
+      setNote("");
+      return;
+    }
+    const src = sourceOf(t);
+    const next = findNext(src, query, hit.current, dir);
+    if (!next) {
+      setNote(findNote(src, query, null));
+      return;
+    }
+    hit.current = next;
+    reveal(next);
+    setNote(findNote(src, query, next));
+  };
+
+  const onChange = (value: string): void => {
+    setQuery(value);
+    hit.current = FIND_START;
+    termRef.current.clearSelection?.();
+    setNote(findNote(sourceOf(termRef.current), value, null));
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      step(e.shiftKey ? -1 : 1);
+    }
+  };
+
+  return (
+    <div className="kb-term-phone__find" role="search" aria-label="Find in terminal" data-testid="kb-term-phone-findbar">
+      <input
+        ref={input}
+        type="text"
+        className="kb-term-phone__find-input"
+        data-testid="kb-term-phone-find-input"
+        aria-label="Find in terminal"
+        placeholder="Find"
+        value={query}
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        enterKeyHint="search"
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={onKeyDown}
+      />
+      <span className="kb-term-phone__find-note" role="status" aria-live="polite" data-testid="kb-term-phone-find-note">
+        {note}
+      </span>
+      <button type="button" className="kb-term-phone__btn" data-testid="kb-term-phone-find-prev" aria-label="Previous match" onClick={() => step(-1)}>
+        Prev
+      </button>
+      <button type="button" className="kb-term-phone__btn" data-testid="kb-term-phone-find-next" aria-label="Next match" onClick={() => step(1)}>
+        Next
+      </button>
+      <button type="button" className="kb-term-phone__btn" data-testid="kb-term-phone-find-close" aria-label="Close find" onClick={close}>
+        Close
+      </button>
+    </div>
+  );
+}

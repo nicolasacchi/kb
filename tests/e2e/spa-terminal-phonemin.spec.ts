@@ -1,0 +1,526 @@
+import { test, expect, type Page } from "@playwright/test";
+import { BASE } from "./helpers";
+import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+
+// PHONEMIN - the phone polish pass on the web terminal. CHROMIUM only, touch emulation, every read
+// synthetic (the mocks below are copied from spa-terminal-visual.spec.ts, not imported, so that spec
+// can keep changing on its own):
+//   (a) the needs strip sits UNDER the header, collapsed by default, dismissable per ask;
+//   (b) Find on the phone (Commands sheet entry, find bar above the dock);
+//   (c) Fit to phone in landscape;
+//   (d) a successful paste collapses the rail sheet, a refused one leaves it open;
+//   (e) every control in the phone header and in each rail tab is at least 44 x 44;
+//   (f) the Type-directly switch clears the sheet grip by 8 px.
+
+const T0 = 1_760_000_000;
+const VIEWER = "ws-e2eviewer01";
+const id = (t: string) => `[data-testid="${t}"]`;
+const TABS = ["now", "conversation", "changes", "files", "knowledge", "board", "commands"] as const;
+
+async function json(page: Page, url: string | RegExp, body: unknown): Promise<void> {
+  await page.route(url, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) }));
+}
+
+const convRow = (n: number, pending: boolean) => ({
+  n,
+  id: `t-0000000000${String(n).padStart(2, "0")}`,
+  ts: null,
+  prompt: `synthetic prompt ${n}`,
+  answer: pending ? null : `synthetic answer ${n}`,
+  asks: pending ? [{ kind: "ask", q: "Synthetic pending question?", options: ["alpha", "beta"], answer: null, pending: true }] : [],
+  commits: [],
+  files_touched: 0,
+  errors: 0,
+  subagents: { n: 0, errors: 0 },
+});
+
+const slateBase = (seq: number, kind: string, over: Record<string, unknown> = {}) => ({
+  seq,
+  id: `p${seq}`,
+  kind,
+  line: `synthetic ${kind} ${seq}`,
+  who: { origin: "agent", harness: "claude", session_short: "zzzz", tag: "claude/zzzz" },
+  age_secs: 240,
+  tier: "whole",
+  marks: 0,
+  pinned: false,
+  contested: false,
+  body: null,
+  marks_by: [],
+  has_sketch: false,
+  ...over,
+});
+
+/** Every read a rail tab or the needs banner makes, all synthetic and fixed. */
+async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
+  await page.route("**/api/identity", async (route) => {
+    const res = await route.fetch();
+    const j = (await res.json()) as Record<string, unknown>;
+    await route.fulfill({ response: res, json: { ...j, terminal_admitted: true } });
+  });
+  await json(page, "**/api/kbs", [{ name: "mem", path: "/synthetic", doc_count: 1, last_index_at: null, code_url: null }]);
+  await json(page, new RegExp(`/api/sessions/${SID}$`), {
+    id: "synthetic",
+    kb: "mem",
+    artifact_id: "synthetic",
+    session_id: SID,
+    started_at: T0 - 900,
+    ended_at: T0 - 120,
+    source_relative: "sessions/synthetic-visual.html",
+    project_slug: "demo",
+    memory_ids: [],
+    segment_chain: [],
+    continued_in: [],
+    checks: [{ label: "tests", cmd: "just ci", runners: [], outcome: "pass", text: "passed", after_last_edit: true }],
+    evidence: {
+      verdict: "verified",
+      phrase: "Verified: tests passed after the last edit",
+      checks_total: 1,
+      checks_after_edit: 1,
+      edits_ignored: 0,
+      uncommitted: false,
+    },
+  });
+  // Conversation: 24 rows; the last one is the pending question. capture_gen is
+  // newer than the block so the banner takes its text from the capture.
+  const rows = Array.from({ length: 24 }, (_, i) => convRow(i + 1, i === 23));
+  await page.route(`**/api/sessions/${SID}/view*`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("fields") !== "conversation") return route.fallback();
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        grammar: "session-view/1",
+        session_id: SID,
+        kb: "mem",
+        artifact_id: "synthetic",
+        turns_total: rows.length,
+        conversation: { schema: "conversation/1", total: rows.length, from: 1, next_cursor: null, capture_gen: `${T0 + 50}-24`, unchanged: false, rows },
+      }),
+    });
+  });
+  // Changes
+  await json(page, `**/api/sessions/${SID}/files`, {
+    files: [
+      { path: "src/alpha.ts", basename: "alpha.ts", action: "edit", in_corpus: false, via_subagent: false },
+      { path: "docs/beta.md", basename: "beta.md", action: "write", in_corpus: false, via_subagent: true },
+      { path: "src/gamma.ts", basename: "gamma.ts", action: "read", in_corpus: false, via_subagent: false },
+    ],
+  });
+  await json(page, `**/api/sessions/${SID}/commits`, {
+    commits: [
+      { kind: "commit", sha: "abc1234def5678", subject: "synthetic first commit", resolved: true, trailers: [] },
+      { kind: "commit", sha: "fedcba9876543", subject: "synthetic second commit", resolved: false, trailers: [] },
+    ],
+  });
+  await json(page, "**/api/session-card?*", {
+    schema: "kbc-session-card/1",
+    sid: SID,
+    now_unix: T0,
+    commits: {
+      available: true,
+      total: 1,
+      shown: 1,
+      truncated: false,
+      items: [{ repo: "synthetic", sha: "abc1234def5678", visible: true, confidence: "exact", via: "trailer", attributed_here: true }],
+    },
+  });
+  // Board
+  await json(page, /\/api\/slates\/demo\?view=board/, {
+    slug: "demo",
+    head_seq: 7,
+    topics: [],
+    folded_found_idea: 0,
+    sections: {
+      now: [slateBase(1, "now", { line: "synthetic now line" })],
+      warn: [slateBase(2, "warn")],
+      hand: [],
+      ask: [slateBase(3, "ask", { line: "synthetic agent-to-agent ask", to: "claude" }), slateBase(4, "ask", { line: "synthetic question for the operator", to: "you", answers: 0 })],
+      take: [slateBase(5, "take")],
+      found_idea: [],
+      tried: [],
+    },
+  });
+  // Knowledge
+  await json(page, new RegExp(`/api/sessions/${SID}/recalls`), {
+    recalls: [
+      { kb: "mem", id: "a", title: "ranked memory", source_relative: "m/a.html", used: false, pos: 2 },
+      { kb: "mem", id: "b", title: "unranked memory", source_relative: "m/b.html", used: false },
+    ],
+  });
+  await json(page, new RegExp(`/api/sessions/${SID}/memories`), { memories: [{ id: "w", kb: "mem", title: "written", path: "/x", source_relative: "m/w.html" }] });
+  await json(page, new RegExp(`/api/sessions/${SID}/research`), { research: [{ kind: "web", query: "a query" }] });
+  await json(page, /\/api\/memory\/recall/, {
+    ms: 1,
+    hits: [{ id: "h1", kb: "mem", title: "line one\nline two", source_relative: "m/h1.html", score: 1, salience: 1, pinned: false, path: "/p" }],
+  });
+  // Files
+  await json(page, `**/api/terms/${TERM_ID}/ls?*`, {
+    root: "cwd",
+    dir: "/work/synthetic",
+    entries: [{ name: "out.txt", kind: "file", bytes: 5, mtime_unix: T0 - 3600, hidden: false }],
+    truncated: false,
+    skipped: 0,
+  });
+  // Now + the needs banner (same live-status read). The conversation capture
+  // above is newer than the block, so the banner shows its pending question.
+  const live = {
+    session_id: SID,
+    harness: "claude",
+    holder: "agent",
+    state: "working",
+    source: "hook",
+    confidence: "observed",
+    since_unix: T0 - 120,
+    since_secs: 120,
+    resume: "claude -r synthetic",
+    term: TERM_ID,
+    blocked: o.blocked,
+    ...(o.blocked ? { blocked_tool: "Bash", blocked_since_unix: T0 - 90, detail_reason: "Synthetic permission needed" } : {}),
+    last_tool: "Edit",
+    last_tool_at: T0 - 20,
+    status: { model: "claude-opus-4-8", context_pct: 41 },
+  };
+  await json(page, "**/api/sessions/live-status", { sessions: [live] });
+  await json(page, new RegExp(`/api/sessions/${SID}/card$`), {
+    schema: "kb-session-card/1",
+    session_id: SID,
+    outcome: { available: true, last_assistant_text: "synthetic final answer", verdict: "not_extracted", checks: [], not_committed: null },
+    children: { available: true, total: 1 },
+    stats: {
+      available: true,
+      model: "claude-opus-4-8",
+      stats: {
+        input_tokens: 1000, output_tokens: 2000, cache_read_tokens: 3000, cache_write_tokens: 400, cache_hit_ratio: 0.75,
+        turns: 2, tool_calls: 5, assistant_messages: 4, usage_conflicts: 0, usage_schema_unknown: 0,
+        context_tokens: 50000, cost_usd: null,
+        time: { wall_secs: 600, active_secs: 300, turns_timed: 2, turn_mean_secs: 30, turn_median_secs: 30, turn_max_secs: 40, turn_source: "timestamps", wait_secs: null, wait_gaps: 0, wait_median_secs: null, wait_gaps_excluded: 0, pending_ask: false, clock_regressions: 0 },
+      },
+    },
+  });
+}
+
+type Box = { x: number; y: number; width: number; height: number };
+
+async function box(page: Page, selector: string): Promise<Box> {
+  const b = await page.locator(selector).first().boundingBox();
+  expect(b, `${selector} has a box`).not.toBeNull();
+  return b!;
+}
+
+function overlap(a: Box, b: Box): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+type Stats = Awaited<ReturnType<typeof installFakeTerminal>> & {
+  drive: Array<{ op: string; json: Record<string, unknown> | null }>;
+  inputs: string[];
+  replyDrive: (op: string, status: number, body?: unknown) => void;
+};
+
+// The ask the live-status mock reports; a test changes it to make a NEW ask.
+const ask = { blocked: false, since: T0 - 90 };
+
+async function mockLiveAsk(page: Page): Promise<void> {
+  await page.route("**/api/sessions/live-status", (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        sessions: [
+          {
+            session_id: SID,
+            harness: "claude",
+            holder: "agent",
+            state: "working",
+            source: "hook",
+            confidence: "observed",
+            since_unix: T0 - 120,
+            since_secs: 120,
+            resume: "claude -r synthetic",
+            term: TERM_ID,
+            blocked: ask.blocked,
+            ...(ask.blocked ? { blocked_tool: "Bash", blocked_since_unix: ask.since, detail_reason: "Synthetic permission needed" } : {}),
+            last_tool: "Edit",
+            last_tool_at: T0 - 20,
+            status: { model: "claude-opus-4-8", context_pct: 41 },
+          },
+        ],
+      }),
+    }),
+  );
+}
+
+async function openPhone(page: Page, o: { blocked?: boolean; tab?: string; refuse?: boolean } = {}): Promise<Stats> {
+  ask.blocked = o.blocked ?? false;
+  ask.since = T0 - 90;
+  await page.clock.setFixedTime(T0 * 1000);
+  const stats = (await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true, viewer: VIEWER })) as unknown as Stats;
+  await mockAll(page, { blocked: ask.blocked });
+  // Registered last, so it wins: the same read, but the test can change the ask.
+  await mockLiveAsk(page);
+  await page.addInitScript((tab) => {
+    localStorage.setItem("kb:prefs", JSON.stringify({ theme: "dark" }));
+    if (tab) localStorage.setItem("kb-term-rail-tab", tab);
+  }, o.tab ?? "");
+  await page.goto(`${BASE}/terminals/${TERM_ID}`);
+  await expect(page.locator(id("term-shell"))).toHaveAttribute("data-kb-term-layout", "phone", { timeout: 20_000 });
+  await expect(page.locator("[data-kb-term-viewport]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  await expect(page.locator(id("kb-drive"))).toBeVisible({ timeout: 15_000 });
+  return stats;
+}
+
+async function refetchLive(page: Page): Promise<void> {
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+}
+
+const typed = (s: Stats): string =>
+  s.inputs
+    .map((f) => JSON.parse(f) as { t: string; data?: string })
+    .filter((m) => m.t === "input")
+    .map((m) => m.data ?? "")
+    .join("");
+
+// (a) The needs strip never covers the header.
+for (const vp of [
+  { w: 360, h: 640 },
+  { w: 390, h: 844 },
+]) {
+  test.describe(`PHONEMIN needs strip ${vp.w}x${vp.h}`, () => {
+    test.use({ viewport: { width: vp.w, height: vp.h }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+
+    test("collapsed under the header; Close and End stay clickable; Show expands inside the screen; Dismiss is per ask", async ({ page }) => {
+      await openPhone(page, { blocked: true });
+      await refetchLive(page);
+      const strip = page.locator(id("needs-you"));
+      await expect(strip).toBeVisible({ timeout: 25_000 });
+      await expect(page.locator(id("needs-you-toggle"))).toHaveText("Show");
+      await expect(page.locator(id("needs-you-text"))).toHaveCount(0);
+
+      // The strip and the header rows share no pixel, and the strip starts below them.
+      await expect.poll(async () => (await box(page, id("needs-you"))).y).toBeGreaterThan(40);
+      const b = await box(page, id("needs-you"));
+      const bar = await box(page, ".kb-term-phone__bar");
+      expect(overlap(b, bar), `strip ${JSON.stringify(b)} covers the header bar ${JSON.stringify(bar)}`).toBe(false);
+      const extraCount = await page.locator(".kb-term-phone__extra").count();
+      let lowest = bar.y + bar.height;
+      if (extraCount > 0) {
+        const extra = await box(page, ".kb-term-phone__extra");
+        expect(overlap(b, extra), `strip ${JSON.stringify(b)} covers the header extra row ${JSON.stringify(extra)}`).toBe(false);
+        lowest = Math.max(lowest, extra.y + extra.height);
+      }
+      expect(b.y, "strip starts at or below the header").toBeGreaterThanOrEqual(lowest - 0.5);
+
+      // Close and End are reachable (a trial click checks the hit target) while it is shown.
+      await page.locator(id("kb-term-close")).click({ trial: true });
+      await page.locator(id("kb-term-end")).click({ trial: true });
+
+      // 44 px targets on the strip's own controls.
+      for (const t of ["needs-you-toggle", "needs-you-dismiss"]) {
+        const c = await box(page, id(t));
+        expect(c.width, `${t} width`).toBeGreaterThanOrEqual(43.5);
+        expect(c.height, `${t} height`).toBeGreaterThanOrEqual(43.5);
+      }
+
+      // The Watch pane keeps a usable height, measured as the part the strip does not cover.
+      const watch = await box(page, ".kb-term-phone__watch");
+      const uncovered = watch.y + watch.height - Math.max(watch.y, b.y + b.height);
+      expect(uncovered, `uncovered watch ${uncovered}`).toBeGreaterThanOrEqual(160);
+
+      // Show: the full card, scrolling inside the screen, header still reachable.
+      await page.locator(id("needs-you-toggle")).click();
+      await expect(page.locator(id("needs-you-text"))).toBeVisible();
+      await expect(page.locator(id("needs-you-toggle"))).toHaveText("Hide");
+      const open = await box(page, id("needs-you"));
+      expect(open.y + open.height, "expanded card ends inside the viewport").toBeLessThanOrEqual(vp.h + 0.5);
+      expect(overlap(open, bar), "expanded card covers the header").toBe(false);
+      await page.locator(id("kb-term-close")).click({ trial: true });
+      await page.locator(id("needs-you-toggle")).click();
+
+      // Dismiss hides it for THIS ask; a new ask (a later block start) shows it again, collapsed.
+      await page.locator(id("needs-you-dismiss")).click();
+      await expect(strip).toHaveCount(0);
+      await refetchLive(page);
+      await page.waitForTimeout(1500);
+      await expect(strip).toHaveCount(0);
+      ask.since = T0 - 30;
+      await refetchLive(page);
+      await expect(strip).toBeVisible({ timeout: 25_000 });
+      await expect(page.locator(id("needs-you-toggle"))).toHaveText("Show");
+    });
+  });
+}
+
+// (b) Find on the phone.
+test.describe("PHONEMIN find on the phone", () => {
+  test.use({ viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+
+  test("opens from the Commands sheet above the dock, steps through matches, closes on Escape, sends nothing", async ({ page }) => {
+    const stats = await openPhone(page);
+    const dockBefore = await box(page, id("kb-drive"));
+    await page.locator(id("kb-drive-key-cmds")).click();
+    await page.locator(id("kb-term-phone-find")).click();
+    const bar = page.locator(id("kb-term-phone-findbar"));
+    await expect(bar).toBeVisible();
+    await expect(page.locator(id("kb-drive-cmdsheet"))).toHaveCount(0);
+    await expect(page.locator(id("kb-term-phone-find-input"))).toBeFocused();
+    const bb = await box(page, id("kb-term-phone-findbar"));
+    const dock = await box(page, id("kb-drive"));
+    expect(bb.y + bb.height, "bar is above the dock").toBeLessThanOrEqual(dock.y + 0.5);
+    expect(dock.height, "the dock is not resized by Find").toBeCloseTo(dockBefore.height, 0);
+    for (const t of ["kb-term-phone-find-prev", "kb-term-phone-find-next", "kb-term-phone-find-close"]) {
+      const c = await box(page, id(t));
+      expect(c.width, `${t} width`).toBeGreaterThanOrEqual(43.5);
+      expect(c.height, `${t} height`).toBeGreaterThanOrEqual(43.5);
+    }
+    await page.locator(id("kb-term-phone-find-input")).fill("L00001");
+    await expect(page.locator(id("kb-term-phone-find-note"))).toContainText("matches");
+    await page.locator(id("kb-term-phone-find-next")).click();
+    await expect(page.locator(id("kb-term-phone-find-note"))).toHaveText(/^1\/\d+$/);
+    await page.locator(id("kb-term-phone-find-next")).click();
+    await expect(page.locator(id("kb-term-phone-find-note"))).toHaveText(/^2\/\d+$/);
+    await page.locator(id("kb-term-phone-find-input")).press("Escape");
+    await expect(bar).toHaveCount(0);
+    expect(typed(stats), "Find never writes to the socket").toBe("");
+  });
+});
+
+// (c) Fit to phone in landscape.
+test.describe("PHONEMIN landscape Fit", () => {
+  test.use({ viewport: { width: 915, height: 412 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+
+  test("the landscape Fit control is reachable, 44 px, inside the screen, and takes the grid once", async ({ page }) => {
+    const stats = await openPhone(page);
+    const fit = page.locator(id("kb-drive-fit-land"));
+    await expect(fit).toBeVisible();
+    await expect(page.locator(id("kb-drive-fit"))).toBeHidden();
+    const f = await box(page, id("kb-drive-fit-land"));
+    expect(f.width).toBeGreaterThanOrEqual(43.5);
+    expect(f.height).toBeGreaterThanOrEqual(43.5);
+    expect(f.x).toBeGreaterThanOrEqual(0);
+    expect(f.y).toBeGreaterThanOrEqual(0);
+    expect(f.x + f.width).toBeLessThanOrEqual(915.5);
+    expect(f.y + f.height).toBeLessThanOrEqual(412.5);
+    const sheet = await box(page, "[data-kb-sheet]");
+    const watch = await box(page, ".kb-term-phone__watch");
+    expect(watch.height / sheet.height, "the Watch pane keeps half the sheet").toBeGreaterThanOrEqual(0.5);
+    await fit.click();
+    await expect.poll(() => stats.drive.map((c) => c.op)).toEqual(["take-size"]);
+  });
+});
+
+// (d) The sheet collapses after a successful paste only.
+test.describe("PHONEMIN paste collapses the sheet", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+
+  const openSheet = async (page: Page, tab: string): Promise<void> => {
+    await page.locator(id("term-sheet-handle")).click();
+    await expect(page.locator(id("term-sheet"))).toHaveAttribute("data-open", "1");
+    await page.locator(id(`term-tab-${tab}`)).click();
+    await expect(page.locator(id(`term-tab-${tab}`))).toHaveAttribute("aria-selected", "true");
+  };
+
+  test("Files: pasting a path drops the sheet to its grip", async ({ page }) => {
+    const stats = await openPhone(page, { tab: "files" });
+    await openSheet(page, "files");
+    const paste = page.locator('[data-act="paste"]').first();
+    await expect(paste).toBeVisible({ timeout: 15_000 });
+    await paste.click();
+    await expect.poll(() => stats.drive.map((c) => c.op)).toContain("paste");
+    await expect(page.locator(id("term-sheet"))).toHaveAttribute("data-open", "0");
+  });
+
+  test("Files: a refused paste leaves the sheet open", async ({ page }) => {
+    const stats = await openPhone(page, { tab: "files" });
+    await openSheet(page, "files");
+    stats.replyDrive("paste", 409, { type: "urn:kb:errors:terminal-conflict", title: "Conflict", status: 409, detail: "synthetic refusal" });
+    await page.locator('[data-act="paste"]').first().click();
+    await expect.poll(() => stats.drive.map((c) => c.op)).toContain("paste");
+    await page.waitForTimeout(800);
+    await expect(page.locator(id("term-sheet"))).toHaveAttribute("data-open", "1");
+  });
+
+  test("Conversation: pasting an excerpt drops the sheet to its grip", async ({ page }) => {
+    const stats = await openPhone(page, { tab: "conversation" });
+    await openSheet(page, "conversation");
+    const paste = page.locator(id("conv-paste-excerpt")).first();
+    await expect(paste).toBeVisible({ timeout: 15_000 });
+    await paste.click();
+    await expect.poll(() => stats.drive.map((c) => c.op)).toContain("paste");
+    await expect(page.locator(id("term-sheet"))).toHaveAttribute("data-open", "0");
+  });
+});
+
+// (e) Touch targets: every visible control in the header and in each rail tab.
+test.describe("PHONEMIN 44 px touch targets (360x640)", () => {
+  test.use({ viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+
+  // Inline text links inside running prose may stay smaller. None are known today: the list is empty on
+  // purpose, and an entry needs a selector plus the reason it is prose.
+  const PROSE_LINKS: Array<{ selector: string; reason: string }> = [];
+
+  const undersized = (page: Page, scope: string) =>
+    page.evaluate(
+      ([root, prose]) => {
+        const out: string[] = [];
+        document.querySelectorAll<HTMLElement>(root).forEach((scopeEl) => {
+          scopeEl
+            .querySelectorAll<HTMLElement>('button, a[href], summary, [role="button"], [role="tab"], [role="menuitem"]')
+            .forEach((el) => {
+              if (prose.some((p: string) => el.matches(p))) return;
+              const cs = getComputedStyle(el);
+              if (cs.visibility === "hidden" || cs.display === "none") return;
+              const r = el.getBoundingClientRect();
+              // A visually-hidden control (screen-reader-only) is not a touch target.
+              if (r.width <= 1 && r.height <= 1) return;
+              if (r.width < 43.5 || r.height < 43.5) {
+                const name = el.getAttribute("data-testid") ?? el.getAttribute("data-act") ?? el.className;
+                out.push(`${el.tagName.toLowerCase()}[${String(name).slice(0, 60)}] ${Math.round(r.width)}x${Math.round(r.height)} "${(el.textContent ?? "").trim().slice(0, 24)}"`);
+              }
+            });
+        });
+        return out;
+      },
+      [scope, PROSE_LINKS.map((p) => p.selector)] as [string, string[]],
+    );
+
+  test("the phone header, the terminal switcher rows and the sheet handle row", async ({ page }) => {
+    await openPhone(page);
+    expect(await undersized(page, ".kb-term-phone__bar, .kb-term-phone__extra")).toEqual([]);
+    await page.locator(id("kb-term-switcher") + " button").first().click();
+    await expect(page.locator(id("kb-term-switcher-pop"))).toBeVisible();
+    expect(await undersized(page, id("kb-term-switcher-pop"))).toEqual([]);
+  });
+
+  for (const tab of TABS) {
+    test(`rail sheet, ${tab} tab`, async ({ page }) => {
+      await openPhone(page, { tab });
+      await page.locator(id("term-sheet-handle")).click();
+      await expect(page.locator(id(`term-tab-${tab}`))).toHaveAttribute("aria-selected", "true");
+      await page.waitForTimeout(800);
+      expect(await undersized(page, ".kb-termshell__sheet-body")).toEqual([]);
+    });
+  }
+});
+
+// (f) The Type-directly switch clears the sheet grip.
+for (const vp of [
+  { w: 360, h: 640 },
+  { w: 390, h: 844 },
+]) {
+  test.describe(`PHONEMIN grip clearance ${vp.w}x${vp.h}`, () => {
+    test.use({ viewport: { width: vp.w, height: vp.h }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+
+    test("the switch ends at least 8 px left of the grip; Fit and the switch both stay", async ({ page }) => {
+      await openPhone(page);
+      await expect(page.locator(id("term-sheet-handle"))).toHaveAttribute("aria-expanded", "false");
+      await expect(page.locator(id("kb-drive-fit"))).toBeVisible();
+      await expect(page.locator(id("kb-drive-direct-toggle"))).toBeVisible();
+      const toggle = await box(page, id("kb-drive-direct-toggle"));
+      const grip = await box(page, id("term-sheet-handle"));
+      expect(grip.x - (toggle.x + toggle.width), `toggle ${JSON.stringify(toggle)} grip ${JSON.stringify(grip)}`).toBeGreaterThanOrEqual(8);
+      if (vp.w < 380) await expect(page.locator(id("kb-drive-grid-chip"))).toBeHidden();
+    });
+  });
+}
