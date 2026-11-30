@@ -1252,6 +1252,8 @@ runner". Two cases exist today: the per-file diff (`GET /api/terms/{id}/diff`)
 answers 200 `{"state":"runner-too-old"}`, and a Files request for an extra
 `browse_roots` location answers 501
 `urn:kb:errors:terminal-runner-too-old`; no other new operation has a typed old-runner answer.
+Only the old runner's own refusal messages map to these (a runner `bad-request`
+that is anything else stays a 400 with the runner's message).
 
 What an update does to open terminals: restarting `kb-termd` does not end them.
 Each terminal is a `kb-term@<id>` holder unit that owns its tmux server, and

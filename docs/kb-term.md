@@ -695,7 +695,7 @@ session page's Terminal section is only a door to it.
   as the block exists, the pending question from the Conversation view. It cannot
   be dismissed on desktop and unmounts the moment the block clears. A **Show in
   Conversation** action jumps to the pending row. On a phone it is one line
-  ("Question - first line") under the measured header, so it never covers Close,
+  ("Question · first line") under the measured header, so it never covers Close,
   End, Terminals or Read, with a **Show** (the full card) and a **Dismiss** that
   hides that one ask only; the dismissal is browser memory (never stored) and a
   new ask shows again.
@@ -782,7 +782,10 @@ no polling or SSE; one expanded at a time). Reads stay plain text. Every typed
 state has its own card: no changes, untracked, binary, too large (over 256 KiB),
 not in a repository, git not installed, file not found, and "update the host
 runner" for `runner-too-old`. Only the launch directory is diffed and the runner
-deny list applies (see [Files and Keep in kb](#files-and-keep-in-kb)).
+deny list applies (see [Files and Keep in kb](#files-and-keep-in-kb)). A diff
+describes exactly one path: a name that is a directory, was a directory that is
+now gone, or changed type answers "not a file" (a name that covers a denied file
+answers denied instead); all of a request's git calls share one 10 s deadline.
 
 **Knowledge: Remember and Flag.** **Remember** is a composer (text plus a
 required one-line summary) that saves a memory through the existing
@@ -886,10 +889,10 @@ fetch saved through an object-URL anchor, always an attachment) and **Recent**
   shows a **Location** switcher (the launch directory, then each extra root by
   basename; the browser never sees a host path). An extra root is download-only
   (no Keep, no Paste). The runner refuses `.env` files, key material and
-  `.git/objects` on every root except the upload area with a typed `denied`
-  answer; the exact list, and why the rules are relative-path rules that an
-  operator can defeat by allow-listing a `.ssh` or `.git/objects` directory
-  itself, are in [configuration.md](configuration.md#terminalfiles). A runner that
+  `objects` below a `.git` directory on every root except the upload area with a
+  typed `denied` answer; the exact list is in
+  [configuration.md](configuration.md#terminalfiles), which also says why a
+  root whose real path is inside `.ssh` or `.git` is refused when it is opened. A runner that
   predates the key answers a browse request with 501 `runner-too-old`.
 - **Send a file from the phone.** The capture sheet, the empty `/send-file`
   page and the Terminals hub header (compact variant) have an **Upload a file** entry, shown only to a terminal-admitted caller:
@@ -968,7 +971,10 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
   the cursor cell is kept inside the visible band by cursor-follow (a manual pan,
   scroll or pinch suspends it for 2 s), and the key bar sends raw bytes over the
   same WebSocket. With direct typing off the bar is byte-identical to before
-  (REST). `?inputdebug=1` adds a debug strip.
+  (REST). `?inputdebug=1` adds a debug strip. While direct typing is off, the dock
+  shows a one-time hint (remembered in localStorage as `kb.term.phoneDirectHint`)
+  with **Try it** (turns it on) and **Dismiss**; both act on `click`, so a finger
+  that lands on them while scrolling changes nothing.
 - **Direct-only keys.** In direct mode the key bar adds **S-Enter** (new line
   without sending: `ESC [ 13 ; 2 u`, the sequence the desktop panel writes for
   Shift+Enter) and Home, End, PgUp, PgDn and Delete (Home and End follow the
@@ -1228,7 +1234,9 @@ folds away and the key bar and composer stay.
   - **Landscape Fit.** In landscape a floating **Fit to phone** sits over the pane's
     bottom-left corner, since the grid-controls row is folded away.
   - **Paste collapses the rail sheet.** A successful paste (the paste button, or a
-    resend) collapses the sheet to its grip; a refused paste leaves it open, and
+    resend), a successful Paste reference on a Knowledge row and a successful Send
+    from the Now queue collapse the sheet to its grip; a refused or failed one
+    leaves it open, and
     **Send to this terminal** (an upload, not a paste) does not collapse it.
   - **Touch targets and narrow screens.** Every button, link and summary in the sheet
     and phone header is at least 44 px. Below 400 px the selected tab's label is not

@@ -1939,13 +1939,19 @@ GET    /api/terms/{id}/ls                   List one directory of the
                                             404 `urn:kb:errors:terminal-unknown-root`
                                             with the runner not dialled; a
                                             path on the runner's hard deny
-                                            list, namely `.env` files, key
-                                            material and `.git/objects`, is
+                                            list, namely `.env*` and `*.env`
+                                            files, key material and
+                                            `objects` below `.git`, is
                                             403 `urn:kb:errors:terminal-denied`
-                                            on every root but `up`; a runner
-                                            too old to know the key answers
-                                            a browse request 501
-                                            `urn:kb:errors:terminal-runner-too-old`).
+                                            on every root but `up`, and so is
+                                            a browse root whose real path
+                                            has a `.ssh` or `.git` component;
+                                            a runner too old to know the key
+                                            answers a browse request 501
+                                            `urn:kb:errors:terminal-runner-too-old`,
+                                            only for the old runner's own
+                                            two messages, any other
+                                            runner `bad-request` stays 400).
                                             Answers
                                             `{"root","dir","entries":[{
                                             "name","kind":"file"|"dir",
@@ -2070,32 +2076,45 @@ GET    /api/terms/{id}/diff                 The working-tree diff of ONE
                                             outside the launch directory),
                                             403 `urn:kb:errors:terminal-denied`
                                             (the runner's hard deny list:
-                                            `.env` files, key material,
-                                            `.git/objects`; see
+                                            `.env*` and `*.env` files, key
+                                            material, `objects` below
+                                            `.git`; see
                                             docs/configuration.md
-                                            `[terminal.files]`), 422
+                                            `[terminal.files]`; it also
+                                            wins when the name covers a
+                                            set that includes a denied
+                                            file), 422
                                             `urn:kb:errors:terminal-not-a-file`
-                                            (a directory, or a symlink or
-                                            other special file: symlinks
-                                            are never followed), 404
+                                            (a directory, a symlink or
+                                            other special file, or a name
+                                            that covers any set of files
+                                            other than exactly that one,
+                                            such as a deleted or replaced
+                                            directory or a type change:
+                                            a diff describes exactly one
+                                            path; symlinks are never
+                                            followed), 404
                                             unknown terminal, 400 bad
                                             request, runner down 503.
                                             Version skew: the runner
                                             deploys separately; a runner
                                             that predates `fs_diff`
                                             answers a `bad-request`
-                                            naming the unknown op, which
-                                            the relay turns into a 200
+                                            naming the unknown variant
+                                            `fs_diff`, which the relay
+                                            turns into a 200
                                             `{"state":"runner-too-old"}`
                                             (any other `bad-request`
-                                            stays 400): update the host
+                                            stays 400; this matcher is
+                                            separate from the browse one): update the host
                                             `kb-termd`. The runner is
                                             read-only here and runs git
                                             from a fixed argv with a
                                             cleared environment, no
-                                            user/system config, a 10 s
-                                            deadline (the process group
-                                            is killed) and no external
+                                            user/system config, one 10 s
+                                            deadline per request shared by
+                                            every git call (the process
+                                            group is killed) and no external
                                             diff, textconv or pager.
                                             Residual exposure: a
                                             `filter.<name>.clean` command
