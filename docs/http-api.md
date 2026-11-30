@@ -1883,6 +1883,10 @@ GET    /api/terms/files/kept                List the files kept in the files
                                             "term_id","mime","sha256",
                                             "stub_rel","indexed"}],
                                             "next_cursor","kb"}`
+                                            plus `"truncated": true` (absent
+                                            otherwise) on every page when
+                                            only the newest 1000 rows were
+                                            walked
                                             (`next_cursor` is `null` on
                                             the last page; `term_id` and
                                             `mime` may be `null`). Rows
@@ -1891,7 +1895,10 @@ GET    /api/terms/files/kept                List the files kept in the files
                                             the stub's mtime (`kept_at`)
                                             then id; a stub that is not
                                             a well-formed kb file stub
-                                            is skipped, never a 500. No
+                                            is skipped, never a 500, and
+                                            so is one whose original
+                                            `.kbblob` is gone or
+                                            ambiguous. No
                                             blob byte is read or hashed
                                             for the list. A `limit`
                                             outside 1-200 or an invalid

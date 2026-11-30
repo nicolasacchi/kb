@@ -875,7 +875,13 @@ fetch saved through an object-URL anchor, always an attachment) and **Recent**
   server dedupes byte-identical content). The Keep dialog's "index content" choice
   is remembered per browser (`kb.term.files.keepIndex`, default off). The list
   carries the stub's terminal id only, no session or project, and reads no blob
-  bytes.
+  bytes. It walks only the newest 1000 kept rows (the answer carries
+  `truncated: true` and the section says "Showing the newest 1000 kept files"),
+  and a kept row whose original blob is gone or ambiguous is skipped rather than
+  offered as a download that would 404. A **Send to this terminal** can be
+  cancelled while in flight (no error toast; the file may already be in `up/`), and
+  a successful send refreshes the `up/` listing. In Changes, a collapsed edited-file
+  row shows a chevron that turns when its diff is open.
 - **Extra browse roots.** With `[terminal.files] browse_roots` set, the Files tab
   shows a **Location** switcher (the launch directory, then each extra root by
   basename; the browser never sees a host path). An extra root is download-only
