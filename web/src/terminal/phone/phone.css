@@ -296,6 +296,12 @@
   font-family: inherit;
 }
 
+/* terminal.css makes every coarse-pointer header button 40 px; the find bar's are 44. */
+.kb-term-phone__find .kb-term-phone__btn {
+  min-height: var(--touch-min);
+  min-width: var(--touch-min);
+}
+
 .kb-term-phone__find-note {
   flex: none;
   min-width: 0;

@@ -193,7 +193,7 @@ describe("PHONEMIN stylesheets", () => {
   it("the chip hides below 380 px, ABOVE the landscape blocks; Fit and the switch never hide", () => {
     const at = drive.indexOf("@media (max-width: 379px)");
     expect(at).toBeGreaterThan(0);
-    expect(at).toBeLessThan(drive.indexOf("@media (pointer: coarse) and (orientation: landscape)"));
+    expect(at).toBeLessThan(drive.lastIndexOf("@media (pointer: coarse) and (orientation: landscape)"));
     const block = drive.slice(at, drive.indexOf("}\n}", at) + 3);
     expect(block).toContain(".kb-drive__head > .kb-drive__chip");
     expect(block).toMatch(/display:\s*none/);

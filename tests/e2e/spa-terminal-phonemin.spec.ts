@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, devices, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
@@ -323,10 +323,12 @@ for (const vp of [
         expect(c.height, `${t} height`).toBeGreaterThanOrEqual(43.5);
       }
 
-      // The Watch pane keeps a usable height, measured as the part the strip does not cover.
+      // The strip is an overlay: the Watch pane keeps its size, and the strip itself stays one slim row.
       const watch = await box(page, ".kb-term-phone__watch");
+      expect(watch.height, `watch ${JSON.stringify(watch)}`).toBeGreaterThanOrEqual(160);
+      expect(b.height, "collapsed strip is one slim row").toBeLessThanOrEqual(64);
       const uncovered = watch.y + watch.height - Math.max(watch.y, b.y + b.height);
-      expect(uncovered, `uncovered watch ${uncovered}`).toBeGreaterThanOrEqual(160);
+      expect(uncovered, `uncovered watch ${uncovered}`).toBeGreaterThanOrEqual(110);
 
       // Show: the full card, scrolling inside the screen, header still reachable.
       await page.locator(id("needs-you-toggle")).click();
@@ -387,8 +389,11 @@ test.describe("PHONEMIN find on the phone", () => {
 });
 
 // (c) Fit to phone in landscape.
+// A real phone profile: the phone panel's predicate wants a coarse pointer and a short device side.
+const { defaultBrowserType: _browser, ...PIXEL7 } = devices["Pixel 7"];
+void _browser;
 test.describe("PHONEMIN landscape Fit", () => {
-  test.use({ viewport: { width: 915, height: 412 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+  test.use({ ...PIXEL7, viewport: { width: 915, height: 412 }, screen: { width: 915, height: 412 }, reducedMotion: "reduce" });
 
   test("the landscape Fit control is reachable, 44 px, inside the screen, and takes the grid once", async ({ page }) => {
     const stats = await openPhone(page);

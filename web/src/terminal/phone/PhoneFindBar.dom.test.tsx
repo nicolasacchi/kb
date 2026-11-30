@@ -50,7 +50,7 @@ describe("phoneFind helpers", () => {
     expect(findNote(src, "tail", null)).toBe("1 match");
     expect(findNote(src, "zzz", null)).toBe("0 matches");
     expect(findNote(src, "", null)).toBe("");
-    expect(findNote(src, "beta", { line: 2, col: 0, length: 4 })).toBe("3/3");
+    expect(findNote(src, "beta", { line: 2, col: 9, length: 4 })).toBe("3/3");
     expect(FIND_START.col).toBe(-1);
   });
 });

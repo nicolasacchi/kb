@@ -76,7 +76,7 @@
  * 44 px target; Show opens the full card, which scrolls inside the slot's max-height. */
 .kb-needs--phone {
   gap: var(--pad-1);
-  padding: var(--pad-1) var(--pad-2);
+  padding: 0 var(--pad-2);
 }
 .kb-needs__bar {
   display: flex;
