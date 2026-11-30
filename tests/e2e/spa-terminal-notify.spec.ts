@@ -53,6 +53,11 @@ const liveRow = (sid: string, state: string, blocked: boolean) => ({
 });
 
 test.describe("NOTIFYWIRE hidden-tab title", () => {
+  // The live-status poll is 10 s and this spec waits for several polls in a row
+  // (a negative control of three, then the finish), so its floor is about a
+  // minute; the default 60 s test timeout left no slack on a loaded runner.
+  test.setTimeout(150_000);
+
   test("a hidden tab shows the count for a blocked terminal and, from a count-free baseline, for a finished one; opening clears it", async ({ page }) => {
     const fx: Fx = { blocked: false, state: "working" };
     const polls = { n: 0 };

@@ -71,17 +71,23 @@ export function resetAttentionForTest(): void {
 }
 
 // Sets document.title to `<title> · kb`, or just "kb" when title is
-// null/empty (with the attention prefix when sessions need you). Restores
-// "kb" on unmount so a route that doesn't set a title can't leave a stale
-// tab name behind.
-export function useDocumentTitle(title: string | null | undefined): void {
+// null/empty (with the attention prefix when sessions need you). With
+// `{ bare: true }` the title is used verbatim (no " · kb" suffix), for pages
+// that carry their own full title such as the terminal page. Restores "kb" on
+// unmount so a route that doesn't set a title can't leave a stale tab name
+// behind; the attention prefix is always recomputed from the live count.
+export function useDocumentTitle(
+  title: string | null | undefined,
+  opts?: { bare?: boolean },
+): void {
+  const bare = opts?.bare === true;
   useEffect(() => {
     const t = title?.trim();
-    baseTitle = t ? `${t} · ${SUFFIX}` : SUFFIX;
+    baseTitle = t ? (bare ? t : `${t} · ${SUFFIX}`) : SUFFIX;
     apply();
     return () => {
       baseTitle = SUFFIX;
       apply();
     };
-  }, [title]);
+  }, [title, bare]);
 }
