@@ -59,6 +59,14 @@ describe("FlagForm focus", () => {
     expect(document.activeElement).toBe(a);
   });
 
+  it("a bare click (no pointer event, as assistive tech sends) also ends the reclaim", () => {
+    mount();
+    fireEvent.click(document.body);
+    const a = outsider();
+    a.focus();
+    expect(document.activeElement).toBe(a);
+  });
+
   it("typing and cancel still work", () => {
     const onCancel = mount();
     expect((screen.getByTestId("kn-flag-submit") as HTMLButtonElement).disabled).toBe(true);
@@ -76,7 +84,7 @@ describe("FlagForm focus", () => {
     mount();
     cleanup();
     const types = rm.mock.calls.map((c) => c[0]);
-    for (const t of ["focusin", "pointerdown", "keydown", "touchstart"]) expect(types).toContain(t);
+    for (const t of ["focusin", "pointerdown", "keydown", "touchstart", "click"]) expect(types).toContain(t);
     const o = outsider();
     o.focus();
     expect(document.activeElement).toBe(o);

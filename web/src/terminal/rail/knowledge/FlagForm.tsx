@@ -24,8 +24,9 @@ export function FlagForm({
     input.current?.focus();
     // A late programmatic focus (a sheet mounting after this form, as the phone
     // terminal panel's lazy chunk can) must not leave the input inactive. Until
-    // the user acts (pointer, key, touch) a focus landing outside the form is
-    // handed back; after any intent the form never fights the user.
+    // the user acts (pointer, key, touch, or a bare click as assistive tech
+    // synthesises one) a focus landing outside the form is handed back; after
+    // any intent the form never fights the user.
     let intent = false;
     const mark = (): void => {
       intent = true;
@@ -41,11 +42,13 @@ export function FlagForm({
     document.addEventListener("pointerdown", mark, opts);
     document.addEventListener("keydown", mark, opts);
     document.addEventListener("touchstart", mark, opts);
+    document.addEventListener("click", mark, opts);
     document.addEventListener("focusin", onFocusIn, true);
     return () => {
       document.removeEventListener("pointerdown", mark, opts);
       document.removeEventListener("keydown", mark, opts);
       document.removeEventListener("touchstart", mark, opts);
+      document.removeEventListener("click", mark, opts);
       document.removeEventListener("focusin", onFocusIn, true);
     };
   }, []);
