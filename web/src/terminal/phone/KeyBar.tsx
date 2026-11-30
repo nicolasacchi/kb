@@ -13,7 +13,7 @@ import { toast } from "../../lib/toast";
 import { CAPTION } from "./planSend";
 import { DriveError, pressEnter, sendKey, type Drive } from "./driveApi";
 import { CommandSheet } from "./CommandSheet";
-import { KEYBAR_KEYS, ctrlArrowBytes, keyBytes, type KeyName } from "./keys";
+import { KEYBAR_KEYS, NAV_KEY_NAMES, SHIFT_ENTER, ctrlArrowBytes, keyBytes, navKeyBytes, type KeyName, type NavKeyName } from "./keys";
 import { useDirectInput } from "./directInput";
 import { needsConfirm } from "./guards";
 import type { StickyMods } from "./stickyMods";
@@ -134,6 +134,29 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef }: KeyBarProps) {
     const copy = needsConfirm(drive.harness, { kind: "key", key });
     if (copy === null) go();
     else void drive.confirm(copy).then((ok) => (ok ? go() : undefined), failed);
+  };
+
+  /**
+   * PHINPREF - raw bytes that are not a REST key name (Shift+Enter, Home, End, ...): a latched Ctrl is
+   * consumed and the key goes plain. The typed-line mirror is neither fed nor reset (it ignores
+   * escape sequences by design), so a pending `/bg` still asks on the next Enter.
+   */
+  const sendRaw = (d: NonNullable<typeof direct>, bytes: string): void => {
+    onCaption(null);
+    d.mods.consume();
+    if (!d.send(bytes)) {
+      failed(new Error("not live"));
+      return;
+    }
+    onTyped?.();
+  };
+
+  const NAV_LABELS: Readonly<Record<NavKeyName, { label: string; aria: string }>> = {
+    Home: { label: "Home", aria: "Home" },
+    End: { label: "End", aria: "End" },
+    PgUp: { label: "PgUp", aria: "Page up" },
+    PgDn: { label: "PgDn", aria: "Page down" },
+    Delete: { label: "Del", aria: "Delete" },
   };
 
   const send = (key: KeyName): void => {
@@ -263,6 +286,26 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef }: KeyBarProps) {
               />
             );
           })}
+          {direct ? (
+            <>
+              <NoFocusButton
+                label="S-Enter"
+                aria="New line without sending"
+                testId="kb-drive-key-shift-enter"
+                wide
+                act={() => sendRaw(direct, SHIFT_ENTER)}
+              />
+              {NAV_KEY_NAMES.map((n) => (
+                <NoFocusButton
+                  key={n}
+                  label={NAV_LABELS[n].label}
+                  aria={NAV_LABELS[n].aria}
+                  testId={`kb-drive-key-nav-${n}`}
+                  act={() => sendRaw(direct, navKeyBytes(n, direct.appCursor()))}
+                />
+              ))}
+            </>
+          ) : null}
           <span className="kb-drive__replies-host" ref={repliesRef} />
         </div>
       </div>

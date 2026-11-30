@@ -305,6 +305,85 @@
   font-weight: 600;
 }
 
+/* PHINPREF - the in-terminal "Type directly / Use composer" switch. In portrait it sits inline after
+ * the chip in the head row (Fit, chip, switch), left of the sheet grip that rides the right edge: the dock gains no row. Only full screen (no head)
+ * gives it a row of its own. Fit and the switch never shrink; the grid-size chip does (ellipsis). */
+.kb-drive__head {
+  flex-wrap: nowrap;
+}
+
+.kb-drive__head > .kb-drive__key {
+  flex: none;
+}
+
+.kb-drive__head > .kb-drive__chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-drive__direct {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.kb-drive__direct-toggle {
+  flex: none;
+  min-height: var(--touch-min);
+}
+
+.kb-drive__direct-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+/* The one-time hint is one compact line and only where height is to spare: at least
+ * 700 px tall. Shorter viewports and landscape hide it entirely (the switch is the affordance). */
+.kb-drive__hint {
+  display: none;
+  align-items: center;
+  gap: var(--drv-gap);
+  min-width: 0;
+  white-space: nowrap;
+  font-size: var(--drv-fs-sub);
+  color: var(--ink-mute);
+}
+
+.kb-drive__hint-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (min-height: 700px) {
+  .kb-drive__hint {
+    display: flex;
+  }
+}
+
+/* PHINPREF - a landscape phone has no height to spare (the Watch pane keeps half the sheet): the
+ * switch floats over the pane's bottom-right corner instead of taking space. The pane never
+ * resizes. */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
+  .kb-drive {
+    position: relative;
+  }
+
+  .kb-drive__direct {
+    display: contents;
+  }
+
+  .kb-drive__direct-toggle {
+    position: absolute;
+    right: var(--pad-2);
+    bottom: 100%;
+    z-index: var(--z-popover);
+  }
+}
+
 /* BPHONE - a landscape phone (the capture condition twin of POLISH2 above): the sheet is capped
  * at half the 412 px height, so the head folds to one 44 px row (the title goes, the Search
  * toggle takes its place) and the list shows at least three whole 44 px rows. The sheet stays

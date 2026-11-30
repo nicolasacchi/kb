@@ -14,6 +14,7 @@ import {
   type ProxyCore,
   type ProxyVariant,
 } from "./inputProxy";
+import { toast } from "../../lib/toast";
 import { tryWriteClipboardText } from "../clipboard";
 import type { ConfirmFn } from "./driveApi";
 import type { DirectLine } from "./directLine";
@@ -158,6 +159,7 @@ export function InputProxy(props: InputProxyProps) {
         if (text !== "") void tryWriteClipboardText(text);
       },
       mods: { consume: () => modsRef.current?.consume() === true },
+      onNotice: (msg) => toast.info(msg),
       ...(lineProp ? { line: lineProp } : {}),
       ...(harnessProp !== undefined ? { harness: harnessProp } : {}),
       confirm: hasConfirm ? (o) => (confirmRef.current ? confirmRef.current(o) : Promise.resolve(false)) : null,

@@ -27,6 +27,7 @@ import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useActiveKb } from "../hooks/useActiveKb";
 import { useIdentity } from "../hooks/useArtifactHost";
 import TerminalCommandsSection from "../terminal/commands/settings/TerminalCommandsSection";
+import TerminalPrefsSection from "../terminal/phone/TerminalPrefsSection";
 import { relTime } from "../lib/commentFmt";
 import { censusRead, censusReset, CENSUS_LABELS, type Census } from "../lib/census";
 
@@ -268,6 +269,8 @@ export default function Settings() {
               group: GROUP_YOU,
               body: () => <TerminalCommandsSection />,
             },
+            // PHINPREF: browser-local terminal prefs (phone direct typing, notifications).
+            { id: "terminal", label: "Terminal", group: GROUP_YOU, body: () => <TerminalPrefsSection /> },
           ]
         : []),
     ],

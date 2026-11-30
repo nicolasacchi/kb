@@ -1,7 +1,7 @@
 // T18 — the key vocabulary, against the Rust copies it must equal.
 
 import { describe, expect, it } from "vitest";
-import { KEYBAR_KEYS, KEY_NAMES, ctrlArrowBytes, isKeyName, keyBytes } from "./keys";
+import { KEYBAR_KEYS, KEY_NAMES, SHIFT_ENTER, ctrlArrowBytes, isKeyName, keyBytes, navKeyBytes } from "./keys";
 
 // Node's fs without Node typings (same trick as terminal/wire.test.ts).
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -83,5 +83,38 @@ describe("keyBytes", () => {
     expect(["Up", "Down", "Right", "Left"].map((k) => ctrlArrowBytes(k as "Up"))).toEqual(["\x1b[1;5A", "\x1b[1;5B", "\x1b[1;5C", "\x1b[1;5D"]);
     expect(ctrlArrowBytes("Esc")).toBeNull();
     expect(ctrlArrowBytes("y")).toBeNull();
+  });
+});
+
+describe("PHINPREF direct-only keys", () => {
+  it("SHIFT_ENTER is the sequence the desktop terminal panel writes for Shift+Enter", () => {
+    const src = nodeFs.readFileSync(here("../TerminalPanel.tsx"), "utf8");
+    expect(src).toContain('sendInput("\\u001b[13;2u")');
+    expect(SHIFT_ENTER).toBe("\u001b[13;2u");
+  });
+
+  it("navKeyBytes: the table, with Home/End following application cursor-keys mode", () => {
+    expect((["Home", "End", "PgUp", "PgDn", "Delete"] as const).map((k) => navKeyBytes(k, false))).toEqual([
+      "\x1b[H",
+      "\x1b[F",
+      "\x1b[5~",
+      "\x1b[6~",
+      "\x1b[3~",
+    ]);
+    expect((["Home", "End", "PgUp", "PgDn", "Delete"] as const).map((k) => navKeyBytes(k, true))).toEqual([
+      "\x1bOH",
+      "\x1bOF",
+      "\x1b[5~",
+      "\x1b[6~",
+      "\x1b[3~",
+    ]);
+  });
+
+  it("none of them is a REST key name or a key-bar entry (the relay list is closed)", () => {
+    expect(KEY_NAMES).toHaveLength(24);
+    for (const n of ["Home", "End", "PgUp", "PgDn", "Delete", "S-Enter", "Shift-Enter"]) {
+      expect(isKeyName(n), n).toBe(false);
+      expect(KEYBAR_KEYS.some((k) => k.name === (n as never))).toBe(false);
+    }
   });
 });

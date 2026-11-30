@@ -142,7 +142,8 @@ describe("the proxy element", () => {
       a.el.dispatchEvent(ev);
     });
     expect(ev.defaultPrevented).toBe(true);
-    expect(a.send.mock.calls).toEqual([["x\ry"]]);
+    // PHINPREF: no bracketed paste = one flat line, never a CR that would submit.
+    expect(a.send.mock.calls).toEqual([["x y"]]);
     act(() => root!.unmount());
     host!.remove();
     const b = mount(DEFAULT_VARIANT, vi.fn(() => true), fakeTerm({ bracketed: true }));
