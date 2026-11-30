@@ -6,8 +6,9 @@ import { useTermRail } from "../context";
 import { nowBadge } from "./nowModel";
 
 export function useNowBadge(): number | undefined {
-  const { sid } = useTermRail();
+  const { sid, presumed } = useTermRail();
   const { rows } = useLiveSessions();
-  if (!sid) return undefined;
+  // A guessed session's "blocked" is never a badge.
+  if (!sid || presumed) return undefined;
   return nowBadge(rows.find((r) => r.session_id === sid));
 }

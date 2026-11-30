@@ -1,0 +1,166 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { createRef, type Ref } from "react";
+import type { ConvRow } from "../../api/generated/ConvRow";
+import type { ResendApi } from "./resend/useResend";
+
+vi.mock("./resend/ResendActions", () => ({ ResendActions: () => null }));
+
+import { ConversationList, type ConvListHandle, type VirtualOverrides } from "./ConversationList";
+import { WINDOW_THRESHOLD } from "./convPages";
+import { mkRow, mkRows } from "./convServer.testkit";
+
+const resend = {} as ResendApi;
+const NONE = new Set<string>();
+
+// jsdom measures every box as zero, so the virtualiser gets a fixed viewport
+// and a fixed row size, and scrolling is a scrollTop write plus a scroll event.
+const virtual: VirtualOverrides = {
+  observeElementRect: (_instance, cb) => {
+    cb({ width: 320, height: 600 });
+    return () => undefined;
+  },
+  measureElement: () => 100,
+  scrollToFn: (offset, opts, instance) => {
+    const el = instance.scrollElement as HTMLElement | null;
+    if (!el) return;
+    el.scrollTop = offset + (opts.adjustments ?? 0);
+    el.dispatchEvent(new Event("scroll"));
+  },
+};
+
+function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null = null) {
+  return (
+    <ConversationList
+      ref={ref}
+      rows={rows}
+      hrefFor={() => null}
+      resend={resend}
+      mine={false}
+      matches={NONE}
+      current={current}
+      virtualOptions={virtual}
+    />
+  );
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("ConversationList windowing", () => {
+  it("2,000 rows mount as a small window, inside a stated time budget", () => {
+    const rows = mkRows(2000);
+    const t0 = performance.now();
+    const { getByTestId, getAllByTestId } = render(list(rows));
+    const ms = performance.now() - t0;
+    expect(getByTestId("conv-scroll").getAttribute("data-windowed")).toBe("true");
+    const mounted = getAllByTestId("conv-row").length;
+    expect(mounted).toBeGreaterThan(0);
+    expect(mounted).toBeLessThan(60);
+    // The budget is generous (CI jsdom); an unwindowed 2,000-row mount is far over it.
+    expect(ms).toBeLessThan(3000);
+  });
+
+  it("at or below the threshold the list is plain: every row mounted", () => {
+    const rows = mkRows(WINDOW_THRESHOLD);
+    const { getByTestId, getAllByTestId } = render(list(rows));
+    expect(getByTestId("conv-scroll").getAttribute("data-windowed")).toBe("false");
+    expect(getAllByTestId("conv-row")).toHaveLength(WINDOW_THRESHOLD);
+  });
+
+  it("one past the threshold switches to the window", () => {
+    const { getByTestId, getAllByTestId } = render(list(mkRows(WINDOW_THRESHOLD + 1)));
+    expect(getByTestId("conv-scroll").getAttribute("data-windowed")).toBe("true");
+    expect(getAllByTestId("conv-row").length).toBeLessThan(WINDOW_THRESHOLD + 1);
+  });
+
+  it("a pending row far outside the window is found by data, mounted and focused", async () => {
+    const rows = mkRows(2000);
+    rows[1500] = mkRow(1501, rows[1500].n, {
+      asks: [{ kind: "ask", q: "Which one?", options: [], answer: null, pending: true }],
+    });
+    const ref = createRef<ConvListHandle>();
+    const { container } = render(list(rows, ref));
+    const sel = `[data-turn="${rows[1500].id}"]`;
+    expect(container.querySelector(sel)).toBeNull();
+    ref.current?.focusRow(rows[1500].id);
+    await waitFor(() => expect(container.querySelector(sel)).not.toBeNull(), { timeout: 3000 });
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-turn")).toBe(rows[1500].id), { timeout: 3000 });
+    expect(container.querySelector(`${sel} [data-pending="true"]`)).not.toBeNull();
+  });
+
+  it("focusRow on an unknown id does nothing", () => {
+    const ref = createRef<ConvListHandle>();
+    render(list(mkRows(5), ref));
+    const before = document.activeElement;
+    ref.current?.focusRow("t-missing");
+    expect(document.activeElement).toBe(before);
+  });
+
+  it("scrollToId reports whether the row exists", () => {
+    const ref = createRef<ConvListHandle>();
+    const rows = mkRows(5);
+    render(list(rows, ref));
+    expect(ref.current?.scrollToId(rows[3].id)).toBe(true);
+    expect(ref.current?.scrollToId("t-missing")).toBe(false);
+  });
+
+  it("marks the current and matching rows", () => {
+    const rows = mkRows(4);
+    const { getAllByTestId } = render(
+      <ConversationList
+        rows={rows}
+        hrefFor={() => null}
+        resend={resend}
+        mine={false}
+        matches={new Set([rows[1].id, rows[3].id])}
+        current={rows[3].id}
+      />,
+    );
+    expect(getAllByTestId("conv-row").map((r) => r.getAttribute("data-match"))).toEqual([null, "match", null, "current"]);
+  });
+});
+
+describe("ConversationList stable scroll", () => {
+  function geometry() {
+    const rect = (top: number, h: number): DOMRect =>
+      ({ top, bottom: top + h, left: 0, right: 300, width: 300, height: h, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const tid = this.getAttribute("data-testid");
+      if (tid === "conv-scroll") return rect(0, 600);
+      const sc = this.closest<HTMLElement>('[data-testid="conv-scroll"]');
+      if (tid === "conv-row" && sc) {
+        const idx = Array.from(sc.querySelectorAll('[data-testid="conv-row"]')).indexOf(this);
+        return rect(idx * 100 - sc.scrollTop, 100);
+      }
+      return rect(0, 0);
+    });
+  }
+
+  it("prepending older rows keeps the first visible row where it was", () => {
+    geometry();
+    const all = mkRows(90);
+    const { getByTestId, rerender } = render(list(all.slice(30)));
+    const sc = getByTestId("conv-scroll");
+    // Row index 25 of the 60 held rows is at the top of the scroller.
+    sc.scrollTop = 2500;
+    fireEvent.scroll(sc);
+    rerender(list(all));
+    // That row is now index 55: its top must again be at the scroller top.
+    expect(sc.scrollTop).toBe(5500);
+  });
+
+  it("rows appended at the end do not move the scroll position", () => {
+    geometry();
+    const all = mkRows(70);
+    const { getByTestId, rerender } = render(list(all.slice(0, 60)));
+    const sc = getByTestId("conv-scroll");
+    sc.scrollTop = 2500;
+    fireEvent.scroll(sc);
+    rerender(list(all));
+    expect(sc.scrollTop).toBe(2500);
+  });
+});

@@ -41,6 +41,10 @@ export interface TermShellProps {
   termId: string;
   harness: string;
   sid?: string;
+  /** BINDFIX: `sid` is the server's cwd guess, not a verified binding. */
+  presumed?: boolean;
+  /** BINDFIX: the terminal's own cwd (the rail's project source when nothing is verified). */
+  cwd?: string;
   header?: ReactNode;
   /** The pane. */
   children: ReactNode;
@@ -90,17 +94,12 @@ function Chips({ chips }: { chips: Chip[] | undefined }): ReactElement | null {
   );
 }
 
-function BadgeSpan({ n }: { n: number | undefined }): ReactElement | null {
+function BadgeSpan({ n, inline = false }: { n: number | undefined; inline?: boolean }): ReactElement | null {
   return n !== undefined && n > 0 ? (
-    <span className="kb-termshell__badge" aria-label={`${n} pending`}>
+    <span className={inline ? "kb-termshell__badge kb-termshell__badge--inline" : "kb-termshell__badge"} aria-label={`${n} pending`}>
       {n}
     </span>
   ) : null;
-}
-
-/** Calls the tab's own badge hook: one component per tab, so the hook order is stable. */
-function LiveBadge({ use }: { use: () => number | undefined }): ReactElement | null {
-  return <BadgeSpan n={use()} />;
 }
 
 /** VIS2: one glyph per rail tab (the whole map lives here; unknown ids never occur, RailTabId is closed). */
@@ -117,17 +116,58 @@ const TAB_ICON: Record<RailTabId, (p: { "aria-hidden": true }) => ReactElement> 
 /**
  * Icon for every tab; only the selected one also shows its label, so all seven
  * fit the 280-340 px rail with no sideways scroll. The others keep their name
- * through aria-label/title on the button. The badge overlays the icon.
+ * through aria-label/title on the button. An unselected tab's badge overlays the
+ * icon corner; the selected tab's badge sits in flow after its label.
  */
-function tabLabel(t: RailTab, selected: boolean): ReactNode {
+function tabLabel(t: RailTab, selected: boolean, n: number | undefined): ReactNode {
   return (
     <>
       <span className="kb-termshell__tab-icon">
         {TAB_ICON[t.id]({ "aria-hidden": true })}
-        {t.useBadge ? <LiveBadge use={t.useBadge} /> : <BadgeSpan n={t.badge} />}
+        {selected ? null : <BadgeSpan n={n} />}
       </span>
       {selected ? <span className="kb-termshell__tab-label">{t.label}</span> : null}
+      {selected ? <BadgeSpan n={n} inline /> : null}
     </>
+  );
+}
+
+const NO_BADGE = (): number | undefined => undefined;
+
+/** One tab button. Its own component so the tab's badge hook runs in a stable order, and the name and the badge share one count. */
+function TabButton({
+  t,
+  on,
+  idBase,
+  register,
+  onSelect,
+}: {
+  t: RailTab;
+  on: boolean;
+  idBase: string;
+  register: (el: HTMLButtonElement | null) => void;
+  onSelect: (id: RailTabId) => void;
+}): ReactElement {
+  const live = (t.useBadge ?? NO_BADGE)();
+  const n = t.useBadge ? live : t.badge;
+  const pending = n !== undefined && n > 0;
+  return (
+    <button
+      type="button"
+      role="tab"
+      id={`${idBase}-tab-${t.id}`}
+      aria-selected={on}
+      aria-controls={`${idBase}-panel`}
+      tabIndex={on ? 0 : -1}
+      className="kb-termshell__tab"
+      aria-label={pending ? `${t.label}, ${n} pending` : on ? undefined : t.label}
+      title={t.label}
+      data-testid={`term-tab-${t.id}`}
+      ref={register}
+      onClick={() => onSelect(t.id)}
+    >
+      {tabLabel(t, on, n)}
+    </button>
   );
 }
 
@@ -176,26 +216,17 @@ function TabSet({
         {tabs.map((t) => {
           const on = t.id === current?.id;
           return (
-            <button
+            <TabButton
               key={t.id}
-              type="button"
-              role="tab"
-              id={`${idBase}-tab-${t.id}`}
-              aria-selected={on}
-              aria-controls={`${idBase}-panel`}
-              tabIndex={on ? 0 : -1}
-              className="kb-termshell__tab"
-              aria-label={on ? undefined : t.label}
-              title={t.label}
-              data-testid={`term-tab-${t.id}`}
-              ref={(el) => {
+              t={t}
+              on={on}
+              idBase={idBase}
+              onSelect={onSelect}
+              register={(el) => {
                 if (el) refs.current.set(t.id, el);
                 else refs.current.delete(t.id);
               }}
-              onClick={() => onSelect(t.id)}
-            >
-              {tabLabel(t, on)}
-            </button>
+            />
           );
         })}
       </div>
@@ -227,8 +258,8 @@ export function TermShell(props: TermShellProps): ReactElement {
     write(RAIL_TAB_KEY, id);
   }, []);
   const railCtx = useMemo<TermRailContextValue>(
-    () => ({ termId: props.termId, harness: props.harness, sid: props.sid, selectTab }),
-    [props.termId, props.harness, props.sid, selectTab],
+    () => ({ termId: props.termId, harness: props.harness, sid: props.sid, presumed: props.presumed, cwd: props.cwd, selectTab }),
+    [props.termId, props.harness, props.sid, props.presumed, props.cwd, selectTab],
   );
   const toggleRail = useCallback(() => {
     setOpen((o) => {

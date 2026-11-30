@@ -155,7 +155,7 @@ describe("KnowledgeRail lanes", () => {
     mount("sid-1");
     const s = await screen.findByTestId("kn-state-injected-not-captured");
     expect(s.textContent).toContain("Not captured yet");
-    expect(s.textContent).toContain("Appears after the next capture");
+    expect(s.textContent).toContain("Appears after the first capture");
   });
 
   it("a failing lane errors alone and Retry recovers only it", async () => {

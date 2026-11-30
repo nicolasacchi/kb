@@ -144,7 +144,7 @@ for (const vp of [
       const strip = await page.locator(".kb-termshell__tabs").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
       expect(strip.sw, "the strip does not scroll").toBeLessThanOrEqual(strip.cw);
       // Icon-only tabs keep their name; the selected one shows its label.
-      await expect(page.locator(id("term-tab-board"))).toHaveAttribute("aria-label", "Board");
+      await expect(page.locator(id("term-tab-board"))).toHaveAttribute("aria-label", /^Board(, \d+ pending)?$/);
       await expect(page.locator(id("term-tab-now"))).toContainText("Now");
     });
 

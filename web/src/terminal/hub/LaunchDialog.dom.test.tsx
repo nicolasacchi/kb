@@ -25,6 +25,7 @@ let sessionRows: Record<string, unknown>[];
 let resumeRows: Record<string, unknown>[];
 let details: Record<string, { status: number; body: unknown } | "throw">;
 let termRows: { cwd: string }[];
+let limitFields: Record<string, number>;
 
 const srow = (p: Record<string, unknown> = {}) => ({
   id: "i",
@@ -53,6 +54,7 @@ beforeEach(() => {
   resumeRows = [];
   details = {};
   termRows = [];
+  limitFields = {};
   localStorage.clear();
   vi.stubGlobal(
     "fetch",
@@ -63,7 +65,7 @@ beforeEach(() => {
       const json = (status: number, body: unknown) =>
         new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
       if (method === "POST") return json(launchReply.status, launchReply.body);
-      if (url.startsWith("/api/terms")) return json(200, { terms: termRows });
+      if (url.startsWith("/api/terms")) return json(200, { terms: termRows, ...limitFields });
       const m = /^\/api\/sessions\/([^/?]+)$/.exec(url);
       if (m) {
         const d = details[decodeURIComponent(m[1])];
@@ -726,5 +728,43 @@ describe("HUBPROMPT: the optional first prompt", () => {
     confirm();
     await waitFor(() => expect(err).toHaveBeenCalled());
     expect(JSON.stringify([err.mock.calls, log.mock.calls, warn.mock.calls])).not.toContain("echo hi");
+  });
+});
+
+describe("MAXTERMS cap", () => {
+  const toConfirm = async () => {
+    type("/srv/proj");
+    review();
+    await screen.findByTestId("launch-confirm-view");
+  };
+  it("at the cap Launch is disabled with a caption", async () => {
+    limitFields = { max_terms: 2, live_count: 2 };
+    mount();
+    await waitFor(() => expect(screen.queryByTestId("launch-cwd")).toBeTruthy());
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await toConfirm();
+    expect((screen.getByTestId("launch-confirm") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("launch-cap-note").textContent).toContain("end one");
+  });
+  it("below the cap Launch stays enabled", async () => {
+    limitFields = { max_terms: 3, live_count: 1 };
+    mount();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await toConfirm();
+    expect((screen.getByTestId("launch-confirm") as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByTestId("launch-cap-note").textContent).toBe("1 of 3 terminals");
+  });
+  it("absent fields leave Launch enabled and show nothing", async () => {
+    mount();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await toConfirm();
+    expect((screen.getByTestId("launch-confirm") as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByTestId("launch-cap-note")).toBeNull();
   });
 });

@@ -155,9 +155,10 @@
   border-color: var(--accent-bor);
 }
 
-.kb-cmdp__badge--unv {
+.kb-cmdp__prov {
+  flex: none;
   color: var(--warn);
-  border-color: var(--warn);
+  font-size: var(--fs-xs);
 }
 
 .kb-cmdp__desc {
