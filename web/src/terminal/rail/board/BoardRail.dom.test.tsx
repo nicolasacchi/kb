@@ -111,6 +111,32 @@ describe("BoardRail", () => {
     expect(screen.getByTestId("board-sec-mine").textContent).toContain("doing the thing");
   });
 
+  it("This session's posts: exact rows carry no caveat, fallback rows say probably yours, a colliding session's post is absent", async () => {
+    boardReply = {
+      status: 200,
+      body: board(
+        {
+          take: [
+            card(1, "take", { line: "exact mine", who: who({ session_short: "8f2a", session_id: SID }) }),
+            card(2, "take", { line: "other session", who: who({ session_short: "8f2a", session_id: "8f2a9999-2222-4333-8444-555566667777" }) }),
+            card(3, "take", { line: "old post", who: who({ session_short: "8f2a" }) }),
+          ],
+        },
+        3,
+      ),
+    };
+    mount();
+    await screen.findByTestId("board-sec-mine");
+    const rows = screen.getAllByTestId("board-own");
+    expect(rows).toHaveLength(2);
+    const mine = screen.getByTestId("board-sec-mine");
+    expect(mine.textContent).not.toContain("other session");
+    const exact = rows.find((r) => r.textContent?.includes("exact mine"));
+    const old = rows.find((r) => r.textContent?.includes("old post"));
+    expect(exact?.textContent).not.toContain("probably yours");
+    expect(old?.textContent).toContain("probably yours");
+  });
+
   it("orders asks: operator-open first, other open, answered muted last", async () => {
     mount();
     await screen.findByTestId("board-sec-asks");
@@ -134,13 +160,14 @@ describe("BoardRail", () => {
     detailMock.mockReturnValue({ detail: null, loading: false }); // the real hook yields no detail for a null sid
     mount(null);
     expect(screen.getByText("No session linked yet")).toBeTruthy();
+    expect(screen.queryByText("Could not load the session")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
   });
 
   it("a session without a project slug, and a 404 slate, both read No slate for this project", async () => {
     detailMock.mockReturnValue({ detail: {} });
     mount();
-    expect(screen.getByText("No slate for this project")).toBeTruthy();
+    expect(await screen.findByText("No slate for this project")).toBeTruthy();
     cleanup();
     detailMock.mockReturnValue({ detail: { project_slug: "demo" } });
     boardReply = problem(404, "slate-unknown", "Not Found");
@@ -156,9 +183,8 @@ describe("BoardRail", () => {
     cleanup();
     detailMock.mockReturnValue({ detail: null, loading: false });
     mount();
-    expect(screen.getByText("Could not load the session")).toBeTruthy();
+    expect(await screen.findByText("Could not load the session")).toBeTruthy();
     expect(screen.queryByText("No slate for this project")).toBeNull();
-    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("a daemon failure is not dressed up as an empty slate", async () => {

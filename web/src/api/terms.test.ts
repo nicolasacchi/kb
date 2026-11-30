@@ -3,6 +3,8 @@ import {
   killTerm,
   launchTerm,
   listTerms,
+  listTermsEnvelope,
+  getTermsLimit,
   mintTicket,
   TERMINAL_INTENT_HEADER,
   TERMINAL_INTENT_VALUE,
@@ -113,6 +115,32 @@ describe("terms API", () => {
     expect(rows).toEqual([{ id: "t1" }]);
     expect(calls[0].url).toBe("/api/terms");
     expect(calls[0].init?.method).toBeUndefined();
+  });
+
+  it("listTermsEnvelope keeps the limit only when both fields are valid", async () => {
+    mockFetch(() => jsonResponse(200, { terms: [], max_terms: 8, live_count: 3 }));
+    expect((await listTermsEnvelope()).limit).toEqual({ max: 8, live: 3 });
+    mockFetch(() => jsonResponse(200, { terms: [], max_terms: 0, live_count: 0 }));
+    expect((await listTermsEnvelope()).limit).toEqual({ max: 0, live: 0 });
+    for (const body of [
+      { terms: [] },
+      { terms: [], max_terms: 8 },
+      { terms: [], max_terms: "8", live_count: 1 },
+      { terms: [], max_terms: 8, live_count: -1 },
+      { terms: [], max_terms: 1.5, live_count: 1 },
+    ]) {
+      mockFetch(() => jsonResponse(200, body));
+      expect((await listTermsEnvelope()).limit).toBeNull();
+    }
+  });
+
+  it("listTerms still returns the array and publishes the limit", async () => {
+    mockFetch(() => jsonResponse(200, { terms: [{ id: "t1" }], max_terms: 4, live_count: 1 }));
+    expect(await listTerms()).toEqual([{ id: "t1" }]);
+    expect(getTermsLimit()).toEqual({ max: 4, live: 1 });
+    mockFetch(() => jsonResponse(200, { terms: [] }));
+    await listTerms();
+    expect(getTermsLimit()).toBeNull();
   });
 
   it("listTerms sends the intent header (a same-origin GET has no Origin, so intent is what the GET gate admits)", async () => {

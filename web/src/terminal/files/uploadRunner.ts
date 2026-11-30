@@ -8,7 +8,9 @@ import type { QueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import { toast } from "../../lib/toast";
 import { displayName } from "./displayName";
+import { DriveError } from "../phone/driveApi";
 import { fileRefusal, uploadFile, uploadMessage, type UploadTransport } from "./filesApi";
+import { KEPT_KEY } from "./keptApi";
 import { addRecent } from "./recentStore";
 import * as Q from "./uploadQueue";
 
@@ -43,6 +45,11 @@ export function setUploadTransport(t: UploadTransport | undefined): void {
   transportOverride = t;
 }
 
+/** The transport override in force (a test seam), or undefined for the real one. */
+export function currentUploadTransport(): UploadTransport | undefined {
+  return transportOverride;
+}
+
 export function resetUploads(): void {
   for (const e of entries.values()) for (const a of e.abort.values()) a.abort();
   entries.clear();
@@ -74,13 +81,14 @@ async function pump(termId: string, qc: QueryClient): Promise<void> {
         set(termId, wasCancelled ? Q.landed(entry(termId).state, item.id, res) : Q.succeed(entry(termId).state, item.id, res));
         addRecent(termId, res);
         void qc.invalidateQueries({ queryKey: ["term", "files", termId, "up"] });
+        if (res.kb.status === "stored") void qc.invalidateQueries({ queryKey: KEPT_KEY });
       } catch (err) {
         const cur = entry(termId).state.items.find((i) => i.id === item.id);
         if (cur?.status === "cancelled" || (err instanceof DOMException && err.name === "AbortError")) {
           set(termId, Q.cancel(entry(termId).state, item.id));
         } else {
           const msg = uploadMessage(err);
-          set(termId, Q.fail(entry(termId).state, item.id, msg));
+          set(termId, Q.fail(entry(termId).state, item.id, msg, err instanceof DriveError ? err.status : null));
           toast.err(`${displayName(item.file.name)}: ${msg}`);
         }
       } finally {

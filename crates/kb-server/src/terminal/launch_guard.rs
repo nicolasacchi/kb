@@ -55,6 +55,18 @@ pub(crate) fn count_live(items: &[TermItem]) -> u64 {
         .count() as u64
 }
 
+/// The one comparison a launch is refused on: `live >= cap` (so `cap == 0`
+/// is always at the cap).
+pub(crate) fn at_cap(live: u64, cap: u64) -> bool {
+    live >= cap
+}
+
+/// `(live, cap)` as the list route reports them: the live count is the very
+/// [`count_live`] the launch handler compares against `cap` with [`at_cap`].
+pub(crate) fn cap_facts(items: &[TermItem], cap: u64) -> (u64, u64) {
+    (count_live(items), cap)
+}
+
 /// How a launch attempt ended, as the audit line names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -179,6 +191,18 @@ mod tests {
         ];
         assert_eq!(count_live(&rows), 2);
         assert_eq!(count_live(&[]), 0);
+    }
+
+    #[test]
+    fn cap_facts_and_at_cap_agree_with_count_live() {
+        let rows = vec![
+            item(serde_json::json!({"id":"a1","pane_pid":1})),
+            item(serde_json::json!({"id":"c1","pane_pid":3,"pane_dead":true})),
+        ];
+        assert_eq!(cap_facts(&rows, 3), (1, 3));
+        assert!(!at_cap(1, 3));
+        assert!(at_cap(1, 1));
+        assert!(at_cap(0, 0));
     }
 
     #[test]

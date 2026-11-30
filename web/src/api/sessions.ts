@@ -639,6 +639,30 @@ export async function fetchConversation(
   return { kind: "ok", kb: body.kb ?? "", conversation: body.conversation };
 }
 
+// CONVPAGE — one explicit window of the same projection: rows with `n >= from`,
+// at most `limit` of them (the server clamps 1..200). No `conv_gen`: a page
+// request always wants rows. The answer's `next_cursor` is the first row after
+// the window (forward paging); a 404 resolves to `{ kind: "none" }`.
+export async function fetchConversationPage(
+  sessionId: string,
+  opts: { from: number; limit: number; signal?: AbortSignal },
+): Promise<ConversationResult> {
+  const params = new URLSearchParams({
+    fields: "conversation",
+    conv_from: String(opts.from),
+    conv_limit: String(opts.limit),
+  });
+  const r = await fetch(
+    `${currentDaemonBase()}/api/sessions/${encodeURIComponent(sessionId)}/view?${params.toString()}`,
+    { headers: { Accept: "application/json" }, signal: opts.signal },
+  );
+  if (r.status === 404) return { kind: "none" };
+  if (!r.ok) throw new Error(`conversation page fetch failed: ${r.status}`);
+  const body = (await r.json()) as Partial<SessionViewResponse>;
+  if (!body.conversation) return { kind: "none" };
+  return { kind: "ok", kb: body.kb ?? "", conversation: body.conversation };
+}
+
 // W3.C/P5 — lane B of the two-lane sessions search: semantic "has this been
 // done?" over the R1 digests, scoped to the current project when given.
 export async function fetchSessionRecollect(

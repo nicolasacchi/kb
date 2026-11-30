@@ -224,4 +224,14 @@ describe("useNowBadge", () => {
     const unbound = renderHook(() => useNowBadge(), { wrapper: wrap(undefined) });
     expect(unbound.result.current).toBeUndefined();
   });
+
+  it("BINDFIX: a presumed session never earns a badge, even while blocked", () => {
+    live.rows = [liveRow({ blocked: true })];
+    const guess = ({ children }: { children: ReactNode }) => (
+      <MemoryRouter>
+        <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: SID, presumed: true }}>{children}</TermRailContext.Provider>
+      </MemoryRouter>
+    );
+    expect(renderHook(() => useNowBadge(), { wrapper: guess }).result.current).toBeUndefined();
+  });
 });

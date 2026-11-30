@@ -51,7 +51,10 @@ export interface TermHeaderProps {
   children?: ReactNode;
 }
 
-/** The bar must grow this much past its fold width before the verbs come back (no flapping). */
+/**
+ * Floor of the hysteresis: the bar must grow at least this much past its fold width
+ * before the verbs come back, even when their measured width is unknown (0).
+ */
 export const UNFOLD_MARGIN_PX = 48;
 
 /**
@@ -69,10 +72,29 @@ export function chipsTruncated(bar: Element): boolean {
   return false;
 }
 
-/** Fold decision, pure: fold on truncation; unfold only once the bar is UNFOLD_MARGIN_PX wider than at fold time. */
-export function nextFolded(folded: boolean, truncated: boolean, width: number, foldWidth: number): boolean {
+/**
+ * Fold decision, pure: fold on truncation; unfold only once the bar has room for what
+ * it had at fold time PLUS the folded verbs (`verbsWidth`, measured before folding),
+ * never by less than UNFOLD_MARGIN_PX. Anything smaller would put the verbs back and
+ * re-truncate the chips.
+ */
+export function nextFolded(
+  folded: boolean,
+  truncated: boolean,
+  width: number,
+  foldWidth: number,
+  verbsWidth = 0,
+): boolean {
   if (!folded) return truncated;
-  return width >= foldWidth + UNFOLD_MARGIN_PX ? false : true;
+  return width >= foldWidth + Math.max(verbsWidth, UNFOLD_MARGIN_PX) ? false : true;
+}
+
+/** The width the in-bar verbs take: their boxes plus one flex gap each. Layout-neutral read. */
+export function verbsWidthOf(bar: Element, verbs: Element | null): number {
+  if (!verbs) return 0;
+  const gap = parseFloat(getComputedStyle(bar).columnGap);
+  const g = Number.isFinite(gap) ? gap : 0;
+  return Array.from(verbs.children).reduce((sum, el) => sum + ((el as HTMLElement).offsetWidth || 0) + g, 0);
 }
 
 function StateDot({ phase, compact }: { phase: HeaderPhase; compact: boolean }) {
@@ -93,25 +115,43 @@ export function TermHeader(props: TermHeaderProps) {
   const { harness, project, phase, caption, progTitle, chips, actions, extra, more, foldable, compact, children } = props;
   const barRef = useRef<HTMLDivElement | null>(null);
   const moreRef = useRef<HTMLDetailsElement | null>(null);
-  const [folded, setFolded] = useState(false);
+  const verbsRef = useRef<HTMLSpanElement | null>(null);
+  const [folded, setFoldedState] = useState(false);
+  // The measure callback reads these refs (never a setState updater): the width the bar
+  // had when it folded, the width the verbs need, and the current fold state.
+  const foldedRef = useRef(false);
   const foldWidth = useRef(0);
+  const verbsWidth = useRef(0);
+  const measureRef = useRef<() => void>(() => {});
   const canFold = !compact && !!more && !!foldable;
   useEffect(() => {
     const bar = barRef.current;
     if (!canFold || !bar || typeof ResizeObserver === "undefined") return;
     const measure = () => {
-      setFolded((cur) => {
-        const w = bar.clientWidth;
-        const next = nextFolded(cur, chipsTruncated(bar), w, foldWidth.current);
-        if (next && !cur) foldWidth.current = w;
-        return next;
-      });
+      const cur = foldedRef.current;
+      const w = bar.clientWidth;
+      const verbs = cur ? verbsWidth.current : verbsWidthOf(bar, verbsRef.current);
+      const next = nextFolded(cur, cur ? false : chipsTruncated(bar), w, foldWidth.current, verbs);
+      if (next === cur) return;
+      if (next) {
+        foldWidth.current = w;
+        verbsWidth.current = verbs;
+      }
+      foldedRef.current = next;
+      setFoldedState(next);
     };
+    measureRef.current = measure;
     const ro = new ResizeObserver(measure);
     ro.observe(bar);
     measure();
     return () => ro.disconnect();
   }, [canFold, chips]);
+  // After an unfold the verbs are back in the bar: measure again (a ResizeObserver does
+  // not fire when the bar's own width did not change), so a re-truncated chip row folds
+  // again at once instead of staying cut off.
+  useEffect(() => {
+    if (!folded) measureRef.current();
+  }, [folded]);
   const inMenu = canFold && folded;
   const actionsEl = actions ? (
     <div className="kb-term__actions" data-testid="kb-term-actions">
@@ -191,7 +231,13 @@ export function TermHeader(props: TermHeaderProps) {
         </details>
       ) : null}
       {actionsEl}
-      {inMenu ? null : foldable?.("bar")}
+      {inMenu || !foldable ? null : (
+        // display: contents keeps the verbs flex items of the bar (layout-neutral); the wrapper
+        // only lets the header measure what the verbs take before it folds them.
+        <span ref={verbsRef} style={{ display: "contents" }}>
+          {foldable("bar")}
+        </span>
+      )}
       {children}
     </div>
   );

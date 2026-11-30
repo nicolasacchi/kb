@@ -135,6 +135,8 @@ export type SlateWho = {
   user?: string;
   job_id?: string;
   tag: string;
+  /// The author's FULL session id when the post's provenance carries one (absent otherwise; never guessed).
+  session_id?: string;
 };
 
 // ── projection (kb-core) ─────────────────────────────────────────────────

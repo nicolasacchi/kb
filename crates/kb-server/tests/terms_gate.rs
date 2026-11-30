@@ -1809,6 +1809,9 @@ fn every_get_suffix() -> Vec<String> {
     v.push("/abcd1234/file?path=a.txt".to_string());
     // FXSAVE: the kept-original read takes the same `gate_read` gate.
     v.push("/abcd1234/kept/0123456789abcdef".to_string());
+    // FXKEPT: the kept-file list is a static route with the same gate.
+    v.push("/files/kept".to_string());
+    v.push("/files/kept?limit=5".to_string());
     v
 }
 

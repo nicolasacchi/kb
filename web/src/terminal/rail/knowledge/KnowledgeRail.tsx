@@ -10,6 +10,8 @@ import type { MemoryScope } from "../../../api/client";
 import { useTermRail } from "../context";
 import { LaneFrame, LaneState } from "./Lane";
 import { MemoryRow } from "./MemoryRow";
+import { useFlagStore, type FlagStore } from "./flagStore";
+import { RememberLane } from "./RememberLane";
 import {
   RESEARCH_CAP,
   fromRecall,
@@ -26,13 +28,14 @@ import {
   useKnowledgeSearch,
   useKnowledgeSimilar,
 } from "./useKnowledge";
+import { PresumedCaption } from "../../BindingChip";
 import "./knowledge.css";
 
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : "Request failed";
 }
 
-function InjectedLane({ sid }: { sid: string | undefined }): ReactElement {
+function InjectedLane({ sid, flags }: { sid: string | undefined; flags: FlagStore }): ReactElement {
   const qc = useQueryClient();
   const q = useKnowledgeRecalls(sid);
   let body: ReactElement;
@@ -53,7 +56,7 @@ function InjectedLane({ sid }: { sid: string | undefined }): ReactElement {
     body = (
       <ul className="kb-knowrail__list" role="list">
         {q.data.data.recalls.map((h, i) => (
-          <MemoryRow key={`${h.kb}/${h.id}/${i}`} row={fromRecall(h)} />
+          <MemoryRow key={`${h.kb}/${h.id}/${i}`} row={fromRecall(h)} flags={flags} />
         ))}
       </ul>
     );
@@ -64,7 +67,7 @@ function InjectedLane({ sid }: { sid: string | undefined }): ReactElement {
   );
 }
 
-function WrittenLane({ sid }: { sid: string | undefined }): ReactElement {
+function WrittenLane({ sid, flags }: { sid: string | undefined; flags: FlagStore }): ReactElement {
   const qc = useQueryClient();
   const q = useKnowledgeMemories(sid);
   let body: ReactElement;
@@ -86,7 +89,7 @@ function WrittenLane({ sid }: { sid: string | undefined }): ReactElement {
       <ul className="kb-knowrail__list" role="list">
         {q.data.data.memories.map((m) => {
           const row: MemoryRowData = { kb: m.kb, id: m.id, title: m.title, source_relative: m.source_relative };
-          return <MemoryRow key={`${m.kb}/${m.id}`} row={row} />;
+          return <MemoryRow key={`${m.kb}/${m.id}`} row={row} flags={flags} />;
         })}
       </ul>
     );
@@ -103,7 +106,7 @@ const SCOPES: ReadonlyArray<{ id: MemoryScope; label: string }> = [
   { id: "all", label: "All" },
 ];
 
-function SearchLane(): ReactElement {
+function SearchLane({ flags }: { flags: FlagStore }): ReactElement {
   const qc = useQueryClient();
   const [text, setText] = useState("");
   const [debounced, setDebounced] = useState("");
@@ -131,6 +134,7 @@ function SearchLane(): ReactElement {
         {q.data.hits.map((h) => (
           <MemoryRow
             key={`${h.kb}/${h.id}`}
+            flags={flags}
             row={{ kb: h.kb, id: h.id, title: h.title, source_relative: h.source_relative, summary: h.summary }}
           />
         ))}
@@ -292,12 +296,15 @@ function ResearchLane({ sid }: { sid: string | undefined }): ReactElement {
 }
 
 export function KnowledgeRail(): ReactElement {
-  const { sid } = useTermRail();
+  const { sid, presumed } = useTermRail();
+  const flags = useFlagStore();
   return (
     <div className="kb-knowrail" data-testid="knowledge-rail">
-      <InjectedLane sid={sid} />
-      <WrittenLane sid={sid} />
-      <SearchLane />
+      {presumed ? <PresumedCaption className="kb-knowrail__fresh" /> : null}
+      <InjectedLane sid={sid} flags={flags} />
+      <WrittenLane sid={sid} flags={flags} />
+      <SearchLane flags={flags} />
+      <RememberLane sid={sid} />
       <SimilarLane sid={sid} />
       <ResearchLane sid={sid} />
     </div>
