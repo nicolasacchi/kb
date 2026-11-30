@@ -617,3 +617,97 @@ describe("KeyBar over the direct-typing WS path (PHIN2)", () => {
     expect(drive[0].json?.enter).toBeUndefined();
   });
 });
+
+// PHINPREF - Shift+Enter and the navigation keys: direct-mode raw WS bytes only.
+describe("KeyBar PHINPREF direct-only keys", () => {
+  function directBar(over: Partial<DirectInput> = {}, drive: Drive = mkDrive()) {
+    const send = vi.fn((_d: string) => true);
+    const line = createDirectLine();
+    line.configure(drive.harness, drive.confirm);
+    const direct: DirectInput = {
+      send,
+      mods: createStickyMods(),
+      appCursor: () => false,
+      harness: drive.harness,
+      confirm: drive.confirm,
+      line,
+      ...over,
+    };
+    m = mount(
+      wrap(
+        <DirectInputContext.Provider value={direct}>
+          <KeyBar drive={drive} onCaption={vi.fn()} onTyped={vi.fn()} />
+        </DirectInputContext.Provider>,
+      ),
+    );
+    return { direct, send };
+  }
+  const tap = (name: string) => press(byId(m!.host, `kb-drive-key-${name}`));
+
+  it("Shift+Enter sends the CSI-u bytes once, with no REST call and the mirror untouched", async () => {
+    const { send, direct } = directBar();
+    direct.line.feed("hello");
+    const btn = byId(m!.host, "kb-drive-key-shift-enter");
+    expect(btn.getAttribute("aria-label")).toBe("New line without sending");
+    expect(btn.textContent).toBe("S-Enter");
+    const ev = tap("shift-enter");
+    await settle();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(send.mock.calls.map((c) => c[0])).toEqual(["\x1b[13;2u"]);
+    expect(rig.calls).toHaveLength(0);
+    expect(direct.line.text()).toBe("hello");
+  });
+
+  it("an armed Ctrl is consumed and Shift+Enter goes plain", () => {
+    const { send, direct } = directBar();
+    press(byId(m!.host, "kb-drive-key-ctrl"));
+    tap("shift-enter");
+    expect(direct.mods.getState()).toBe("off");
+    expect(send.mock.calls.map((c) => c[0])).toEqual(["\x1b[13;2u"]);
+  });
+
+  it("a typed /bg, then Shift+Enter, then Enter still asks the confirm", async () => {
+    const confirm = vi.fn(async () => false);
+    const { send, direct } = directBar({}, mkDrive({ harness: "claude", confirm }));
+    direct.line.feed("/bg");
+    tap("shift-enter");
+    send.mockClear();
+    tap("Enter");
+    await settle();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("a refused send shows the failed toast", async () => {
+    const err = vi.spyOn(toast, "err");
+    directBar({ send: vi.fn(() => false) });
+    tap("shift-enter");
+    await settle();
+    expect(err).toHaveBeenCalled();
+  });
+
+  it("Home, End, PgUp, PgDn and Delete send their bytes; Home and End follow application mode", () => {
+    const a = directBar();
+    for (const n of ["Home", "End", "PgUp", "PgDn", "Delete"]) tap(`nav-${n}`);
+    expect(a.send.mock.calls.map((c) => c[0])).toEqual(["\x1b[H", "\x1b[F", "\x1b[5~", "\x1b[6~", "\x1b[3~"]);
+    expect(rig.calls).toHaveLength(0);
+    m?.unmount();
+    const b = directBar({ appCursor: () => true });
+    for (const n of ["Home", "End", "PgUp"]) tap(`nav-${n}`);
+    expect(b.send.mock.calls.map((c) => c[0])).toEqual(["\x1bOH", "\x1bOF", "\x1b[5~"]);
+  });
+
+  it("an armed Ctrl is consumed by a nav key, which goes plain", () => {
+    const { send, direct } = directBar();
+    press(byId(m!.host, "kb-drive-key-ctrl"));
+    tap("nav-Delete");
+    expect(direct.mods.getState()).toBe("off");
+    expect(send.mock.calls.map((c) => c[0])).toEqual(["\x1b[3~"]);
+  });
+
+  it("none of them exist without the direct context", () => {
+    bar(mkDrive());
+    expect(maybeById(m!.host, "kb-drive-key-shift-enter")).toBeNull();
+    for (const n of ["Home", "End", "PgUp", "PgDn", "Delete"]) expect(maybeById(m!.host, `kb-drive-key-nav-${n}`)).toBeNull();
+  });
+});
