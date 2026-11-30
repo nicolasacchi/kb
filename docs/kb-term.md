@@ -1094,9 +1094,19 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
     does the same (instantly) right before it measures, so the grid it fills is the
     grid that is on screen. Nothing scrolls on a re-render or a stream event;
     reduced motion turns the open animation off.
-- **Fonts.** The stream opens after the webfont loads (bounded at 1.5 s); a face
-  that arrives later makes the panel re-measure and refit. The stack ends in
-  system symbol faces before the generic family; no font files are added.
+- **Fonts.** The stream opens after the webfonts load, every face under the same
+  single 1500 ms bound; a face that arrives later makes the panel re-measure and
+  refit. The stack is JetBrains Mono (real 400, 700, 400 italic and 700 italic
+  latin faces), then **KB Terminal Symbols**, then system symbol faces before the
+  generic family. KB Terminal Symbols is two woff2 files with disjoint ranges, each
+  declared normal and italic across weights 100 to 900: box drawing and block
+  elements (U+2500-259F, taken from JetBrains Mono) and powerline (U+E0A0-E0A3 and
+  U+E0B0-E0D7, from the Nerd Fonts symbols font, rescaled to a 0.6 em advance).
+  Braille (U+2800-28FF) is not shipped: no source covers it, so it stays on system
+  fonts. Every face has the same 0.6 em advance, so the cell metrics did not
+  change (a build gate checks it). Side effect: any monospace text at weight 700
+  elsewhere in the SPA now uses the real bold face. See
+  [Terminal font assets](#terminal-font-assets).
 - **Fit to window.** A bar button. It measures the host at a 14 px reference font,
   clamps to the daemon's bounds (20 to 500 columns, 5 to 200 rows) and posts the
   existing `take-size` with the viewer id from the `hello` frame. It is only ever
@@ -1569,3 +1579,24 @@ Specific pins cited by this page:
   `config.rs::every_terminal_key_is_documented`.
 - The local mirror flags a truncated capture:
   `term_int_attach.rs::attach_t4_truncated_capture_is_flagged`.
+
+## Terminal font assets
+
+The terminal faces under `web/public/fonts/` are generated, never edited by hand.
+Only the `fonts-regen` workflow produces them: on a pull request, the label
+`fonts-print-hashes` prints the pinned archives' sha256 and contents without
+committing, and the label `regen-fonts` verifies every pin, builds the faces and
+commits them; after merge the same two modes run through `workflow_dispatch`. It
+runs on a hosted runner with SHA-pinned actions and fails closed on a missing or
+mismatched pin.
+
+- **Inputs.** `fonts.lock` pins each upstream archive by exact-version URL and
+  sha256 (JetBrains Mono and the Nerd Fonts symbols-only font); the Python
+  toolchain is pinned in `requirements-fonts.txt` and installed with
+  `--require-hashes`.
+- **Build.** `build-terminal-fonts.py` cuts the two KB Terminal Symbols files,
+  scales glyphs to the 0.6 em advance and records the metrics in
+  `terminal-metrics.json`, which a test checks against the committed faces.
+- **Licences.** JetBrains Mono is SIL OFL 1.1. The powerline glyphs come from the
+  Nerd Fonts symbols table under MIT. The licence texts are in
+  `web/public/fonts/licenses/`. No other Nerd Fonts glyph set is shipped.
