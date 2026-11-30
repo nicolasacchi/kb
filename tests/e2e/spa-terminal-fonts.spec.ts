@@ -83,3 +83,35 @@ test("the cell is unchanged across weights and styles (20 x W probe at 100px)", 
   expect(Math.abs(widths.box - base), JSON.stringify(widths)).toBeLessThan(0.005);
   expect(Math.abs(widths.boxBold - base), JSON.stringify(widths)).toBeLessThan(0.005);
 });
+
+// The faces actually paint (not tofu, not a synthesised slant or smear). The
+// golden is generated ONLY on CI (workflow_dispatch update_snapshots=true) and
+// compared tightly: the 2% default would hide the very difference under test.
+test("a probe block paints real bold, italic and symbol faces", async ({ page }) => {
+  await page.goto(`${BASE}/`);
+  await page.evaluate(async () => {
+    const family = '"JetBrains Mono", "KB Terminal Symbols", monospace';
+    for (const spec of ["400", "700", "italic 400", "italic 700"]) await document.fonts.load(`${spec} 24px "JetBrains Mono"`);
+    await document.fonts.load('24px "KB Terminal Symbols"', "─");
+    await document.fonts.load('24px "KB Terminal Symbols"', "");
+    const box = document.createElement("div");
+    box.setAttribute("data-testid", "font-probe");
+    box.style.cssText =
+      `position:fixed;left:8px;top:8px;z-index:99999;width:560px;padding:8px;background:#101114;color:#e6e6e6;` +
+      `font:400 24px/1.3 ${family};white-space:pre;font-synthesis:none;`;
+    const line = (css: string, text: string) => {
+      const d = document.createElement("div");
+      d.style.cssText = css;
+      d.textContent = text;
+      box.appendChild(d);
+    };
+    line("", "plain 400  Wm0123");
+    line("font-weight:700", "bold  700  Wm0123");
+    line("font-style:italic", "italic 400  Wm0123");
+    line("font-weight:700;font-style:italic", "bold italic  Wm0123");
+    line("", "┌─┬─┐ │█▓▒░ └─┴─┘");
+    line("", " main   ");
+    document.body.appendChild(box);
+  });
+  await expect(page.getByTestId("font-probe")).toHaveScreenshot("terminal-faces-probe.png", { maxDiffPixelRatio: 0.002 });
+});
