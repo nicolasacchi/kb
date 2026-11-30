@@ -269,7 +269,7 @@ fn single_section_for(text: &str, rel: &str) -> bool {
         return false;
     }
     let p = &rest[..(n - 3) / 2];
-    if &rest[(n - 3) / 2..] != format!(" b/{p}") {
+    if rest[(n - 3) / 2..] != format!(" b/{p}") {
         return false;
     }
     (p == rel || p.ends_with(&format!("/{rel}"))) && !files::denied(Path::new(p))

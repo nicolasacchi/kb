@@ -408,11 +408,14 @@ fn a_directory_replaced_by_a_regular_file_is_denied_with_no_body() {
 fn a_nested_deleted_directory_is_judged_on_everything_below_it() {
     let r = repo();
     commit_sec(&r);
+    // Only the innermost directory is gone: its parent still exists.
+    std::fs::remove_dir_all(r.root.join("deep/one/two")).unwrap();
+    assert_no_body(diff(&r.root, "deep/one/two"), "denied");
+    // A directory that still exists is not a file, however much it covers.
+    assert_no_body(diff(&r.root, "deep/one"), "not-a-file");
+    // Everything gone: the top directory is judged on the nested denied file.
     std::fs::remove_dir_all(r.root.join("deep")).unwrap();
     assert_no_body(diff(&r.root, "deep"), "denied");
-    assert_no_body(diff(&r.root, "deep/one"), "denied");
-    // A directory that contains the denied file deeper down.
-    assert_no_body(diff(&r.root, "deep/one/two"), "denied");
 }
 
 #[test]
@@ -421,25 +424,30 @@ fn a_deleted_directory_of_harmless_files_is_not_a_file() {
     commit_sec(&r);
     std::fs::remove_dir_all(r.root.join("plain")).unwrap();
     assert_no_body(diff(&r.root, "plain"), "not-a-file");
-    // Each file inside still diffs on its own.
+    // Each file inside still diffs on its own while its directory exists.
+    std::fs::create_dir_all(r.root.join("plain")).unwrap();
+    std::fs::write(r.root.join("plain/y.txt"), "yy\n").unwrap();
     let d = diff(&r.root, "plain/x.txt").unwrap();
     assert_eq!(d.state, FsDiffState::Diff);
     assert!(d.diff.unwrap().contains("-xx\n"));
 }
 
 #[test]
-fn a_deleted_single_file_inside_a_deleted_directory_still_diffs() {
+fn a_deleted_single_file_next_to_denied_siblings_still_diffs() {
     let r = repo();
     commit_sec(&r);
-    std::fs::remove_dir_all(r.root.join("sec")).unwrap();
+    std::fs::remove_file(r.root.join("sec/ok.txt")).unwrap();
     let d = diff(&r.root, "sec/ok.txt").unwrap();
     assert_eq!(d.state, FsDiffState::Diff);
     let text = d.diff.unwrap();
     assert!(text.contains("-okfiller\n"), "{text}");
     assert!(!text.contains("SECRET"), "{text}");
-    // The denied siblings stay refused by name.
+    // The denied siblings stay refused by name, tracked and present or not.
+    std::fs::remove_file(r.root.join("sec/.env")).unwrap();
     assert_no_body(diff(&r.root, "sec/.env"), "denied");
     assert_no_body(diff(&r.root, "sec/a.pem"), "denied");
+    // The still-present directory itself is not a file.
+    assert_no_body(diff(&r.root, "sec"), "not-a-file");
 }
 
 #[test]
