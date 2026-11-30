@@ -148,7 +148,8 @@ for (const phone of [false, true]) {
       expect(pastes).toHaveLength(1);
       expect(pastes[0].json).toEqual({ text: "second line one second line two" });
       expect(drive.filter((d) => d.op === "enter")).toHaveLength(0);
-      await expect(page.locator('[data-testid="queue-note"]')).toHaveText("Sent as one line (line breaks removed)");
+      // The in-row note lives with the tab; on the phone it went with the collapsed sheet (PHONEMIN).
+      if (!phone) await expect(page.locator('[data-testid="queue-note"]')).toHaveText("Sent as one line (line breaks removed)");
 
       if (phone) {
         const width = await page.evaluate(() => document.documentElement.scrollWidth);
