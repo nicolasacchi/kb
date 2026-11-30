@@ -13,7 +13,18 @@ import { DriveError, driveError, paste, url } from "../phone/driveApi";
 export const FILE_MAX_BYTES = 32 * 1024 * 1024;
 export const FILE_CAP_MESSAGE = "Over the 32 MiB per-file limit.";
 
-export type FilesRoot = "cwd" | "up";
+/** `browse:<n>` (BROWSEROOT) is the n-th operator-configured extra root; the browser only ever knows its index and basename label. */
+export type BrowseRoot = `browse:${number}`;
+export type FilesRoot = "cwd" | "up" | BrowseRoot;
+
+export const isBrowseRoot = (r: FilesRoot): r is BrowseRoot => r.startsWith("browse:");
+export const browseRoot = (index: number): BrowseRoot => `browse:${index}`;
+export const browseIndex = (r: BrowseRoot): number => Number(r.slice("browse:".length));
+
+/** The problem `type`s the extra-root states key on (the server's own URNs). */
+export const ERR_DENIED = "urn:kb:errors:terminal-denied";
+export const ERR_UNKNOWN_ROOT = "urn:kb:errors:terminal-unknown-root";
+export const ERR_RUNNER_TOO_OLD = "urn:kb:errors:terminal-runner-too-old";
 
 const INTENT = { [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE };
 

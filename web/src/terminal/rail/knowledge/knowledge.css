@@ -100,3 +100,45 @@
   opacity: 0.6;
   cursor: default;
 }
+
+/* KNOWACT — Remember composer + inline Flag form. Tokens only. */
+.kb-knowrail__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+.kb-knowrail__label {
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+.kb-knowrail__target {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.kb-knowrail__target[data-state="none"] {
+  color: var(--ink-mute);
+}
+.kb-knowrail__textarea {
+  resize: vertical;
+  min-height: 80px;
+  font-family: inherit;
+}
+.kb-knowrail__input:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.kb-knowrail__flagform {
+  padding-top: var(--pad-1);
+}
+@media (max-width: 860px) {
+  .kb-knowrail__btn,
+  .kb-knowrail__input {
+    min-height: 44px;
+  }
+  .kb-knowrail__input {
+    font-size: max(var(--fs-lg), 16px); /* iOS no-zoom floor for a focused field */
+  }
+}

@@ -110,6 +110,12 @@ pub enum RunnerError {
     NotAFile(String),
     /// A file read or listing named a place outside its root (FXLS).
     OutsideRoot(String),
+    /// A file read or listing named a browse root the request did not
+    /// carry (BROWSEROOT).
+    UnknownRoot(String),
+    /// A file read or listing named a path the hard deny list refuses:
+    /// dotenv files, private key material, a git object store (BROWSEROOT).
+    Denied(String),
 }
 
 impl RunnerError {
@@ -143,6 +149,8 @@ impl RunnerError {
             RunnerError::Internal(_) => "internal",
             RunnerError::NotAFile(_) => "not-a-file",
             RunnerError::OutsideRoot(_) => "outside-root",
+            RunnerError::UnknownRoot(_) => "unknown-root",
+            RunnerError::Denied(_) => "denied",
         }
     }
 
@@ -175,6 +183,8 @@ impl RunnerError {
             | RunnerError::Io(m)
             | RunnerError::NotAFile(m)
             | RunnerError::OutsideRoot(m)
+            | RunnerError::UnknownRoot(m)
+            | RunnerError::Denied(m)
             | RunnerError::Internal(m) => m.clone(),
         }
     }

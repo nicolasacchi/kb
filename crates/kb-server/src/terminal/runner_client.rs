@@ -189,12 +189,28 @@ impl UnixRunner {
         offset: u64,
         len: u64,
     ) -> Result<FsGetReply, RunnerError> {
+        self.fs_get_in(id, root, path, offset, len, &[]).await
+    }
+
+    /// [`fs_get`](Self::fs_get) with the operator's extra browse roots
+    /// (BROWSEROOT): `browse_roots` is what a `browse:<n>` root indexes
+    /// into, and is omitted from the wire when empty.
+    pub(crate) async fn fs_get_in(
+        &self,
+        id: &str,
+        root: &str,
+        path: &str,
+        offset: u64,
+        len: u64,
+        browse_roots: &[String],
+    ) -> Result<FsGetReply, RunnerError> {
         let req = RunnerRequest::FsGet {
             id: id.to_string(),
             root: root.to_string(),
             path: path.to_string(),
             offset,
             len,
+            browse_roots: browse_roots.to_vec(),
         };
         let line = serde_json::to_string(&req).map_err(|_| RunnerError::BadReply)?;
         let budget = op_budget(&req, self.timeout);
@@ -906,12 +922,14 @@ mod tests {
             path: "a.bin".to_string(),
             offset: 0,
             len: 1,
+            browse_roots: Vec::new(),
         };
         assert_eq!(op_budget(&get, base), Duration::from_secs(30));
         let ls = RunnerRequest::FsLs {
             id: "abcd1234".to_string(),
             root: "up".to_string(),
             path: String::new(),
+            browse_roots: Vec::new(),
         };
         assert_eq!(op_budget(&ls, base), Duration::from_secs(30));
         let diff = RunnerRequest::FsDiff {

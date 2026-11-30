@@ -6,9 +6,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TermRow } from "../../api/terms";
 import { DriveDock } from "./DriveDock";
+import { resetPhoneDirectPrefForTest } from "./phoneDirectPref";
 import type { ConfirmFn } from "./driveApi";
 import type { PhoneMeasure } from "./fitPhone";
-import { byId, click, maybeById, mount, rigFetch, settle, typeInto, type FetchRig, type Mounted } from "./driveTestkit";
+import { byId, click, maybeById, mount, press, rigFetch, settle, typeInto, type FetchRig, type Mounted } from "./driveTestkit";
 
 const confirmMock = vi.fn<ConfirmFn>(async () => true);
 vi.mock("../../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock }));
@@ -242,5 +243,58 @@ describe("DriveDock: the owner chip while not live", () => {
     dock(row({ grid_owner: "kb-term", cols: 120, rows: 40 } as Partial<TermRow>), () => MEASURE, { grid: GRID });
     expect(byId(m!.host, "kb-drive-grid-chip").getAttribute("data-owner")).toBe("web");
     expect(maybeById(m!.host, "kb-drive-release")).not.toBeNull();
+  });
+});
+
+describe("DriveDock PHINPREF: the in-terminal direct-typing switch", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetPhoneDirectPrefForTest();
+  });
+  afterEach(() => {
+    window.localStorage.clear();
+    resetPhoneDirectPrefForTest();
+  });
+  const toggle = (): HTMLElement => byId(m!.host, "kb-drive-direct-toggle");
+
+  it("flips its label and the pref, never moves focus, and prevents the pointerdown default", () => {
+    dock(row());
+    const ta = document.createElement("textarea");
+    document.body.appendChild(ta);
+    ta.focus();
+    expect(toggle().textContent).toBe("Type directly");
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    const ev = press(toggle());
+    expect(ev.defaultPrevented).toBe(true);
+    expect(toggle().textContent).toBe("Use composer");
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBe("1");
+    expect(document.activeElement).toBe(ta);
+    press(toggle());
+    expect(toggle().textContent).toBe("Type directly");
+    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBeNull();
+    ta.remove();
+  });
+
+  it("sits inline in the head row (a child of the row that holds Fit), never a row of its own", () => {
+    dock(row(), () => MEASURE, { grid: { cols: 120, rows: 40 } });
+    const head = byId(m!.host, "kb-drive-fit").parentElement!;
+    expect(head.classList.contains("kb-drive__head")).toBe(true);
+    expect(toggle().parentElement).toBe(head);
+    expect(m!.host.querySelector(".kb-drive__direct")).toBeNull();
+  });
+
+  it("keeps ONE accessible name whatever the state: constant label, aria-pressed carries the state", () => {
+    dock(row());
+    expect(toggle().getAttribute("aria-label")).toBe("Type directly");
+    press(toggle());
+    expect(toggle().getAttribute("aria-label")).toBe("Type directly");
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("is also shown in compact (full screen) mode", () => {
+    dock(row(), () => MEASURE, { compact: true });
+    expect(maybeById(m!.host, "kb-drive-fit")).toBeNull();
+    expect(maybeById(m!.host, "kb-drive-direct-toggle")).not.toBeNull();
   });
 });

@@ -410,11 +410,21 @@ still succeeds without it.
 | key | type | default | meaning |
 |---|---|---|---|
 | `kb` | string | unset (off) | Name of the `[kb.<name>]` corpus that receives the files. It must exist (a missing name is a hard config error) and its source directory must be a writable mount. |
+| `browse_roots` | array of absolute paths | `[]` (off) | Extra directories, on the machine that runs the runner, that the Files tab may browse and download from beside the terminal's launch directory. At most 8; each must be absolute, not `/`, with no `.` or `..` component, and unique after trailing slashes are dropped (any violation is a hard config error naming the key). Each entry is resolved with `realpath` by the runner when it is opened, and a root that no longer exists answers `not-found`. The Files tab shows a "Location" switcher only when the list is non-empty, and only the basename of an extra root is ever sent to the browser. Read-only: uploads still land in the upload area. |
 
 ```toml
 [terminal.files]
 kb = "files"
+browse_roots = ["/srv/shared/reports"]
 ```
+
+Whatever the roots, the runner never serves `.env` / `.env.*` files, private
+key material (`*.pem`, `*.key`, and `id_*` without `.pub` under a `.ssh`
+directory) or anything under a `.git/objects` directory, from any root,
+including the launch directory (a typed `denied` refusal; listings omit such
+entries and count them as skipped). The runner and the daemon deploy
+separately: a runner older than this key answers a browse request with a typed
+"update the runner" refusal and still serves the launch directory.
 
 Deploy notes for the files corpus: the `[kb.<name>]` source directory must
 be a **writable** mount (a read-only one makes every store answer `failed`),

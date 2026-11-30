@@ -259,10 +259,15 @@ pub enum RunnerRequest {
     FsLs {
         /// Session id.
         id: String,
-        /// `cwd` or `up`.
+        /// `cwd`, `up` or `browse:<n>`.
         root: String,
         /// Directory, relative to the root or absolute under it.
         path: String,
+        /// BROWSEROOT: the extra browse roots a `browse:<n>` root indexes
+        /// into; omitted when empty (a request without extra roots is
+        /// byte-identical to the pre-BROWSEROOT one).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        browse_roots: Vec<String>,
     },
     /// Read one chunk of a file of a session's working area (FXLS). The
     /// runner answers a header carrying [`FsGetData`] followed on the same
@@ -278,6 +283,9 @@ pub enum RunnerRequest {
         offset: u64,
         /// Bytes wanted (at most 8 MiB; clipped at end of file).
         len: u64,
+        /// BROWSEROOT: as on `FsLs`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        browse_roots: Vec<String>,
     },
     /// Unified diff of one file of the launch working directory against
     /// HEAD (CHGDIFF); the runner answers [`TermDiffAnswer`]. An older
@@ -389,6 +397,22 @@ pub struct TermLsAnswer {
     pub entries: Vec<FsEntry>,
     pub truncated: bool,
     pub skipped: u32,
+    // BROWSEROOT: the labels of the operator-configured extra browse roots
+    // (basename + index, never an absolute path). The runner does not send
+    // this; the relay fills it from config on every answer. Omitted when
+    // there are none, so the answer is byte-identical to the pre-BROWSEROOT one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub browse_roots: Option<Vec<BrowseRootLabel>>,
+}
+
+// One extra browse root as the browser sees it (BROWSEROOT): its index and
+// the basename of the configured path. Never the absolute path.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseRootLabel {
+    pub index: u32,
+    pub label: String,
 }
 
 /// The answer of `GET /api/terms/{id}/diff`: the runner's `fs_diff` data
@@ -613,6 +637,14 @@ mod tests {
             (
                 "req_fs_diff",
                 include_str!("../../../kb-term/tests/golden/req_fs_diff.json"),
+            ),
+            (
+                "req_fs_ls_browse",
+                include_str!("../../../kb-term/tests/golden/req_fs_ls_browse.json"),
+            ),
+            (
+                "req_fs_get_browse",
+                include_str!("../../../kb-term/tests/golden/req_fs_get_browse.json"),
             ),
             (
                 "req_typed",
