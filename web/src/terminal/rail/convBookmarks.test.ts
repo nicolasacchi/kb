@@ -48,9 +48,10 @@ afterEach(() => {
 });
 
 describe("turn id grammar", () => {
-  it("accepts t- plus twelve lowercase hex digits only", () => {
+  it("accepts t- plus one to twelve hex digits of either case, exactly what the server can emit", () => {
     expect(isTurnId(tid(1))).toBe(true);
-    for (const bad of ["t-ABCDEF012345", "t-12345", "t-0123456789abc", "x-0123456789ab", "", "t-0123456789ag", 12, null]) {
+    for (const ok of ["t-abc", "t-ABCDEF012345", "t-0123456789ab", "t-0", "t-12345"]) expect(isTurnId(ok)).toBe(true);
+    for (const bad of ["t-", "t-xyz", "t-0123456789abc", "T-abc", "t-abc\n", "x-0123456789ab", "", "t-0123456789ag", "t-ab c", " t-abc", 12, null]) {
       expect(isTurnId(bad)).toBe(false);
     }
   });
@@ -64,6 +65,13 @@ describe("the bookmark store", () => {
     expect(JSON.parse(store.getItem(`${BM_KEY_PREFIX}s1`) as string)).toEqual([tid(2), tid(1)]);
     expect(toggleBookmark("s1", tid(2))).toBe("removed");
     expect(readBookmarks("s1")).toEqual([tid(1)]);
+  });
+
+  it("toggles a short or uppercase server id like any other", () => {
+    expect(toggleBookmark("s1", "t-abc")).toBe("added");
+    expect(toggleBookmark("s1", "t-ABCDEF012345")).toBe("added");
+    expect(readBookmarks("s1")).toEqual(["t-abc", "t-ABCDEF012345"]);
+    expect(toggleBookmark("s1", "t-abc")).toBe("removed");
   });
 
   it("refuses an invalid id or an empty sid and writes nothing", () => {

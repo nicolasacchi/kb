@@ -135,6 +135,12 @@ for (const phone of [false, true]) {
 
       // Send the two-line prompt.
       await page.locator('[data-testid="queue-send"]').first().click();
+      if (phone) {
+        // REVFIX2: a successful Send drops the phone sheet to its grip (PHONEMIN); reopen it to read the result.
+        await expect(page.locator('[data-testid="term-sheet"]')).toHaveAttribute("data-open", "0");
+        await page.locator('[data-testid="term-sheet-handle"]').click();
+        await expect(page.locator('[data-testid="now-queue-body"]')).toBeVisible();
+      }
       await expect(page.locator('[data-testid="queue-done"] summary')).toHaveText("Done (1)");
       expect(await texts(page)).toEqual(["first prompt"]);
       const drive = stats.drive as { op: string; json: Record<string, unknown> | null }[];
@@ -142,7 +148,8 @@ for (const phone of [false, true]) {
       expect(pastes).toHaveLength(1);
       expect(pastes[0].json).toEqual({ text: "second line one second line two" });
       expect(drive.filter((d) => d.op === "enter")).toHaveLength(0);
-      await expect(page.locator('[data-testid="queue-note"]')).toHaveText("Sent as one line (line breaks removed)");
+      // The in-row note lives with the tab; on the phone it went with the collapsed sheet (PHONEMIN).
+      if (!phone) await expect(page.locator('[data-testid="queue-note"]')).toHaveText("Sent as one line (line breaks removed)");
 
       if (phone) {
         const width = await page.evaluate(() => document.documentElement.scrollWidth);

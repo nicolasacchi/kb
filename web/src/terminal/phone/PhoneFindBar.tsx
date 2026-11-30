@@ -46,6 +46,23 @@ export function PhoneFindBar({ term, onClose, restoreFocus }: PhoneFindBarProps)
   const hit = useRef<FindHit>(FIND_START);
   const termRef = useRef(term);
   termRef.current = term;
+  const root = useRef<HTMLDivElement | null>(null);
+
+  // A match selection must not outlive the bar's own focus: once focus lands anywhere else (the
+  // terminal, the direct-typing proxy) a Ctrl/Cmd+C would copy the match instead of sending ^C.
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent): void => {
+      const el = root.current;
+      if (el === null || (e.target instanceof Node && el.contains(e.target))) return;
+      try {
+        termRef.current.clearSelection?.();
+      } catch {
+        // a disposed terminal has no selection left to clear
+      }
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
 
   useEffect(() => {
     input.current?.focus();
@@ -118,7 +135,7 @@ export function PhoneFindBar({ term, onClose, restoreFocus }: PhoneFindBarProps)
   };
 
   return (
-    <div className="kb-term-phone__find" role="search" aria-label="Find in terminal" data-testid="kb-term-phone-findbar">
+    <div ref={root} className="kb-term-phone__find" role="search" aria-label="Find in terminal" data-testid="kb-term-phone-findbar">
       <input
         ref={input}
         type="text"

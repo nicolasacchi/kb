@@ -53,7 +53,7 @@ export function NowQueueSeam(): ReactElement {
 }
 
 function Queue({ project }: { project: string }): ReactElement {
-  const { termId, harness, sid, presumed } = useTermRail();
+  const { termId, harness, sid, presumed, onPasted } = useTermRail();
   const confirm = useConfirm();
   const phone = usePhonePanel();
   const { rows: live } = useLiveSessions();
@@ -106,7 +106,11 @@ function Queue({ project }: { project: string }): ReactElement {
         refetch: act.refetch,
       });
       if (r.kind === "error") setNote(r.detail);
-      else if (r.kind === "sent") setNote(!r.marked ? MARK_FAILED_CAPTION : r.flattened ? FLATTENED_CAPTION : PASTED_CAPTION);
+      else if (r.kind === "sent") {
+        setNote(!r.marked ? MARK_FAILED_CAPTION : r.flattened ? FLATTENED_CAPTION : PASTED_CAPTION);
+        // PHONEMIN: a successful paste collapses the phone sheet (absent on desktop).
+        onPasted?.();
+      }
     } finally {
       setBusy(false);
     }

@@ -14,7 +14,7 @@ import { flattenRef, openHref, rankLabel, rowTitle, type MemoryRowData } from ".
 const NEVER_CONFIRM = async (): Promise<boolean> => false;
 
 export function MemoryRow({ row, flags }: { row: MemoryRowData; flags?: FlagStore }): ReactElement {
-  const { termId, harness } = useTermRail();
+  const { termId, harness, onPasted } = useTermRail();
   const realConfirm = useConfirmOptional();
   const confirm = realConfirm ?? NEVER_CONFIRM;
   const [busy, setBusy] = useState(false);
@@ -71,7 +71,11 @@ export function MemoryRow({ row, flags }: { row: MemoryRowData; flags?: FlagStor
     try {
       // Paste only: `enter` is never true in this tab.
       const res = await sendText({ termId, harness, viewer: null, confirm }, flattenRef(row), { enter: false });
-      if (res.kind === "sent") toast.ok("Pasted without Enter");
+      if (res.kind === "sent") {
+        toast.ok("Pasted without Enter");
+        // PHONEMIN: a successful paste collapses the phone sheet (absent on desktop).
+        onPasted?.();
+      }
       // An operator cancel is silent; a missing confirm host is not.
       else if (res.kind === "declined" && !realConfirm) toast.err("Paste needs a confirmation that is unavailable here");
     } catch (e) {

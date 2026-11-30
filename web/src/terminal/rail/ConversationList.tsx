@@ -28,6 +28,7 @@ import { tryWriteClipboardText } from "../clipboard";
 import { ResendActions } from "./resend/ResendActions";
 import type { ResendApi } from "./resend/useResend";
 import { WINDOW_THRESHOLD } from "./convPages";
+import { isTurnId } from "./convBookmarks";
 import { copyText, excerpt } from "./conversationRows";
 
 export type MatchMark = "current" | "match" | undefined;
@@ -102,7 +103,7 @@ function Row({ row, href, resend, mine, mark, bookmarks, windowedIndex, style, m
         <div className="kb-convrail__head">
           <span className="kb-convrail__n">#{row.n}</span>
           <span className="kb-convrail__tools">
-            {bookmarks ? (
+            {bookmarks && isTurnId(row.id) ? (
               <button
                 type="button"
                 className="kb-convrail__btn kb-convrail__iconbtn kb-convrail__star"
