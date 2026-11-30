@@ -1230,6 +1230,38 @@ live terminals a launch may leave running. Remember the gate is a convention
 for one machine, not a boundary: keep the tier off unless you trust every
 local process.
 
+### Redeploying the terminal tier
+
+The daemon, the host runner and the host `kb` CLI are three separate
+artifacts. When a release touches the terminal tier, update them in this order:
+
+1. **The daemon image** (your usual rebuild-and-swap of the kb container). New
+   routes and fields appear here first; the SPA is baked into the image.
+2. **The host runner**: re-run the `kb-term` installer with the new archive (see
+   [`kb-term-install.md`](kb-term-install.md)) and `systemctl --user restart
+   kb-termd.service`. Restart `kb-termd` only, never the `kb-term@*` holder
+   units.
+3. **The host `kb` CLI** (`kb` is what the harness hooks and the panes call, and
+   it must resolve on the runner's `PATH`). Redeploying the container never
+   updates it; `kb doctor --hooks` reports a CLI that is behind or ahead of the
+   daemon as `cli-skew`.
+
+A new daemon talking to an older runner does not break: a runner that predates
+an op or a request field answers with a typed refusal the SPA shows as "update the
+runner". Two cases exist today: the per-file diff (`GET /api/terms/{id}/diff`)
+answers 200 `{"state":"runner-too-old"}`, and a Files request for an extra
+`browse_roots` location answers 501
+`urn:kb:errors:terminal-runner-too-old`; no other new operation has a typed old-runner answer.
+
+What an update does to open terminals: restarting `kb-termd` does not end them.
+Each terminal is a `kb-term@<id>` holder unit that owns its tmux server, and
+`kb-termd.service` is `KillMode=process`, so the sessions survive a runner
+restart. Restarting the kb container (or any in-process config restart)
+closes every open terminal WebSocket with code 1012; the terminal itself keeps
+running and a viewing panel reconnects with a fresh ticket, so a panel in a
+browser does drop and re-attach. Restarting a `kb-term@*` holder unit does end
+its session.
+
 ## Hardening checklist
 
 - Bind kb-server to `127.0.0.1` only (or the docker bridge address a

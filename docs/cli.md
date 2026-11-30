@@ -104,7 +104,57 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     `recall-outcomes`, `harness-memories`,
                                     `doclens-consumer` and
                                     `memory-project-corpus` (see the id
-                                    list in --json). Links: session marker files, the git
+                                    list in --json). Four terminal
+                                    status-lane rows, always in this
+                                    order, say whether the host pieces
+                                    behind the web terminal's status
+                                    chips are wired (diagnosis only: no
+                                    file is written, nothing executed;
+                                    a WARN prints the exact fix):
+                                    `status-tee-claude` (Claude Code's
+                                    `statusLine.command` — the only
+                                    settings field read, from
+                                    `$CLAUDE_CONFIG_DIR` else
+                                    `~/.claude` — is wrapped by
+                                    `kb-status-tee.sh`, the path
+                                    resolves (`~`, `$HOME`, `${HOME}`;
+                                    an interpreter prefix needs only a
+                                    file) and the copy is current),
+                                    `status-ext-omp` (`<omp agent
+                                    dir>/extensions/kb-memory.ts`
+                                    exists, is not a dangling symlink,
+                                    and is current), and
+                                    `status-samples-claude` /
+                                    `status-samples-omp` (one live
+                                    session of that harness carries a
+                                    status NOW, read from `GET
+                                    /api/sessions/live-status`; only
+                                    working, stalled, waiting and cold
+                                    rows count, not capture-rebuilt or
+                                    finished ones; WARN only when live
+                                    sessions exist, the artifact row
+                                    PASSed and none carries a status,
+                                    since a session started before the
+                                    wiring sends none until
+                                    restarted). Currency is the same
+                                    realpath, else a SHA-256 over at most
+                                    4 MiB, against the copy under
+                                    `plugins/kb-memory/hooks` of the
+                                    checkout found from `--repo`
+                                    (git toplevel, else the directory);
+                                    with no checkout the row SKIPs as
+                                    "currency not checked". A harness
+                                    that is not installed, or that was
+                                    never opted in (no tee wrapper, no
+                                    extension file), is a SKIP carrying
+                                    the fix hint, never a WARN, so
+                                    `--strict` ignores it; WARN means
+                                    installed but broken (missing or
+                                    non-executable tee path, stale copy,
+                                    dangling symlink). An unreachable,
+                                    refusing or malformed daemon
+                                    answer SKIPs the samples rows and
+                                    names which it was. Links: session marker files, the git
                                     Kb-Session trailer hook, the
                                     memory_recalls ledger, the provenance
                                     lint (orphaned origin sessions +

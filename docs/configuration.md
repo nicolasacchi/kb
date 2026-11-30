@@ -418,13 +418,29 @@ kb = "files"
 browse_roots = ["/srv/shared/reports"]
 ```
 
-Whatever the roots, the runner never serves `.env` / `.env.*` files, private
-key material (`*.pem`, `*.key`, and `id_*` without `.pub` under a `.ssh`
-directory) or anything under a `.git/objects` directory, from any root,
-including the launch directory (a typed `denied` refusal; listings omit such
-entries and count them as skipped). The runner and the daemon deploy
-separately: a runner older than this key answers a browse request with a typed
-"update the runner" refusal and still serves the launch directory.
+The runner applies a fixed hard deny list on every root except the per-session
+upload area (`up`): it never serves `.env` or `.env.*` files, `*.pem` or `*.key`
+files (extension compared ASCII case-insensitively), a file named `id_*` that
+does not end in `.pub` and sits below a `.ssh` directory component, or anything
+below a `.git/objects` directory. This covers the launch directory too, and
+the per-file diff (`GET /api/terms/{id}/diff`), since a diff body is file
+content. A denied read is a typed `denied` refusal (403); listings omit such
+entries and count them in `skipped`; a denied path that does not exist is
+still `denied` (no existence oracle). Keep from the launch directory goes
+through the same check, so those files cannot be copied into the files corpus.
+
+**The denies are relative-path rules.** They look at the path components
+below the root the runner opened, not at where that root lives on disk. An
+operator who allow-lists a root that is itself a `.ssh` directory (its
+`id_ed25519` is then `id_ed25519` with no `.ssh` component) or a
+`.git/objects` directory defeats them: the files inside are served. Do not
+do that; allow-list the parent of a project, never a key or object directory.
+Extra roots are download-only in the SPA (no Keep, no Paste).
+
+The runner and the daemon deploy separately: a runner older than this key
+answers a browse request (only a request that carries a `browse:` root sends
+the list) with 501 `urn:kb:errors:terminal-runner-too-old` ("update the
+runner") and still serves the launch directory.
 
 Deploy notes for the files corpus: the `[kb.<name>]` source directory must
 be a **writable** mount (a read-only one makes every store answer `failed`),
