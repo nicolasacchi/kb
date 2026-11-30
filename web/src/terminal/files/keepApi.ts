@@ -7,10 +7,11 @@
 import type { KeepAnswer } from "../../api/generated/KeepAnswer";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "../../api/terms";
 import { DriveError, driveError, url } from "../phone/driveApi";
-import { FILE_CAP_MESSAGE, FILE_MAX_BYTES, type FilesRoot } from "./filesApi";
+import { FILE_CAP_MESSAGE, FILE_MAX_BYTES } from "./filesApi";
 
 export interface KeepRequest {
-  root: FilesRoot;
+  /** Keep reads the working tree or the uploads only; an extra browse root is never kept. */
+  root: "cwd" | "up";
   /** Relative to the listed root (the same string the download route takes). */
   path: string;
   /** Inline text content into the kb stub. Default false. */

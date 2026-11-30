@@ -246,6 +246,7 @@ async fn boot_with(
         runner_socket: Some(socket.to_path_buf()),
         files: files.then(|| TerminalFilesSection {
             kb: Some("files".to_string()),
+            ..Default::default()
         }),
         ..Default::default()
     };

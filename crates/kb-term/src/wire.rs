@@ -821,8 +821,8 @@ pub enum Request {
         upload: String,
     },
     /// List one directory of a session's working area (FXLS). `root` is
-    /// `cwd` (the launch-recorded working directory) or `up` (the session's
-    /// upload area); `path` is relative to it, or absolute and then required
+    /// `cwd` (the launch-recorded working directory), `up` (the session's
+    /// upload area) or `browse:<n>` (BROWSEROOT); `path` is relative to it, or absolute and then required
     /// to name a location under that root. The runner answers [`FsLsData`].
     FsLs {
         /// Session id.
@@ -831,6 +831,12 @@ pub enum Request {
         root: String,
         /// Directory, relative to the root (empty = the root itself).
         path: String,
+        /// BROWSEROOT: the operator-configured extra browse roots (absolute
+        /// paths) that a `root` of `browse:<n>` indexes into. Omitted from
+        /// the wire when empty, so a request without extra roots is
+        /// byte-identical to one from before the key existed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        browse_roots: Vec<String>,
     },
     /// Read one chunk of a regular file of a session's working area (FXLS).
     /// The runner answers a header carrying [`FsGetData`] followed on the
@@ -846,6 +852,9 @@ pub enum Request {
         offset: u64,
         /// Bytes wanted (at most the chunk cap; clipped at end of file).
         len: u64,
+        /// BROWSEROOT: as on `fs_ls`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        browse_roots: Vec<String>,
     },
     /// Tell the tap that `viewer` just typed (T18). The phone's composer,
     /// key bar and choice bar travel over REST, not the WebSocket, so the

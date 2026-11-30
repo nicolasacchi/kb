@@ -11,18 +11,30 @@ import { StateCard } from "@kb/ui/StateCard";
 import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
 import type { KbKeep } from "../../api/generated/KbKeep";
 import type { KeepAnswer } from "../../api/generated/KeepAnswer";
+import type { BrowseRootLabel } from "../../api/generated/BrowseRootLabel";
 import type { FsEntry } from "../../api/generated/FsEntry";
 import { toast } from "../../lib/toast";
 import { DriveError } from "../phone/driveApi";
 import { useTermRail } from "../rail/context";
 import { displayName } from "./displayName";
 import { crumbsOf } from "./crumbs";
-import { absPath, downloadFile, FILE_CAP_MESSAGE, FILE_MAX_BYTES, type FilesRoot } from "./filesApi";
+import {
+  absPath,
+  downloadFile,
+  ERR_DENIED,
+  ERR_RUNNER_TOO_OLD,
+  ERR_UNKNOWN_ROOT,
+  FILE_CAP_MESSAGE,
+  FILE_MAX_BYTES,
+  isBrowseRoot,
+  type FilesRoot,
+} from "./filesApi";
 import { keepAnswerProblem, keepFile, keepMessage, keepRefusal } from "./keepApi";
 import { KEPT_KEY, readKeepIndexPref, writeKeepIndexPref } from "./keptApi";
 import { KeptSection } from "./KeptSection";
 import { DownloadKept, errText, fmtBytes, fmtTime, PasteButton } from "./railShared";
 import { useRecent } from "./recentStore";
+import { RootSwitcher, rootLabel } from "./RootSwitcher";
 import { cancelUpload, clearUploads, enqueueFiles, useUploadQueue } from "./uploadRunner";
 import { useFilesListing } from "./useFilesListing";
 import { fullySent, type QueueItem } from "./uploadQueue";
@@ -187,13 +199,13 @@ function useNarrow(): boolean {
   return narrow;
 }
 
-function Crumbs({ root, path, onGo }: { root: FilesRoot; path: string; onGo: (p: string) => void }): ReactElement {
+function Crumbs({ rootName, path, onGo }: { rootName: string; path: string; onGo: (p: string) => void }): ReactElement {
   const narrow = useNarrow();
   const crumbs = crumbsOf(path, narrow);
   return (
     <nav className="kb-filesrail__crumbs" aria-label="Directory path" data-testid="files-crumbs">
       <button type="button" className="kb-filesrail__crumb" onClick={() => onGo("")}>
-        {root === "cwd" ? "Working tree" : "Uploads"}
+        {displayName(rootName)}
       </button>
       {crumbs.map((c) => (
         <span key={c.to} className="kb-filesrail__crumbwrap">
@@ -249,7 +261,11 @@ function EntryRow({
       setPct(null);
     }
   };
+  // An extra browse root is download-only: Keep reads the working tree or the
+  // uploads, and a pasted path would be relative to a root the agent cannot see.
+  const extra = isBrowseRoot(root);
   const keep = async (): Promise<void> => {
+    if (root !== "cwd" && root !== "up") return;
     const refusal = keepRefusal(e);
     const fail = (msg: string): void => {
       setKeepErr(msg);
@@ -296,8 +312,8 @@ function EntryRow({
             Download
           </button>
         ) : null}
-        <PasteButton termId={termId} text={absPath(dir, e.name)} />
-        {e.kind === "file" ? (
+        {extra ? null : <PasteButton termId={termId} text={absPath(dir, e.name)} />}
+        {e.kind === "file" && !extra ? (
           <button type="button" className="kb-filesrail__btn" data-act="keep" disabled={keeping} onClick={() => void keep()}>
             Keep in kb
           </button>
@@ -332,6 +348,13 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
     setRoot(r);
     setPath("");
   };
+  // The root labels ride every listing answer; remember the latest so the
+  // switcher stays put while another root loads or answers an error.
+  const [labels, setLabels] = useState<BrowseRootLabel[]>([]);
+  const seen = q.data?.browse_roots;
+  useEffect(() => {
+    if (q.data) setLabels(seen ?? []);
+  }, [q.data, seen]);
   const data = q.data;
   const entries = (data?.entries ?? []).filter((e) => hidden || !e.hidden);
   let body: ReactElement;
@@ -340,7 +363,14 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
   } else if (q.isError) {
     const err = q.error;
     const retry = [{ label: "Retry", key: "retry", onClick: () => void q.refetch() }];
-    if (err instanceof DriveError && err.status === 403) {
+    const toCwd = { label: "Back to the working tree", key: "cwd", onClick: () => switchRoot("cwd") };
+    if (err instanceof DriveError && err.type === ERR_DENIED) {
+      body = <StateCard kind="refused" size="inline" title="Not shown: keys, .env files and git objects are never served" actions={[{ label: "Up one level", key: "up", onClick: () => setPath(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "") }]} />;
+    } else if (err instanceof DriveError && err.type === ERR_UNKNOWN_ROOT) {
+      body = <StateCard kind="refused" size="inline" title="That location is no longer configured" actions={[toCwd]} />;
+    } else if (err instanceof DriveError && err.type === ERR_RUNNER_TOO_OLD) {
+      body = <StateCard kind="degraded" size="inline" title="The terminal runner is too old for extra locations" reason="Update kb-termd on the host, then retry." actions={[...retry, toCwd]} />;
+    } else if (err instanceof DriveError && err.status === 403) {
       body = <StateCard kind="refused" size="inline" title="Outside the allowed folder" reason={displayName(err.detail)} actions={retry} />;
     } else if (err instanceof DriveError && err.status === 422) {
       body = <StateCard kind="refused" size="inline" title="Not a regular file or folder" reason={displayName(err.detail)} actions={retry} />;
@@ -363,17 +393,11 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
   return (
     <section className="kb-filesrail__section" aria-label="Browse">
       <h3 className="kb-filesrail__h">Browse</h3>
-      <div className="kb-filesrail__tools" role="group" aria-label="Root">
-        <button type="button" className="kb-filesrail__btn" data-testid="files-root-cwd" aria-pressed={root === "cwd"} onClick={() => switchRoot("cwd")}>
-          Working tree
-        </button>
-        <button type="button" className="kb-filesrail__btn" data-testid="files-root-up" aria-pressed={root === "up"} onClick={() => switchRoot("up")}>
-          Uploads
-        </button>
+      <RootSwitcher root={root} labels={labels} onSwitch={switchRoot}>
         <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-testid="files-refresh" disabled={q.isFetching} onClick={() => void q.refetch()}>
           Refresh
         </button>
-      </div>
+      </RootSwitcher>
       <label className="kb-filesrail__check">
         <input type="checkbox" checked={hidden} data-testid="files-hidden" onChange={(e) => setHidden(e.target.checked)} />
         Show hidden files
@@ -391,7 +415,7 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
         Index content when keeping in kb
       </label>
       <p className="kb-filesrail__hint">Keep in kb stores a copy and a stub page. With indexing on, secrets are scrubbed from the text but check it before you rely on that.</p>
-      <Crumbs root={root} path={path} onGo={setPath} />
+      <Crumbs rootName={rootLabel(root, labels)} path={path} onGo={setPath} />
       {data?.truncated ? (
         <p className="kb-filesrail__hint" data-testid="files-truncated">
           The list is cut off: more entries exist than are shown.

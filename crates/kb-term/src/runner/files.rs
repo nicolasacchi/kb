@@ -36,6 +36,20 @@
 //! [`CHUNK_MAX_BYTES`](crate::runner::upload::CHUNK_MAX_BYTES) and refuses
 //! a file over [`FILE_MAX_BYTES`](crate::runner::upload::FILE_MAX_BYTES)
 //! (`too-large`) before any body byte, whatever the offset.
+//!
+//! **Extra browse roots (BROWSEROOT).** The operator may list extra
+//! absolute directories (`[terminal.files] browse_roots`); the relay sends
+//! the list with a request and a root is selected as `browse:<n>`. Such a
+//! root goes through exactly the same [`split_path`] and `openat2` path as
+//! `cwd`: there is no second containment routine. An index outside the
+//! list is a typed `unknown-root` refusal.
+//!
+//! **Hard denies.** On every root except `up` (the operator's own uploads)
+//! [`denied`] refuses dotenv files, private key material and a git object
+//! store, with the typed `denied` refusal, before the file is opened: a
+//! read of such a path never reveals whether it exists. A listing omits
+//! such entries and counts them in `skipped`, and a listing of a denied
+//! directory is refused.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -60,26 +74,49 @@ pub enum Root {
     Cwd,
     /// The session's upload area.
     Up,
+    /// The n-th extra browse root the relay sent (BROWSEROOT).
+    Browse(usize),
 }
 
 impl Root {
-    /// Parse the wire spelling (`cwd` or `up`).
+    /// Parse the wire spelling (`cwd`, `up` or `browse:<n>`). The index is
+    /// canonical decimal (no sign, no leading zero, at most 3 digits).
     pub fn parse(s: &str) -> Result<Root, RunnerError> {
         match s {
             "cwd" => Ok(Root::Cwd),
             "up" => Ok(Root::Up),
-            _ => Err(RunnerError::BadRequest(
-                "root must be `cwd` or `up`".to_string(),
-            )),
+            _ => {
+                if let Some(n) = s.strip_prefix("browse:") {
+                    let canonical = !n.is_empty()
+                        && n.len() <= 3
+                        && n.bytes().all(|b| b.is_ascii_digit())
+                        && (n == "0" || !n.starts_with('0'));
+                    if canonical {
+                        if let Ok(i) = n.parse::<usize>() {
+                            return Ok(Root::Browse(i));
+                        }
+                    }
+                }
+                Err(RunnerError::BadRequest(
+                    "root must be `cwd`, `up` or `browse:<n>`".to_string(),
+                ))
+            }
         }
     }
 
     /// The wire spelling.
-    pub fn as_str(self) -> &'static str {
+    pub fn wire_name(self) -> String {
         match self {
-            Root::Cwd => "cwd",
-            Root::Up => "up",
+            Root::Cwd => "cwd".to_string(),
+            Root::Up => "up".to_string(),
+            Root::Browse(n) => format!("browse:{n}"),
         }
+    }
+
+    /// Whether the hard denies ([`denied`]) apply to this root: every root
+    /// except the operator's own upload area.
+    pub fn applies_denies(self) -> bool {
+        !matches!(self, Root::Up)
     }
 }
 
@@ -132,27 +169,107 @@ pub fn split_path(root: &Path, path: &str) -> Result<(PathBuf, String), RunnerEr
     Ok((rel, clean.join("/")))
 }
 
-/// List the directory `path` under `root`. `root_name` is only echoed.
-/// Blocking: run it off the async workers.
+/// The hard deny list (BROWSEROOT): whether the lexically cleaned relative
+/// path `rel` (the display form [`split_path`] returns) names something the
+/// runner never serves from a denied-capable root. Pure.
+///
+/// * a `.git` component directly followed by `objects` (the object store);
+/// * a basename `.env` or starting `.env.`;
+/// * a basename extension `pem` or `key`, ASCII case-insensitive;
+/// * a basename starting `id_` and not ending `.pub` below a `.ssh`
+///   directory component.
+pub fn denied(rel: &Path) -> bool {
+    let comps: Vec<&std::ffi::OsStr> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    let Some(last) = comps.last().and_then(|n| n.to_str()) else {
+        // A non-UTF-8 name never reaches here from a listing (those are
+        // skipped); a read of one is judged on the components that parse.
+        return comps
+            .windows(2)
+            .any(|w| w[0].to_str() == Some(".git") && w[1].to_str() == Some("objects"));
+    };
+    if comps
+        .windows(2)
+        .any(|w| w[0].to_str() == Some(".git") && w[1].to_str() == Some("objects"))
+    {
+        return true;
+    }
+    if last == ".env" || last.starts_with(".env.") {
+        return true;
+    }
+    if let Some((_, ext)) = last.rsplit_once('.') {
+        if ext.eq_ignore_ascii_case("pem") || ext.eq_ignore_ascii_case("key") {
+            return true;
+        }
+    }
+    if last.starts_with("id_")
+        && !last.ends_with(".pub")
+        && comps[..comps.len() - 1]
+            .iter()
+            .any(|n| n.to_str() == Some(".ssh"))
+    {
+        return true;
+    }
+    false
+}
+
+fn denied_refusal() -> RunnerError {
+    RunnerError::Denied("keys, .env files and git objects are never served".to_string())
+}
+
+/// List the directory `path` under `root`. `root_name` is only echoed; the
+/// hard denies apply unless it is `up`. Blocking: run it off the async
+/// workers.
 pub fn fs_ls(root: &Path, root_name: &str, path: &str) -> Result<FsLsData, RunnerError> {
+    fs_ls_with(root, root_name, path, root_name != "up")
+}
+
+/// [`fs_ls`] with the hard denies chosen by the caller.
+pub fn fs_ls_with(
+    root: &Path,
+    root_name: &str,
+    path: &str,
+    apply_denies: bool,
+) -> Result<FsLsData, RunnerError> {
     let (rel, dir) = split_path(root, path)?;
-    sys::ls(root, &rel).map(|(entries, truncated, skipped)| FsLsData {
+    if apply_denies && denied(Path::new(&dir)) {
+        return Err(denied_refusal());
+    }
+    let skip = |name: &str| apply_denies && denied(&Path::new(&dir).join(name));
+    sys::ls(root, &rel, &skip).map(|(entries, truncated, skipped)| FsLsData {
         root: root_name.to_string(),
-        dir,
+        dir: dir.clone(),
         entries,
         truncated,
         skipped,
     })
 }
 
-/// Read up to `len` bytes of the file `path` under `root`, from `offset`.
-/// Returns the header (`len` is the byte count actually returned) and the
-/// bytes. Blocking: run it off the async workers.
+/// Read up to `len` bytes of the file `path` under `root`, from `offset`,
+/// with the hard denies applied. Returns the header (`len` is the byte
+/// count actually returned) and the bytes. Blocking: run it off the async
+/// workers.
 pub fn fs_get(
     root: &Path,
     path: &str,
     offset: u64,
     len: u64,
+) -> Result<(FsGetData, Vec<u8>), RunnerError> {
+    fs_get_with(root, path, offset, len, true)
+}
+
+/// [`fs_get`] with the hard denies chosen by the caller.
+pub fn fs_get_with(
+    root: &Path,
+    path: &str,
+    offset: u64,
+    len: u64,
+    apply_denies: bool,
 ) -> Result<(FsGetData, Vec<u8>), RunnerError> {
     if len > CHUNK_MAX_BYTES {
         return Err(RunnerError::TooLarge(format!(
@@ -160,6 +277,9 @@ pub fn fs_get(
         )));
     }
     let (rel, clean) = split_path(root, path)?;
+    if apply_denies && denied(Path::new(&clean)) {
+        return Err(denied_refusal());
+    }
     let name = clean.rsplit('/').next().unwrap_or_default().to_string();
     let (size, mtime_unix, bytes) = sys::get(root, &rel, offset, len, FILE_MAX_BYTES)?;
     Ok((
@@ -293,7 +413,11 @@ mod sys {
         }
     }
 
-    pub fn ls(root: &Path, rel: &Path) -> Result<(Vec<FsEntry>, bool, u32), RunnerError> {
+    pub fn ls(
+        root: &Path,
+        rel: &Path,
+        skip: &dyn Fn(&str) -> bool,
+    ) -> Result<(Vec<FsEntry>, bool, u32), RunnerError> {
         let rootfd = open_root(root)?;
         let fd = open_beneath(rootfd.as_raw_fd(), rel)?;
         let st = fstat(fd.as_raw_fd())?;
@@ -351,6 +475,11 @@ mod sys {
                     continue;
                 }
             };
+            // The hard denies: omitted and counted, never listed.
+            if skip(&name) {
+                skipped += 1;
+                continue;
+            }
             // SAFETY: a zeroed `stat` is a valid out-parameter.
             let mut est: libc::stat = unsafe { std::mem::zeroed() };
             // SAFETY: `fd` is the open directory, `cname` a plain name
@@ -448,7 +577,11 @@ mod sys {
         )
     }
 
-    pub fn ls(_root: &Path, _rel: &Path) -> Result<(Vec<FsEntry>, bool, u32), RunnerError> {
+    pub fn ls(
+        _root: &Path,
+        _rel: &Path,
+        _skip: &dyn Fn(&str) -> bool,
+    ) -> Result<(Vec<FsEntry>, bool, u32), RunnerError> {
         Err(unsupported())
     }
 
@@ -497,8 +630,74 @@ mod tests {
     fn root_grammar_is_closed() {
         assert_eq!(Root::parse("cwd").unwrap(), Root::Cwd);
         assert_eq!(Root::parse("up").unwrap(), Root::Up);
-        for bad in ["", "CWD", "home", "cwd ", "/"] {
+        assert_eq!(Root::parse("browse:0").unwrap(), Root::Browse(0));
+        assert_eq!(Root::parse("browse:7").unwrap(), Root::Browse(7));
+        assert_eq!(Root::Browse(3).wire_name(), "browse:3");
+        for bad in [
+            "",
+            "CWD",
+            "home",
+            "cwd ",
+            "/",
+            "browse",
+            "browse:",
+            "browse:-1",
+            "browse:+1",
+            "browse:01",
+            "browse:1000",
+            "browse:a",
+            "browse: 1",
+            "Browse:0",
+            "browse:1/..",
+        ] {
             assert_eq!(Root::parse(bad).unwrap_err().code(), "bad-request", "{bad}");
+        }
+    }
+
+    #[test]
+    fn denied_classes_are_exactly_the_documented_ones() {
+        for rel in [
+            ".env",
+            "app/.env",
+            ".env.production",
+            "a/.env.local",
+            "a.pem",
+            "x/y/b.KEY",
+            "c.Pem",
+            ".ssh/id_rsa",
+            "home/.ssh/id_ed25519",
+            ".ssh/sub/id_x",
+            ".git/objects",
+            ".git/objects/ab/cd",
+            "repo/.git/objects/pack/p.pack",
+        ] {
+            assert!(denied(Path::new(rel)), "{rel} must be denied");
+        }
+        for rel in [
+            "",
+            "a.txt",
+            "env",
+            "env.production",
+            ".envrc",
+            ".environment",
+            "pem",
+            "key",
+            "keys.txt",
+            "monkey",
+            ".ssh/id_rsa.pub",
+            ".ssh/config",
+            "id_rsa",
+            "keys/id_rsa",
+            ".ssh",
+            ".git",
+            ".git/config",
+            ".git/HEAD",
+            ".git/refs/heads/main",
+            "objects/x",
+            "x.git/objects/y",
+            ".gitx/objects/y",
+        ] {
+            assert!(!denied(Path::new(rel)), "{rel} must be allowed");
         }
     }
 }

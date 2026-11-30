@@ -1807,6 +1807,11 @@ fn every_get_suffix() -> Vec<String> {
     v.push("/abcd1234/file".to_string());
     v.push("/abcd1234/ls?path=sub&root=up".to_string());
     v.push("/abcd1234/file?path=a.txt".to_string());
+    // BROWSEROOT: a `browse:<n>` root is behind the same gate, and a refused
+    // request never dials the runner whatever the root names.
+    v.push("/abcd1234/ls?root=browse:0&path=sub".to_string());
+    v.push("/abcd1234/file?root=browse:0&path=a.txt".to_string());
+    v.push("/abcd1234/file?root=browse:9&path=a.txt".to_string());
     // FXSAVE: the kept-original read takes the same `gate_read` gate.
     v.push("/abcd1234/kept/0123456789abcdef".to_string());
     // FXKEPT: the kept-file list is a static route with the same gate.

@@ -260,6 +260,7 @@ async fn boot(fake: &Fake, files: bool, prep: impl FnOnce(&std::path::Path)) -> 
         runner_socket: Some(fake.socket.clone()),
         files: files.then(|| TerminalFilesSection {
             kb: Some("files".to_string()),
+            ..Default::default()
         }),
         ..Default::default()
     };
