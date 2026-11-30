@@ -135,6 +135,12 @@ for (const phone of [false, true]) {
 
       // Send the two-line prompt.
       await page.locator('[data-testid="queue-send"]').first().click();
+      if (phone) {
+        // REVFIX2: a successful Send drops the phone sheet to its grip (PHONEMIN); reopen it to read the result.
+        await expect(page.locator('[data-testid="term-sheet"]')).toHaveAttribute("data-open", "0");
+        await page.locator('[data-testid="term-sheet-handle"]').click();
+        await expect(page.locator('[data-testid="now-queue-body"]')).toBeVisible();
+      }
       await expect(page.locator('[data-testid="queue-done"] summary')).toHaveText("Done (1)");
       expect(await texts(page)).toEqual(["first prompt"]);
       const drive = stats.drive as { op: string; json: Record<string, unknown> | null }[];
