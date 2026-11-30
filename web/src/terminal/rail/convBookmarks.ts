@@ -4,8 +4,8 @@
 // listing the sessions oldest-first so the 101st session evicts the oldest.
 // Nothing here touches the network, TanStack or the terminal bytes, and an id
 // that is no longer in the loaded rows is KEPT (ids are stable across paging
-// and capture generations). Storage that is absent or throws is replaced by an
-// in-memory map for the rest of the page's life; corrupt JSON reads as empty.
+// and capture generations). A storage operation that is absent or throws falls back to an
+// in-memory map for that key only; corrupt JSON reads as empty.
 
 import { useCallback, useSyncExternalStore } from "react";
 
@@ -22,13 +22,11 @@ export type ToggleResult = "added" | "removed" | "capped" | "invalid";
 const EMPTY: readonly string[] = Object.freeze([]);
 
 let storageOverride: Storage | null | undefined;
-let memory = new Map<string, string>();
-let broken = false;
+let memory = new Map<string, string | null>();
 const cache = new Map<string, readonly string[]>();
 const listeners = new Set<() => void>();
 
 function storage(): Storage | null {
-  if (broken) return null;
   if (storageOverride !== undefined) return storageOverride;
   try {
     return typeof window === "undefined" ? null : window.localStorage;
@@ -37,16 +35,18 @@ function storage(): Storage | null {
   }
 }
 
+// Fallback is PER OPERATION: a write the storage refused lives in `memory` (a null value is a
+// removal it refused) and shadows the stored value for that key only; every other key keeps
+// reading and writing the real storage, so one quota error never hides what was persisted.
 function kvGet(key: string): string | null {
+  if (memory.has(key)) return memory.get(key) ?? null;
   const s = storage();
-  if (s) {
-    try {
-      return s.getItem(key);
-    } catch {
-      broken = true;
-    }
+  if (!s) return null;
+  try {
+    return s.getItem(key);
+  } catch {
+    return null;
   }
-  return memory.get(key) ?? null;
 }
 
 function kvSet(key: string, value: string): void {
@@ -54,9 +54,10 @@ function kvSet(key: string, value: string): void {
   if (s) {
     try {
       s.setItem(key, value);
+      memory.delete(key);
       return;
     } catch {
-      broken = true;
+      // fall through to memory
     }
   }
   memory.set(key, value);
@@ -67,9 +68,11 @@ function kvRemove(key: string): void {
   if (s) {
     try {
       s.removeItem(key);
+      memory.delete(key);
       return;
     } catch {
-      broken = true;
+      memory.set(key, null);
+      return;
     }
   }
   memory.delete(key);
@@ -155,7 +158,6 @@ export function toggleBookmark(sid: string, turnId: string): ToggleResult {
 export function resetBookmarksForTests(s?: Storage | null): void {
   storageOverride = s;
   memory = new Map();
-  broken = false;
   cache.clear();
   notify();
 }

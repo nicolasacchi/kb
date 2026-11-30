@@ -165,6 +165,12 @@ test.describe("CONV2 desktop 1280x720", () => {
     await expect(page.locator(ROW)).toHaveCount(1);
     await expect(page.locator(`${ROW}[data-turn="${turnId(101)}"] [data-testid="conv-bookmark"]`)).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator('[data-testid="conv-bm-missing"]')).toHaveCount(0);
+
+    // Unstarring the only bookmark empties the Bookmarks view and removes the stored key.
+    await page.locator(`${ROW}[data-turn="${turnId(101)}"] [data-testid="conv-bookmark"]`).click();
+    await expect(page.getByText("No bookmarked turns")).toBeVisible();
+    await expect(page.locator(ROW)).toHaveCount(0);
+    expect(await page.evaluate((k) => localStorage.getItem(k), KEY)).toBeNull();
   });
 });
 

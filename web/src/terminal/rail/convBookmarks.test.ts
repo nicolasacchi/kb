@@ -145,6 +145,25 @@ describe("the bookmark store", () => {
     expect(boom.keys()).toEqual([]);
   });
 
+  it("one refused write does not hide what was already persisted", () => {
+    const quota = new MemStorage();
+    resetBookmarksForTests(quota);
+    expect(toggleBookmark("a", tid(1))).toBe("added");
+    expect(toggleBookmark("b", tid(2))).toBe("added");
+    const real = quota.setItem.bind(quota);
+    vi.spyOn(quota, "setItem").mockImplementation((k: string, v: string) => {
+      if (k.endsWith(":c")) throw new Error("quota");
+      real(k, v);
+    });
+    expect(toggleBookmark("c", tid(3))).toBe("added");
+    resetBookmarksForTests(quota);
+    expect(readBookmarks("a")).toEqual([tid(1)]);
+    expect(readBookmarks("b")).toEqual([tid(2)]);
+    // Writes to the other keys still reach the storage.
+    expect(toggleBookmark("a", tid(4))).toBe("added");
+    expect(JSON.parse(quota.getItem(BM_KEY_PREFIX + "a") as string)).toEqual([tid(1), tid(4)]);
+  });
+
   it("absent storage also works from memory", () => {
     resetBookmarksForTests(null);
     expect(toggleBookmark("s", tid(3))).toBe("added");

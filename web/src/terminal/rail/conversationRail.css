@@ -218,9 +218,14 @@
   margin: 0;
   font-size: var(--fs-xs);
   color: var(--ink-mute);
-  white-space: nowrap;
+  /* Wraps to at most two lines instead of eliding: touch has no tooltip, and a 44px button row
+     already leaves room for the second line. */
   overflow: hidden;
-  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
 }
 .kb-convrail__row2 > .kb-convrail__pagerbtns {
   flex: none;
@@ -235,6 +240,10 @@
 .kb-convrail__flip {
   display: inline-flex;
   transform: scaleX(-1);
+}
+[data-bm-cursor="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .kb-convrail__bmcount {
   font-size: var(--fs-xs);

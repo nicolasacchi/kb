@@ -69,6 +69,7 @@ describe("CONV2 compact header", () => {
     const { container } = mount();
     await screen.findAllByTestId("conv-row");
     const bar = container.querySelector(".kb-convrail__bar") as HTMLElement;
+    expect(bar.children.length).toBe(2);
     expect(bar.children[0].className).toContain("kb-convrail__row1");
     expect(bar.children[1].getAttribute("data-testid")).toBe("conv-pager");
     // Row 1 holds the filters, Mine only and the search toggle.
@@ -267,7 +268,53 @@ describe("CONV2 bookmarks", () => {
     await screen.findAllByTestId("conv-row");
     fireEvent.click(screen.getByTestId("conv-filter-bookmarks"));
     expect(screen.queryAllByTestId("conv-row")).toHaveLength(0);
+    expect(screen.getByText("No bookmarked turns")).toBeTruthy();
     fireEvent.click(screen.getByText("Show all"));
     expect(screen.getAllByTestId("conv-row")).toHaveLength(3);
+  });
+
+  it("the bookmark cursor marks its row and clears once that row is unbookmarked", async () => {
+    serverFetch(mkRows(3));
+    mount();
+    await screen.findAllByTestId("conv-row");
+    fireEvent.click(star(1));
+    fireEvent.click(screen.getByTestId("conv-bm-next"));
+    const marked = (): string[] => screen.getAllByTestId("conv-row").filter((r) => r.getAttribute("data-bm-cursor") === "true").map((r) => r.getAttribute("data-turn") ?? "");
+    expect(marked()).toEqual([tid(2)]);
+    fireEvent.click(star(1));
+    expect(marked()).toEqual([]);
+  });
+
+  it("a capture generation change resets paging but never prunes bookmarked ids", async () => {
+    localStorage.setItem(KEY, JSON.stringify([tid(5), tid(120)]));
+    const all = mkRows(130);
+    let gen = `${NOW - 300}-130`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const u = new URL(url, "http://x");
+        const from = u.searchParams.get("conv_from");
+        const limit = Number(u.searchParams.get("conv_limit") ?? "100");
+        const w = serverWindow(all, gen, { from: from === null ? undefined : Number(from), limit });
+        return { ok: true, status: 200, json: async () => ({ kb: "demo", conversation: { schema: "conversation/1", unchanged: false, ...w } }) };
+      }),
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: SID }}>
+          <ConversationRail />
+        </TermRailContext.Provider>
+      </QueryClientProvider>,
+    );
+    await screen.findAllByTestId("conv-row");
+    fireEvent.click(screen.getByTestId("conv-filter-bookmarks"));
+    expect(screen.getByTestId("conv-bm-missing").textContent).toContain("1 bookmarked turn not loaded");
+    gen = `${NOW - 100}-130`;
+    await qc.invalidateQueries({ queryKey: ["sessions", "conversation"] });
+    await waitFor(() => expect(screen.getAllByTestId("conv-row").length).toBeGreaterThan(0));
+    expect(JSON.parse(localStorage.getItem(KEY) as string)).toEqual([tid(5), tid(120)]);
+    expect(screen.getByTestId("conv-bm-missing").textContent).toContain("1 bookmarked turn not loaded");
+    expect(rowTurns()).toEqual([tid(120)]);
   });
 });
