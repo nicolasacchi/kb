@@ -289,6 +289,22 @@ describe("ChangesRail", () => {
       expect(diffCalls()).toBe(0);
     });
 
+    it("each toggle carries a chevron that is rotated only while expanded", async () => {
+      mount(SID);
+      const [first, second] = await screen.findAllByTestId("changes-diff-toggle");
+      const chev = (b: HTMLElement) => b.querySelector("svg.kb-chgrail__chev");
+      expect(chev(first)).toBeTruthy();
+      expect(chev(first)?.getAttribute("aria-hidden")).toBe("true");
+      expect(chev(first)?.classList.contains("kb-chgrail__chev--open")).toBe(false);
+      fireEvent.click(first);
+      await screen.findByTestId("changes-diff");
+      expect(first.getAttribute("aria-expanded")).toBe("true");
+      expect(chev(first)?.classList.contains("kb-chgrail__chev--open")).toBe(true);
+      expect(chev(second)?.classList.contains("kb-chgrail__chev--open")).toBe(false);
+      fireEvent.click(first);
+      expect(chev(first)?.classList.contains("kb-chgrail__chev--open")).toBe(false);
+    });
+
     it("expands on activation, sends the intent header, classes lines, collapses on the second activation", async () => {
       mount(SID);
       const [first] = await screen.findAllByTestId("changes-diff-toggle");

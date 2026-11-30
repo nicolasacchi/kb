@@ -834,7 +834,7 @@ async fn the_first_use_sweeps_an_aged_spool_and_spares_a_fresh_one() {
 // ------------------------------------------------------- kept list (FXKEPT)
 
 /// Write a hand-made file stub (the filestore's own layout) at `rel` under
-/// the files corpus with a fixed mtime.
+/// the files corpus with a fixed mtime, plus its `<stem>.txt.kbblob` sibling.
 #[allow(clippy::too_many_arguments)]
 fn write_stub(
     root: &std::path::Path,
@@ -865,6 +865,8 @@ fn write_stub(
 </head><body>\n<h1 id=\"upload\">{name}</h1>\n{content}</body></html>\n"
     );
     std::fs::write(&path, html).unwrap();
+    // The stub's one sibling original (the list skips a stub without it).
+    std::fs::write(path.with_extension("txt.kbblob"), b"x").unwrap();
     let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
     f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime.unsigned_abs()))
         .unwrap();
@@ -1147,4 +1149,146 @@ async fn the_static_kept_route_is_never_captured_by_an_id_route() {
         fake.conns.load(Ordering::SeqCst) >= 1,
         "the id route must dial the runner"
     );
+}
+
+/// Poll until the list reports `want_items` on a `limit=200` page.
+async fn list_page_ready(addr: std::net::SocketAddr, want_items: usize) -> serde_json::Value {
+    common::poll_until("the kept list indexed", || async move {
+        let resp = list_req(addr, "?limit=200").send().await.ok()?;
+        if resp.status().as_u16() != 200 {
+            return None;
+        }
+        let v: serde_json::Value = resp.json().await.ok()?;
+        (v["items"].as_array()?.len() == want_items).then_some(v)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_stub_whose_blob_is_gone_or_ambiguous_is_skipped_and_the_page_still_fills() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot_with(&fake.socket, true, |root, _| {
+        for i in 0..6i64 {
+            write_stub(
+                root,
+                &format!("u/s{i}.html"),
+                "upload",
+                &format!("s{i}.txt"),
+                "1",
+                "abcd1234",
+                false,
+                1_700_000_000 + i,
+            );
+        }
+        // Newest two are ghosts: s5 lost its blob, s4 has two blobs.
+        std::fs::remove_file(root.join("u/s5.txt.kbblob")).unwrap();
+        std::fs::write(root.join("u/s4.pdf.kbblob"), b"y").unwrap();
+        // s3: the blob name is not a regular file (a directory).
+        std::fs::remove_file(root.join("u/s3.txt.kbblob")).unwrap();
+        std::fs::create_dir(root.join("u/s3.txt.kbblob")).unwrap();
+    })
+    .await;
+    let v = list_page_ready(st.addr, 3).await;
+    let names: Vec<&str> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["s2.txt", "s1.txt", "s0.txt"]);
+    assert!(v.get("truncated").is_none(), "{v}");
+    // The page is filled from later rows: limit 2 over 3 survivors.
+    let page: serde_json::Value = list_req(st.addr, "?limit=2")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let got: Vec<&str> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(got, ["s2.txt", "s1.txt"]);
+    assert!(page["next_cursor"].is_string());
+}
+
+#[tokio::test]
+async fn more_kept_rows_than_the_cap_are_cut_oldest_first_and_flagged_truncated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let total = kb_server::terminal::files_read::KEPT_ROWS_CAP + 3;
+    let st = boot_with(&fake.socket, true, |root, _| {
+        for i in 0..total as i64 {
+            write_stub(
+                root,
+                &format!("u/c{i:04}.html"),
+                "upload",
+                &format!("c{i:04}.txt"),
+                "1",
+                "abcd1234",
+                false,
+                1_700_000_000 + i,
+            );
+        }
+    })
+    .await;
+    // The watcher indexes asynchronously: wait until the cap shows.
+    let addr = st.addr;
+    let first: serde_json::Value = common::poll_until("the cap reached", || async move {
+        let v: serde_json::Value = list_req(addr, "?limit=200")
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        (v["truncated"] == true).then_some(v)
+    })
+    .await;
+    // Walk every page: exactly the cap, newest kept, oldest dropped.
+    let mut names: Vec<String> = Vec::new();
+    let mut page = first;
+    loop {
+        assert_eq!(page["truncated"], true, "truncated rides every page");
+        for i in page["items"].as_array().unwrap() {
+            names.push(i["name"].as_str().unwrap().to_string());
+        }
+        let Some(c) = page["next_cursor"].as_str() else {
+            break;
+        };
+        page = list_req(st.addr, &format!("?limit=200&cursor={c}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    }
+    assert_eq!(names.len(), kb_server::terminal::files_read::KEPT_ROWS_CAP);
+    assert_eq!(names[0], format!("c{:04}.txt", total - 1));
+    assert_eq!(names.last().unwrap(), "c0003.txt");
+    assert!(!names.iter().any(|n| n == "c0000.txt"), "oldest dropped");
+    // A cursor into the cut-off region is an empty page that still says so.
+    let cut = hex_cursor(1, "aaaa");
+    let page: serde_json::Value = list_req(st.addr, &format!("?cursor={cut}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 0);
+    assert!(page["next_cursor"].is_null());
+    assert_eq!(page["truncated"], true);
+}
+
+fn hex_cursor(mtime: i64, id: &str) -> String {
+    format!("{mtime}:{id}")
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }

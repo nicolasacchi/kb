@@ -7,6 +7,7 @@
 
 import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { Icon } from "@kb/ui/icons";
 import { StateCard } from "@kb/ui/StateCard";
 import { artifactHref } from "../../../lib/artifactHref";
 import { httpCodeUrl } from "../../../lib/codeDoors";
@@ -187,6 +188,7 @@ export function ChangesRail(): ReactElement {
                             aria-controls={diffId}
                             onClick={() => setOpenRow(open ? null : rowKey)}
                           >
+                            <Icon.Chevron aria-hidden className={open ? "kb-chgrail__chev kb-chgrail__chev--open" : "kb-chgrail__chev"} />
                             {r.basename}
                           </button>
                         ) : (
