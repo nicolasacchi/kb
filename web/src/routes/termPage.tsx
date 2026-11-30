@@ -8,6 +8,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIdentity } from "../hooks/useArtifactHost";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIsMobile, usePhonePanel } from "../hooks/useIsMobile";
 import { openTermParam } from "../lib/termId";
 import { TerminalControls, cwdBase } from "../components/TermControls";
@@ -69,15 +70,13 @@ export default function TermPageRoute(): ReactElement {
   const harness = row?.harness ?? hinted?.harness ?? "terminal";
   const base = row ? cwdBase(row.cwd) : "";
 
-  // The tab title names the terminal while it is open; restored on unmount.
-  useEffect(() => {
-    if (!row && !hinted) return;
-    const prev = document.title;
-    document.title = base ? `${harness} · ${base} — terminal` : `${harness} — terminal`;
-    return () => {
-      document.title = prev;
-    };
-  }, [row, hinted, harness, base]);
+  // The tab title names the terminal while it is open, through the shared
+  // title module (so the attention prefix composes). Null until the row or the
+  // launch hint exists, which falls back to "kb".
+  useDocumentTitle(
+    row || hinted ? (base ? `${harness} · ${base} — terminal` : `${harness} — terminal`) : null,
+    { bare: true },
+  );
 
   const retry = (): void => void qc.invalidateQueries({ queryKey: ["terms"] });
 

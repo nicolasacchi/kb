@@ -13,12 +13,14 @@
 // confirmed "Clear ended".
 
 import { TermLimitNote } from "../terminal/hub/TermLimitNote";
+import { UploadEntry } from "../terminal/sendfile/UploadEntry";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useLiveSessions } from "../hooks/useLiveSessions";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useNowTick } from "../hooks/useNowTick";
 import { relativeAge } from "../lib/time";
 import { toast } from "../lib/toast";
@@ -157,13 +159,7 @@ function HubList(): ReactElement {
     [qc, navigate],
   );
 
-  useEffect(() => {
-    const prev = document.title;
-    document.title = "Terminals";
-    return () => {
-      document.title = prev;
-    };
-  }, []);
+  useDocumentTitle("Terminals");
 
   const all = useMemo(() => joinHub(terms, live.rows, prefs), [terms, live.rows, prefs]);
   const { rows } = useMemo(() => orderHub(filterHub(all, filter)), [all, filter]);
@@ -256,6 +252,7 @@ function HubList(): ReactElement {
           </span>
         )}
         <TermLimitNote variant="hub" />
+        <UploadEntry variant="compact" />
         <button
           ref={newBtn}
           type="button"
