@@ -341,8 +341,13 @@ fn hard_denied_files_are_never_diffed() {
     let marker = r.root.parent().unwrap().join("spawned-denied");
     let (_d, shim_path) = shim(&format!("echo spawned > {}\nexit 0", marker.display()));
     for path in [".env", "server.pem", ".env.local"] {
-        let got = fs_diff_in(&r.root, path, &shim_path).expect_err(path).code();
+        let got = fs_diff_in(&r.root, path, &shim_path)
+            .expect_err(path)
+            .code();
         assert_eq!(got, "denied", "path {path:?}");
     }
-    assert!(!marker.exists(), "git must not be spawned for a denied path");
+    assert!(
+        !marker.exists(),
+        "git must not be spawned for a denied path"
+    );
 }
