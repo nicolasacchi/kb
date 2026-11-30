@@ -143,9 +143,28 @@ test.describe("CONV2 desktop 1280x720", () => {
     await expect(older).toBeVisible({ timeout: 8_000 });
 
     const sent: string[] = [];
+    // The terminal's own WebSocket-ticket POST is connect/reconnect lifecycle
+    // traffic (mintTicket via session.ts connect(); the star handler only
+    // writes localStorage), so exactly that method + pathname is exempt from
+    // the "no non-GET /api/ request" rule, and from nothing else. A request
+    // is still recorded when it:
+    //  - is a non-GET /api/ request other than POST /api/terms/<id>/ticket
+    //    (e.g. POST /api/terms/t-e2e/other, PUT /api/bookmarks),
+    //  - mentions "bookmark" in its URL,
+    //  - carries the starred turn id in its URL (e.g. GET ?turn=<id>), or
+    //  - carries the starred turn id in its body (a ticket POST included).
+    const starred = turnId(101);
+    const ticketPath = /^\/api\/terms\/[^/]+\/ticket$/;
+    const offending = (method: string, url: string, body: string | null): boolean => {
+      const u = new URL(url);
+      const lifecycle = method === "POST" && ticketPath.test(u.pathname);
+      if (method !== "GET" && u.pathname.startsWith("/api/") && !lifecycle) return true;
+      if (url.toLowerCase().includes("bookmark")) return true;
+      if (url.includes(starred)) return true;
+      return (body ?? "").includes(starred);
+    };
     page.on("request", (r) => {
-      if (r.method() !== "GET" && r.url().includes("/api/")) sent.push(`${r.method()} ${r.url()}`);
-      if (r.url().toLowerCase().includes("bookmark")) sent.push(`${r.method()} ${r.url()}`);
+      if (offending(r.method(), r.url(), r.postData())) sent.push(`${r.method()} ${r.url()}`);
     });
     await older.locator('[data-testid="conv-bookmark"]').click();
     await expect(older.locator('[data-testid="conv-bookmark"]')).toHaveAttribute("aria-pressed", "true");
