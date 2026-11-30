@@ -77,6 +77,14 @@ describe("hub phone rules (HUBPHONE)", () => {
     expect(rule(phone, ".kb-hub")).toMatch(/padding-bottom:\s*calc\([^;]*--touch-min[^;]*safe-area-inset-bottom/);
   });
 
+  it("TITLEHUB: the compact Upload entry is an in-flow 44 px header control, never a second fixed bar", () => {
+    const entry = rule(phone, ".kb-hub__head .kb-sendfile-entry--compact");
+    expect(entry).not.toMatch(/position:\s*fixed/);
+    const btn = rule(phone, ".kb-hub__head .kb-sendfile-entry--compact .kb-sendfile-entry__btn");
+    expect(btn).toMatch(/min-height:\s*var\(--touch-min\)/);
+    expect(css).not.toMatch(/kb-sendfile-entry[^{]*\{[^}]*position:\s*fixed/);
+  });
+
   it("the launch sheet footer is sticky, opaque and clears the home indicator", () => {
     const foot = rule(outside, "#kb-launch-sheet .kb-launch__actions");
     expect(foot).toMatch(/position:\s*sticky/);

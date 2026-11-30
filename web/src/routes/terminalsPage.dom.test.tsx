@@ -32,6 +32,8 @@ vi.mock("../hooks/useNowTick", () => ({ useNowTick: () => 1_000_000_000_000 }));
 
 import TerminalsPageRoute from "./terminalsPage";
 import { toast } from "../lib/toast";
+import { resetAttentionForTest, setAttentionCount } from "../hooks/useDocumentTitle";
+import { peekHandoff, clearHandoff } from "../terminal/sendfile/handoff";
 import { loadPrefs, prunePrefs, setLabel } from "../terminal/hub/termPrefs";
 import { __resetMarks, setMarks } from "../terminal/notify/attention";
 
@@ -88,11 +90,25 @@ function mount(url = "/terminals") {
         <Routes>
           <Route path="/terminals" element={<><TerminalsPageRoute /><Where /></>} />
           <Route path="/terminals/:id" element={<Where />} />
+          <Route path="/send-file" element={<Where />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
   return { spy };
+}
+
+function mountWithUnmount() {
+  const qc = new QueryClient();
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={["/terminals"]}>
+        <Routes>
+          <Route path="/terminals" element={<TerminalsPageRoute />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
 }
 
 const ids = () => screen.queryAllByTestId("hub-row").map((r) => r.getAttribute("data-term"));
@@ -112,6 +128,9 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  resetAttentionForTest();
+  document.title = "kb";
+  clearHandoff();
   calls = [];
   details = {};
   killFail = new Set();
@@ -774,5 +793,55 @@ describe("/terminals phone seams (HUBPHONE)", () => {
     m.terms = { terms: [term("a")], isLoading: false, isError: false };
     mount();
     expect(screen.getAllByTestId("hub-new")).toHaveLength(1);
+  });
+});
+
+describe("TITLEHUB: tab title", () => {
+  it("is `Terminals · kb`, with the prefix when the count was set before mount", () => {
+    mount();
+    expect(document.title).toBe("Terminals \u00b7 kb");
+    cleanup();
+    act(() => setAttentionCount(2));
+    mount();
+    expect(document.title).toBe("(2) Terminals \u00b7 kb");
+  });
+
+  it("a count that arrives while mounted prefixes the page title; unmount leaves the current count on the base", () => {
+    const { unmount } = mountWithUnmount();
+    act(() => setAttentionCount(2));
+    expect(document.title).toBe("(2) Terminals \u00b7 kb");
+    act(() => setAttentionCount(1));
+    unmount();
+    expect(document.title).toBe("(1) kb");
+  });
+});
+
+describe("TITLEHUB: Upload entry in the header", () => {
+  it("sits in the header after the limit note and before New session", () => {
+    mount();
+    const head = document.querySelector(".kb-hub__head") as HTMLElement;
+    const entry = within(head).getByTestId("upload-entry");
+    expect(entry.className).toContain("kb-sendfile-entry--compact");
+    expect(within(entry).queryByText(/Any file, kept in kb/)).toBeNull();
+    const kids = Array.from(head.children);
+    const at = (el: Element) => kids.findIndex((k) => k === el || k.contains(el));
+    expect(at(entry)).toBeLessThan(at(screen.getByTestId("hub-new")));
+    expect(at(entry)).toBe(at(screen.getByTestId("hub-new")) - 1);
+    const limit = head.querySelector('[data-testid="hub-limit"]');
+    if (limit) expect(at(limit)).toBeLessThan(at(entry));
+  });
+
+  it("is absent when the tier is not admitted", () => {
+    m.identity = { terminal_admitted: false };
+    mount();
+    expect(screen.queryByTestId("upload-entry")).toBeNull();
+  });
+
+  it("choosing a file hands it off and opens /send-file", async () => {
+    mount();
+    const f = new File(["hello"], "notes.txt", { type: "text/plain" });
+    fireEvent.change(screen.getByTestId("upload-entry-input"), { target: { files: [f] } });
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/send-file"));
+    expect(peekHandoff().map((x) => x.name)).toEqual(["notes.txt"]);
   });
 });

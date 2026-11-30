@@ -3,7 +3,7 @@
 // BSHELL — /terminals/:id: admission, unknown id, list error, the found mount and
 // the close navigation.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
@@ -38,6 +38,7 @@ vi.mock("../terminal/switcher/TermSwitcher", () => ({ __esModule: true, default:
 vi.mock("../terminal/commands/palette/CommandsButton", () => ({ CommandsButton: () => null }));
 
 import TermPageRoute from "./termPage";
+import { resetAttentionForTest, setAttentionCount } from "../hooks/useDocumentTitle";
 import { FROM_HUB_STATE, switchNavOptions } from "../terminal/hub/termHub";
 import { resetFirstPromptStash, stashFirstPrompt } from "../terminal/hub/firstPromptStash";
 
@@ -87,6 +88,8 @@ function mountAt(path: string) {
 }
 
 beforeEach(() => {
+  resetAttentionForTest();
+  document.title = "kb";
   admitted = true;
   resetFirstPromptStash();
   listStatus = 200;
@@ -149,15 +152,25 @@ describe("/terminals/:id", () => {
   });
 
   it("found: the shell wraps the panel, and the title names harness and directory", async () => {
-    const prev = document.title;
     const { unmount } = mountAt("/terminals/t1");
     const p = await screen.findByTestId("mock-panel");
     expect(p.getAttribute("data-harness")).toBe("omp");
     expect(screen.getByTestId("term-shell").contains(p)).toBe(true);
-    expect(document.title).toContain("omp");
-    expect(document.title).toContain("alpha");
+    expect(document.title).toBe("omp \u00b7 alpha \u2014 terminal");
     unmount();
-    expect(document.title).toBe(prev);
+    expect(document.title).toBe("kb");
+  });
+
+  it("TITLEHUB: the attention prefix composes with the terminal title and survives unmount", async () => {
+    const { unmount } = mountAt("/terminals/t1");
+    await screen.findByTestId("mock-panel");
+    act(() => setAttentionCount(1));
+    expect(document.title).toBe("(1) omp \u00b7 alpha \u2014 terminal");
+    act(() => setAttentionCount(0));
+    expect(document.title).toBe("omp \u00b7 alpha \u2014 terminal");
+    act(() => setAttentionCount(2));
+    unmount();
+    expect(document.title).toBe("(2) kb");
   });
 
   it("desktop: exactly one End, in the shell header, none in the panel's headerExtra", async () => {

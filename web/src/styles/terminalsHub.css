@@ -139,6 +139,21 @@
 }
 
 /* HUBHOST - the primary New session action, in the page header. */
+/* TITLEHUB - the compact Upload entry sits before New session; the pair stays
+ * right-aligned (the auto margin moves to the entry, the button follows it). */
+.kb-hub__head .kb-sendfile-entry--compact {
+  margin-left: auto;
+  align-self: center;
+  flex: none;
+}
+.kb-hub__head .kb-sendfile-entry--compact .kb-sendfile-entry__btn {
+  min-height: 36px;
+  white-space: nowrap;
+}
+.kb-hub__head .kb-sendfile-entry--compact + .kb-hub__new {
+  margin-left: 0;
+  align-self: center;
+}
 .kb-hub__new {
   margin-left: auto;
   min-height: 36px;

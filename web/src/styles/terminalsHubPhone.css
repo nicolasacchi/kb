@@ -70,6 +70,16 @@
     white-space: nowrap;
   }
 
+  /* Upload a file: an ordinary in-flow 44 px header control (the header may
+   * wrap to a second line on a phone). Never a second fixed bar. */
+  .kb-hub__head .kb-sendfile-entry--compact {
+    margin-left: 0;
+    position: static;
+  }
+  .kb-hub__head .kb-sendfile-entry--compact .kb-sendfile-entry__btn {
+    min-height: var(--touch-min);
+  }
+
   /* New session: a bar fixed to the bottom edge, present in every state of the
    * page (it lives in the header, which every state renders). The Sheet's
    * scrim and drawer sit above it, so the launch sheet covers the bar. */
