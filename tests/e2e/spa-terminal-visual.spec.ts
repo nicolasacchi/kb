@@ -177,6 +177,15 @@ async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
     truncated: false,
     skipped: 0,
   });
+  // Kept in kb (the Files tab's second section): two synthetic rows, fixed.
+  await json(page, "**/api/terms/files/kept*", {
+    items: [
+      { id: "kept000000000001", name: "report.txt", size: 2048, kept_at: T0 - 7200, term_id: TERM_ID, mime: "text/plain", sha256: "1".repeat(64), stub_rel: "u/report.html", indexed: true },
+      { id: "kept000000000002", name: "diagram.png", size: 40960, kept_at: T0 - 86400, term_id: TERM_ID, mime: "image/png", sha256: "2".repeat(64), stub_rel: "u/diagram.html", indexed: false },
+    ],
+    next_cursor: null,
+    kb: "files",
+  });
   // Now + the needs banner (same live-status read). The conversation capture
   // above is newer than the block, so the banner shows its pending question.
   const live = {

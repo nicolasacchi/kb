@@ -7,8 +7,8 @@
 // bytes are never held here (#23). Names and server words are DATA, rendered
 // as text nodes through `displayName`.
 
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { useState, type ReactElement } from "react";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import { StateCard } from "@kb/ui/StateCard";
 import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
 import type { KeptFile } from "../../api/generated/KeptFile";
@@ -17,16 +17,29 @@ import { toast } from "../../lib/toast";
 import { DriveError } from "../phone/driveApi";
 import { displayName } from "./displayName";
 import { FILE_CAP_MESSAGE, FILE_MAX_BYTES, uploadMessage } from "./filesApi";
-import { fetchKeptPage, KEPT_KEY, KEPT_NOT_CONFIGURED, KEPT_STALE_MS } from "./keptApi";
+import { fetchKeptPage, KEPT_KEY, KEPT_NOT_CONFIGURED, KEPT_ROWS_CAP, KEPT_STALE_MS } from "./keptApi";
 import { sendKeptToTerminal } from "./keptSend";
 import { addRecent } from "./recentStore";
 import { currentUploadTransport } from "./uploadRunner";
 import { DownloadKept, fmtBytes, fmtTime, PasteButton } from "./railShared";
 
+const SEND_CANCELLED = "Send cancelled. The file may already be in up/.";
+
 function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile }): ReactElement {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [sent, setSent] = useState<FileUploadAnswer | null>(null);
+  const qc = useQueryClient();
+  // The in-flight send's controller; Cancel and unmount abort it.
+  const abort = useRef<AbortController | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      abort.current?.abort();
+    };
+  }, []);
   const tooBig = f.size > FILE_MAX_BYTES;
   const send = async (): Promise<void> => {
     setSent(null);
@@ -35,17 +48,28 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
       setErr(FILE_CAP_MESSAGE);
       return;
     }
+    const ac = new AbortController();
+    abort.current = ac;
     setBusy(true);
     try {
-      const a = await sendKeptToTerminal(termId, f, { transport: currentUploadTransport() });
-      setSent(a);
+      const a = await sendKeptToTerminal(termId, f, { transport: currentUploadTransport(), signal: ac.signal });
       addRecent(termId, a);
+      // The same up/ listing key the Files tab's own uploads refresh.
+      void qc.invalidateQueries({ queryKey: ["term", "files", termId, "up"] });
+      if (alive.current) setSent(a);
     } catch (e) {
-      const msg = uploadMessage(e);
-      setErr(msg);
-      toast.err(`${displayName(f.name)}: ${msg}`);
+      if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
+        // A cancel is not a failure, but the upload may have landed first.
+        void qc.invalidateQueries({ queryKey: ["term", "files", termId, "up"] });
+        if (alive.current) setErr(SEND_CANCELLED);
+      } else {
+        const msg = uploadMessage(e);
+        if (alive.current) setErr(msg);
+        toast.err(`${displayName(f.name)}: ${msg}`);
+      }
     } finally {
-      setBusy(false);
+      if (abort.current === ac) abort.current = null;
+      if (alive.current) setBusy(false);
     }
   };
   return (
@@ -67,9 +91,18 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
         <button type="button" className="kb-filesrail__btn" data-act="kept-send" disabled={busy} onClick={() => void send()}>
           Send to this terminal
         </button>
+        {busy ? (
+          <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-act="kept-send-cancel" onClick={() => abort.current?.abort()}>
+            Cancel
+          </button>
+        ) : null}
       </div>
       {tooBig ? <p className="kb-filesrail__hint">{FILE_CAP_MESSAGE}</p> : null}
-      {err !== null ? (
+      {err === SEND_CANCELLED ? (
+        <p className="kb-filesrail__hint" role="status" data-testid="kept-send-cancelled">
+          {err}
+        </p>
+      ) : err !== null ? (
         <p className="kb-filesrail__err" role="alert" data-testid="kept-send-error">
           {displayName(err)}
         </p>
@@ -99,6 +132,7 @@ export function KeptSection({ termId }: { termId: string }): ReactElement {
   });
   const pages = q.data?.pages ?? [];
   const kb = pages[0]?.kb ?? "";
+  const truncated = pages[0]?.truncated === true;
   const rows = pages.flatMap((p) => p.items);
   const needle = filter.trim().toLowerCase();
   const shown = needle === "" ? rows : rows.filter((r) => r.name.toLowerCase().includes(needle));
@@ -150,6 +184,11 @@ export function KeptSection({ termId }: { termId: string }): ReactElement {
             Load more
           </button>
         </div>
+      ) : null}
+      {truncated ? (
+        <p className="kb-filesrail__hint" data-testid="kept-truncated">
+          Showing the newest {KEPT_ROWS_CAP} kept files
+        </p>
       ) : null}
       {needle !== "" && q.hasNextPage ? <p className="kb-filesrail__hint">The filter looks only at the files loaded so far.</p> : null}
     </section>

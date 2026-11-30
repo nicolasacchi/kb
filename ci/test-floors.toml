@@ -21,10 +21,10 @@ executed = 800 # kbt2 PHONEMIN: witness 806 executed, floor 6 under (was 733: PA
 executed = 315
 
 [nextest]
-executed = 5730
+executed = 6110 # kbt2 FILESMIN: witness 6118 executed, suggested floor 6110
 
 [web-vitest]
-executed = 4685 # kbt2 PHONEMIN: witness 4691 executed, floor 6 under (was 4287)
+executed = 4699 # kbt2 FILESMIN: witness 4705 executed, floor 6 under
 
 [web-code-vitest]
 executed = 3570

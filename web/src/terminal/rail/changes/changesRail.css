@@ -206,3 +206,27 @@
   font-size: var(--fs-xs);
   color: var(--warn);
 }
+
+/* FILESMIN — a visible affordance on the collapsed row: a chevron that turns
+   down when the diff is open (the button's aria-expanded is unchanged). */
+.kb-chgrail__name--toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+}
+.kb-chgrail__chev {
+  flex: none;
+  color: var(--ink-mute);
+  transition: transform var(--dur-fast) var(--ease);
+}
+.kb-chgrail__chev--open {
+  transform: rotate(90deg);
+}
+.kb-chgrail__name--toggle:hover .kb-chgrail__chev {
+  color: var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kb-chgrail__chev {
+    transition: none;
+  }
+}
