@@ -18,7 +18,7 @@ For the component/hook reference, see
 | `/sessions` | Worklog — captured agent sessions as title, outcome and one facts line each. |
 | `/terminals` | The Terminals hub (only for a caller the terminal tier admits; see [kb-term.md](kb-term.md#the-terminals-hub)). |
 | `/terminals/<id>` | One terminal's page: pane, header, switcher and the seven-tab right rail. `/term/<id>` and `/sessions?term=<id>` redirect here. |
-| `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
+| `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet or Terminals hub header): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
 | `/replay/<kb>/<sid>` | Session replay — one captured session, scrubbed beat by beat (see below). |
 | `/slates` | Slates — every coordination board, ranked by attention (see below). Sits under the Worklog door. |
 | `/slates/<slug>` | One slate's board. `?topic=` filters, `?history=1` opens the history drawer. |

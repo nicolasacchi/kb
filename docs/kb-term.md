@@ -881,15 +881,16 @@ fetch saved through an object-URL anchor, always an attachment) and **Recent**
   operator can defeat by allow-listing a `.ssh` or `.git/objects` directory
   itself, are in [configuration.md](configuration.md#terminalfiles). A runner that
   predates the key answers a browse request with 501 `runner-too-old`.
-- **Send a file from the phone.** The capture sheet (and the empty `/send-file`
-  page) has an **Upload a file** entry, shown only to a terminal-admitted caller:
+- **Send a file from the phone.** The capture sheet, the empty `/send-file`
+  page and the Terminals hub header (compact variant) have an **Upload a file** entry, shown only to a terminal-admitted caller:
   a multi-file picker with no `accept`. The picked files are handed in memory to
   `/send-file`, a SPA-only confirm page (no server route): names and sizes, a
   destination terminal picker (open terminals only), Upload, then **Send path to a
   terminal** (shell-quoted, no Enter) and an **Open Files tab** link. Uploads use
   the existing `POST /api/terms/{id}/files` (32 MiB cap, typed refusals, intent
-  header; `index=false`). A reload loses the in-memory hand-off and shows "No files
-  selected". The OS share sheet cannot deliver a non-text file: the manifest
+  header; `index=false`). The hand-off is in memory only, so
+  a reload is expected to lose it and show the empty page (not exercised in a
+  real browser). The OS share sheet cannot deliver a non-text file: the manifest
   `share_target` is a navigation POST to `/capture`, which cannot carry the
   terminal intent header, so this picker is the fallback.
 - **Keep in kb** (on working-tree and upload rows) copies a file the agent wrote
