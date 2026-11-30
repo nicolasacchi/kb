@@ -15,8 +15,8 @@ export function searchText(row: ConvRow, mine: boolean): string {
 }
 
 /** Radio filter first, over the held rows; the result is what the list shows. */
-export function shownRows(rows: readonly ConvRow[], filter: ConvFilter): ConvRow[] {
-  return filterRows(rows, filter);
+export function shownRows(rows: readonly ConvRow[], filter: ConvFilter, bookmarked?: ReadonlySet<string>): ConvRow[] {
+  return filterRows(rows, filter, bookmarked);
 }
 
 /** Ids of the shown rows whose text contains the query (case-insensitive, trimmed); none for an empty query. */
@@ -37,4 +37,10 @@ export function stepMatch(count: number, current: number, dir: 1 | -1): number {
 export function matchCountText(count: number, current: number): string {
   if (count === 0) return "0 matches";
   return `${Math.min(Math.max(current, 0), count - 1) + 1} of ${count}`;
+}
+
+/** Bookmarked ids that no held row carries: kept, never pruned, surfaced as "not loaded". */
+export function missingBookmarks(rows: readonly ConvRow[], ids: readonly string[]): string[] {
+  const held = new Set(rows.map((r) => r.id));
+  return ids.filter((id) => !held.has(id));
 }

@@ -22,6 +22,7 @@ import {
 } from "react";
 import { useVirtualizer, type VirtualizerOptions } from "@tanstack/react-virtual";
 import type { ConvRow } from "../../api/generated/ConvRow";
+import { Icon } from "@kb/ui/icons";
 import { toast } from "../../lib/toast";
 import { tryWriteClipboardText } from "../clipboard";
 import { ResendActions } from "./resend/ResendActions";
@@ -40,6 +41,14 @@ export interface ConvListHandle {
   captureAnchor: () => void;
 }
 
+/** CONV2: the browser-local bookmark toggle of a row; null hides the star (presumed binding, no sid). */
+export interface RowBookmarks {
+  has: (turnId: string) => boolean;
+  /** The bookmark the next/previous stepper last landed on (marks the row, never persisted). */
+  cursor: string | null;
+  toggle: (turnId: string) => void;
+}
+
 export type VirtualOverrides = Partial<VirtualizerOptions<HTMLDivElement, HTMLElement>>;
 
 interface Props {
@@ -49,6 +58,7 @@ interface Props {
   mine: boolean;
   matches: ReadonlySet<string>;
   current: string | null;
+  bookmarks?: RowBookmarks | null;
   /** Test seam only (jsdom measures zero): merged over the virtualiser options. */
   virtualOptions?: VirtualOverrides;
 }
@@ -66,12 +76,14 @@ interface RowProps {
   resend: ResendApi;
   mine: boolean;
   mark: MatchMark;
+  bookmarks?: RowBookmarks | null;
   windowedIndex?: number;
   style?: CSSProperties;
   measureRef?: Ref<HTMLLIElement>;
 }
 
-function Row({ row, href, resend, mine, mark, windowedIndex, style, measureRef }: RowProps): ReactElement {
+function Row({ row, href, resend, mine, mark, bookmarks, windowedIndex, style, measureRef }: RowProps): ReactElement {
+  const starred = bookmarks ? bookmarks.has(row.id) : false;
   const onCopy = async (): Promise<void> => {
     if (!(await tryWriteClipboardText(copyText(row)))) toast.err("Could not copy to the clipboard");
   };
@@ -81,6 +93,7 @@ function Row({ row, href, resend, mine, mark, windowedIndex, style, measureRef }
       data-testid="conv-row"
       data-turn={row.id}
       data-match={mark}
+      data-bm-cursor={bookmarks && bookmarks.cursor === row.id ? "true" : undefined}
       data-index={windowedIndex}
       style={style}
       ref={measureRef}
@@ -89,6 +102,19 @@ function Row({ row, href, resend, mine, mark, windowedIndex, style, measureRef }
         <div className="kb-convrail__head">
           <span className="kb-convrail__n">#{row.n}</span>
           <span className="kb-convrail__tools">
+            {bookmarks ? (
+              <button
+                type="button"
+                className="kb-convrail__btn kb-convrail__iconbtn kb-convrail__star"
+                data-testid="conv-bookmark"
+                aria-pressed={starred}
+                aria-label={starred ? `Remove bookmark from turn ${row.n}` : `Bookmark turn ${row.n}`}
+                title={starred ? "Remove bookmark (kept in this browser only)" : "Bookmark this turn (kept in this browser only)"}
+                onClick={() => bookmarks.toggle(row.id)}
+              >
+                <Icon.Star />
+              </button>
+            ) : null}
             {href ? (
               <a
                 className="kb-convrail__btn"
@@ -163,7 +189,7 @@ interface WindowedProps extends Omit<Props, "virtualOptions"> {
 }
 
 const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function WindowedBody(
-  { rows, hrefFor, resend, mine, scrollerRef, overrides, markOf },
+  { rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks },
   handleRef,
 ) {
   const virt = useVirtualizer<HTMLDivElement, HTMLLIElement>({
@@ -200,6 +226,7 @@ const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function Windowed
             resend={resend}
             mine={mine}
             mark={markOf(r.id)}
+            bookmarks={bookmarks}
             windowedIndex={v.index}
             style={{ transform: `translateY(${v.start}px)` }}
             measureRef={virt.measureElement}
@@ -216,7 +243,7 @@ interface Anchor {
 }
 
 export const ConversationList = forwardRef<ConvListHandle, Props>(function ConversationList(
-  { rows, hrefFor, resend, mine, matches, current, virtualOptions },
+  { rows, hrefFor, resend, mine, matches, current, bookmarks, virtualOptions },
   handleRef,
 ) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -404,12 +431,13 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
           scrollerRef={scrollerRef}
           overrides={virtualOptions}
           markOf={markOf}
+          bookmarks={bookmarks}
         />
         )
       ) : (
         <ul className="kb-convrail__list" role="list">
           {rows.map((r) => (
-            <Row key={r.id} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} />
+            <Row key={r.id} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} />
           ))}
         </ul>
       )}

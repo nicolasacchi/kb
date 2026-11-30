@@ -4,12 +4,18 @@
 import type { ConvRow } from "../../api/generated/ConvRow";
 import { artifactHref } from "../../lib/artifactHref";
 
-export type ConvFilter = "all" | "questions" | "answers";
+export type ConvFilter = "all" | "questions" | "answers" | "bookmarks";
 
-export const CONV_FILTERS: readonly ConvFilter[] = ["all", "questions", "answers"];
+export const CONV_FILTERS: readonly ConvFilter[] = ["all", "questions", "answers", "bookmarks"];
 
-/** questions = rows with at least one ask; answers = rows with a final answer. */
-export function filterRows(rows: readonly ConvRow[], filter: ConvFilter): ConvRow[] {
+const NO_IDS: ReadonlySet<string> = new Set();
+
+/**
+ * questions = rows with at least one ask; answers = rows with a final answer;
+ * bookmarks = rows whose turn id is in `bookmarked` (CONV2, browser-local).
+ */
+export function filterRows(rows: readonly ConvRow[], filter: ConvFilter, bookmarked: ReadonlySet<string> = NO_IDS): ConvRow[] {
+  if (filter === "bookmarks") return rows.filter((r) => bookmarked.has(r.id));
   if (filter === "questions") return rows.filter((r) => r.asks.length > 0);
   if (filter === "answers") return rows.filter((r) => r.answer !== null);
   return [...rows];
