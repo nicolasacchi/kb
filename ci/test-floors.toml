@@ -21,10 +21,10 @@ executed = 790 # kbt2 PALE2E +20, CONVPAGE +3, BINDFIX +2, CONV2 +4 (bookmark sp
 executed = 315
 
 [nextest]
-executed = 5730
+executed = 6110 # kbt2 FILESMIN: witness 6118 executed, suggested floor 6110
 
 [web-vitest]
-executed = 4678 # kbt2 CONV2: witness 4684 executed, floor 6 under
+executed = 4699 # kbt2 FILESMIN: witness 4705 executed, floor 6 under
 
 [web-code-vitest]
 executed = 3570
