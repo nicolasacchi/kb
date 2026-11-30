@@ -5,6 +5,7 @@
 
 import { useState, type ReactElement } from "react";
 import { toast } from "../../lib/toast";
+import { useTermRail } from "../rail/context";
 import { DriveError } from "../phone/driveApi";
 import { displayName } from "./displayName";
 import { downloadKept, pastePath } from "./filesApi";
@@ -24,11 +25,13 @@ export const errText = (e: unknown, fallback: string): string => (e instanceof D
 /** Paste a path into the terminal prompt, no Enter. A refusal is a toast with the server's words. */
 export function PasteButton({ termId, text }: { termId: string; text: string }): ReactElement {
   const [busy, setBusy] = useState(false);
+  const { onPasted } = useTermRail();
   const go = async (): Promise<void> => {
     setBusy(true);
     try {
       await pastePath(termId, text);
       toast.ok("Path pasted. Press Enter in the terminal to use it.");
+      onPasted?.();
     } catch (e) {
       toast.err(errText(e, "Could not paste the path."));
     } finally {

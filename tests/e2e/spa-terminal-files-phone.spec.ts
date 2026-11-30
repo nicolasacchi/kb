@@ -105,6 +105,11 @@ test.describe("FXPHONE Files tab on a phone", () => {
     expect(pastes[0]).toEqual({ text: `'/work/synthetic/a b'\\''c.txt'` });
     expect(JSON.stringify(pastes[0])).not.toMatch(/enter/i);
 
+    // PHONEMIN: a successful paste drops the sheet to its grip; open it again to audit the controls.
+    await expect(page.locator('[data-testid="term-sheet"]')).toHaveAttribute("data-open", "0");
+    await page.locator('[data-testid="term-sheet-handle"]').click();
+    await expect(rail).toBeVisible();
+
     // Every control is a >= 44 px target and nothing leaves the viewport.
     const controls = rail.locator("button, label");
     const n = await controls.count();

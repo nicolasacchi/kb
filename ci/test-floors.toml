@@ -15,7 +15,7 @@
 #   nextest 3962 run (9 skipped)        web vitest 1451     web-code vitest 3162
 
 [e2e]
-executed = 790 # kbt2 PALE2E +20, CONVPAGE +3, BINDFIX +2, CONV2 +4 (bookmark spec, unstar step, plus floors catching up with earlier merges); CONV2 witness 794 executed, floor 4 under
+executed = 800 # kbt2 PHONEMIN: witness 806 executed, floor 6 under (was 733: PALE2E +20, CONVPAGE +3, BINDFIX +2)
 
 [code-e2e]
 executed = 315
@@ -24,7 +24,7 @@ executed = 315
 executed = 5730
 
 [web-vitest]
-executed = 4678 # kbt2 CONV2: witness 4684 executed, floor 6 under
+executed = 4685 # kbt2 PHONEMIN: witness 4691 executed, floor 6 under (was 4287)
 
 [web-code-vitest]
 executed = 3570

@@ -17,6 +17,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Terminal } from "@xterm/xterm";
 import { ReadView } from "./ReadView";
+import { PhoneFindBar } from "./PhoneFindBar";
+import { PhoneFindContext, type PhoneFind } from "./phoneFind";
 import { phoneFullscreenAvailable } from "../fullscreen";
 import { CROPPED_LABEL, CROPPED_PHONE_HINT, isCroppedX } from "../cropHint";
 import { useFullscreen } from "../useFullscreen";
@@ -64,6 +66,9 @@ export type PhoneTerm = ScrollTerm & {
   /** PHIN1: the terminal's own selection, for the proxy's Ctrl/Cmd+C. */
   hasSelection?(): boolean;
   getSelection?(): string;
+  /** PHONEMIN: Find marks the current match with the terminal's own selection (a fake may not have it). */
+  select?(column: number, row: number, length: number): void;
+  clearSelection?(): void;
 };
 
 export interface PhoneProfile {
@@ -176,6 +181,12 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     setVariant((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
   }, [directPref]);
   const proxyHandle = useRef<ProxyHandle | null>(null);
+  // PHONEMIN: Find (opened from the dock's Commands sheet) is Watch-only; Read keeps the browser's own find.
+  const [findOpen, setFindOpen] = useState(false);
+  const find = useMemo<PhoneFind>(() => ({ open: () => setFindOpen(true) }), []);
+  useEffect(() => {
+    if (mode !== "watch" || !term) setFindOpen(false);
+  }, [mode, term]);
   // PHIN2: the sticky Ctrl latch and the typed-line mirror live as long as the view and are shared by
   // the proxy and the key bar (through the context below), so both feed ONE ordered input path.
   const confirm = useConfirmOptional();
@@ -521,6 +532,9 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           }}
         />
       ) : null}
+      {findOpen && mode === "watch" && term ? (
+        <PhoneFindBar term={term} onClose={() => setFindOpen(false)} restoreFocus={() => (proxyOn ? proxyHandle.current?.focus() : undefined)} />
+      ) : null}
       {mode === "read" && term ? (
         <ReadView
           read={() => termRef.current?.buffer.normal ?? term.buffer.normal}
@@ -531,7 +545,9 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
       ) : null}
       {renderDrive ? (
         <div hidden={mode === "read"}>
-          <DirectInputContext.Provider value={direct}>{renderDrive({ measure, fullscreen: fs.on })}</DirectInputContext.Provider>
+          <PhoneFindContext.Provider value={mode === "watch" && term ? find : null}>
+            <DirectInputContext.Provider value={direct}>{renderDrive({ measure, fullscreen: fs.on })}</DirectInputContext.Provider>
+          </PhoneFindContext.Provider>
         </div>
       ) : null}
     </div>

@@ -225,11 +225,13 @@
 .kb-termshell[data-kb-term-layout="phone"] .kb-termshell__needs {
   display: block;
   position: fixed;
-  top: env(safe-area-inset-top, 0);
+  /* PHONEMIN: starts under the phone header (TermShell measures it into --kb-needs-top); the
+   * inset is only the fallback while no header exists. Never over Close, End, Terminals or Read. */
+  top: var(--kb-needs-top, env(safe-area-inset-top, 0));
   left: 0;
   right: 0;
   z-index: var(--z-modal);
-  max-height: 40dvh;
+  max-height: min(40dvh, calc(100dvh - var(--kb-needs-top, 0px) - var(--touch-min)));
   overflow-y: auto;
 }
 .kb-termshell__needs:empty,

@@ -269,3 +269,43 @@
     padding-bottom: 0;
   }
 }
+
+/* PHONEMIN - the find bar above the dock: field, note, Prev, Next, Close; every control 44 px.
+ * The field is at least 16 px (iOS zooms the page on focus below that). */
+.kb-term-phone__find {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+  padding: var(--pad-1) var(--pad-2);
+  border-top: var(--drv-bw) solid var(--rule);
+  background: var(--bg-panel);
+}
+
+.kb-term-phone__find-input {
+  flex: 1 1 0;
+  min-width: 0;
+  box-sizing: border-box;
+  min-height: var(--touch-min);
+  padding: 0 var(--pad-2);
+  background: var(--bg);
+  color: var(--ink);
+  border: var(--drv-bw) solid var(--rule-hi);
+  border-radius: var(--drv-radius);
+  font-size: max(var(--fs-lg), 16px);
+  font-family: inherit;
+}
+
+/* terminal.css makes every coarse-pointer header button 40 px; the find bar's are 44. */
+.kb-term-phone__find .kb-term-phone__btn {
+  min-height: var(--touch-min);
+  min-width: var(--touch-min);
+}
+
+.kb-term-phone__find-note {
+  flex: none;
+  min-width: 0;
+  color: var(--ink-mute);
+  font-size: var(--drv-fs-sub);
+  white-space: nowrap;
+}

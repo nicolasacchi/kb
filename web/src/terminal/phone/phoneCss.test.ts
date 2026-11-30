@@ -174,3 +174,56 @@ describe("PHINPREF drive.css: the switch is inline and the hint is height-gated"
     expect(last).toContain(".kb-drive__cmdsheet-title");
   });
 });
+
+describe("PHONEMIN stylesheets", () => {
+  const plainOf = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const shell = read("../termShell.css");
+  const touch = read("./sheetTouch.css");
+  const drive = plainOf(FILES.drive);
+
+  it("the phone needs strip starts at the measured header bottom, never at a bare safe-area inset", () => {
+    const body = rule(shell, '.kb-termshell[data-kb-term-layout="phone"] .kb-termshell__needs');
+    expect(body).toContain("position: fixed");
+    expect(body).toMatch(/top:\s*var\(--kb-needs-top,/);
+    expect(body).not.toMatch(/top:\s*env\(/);
+    // The expanded card scrolls inside the room under the header instead of running past the viewport bottom.
+    expect(body).toMatch(/max-height:\s*min\(40dvh, calc\(100dvh - var\(--kb-needs-top, 0px\)/);
+  });
+
+  it("the chip hides below 380 px, ABOVE the landscape blocks; Fit and the switch never hide", () => {
+    const at = drive.indexOf("@media (max-width: 379px)");
+    expect(at).toBeGreaterThan(0);
+    expect(at).toBeLessThan(drive.lastIndexOf("@media (pointer: coarse) and (orientation: landscape)"));
+    const block = drive.slice(at, drive.indexOf("}\n}", at) + 3);
+    expect(block).toContain(".kb-drive__head > .kb-drive__chip");
+    expect(block).toMatch(/display:\s*none/);
+    expect(block).not.toContain("kb-drive__direct-toggle");
+    expect(block).not.toContain("kb-drive-fit");
+  });
+
+  it("the landscape Fit is hidden by default and shown (floating, inside the pane corner) only in the LAST landscape block", () => {
+    expect(rule(FILES.drive, ".kb-drive__fit-land")).toContain("display: none");
+    const last = drive.slice(drive.lastIndexOf("@media"));
+    expect(last.startsWith("@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {")).toBe(true);
+    expect(last).toMatch(/\.kb-drive__fit-land \{\s*display: block;\s*position: absolute;\s*left: var\(--pad-2\);\s*bottom: 100%;/);
+    // The head row is still folded away there (the reason Fit needs its own control).
+    expect(plainOf(FILES.phone)).toMatch(/\.kb-drive \.kb-drive__head \{\s*display: none;/);
+  });
+
+  it("the sheet and header touch rules raise buttons, links and summaries to the touch minimum", () => {
+    const plain = plainOf(touch);
+    expect(plain).toMatch(/min-height: var\(--touch-min\);\s*min-width: var\(--touch-min\);/);
+    for (const sel of ['.kb-termshell[data-kb-term-layout="phone"] .kb-termshell__sheet-body :is(button, a[href], summary', '[role="tab"]', ".kb-term-phone :is(.kb-term-phone__bar, .kb-term-phone__extra)", ".kb-term-switcher__pop"]) {
+      expect(plain, sel).toContain(sel);
+    }
+    // It raises minimums only: no width or height is ever set.
+    expect(plain).not.toMatch(/[^-]height:\s*(?!1px)\d/);
+    expect(plain).not.toMatch(/[^-]width:\s*(?!1px)\d/);
+  });
+
+  it("the find bar's controls are 44 px and its field is at least 16 px", () => {
+    const phone = plainOf(FILES.phone);
+    expect(phone).toMatch(/\.kb-term-phone__find-input \{[^}]*min-height: var\(--touch-min\)/);
+    expect(phone).toMatch(/\.kb-term-phone__find-input \{[^}]*font-size: max\(var\(--fs-lg\), 16px\)/);
+  });
+});

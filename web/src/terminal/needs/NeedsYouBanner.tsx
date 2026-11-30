@@ -2,14 +2,18 @@
 // live-status query (blocked flag, tool, reason) and, only while blocked, the
 // shared Conversation query (the pending ask). No new fetch, route, stream or
 // poll; nothing is read from terminal bytes. Text is rendered as text nodes.
-// The banner is state, not an event: it cannot be dismissed and it unmounts the
-// moment the session is no longer blocked. No xterm import.
+// The banner is state, not an event: it unmounts the moment the session is no
+// longer blocked. On a phone (PHONEMIN) it starts as ONE compact line and may be
+// dismissed for that one ask (browser memory only); desktop is unchanged and
+// cannot be dismissed. No xterm import.
 
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
+import { Icon } from "@kb/ui/icons";
+import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useConversation } from "../../hooks/useConversation";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useTermRail } from "../rail/context";
-import { deriveNeeds, type NeedsKind } from "./needsYou";
+import { deriveNeeds, firstLine, needsKey, type NeedsKind, type NeedsYou } from "./needsYou";
 import "./needsYou.css";
 
 const KIND_LABEL: Record<NeedsKind, string> = {
@@ -22,9 +26,52 @@ const KIND_LABEL: Record<NeedsKind, string> = {
 export const FRESH_CAPTURE = "From the last capture";
 export const FRESH_PENDING = "Question text appears after the next capture";
 
+/** Asks the operator dismissed on a phone, by `needsKey`. Module memory: gone on reload, never stored. */
+const dismissed = new Set<string>();
+
+/** Test hook: forget every dismissal. */
+export function resetNeedsDismissedForTests(): void {
+  dismissed.clear();
+}
+
+function Body({ needs }: { needs: NeedsYou }): ReactElement {
+  return (
+    <div className="kb-needs__main">
+      <p className="kb-needs__label">
+        <span>{KIND_LABEL[needs.kind]}</span>
+        {needs.tool ? (
+          <span className="kb-needs__tool" data-testid="needs-you-tool">
+            {needs.tool}
+          </span>
+        ) : null}
+      </p>
+      <p className="kb-needs__text" data-testid="needs-you-text">
+        {needs.text}
+      </p>
+      {needs.options.length > 0 ? (
+        <p className="kb-needs__opts" data-testid="needs-you-options">
+          {needs.options.join(" / ")}
+        </p>
+      ) : null}
+      {needs.lastLine ? (
+        <p className="kb-needs__last" data-testid="needs-you-last">
+          {needs.lastLine}
+        </p>
+      ) : null}
+      <p className="kb-needs__fresh" data-testid="needs-you-fresh">
+        {needs.source === "capture" ? FRESH_CAPTURE : FRESH_PENDING}
+      </p>
+    </div>
+  );
+}
+
 export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement | null {
   // BINDFIX: a presumed (hinted) session never raises the banner: a guessed "needs you" is worse than none.
   const { sid: railSid, presumed } = useTermRail();
+  const phone = usePhonePanel();
+  // The ask whose full card is open (phone); a different ask starts collapsed again.
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [, bump] = useState(0);
   const sid = presumed ? undefined : railSid;
   const { rows } = useLiveSessions();
   const row = sid ? rows.find((r) => r.session_id === sid) : undefined;
@@ -32,43 +79,65 @@ export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement
   const conv = useConversation(blocked ? sid : undefined);
   const needs = deriveNeeds(blocked ? row : undefined, conv.data);
   if (!needs) return null;
+  const common = {
+    "aria-label": "Needs you",
+    "data-testid": "needs-you",
+    "data-kind": needs.kind,
+    "data-source": needs.source,
+  } as const;
+  const jump = (
+    <button type="button" className="kb-needs__jump" data-testid="needs-you-jump" onClick={onJump}>
+      Show in Conversation
+    </button>
+  );
+  if (!phone || !sid) {
+    return (
+      <section className="kb-needs" {...common}>
+        <Body needs={needs} />
+        {jump}
+      </section>
+    );
+  }
+  const key = needsKey(needs, sid);
+  if (dismissed.has(key)) return null;
+  const expanded = openKey === key;
+  const line = firstLine(needs.text);
   return (
-    <section
-      className="kb-needs"
-      aria-label="Needs you"
-      data-testid="needs-you"
-      data-kind={needs.kind}
-      data-source={needs.source}
-    >
-      <div className="kb-needs__main">
-        <p className="kb-needs__label">
-          <span>{KIND_LABEL[needs.kind]}</span>
-          {needs.tool ? (
-            <span className="kb-needs__tool" data-testid="needs-you-tool">
-              {needs.tool}
-            </span>
-          ) : null}
+    <section className="kb-needs kb-needs--phone" data-expanded={expanded ? "1" : "0"} {...common}>
+      <div className="kb-needs__bar">
+        <p className="kb-needs__line" data-testid="needs-you-line">
+          <span className="kb-needs__line-kind">{KIND_LABEL[needs.kind]}</span>
+          {line ? <span className="kb-needs__line-text"> · {line}</span> : null}
         </p>
-        <p className="kb-needs__text" data-testid="needs-you-text">
-          {needs.text}
-        </p>
-        {needs.options.length > 0 ? (
-          <p className="kb-needs__opts" data-testid="needs-you-options">
-            {needs.options.join(" / ")}
-          </p>
-        ) : null}
-        {needs.lastLine ? (
-          <p className="kb-needs__last" data-testid="needs-you-last">
-            {needs.lastLine}
-          </p>
-        ) : null}
-        <p className="kb-needs__fresh" data-testid="needs-you-fresh">
-          {needs.source === "capture" ? FRESH_CAPTURE : FRESH_PENDING}
-        </p>
+        <button
+          type="button"
+          className="kb-needs__btn"
+          data-testid="needs-you-toggle"
+          aria-expanded={expanded}
+          onClick={() => setOpenKey(expanded ? null : key)}
+        >
+          {expanded ? "Hide" : "Show"}
+        </button>
+        <button
+          type="button"
+          className="kb-needs__btn kb-needs__btn--icon"
+          data-testid="needs-you-dismiss"
+          aria-label="Dismiss this notice"
+          title="Dismiss"
+          onClick={() => {
+            dismissed.add(key);
+            bump((n) => n + 1);
+          }}
+        >
+          <Icon.X aria-hidden="true" />
+        </button>
       </div>
-      <button type="button" className="kb-needs__jump" data-testid="needs-you-jump" onClick={onJump}>
-        Show in Conversation
-      </button>
+      {expanded ? (
+        <>
+          <Body needs={needs} />
+          {jump}
+        </>
+      ) : null}
     </section>
   );
 }

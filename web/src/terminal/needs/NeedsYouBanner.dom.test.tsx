@@ -7,7 +7,7 @@ const convMock = vi.hoisted(() => vi.fn());
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: liveMock }));
 vi.mock("../../hooks/useConversation", () => ({ useConversation: convMock }));
 
-import { NeedsYouBanner } from "./NeedsYouBanner";
+import { NeedsYouBanner, resetNeedsDismissedForTests } from "./NeedsYouBanner";
 import { TermRailContext } from "../rail/context";
 
 const SINCE = 1_700_000_000;
@@ -39,6 +39,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetNeedsDismissedForTests();
+  vi.unstubAllGlobals();
   liveMock.mockReset();
   convMock.mockReset();
 });
@@ -116,5 +118,101 @@ describe("NeedsYouBanner", () => {
     liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
     mount("sid-1");
     expect(convMock).toHaveBeenLastCalledWith("sid-1");
+  });
+});
+
+// PHONEMIN: on a phone the banner is ONE line by default, expands on Show, and is dismissable per ask.
+function phone(on: boolean): void {
+  vi.stubGlobal(
+    "matchMedia",
+    (q: string) => ({ matches: on, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }) as unknown as MediaQueryList,
+  );
+}
+
+describe("NeedsYouBanner on a phone", () => {
+  beforeEach(() => phone(true));
+
+  it("starts collapsed: one line 'Question - first line', Show and Dismiss, no card body", () => {
+    liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
+    convMock.mockReturnValue(okConv("First line\nsecond line"));
+    mount("sid-1");
+    expect(screen.getByTestId("needs-you").getAttribute("data-expanded")).toBe("0");
+    expect(screen.getByTestId("needs-you-line").textContent).toBe("Question \u00b7 First line");
+    expect(screen.getByTestId("needs-you-toggle").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByTestId("needs-you-toggle").textContent).toBe("Show");
+    expect(screen.getByTestId("needs-you-dismiss")).toBeTruthy();
+    expect(screen.queryByTestId("needs-you-text")).toBeNull();
+    expect(screen.queryByTestId("needs-you-jump")).toBeNull();
+  });
+
+  it("Show expands to the full card with every existing test id; Hide collapses it again", () => {
+    liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
+    convMock.mockReturnValue(okConv("Which one?"));
+    const { onJump } = mount("sid-1");
+    fireEvent.click(screen.getByTestId("needs-you-toggle"));
+    expect(screen.getByTestId("needs-you").getAttribute("data-expanded")).toBe("1");
+    expect(screen.getByTestId("needs-you-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("needs-you-text").textContent).toBe("Which one?");
+    expect(screen.getByTestId("needs-you-options").textContent).toBe("a / b");
+    expect(screen.getByTestId("needs-you-fresh")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("needs-you-jump"));
+    expect(onJump).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("needs-you-toggle"));
+    expect(screen.queryByTestId("needs-you-text")).toBeNull();
+  });
+
+  it("Dismiss hides it for that ask only; a different ask shows again; it stays hidden after unblock-then-block", () => {
+    liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
+    convMock.mockReturnValue(okConv("Ask one?"));
+    const { again } = mount("sid-1");
+    fireEvent.click(screen.getByTestId("needs-you-dismiss"));
+    expect(screen.queryByTestId("needs-you")).toBeNull();
+    // Unblocked, then the SAME ask blocks again: still dismissed.
+    liveMock.mockReturnValue({ rows: [blockedRow({ blocked: false })], loading: false });
+    again();
+    liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
+    again();
+    expect(screen.queryByTestId("needs-you")).toBeNull();
+    // A new ask (different text) shows again, collapsed.
+    convMock.mockReturnValue(okConv("Ask two?"));
+    again();
+    expect(screen.getByTestId("needs-you-line").textContent).toBe("Question \u00b7 Ask two?");
+    // A later block of the same session (another start time) is another ask too.
+    cleanup();
+    resetNeedsDismissedForTests();
+    convMock.mockReturnValue(okConv("Ask one?", `${SINCE + 100}-1`));
+    liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
+    mount("sid-1");
+    fireEvent.click(screen.getByTestId("needs-you-dismiss"));
+    cleanup();
+    liveMock.mockReturnValue({ rows: [blockedRow({ blocked_since_unix: SINCE + 50 })], loading: false });
+    convMock.mockReturnValue(okConv("Ask one?", `${SINCE + 100}-1`));
+    mount("sid-1");
+    expect(screen.getByTestId("needs-you")).toBeTruthy();
+  });
+
+  it("the dismissal is browser memory only: nothing is written to storage", () => {
+    const set = vi.spyOn(Storage.prototype, "setItem");
+    liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
+    convMock.mockReturnValue(okConv("Ask?"));
+    mount("sid-1");
+    fireEvent.click(screen.getByTestId("needs-you-dismiss"));
+    expect(set).not.toHaveBeenCalled();
+    set.mockRestore();
+  });
+});
+
+describe("NeedsYouBanner on desktop (unchanged)", () => {
+  beforeEach(() => phone(false));
+
+  it("is the full card with no Show or Dismiss", () => {
+    liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
+    convMock.mockReturnValue(okConv("Which one?"));
+    mount("sid-1");
+    expect(screen.getByTestId("needs-you-text").textContent).toBe("Which one?");
+    expect(screen.getByTestId("needs-you-jump")).toBeTruthy();
+    expect(screen.queryByTestId("needs-you-toggle")).toBeNull();
+    expect(screen.queryByTestId("needs-you-dismiss")).toBeNull();
+    expect(screen.queryByTestId("needs-you-line")).toBeNull();
   });
 });
