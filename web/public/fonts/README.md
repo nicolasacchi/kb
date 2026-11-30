@@ -10,10 +10,11 @@ the matching file here.
 | family          | weights (normal)       | italic | subsets            | license      | upstream                                    |
 | --------------- | ----------------------- | ------ | ------------------ | ------------ | -------------------------------------------- |
 | Inter Tight     | 300, 400, 500, 600, 700 | —      | latin, latin-ext   | SIL OFL 1.1  | https://github.com/rsms/inter                |
-| JetBrains Mono  | 400, 500, 600          | —      | latin, latin-ext   | SIL OFL 1.1  | https://github.com/JetBrains/JetBrainsMono   |
+| JetBrains Mono  | 400, 500, 600, 700      | 400, 700 | latin (700, italic), latin + latin-ext (400/500/600) | SIL OFL 1.1  | https://github.com/JetBrains/JetBrainsMono   |
 | Source Serif 4  | 400, 500, 600          | 400    | latin, latin-ext   | SIL OFL 1.1  | https://github.com/adobe-fonts/source-serif  |
 
-24 `.woff2` files total (each weight/style × 2 subsets). Filenames follow
+The 24 original `.woff2` files are each weight/style × 2 subsets; the terminal
+faces below add generated files. Filenames follow
 `<Family><Weight>-<style>-<subset>.woff2`, e.g.
 `InterTight-600-normal-latin-ext.woff2`. Two `unicode-range`-scoped
 `@font-face` rules per weight/style let the browser fetch only the subset a
@@ -31,7 +32,37 @@ loopback-served, sometimes air-gapped installs) without depending on any
 third-party CDN — the same reasoning behind the empty API base URL and the
 lack of a service worker.
 
-Each face is distributed under the SIL Open Font License 1.1 by its
+Each face, except the powerline glyphs of the terminal symbol face (MIT, see
+`licenses/`), is distributed under the SIL Open Font License 1.1 by its
 upstream project (linked above); redistributing the built `.woff2` subsets
 alongside this SPA is permitted under that license. See each upstream repo
 for the full `OFL.txt` text.
+
+## Terminal faces (generated in CI, never by hand)
+
+The web terminal paints real bold and italic JetBrains Mono and a small
+self-hosted symbol subset, all with the 400 face's 0.6 em advance so the
+terminal cell does not change (`terminal-metrics.json`, checked by the build
+and by `fonts.assets.test.ts`).
+
+| file                                      | face                        | source in the pinned archive                           | licence |
+| ----------------------------------------- | --------------------------- | ------------------------------------------------------ | ------- |
+| `JetBrainsMono-700-normal-latin.woff2`    | JetBrains Mono 700          | JetBrains Mono release zip, `JetBrainsMono-Bold.ttf`    | SIL OFL 1.1 |
+| `JetBrainsMono-400-italic-latin.woff2`    | JetBrains Mono 400 italic   | `JetBrainsMono-Italic.ttf`                              | SIL OFL 1.1 |
+| `JetBrainsMono-700-italic-latin.woff2`    | JetBrains Mono 700 italic   | `JetBrainsMono-BoldItalic.ttf`                          | SIL OFL 1.1 |
+| `KbTermSymbols-box.woff2`         | "KB Terminal Symbols": box drawing and block elements U+2500-259F (JetBrains Mono has no braille, so braille stays on system fonts) | `JetBrainsMono-Regular.ttf` | SIL OFL 1.1 |
+| `KbTermSymbols-powerline.woff2`           | "KB Terminal Symbols": powerline U+E0A0-E0A3, U+E0B0-E0D7 | Nerd Fonts `NerdFontsSymbolsOnly.zip`, `SymbolsNerdFontMono-Regular.ttf` | see `licenses/` |
+
+Licence texts as shipped in each archive are in `licenses/`.
+
+How they are made: `fonts.lock` lists the exact-version upstream release
+archives and their sha256 pins; `requirements-fonts.txt` pins fonttools and
+brotli by version and hash; `build-terminal-fonts.py` holds the exact subset
+arguments. The `fonts-regen` workflow downloads the archives, verifies every
+pin (a missing pin or a mismatch fails the run), subsets, checks the cell
+metrics, and commits the result as a bot commit. To change a face or an
+upstream version: edit `fonts.lock` (and the script's ranges), put the
+`fonts-print-hashes` label on the PR to print the new sha256 values, pin them
+in a reviewed commit, then put the `regen-fonts` label on the PR. After the
+workflow is on the default branch the same two modes are `gh workflow run
+fonts-regen.yml -f mode=print-hashes|regen`.
