@@ -13,6 +13,8 @@ import { driveError } from "../phone/driveApi";
 export const KEPT_KEY = ["term", "files", "kept"] as const;
 export const KEPT_STALE_MS = 30_000;
 export const KEPT_PAGE = 50;
+/** The server walks at most this many kept rows (`KEPT_ROWS_CAP`); more are cut oldest-first. */
+export const KEPT_ROWS_CAP = 1000;
 export const KEPT_NOT_CONFIGURED = "urn:kb:errors:terminal-files-not-configured";
 
 /** `GET …/files/kept?limit=&cursor=`. A non-2xx answer is a typed `DriveError`. */
@@ -25,7 +27,12 @@ export async function fetchKeptPage(cursor: string | null, signal?: AbortSignal)
   });
   if (!res.ok) throw await driveError(res);
   const a = (await res.json()) as Partial<KeptFilesAnswer>;
-  return { items: Array.isArray(a.items) ? a.items : [], next_cursor: a.next_cursor ?? null, kb: a.kb ?? "" };
+  return {
+    items: Array.isArray(a.items) ? a.items : [],
+    next_cursor: a.next_cursor ?? null,
+    kb: a.kb ?? "",
+    ...(a.truncated === true ? { truncated: true } : {}),
+  };
 }
 
 const PREF_KEY = "kb.term.files.keepIndex";
