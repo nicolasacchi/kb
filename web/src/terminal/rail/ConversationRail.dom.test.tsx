@@ -59,6 +59,9 @@ function serverFetch(all: ReturnType<typeof mkRows>, gen = `${NOW - 300}-${all.l
   vi.stubGlobal("fetch", f);
   return f;
 }
+function openSearch() {
+  fireEvent.click(screen.getByTestId("conv-search-toggle"));
+}
 function mount(sid: string | undefined) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -103,6 +106,9 @@ describe("ConversationRail", () => {
     expect(rows[2].querySelector('[data-pending="true"]')?.textContent).toBe("Pending");
     expect(rows[0].querySelector('[data-pending="true"]')).toBeNull();
     expect(screen.getByTestId("conv-fresh").textContent).toBe("As of last capture, 5 min ago");
+    // CONV2: the live-capture hint sits behind the info toggle (text unchanged).
+    expect(screen.queryByText(/Live capture may be off/)).toBeNull();
+    fireEvent.click(screen.getByTestId("conv-hint-toggle"));
     expect(screen.getByText(/Live capture may be off/)).toBeTruthy();
   });
 
@@ -350,7 +356,7 @@ describe("CONVPAGE paging, search and row labels", () => {
     mockFetch(200);
     mount("sid-1");
     await screen.findAllByTestId("conv-row");
-    expect(screen.getByTestId("conv-jump-latest").textContent).toBe("Jump to latest");
+    expect(screen.getByTestId("conv-jump-latest").getAttribute("aria-label")).toBe("Jump to latest");
     fireEvent.click(screen.getByTestId("conv-jump-latest"));
   });
 
@@ -359,6 +365,7 @@ describe("CONVPAGE paging, search and row labels", () => {
     mount("sid-1");
     await screen.findAllByTestId("conv-row");
     expect(screen.queryByTestId("conv-search-count")).toBeNull();
+    openSearch();
     fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "IR" } });
     expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 2");
     const marks = () => screen.getAllByTestId("conv-row").map((r) => r.getAttribute("data-match"));
@@ -378,6 +385,7 @@ describe("CONVPAGE paging, search and row labels", () => {
     mockFetch(200);
     mount("sid-1");
     await screen.findAllByTestId("conv-row");
+    openSearch();
     fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "done" } });
     expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 1");
     const mine = screen.getByTestId("conv-filter-mine");
@@ -393,6 +401,7 @@ describe("CONVPAGE paging, search and row labels", () => {
     mockFetch(200);
     mount("sid-1");
     await screen.findAllByTestId("conv-row");
+    openSearch();
     fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "ir" } });
     expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 2");
     fireEvent.click(screen.getByTestId("conv-filter-answers"));
@@ -406,6 +415,7 @@ describe("CONVPAGE paging, search and row labels", () => {
     mount("sid-1");
     await screen.findAllByTestId("conv-row");
     expect(screen.queryByTestId("conv-search-partial")).toBeNull();
+    openSearch();
     fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "prompt 5" } });
     expect(screen.getByTestId("conv-search-partial").textContent).toContain("Searching 100 of 130 loaded turns");
     const before = screen.getByTestId("conv-search-count").textContent;
