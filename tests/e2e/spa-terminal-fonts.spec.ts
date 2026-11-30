@@ -92,8 +92,8 @@ test("a probe block paints real bold, italic and symbol faces", async ({ page })
   await page.evaluate(async () => {
     const family = '"JetBrains Mono", "KB Terminal Symbols", monospace';
     for (const spec of ["400", "700", "italic 400", "italic 700"]) await document.fonts.load(`${spec} 24px "JetBrains Mono"`);
-    await document.fonts.load('24px "KB Terminal Symbols"', "─");
-    await document.fonts.load('24px "KB Terminal Symbols"', "");
+    await document.fonts.load('24px "KB Terminal Symbols"', "\u2500");
+    await document.fonts.load('24px "KB Terminal Symbols"', "\uE0A0");
     const box = document.createElement("div");
     box.setAttribute("data-testid", "font-probe");
     box.style.cssText =
@@ -109,8 +109,8 @@ test("a probe block paints real bold, italic and symbol faces", async ({ page })
     line("font-weight:700", "bold  700  Wm0123");
     line("font-style:italic", "italic 400  Wm0123");
     line("font-weight:700;font-style:italic", "bold italic  Wm0123");
-    line("", "┌─┬─┐ │█▓▒░ └─┴─┘");
-    line("", " main   ");
+    line("", "\u250C\u2500\u252C\u2500\u2510 \u2502\u2588\u2593\u2592\u2591 \u2514\u2500\u2534\u2500\u2518");
+    line("", "\uE0A0 main \uE0B0 \uE0B2 \uE0B1");
     document.body.appendChild(box);
   });
   await expect(page.getByTestId("font-probe")).toHaveScreenshot("terminal-faces-probe.png", { maxDiffPixelRatio: 0.002 });
