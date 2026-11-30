@@ -487,7 +487,8 @@ enabled`) is a separate, SPA-only surface; see architecture-invariants
 you, a launcher (New session, with resume search and a mandatory confirm), and
 row actions (pin, rename, End or Remove, Restart, Duplicate, Clear ended). A
 terminal's own page, `/terminals/<id>`, has the pane, a one-row header (status
-chips, switcher, Commands button), a needs-you banner and a right rail of seven
+chips, switcher, Commands button), a needs-you banner (a one-line, per-ask
+dismissable strip under the header on a phone; see [kb-term.md](kb-term.md#phone)) and a right rail of seven
 tabs in this order: **Now, Conversation, Changes, Files, Knowledge, Board,
 Commands**; on a phone the same tabs live in one bottom sheet, with a key bar,
 a Cmds sheet and the Drive dock above the keyboard. Files supports upload,
