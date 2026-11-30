@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DriveError } from "../phone/driveApi";
 import {
   absPath,
+  browseIndex,
+  browseRoot,
   downloadFile,
   downloadKept,
   FILE_MAX_BYTES,
+  isBrowseRoot,
   listDir,
   pastePath,
   REVOKE_DELAY_MS,
@@ -123,6 +126,18 @@ describe("listDir + absPath", () => {
     const [u, init] = f.mock.calls[0] as unknown as [string, RequestInit];
     expect(u).toBe("/api/terms/t1/ls?root=up&path=a%20b%2Fc");
     expect((init.headers as Record<string, string>)["X-Kb-Intent"]).toBe("terminal");
+  });
+  it("an extra browse root is asked for by index, in the same query shape", async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify({ root: "browse:2", dir: "", entries: [], truncated: false, skipped: 0 }), { status: 200 }));
+    vi.stubGlobal("fetch", f);
+    await listDir("t1", "browse:2", "a b");
+    const [u] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(u).toBe("/api/terms/t1/ls?root=browse:2&path=a%20b");
+  });
+  it("tells an extra root from the two fixed ones", () => {
+    expect([isBrowseRoot("cwd"), isBrowseRoot("up"), isBrowseRoot("browse:0")]).toEqual([false, false, true]);
+    expect(browseRoot(3)).toBe("browse:3");
+    expect(browseIndex("browse:3")).toBe(3);
   });
   it("joins a directory and a name", () => {
     expect(absPath("/w", "a")).toBe("/w/a");

@@ -43,6 +43,17 @@
 //! The blob path is derived ONLY from the artifact id (see [`kept_blob`]);
 //! every failure is one identical 404.
 //!
+//! **Extra browse roots (BROWSEROOT).** `root` is `cwd`, `up` or
+//! `browse:<n>`, an index into `[terminal.files] browse_roots` (empty by
+//! default, so nothing changes until the operator lists a root). The
+//! relay checks the index against the live config BEFORE dialling the
+//! runner (a missing index is a 404 `unknown-root`) and sends the
+//! validated list with the request, and only with a `browse:<n>` request,
+//! so a runner too old to know the field still serves `cwd` and `up`; when
+//! such a runner answers a browse request `bad-request` the relay answers
+//! 501 `runner-too-old`. The browser sees roots as an index and a
+//! basename label only, never an absolute path.
+//!
 //! Nothing here emits an SSE event.
 
 use std::sync::Arc;
@@ -64,7 +75,7 @@ use crate::terminal::binding::is_valid_term_id;
 use crate::terminal::gate::gate_read;
 use crate::terminal::runner_client::{FsGetReply, RunnerError, UnixRunner};
 use crate::terminal::upload::{CHUNK_MAX_BYTES, FILE_MAX_BYTES};
-use crate::terminal::wire::{RunnerReply, RunnerRequest, TermLsAnswer};
+use crate::terminal::wire::{BrowseRootLabel, RunnerReply, RunnerRequest, TermLsAnswer};
 
 /// `urn:kb:errors:terminal-not-a-file` — the path names something that is
 /// not a regular file (or, for a listing, not a directory): a symlink,
@@ -73,6 +84,16 @@ pub(crate) const ERR_TERMINAL_NOT_A_FILE: &str = "urn:kb:errors:terminal-not-a-f
 /// `urn:kb:errors:terminal-outside-root` — the path names a place outside
 /// the terminal's working area.
 pub(crate) const ERR_TERMINAL_OUTSIDE_ROOT: &str = "urn:kb:errors:terminal-outside-root";
+/// `urn:kb:errors:terminal-unknown-root` — the request named a
+/// `browse:<n>` root that is not in `[terminal.files] browse_roots`.
+pub(crate) const ERR_TERMINAL_UNKNOWN_ROOT: &str = "urn:kb:errors:terminal-unknown-root";
+/// `urn:kb:errors:terminal-denied` — the path is on the runner's hard deny
+/// list (dotenv files, private keys, git objects).
+pub(crate) const ERR_TERMINAL_DENIED: &str = "urn:kb:errors:terminal-denied";
+/// `urn:kb:errors:terminal-runner-too-old` — the runner does not know the
+/// `browse_roots` field (version skew); only ever answered to a request
+/// that carried extra roots.
+pub(crate) const ERR_TERMINAL_RUNNER_TOO_OLD: &str = "urn:kb:errors:terminal-runner-too-old";
 
 /// Longest `path` accepted, in bytes (the Linux `PATH_MAX`, as in the runner).
 pub(crate) const PATH_MAX_BYTES: usize = 4096;
@@ -98,9 +119,10 @@ fn parse_query(
         return Err(bad_request("invalid query"));
     };
     let root = match q.root.as_deref() {
-        None | Some("cwd") => "cwd",
-        Some("up") => "up",
-        Some(_) => return Err(bad_request("root must be `cwd` or `up`")),
+        None | Some("cwd") => "cwd".to_string(),
+        Some("up") => "up".to_string(),
+        Some(other) if parse_browse_index(other).is_some() => other.to_string(),
+        Some(_) => return Err(bad_request("root must be `cwd`, `up` or `browse:<n>`")),
     };
     let path = q.path.unwrap_or_default();
     if require_path && path.is_empty() {
@@ -112,7 +134,91 @@ fn parse_query(
     if path.contains('\0') {
         return Err(bad_request("path contains a NUL byte"));
     }
-    Ok((root.to_string(), path))
+    Ok((root, path))
+}
+
+/// The index of a `browse:<n>` root: canonical decimal, at most three
+/// digits, no sign or leading zero (the runner's own grammar).
+pub(crate) fn parse_browse_index(root: &str) -> Option<usize> {
+    let n = root.strip_prefix("browse:")?;
+    let canonical = !n.is_empty()
+        && n.len() <= 3
+        && n.bytes().all(|b| b.is_ascii_digit())
+        && (n == "0" || !n.starts_with('0'));
+    if canonical {
+        n.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// What the relay knows about the extra browse roots for one request.
+struct Roots {
+    /// The labels of every configured root (empty = none configured).
+    labels: Vec<BrowseRootLabel>,
+    /// The list to send the runner: every configured root for a
+    /// `browse:<n>` request, empty otherwise.
+    sent: Vec<String>,
+}
+
+/// The basename shown for a root: its last path component, never a path.
+fn root_label(path: &str) -> String {
+    path.rsplit('/')
+        .find(|seg| !seg.is_empty())
+        .unwrap_or("root")
+        .to_string()
+}
+
+/// Read the live `browse_roots` and judge `root` against it. A
+/// `browse:<n>` whose index is not configured is a 404 `unknown-root`
+/// without the runner being dialled.
+// The Err arm IS the ready-to-send refusal response (the gate's own shape).
+#[allow(clippy::result_large_err)]
+async fn roots_for(state: &KbHandles, root: &str) -> Result<Roots, Response<Body>> {
+    let all = state.config.read().await.terminal.browse_root_strings();
+    let labels = all
+        .iter()
+        .enumerate()
+        .map(|(i, p)| BrowseRootLabel {
+            index: i as u32,
+            label: root_label(p),
+        })
+        .collect();
+    let sent = match parse_browse_index(root) {
+        None => Vec::new(),
+        Some(n) if n < all.len() => all,
+        Some(_) => return Err(unknown_root()),
+    };
+    Ok(Roots { labels, sent })
+}
+
+fn unknown_root() -> Response<Body> {
+    no_store(crate::terminal::gate::Problem::response(
+        ERR_TERMINAL_UNKNOWN_ROOT,
+        StatusCode::NOT_FOUND,
+        "Not Found",
+        "that location is not configured".to_string(),
+    ))
+}
+
+/// 501: the runner predates `browse_roots` and rejected the request.
+fn runner_too_old() -> Response<Body> {
+    no_store(crate::terminal::gate::Problem::response(
+        ERR_TERMINAL_RUNNER_TOO_OLD,
+        StatusCode::NOT_IMPLEMENTED,
+        "Not Implemented",
+        "update kb-termd".to_string(),
+    ))
+}
+
+/// The refusal for a runner `err`: a `bad-request` to a request that
+/// carried extra roots is version skew (an old runner rejects the unknown
+/// field), anything else maps as ever. The match is on the code only.
+fn refusal(code: &str, message: &str, sent: &[String]) -> Response<Body> {
+    if code == "bad-request" && !sent.is_empty() {
+        return runner_too_old();
+    }
+    runner_err(code, message)
 }
 
 /// Map a failed runner call to its response (never carries the socket path).
@@ -141,12 +247,27 @@ pub async fn ls(
         Ok(v) => v,
         Err(e) => return e,
     };
+    let roots = match roots_for(&state, &root).await {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     let runner = runner_for(&state).await;
-    match runner.call(&RunnerRequest::FsLs { id, root, path }).await {
+    let req = RunnerRequest::FsLs {
+        id,
+        root,
+        path,
+        browse_roots: roots.sent.clone(),
+    };
+    match runner.call(&req).await {
         Err(e) => failure(e),
-        Ok(RunnerReply::Err { code, message }) => runner_err(&code, &message),
+        Ok(RunnerReply::Err { code, message }) => refusal(&code, &message, &roots.sent),
         Ok(RunnerReply::Ok { data }) => match serde_json::from_value::<TermLsAnswer>(data) {
-            Ok(answer) => no_store(axum::Json(answer).into_response()),
+            Ok(mut answer) => {
+                // The labels come from config on every answer, never from
+                // the runner (it carries no such field).
+                answer.browse_roots = (!roots.labels.is_empty()).then_some(roots.labels);
+                no_store(axum::Json(answer).into_response())
+            }
             Err(_) => runner_bad_reply(),
         },
     }
@@ -158,6 +279,8 @@ struct Pull {
     id: String,
     root: String,
     path: String,
+    /// The extra browse roots to send with every chunk request.
+    browse_roots: Vec<String>,
     /// Offset of the next chunk to ask the runner for.
     offset: u64,
     size: u64,
@@ -181,7 +304,7 @@ fn chunks(pull: Pull) -> impl futures::Stream<Item = Result<Bytes, std::io::Erro
         let want = (p.size - p.offset).min(CHUNK_MAX_BYTES as u64);
         let reply = p
             .runner
-            .fs_get(&p.id, &p.root, &p.path, p.offset, want)
+            .fs_get_in(&p.id, &p.root, &p.path, p.offset, want, &p.browse_roots)
             .await;
         match reply {
             Ok(FsGetReply::Chunk { head, bytes })
@@ -220,13 +343,17 @@ pub async fn file(
         Ok(v) => v,
         Err(e) => return e,
     };
+    let roots = match roots_for(&state, &root).await {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     let runner = runner_for(&state).await;
     let (head, bytes) = match runner
-        .fs_get(&id, &root, &path, 0, CHUNK_MAX_BYTES as u64)
+        .fs_get_in(&id, &root, &path, 0, CHUNK_MAX_BYTES as u64, &roots.sent)
         .await
     {
         Err(e) => return failure(e),
-        Ok(FsGetReply::Err { code, message }) => return runner_err(&code, &message),
+        Ok(FsGetReply::Err { code, message }) => return refusal(&code, &message, &roots.sent),
         Ok(FsGetReply::Chunk { head, bytes }) => (head, bytes),
     };
     // The runner enforces the cap too; this is the relay's own backstop.
@@ -252,6 +379,7 @@ pub async fn file(
             id,
             root,
             path,
+            browse_roots: roots.sent,
             offset: 0,
             size,
             mtime_unix: head.mtime_unix,

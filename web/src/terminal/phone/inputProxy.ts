@@ -10,6 +10,7 @@
 
 import { clipboardAction } from "../input";
 import type { ConfirmFn } from "./driveApi";
+import { initialInputText } from "../initialInput";
 import { createDirectLine, type DirectLine } from "./directLine";
 import { applyCtrl, type StickyMods } from "./stickyMods";
 
@@ -228,7 +229,12 @@ export interface ProxyCoreOptions {
   /** PHIN2: the harness and confirm host the typed `/bg` Enter guard asks (ignored when `line` is given). */
   harness?: string;
   confirm?: ConfirmFn | null;
+  /** PHINPREF: a one-line notice for the operator (a multi-line paste was flattened); absent = silent. */
+  onNotice?: (msg: string) => void;
 }
+
+/** What the operator is told when a multi-line paste is flattened (no bracketed paste in this pane). */
+export const FLATTENED_PASTE_NOTICE = "Pasted as one line: this pane did not enable bracketed paste.";
 
 /** The window in which a beforeinput Enter after a keydown Enter is the same press. */
 export const ENTER_PAIR_MS = 300;
@@ -423,8 +429,16 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
       return true;
     },
     onPaste(text, bracketed) {
+      // PHINPREF: without bracketed paste a CR in the body is Enter, which would submit line by line.
+      // Same rule as the desktop initial-input paste: trailing newline dropped, interior breaks to a space.
+      let flattened = false;
+      if (!bracketed && /[\r\n]/.test(text)) {
+        text = initialInputText(text);
+        flattened = true;
+      }
       const body = newlinesToCr(text);
       if (body === "") return true;
+      if (flattened) opts.onNotice?.(FLATTENED_PASTE_NOTICE);
       emit(bracketed ? `\x1b[200~${body}\x1b[201~` : body, "paste", "", text, 0, false, body);
       return true;
     },
