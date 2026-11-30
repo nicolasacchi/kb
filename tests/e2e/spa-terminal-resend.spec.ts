@@ -197,7 +197,9 @@ test.describe("CONVRESEND phone 390x844 coarse", () => {
     const proxyFocused = () => page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "fake-proxy");
     expect(await proxyFocused()).toBe(true);
     await row2.locator('[data-testid="conv-paste-prompt"]').tap();
-    await expect(row2.locator('[data-testid="conv-resend-note"]')).toBeVisible();
+    // PHONEMIN: a successful paste from the phone sheet drops it to its grip, so the in-row note is
+    // gone with the tab; the paste itself and the proxy's focus are still pinned below.
+    await expect(page.locator('[data-testid="term-sheet"]')).toHaveAttribute("data-open", "0");
     // Polled: the paste path hands focus back asynchronously, so a single read right after the
     // note appears raced it (failed on main twice while passing on PR runs).
     await expect.poll(proxyFocused).toBe(true);

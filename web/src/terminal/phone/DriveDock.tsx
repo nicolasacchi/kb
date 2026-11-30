@@ -187,6 +187,21 @@ export function DriveDock(props: DriveDockProps) {
           {directToggle}
         </div>
       )}
+      {/* PHONEMIN: a landscape phone folds the head row away, so Fit has its own control there. Always
+          rendered, shown only by the landscape block of drive.css; it runs the same `fit()` and never
+          takes focus (the soft keyboard and the proxy keep theirs). */}
+      <button
+        type="button"
+        tabIndex={-1}
+        className="kb-drive__key kb-drive__fit-land"
+        data-testid="kb-drive-fit-land"
+        disabled={fitting}
+        onPointerDown={(e) => e.preventDefault()}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => void fit()}
+      >
+        Fit to phone
+      </button>
       <DirectHint />
       <ChoiceBar drive={drive} onTyped={onTyped} />
       <KeyBar drive={drive} onCaption={setCaption} onTyped={onTyped} repliesRef={setRepliesHost} />

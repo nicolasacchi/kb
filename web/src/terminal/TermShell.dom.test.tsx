@@ -396,3 +396,38 @@ describe("BA11Y: rail tabs follow the WAI-ARIA tabs pattern", () => {
     expect(panel.getAttribute("tabindex")).toBe("0");
   });
 });
+
+describe("PHONEMIN onPasted (rail context)", () => {
+  function PasteProbe() {
+    const { onPasted } = useTermRail();
+    return (
+      <button type="button" data-testid="probe-paste" data-has={onPasted ? "1" : "0"} onClick={() => onPasted?.()}>
+        paste
+      </button>
+    );
+  }
+
+  it("phone: a successful paste collapses the open sheet to its grip", () => {
+    media(true);
+    registerRailTab({ id: "conversation", label: "Conversation", node: <PasteProbe /> });
+    render(shell());
+    const handle = screen.getByTestId("term-sheet-handle");
+    fireEvent.click(handle);
+    expect(handle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("probe-paste").getAttribute("data-has")).toBe("1");
+    fireEvent.click(screen.getByTestId("probe-paste"));
+    expect(handle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByTestId("term-sheet").getAttribute("data-open")).toBe("0");
+    expect(screen.queryByTestId("probe-paste")).toBeNull();
+  });
+
+  it("desktop: the context carries no onPasted and the rail stays put", () => {
+    media(false);
+    registerRailTab({ id: "conversation", label: "Conversation", node: <PasteProbe /> });
+    render(shell());
+    expect(screen.getByTestId("probe-paste").getAttribute("data-has")).toBe("0");
+    fireEvent.click(screen.getByTestId("probe-paste"));
+    expect(screen.getByTestId("probe-paste")).toBeTruthy();
+    expect(screen.getByTestId("term-rail-toggle").getAttribute("aria-expanded")).toBe("true");
+  });
+});

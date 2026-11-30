@@ -324,6 +324,19 @@
   white-space: nowrap;
 }
 
+/* PHONEMIN - below 380 px the grid-size chip goes: Fit and the switch (which never hide) keep the
+ * row to themselves and end well clear of the sheet grip on the right edge (at least 8 px). */
+@media (max-width: 379px) {
+  .kb-drive__head > .kb-drive__chip {
+    display: none;
+  }
+}
+
+/* PHONEMIN - the landscape-only Fit control; the BPHONE landscape block (last) shows it. */
+.kb-drive__fit-land {
+  display: none;
+}
+
 .kb-drive__direct {
   display: flex;
   justify-content: flex-end;
@@ -396,5 +409,15 @@
 
   .kb-drive__cmdsheet-title {
     display: none;
+  }
+
+  /* PHONEMIN - the head row is folded away here, so Fit floats over the pane's bottom-left corner
+   * (the switch rides the right one). It overlays like the switch: the pane never resizes. */
+  .kb-drive__fit-land {
+    display: block;
+    position: absolute;
+    left: var(--pad-2);
+    bottom: 100%;
+    z-index: var(--z-popover);
   }
 }

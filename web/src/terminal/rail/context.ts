@@ -16,6 +16,11 @@ export interface TermRailContextValue {
   cwd?: string;
   /** Select a registered rail tab by id (TermShell owns selection and persists it). Absent outside a shell. */
   selectTab?: (id: RailTabId) => void;
+  /**
+   * PHONEMIN: a paste into the terminal succeeded from inside a rail tab. The phone shell collapses
+   * its sheet to the grip so the operator sees the result; the desktop shell never provides it.
+   */
+  onPasted?: () => void;
 }
 
 export const TermRailContext = createContext<TermRailContextValue>({ termId: "", harness: "" });

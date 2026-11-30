@@ -2049,11 +2049,10 @@ Meta-k does not receive it (the one accepted loss).
 
 - **Not shipped:** direct typing as the default on a phone (PHIN3, waiting on the
   device list below), the bold, italic and symbol font subsets (BFONT, waiting on
-  a font-pipeline decision), a CLI verb for the catalogue, and a mounted control
-  for the browser-Notification opt-in (the preference and the code exist, the
-  toast path is what runs).
-- **Carries:** the Board's session match is the 4-character short plus harness;
-  two unbound terminals in one folder share one cwd-derived session hint; the
+  a font-pipeline decision), and a CLI verb for the catalogue. (The browser-Notification
+  opt-in control and the exact Board session match landed afterwards: see the
+  addendum below.)
+- **Carries:** two unbound terminals in one folder share one cwd-derived session hint; the
   Files relay holds about two chunks in memory; `openat2` unavailable refuses file
   access with no fallback; the capture-scoped tabs are only as fresh as the last
   capture.
@@ -2066,3 +2065,69 @@ Meta-k does not receive it (the one accepted loss).
   clip under `dvh`, xterm 6 screen-reader mode toggled live. Desktop: Alt+K
   against a harness that binds Meta-k. Operator deploy checks: the statusLine
   tee, the omp extension restart, and a writable files corpus.
+
+### kbt2 addendum — what landed after the first wave (2026-11-30)
+
+Pull requests 423 to 449 on `main`, each green on GitHub-hosted CI and none
+verified on a local build. Reference: [kb-term.md](kb-term.md); routes in
+[http-api.md](http-api.md); keys in
+[configuration.md](configuration.md#terminalfiles); the redeploy order in
+[self-host.md](self-host.md#redeploying-the-terminal-tier). Invariant text was
+amended inside the existing #4, #11, #23 and #24 slots; no numbered invariant was
+added.
+
+**Shipped.**
+
+- **Files.** `GET /api/terms/files/kept` (the Kept in kb list, newest first,
+  paged); `GET /api/terms/{id}/diff?path=` and the runner op `fs_diff` (a
+  read-only per-file diff against HEAD in the launch directory, typed states, a
+  typed `runner-too-old` for an old runner); `[terminal.files] browse_roots`
+  (empty by default) with a runner-side hard deny list for `.env*`, `*.pem`,
+  `*.key`, private ssh keys and `.git/objects`; the `/send-file` page and the
+  capture-sheet **Upload a file** entry.
+- **Hub.** `max_terms` and `live_count` on `GET /api/terms`, shown as "N of M
+  terminals" with Launch disabled at the cap.
+- **Binding and board.** The presumed binding (a cwd-guessed session labelled
+  "linked by folder", reads only) and the no-capture states; `who.session_id` on
+  the slate wire so the Board's "this session's posts" matches the full id.
+- **Rail.** Conversation paging, client-side search, Mine only and browser-local
+  bookmarks; Knowledge Remember and Flag through existing routes; the command
+  catalogue's `verified` / `unverified` provenance.
+- **Phone and notifications.** The Settings > Terminal tab (direct typing off by
+  default, S-Enter, Home/End/PgUp/PgDn/Delete, the bracketed-or-flatten paste
+  rule, the notifications switch); honest notification support (disabled with a
+  sentence on Android Chrome) and a finished-turn count in the tab title and app
+  badge.
+- **Diagnosis.** `kb doctor --hooks` gained the four status-lane rows
+  (`status-tee-claude`, `status-ext-omp`, `status-samples-claude`,
+  `status-samples-omp`); not-installed and never-opted-in harnesses are SKIP.
+
+**Deliberately not built.**
+
+- Sharing a non-text file from the phone OS share sheet: the manifest
+  `share_target` is a navigation POST to `/capture`, which cannot carry the
+  terminal intent header, so the in-app picker is the fallback.
+- Side-by-side or syntax-highlighted diffs, staging or revert, per-commit diffs,
+  and diffs outside the launch directory.
+- Uploads outside the per-session upload area, symlink following, per-user browse
+  roots, a UI to edit browse roots, and a deny list that also covers the upload
+  area.
+- Server-side Conversation search, full-turn expansion, notes on turns, and
+  syncing or exporting bookmarks.
+- Direct typing on by default (still waiting on a real-device acceptance) and
+  Web Push or sound for notifications.
+
+**Recorded exemptions.** Conversation bookmarks are browser-local and
+CLI-parity-exempt, like registers: no server state, no CLI verb, no kb-code
+concept. The new terminal routes are SPA-only like the rest of the tier (token
+callers refused, no loopback bypass, no CLI verb). The browse-root denies are
+relative-path rules, so an operator who allow-lists a `.ssh` or `.git/objects`
+directory itself defeats them. A `filter.<name>.clean` command in a repository's
+own `.git/config` is run by git during a diff and cannot be disabled; recorded,
+not defended.
+
+**Carries.** Whether git is on the runner's `PATH` and how git's dubious-ownership
+refusal behaves under another uid (mapped to `not-a-repo` by its stderr text); a
+Remember target for a worktree whose folder name differs from the git main
+checkout; the real-device and real-browser passes of the phone items; the
+real-browser pass of `fs_diff` against an OLD runner binary.
