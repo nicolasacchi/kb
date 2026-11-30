@@ -1,0 +1,80 @@
+{
+  "cellAdvanceEm": 0.6,
+  "faces": [
+    {
+      "advance": 600,
+      "ascender": 1020,
+      "bytes": 8744,
+      "codepoints": 241,
+      "descender": -300,
+      "family": "JetBrains Mono",
+      "file": "JetBrainsMono-700-normal-latin.woff2",
+      "lineGap": 0,
+      "source": "JetBrainsMono-Bold.ttf (jetbrains-mono)",
+      "unicodes": "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD",
+      "upm": 1000
+    },
+    {
+      "advance": 600,
+      "ascender": 1020,
+      "bytes": 9552,
+      "codepoints": 241,
+      "descender": -300,
+      "family": "JetBrains Mono",
+      "file": "JetBrainsMono-400-italic-latin.woff2",
+      "lineGap": 0,
+      "source": "JetBrainsMono-Italic.ttf (jetbrains-mono)",
+      "unicodes": "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD",
+      "upm": 1000
+    },
+    {
+      "advance": 600,
+      "ascender": 1020,
+      "bytes": 9744,
+      "codepoints": 241,
+      "descender": -300,
+      "family": "JetBrains Mono",
+      "file": "JetBrainsMono-700-italic-latin.woff2",
+      "lineGap": 0,
+      "source": "JetBrainsMono-BoldItalic.ttf (jetbrains-mono)",
+      "unicodes": "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD",
+      "upm": 1000
+    },
+    {
+      "advance": 600,
+      "ascender": 1020,
+      "bytes": 2668,
+      "codepoints": 160,
+      "descender": -300,
+      "family": "KB Terminal Symbols",
+      "file": "KbTermSymbols-box.woff2",
+      "lineGap": 0,
+      "source": "JetBrainsMono-Regular.ttf (jetbrains-mono)",
+      "unicodes": "U+2500-259F",
+      "upm": 1000
+    },
+    {
+      "advance": 1229,
+      "ascender": 2089,
+      "bytes": 7088,
+      "codepoints": 40,
+      "descender": -614,
+      "family": "KB Terminal Symbols",
+      "file": "KbTermSymbols-powerline.woff2",
+      "lineGap": 0,
+      "source": "SymbolsNerdFontMono-Regular.ttf (nerd-fonts-symbols)",
+      "unicodes": "U+E0A0-E0A3,U+E0B0-E0D7",
+      "upm": 2048
+    }
+  ],
+  "licenses": [
+    "JetBrainsMono-OFL.txt",
+    "NerdFontsSymbols-LICENSE.txt",
+    "NerdFontsSymbols-README.md"
+  ],
+  "schema": "kb-terminal-fonts/1",
+  "tool": {
+    "fonttools": "4.69.1"
+  },
+  "totalBytes": 37796
+}
