@@ -120,6 +120,11 @@
   line-height: var(--lh-tight);
   text-align: center;
 }
+/* The selected tab's count follows its label in flow (no overlap). */
+.kb-termshell__badge--inline {
+  position: static;
+  flex: none;
+}
 .kb-termshell__panel {
   max-height: 70dvh;
   overflow-y: auto;

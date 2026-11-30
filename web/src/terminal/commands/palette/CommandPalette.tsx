@@ -21,6 +21,9 @@ export function CommandPalette({ termId, harness, onDismiss, onSent }: CommandPa
   useEffect(() => {
     const dlg = ref.current;
     if (dlg && !dlg.open) dlg.showModal();
+    // autoFocus fires at commit, before showModal(); focus the search field
+    // explicitly once the dialog is actually open.
+    dlg?.querySelector<HTMLInputElement>('input[role="combobox"]')?.focus();
   }, []);
 
   useEffect(() => {

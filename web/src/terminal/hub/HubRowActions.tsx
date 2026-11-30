@@ -17,6 +17,12 @@ import { useHubRowActions } from "./useHubActions";
 import type { HubRow } from "./termHub";
 import "./hubActions.css";
 
+/**
+ * The thumbtack's drawn ink is only ~5 x 10 of its 16-unit box, against the More glyph's
+ * ~12 wide, so the box is drawn larger than the 14 px default to match its visual weight.
+ */
+const PIN_PX = 18;
+
 export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => void }): ReactElement {
   const ctl = useHubRowActions(row, onPrefs);
   const acts = rowActions(row);
@@ -121,7 +127,7 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
             title={row.pinned ? "Unpin" : "Pin to the top (this browser only)"}
             onClick={ctl.pin}
           >
-            <Icon.Pin aria-hidden="true" width={14} height={14} />
+            <Icon.Pin aria-hidden="true" width={PIN_PX} height={PIN_PX} />
           </button>
           {canEnd ? (
             <button

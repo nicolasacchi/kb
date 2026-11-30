@@ -260,4 +260,41 @@ describe("Alt+K", () => {
     window.dispatchEvent(ev);
     expect(ev.defaultPrevented).toBe(false);
   });
+  it("the search combobox takes focus AFTER showModal (which resets focus), not before", async () => {
+    const original = HTMLDialogElement.prototype.showModal;
+    // A real showModal() moves focus into the dialog's own focus-reset: model it as a blur.
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+      (document.activeElement as HTMLElement | null)?.blur();
+      this.open = true;
+    };
+    try {
+      const dlg = await openPalette();
+      expect(document.activeElement).toBe(within(dlg).getByRole("combobox"));
+    } finally {
+      HTMLDialogElement.prototype.showModal = original;
+    }
+  });
+
+  it("an unverified row shows exactly one visible 'unverified' caption; a verified row none and keeps its title", async () => {
+    const dlg = await openPalette("omp");
+    const rows = within(dlg).getAllByTestId("kb-cmdp-row");
+    const shake = rows.find((r) => r.textContent?.includes("/shake")) as HTMLElement;
+    const tree = rows.find((r) => r.textContent?.includes("/tree")) as HTMLElement;
+    const prov = within(shake).getAllByTestId("kb-cmdp-prov");
+    expect(prov).toHaveLength(1);
+    expect(prov[0].textContent).toBe("unverified");
+    expect(shake.textContent?.match(/unverified/g)).toHaveLength(1);
+    expect(within(tree).queryByTestId("kb-cmdp-prov")).toBeNull();
+    expect(tree.getAttribute("title")).toContain("Checked against");
+  });
+
+  it("the landscape sheet rule folds the description but never the provenance caption", () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const proc = (globalThis as any).process as { cwd(): string; getBuiltinModule(n: string): unknown };
+    const fs = proc.getBuiltinModule("node:fs") as { readFileSync(p: string, e: "utf8"): string };
+    const css = fs.readFileSync(`${proc.cwd()}/src/terminal/commands/palette/palette.css`, "utf8");
+    const media = css.slice(css.indexOf("@media (pointer: coarse) and (orientation: landscape)"));
+    expect(media).toContain(".kb-cmdp--sheet .kb-cmdp__desc");
+    expect(media).not.toContain("kb-cmdp__prov");
+  });
 });

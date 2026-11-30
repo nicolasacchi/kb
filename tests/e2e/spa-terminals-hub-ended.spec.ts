@@ -139,17 +139,11 @@ async function openBlocked(page: Page, rail: "open" | "closed"): Promise<void> {
 }
 
 // D3: the chrome.css rule that keeps the page from overflowing between 861 and 1280 px.
-for (const width of [1201, 1240]) {
+for (const width of [1201, 1240, 1280]) {
   test.describe(`HUBFIX geometry at ${width}x720 (banner shown)`, () => {
     test.use({ viewport: { width, height: 720 }, reducedMotion: "reduce" });
     for (const rail of ["open", "closed"] as const) {
       test(`no horizontal overflow with the rail ${rail}`, async ({ page }) => {
-        // MEASURED on CI at main b249dc4f: at 1201 the spine ends at 1213.4 px (document
-        // scrollWidth 1213 > 1201), with the rail open or closed; 1240 is clean. A real
-        // layout defect, owned by the CSS unit (this unit may not touch CSS). Expected-fail
-        // so the suite stays honest: the day the CSS lands this turns red and the marker is
-        // removed in the same change.
-        test.fail(width === 1201, "spine overflows by ~12 px at 1201 (needs a CSS fix)");
         await openBlocked(page, rail);
         const m = await page.evaluate(() => {
           const view = document.querySelector<HTMLElement>("main#main .view");

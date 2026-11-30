@@ -112,8 +112,7 @@ test.describe("PALE2E desktop command palette", () => {
     await expect(searchOf(page)).toBeVisible();
   });
 
-  // PRODUCT DEFECT (observed on CI): after opening, the search combobox is "inactive" (not focused).
-  test.fixme("the search field holds focus as soon as the dialog opens", async ({ page }) => {
+  test("the search field holds focus as soon as the dialog opens", async ({ page }) => {
     await openTerminal(page, "claude");
     await page.locator(BTN).click();
     await expect(dialogOf(page)).toBeVisible();
@@ -294,8 +293,8 @@ test.describe("PALE2E desktop command palette", () => {
     await expect(row("/pal-compact").locator(".kb-cmdp__badge--paste")).toHaveText("paste");
     await expect(row("/pal-run").locator(".kb-cmdp__badge--run")).toHaveText("run");
     await expect(row("/pal-keys").locator(".kb-cmdp__badge--keys")).toHaveText("keys");
-    await expect(row("/pal-unv").locator(".kb-cmdp__badge--unv")).toHaveText("unverified");
-    await expect(row("/pal-compact").locator(".kb-cmdp__badge--unv")).toHaveCount(0);
+    await expect(row("/pal-unv").locator("[data-testid='kb-cmdp-prov']")).toHaveText("unverified");
+    await expect(row("/pal-compact").locator("[data-testid='kb-cmdp-prov']")).toHaveCount(0);
 
     await page.keyboard.press("Escape");
     await expect(dialogOf(page)).toHaveCount(0);

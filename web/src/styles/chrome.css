@@ -463,6 +463,16 @@
   .kb-spine:has(.kb-waiting--blocked) .kb-door {
     padding: 0 var(--pad-1);
   }
+  /* TOUCHUP1: at 1201px that still left the bar ~12px wider than the window (six doors +
+   * the blocked chip + the search floor), so the page scrolled sideways. The search launcher
+   * drops its key hint (as it already does at <=1200px) and its slot floor is lowered, the
+   * same way the tablet band gives the search slot up first. */
+  .kb-spine:has(.kb-waiting--blocked) .kb-search-mini .kbd {
+    display: none;
+  }
+  .kb-spine:has(.kb-waiting--blocked) .kb-spine__search {
+    min-width: 4rem;
+  }
 }
 
 /* OL-L2 — the labelled sub-nav row at the top of a door's family pages. */

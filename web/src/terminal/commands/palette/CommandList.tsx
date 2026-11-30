@@ -284,8 +284,12 @@ export function CommandList(props: CommandListProps): ReactElement {
                     >
                       <span className="kb-cmdp__label">{e.item.label}</span>
                       <span className={`kb-cmdp__badge kb-cmdp__badge--${badge}`}>{badge}</span>
-                      {e.item.unverified === true && <span className="kb-cmdp__badge kb-cmdp__badge--unv">unverified</span>}
                       {e.item.description !== undefined && <span className="kb-cmdp__desc">{e.item.description}</span>}
+                      {e.item.unverified === true && (
+                        <span className="kb-cmdp__prov" data-testid="kb-cmdp-prov">
+                          unverified
+                        </span>
+                      )}
                       <code className="kb-cmdp__preview">{previewOf(e)}</code>
                     </div>
                   );
