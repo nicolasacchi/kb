@@ -25,12 +25,13 @@ import { readFont } from "./fontSteps";
 import { applyFont, measureCellHeight, usePhoneScroller, type ScrollTerm } from "./usePhoneScroller";
 import type { PhoneMeasure } from "./fitPhone";
 import { InputDebugStrip, InputProxy, createDebugLog, type ProxyHandle } from "./InputProxy";
-import { DEFAULT_VARIANT, inputDebugEnabled, phoneDirectEnabled, readVariant, writeVariant, type ProxyVariant } from "./inputProxy";
+import { DEFAULT_VARIANT, inputDebugEnabled, readVariant, writeVariant, type ProxyVariant } from "./inputProxy";
 import { createFollowGate } from "./cursorFollow";
 import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { DirectInputContext, type DirectInput } from "./directInput";
 import { createDirectLine } from "./directLine";
 import { createStickyMods } from "./stickyMods";
+import { usePhoneDirectPref } from "./phoneDirectPref";
 import { useCursorFollow } from "./useCursorFollow";
 import { StatusChips, TermHeader } from "../TermHeader";
 import type { StatusChip } from "../statusChips";
@@ -162,15 +163,18 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   const [cropped, setCropped] = useState(false);
   const termRef = useRef(term);
   termRef.current = term;
-  // PHIN0: the hidden direct-typing pref, read once per mount (`?direct=` also writes it).
-  const [directPref] = useState<boolean>(() =>
-    typeof window === "undefined" ? false : phoneDirectEnabled(window.location.search, safeLocalStorage()),
-  );
+  // PHINPREF: the direct-typing pref is a live store (Settings and the dock's switch flip it; `?direct=` seeds it).
+  const [directPref] = usePhoneDirectPref();
   const proxyOn = directPref && sendInput !== undefined && mode === "watch";
-  const [debugLog] = useState(() =>
-    directPref && typeof window !== "undefined" && inputDebugEnabled(window.location.search) ? createDebugLog() : null,
+  const debugLog = useMemo(
+    () => (directPref && typeof window !== "undefined" && inputDebugEnabled(window.location.search) ? createDebugLog() : null),
+    [directPref],
   );
   const [variant, setVariant] = useState<ProxyVariant>(() => (directPref ? readVariant(safeLocalStorage()) : DEFAULT_VARIANT));
+  useEffect(() => {
+    const next = directPref ? readVariant(safeLocalStorage()) : DEFAULT_VARIANT;
+    setVariant((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+  }, [directPref]);
   const proxyHandle = useRef<ProxyHandle | null>(null);
   // PHIN2: the sticky Ctrl latch and the typed-line mirror live as long as the view and are shared by
   // the proxy and the key bar (through the context below), so both feed ONE ordered input path.
@@ -207,6 +211,12 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     if (!proxyOn || stream.phase !== "live") mods.release();
   }, [proxyOn, stream.phase, mods]);
   useEffect(() => () => mods.release(), [mods]);
+  // PHINPREF: turning the pref off drops what the proxy armed (the latch) and forgets the typed-line mirror.
+  useEffect(() => {
+    if (directPref) return;
+    mods.release();
+    line.reset();
+  }, [directPref, mods, line]);
   // PHIN1: the Watch box (what cursor-follow keeps the cursor inside), the proxy's focus
   // and the 2 s "the operator is panning" gate shared by the scroller and the follow.
   const [watch, setWatch] = useState<HTMLDivElement | null>(null);

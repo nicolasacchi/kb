@@ -125,3 +125,33 @@ export function ctrlArrowBytes(name: KeyName): string | null {
   const f = ARROW_FINAL[name];
   return f === undefined ? null : `\x1b[1;5${f}`;
 }
+
+/**
+ * PHINPREF - Shift+Enter (a new line without sending) as the direct-typing path sends it: the CSI-u
+ * sequence the desktop terminal panel already writes for Shift+Enter (`attachCustomKeyEventHandler`
+ * in `TerminalPanel.tsx`; `keys.test.ts` reads that source and fails on drift). It is NOT a key name:
+ * the REST list above is closed, so this exists on the raw WS path only.
+ */
+export const SHIFT_ENTER = "\x1b[13;2u";
+
+export const NAV_KEY_NAMES = ["Home", "End", "PgUp", "PgDn", "Delete"] as const;
+export type NavKeyName = (typeof NAV_KEY_NAMES)[number];
+
+const NAV_BYTES: Readonly<Record<NavKeyName, string>> = {
+  Home: "\x1b[H",
+  End: "\x1b[F",
+  PgUp: "\x1b[5~",
+  PgDn: "\x1b[6~",
+  Delete: "\x1b[3~",
+};
+
+/**
+ * PHINPREF - Home, End, PgUp, PgDn and Delete for the direct-typing path (raw WS bytes). Home and End
+ * follow the cursor-keys mode like the arrows (`ESC O H` / `ESC O F` in application mode); the
+ * tilde keys do not. Deliberately outside `KEY_NAMES`/`KEYBAR_KEYS`: the runner's list is closed.
+ */
+export function navKeyBytes(name: NavKeyName, appCursor: boolean): string {
+  if (appCursor && name === "Home") return "\x1bOH";
+  if (appCursor && name === "End") return "\x1bOF";
+  return NAV_BYTES[name];
+}

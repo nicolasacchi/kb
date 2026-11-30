@@ -7,6 +7,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PhoneTerminal, type PhoneMode, type PhoneTerm } from "./PhoneTerminal";
 import { KeyBar } from "./KeyBar";
+import { setPhoneDirectPref } from "./phoneDirectPref";
+import { useDirectInput, type DirectInput } from "./directInput";
 import { byId, maybeById, mkDrive, press, rigFetch, type FetchRig } from "./driveTestkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -794,5 +796,82 @@ describe("PHIN2 key bar routing and the sticky Ctrl latch", () => {
     press(byId(bar(), "kb-drive-key-Esc"));
     await settle();
     expect(ctrl().getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+describe("PHINPREF the pref flips live, without a remount", () => {
+  const proxy = (): HTMLElement | null => host!.querySelector("[data-kb-term-input]");
+  const ctrl = (): HTMLElement | null => maybeById(host!, "kb-drive-key-ctrl");
+  const withBar = (send: (d: string) => boolean): void => {
+    extraProps = {
+      sendInput: send,
+      renderDrive: () => createElement(KeyBar, { drive: mkDrive(), onCaption: () => undefined }),
+    };
+  };
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+    vi.unstubAllGlobals();
+  });
+
+  it("off: no proxy and no Ctrl; on: both appear on the SAME mounted tree; off again removes them and releases the latch", async () => {
+    rigFetch();
+    withBar(vi.fn(() => true));
+    mount(fakeTerm(false).term);
+    const viewport = q("[data-kb-term-viewport]");
+    expect(proxy()).toBeNull();
+    expect(ctrl()).toBeNull();
+
+    act(() => setPhoneDirectPref(true));
+    expect(proxy()).not.toBeNull();
+    expect(ctrl()).not.toBeNull();
+    // the view was not remounted
+    expect(q("[data-kb-term-viewport]")).toBe(viewport);
+    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBe("1");
+
+    press(ctrl()!);
+    expect(ctrl()!.getAttribute("aria-pressed")).toBe("true");
+
+    act(() => setPhoneDirectPref(false));
+    expect(proxy()).toBeNull();
+    expect(ctrl()).toBeNull();
+    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBeNull();
+
+    // the latch did not survive the flip
+    act(() => setPhoneDirectPref(true));
+    expect(ctrl()!.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("turning the pref off resets the shared line mirror", async () => {
+    rigFetch();
+    let seen: DirectInput | null = null;
+    const Probe = (): null => {
+      seen = useDirectInput();
+      return null;
+    };
+    extraProps = { sendInput: vi.fn(() => true), renderDrive: () => createElement(Probe) };
+    mount(fakeTerm(false).term);
+    act(() => setPhoneDirectPref(true));
+    const direct = seen as DirectInput | null;
+    expect(direct).not.toBeNull();
+    act(() => direct!.line.feed("/bg"));
+    expect(direct!.line.text()).toBe("/bg");
+    act(() => setPhoneDirectPref(false));
+    act(() => setPhoneDirectPref(true));
+    expect(direct!.line.text()).toBe("");
+    // Let the mount's own async work (the identity probe) land on THIS test's fetch rig, not the next one's.
+    for (let i = 0; i < 4; i += 1) await act(async () => Promise.resolve());
+  });
+
+  it("off: the key bar is the REST one again", async () => {
+    const rig = rigFetch();
+    const send = vi.fn(() => true);
+    withBar(send);
+    mount(fakeTerm(false).term);
+    act(() => setPhoneDirectPref(true));
+    act(() => setPhoneDirectPref(false));
+    press(byId(host!, "kb-drive-key-Esc"));
+    for (let i = 0; i < 4; i += 1) await act(async () => Promise.resolve());
+    expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys"]);
+    expect(send).not.toHaveBeenCalled();
   });
 });

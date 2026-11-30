@@ -1807,6 +1807,11 @@ fn every_get_suffix() -> Vec<String> {
     v.push("/abcd1234/file".to_string());
     v.push("/abcd1234/ls?path=sub&root=up".to_string());
     v.push("/abcd1234/file?path=a.txt".to_string());
+    // BROWSEROOT: a `browse:<n>` root is behind the same gate, and a refused
+    // request never dials the runner whatever the root names.
+    v.push("/abcd1234/ls?root=browse:0&path=sub".to_string());
+    v.push("/abcd1234/file?root=browse:0&path=a.txt".to_string());
+    v.push("/abcd1234/file?root=browse:9&path=a.txt".to_string());
     // FXSAVE: the kept-original read takes the same `gate_read` gate.
     v.push("/abcd1234/kept/0123456789abcdef".to_string());
     // FXKEPT: the kept-file list is a static route with the same gate.
@@ -3484,4 +3489,235 @@ async fn keep_route_gate_matrix_refuses_before_the_runner_is_dialled() {
         0,
         "a refused request must never dial the runner"
     );
+}
+
+// ---------------------------------------------------------------------
+// kbt2 CHGDIFF: `GET /api/terms/{id}/diff?path=`. A self-contained block
+// (the shared GET tables above are not edited): the gate rows, the request
+// validation (the runner is never dialled for a bad one), the relay, and
+// the old-runner mapping.
+// ---------------------------------------------------------------------
+
+fn diff_url(addr: std::net::SocketAddr, query: &str) -> String {
+    format!("{}/api/terms/{TERM_ID}/diff{query}", base_url(addr))
+}
+
+fn err_reply(code: &str, message: &str) -> String {
+    format!("{{\"status\":\"err\",\"code\":\"{code}\",\"message\":\"{message}\"}}")
+}
+
+#[tokio::test]
+async fn diff_route_is_a_bodiless_404_when_the_tier_is_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(TerminalSection::default(), &fake, false).await;
+    for with_intent in [false, true] {
+        let mut req = client().get(diff_url(addr, "?path=a.txt"));
+        if with_intent {
+            req = req.header("x-kb-intent", "terminal");
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 404);
+        assert!(resp.headers().get("content-type").is_none());
+        let (_s, text) = body_text(resp).await;
+        assert!(text.is_empty(), "must be bodiless, got: {text}");
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn diff_route_gate_refusals_never_dial_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, true).await;
+    let c = client();
+    let own = origin_header(addr);
+    let url = diff_url(addr, "?path=a.txt");
+
+    // No intent, with and without an Origin (loopback gets no bypass).
+    for origin in [None, Some(own.clone())] {
+        let mut req = c.get(&url);
+        if let Some(o) = origin {
+            req = req.header("Origin", o);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 403);
+        let (_s, text) = body_text(resp).await;
+        assert_problem(&text, "terminal-intent-required");
+    }
+    // Cross-site and same-site fetch metadata, even from the own Origin.
+    for site in ["cross-site", "same-site"] {
+        for origin in [None, Some(own.clone())] {
+            let mut req = c
+                .get(&url)
+                .header("x-kb-intent", "terminal")
+                .header("sec-fetch-site", site);
+            if let Some(o) = origin {
+                req = req.header("Origin", o);
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status().as_u16(), 403, "site {site}");
+            let (_s, text) = body_text(resp).await;
+            assert_problem(&text, "terminal-origin-refused");
+        }
+    }
+    // A present wrong Origin.
+    for origin in ["http://x.artifacts.localhost", "https://evil.example"] {
+        let resp = c
+            .get(&url)
+            .header("x-kb-intent", "terminal")
+            .header("Origin", origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 403, "origin {origin}");
+        let (_s, text) = body_text(resp).await;
+        assert_problem(&text, "terminal-origin-refused");
+    }
+    // A token caller.
+    let resp = c
+        .get(&url)
+        .header("x-kb-intent", "terminal")
+        .header("Authorization", format!("Bearer {FIXTURE_TOKEN}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    let (_s, text) = body_text(resp).await;
+    assert_problem(&text, "terminal-token-refused");
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn diff_route_validates_the_request_before_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let c = client();
+    let long = format!("?path={}", "a".repeat(4097));
+    let bad: Vec<(String, String)> = vec![
+        (
+            format!("{}/api/terms/BAD_ID/diff?path=a.txt", base_url(addr)),
+            "bad id".to_string(),
+        ),
+        (diff_url(addr, ""), "missing path".to_string()),
+        (diff_url(addr, "?path="), "empty path".to_string()),
+        (diff_url(addr, "?path=a%00b"), "NUL".to_string()),
+        (diff_url(addr, &long), "oversize".to_string()),
+        (
+            diff_url(addr, "?path=a.txt&root=up"),
+            "root is not a parameter".to_string(),
+        ),
+        (
+            diff_url(addr, "?path=a.txt&x=1"),
+            "unknown param".to_string(),
+        ),
+    ];
+    for (url, what) in bad {
+        let resp = c
+            .get(&url)
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "{what}");
+    }
+    assert_eq!(
+        fake.conns.load(Ordering::SeqCst),
+        0,
+        "a malformed request must never dial the runner"
+    );
+}
+
+#[tokio::test]
+async fn diff_route_relays_the_runner_answer_with_no_store() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(
+        "fs_diff".to_string(),
+        ok_reply("{\"state\":\"diff\",\"diff\":\"-a\\n+b\\n\",\"bytes\":6,\"truncated\":false}"),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let resp = client()
+        .get(diff_url(addr, "?path=src%2Fa.txt"))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(
+        resp.headers()
+            .get("cache-control")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "no-store"
+    );
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(v["state"], "diff");
+    assert_eq!(v["diff"], "-a\n+b\n");
+    assert_eq!(v["bytes"], 6);
+    assert_eq!(v["truncated"], false);
+    let reqs = fake.reqs.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0]["op"], "fs_diff");
+    assert_eq!(reqs[0]["id"], TERM_ID);
+    assert_eq!(reqs[0]["path"], "src/a.txt");
+    assert!(reqs[0].get("root").is_none(), "the diff has no root");
+}
+
+#[tokio::test]
+async fn diff_route_maps_runner_errors_and_the_old_runner() {
+    // (runner reply, expected status, expected body state)
+    let old = err_reply(
+        "bad-request",
+        "bad request: unknown variant `fs_diff`, expected one of `list`, `launch`",
+    );
+    let other_bad = err_reply("bad-request", "bad request: path contains a NUL byte");
+    let other_variant = err_reply(
+        "bad-request",
+        "bad request: unknown variant `zzz`, expected",
+    );
+    let cases: Vec<(String, u16, Option<&str>)> = vec![
+        (old, 200, Some("runner-too-old")),
+        (other_bad, 400, None),
+        (other_variant, 400, None),
+        (
+            err_reply("outside-root", "path is outside the root"),
+            403,
+            None,
+        ),
+        (err_reply("not-a-file", "not a regular file"), 422, None),
+        (err_reply("not-found", "no such session"), 404, None),
+    ];
+    for (reply, status, state) in cases {
+        let mut replies = std::collections::HashMap::new();
+        replies.insert("fs_diff".to_string(), reply.clone());
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path(), replies);
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let resp = client()
+            .get(diff_url(addr, "?path=a.txt"))
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), status, "{reply}");
+        assert_eq!(
+            resp.headers()
+                .get("cache-control")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "no-store"
+        );
+        if let Some(want) = state {
+            let v: serde_json::Value = resp.json().await.unwrap();
+            assert_eq!(v["state"], want);
+            assert_eq!(v["bytes"], 0);
+            assert_eq!(v["truncated"], false);
+            assert!(v.get("diff").is_none());
+        }
+    }
 }

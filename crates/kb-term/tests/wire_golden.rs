@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use kb_term::wire::{
     decode_binary, decode_text_frame, encode_binary, encode_envelope, is_valid_sha256_hex,
     is_valid_term_id, parse_s2c_body, s2c_body, ClientFrame, ControlMessage, EnvelopeDecoder,
-    FileData, FsGetData, FsLsData, Harness, Profile, Request, Response, ResumeInfo, ServerFrame,
-    SessionInfo, TextFrame, UploadData, WireError, MAX_ENVELOPE_LEN,
+    FileData, FsDiffData, FsGetData, FsLsData, Harness, Profile, Request, Response, ResumeInfo,
+    ServerFrame, SessionInfo, TextFrame, UploadData, WireError, MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -85,6 +85,9 @@ fn request_goldens() -> Vec<&'static str> {
         "req_upload_abort.json",
         "req_fs_ls.json",
         "req_fs_get.json",
+        "req_fs_diff.json",
+        "req_fs_ls_browse.json",
+        "req_fs_get_browse.json",
         "req_typed.json",
     ]
 }
@@ -421,6 +424,7 @@ fn golden_files_are_complete() {
             "file_data.json",
             "fs_ls_data.json",
             "fs_get_data.json",
+            "fs_diff_data.json",
         ])
         .map(str::to_string)
         .collect();
@@ -558,6 +562,26 @@ fn fs_get_data_matches_golden() {
     let data: FsGetData = serde_json::from_slice(&bytes).expect("deserialize fs_get_data.json");
     let out = serde_json::to_vec(&data).expect("serialize fs_get_data.json");
     assert_eq!(out, bytes, "fs_get_data golden");
+}
+
+#[test]
+fn fs_diff_data_matches_golden() {
+    let bytes = read_golden("fs_diff_data.json");
+    let data: FsDiffData = serde_json::from_slice(&bytes).expect("deserialize fs_diff_data.json");
+    let out = serde_json::to_vec(&data).expect("serialize fs_diff_data.json");
+    assert_eq!(out, bytes, "fs_diff_data golden");
+}
+
+#[test]
+fn fs_diff_request_rejects_unknown_and_missing_fields() {
+    for bad in [
+        r#"{"op":"fs_diff","id":"abcd1234","path":"a","extra":1}"#,
+        r#"{"op":"fs_diff","id":"abcd1234"}"#,
+        r#"{"op":"fs_diff","id":"abcd1234","path":"a","root":"cwd"}"#,
+    ] {
+        let r: Result<Request, _> = serde_json::from_str(bad);
+        assert!(r.is_err(), "must be rejected: {bad}");
+    }
 }
 
 #[test]

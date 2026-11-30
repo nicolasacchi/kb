@@ -1,0 +1,387 @@
+//! The `fs_diff` op (CHGDIFF): the working-tree diff of ONE file of a
+//! session's launch working directory against HEAD.
+//!
+//! **Read-only and contained.** The requested path is judged before git is
+//! spawned: [`files::split_path`] turns it into a relative path (an absolute
+//! path must lie under the root), any `..` is refused, the PARENT directory
+//! is opened through the same kernel-contained walk the listing op uses
+//! ([`files::fs_ls`], `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`,
+//! so a symlink anywhere in the parent path or an escape is refused by the
+//! kernel), and the LEAF is `lstat`ed: a symlink, a directory or any other
+//! non-regular file is `not-a-file`. A leaf that does not exist is allowed
+//! (a deleted file still has a diff).
+//!
+//! **Git is run from a fixed argv, never a shell.** The environment is
+//! cleared and rebuilt (`HOME=/nonexistent`, no system or global config,
+//! no optional locks, no terminal prompts, `LC_ALL=C`), the repo-level
+//! config that can run code is overridden on the command line
+//! (`core.fsmonitor`, `core.pager`, `diff.external`) and the diff is asked
+//! with `--no-ext-diff --no-textconv --no-color --no-renames`. The ONLY
+//! caller-derived element is the validated relative path, passed after `--`
+//! and with `--literal-pathspecs` so no pathspec magic or glob applies.
+//! Residual exposure, stated honestly: a `filter.<name>.clean` command in the
+//! repo's own `.git/config` (selected by a `.gitattributes` line) is run by
+//! git when it hashes a work-tree file, and git has no switch to disable it.
+//! Writing `.git/config` already implies same-uid code execution, so this is
+//! recorded rather than defended.
+//!
+//! Git gets a wall-clock deadline and a stdout byte cap; on either it is
+//! killed (the whole process group) and reaped.
+//!
+//! Expected states (not a repo, untracked, binary, too large, ...) are
+//! typed values of an `ok` reply ([`FsDiffState`]), never errors.
+
+use std::ffi::OsStr;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::runner::files::{self, split_path};
+use crate::runner::RunnerError;
+use crate::wire::{FsDiffData, FsDiffState};
+
+/// Largest diff text returned, in bytes. A diff over this is `too-large`.
+pub const DIFF_MAX_BYTES: usize = 256 * 1024;
+
+/// Wall-clock budget of one git invocation.
+pub const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Most stderr bytes kept (only used to classify a failure).
+const STDERR_CAP: usize = 8 * 1024;
+
+fn state(state: FsDiffState) -> FsDiffData {
+    FsDiffData {
+        state,
+        diff: None,
+        bytes: 0,
+        truncated: false,
+    }
+}
+
+/// The diff of `path` (relative to `root`, or absolute under it) against
+/// HEAD. Blocking: run it off the async workers.
+pub fn fs_diff(root: &Path, path: &str) -> Result<FsDiffData, RunnerError> {
+    let path_env = std::env::var_os("PATH").unwrap_or_default();
+    fs_diff_in(root, path, &path_env)
+}
+
+/// [`fs_diff`] with an explicit `PATH` to look `git` up in (and hand to it).
+pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffData, RunnerError> {
+    let rel = contained_rel(root, path)?;
+    let Some(rel) = rel else {
+        return Ok(state(FsDiffState::PathNotFound));
+    };
+    let leaf_exists = leaf_state(root, &rel)?;
+    let Some(git) = find_git(path_env) else {
+        return Ok(state(FsDiffState::NoGit));
+    };
+    let ctx = Ctx {
+        git,
+        root: root.to_path_buf(),
+        path_env: path_env.to_os_string(),
+    };
+
+    let out = ctx.run(
+        &[
+            "--no-pager",
+            "--literal-pathspecs",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "diff.external=",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "HEAD",
+        ],
+        &rel,
+        DIFF_MAX_BYTES,
+    )?;
+    let no_head = out.code != Some(0) && is_no_head(&out.stderr);
+    let out = if no_head {
+        // A repo with no commit yet has no HEAD: the staged state against the
+        // empty tree is the honest diff (`--cached` needs no HEAD).
+        ctx.run(
+            &[
+                "--no-pager",
+                "--literal-pathspecs",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.pager=cat",
+                "-c",
+                "diff.external=",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--cached",
+            ],
+            &rel,
+            DIFF_MAX_BYTES,
+        )?
+    } else {
+        out
+    };
+    if out.capped {
+        return Ok(FsDiffData {
+            state: FsDiffState::TooLarge,
+            diff: None,
+            bytes: out.stdout.len() as u64,
+            truncated: true,
+        });
+    }
+    let mut diff_failed = false;
+    if out.code != Some(0) {
+        let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        if err.contains("not a git repository") || err.contains("dubious ownership") {
+            return Ok(state(FsDiffState::NotARepo));
+        }
+        // Outside a repo git's `diff` degrades to `--no-index` usage errors
+        // with no "not a git repository" text, so a failure is classified by
+        // the `ls-files` probe below (which does say it), and only a failure
+        // inside a repo is an error.
+        diff_failed = true;
+    } else if !out.stdout.is_empty() {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        if text
+            .lines()
+            .any(|l| l.starts_with("Binary files ") && l.ends_with(" differ"))
+        {
+            return Ok(state(FsDiffState::Binary));
+        }
+        return Ok(FsDiffData {
+            state: FsDiffState::Diff,
+            bytes: out.stdout.len() as u64,
+            diff: Some(text),
+            truncated: false,
+        });
+    }
+
+    // Empty answer: tracked and unchanged, untracked, or nothing at all.
+    let probe = ctx.run(
+        &[
+            "--no-pager",
+            "--literal-pathspecs",
+            "ls-files",
+            "--error-unmatch",
+        ],
+        &rel,
+        STDERR_CAP,
+    )?;
+    if probe.code != Some(0) {
+        let err = String::from_utf8_lossy(&probe.stderr).to_lowercase();
+        if err.contains("not a git repository") || err.contains("dubious ownership") {
+            return Ok(state(FsDiffState::NotARepo));
+        }
+    }
+    if diff_failed {
+        return Err(RunnerError::Io("git diff failed".to_string()));
+    }
+    if probe.code == Some(0) {
+        return Ok(state(FsDiffState::Clean));
+    }
+    if leaf_exists {
+        Ok(state(FsDiffState::Untracked))
+    } else {
+        Ok(state(FsDiffState::PathNotFound))
+    }
+}
+
+fn is_no_head(stderr: &[u8]) -> bool {
+    let err = String::from_utf8_lossy(stderr).to_lowercase();
+    err.contains("ambiguous argument 'head'")
+        || err.contains("unknown revision")
+        || err.contains("bad revision 'head'")
+}
+
+/// Validate `path` against `root` and return the clean relative path, or
+/// `None` when the parent directory does not exist. Refusals (`outside-root`,
+/// `not-a-file`, `bad-request`) happen here, before any git is spawned.
+fn contained_rel(root: &Path, path: &str) -> Result<Option<String>, RunnerError> {
+    let (rel, clean) = split_path(root, path)?;
+    if rel.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(RunnerError::OutsideRoot(
+            "path must not contain `..`".to_string(),
+        ));
+    }
+    if clean.is_empty() {
+        return Err(RunnerError::BadRequest(
+            "a file path is required".to_string(),
+        ));
+    }
+    // The hard deny list of the file ops (dotenv files, private keys, a git
+    // object store) applies to a diff too: a diff body is file content.
+    if files::denied(Path::new(&clean)) {
+        return Err(RunnerError::Denied(
+            "keys, .env files and git objects are never served".to_string(),
+        ));
+    }
+    let parent = PathBuf::from(&clean);
+    let parent = parent
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| ".".to_string());
+    match files::fs_ls(root, "cwd", &parent) {
+        Ok(_) => Ok(Some(clean)),
+        Err(RunnerError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `lstat` the leaf: `Ok(true)` a regular file, `Ok(false)` absent, a
+/// refusal for a symlink, directory or other special file.
+fn leaf_state(root: &Path, rel: &str) -> Result<bool, RunnerError> {
+    match std::fs::symlink_metadata(root.join(rel)) {
+        Ok(m) if m.file_type().is_file() => Ok(true),
+        Ok(_) => Err(RunnerError::NotAFile(
+            "not a regular file (symbolic links are not followed)".to_string(),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(RunnerError::Io(format!("stat failed: {e}"))),
+    }
+}
+
+/// Look `git` up in `path_env` (an executable regular file).
+fn find_git(path_env: &OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(path_env)
+        // A relative or empty PATH entry would resolve against the runner's
+        // own cwd: only absolute directories are searched.
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join("git"))
+        .find(|c| {
+            std::fs::metadata(c)
+                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        })
+}
+
+struct Ctx {
+    git: PathBuf,
+    root: PathBuf,
+    path_env: std::ffi::OsString,
+}
+
+struct Out {
+    code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    /// True iff stdout reached `cap + 1` bytes and git was killed.
+    capped: bool,
+}
+
+impl Ctx {
+    /// Run `git -C <root> <args…> -- <rel>` under the deadline and cap.
+    fn run(&self, args: &[&str], rel: &str, cap: usize) -> Result<Out, RunnerError> {
+        let mut cmd = Command::new(&self.git);
+        cmd.arg("-C").arg(&self.root);
+        cmd.args(args);
+        cmd.arg("--").arg(rel);
+        cmd.env_clear()
+            .env("PATH", &self.path_env)
+            .env("HOME", "/nonexistent")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        {
+            use std::os::unix::process::CommandExt;
+            // Its own process group, so a kill reaches anything it spawned.
+            cmd.process_group(0);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| RunnerError::Io(format!("could not run git: {e}")))?;
+        let over = Arc::new(AtomicBool::new(false));
+        let mut so = child.stdout.take().expect("piped stdout");
+        let mut se = child.stderr.take().expect("piped stderr");
+        let over_w = over.clone();
+        let t_out = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 16 * 1024];
+            loop {
+                match so.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if buf.len() > cap {
+                            over_w.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                }
+            }
+            buf
+        });
+        let t_err = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match se.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if buf.len() < STDERR_CAP {
+                            buf.extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                }
+            }
+            buf
+        });
+
+        let deadline = Instant::now() + GIT_TIMEOUT;
+        let mut timed_out = false;
+        let status = loop {
+            if over.load(Ordering::SeqCst) {
+                kill_group(&mut child);
+                break child.wait().ok();
+            }
+            match child.try_wait() {
+                Ok(Some(s)) => break Some(s),
+                Ok(None) => {}
+                Err(_) => break None,
+            }
+            if Instant::now() >= deadline {
+                timed_out = true;
+                kill_group(&mut child);
+                break child.wait().ok();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        // The group is dead or exited, so both pipes reach EOF.
+        let stdout = t_out.join().unwrap_or_default();
+        let stderr = t_err.join().unwrap_or_default();
+        if timed_out {
+            return Err(RunnerError::Io("git timed out".to_string()));
+        }
+        Ok(Out {
+            code: status.and_then(|s| s.code()),
+            capped: stdout.len() > cap,
+            stdout,
+            stderr,
+        })
+    }
+}
+
+/// SIGKILL git's whole process group (it leads its own), then the child.
+fn kill_group(child: &mut Child) {
+    // SAFETY: a plain signal to a process group this runner created.
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    let _ = child.kill();
+}

@@ -18,6 +18,7 @@
 
 use serde_json::{json, Value};
 
+use crate::runner::diff;
 use crate::runner::discovery;
 use crate::runner::enter::QuietSource;
 use crate::runner::files;
@@ -70,10 +71,15 @@ async fn blocking<T: Send + 'static>(
 /// Resolve the directory a `root` names for session `id`: the id grammar
 /// and the session's presence are checked first, then `up` is the session's
 /// upload dir and `cwd` the launch-recorded working directory (FXLS).
+/// `browse:<n>` (BROWSEROOT) is the n-th entry of `browse_roots`, resolved
+/// with `realpath` here (the one place a configured root meets the file
+/// system); an index outside the list is `unknown-root`, a root that is
+/// gone or not a directory is `not-found`.
 pub(crate) async fn fs_root<S: Supervisor>(
     runner: &Runner<S>,
     id: &str,
     root: &str,
+    browse_roots: &[String],
 ) -> Result<(std::path::PathBuf, files::Root), RunnerError> {
     let which = files::Root::parse(root)?;
     upload::check_target(&runner.sessions_dir(), id)?;
@@ -82,8 +88,39 @@ pub(crate) async fn fs_root<S: Supervisor>(
         files::Root::Cwd => discovery::launch_cwd(runner, id)
             .await
             .ok_or_else(|| RunnerError::NotFound("no working directory recorded".to_string()))?,
+        files::Root::Browse(n) => {
+            let entry = browse_roots
+                .get(n)
+                .ok_or_else(|| RunnerError::UnknownRoot("no such browse root".to_string()))?
+                .clone();
+            blocking(move || resolve_browse_root(&entry)).await?
+        }
     };
     Ok((dir, which))
+}
+
+/// Re-validate (the list arrives over the socket) and `realpath` one
+/// browse root: absolute, not `/`, no `.`/`..` segment, no NUL, and the
+/// resolved path must be a directory. Blocking.
+fn resolve_browse_root(entry: &str) -> Result<std::path::PathBuf, RunnerError> {
+    let bad = entry.is_empty()
+        || entry.contains('\0')
+        || !entry.starts_with('/')
+        || entry.split('/').any(|seg| seg == "." || seg == "..")
+        || entry.split('/').all(str::is_empty);
+    if bad {
+        return Err(RunnerError::BadRequest(
+            "a browse root must be a plain absolute path".to_string(),
+        ));
+    }
+    let real = std::fs::canonicalize(entry)
+        .map_err(|_| RunnerError::NotFound("the browse root is not available".to_string()))?;
+    if real == std::path::Path::new("/") || !real.is_dir() {
+        return Err(RunnerError::NotFound(
+            "the browse root is not available".to_string(),
+        ));
+    }
+    Ok(real)
 }
 
 /// Dispatch one parsed request against the runner.
@@ -424,10 +461,26 @@ async fn dispatch_inner<S: Supervisor>(
         }
         // FXLS: a listing is an ordinary envelope reply. The blocking
         // directory walk runs off the async workers.
-        Request::FsLs { id, root, path } => {
-            let (root_dir, which) = fs_root(runner, id, root).await?;
-            let (root_name, path) = (which.as_str(), path.clone());
-            let data = blocking(move || files::fs_ls(&root_dir, root_name, &path)).await?;
+        Request::FsLs {
+            id,
+            root,
+            path,
+            browse_roots,
+        } => {
+            let (root_dir, which) = fs_root(runner, id, root, browse_roots).await?;
+            let (root_name, path) = (which.wire_name(), path.clone());
+            let denies = which.applies_denies();
+            let data =
+                blocking(move || files::fs_ls_with(&root_dir, &root_name, &path, denies)).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        // CHGDIFF: a read-only per-file diff against HEAD. Expected states
+        // (not a repo, untracked, binary, ...) are `ok` replies; only a
+        // refusal (outside the cwd, not a regular file) is an error.
+        Request::FsDiff { id, path } => {
+            let (root_dir, _) = fs_root(runner, id, "cwd", &[]).await?;
+            let path = path.clone();
+            let data = blocking(move || diff::fs_diff(&root_dir, &path)).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         // `fs_get` carries raw bytes after its header line (the `media`
@@ -557,6 +610,25 @@ mod parse_tests {
                 grace_secs: None
             }
         );
+    }
+
+    /// CHGDIFF version skew: a runner that predates an op answers it as a
+    /// `bad-request` whose message starts `bad request: unknown variant
+    /// `<op>``. kb-server's `GET /api/terms/{id}/diff` matches exactly that
+    /// shape to say `runner-too-old`; this test pins the wording it relies on.
+    #[test]
+    fn an_unknown_op_answers_bad_request_naming_the_variant() {
+        let err = parse_request(br#"{"v":1,"op":"zz_future_op","id":"abcd1234","path":"a"}"#)
+            .expect_err("unknown op");
+        assert_eq!(err.code(), "bad-request");
+        assert!(
+            err.message()
+                .starts_with("bad request: unknown variant `zz_future_op`"),
+            "unexpected message: {}",
+            err.message()
+        );
+        // And this runner knows the op it ships.
+        assert!(parse_request(br#"{"op":"fs_diff","id":"abcd1234","path":"a"}"#).is_ok());
     }
 }
 
