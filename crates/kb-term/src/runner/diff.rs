@@ -25,8 +25,18 @@
 //! Writing `.git/config` already implies same-uid code execution, so this is
 //! recorded rather than defended.
 //!
-//! Git gets a wall-clock deadline and a stdout byte cap; on either it is
-//! killed (the whole process group) and reaped.
+//! **A body describes exactly ONE path (REVFIX2).** Git matches a pathspec
+//! as a directory prefix even under `--literal-pathspecs`, so a requested
+//! name that is gone from disk (or now a regular file) could otherwise
+//! return the deleted bodies of every tracked file below it. Before any body
+//! is read, `git diff --name-only -z` lists the paths the request covers:
+//! any hard-denied name is `denied`, any set other than exactly the
+//! requested path is `not-a-file`, and the body itself must carry exactly
+//! one `diff --git` section whose path is the request.
+//!
+//! Git gets ONE wall-clock deadline for the whole request (shared by every
+//! invocation) and a stdout byte cap; on either it is killed (the whole
+//! process group) and reaped.
 //!
 //! Expected states (not a repo, untracked, binary, too large, ...) are
 //! typed values of an `ok` reply ([`FsDiffState`]), never errors.
@@ -46,7 +56,8 @@ use crate::wire::{FsDiffData, FsDiffState};
 /// Largest diff text returned, in bytes. A diff over this is `too-large`.
 pub const DIFF_MAX_BYTES: usize = 256 * 1024;
 
-/// Wall-clock budget of one git invocation.
+/// Wall-clock budget of one whole `fs_diff` request (every git invocation
+/// of it shares this deadline; the relay's own budget is 30 s).
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Most stderr bytes kept (only used to classify a failure).
@@ -82,54 +93,61 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
         git,
         root: root.to_path_buf(),
         path_env: path_env.to_os_string(),
+        deadline: Instant::now() + GIT_TIMEOUT,
     };
 
-    let out = ctx.run(
-        &[
-            "--no-pager",
-            "--literal-pathspecs",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.pager=cat",
-            "-c",
-            "diff.external=",
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "HEAD",
-        ],
+    // Step 1: which paths does this request cover? Exactly {rel}, or refuse.
+    let mut cached = false;
+    let mut names = ctx.run(
+        &diff_argv(false, &["--name-only", "-z", "--relative"]),
         &rel,
         DIFF_MAX_BYTES,
     )?;
-    let no_head = out.code != Some(0) && is_no_head(&out.stderr);
-    let out = if no_head {
+    if names.code != Some(0) && is_no_head(&names.stderr) {
         // A repo with no commit yet has no HEAD: the staged state against the
         // empty tree is the honest diff (`--cached` needs no HEAD).
-        ctx.run(
-            &[
-                "--no-pager",
-                "--literal-pathspecs",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.pager=cat",
-                "-c",
-                "diff.external=",
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--cached",
-            ],
+        cached = true;
+        names = ctx.run(
+            &diff_argv(true, &["--name-only", "-z", "--relative"]),
             &rel,
             DIFF_MAX_BYTES,
-        )?
+        )?;
+    }
+    let mut covered_empty = false;
+    if names.capped {
+        return Err(not_a_single_file());
+    }
+    if names.code == Some(0) {
+        let set: Vec<&[u8]> = names
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|n| !n.is_empty())
+            .collect();
+        if set
+            .iter()
+            .any(|n| files::denied(Path::new(&*String::from_utf8_lossy(n))))
+        {
+            return Err(RunnerError::Denied(
+                "keys, .env files and git objects are never served".to_string(),
+            ));
+        }
+        if set.is_empty() {
+            covered_empty = true;
+        } else if set.len() != 1 || set[0] != rel.as_bytes() {
+            return Err(not_a_single_file());
+        }
+    }
+
+    // Step 2: the body (skipped when nothing is covered: it would be empty).
+    let out = if covered_empty {
+        Out {
+            code: Some(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            capped: false,
+        }
     } else {
-        out
+        ctx.run(&diff_argv(cached, &[]), &rel, DIFF_MAX_BYTES)?
     };
     if out.capped {
         return Ok(FsDiffData {
@@ -152,6 +170,9 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
         diff_failed = true;
     } else if !out.stdout.is_empty() {
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        if !single_section_for(&text, &rel) {
+            return Err(not_a_single_file());
+        }
         if text
             .lines()
             .any(|l| l.starts_with("Binary files ") && l.ends_with(" differ"))
@@ -194,6 +215,64 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
     } else {
         Ok(state(FsDiffState::PathNotFound))
     }
+}
+
+fn not_a_single_file() -> RunnerError {
+    RunnerError::NotAFile("the path is not one regular file".to_string())
+}
+
+/// The fixed `git diff` argv (everything before the `--` pathspec).
+fn diff_argv(cached: bool, extra: &[&'static str]) -> Vec<&'static str> {
+    let mut v = vec![
+        "--no-pager",
+        "--literal-pathspecs",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.pager=cat",
+        "-c",
+        "diff.external=",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+    ];
+    v.extend_from_slice(extra);
+    v.push(if cached { "--cached" } else { "HEAD" });
+    v
+}
+
+/// Whether `text` holds exactly one `diff --git` section and its path is
+/// `rel` (the header path is repo-root relative, so it may carry a prefix of
+/// directories above the launch directory) and not hard-denied. A quoted
+/// header (special characters) cannot be parsed and is judged on the count
+/// alone: the name-only pass already proved the covered set is `{rel}`.
+fn single_section_for(text: &str, rel: &str) -> bool {
+    let mut headers = text.lines().filter(|l| l.starts_with("diff --git "));
+    let Some(h) = headers.next() else {
+        return false;
+    };
+    if headers.next().is_some() {
+        return false;
+    }
+    let rest = &h["diff --git ".len()..];
+    let Some(rest) = rest.strip_prefix("a/") else {
+        return true;
+    };
+    if rest.contains('"') {
+        return true;
+    }
+    // `a/<P> b/<P>` with --no-renames: both halves are the same path.
+    let n = rest.len();
+    if n < 4 || (n - 3) % 2 != 0 {
+        return false;
+    }
+    let p = &rest[..(n - 3) / 2];
+    if &rest[(n - 3) / 2..] != format!(" b/{p}") {
+        return false;
+    }
+    (p == rel || p.ends_with(&format!("/{rel}"))) && !files::denied(Path::new(p))
 }
 
 fn is_no_head(stderr: &[u8]) -> bool {
@@ -270,6 +349,8 @@ struct Ctx {
     git: PathBuf,
     root: PathBuf,
     path_env: std::ffi::OsString,
+    /// The one deadline shared by every git invocation of the request.
+    deadline: Instant,
 }
 
 struct Out {
@@ -283,6 +364,10 @@ struct Out {
 impl Ctx {
     /// Run `git -C <root> <args…> -- <rel>` under the deadline and cap.
     fn run(&self, args: &[&str], rel: &str, cap: usize) -> Result<Out, RunnerError> {
+        let deadline = self.deadline;
+        if Instant::now() >= deadline {
+            return Err(RunnerError::Io("git timed out".to_string()));
+        }
         let mut cmd = Command::new(&self.git);
         cmd.arg("-C").arg(&self.root);
         cmd.args(args);
@@ -343,7 +428,6 @@ impl Ctx {
             buf
         });
 
-        let deadline = Instant::now() + GIT_TIMEOUT;
         let mut timed_out = false;
         let status = loop {
             if over.load(Ordering::SeqCst) {

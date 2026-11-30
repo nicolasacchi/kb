@@ -351,3 +351,158 @@ fn hard_denied_files_are_never_diffed() {
         "git must not be spawned for a denied path"
     );
 }
+
+/// Commit `sec/.env`, `sec/a.pem`, `sec/ok.txt` (synthetic filler).
+fn commit_sec(r: &Repo) {
+    for (n, body) in [
+        ("sec/.env", "SECRET=1\n"),
+        ("sec/a.pem", "pemfiller\n"),
+        ("sec/ok.txt", "okfiller\n"),
+        ("deep/one/two/.env", "NESTED=1\n"),
+        ("deep/one/fine.txt", "fine\n"),
+        ("plain/x.txt", "xx\n"),
+        ("plain/y.txt", "yy\n"),
+    ] {
+        let p = r.root.join(n);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+    git(&r.root, &["add", "-f", "-A"]);
+    git(&r.root, &["commit", "-q", "-m", "sec"]);
+}
+
+fn assert_no_body(res: Result<FsDiffData, RunnerError>, want: &str) {
+    match res {
+        Err(e) => {
+            assert_eq!(e.code(), want, "{}", e.message());
+            assert!(!e.message().contains("SECRET"), "{}", e.message());
+        }
+        Ok(d) => panic!("expected {want}, got {:?} with body {:?}", d.state, d.diff),
+    }
+}
+
+#[test]
+fn a_deleted_directory_holding_denied_files_is_denied_with_no_body() {
+    let r = repo();
+    commit_sec(&r);
+    std::fs::remove_dir_all(r.root.join("sec")).unwrap();
+    assert_no_body(diff(&r.root, "sec"), "denied");
+    // The same through a trailing slash and an absolute spelling.
+    assert_no_body(diff(&r.root, "sec/"), "denied");
+    assert_no_body(
+        diff(&r.root, r.root.join("sec").to_str().unwrap()),
+        "denied",
+    );
+}
+
+#[test]
+fn a_directory_replaced_by_a_regular_file_is_denied_with_no_body() {
+    let r = repo();
+    commit_sec(&r);
+    std::fs::remove_dir_all(r.root.join("sec")).unwrap();
+    std::fs::write(r.root.join("sec"), "now a file\n").unwrap();
+    assert_no_body(diff(&r.root, "sec"), "denied");
+}
+
+#[test]
+fn a_nested_deleted_directory_is_judged_on_everything_below_it() {
+    let r = repo();
+    commit_sec(&r);
+    std::fs::remove_dir_all(r.root.join("deep")).unwrap();
+    assert_no_body(diff(&r.root, "deep"), "denied");
+    assert_no_body(diff(&r.root, "deep/one"), "denied");
+    // A directory that contains the denied file deeper down.
+    assert_no_body(diff(&r.root, "deep/one/two"), "denied");
+}
+
+#[test]
+fn a_deleted_directory_of_harmless_files_is_not_a_file() {
+    let r = repo();
+    commit_sec(&r);
+    std::fs::remove_dir_all(r.root.join("plain")).unwrap();
+    assert_no_body(diff(&r.root, "plain"), "not-a-file");
+    // Each file inside still diffs on its own.
+    let d = diff(&r.root, "plain/x.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::Diff);
+    assert!(d.diff.unwrap().contains("-xx\n"));
+}
+
+#[test]
+fn a_deleted_single_file_inside_a_deleted_directory_still_diffs() {
+    let r = repo();
+    commit_sec(&r);
+    std::fs::remove_dir_all(r.root.join("sec")).unwrap();
+    let d = diff(&r.root, "sec/ok.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::Diff);
+    let text = d.diff.unwrap();
+    assert!(text.contains("-okfiller\n"), "{text}");
+    assert!(!text.contains("SECRET"), "{text}");
+    // The denied siblings stay refused by name.
+    assert_no_body(diff(&r.root, "sec/.env"), "denied");
+    assert_no_body(diff(&r.root, "sec/a.pem"), "denied");
+}
+
+#[test]
+fn a_rename_shaped_change_gives_one_section_per_requested_path() {
+    let r = repo();
+    git(&r.root, &["mv", "a.txt", "c.txt"]);
+    let a = diff(&r.root, "a.txt").unwrap();
+    assert_eq!(a.state, FsDiffState::Diff);
+    let a = a.diff.unwrap();
+    assert_eq!(a.matches("diff --git ").count(), 1, "{a}");
+    assert!(
+        a.contains("deleted file mode") && a.contains("-one\n"),
+        "{a}"
+    );
+    let c = diff(&r.root, "c.txt").unwrap();
+    assert_eq!(c.state, FsDiffState::Diff);
+    let c = c.diff.unwrap();
+    assert_eq!(c.matches("diff --git ").count(), 1, "{c}");
+    assert!(c.contains("new file mode") && c.contains("+one\n"), "{c}");
+}
+
+#[test]
+fn a_repo_with_no_commit_and_a_staged_denied_directory_removed_from_disk_is_denied() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    std::fs::create_dir_all(root.join("sec")).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("sec/.env"), "SECRET=1\n").unwrap();
+    std::fs::write(root.join("sec/ok.txt"), "ok\n").unwrap();
+    git(&root, &["add", "-f", "sec/.env", "sec/ok.txt"]);
+    std::fs::remove_dir_all(root.join("sec")).unwrap();
+    assert_no_body(diff(&root, "sec"), "denied");
+    // Harmless-only directory in the no-HEAD flow.
+    std::fs::create_dir_all(root.join("h")).unwrap();
+    std::fs::write(root.join("h/a.txt"), "a\n").unwrap();
+    std::fs::write(root.join("h/b.txt"), "b\n").unwrap();
+    git(&root, &["add", "h"]);
+    std::fs::remove_dir_all(root.join("h")).unwrap();
+    assert_no_body(diff(&root, "h"), "not-a-file");
+}
+
+#[test]
+fn one_deadline_is_shared_by_every_git_invocation_of_a_request() {
+    let r = repo();
+    std::fs::write(r.root.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    // Each git call takes 6 s: the name-only pass plus the body pass is 12 s
+    // against one 10 s budget (it used to be 10 s per call and succeed).
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let (_d, p) = shim(&format!("sleep 6\nexec {} \"$@\"", real.trim()));
+    let t = Instant::now();
+    let err = fs_diff_in(&r.root, "a.txt", &p).expect_err("the shared deadline");
+    assert_eq!(err.code(), "io");
+    assert!(err.message().contains("timed out"), "{}", err.message());
+    assert!(
+        t.elapsed().as_secs() < 14,
+        "bounded by one deadline, took {:?}",
+        t.elapsed()
+    );
+}
