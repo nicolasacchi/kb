@@ -251,12 +251,13 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
                 path,
                 offset,
                 len,
+                browse_roots,
             }) => {
                 if respond_fs_get(
                     &mut write_half,
                     req_id,
                     &runner,
-                    (id, root, path),
+                    (id, root, path, browse_roots),
                     offset,
                     len,
                 )
@@ -497,15 +498,15 @@ async fn respond_fs_get<S: Supervisor + 'static>(
     w: &mut tokio::net::unix::OwnedWriteHalf,
     id: Option<Value>,
     runner: &Arc<Runner<S>>,
-    target: (String, String, String),
+    target: (String, String, String, Vec<String>),
     offset: u64,
     len: u64,
 ) -> std::io::Result<()> {
-    let (sid, root, path) = target;
-    let resolved = rpc::fs_root(&**runner, &sid, &root).await;
+    let (sid, root, path, browse_roots) = target;
+    let resolved = rpc::fs_root(&**runner, &sid, &root, &browse_roots).await;
     let read = match resolved {
-        Ok((dir, _)) => tokio::task::spawn_blocking(move || {
-            crate::runner::files::fs_get(&dir, &path, offset, len)
+        Ok((dir, which)) => tokio::task::spawn_blocking(move || {
+            crate::runner::files::fs_get_with(&dir, &path, offset, len, which.applies_denies())
         })
         .await
         .unwrap_or_else(|_| {

@@ -85,6 +85,8 @@ fn request_goldens() -> Vec<&'static str> {
         "req_upload_abort.json",
         "req_fs_ls.json",
         "req_fs_get.json",
+        "req_fs_ls_browse.json",
+        "req_fs_get_browse.json",
         "req_typed.json",
     ]
 }
