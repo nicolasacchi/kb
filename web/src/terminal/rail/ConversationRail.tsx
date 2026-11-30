@@ -94,7 +94,7 @@ export function ConversationRail(): ReactElement {
     listRef.current?.scrollToId(bmIds[next], "center");
   };
   const rowBookmarks = useMemo<RowBookmarks | null>(
-    () => (bmEnabled ? { has: (id) => bookmarks.set.has(id), cursor: bmCursor, toggle: (id) => void bookmarkToggle(id) } : null),
+    () => (bmEnabled ? { has: (id) => bookmarks.set.has(id), cursor: bmCursor !== null && bookmarks.set.has(bmCursor) ? bmCursor : null, toggle: (id) => void bookmarkToggle(id) } : null),
     [bmEnabled, bookmarks.set, bookmarkToggle, bmCursor],
   );
   const onSearchToggle = (): void => {
@@ -306,7 +306,7 @@ export function ConversationRail(): ReactElement {
         <StateCard
           kind="empty"
           size="inline"
-          title="No matching turns"
+          title={effFilter === "bookmarks" ? "No bookmarked turns" : "No matching turns"}
           actions={[{ label: "Show all", key: "show-all", onClick: () => setFilter("all") }]}
         />
       ) : (
