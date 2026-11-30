@@ -81,3 +81,21 @@ export function deriveNeeds(
     ...(lastLine ? { lastLine } : {}),
   };
 }
+
+/**
+ * PHONEMIN: the identity of one ask, for "dismiss this one only". The runtime has no ask id, so it is
+ * derived from what names the block: the session, when it started waiting, its kind and its text.
+ * A new block (or a new question) changes the key and shows the strip again.
+ */
+export function needsKey(n: NeedsYou, sid: string): string {
+  return `${sid}|${n.sinceUnix ?? ""}|${n.kind}|${n.text}`;
+}
+
+/** The first non-empty line of `text`, for the one-line collapsed strip. */
+export function firstLine(text: string): string {
+  for (const l of text.split(/\r?\n/)) {
+    const t = l.trim();
+    if (t) return t;
+  }
+  return "";
+}
