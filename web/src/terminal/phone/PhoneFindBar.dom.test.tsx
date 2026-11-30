@@ -2,7 +2,7 @@
 // PHONEMIN: the phone find bar counts, steps (wrapping), marks the match, closes on the button, Escape
 // and the platform close request, and never sends a byte.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const closeReq = vi.hoisted(() => ({ active: false, onClose: (() => {}) as () => void }));
 vi.mock("@kb/ui/useCloseRequest", () => ({
@@ -159,5 +159,37 @@ describe("PhoneFindBar", () => {
       "kb-term-phone-find-next",
       "kb-term-phone-find-close",
     ]);
+  });
+
+  it("moving focus out of the bar clears the match selection; focus inside the bar does not", () => {
+    const { term, calls } = fake();
+    const outside = document.createElement("textarea");
+    document.body.appendChild(outside);
+    render(<PhoneFindBar term={term} onClose={() => {}} />);
+    type("beta");
+    fireEvent.click(screen.getByTestId("kb-term-phone-find-next"));
+    expect(calls.select).toHaveBeenCalledTimes(1);
+    calls.clear.mockClear();
+    // Prev, Next and the field themselves never clear it.
+    for (const id of ["kb-term-phone-find-prev", "kb-term-phone-find-next", "kb-term-phone-find-input"]) {
+      act(() => screen.getByTestId(id).focus());
+    }
+    expect(calls.clear).not.toHaveBeenCalled();
+    // The direct-typing proxy (or the terminal) taking focus does.
+    act(() => outside.focus());
+    expect(calls.clear).toHaveBeenCalledTimes(1);
+    outside.remove();
+  });
+
+  it("stops listening once the bar unmounts", () => {
+    const { term, calls } = fake();
+    const outside = document.createElement("textarea");
+    document.body.appendChild(outside);
+    const { unmount } = render(<PhoneFindBar term={term} onClose={() => {}} />);
+    unmount();
+    calls.clear.mockClear();
+    act(() => outside.focus());
+    expect(calls.clear).not.toHaveBeenCalled();
+    outside.remove();
   });
 });

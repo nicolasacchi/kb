@@ -109,8 +109,13 @@ impl Fake {
     }
 }
 
-fn err_line(code: &str) -> String {
-    format!("{{\"status\":\"err\",\"code\":\"{code}\",\"message\":\"scripted {code}\"}}\n")
+/// `code` alone answers `scripted <code>`; `code|message` carries a message.
+fn err_line(spec: &str) -> String {
+    let (code, message) = match spec.split_once('|') {
+        Some((c, m)) => (c.to_string(), m.to_string()),
+        None => (spec.to_string(), format!("scripted {spec}")),
+    };
+    format!("{{\"status\":\"err\",\"code\":\"{code}\",\"message\":\"{message}\"}}\n")
 }
 
 fn spawn_fake(dir: &std::path::Path) -> Fake {
@@ -455,12 +460,17 @@ async fn denied_and_unknown_root_runner_codes_map_to_403_and_404() {
 async fn a_runner_that_rejects_the_field_is_501_too_old_only_when_roots_were_sent() {
     let tmp = tempfile::tempdir().unwrap();
     let fake = spawn_fake(tmp.path());
-    // An old runner answers `bad-request` to the unknown `browse_roots` field.
-    fake.script
-        .lock()
-        .unwrap()
-        .errs
-        .insert("p".to_string(), "bad-request".to_string());
+    // An old runner answers `bad-request` to the unknown `browse_roots` field
+    // (serde's wording), or to a `browse:<n>` root (the old Root::parse text).
+    fake.script.lock().unwrap().errs.insert(
+        "p".to_string(),
+        "bad-request|unknown field `browse_roots`, expected one of `id`, `root`, `path`"
+            .to_string(),
+    );
+    fake.script.lock().unwrap().errs.insert(
+        "q".to_string(),
+        "bad-request|root must be `cwd` or `up`".to_string(),
+    );
     let st = boot(&fake.socket, &[ROOT_A]).await;
     for route in ["ls", "file"] {
         let resp = get(st.addr, route, "?root=browse:0&path=p")
@@ -486,6 +496,14 @@ async fn a_runner_that_rejects_the_field_is_501_too_old_only_when_roots_were_sen
             "{route} cwd"
         );
     }
+    let resp = get(st.addr, "ls", "?root=browse:0&path=q")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        problem_type(resp).await,
+        (501, "urn:kb:errors:terminal-runner-too-old".to_string())
+    );
     // The detail tells the operator what to do.
     let resp = get(st.addr, "ls", "?root=browse:0&path=p")
         .send()
@@ -493,6 +511,40 @@ async fn a_runner_that_rejects_the_field_is_501_too_old_only_when_roots_were_sen
         .unwrap();
     let v: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(v["detail"], "update kb-termd");
+}
+
+#[tokio::test]
+async fn an_unrelated_bad_request_is_a_400_with_the_runners_message_even_when_roots_were_sent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    fake.script.lock().unwrap().errs.insert(
+        "p".to_string(),
+        "bad-request|path contains a NUL byte".to_string(),
+    );
+    // The CURRENT wording of the root grammar is not the old runner's.
+    fake.script.lock().unwrap().errs.insert(
+        "q".to_string(),
+        "bad-request|root must be `cwd`, `up` or `browse:<n>`".to_string(),
+    );
+    let st = boot(&fake.socket, &[ROOT_A]).await;
+    for route in ["ls", "file"] {
+        for (path, detail) in [
+            ("p", "path contains a NUL byte"),
+            ("q", "root must be `cwd`, `up` or `browse:<n>`"),
+        ] {
+            let resp = get(st.addr, route, &format!("?root=browse:0&path={path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 400, "{route} {path}");
+            let v: serde_json::Value = resp.json().await.unwrap();
+            assert_eq!(v["type"], "urn:kb:errors:bad-request", "{route} {path}");
+            assert!(
+                v["detail"].as_str().unwrap_or_default().contains(detail),
+                "{route} {path}: {v}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

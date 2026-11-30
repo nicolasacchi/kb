@@ -164,3 +164,19 @@ describe("ConversationList stable scroll", () => {
     expect(sc.scrollTop).toBe(2500);
   });
 });
+
+describe("ConversationList bookmark star", () => {
+  const bm = { has: () => false, cursor: null, toggle: vi.fn() };
+  const withBm = (rows: ConvRow[]) => (
+    <ConversationList rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={NONE} current={null} bookmarks={bm} virtualOptions={virtual} />
+  );
+
+  it("shows a star for any id the server can emit (short, uppercase) and none for a row whose id cannot be toggled", () => {
+    const rows = [mkRow(1, 3, { id: "t-abc" }), mkRow(2, 6, { id: "t-ABCDEF012345" }), mkRow(3, 9, { id: "not-a-turn" }), mkRow(4, 12, { id: "t-" })];
+    const { getAllByTestId } = render(withBm(rows));
+    const rowEls = getAllByTestId("conv-row");
+    expect(rowEls).toHaveLength(4);
+    const starred = rowEls.map((r) => r.querySelector('[data-testid="conv-bookmark"]') !== null);
+    expect(starred).toEqual([true, true, false, false]);
+  });
+});

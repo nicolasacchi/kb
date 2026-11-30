@@ -1,5 +1,5 @@
 // CONV2 — browser-local bookmarks on Conversation turns. A bookmark is a stable
-// turn id (`t-<uuid12>`) under its session id: one localStorage key per
+// turn id (`t-<up to 12 hex>`) under its session id: one localStorage key per
 // session (`kb-term-conv-bookmarks:<sid>`, a JSON array of ids), an index key
 // listing the sessions oldest-first so the 101st session evicts the oldest.
 // Nothing here touches the network, TanStack or the terminal bytes, and an id
@@ -14,7 +14,10 @@ export const BM_INDEX_KEY = "kb-term-conv-bookmarks-index";
 export const MAX_BOOKMARKS_PER_SESSION = 200;
 export const MAX_BOOKMARK_SESSIONS = 100;
 
-const TURN_ID = /^t-[0-9a-f]{12}$/;
+// Exactly what the server can emit (`turn_id_from_uuid`): `t-` plus the first up-to-12 hex digits of
+// the uuid, in whatever case the transcript wrote it, so 1-12 digits of either case; still anchored
+// and bounded (`$` without the m flag does not match before a trailing newline).
+const TURN_ID = /^t-[0-9A-Fa-f]{1,12}$/;
 export const isTurnId = (s: unknown): s is string => typeof s === "string" && TURN_ID.test(s);
 
 export type ToggleResult = "added" | "removed" | "capped" | "invalid";

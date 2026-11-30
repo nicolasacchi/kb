@@ -34,7 +34,11 @@ export function DirectHint(): ReactElement | null {
     }
   }, [on, seen]);
   if (on || seen) return null;
+  // A real button acting on CLICK (a finger that lands on it while scrolling must not flip a
+  // persistent pref, and a keyboard or switch user can reach it). pointerdown and mousedown only
+  // cancel the default so the dock keeps focus (and the soft keyboard) as before.
   const noFocus = {
+    onPointerDown: (e: { preventDefault(): void }) => e.preventDefault(),
     onMouseDown: (e: { preventDefault(): void }) => e.preventDefault(),
   };
   return (
@@ -42,11 +46,9 @@ export function DirectHint(): ReactElement | null {
       <span className="kb-drive__hint-text">You can type straight into the terminal.</span>
       <button
         type="button"
-        tabIndex={-1}
         className="kb-drive__key"
         data-testid="kb-drive-direct-hint-try"
-        onPointerDown={(e) => {
-          e.preventDefault();
+        onClick={() => {
           remember();
           setSeen(true);
           setOn(true);
@@ -57,11 +59,9 @@ export function DirectHint(): ReactElement | null {
       </button>
       <button
         type="button"
-        tabIndex={-1}
         className="kb-drive__key"
         data-testid="kb-drive-direct-hint-dismiss"
-        onPointerDown={(e) => {
-          e.preventDefault();
+        onClick={() => {
           remember();
           setSeen(true);
         }}

@@ -30,6 +30,8 @@ interface Server {
   calls: { method: string; url: string; body: Record<string, unknown> | null; ifMatch: string | null }[];
   /** Force the next PATCH to answer 412. */
   stale: number;
+  /** Status the paste route answers (200 by default). */
+  pasteStatus?: number;
 }
 let srv: Server;
 let nextId = 1;
@@ -46,7 +48,7 @@ function installFetch() {
       const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
       const h = (init?.headers ?? {}) as Record<string, string>;
       srv.calls.push({ method, url, body, ifMatch: h["If-Match"] ?? null });
-      if (/\/api\/terms\/[^/]+\/(paste|enter|keys)$/.test(url)) return respond(200, {});
+      if (/\/api\/terms\/[^/]+\/(paste|enter|keys)$/.test(url)) return respond(srv.pasteStatus ?? 200, srv.pasteStatus ? { type: "urn:kb:errors:terminal-conflict", title: "Conflict", detail: "pane busy" } : {});
       const m = /\/api\/term-prompts\/demo(?:\/(q_[0-9a-f_]+))?$/.exec(url);
       if (!m) return respond(404, {});
       const id = m[1];
@@ -80,10 +82,10 @@ function installFetch() {
 
 let qc: QueryClient;
 /** `null` = a terminal with no bound session (the default is the bound `sid-1`). */
-function mount(sid: string | null = "sid-1"): ReactElement {
+function mount(sid: string | null = "sid-1", onPasted?: () => void): ReactElement {
   return (
     <QueryClientProvider client={qc}>
-      <TermRailContext.Provider value={{ termId: "t1", harness: "omp", sid: sid ?? undefined }}>
+      <TermRailContext.Provider value={{ termId: "t1", harness: "omp", sid: sid ?? undefined, ...(onPasted ? { onPasted } : {}) }}>
         <NowQueueSeam />
       </TermRailContext.Provider>
     </QueryClientProvider>
@@ -233,6 +235,22 @@ describe("NowQueueSeam", () => {
     expect("enter" in body).toBe(false);
     expect(apiCalls("/enter")).toHaveLength(0);
     expect(apiCalls("/keys")).toHaveLength(0);
+  });
+
+  it("Send calls onPasted once on success; a failed paste and a blocked Send never do", async () => {
+    const onPasted = vi.fn();
+    seed("go");
+    render(mount("sid-1", onPasted));
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    srv.pasteStatus = 409;
+    fireEvent.click(screen.getByTestId("queue-send"));
+    await waitFor(() => expect(apiCalls("/paste")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("queue-note").textContent).toBe("pane busy"));
+    expect(onPasted).not.toHaveBeenCalled();
+    srv.pasteStatus = undefined;
+    fireEvent.click(screen.getByTestId("queue-send"));
+    await waitFor(() => expect(screen.getByTestId("queue-done-text").textContent).toBe("go"));
+    expect(onPasted).toHaveBeenCalledTimes(1);
   });
 
   it("a stale done-mark after the paste refetches, retries once and never pastes twice", async () => {
