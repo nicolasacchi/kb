@@ -2098,6 +2098,12 @@ added.
   rule, the notifications switch); honest notification support (disabled with a
   sentence on Android Chrome) and a finished-turn count in the tab title and app
   badge.
+- **Phone polish (PHONEMIN, #448, merged after the first addendum pass).** The
+  needs-you banner is one line under the measured header with Show and a per-ask
+  Dismiss (browser memory only); Find moved into the Commands sheet; a landscape
+  Fit control; a successful paste collapses the rail sheet; 44 px touch targets; the
+  grid-size chip is hidden below 380 px and the selected tab's label below 400 px
+  (the CSS is `max-width: 379px` / `399px`). Text in [kb-term.md](kb-term.md#phone).
 - **Diagnosis.** `kb doctor --hooks` gained the four status-lane rows
   (`status-tee-claude`, `status-ext-omp`, `status-samples-claude`,
   `status-samples-omp`); not-installed and never-opted-in harnesses are SKIP.

@@ -693,8 +693,12 @@ session page's Terminal section is only a door to it.
 - **Needs-you banner.** When the bound session is blocked, a banner above the pane
   names the tool and reason from `live-status` and, once a capture at least as new
   as the block exists, the pending question from the Conversation view. It cannot
-  be dismissed and unmounts the moment the block clears. A **Show in
-  Conversation** action jumps to the pending row.
+  be dismissed on desktop and unmounts the moment the block clears. A **Show in
+  Conversation** action jumps to the pending row. On a phone it is one line
+  ("Question - first line") under the measured header, so it never covers Close,
+  End, Terminals or Read, with a **Show** (the full card) and a **Dismiss** that
+  hides that one ask only; the dismissal is browser memory (never stored) and a
+  new ask shows again.
 - **Layout.** Desktop: the pane and a collapsible right rail (open state and the
   selected tab are remembered in this browser). Phone: a full-bleed pane, the slim
   bar, the key row above the keyboard, and ONE non-modal bottom sheet (a handle,
@@ -1211,6 +1215,19 @@ folds away and the key bar and composer stay.
     the pane has not enabled bracketed paste. Text that begins with `/` or `@` is
     pasted and **not** sent (the menu or file picker would take an Enter blindly);
     the operator presses Enter on the key bar.
+  - **Find on a phone** lives in the Commands sheet (the header has no room): a bar
+    above the dock with a field, match note, Prev, Next and Close. It is Watch-only,
+    marks the match in the terminal, closes with its button, Escape or the platform
+    close request (no history entry), and never sends input to the session.
+  - **Landscape Fit.** In landscape a floating **Fit to phone** sits over the pane's
+    bottom-left corner, since the grid-controls row is folded away.
+  - **Paste collapses the rail sheet.** A successful paste (the paste button, or a
+    resend) collapses the sheet to its grip; a refused paste leaves it open, and
+    **Send to this terminal** (an upload, not a paste) does not collapse it.
+  - **Touch targets and narrow screens.** Every button, link and summary in the sheet
+    and phone header is at least 44 px. Below 400 px the selected tab's label is not
+    painted (it keeps its accessible name; the accent border marks the tab); below
+    380 px the grid-size chip is hidden (Fit and the switch stay).
   - **Landscape phone** (POLISH2): the quick replies join the key row (one scrolling row) and the composer is one line with the attach button and Send beside it, so the Watch pane keeps at least half the sheet; portrait is unchanged.
   - Enter is never implied. The runner presses it only after the pane has been
     quiet for 400 ms (it gives up after 5 s with `busy`), and the server refuses
