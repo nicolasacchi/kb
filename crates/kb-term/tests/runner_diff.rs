@@ -1,0 +1,353 @@
+//! The runner's `fs_diff` op (CHGDIFF) through the public
+//! `kb_term::runner::diff` API on real temporary git repositories: the
+//! typed states, the containment refusals (proved to happen BEFORE git is
+//! spawned with a PATH shim), the config hardening (a repo config that
+//! names a program must never run it), the byte cap and the deadline.
+//! Every file is synthetic filler generated here.
+
+use std::ffi::OsString;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+use kb_term::runner::diff::{fs_diff_in, DIFF_MAX_BYTES};
+use kb_term::runner::RunnerError;
+use kb_term::wire::{FsDiffData, FsDiffState};
+
+fn real_path() -> OsString {
+    std::env::var_os("PATH").expect("PATH")
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `<tmp>/repo` with a committed `a.txt`, `sub/b.txt`, `bin.dat` and `-dash.txt`.
+struct Repo {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+}
+
+fn repo() -> Repo {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(root.join("sub/b.txt"), "bravo\n").unwrap();
+    std::fs::write(root.join("-dash.txt"), "dash\n").unwrap();
+    std::fs::write(root.join("bin.dat"), [0u8, 1, 2, 3, 0, 255]).unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    Repo { _tmp: tmp, root }
+}
+
+fn diff(root: &Path, path: &str) -> Result<FsDiffData, RunnerError> {
+    fs_diff_in(root, path, &real_path())
+}
+
+fn code<T: std::fmt::Debug>(r: Result<T, RunnerError>) -> &'static str {
+    r.expect_err("expected a refusal").code()
+}
+
+/// A directory holding an executable `git` shim with `body`.
+fn shim(body: &str) -> (tempfile::TempDir, OsString) {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("git");
+    std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The shim first, then the real PATH, so the script can find `sleep`.
+    let mut p = d.path().as_os_str().to_os_string();
+    p.push(":");
+    p.push(real_path());
+    (d, p)
+}
+
+#[test]
+fn modified_file_gives_a_diff_with_the_hunk() {
+    let r = repo();
+    std::fs::write(r.root.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    let d = diff(&r.root, "a.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::Diff);
+    let text = d.diff.expect("body");
+    assert!(text.contains("-two\n+TWO\n"), "{text}");
+    assert!(text.contains("@@"), "{text}");
+    assert_eq!(d.bytes as usize, text.len());
+    assert!(!d.truncated);
+}
+
+#[test]
+fn unchanged_file_is_clean() {
+    let r = repo();
+    let d = diff(&r.root, "a.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::Clean);
+    assert!(d.diff.is_none());
+}
+
+#[test]
+fn untracked_file_is_untracked_without_a_body() {
+    let r = repo();
+    std::fs::write(r.root.join("n.txt"), "new\n").unwrap();
+    let d = diff(&r.root, "n.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::Untracked);
+    assert!(d.diff.is_none());
+}
+
+#[test]
+fn binary_change_is_binary() {
+    let r = repo();
+    std::fs::write(r.root.join("bin.dat"), [9u8, 0, 8, 0, 7, 0, 0]).unwrap();
+    let d = diff(&r.root, "bin.dat").unwrap();
+    assert_eq!(d.state, FsDiffState::Binary);
+    assert!(d.diff.is_none());
+}
+
+#[test]
+fn deleted_tracked_file_shows_removals() {
+    let r = repo();
+    std::fs::remove_file(r.root.join("a.txt")).unwrap();
+    let d = diff(&r.root, "a.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::Diff);
+    let text = d.diff.unwrap();
+    assert!(
+        text.contains("-one\n") && text.contains("deleted file mode"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_missing_untracked_path_is_path_not_found() {
+    let r = repo();
+    assert_eq!(
+        diff(&r.root, "nope.txt").unwrap().state,
+        FsDiffState::PathNotFound
+    );
+    // A missing parent directory too.
+    assert_eq!(
+        diff(&r.root, "nodir/x.txt").unwrap().state,
+        FsDiffState::PathNotFound
+    );
+}
+
+#[test]
+fn a_huge_diff_is_too_large_with_no_body() {
+    let r = repo();
+    let big: String = (0..40_000)
+        .map(|i| format!("line {i} filler filler\n"))
+        .collect();
+    assert!(big.len() > DIFF_MAX_BYTES * 2);
+    std::fs::write(r.root.join("a.txt"), big).unwrap();
+    let d = diff(&r.root, "a.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::TooLarge);
+    assert!(d.truncated);
+    assert!(d.diff.is_none(), "never a cut diff");
+    assert!(d.bytes as usize > DIFF_MAX_BYTES);
+}
+
+#[test]
+fn a_directory_that_is_not_a_repo_is_not_a_repo() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("f.txt"), "x\n").unwrap();
+    let d = diff(tmp.path(), "f.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::NotARepo);
+}
+
+#[test]
+fn a_launch_cwd_below_the_repo_root_works() {
+    let r = repo();
+    std::fs::write(r.root.join("sub/b.txt"), "BRAVO\n").unwrap();
+    let sub = r.root.join("sub");
+    let d = diff(&sub, "b.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::Diff);
+    assert!(d.diff.unwrap().contains("+BRAVO"));
+    // An absolute path under the cwd is accepted; one outside it is not.
+    let abs = sub.join("b.txt");
+    assert_eq!(
+        diff(&sub, abs.to_str().unwrap()).unwrap().state,
+        FsDiffState::Diff
+    );
+    assert_eq!(code(diff(&sub, "../a.txt")), "outside-root");
+    let sibling = r.root.join("a.txt");
+    assert_eq!(code(diff(&sub, sibling.to_str().unwrap())), "outside-root");
+}
+
+#[test]
+fn refusals_happen_before_git_is_spawned() {
+    let r = repo();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "s\n").unwrap();
+    symlink(outside.path().join("secret.txt"), r.root.join("leaf-link")).unwrap();
+    symlink(outside.path(), r.root.join("dir-link")).unwrap();
+    std::fs::create_dir(r.root.join("adir")).unwrap();
+
+    let marker = r.root.parent().unwrap().join("spawned");
+    let (_d, shim_path) = shim(&format!("echo spawned > {}\nexit 0", marker.display()));
+    let cases: [(&str, &str); 8] = [
+        ("../x", "outside-root"),
+        ("sub/../../x", "outside-root"),
+        ("/etc/passwd", "outside-root"),
+        ("leaf-link", "not-a-file"),
+        ("dir-link/secret.txt", "not-a-file"),
+        ("adir", "not-a-file"),
+        ("", "bad-request"),
+        (".", "bad-request"),
+    ];
+    for (path, want) in cases {
+        let got = fs_diff_in(&r.root, path, &shim_path)
+            .expect_err(path)
+            .code();
+        assert_eq!(got, want, "path {path:?}");
+    }
+    assert!(!marker.exists(), "git must never be spawned for a refusal");
+
+    // Control: a valid path DOES reach the shim, so the proof above is real.
+    let ok = fs_diff_in(&r.root, "a.txt", &shim_path);
+    assert!(
+        marker.exists(),
+        "the shim must run for an allowed path: {ok:?}"
+    );
+}
+
+#[test]
+fn a_leading_dash_name_is_a_path_not_an_option() {
+    let r = repo();
+    std::fs::write(r.root.join("-dash.txt"), "changed\n").unwrap();
+    let d = diff(&r.root, "-dash.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::Diff);
+    assert!(d.diff.unwrap().contains("+changed"));
+}
+
+#[test]
+fn pathspec_magic_is_literal() {
+    let r = repo();
+    std::fs::write(r.root.join("a.txt"), "changed\n").unwrap();
+    // A glob must not match a.txt.
+    assert_ne!(
+        diff(&r.root, "*.txt").map(|d| d.state).ok(),
+        Some(FsDiffState::Diff)
+    );
+    assert_ne!(
+        diff(&r.root, ":(top)a.txt").map(|d| d.state).ok(),
+        Some(FsDiffState::Diff)
+    );
+}
+
+#[test]
+fn a_repo_config_naming_a_program_never_runs_it() {
+    let r = repo();
+    let marker = r.root.parent().unwrap().join("ran");
+    let script = r.root.parent().unwrap().join("hook.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho ran >> {}\ncat \"$@\" 2>/dev/null\nexit 0\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = r.root.join(".git/config");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str(&format!(
+        "[core]\n\tfsmonitor = {s}\n\tpager = {s}\n[diff]\n\texternal = {s}\n[diff \"x\"]\n\ttextconv = {s}\n",
+        s = script.display()
+    ));
+    std::fs::write(&cfg, text).unwrap();
+    std::fs::write(r.root.join(".gitattributes"), "*.txt diff=x\n").unwrap();
+    std::fs::write(r.root.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    let d = diff(&r.root, "a.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::Diff, "the diff still works");
+    assert!(d.diff.unwrap().contains("+TWO"));
+    assert!(!marker.exists(), "a configured program must never be run");
+}
+
+#[test]
+fn no_git_on_path_is_no_git() {
+    let r = repo();
+    let d = fs_diff_in(&r.root, "a.txt", &OsString::new()).unwrap();
+    assert_eq!(d.state, FsDiffState::NoGit);
+    let empty = tempfile::tempdir().unwrap();
+    let d = fs_diff_in(&r.root, "a.txt", empty.path().as_os_str()).unwrap();
+    assert_eq!(d.state, FsDiffState::NoGit);
+}
+
+#[test]
+fn a_hung_git_is_killed_at_the_deadline() {
+    let r = repo();
+    let (_d, p) = shim("sleep 120");
+    let t = Instant::now();
+    let err = fs_diff_in(&r.root, "a.txt", &p).expect_err("timeout");
+    assert_eq!(err.code(), "io");
+    assert!(err.message().contains("timed out"), "{}", err.message());
+    assert!(
+        t.elapsed().as_secs() < 30,
+        "must return near the 10 s deadline, took {:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn a_repo_with_no_commit_diffs_the_staged_file_against_the_empty_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("s.txt"), "staged\n").unwrap();
+    std::fs::write(root.join("u.txt"), "loose\n").unwrap();
+    git(&root, &["add", "s.txt"]);
+    let d = diff(&root, "s.txt").unwrap();
+    assert_eq!(d.state, FsDiffState::Diff, "a staged file is not 'clean'");
+    assert!(d.diff.unwrap().contains("+staged"));
+    assert_eq!(diff(&root, "u.txt").unwrap().state, FsDiffState::Untracked);
+    assert_eq!(
+        diff(&root, "nope.txt").unwrap().state,
+        FsDiffState::PathNotFound
+    );
+}
+
+#[test]
+fn hard_denied_files_are_never_diffed() {
+    // A diff body is file content, so the file ops' hard deny list applies:
+    // tracked or untracked, modified or not, the refusal comes before git.
+    let r = repo();
+    std::fs::write(r.root.join(".env"), "SECRET=1\n").unwrap();
+    std::fs::write(r.root.join("server.pem"), "k\n").unwrap();
+    git(&r.root, &["add", ".env"]);
+    git(&r.root, &["commit", "-q", "-m", "env"]);
+    std::fs::write(r.root.join(".env"), "SECRET=2\n").unwrap();
+    let marker = r.root.parent().unwrap().join("spawned-denied");
+    let (_d, shim_path) = shim(&format!("echo spawned > {}\nexit 0", marker.display()));
+    for path in [".env", "server.pem", ".env.local"] {
+        let got = fs_diff_in(&r.root, path, &shim_path)
+            .expect_err(path)
+            .code();
+        assert_eq!(got, "denied", "path {path:?}");
+    }
+    assert!(
+        !marker.exists(),
+        "git must not be spawned for a denied path"
+    );
+}

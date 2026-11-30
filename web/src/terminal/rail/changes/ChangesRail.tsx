@@ -17,6 +17,7 @@ import { useSessionDetail } from "../../../hooks/useSessions";
 import { PresumedCaption } from "../../BindingChip";
 import { useTermRail } from "../context";
 import { ChecksLazy } from "./ChecksLazy";
+import { DiffBody } from "./DiffBody";
 import {
   LIVE_CAPTURE_HINT,
   NOT_CAPTURED_REASON,
@@ -58,7 +59,7 @@ function PageDoor({ sid }: { sid: string }): ReactElement {
 }
 
 export function ChangesRail(): ReactElement {
-  const { sid } = useTermRail();
+  const { sid, termId } = useTermRail();
   const qc = useQueryClient();
   const { card, loading, error } = useSessionCard(sid ?? "");
   const pending = !!card?.capture_pending;
@@ -71,6 +72,8 @@ export function ChangesRail(): ReactElement {
   const laneItems = lane.data?.commits.available ? lane.data.commits.items : undefined;
   const [showReads, setShowReads] = useState(false);
   const [showAllCommits, setShowAllCommits] = useState(false);
+  // CHGDIFF: the one expanded edited row (its row key), or none.
+  const [openRow, setOpenRow] = useState<string | null>(null);
   const [now, setNow] = useState<number>(() => Date.now());
 
   // A local re-render tick for the freshness caption: a timer, never a fetch.
@@ -160,20 +163,37 @@ export function ChangesRail(): ReactElement {
           {groups.length === 0 ? (
             <p className="kb-chgrail__hint">No files edited.</p>
           ) : (
-            groups.map((g) => (
+            groups.map((g, gi) => (
               <div key={g.dir} className="kb-chgrail__dir" data-testid="changes-dir" data-dir={g.dir}>
                 <p className="kb-chgrail__dirname" title={g.dir}>
                   {g.dir} <span className="kb-chgrail__count">{g.rows.length}</span>
                 </p>
                 <ul className="kb-chgrail__list" role="list">
-                  {g.rows.map((r) => {
+                  {g.rows.map((r, ri) => {
+                    const rowKey = `${r.path}:${r.action}:${r.viaSubagent}`;
+                    const diffId = `kb-chgdiff-${gi}-${ri}`;
+                    const open = r.edited && openRow === rowKey;
                     const door = fileDoor(codeUrl, r.path);
                     const inCorpus = r.inCorpus && r.kb && r.sourceRelative ? artifactHref(r.kb, r.sourceRelative) : null;
                     return (
-                      <li key={`${r.path}:${r.action}:${r.viaSubagent}`} className="kb-chgrail__file" data-testid="changes-file" data-action={r.action}>
-                        <span className="kb-chgrail__name" title={r.path}>
-                          {r.basename}
-                        </span>
+                      <li key={rowKey} className="kb-chgrail__file" data-testid="changes-file" data-action={r.action}>
+                        {r.edited ? (
+                          <button
+                            type="button"
+                            className="kb-chgrail__name kb-chgrail__name--toggle"
+                            data-testid="changes-diff-toggle"
+                            title={r.path}
+                            aria-expanded={open}
+                            aria-controls={diffId}
+                            onClick={() => setOpenRow(open ? null : rowKey)}
+                          >
+                            {r.basename}
+                          </button>
+                        ) : (
+                          <span className="kb-chgrail__name" title={r.path}>
+                            {r.basename}
+                          </span>
+                        )}
                         <span className="kb-chgrail__chip">{r.action}</span>
                         {r.viaSubagent ? (
                           <span className="kb-chgrail__chip" data-testid="changes-subagent">
@@ -190,6 +210,7 @@ export function ChangesRail(): ReactElement {
                             Open
                           </a>
                         ) : null}
+                        {open ? <DiffBody termId={termId} path={r.path} id={diffId} /> : null}
                       </li>
                     );
                   })}
