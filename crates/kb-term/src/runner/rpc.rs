@@ -478,7 +478,7 @@ async fn dispatch_inner<S: Supervisor>(
         // (not a repo, untracked, binary, ...) are `ok` replies; only a
         // refusal (outside the cwd, not a regular file) is an error.
         Request::FsDiff { id, path } => {
-            let (root_dir, _) = fs_root(runner, id, "cwd").await?;
+            let (root_dir, _) = fs_root(runner, id, "cwd", &[]).await?;
             let path = path.clone();
             let data = blocking(move || diff::fs_diff(&root_dir, &path)).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
