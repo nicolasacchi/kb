@@ -188,6 +188,75 @@
   src: url(/fonts/JetBrainsMono-600-normal-latin.woff2) format("woff2");
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
+/* BFONT region (generated faces: web/public/fonts/fonts.lock + build-terminal-fonts.py).
+ * Real bold/italic JetBrains Mono for the web terminal, same 0.6 em advance as
+ * the 400 face (terminal-metrics.json). "KB Terminal Symbols" is two files with
+ * disjoint unicode-range (box drawing + block elements; powerline), each declared for
+ * normal AND italic over every weight so the browser never synthesises a skewed
+ * or emboldened box-drawing glyph. Loaded only when a covered code point is
+ * painted (the terminal font gate asks for them with sample text). */
+/* latin, 700 */
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(/fonts/JetBrainsMono-700-normal-latin.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* latin, 400 italic */
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/JetBrainsMono-400-italic-latin.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* latin, 700 italic */
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: italic;
+  font-weight: 700;
+  font-display: swap;
+  src: url(/fonts/JetBrainsMono-700-italic-latin.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* terminal symbols: box drawing and block elements */
+@font-face {
+  font-family: "KB Terminal Symbols";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url(/fonts/KbTermSymbols-box.woff2) format("woff2");
+  unicode-range: U+2500-259F;
+}
+@font-face {
+  font-family: "KB Terminal Symbols";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url(/fonts/KbTermSymbols-box.woff2) format("woff2");
+  unicode-range: U+2500-259F;
+}
+/* terminal symbols: powerline */
+@font-face {
+  font-family: "KB Terminal Symbols";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url(/fonts/KbTermSymbols-powerline.woff2) format("woff2");
+  unicode-range: U+E0A0-E0A3, U+E0B0-E0D7;
+}
+@font-face {
+  font-family: "KB Terminal Symbols";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url(/fonts/KbTermSymbols-powerline.woff2) format("woff2");
+  unicode-range: U+E0A0-E0A3, U+E0B0-E0D7;
+}
+/* end BFONT region */
 /* latin-ext */
 @font-face {
   font-family: "Source Serif 4";
