@@ -218,6 +218,13 @@ fn contained_rel(root: &Path, path: &str) -> Result<Option<String>, RunnerError>
             "a file path is required".to_string(),
         ));
     }
+    // The hard deny list of the file ops (dotenv files, private keys, a git
+    // object store) applies to a diff too: a diff body is file content.
+    if files::denied(Path::new(&clean)) {
+        return Err(RunnerError::Denied(
+            "keys, .env files and git objects are never served".to_string(),
+        ));
+    }
     let parent = PathBuf::from(&clean);
     let parent = parent
         .parent()

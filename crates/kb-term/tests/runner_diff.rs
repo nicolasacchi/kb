@@ -327,3 +327,22 @@ fn a_repo_with_no_commit_diffs_the_staged_file_against_the_empty_tree() {
         FsDiffState::PathNotFound
     );
 }
+
+#[test]
+fn hard_denied_files_are_never_diffed() {
+    // A diff body is file content, so the file ops' hard deny list applies:
+    // tracked or untracked, modified or not, the refusal comes before git.
+    let r = repo();
+    std::fs::write(r.root.join(".env"), "SECRET=1\n").unwrap();
+    std::fs::write(r.root.join("server.pem"), "k\n").unwrap();
+    git(&r.root, &["add", ".env"]);
+    git(&r.root, &["commit", "-q", "-m", "env"]);
+    std::fs::write(r.root.join(".env"), "SECRET=2\n").unwrap();
+    let marker = r.root.parent().unwrap().join("spawned-denied");
+    let (_d, shim_path) = shim(&format!("echo spawned > {}\nexit 0", marker.display()));
+    for path in [".env", "server.pem", ".env.local"] {
+        let got = fs_diff_in(&r.root, path, &shim_path).expect_err(path).code();
+        assert_eq!(got, "denied", "path {path:?}");
+    }
+    assert!(!marker.exists(), "git must not be spawned for a denied path");
+}
