@@ -383,8 +383,8 @@ const ANSI_TAIL = [
   "",
 ].join("\r\n");
 
-/** The reconnect caption counts down and may carry a reason: a fixed-width, invisible detail line. */
-const FIXED_CAPTION = `.kb-term-state-overlay__detail { color: transparent !important; display: block; width: 24ch; height: 1.2em; overflow: hidden; white-space: nowrap; }`;
+/** The reconnect caption counts down and may carry a reason: a fixed-width, invisible detail line, and an invisible header caption (the last item of its row, so nothing shifts). */
+const FIXED_CAPTION = `.kb-term__caption { visibility: hidden !important; } .kb-term-state-overlay__detail { color: transparent !important; display: block; width: 24ch; height: 1.2em; overflow: hidden; white-space: nowrap; }`;
 
 type Box = { x: number; y: number; width: number; height: number };
 
