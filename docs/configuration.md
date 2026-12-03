@@ -411,11 +411,13 @@ still succeeds without it.
 |---|---|---|---|
 | `kb` | string | unset (off) | Name of the `[kb.<name>]` corpus that receives the files. It must exist (a missing name is a hard config error) and its source directory must be a writable mount. |
 | `browse_roots` | array of absolute paths | `[]` (off) | Extra directories, on the machine that runs the runner, that the Files tab may browse and download from beside the terminal's launch directory. At most 8; each must be absolute, not `/`, with no `.` or `..` component, and unique after trailing slashes are dropped (any violation is a hard config error naming the key). Each entry is resolved with `realpath` by the runner when it is opened, and a root that no longer exists answers `not-found`. The Files tab shows a "Location" switcher only when the list is non-empty, and only the basename of an extra root is ever sent to the browser. Read-only: uploads still land in the upload area. |
+| `federated` | bool | `false` | Whether the files corpus joins federated reads. By default it is left out of `scope=all` search and of the `/api/context` pack, the way transcripts are left out of default search, so stored files do not show up in everyday results. A request that names the kb (`kb=<name>`) still gets it, `scope=one` on the kb is unchanged, and the skip is never a `degraded[]` entry. `true` treats it like any other corpus. Recall is unaffected: it only reads corpora with a `memory_scope`. |
 
 ```toml
 [terminal.files]
 kb = "files"
 browse_roots = ["/srv/shared/reports"]
+# federated = false   # default; true puts the files corpus in scope=all results
 ```
 
 The runner applies a fixed hard deny list on every root except the per-session
