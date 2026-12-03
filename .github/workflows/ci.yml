@@ -2120,8 +2120,8 @@ jobs:
         # annotation; the full test-results directory is uploaded only on
         # failure. Print a small summary in the log and ship it with the witness
         # artifact so the measured margin against PIXEL_TOL is visible on a
-        # green run.
-        if: ${{ !cancelled() }}
+        # green run. Skipped on the docs-only fast path, where no report exists.
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' }}
         env:
           KB_WITNESS_DIR: ${{ runner.temp }}/witness
         run: |
