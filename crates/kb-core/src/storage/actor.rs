@@ -6462,13 +6462,13 @@ mod tests {
     async fn list_docs_by_category_filters_limits_and_escapes() {
         let (h, _tmp) = handle().await;
         for i in 0..5i64 {
-            let mut d = Doc::placeholder(&format!("up{i}"), &format!("/tmp/up{i}.html"));
+            let mut d = Doc::placeholder(format!("up{i}"), format!("/tmp/up{i}.html"));
             d.kb_category = Some("upload".into());
             d.mtime_unix = 1_700_000_000 + i;
             h.upsert_doc(d).await.unwrap();
         }
         for (i, cat) in [Some("note"), None, Some("memory")].into_iter().enumerate() {
-            let mut d = Doc::placeholder(&format!("o{i}"), &format!("/tmp/o{i}.html"));
+            let mut d = Doc::placeholder(format!("o{i}"), format!("/tmp/o{i}.html"));
             d.kb_category = cat.map(String::from);
             h.upsert_doc(d).await.unwrap();
         }
