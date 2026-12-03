@@ -7538,6 +7538,14 @@ pub struct ViewQuery {
     /// CONVPROJ — the `capture_gen` the client already holds; equal to the
     /// current one answers `unchanged: true` with no rows.
     conv_gen: Option<String>,
+    /// CONV3 — whole-session find over the SCRUBBED view: matching row ids
+    /// with bounded excerpts ride the projection as an additive `find`
+    /// block. Under 2 chars = ignored; over 100 is cut; never a 400. Only
+    /// read with `fields=conversation`; absent = byte-identical response.
+    conv_q: Option<String>,
+    /// CONV3 — `prompt` limits the find to prompt text; anything else
+    /// (or absent) searches prompt, final answer and asks.
+    conv_q_in: Option<String>,
 }
 
 /// Which [`kb_core::sessions::view::SessionView`] sections `?fields=` asked
@@ -8097,6 +8105,13 @@ pub async fn view(
                         .unwrap_or(kb_core::sessions::view::CONV_DEFAULT_LIMIT),
                     capture_gen: format!("{mtime_unix}-{turns_total}"),
                     client_gen: q.conv_gen.clone(),
+                    find: q
+                        .conv_q
+                        .as_ref()
+                        .map(|text| kb_core::sessions::view::ConvFindOpts {
+                            q: text.clone(),
+                            prompt_only: q.conv_q_in.as_deref().map(str::trim) == Some("prompt"),
+                        }),
                 },
             )
         }),

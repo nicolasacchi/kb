@@ -3216,6 +3216,40 @@ pub struct ConvOpts {
     /// The generation the client already holds; equal to `capture_gen`
     /// short-circuits to `unchanged: true` with no rows.
     pub client_gen: Option<String>,
+    /// CONV3 — whole-session find: when set (and valid, see
+    /// [`ConvFindOpts::normalized`]) the result carries a `find` block and
+    /// bypasses the `unchanged` short-circuit.
+    pub find: Option<ConvFindOpts>,
+}
+
+/// CONV3 — the find filter of [`ConvOpts`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ConvFindOpts {
+    /// The raw query; trimmed, whitespace-collapsed, under
+    /// [`CONV_FIND_MIN_CHARS`] chars = no find, cut to
+    /// [`CONV_FIND_MAX_CHARS`] at a char boundary.
+    pub q: String,
+    /// Match the prompt text only (the Mine-only lane).
+    pub prompt_only: bool,
+}
+
+/// Shortest query that searches; shorter = the `find` block is absent.
+pub const CONV_FIND_MIN_CHARS: usize = 2;
+/// Longest query honoured; a longer one is cut (never rejected).
+pub const CONV_FIND_MAX_CHARS: usize = 100;
+/// Matches listed in a `find` block; `total_matches` still counts them all.
+pub const CONV_FIND_MAX_MATCHES: usize = 100;
+/// Excerpt cap (chars, ellipses included).
+pub const CONV_FIND_EXCERPT_CAP: usize = 160;
+
+impl ConvFindOpts {
+    /// The query as searched (whitespace-collapsed, cut), or `None` when it
+    /// is too short to search.
+    pub fn normalized(&self) -> Option<String> {
+        let collapsed = self.q.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cut = truncate_chars(&collapsed, CONV_FIND_MAX_CHARS);
+        (cut.chars().count() >= CONV_FIND_MIN_CHARS).then_some(cut)
+    }
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -3261,6 +3295,38 @@ pub struct Conversation {
     pub capture_gen: String,
     pub unchanged: bool,
     pub rows: Vec<ConvRow>,
+    // CONV3 — present only when a valid `find` was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub find: Option<ConvFind>,
+}
+
+// CONV3 — the whole-session find result: derived per request from the
+// already-scrubbed view, never stored.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConvFind {
+    // The query as searched.
+    pub q: String,
+    // `"all"` (prompt, final answer, asks) or `"prompt"`.
+    pub scope: String,
+    // Every matching row, including those beyond `matches`.
+    pub total_matches: u32,
+    // True when `total_matches` exceeds the listed `matches`.
+    pub truncated: bool,
+    pub matches: Vec<ConvMatch>,
+}
+
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConvMatch {
+    pub n: u32,
+    pub id: String,
+    // Which text matched first: `"prompt"`, `"answer"` or `"ask"`.
+    pub field: String,
+    // Whitespace-collapsed, at most [`CONV_FIND_EXCERPT_CAP`] chars,
+    // centred on the first hit.
+    pub excerpt: String,
 }
 
 /// A row anchor: a non-sidechain Human turn with a primary prose item (the
@@ -3499,28 +3565,174 @@ fn conv_row(anchor: &Turn, prompt: &str, span: &[&Turn], is_last_row: bool) -> C
     }
 }
 
-/// Every conversation row of `view`, oldest first. A row spans from its
-/// anchor turn to just before the next anchor; wrapper-only human turns
-/// (no primary prose) fold into the preceding row; turns before the first
-/// anchor belong to no row.
-fn conv_all_rows(view: &SessionView) -> Vec<ConvRow> {
+/// `[start, end)` turn ranges of each conversation row, oldest first. A row
+/// spans from its anchor turn to just before the next anchor; wrapper-only
+/// human turns (no primary prose) fold into the preceding row; turns before
+/// the first anchor belong to no row.
+fn conv_row_ranges(view: &SessionView) -> Vec<(usize, usize)> {
     let turns = &view.turns;
     let anchors: Vec<usize> = (0..turns.len())
         .filter(|&i| conv_anchor_prompt(&turns[i]).is_some())
         .collect();
-    let mut rows = Vec::with_capacity(anchors.len());
-    for (k, &start) in anchors.iter().enumerate() {
-        let end = anchors.get(k + 1).copied().unwrap_or(turns.len());
+    anchors
+        .iter()
+        .enumerate()
+        .map(|(k, &start)| (start, anchors.get(k + 1).copied().unwrap_or(turns.len())))
+        .collect()
+}
+
+/// Every conversation row of `view`, oldest first.
+fn conv_all_rows(view: &SessionView) -> Vec<ConvRow> {
+    let turns = &view.turns;
+    let ranges = conv_row_ranges(view);
+    let n_rows = ranges.len();
+    let mut rows = Vec::with_capacity(n_rows);
+    for (k, &(start, end)) in ranges.iter().enumerate() {
         let span: Vec<&Turn> = turns[start..end].iter().collect();
         let prompt = conv_anchor_prompt(&turns[start]).unwrap_or_default();
-        rows.push(conv_row(
-            &turns[start],
-            prompt,
-            &span,
-            k + 1 == anchors.len(),
-        ));
+        rows.push(conv_row(&turns[start], prompt, &span, k + 1 == n_rows));
     }
     rows
+}
+
+/// Lowercased chars of `s` with, per lowered char, the index of the ORIGINAL
+/// char it came from (`İ` lowers to two chars; offsets stay original-char
+/// based and no byte index is ever sliced).
+fn conv_lower_map(s: &str) -> (Vec<char>, Vec<usize>) {
+    let mut lowered = Vec::new();
+    let mut origin = Vec::new();
+    for (i, c) in s.chars().enumerate() {
+        for lc in c.to_lowercase() {
+            lowered.push(lc);
+            origin.push(i);
+        }
+    }
+    (lowered, origin)
+}
+
+/// First case-insensitive hit of `needle` (already lowered chars) in `text`
+/// as `(start, end)` ORIGINAL char offsets of `text`.
+fn conv_find_hit(text: &str, needle: &[char]) -> Option<(usize, usize)> {
+    if needle.is_empty() {
+        return None;
+    }
+    let (hay, origin) = conv_lower_map(text);
+    if hay.len() < needle.len() {
+        return None;
+    }
+    let last = hay.len() - needle.len();
+    let mut i = 0;
+    while i <= last {
+        if hay[i] == needle[0] && hay[i..i + needle.len()] == *needle {
+            return Some((origin[i], origin[i + needle.len() - 1] + 1));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// A whitespace-collapsed excerpt of at most [`CONV_FIND_EXCERPT_CAP`] chars
+/// centred on the `(start, end)` hit, `…` marking each cut edge. `text` is
+/// already scrubbed and already collapsed.
+fn conv_excerpt(text: &str, hit: (usize, usize)) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    // Two chars reserved for the ellipses.
+    let window = CONV_FIND_EXCERPT_CAP - 2;
+    if chars.len() <= CONV_FIND_EXCERPT_CAP {
+        return text.to_string();
+    }
+    let hit_len = hit.1.saturating_sub(hit.0).min(window);
+    let want = hit.0.saturating_sub((window - hit_len) / 2);
+    let end = (want + window).min(chars.len());
+    // Near the tail the window slides left so it stays full.
+    let start = end.saturating_sub(window);
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[start..end]);
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// The searchable texts of one row, FULL (not preview-capped): the final
+/// non-sidechain assistant prose (the text `ConvRow.answer` previews) and
+/// the ask/decision question + answer text.
+fn conv_row_find_texts(span: &[&Turn], row: &ConvRow) -> (Option<String>, String) {
+    let mut answer: Option<String> = None;
+    let mut ask = Vec::new();
+    for t in span.iter().filter(|t| !t.sidechain) {
+        for item in &t.items {
+            match item {
+                Item::Prose { text } if t.role == Role::Assistant => answer = Some(text.clone()),
+                Item::Decision { prompt, answer } => {
+                    ask.push(prompt.clone());
+                    if let Some(a) = answer {
+                        ask.push(a.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // A pending ask has no Decision yet; its (preview) question text comes
+    // from the row.
+    for a in row.asks.iter().filter(|a| a.pending) {
+        ask.push(a.q.clone());
+    }
+    (answer, ask.join(" "))
+}
+
+/// The CONV3 find over every row (never windowed).
+fn conv_find(view: &SessionView, rows: &[ConvRow], q: &str, prompt_only: bool) -> ConvFind {
+    let needle: Vec<char> = q.chars().flat_map(|c| c.to_lowercase()).collect();
+    let turns = &view.turns;
+    let ranges = conv_row_ranges(view);
+    let mut matches = Vec::new();
+    let mut total = 0u32;
+    for (&(start, end), row) in ranges.iter().zip(rows) {
+        let span: Vec<&Turn> = turns[start..end].iter().collect();
+        let prompt = conv_anchor_prompt(&turns[start]).unwrap_or_default();
+        let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut found: Option<(&str, String)> = None;
+        let p = collapse(prompt);
+        if let Some(hit) = conv_find_hit(&p, &needle) {
+            found = Some(("prompt", conv_excerpt(&p, hit)));
+        } else if !prompt_only {
+            let (answer, ask) = conv_row_find_texts(&span, row);
+            if let Some(a) = answer.as_deref().map(collapse) {
+                if let Some(hit) = conv_find_hit(&a, &needle) {
+                    found = Some(("answer", conv_excerpt(&a, hit)));
+                }
+            }
+            if found.is_none() {
+                let a = collapse(&ask);
+                if let Some(hit) = conv_find_hit(&a, &needle) {
+                    found = Some(("ask", conv_excerpt(&a, hit)));
+                }
+            }
+        }
+        if let Some((field, excerpt)) = found {
+            total += 1;
+            if matches.len() < CONV_FIND_MAX_MATCHES {
+                matches.push(ConvMatch {
+                    n: turns[start].ordinal,
+                    id: turns[start].id.clone(),
+                    field: field.to_string(),
+                    excerpt,
+                });
+            }
+        }
+    }
+    ConvFind {
+        q: q.to_string(),
+        scope: if prompt_only { "prompt" } else { "all" }.to_string(),
+        total_matches: total,
+        truncated: total as usize > matches.len(),
+        matches,
+    }
 }
 
 /// The conversation projection with its window and since-cursor applied.
@@ -3535,8 +3747,12 @@ pub fn conversation(view: &SessionView, opts: &ConvOpts) -> Conversation {
         capture_gen: opts.capture_gen.clone(),
         unchanged: false,
         rows: Vec::new(),
+        find: None,
     };
-    if opts.client_gen.as_deref() == Some(opts.capture_gen.as_str()) && !opts.capture_gen.is_empty()
+    let find_q = opts.find.as_ref().and_then(|f| f.normalized());
+    if find_q.is_none()
+        && opts.client_gen.as_deref() == Some(opts.capture_gen.as_str())
+        && !opts.capture_gen.is_empty()
     {
         out.total = view
             .turns
@@ -3548,6 +3764,10 @@ pub fn conversation(view: &SessionView, opts: &ConvOpts) -> Conversation {
     }
     let rows = conv_all_rows(view);
     out.total = rows.len() as u32;
+    if let Some(q) = find_q {
+        let prompt_only = opts.find.as_ref().is_some_and(|f| f.prompt_only);
+        out.find = Some(conv_find(view, &rows, &q, prompt_only));
+    }
     let (start, end) = match opts.from {
         Some(f) => {
             let s = rows.partition_point(|r| r.n < f);
@@ -5829,6 +6049,7 @@ mod conversation_tests {
             limit: CONV_DEFAULT_LIMIT,
             capture_gen: "g".into(),
             client_gen: None,
+            find: None,
         }
     }
     fn conv(lines: &[String]) -> Conversation {
@@ -6269,5 +6490,264 @@ mod conversation_tests {
         );
         assert!(!c.rows[0].prompt.contains("sk-"), "{}", c.rows[0].prompt);
         assert!(!c.rows[0].prompt.contains("ABCDEF"));
+    }
+
+    // --- CONV3: whole-session find ------------------------------------------
+
+    fn find_of(lines: &[String], q: &str, prompt_only: bool) -> Conversation {
+        conversation(
+            &build(lines),
+            &ConvOpts {
+                find: Some(ConvFindOpts {
+                    q: q.into(),
+                    prompt_only,
+                }),
+                ..opts()
+            },
+        )
+    }
+
+    #[test]
+    fn conversation_find_none_leaves_output_unchanged() {
+        let lines = [user(1, "hello"), asst_text(2, "world", false)];
+        let plain = conv(&lines);
+        assert!(plain.find.is_none());
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("find").is_none(), "{json}");
+        // A too-short query is the same as no find.
+        for q in ["", " ", "a", "  b  "] {
+            let c = find_of(&lines, q, false);
+            assert!(c.find.is_none(), "{q:?}");
+            assert_eq!(c, plain);
+        }
+    }
+
+    #[test]
+    fn conversation_find_reaches_text_past_the_preview_caps() {
+        let long = "x".repeat(400);
+        let lines = [
+            user(1, &format!("{} deepprompt", "p".repeat(300))),
+            asst_text(2, &format!("{long} deepanswer tail"), false),
+            user(3, "other"),
+            asst_text(4, "plain", false),
+        ];
+        let plain = conv(&lines);
+        assert!(!plain.rows[0].prompt.contains("deepprompt"));
+        assert!(!plain.rows[0]
+            .answer
+            .as_deref()
+            .unwrap()
+            .contains("deepanswer"));
+        let a = find_of(&lines, "deepanswer", false);
+        let f = a.find.as_ref().unwrap();
+        assert_eq!((f.total_matches, f.truncated), (1, false));
+        assert_eq!(f.matches[0].n, 1);
+        assert_eq!(f.matches[0].id, plain.rows[0].id);
+        assert_eq!(f.matches[0].field, "answer");
+        assert!(f.matches[0].excerpt.contains("deepanswer"));
+        assert!(f.matches[0].excerpt.chars().count() <= CONV_FIND_EXCERPT_CAP);
+        let p = find_of(&lines, "deepprompt", false);
+        let f = p.find.as_ref().unwrap();
+        assert_eq!(f.matches[0].field, "prompt");
+        assert!(f.matches[0].excerpt.contains("deepprompt"));
+        assert_eq!((f.scope.as_str(), f.q.as_str()), ("all", "deepprompt"));
+        // The rows themselves are the ordinary window.
+        assert_eq!(a.rows, plain.rows);
+    }
+
+    #[test]
+    fn conversation_find_is_case_insensitive_and_whitespace_tolerant() {
+        let lines = [
+            user(1, "Please FIX   the\nParser"),
+            asst_text(2, "ok", false),
+        ];
+        let c = find_of(&lines, "  fix the PARSER ", false);
+        let f = c.find.unwrap();
+        assert_eq!(f.q, "fix the PARSER");
+        assert_eq!(f.total_matches, 1);
+        assert_eq!(f.matches[0].excerpt, "Please FIX the Parser");
+    }
+
+    #[test]
+    fn conversation_find_multibyte_and_expanding_lowercase_do_not_panic() {
+        // `İ` lowercases to two chars; the offsets stay original-char based.
+        let text = format!("{}İstanbul café naïve {}", "é".repeat(200), "ü".repeat(200));
+        let lines = [user(1, &text), asst_text(2, "ok", false)];
+        for q in ["istanbul", "CAFÉ", "naïve", "İS"] {
+            let c = find_of(&lines, q, false);
+            let f = c.find.unwrap();
+            assert_eq!(f.total_matches, 1, "{q}");
+            assert!(f.matches[0].excerpt.chars().count() <= CONV_FIND_EXCERPT_CAP);
+        }
+        let c = find_of(&lines, "nomatchhere", false);
+        assert_eq!(c.find.unwrap().total_matches, 0);
+    }
+
+    #[test]
+    fn conversation_find_prompt_only_ignores_answers_and_asks() {
+        let lines = [
+            user(1, "go"),
+            asst_tool(2, "AskUserQuestion", json!({}), false),
+            json!({"type":"user","timestamp":ts(2),
+                "toolUseResult":{"answers":{"Pick one":"Option B"},"questions":[{"question":"Pick one"}]},
+                "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu2",
+                    "content":"Your questions have been answered: \"Pick one\"=\"Option B\"."}]}})
+            .to_string(),
+            asst_text(3, "zebra answer", false),
+        ];
+        let all = find_of(&lines, "option b", false).find.unwrap();
+        assert_eq!(all.matches.len(), 1);
+        assert_eq!(all.matches[0].field, "ask");
+        let ans = find_of(&lines, "zebra", false).find.unwrap();
+        assert_eq!(ans.matches[0].field, "answer");
+        let only = find_of(&lines, "zebra", true).find.unwrap();
+        assert_eq!((only.total_matches, only.scope.as_str()), (0, "prompt"));
+        assert_eq!(
+            find_of(&lines, "option b", true)
+                .find
+                .unwrap()
+                .total_matches,
+            0
+        );
+    }
+
+    #[test]
+    fn conversation_find_never_matches_sidechain_text() {
+        let lines = [
+            user(1, "go"),
+            asst_text(2, "sidequest secret-word", true),
+            asst_text(3, "visible", false),
+        ];
+        assert_eq!(
+            find_of(&lines, "sidequest", false)
+                .find
+                .unwrap()
+                .total_matches,
+            0
+        );
+        assert_eq!(
+            find_of(&lines, "visible", false)
+                .find
+                .unwrap()
+                .total_matches,
+            1
+        );
+    }
+
+    #[test]
+    fn conversation_find_caps_matches_but_counts_all() {
+        let c = conversation(
+            &big_session(),
+            &ConvOpts {
+                find: Some(ConvFindOpts {
+                    q: "prompt".into(),
+                    prompt_only: true,
+                }),
+                ..opts()
+            },
+        );
+        let f = c.find.unwrap();
+        assert_eq!(f.total_matches, 500);
+        assert!(f.truncated);
+        assert_eq!(f.matches.len(), CONV_FIND_MAX_MATCHES);
+        assert_eq!(f.matches[0].n, 1);
+        assert!(f.matches.windows(2).all(|w| w[0].n < w[1].n));
+    }
+
+    #[test]
+    fn conversation_find_excerpt_is_centred_and_edge_marked() {
+        let text = format!("{} NEEDLE {}", "a".repeat(300), "b".repeat(300));
+        let c = find_of(&[user(1, &text), asst_text(2, "x", false)], "needle", false);
+        let ex = &c.find.unwrap().matches[0].excerpt;
+        assert!(ex.starts_with('…') && ex.ends_with('…'), "{ex}");
+        assert!(ex.contains("NEEDLE"));
+        assert!(ex.chars().count() <= CONV_FIND_EXCERPT_CAP);
+        // A hit near the tail keeps a full window with one cut edge only.
+        let tail = format!("{} NEEDLE", "a".repeat(400));
+        let c = find_of(&[user(1, &tail), asst_text(2, "x", false)], "needle", false);
+        let ex = &c.find.unwrap().matches[0].excerpt;
+        assert!(ex.starts_with('…') && ex.ends_with("NEEDLE"), "{ex}");
+    }
+
+    #[test]
+    fn conversation_find_oversize_query_is_cut_not_rejected() {
+        let q = "ab".repeat(200);
+        let c = find_of(&[user(1, "hi"), asst_text(2, "x", false)], &q, false);
+        assert_eq!(c.find.unwrap().q.chars().count(), CONV_FIND_MAX_CHARS);
+    }
+
+    #[test]
+    fn conversation_find_bypasses_the_unchanged_short_circuit() {
+        let v = big_session();
+        let c = conversation(
+            &v,
+            &ConvOpts {
+                capture_gen: "42-1000".into(),
+                client_gen: Some("42-1000".into()),
+                find: Some(ConvFindOpts {
+                    q: "answer 7".into(),
+                    prompt_only: false,
+                }),
+                ..opts()
+            },
+        );
+        assert!(!c.unchanged);
+        assert!(c.find.unwrap().total_matches >= 1);
+        // Without a valid find the short-circuit still holds.
+        let same = conversation(
+            &v,
+            &ConvOpts {
+                capture_gen: "42-1000".into(),
+                client_gen: Some("42-1000".into()),
+                find: Some(ConvFindOpts {
+                    q: "a".into(),
+                    prompt_only: false,
+                }),
+                ..opts()
+            },
+        );
+        assert!(same.unchanged && same.find.is_none());
+    }
+
+    #[test]
+    fn conversation_find_reads_scrubbed_text_only() {
+        let secret = "sk-ABCDEFGHIJ0123456789abcdefghij";
+        let raw = [
+            user(1, &format!("use {secret} now")),
+            asst_text(2, &format!("done with {secret}"), false),
+        ]
+        .join("\n");
+        let (scrubbed, report) = crate::session_scrub::scrub_transcript(
+            &raw,
+            &crate::session_scrub::ScrubOptions {
+                secrets: true,
+                ..Default::default()
+            },
+        );
+        assert!(report.total > 0);
+        let v = session_view(&scrubbed, &TailBlocks::default(), &ViewOptions::default());
+        let by_value = conversation(
+            &v,
+            &ConvOpts {
+                find: Some(ConvFindOpts {
+                    q: "ABCDEFGHIJ0123".into(),
+                    prompt_only: false,
+                }),
+                ..opts()
+            },
+        );
+        assert_eq!(by_value.find.unwrap().total_matches, 0);
+        let by_word = conversation(
+            &v,
+            &ConvOpts {
+                find: Some(ConvFindOpts {
+                    q: "done with".into(),
+                    prompt_only: false,
+                }),
+                ..opts()
+            },
+        );
+        let ex = &by_word.find.unwrap().matches[0].excerpt;
+        assert!(!ex.contains("sk-") && !ex.contains("ABCDEF"), "{ex}");
     }
 }
