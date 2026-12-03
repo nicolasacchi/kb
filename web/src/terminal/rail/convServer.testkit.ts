@@ -81,6 +81,11 @@ export function mirrorFind(all: readonly ConvRow[], rawQ: string | null, inScope
   if (q.length < 2) return undefined;
   const needle = q.toLowerCase();
   const promptOnly = inScope === "prompt";
+  // The server centres its excerpt on the hit; a prefix would drop a word past the first 160 chars.
+  const around = (t: string, n: string): string => {
+    const at = Math.max(0, t.toLowerCase().indexOf(n));
+    return t.slice(Math.max(0, at - 60), Math.max(0, at - 60) + 160);
+  };
   const matches: ConvMatch[] = [];
   let total = 0;
   for (const r of all) {
@@ -90,7 +95,7 @@ export function mirrorFind(all: readonly ConvRow[], rawQ: string | null, inScope
     const inAnswer = !promptOnly && a.toLowerCase().includes(needle);
     if (!inPrompt && !inAnswer) continue;
     total += 1;
-    if (matches.length < 100) matches.push({ n: r.n, id: r.id, field: inPrompt ? "prompt" : "answer", excerpt: (inPrompt ? p : a).slice(0, 160) });
+    if (matches.length < 100) matches.push({ n: r.n, id: r.id, field: inPrompt ? "prompt" : "answer", excerpt: around(inPrompt ? p : a, needle) });
   }
   return { q, scope: promptOnly ? "prompt" : "all", total_matches: total, truncated: total > matches.length, matches };
 }
