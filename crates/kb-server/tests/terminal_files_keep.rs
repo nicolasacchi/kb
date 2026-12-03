@@ -1292,3 +1292,71 @@ fn hex_cursor(mtime: i64, id: &str) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+
+#[tokio::test]
+async fn the_kept_list_reads_only_upload_rows_among_mixed_categories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let st = boot_with(&fake.socket, true, |root, _| {
+        for i in 0..6i64 {
+            write_stub(
+                root,
+                &format!("u/up{i}.html"),
+                "upload",
+                &format!("up{i}.txt"),
+                "1",
+                "abcd1234",
+                false,
+                1_700_000_000 + i,
+            );
+        }
+        // Newer than every upload, so a leak of any category would show first.
+        for (i, cat) in ["note", "memory", "plan", "upload-x", "Upload"]
+            .iter()
+            .enumerate()
+        {
+            write_stub(
+                root,
+                &format!("o/o{i}.html"),
+                cat,
+                &format!("o{i}.txt"),
+                "1",
+                "abcd1234",
+                false,
+                1_700_001_000 + i as i64,
+            );
+        }
+    })
+    .await;
+    let v = list_ready(st.addr, 6).await;
+    let names: Vec<&str> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["up5.txt", "up4.txt", "up3.txt", "up2.txt", "up1.txt", "up0.txt"]
+    );
+    assert_eq!(v["truncated"], false);
+    assert!(v["next_cursor"].is_null());
+    // Paging is unchanged: a page of two hands back a cursor to the rest.
+    let p1: serde_json::Value = list_req(st.addr, "?limit=2")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(p1["items"].as_array().unwrap().len(), 2);
+    let c = p1["next_cursor"].as_str().unwrap();
+    let p2: serde_json::Value = list_req(st.addr, &format!("?limit=200&cursor={c}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(p2["items"].as_array().unwrap().len(), 4);
+}
