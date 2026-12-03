@@ -22,9 +22,11 @@ let card: unknown;
 let ingest: () => Response;
 let calls: Array<{ url: string; init?: RequestInit }>;
 let cardGate: Promise<void> | null;
+let sessionSlug: string;
 
 beforeEach(() => {
   cardGate = null;
+  sessionSlug = "proj";
   kbs = [kb("memory", "global"), kb("memory-proj", "project"), kb("proj")];
   kbsStatus = 200;
   card = { schema: "kb-session-card/1", summary: { project_slug: "proj" } };
@@ -40,7 +42,7 @@ beforeEach(() => {
         if (cardGate) await cardGate;
         return json(card);
       }
-      if (/\/api\/sessions\/[^/?]+$/.test(url)) return json({ project_key: "-home-u-proj", project_slug: "proj", first_user_prompt: "p" });
+      if (/\/api\/sessions\/[^/?]+$/.test(url)) return json({ project_key: "-home-u-proj", project_slug: sessionSlug, first_user_prompt: "p" });
       return json({ hits: [], ms: 1 });
     }),
   );
@@ -92,12 +94,14 @@ describe("RememberLane", () => {
 
   it("states a global target linked to the project kb", async () => {
     kbs = [kb("memory", "global"), kb("other")];
+    sessionSlug = "other";
     mount("s1", { cwd: "/w/other" });
     expect((await target()).textContent).toBe("Will save to memory, linked to other");
   });
 
   it("states a plain global target", async () => {
     kbs = [kb("memory", "global")];
+    sessionSlug = "unknown";
     mount("s1", { cwd: "/w/unknown" });
     expect((await target()).textContent).toContain("global");
   });
@@ -215,6 +219,7 @@ describe("RememberLane", () => {
 
   it("a plain global target needs an explicit acknowledgement before Save", async () => {
     kbs = [kb("memory", "global")];
+    sessionSlug = "elsewhere";
     mount("s1", { cwd: "/w/elsewhere" });
     await target();
     fill("t", "s");
