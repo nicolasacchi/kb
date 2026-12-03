@@ -141,6 +141,13 @@ describe("NowRail", () => {
     vi.unstubAllGlobals();
   });
 
+  it("NOWSUB: total > 0 with no listed items still names the unlisted count", () => {
+    cardMock.card = fullCard({ children: { available: true, total: 3, items: [] } });
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(screen.getByTestId("now-subagents").textContent).toBe("Subagents: 3");
+    expect(screen.getByTestId("now-subagents-more").textContent).toContain("and 3 more (not listed)");
+  });
+
   it("NOWSUB: no children renders no subagents line", () => {
     cardMock.card = fullCard({ children: { available: true, total: 0, items: [] } });
     render(<NowRail />, { wrapper: wrap(SID) });

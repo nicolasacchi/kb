@@ -38,7 +38,19 @@ const NEEDS_LABEL: Record<NeedsView["kind"], string> = {
  * from the card already fetched; no links, no buttons, no fetch on open.
  */
 function Subagents({ count, rows, hidden }: { count: number; rows: SubagentRow[]; hidden: number }): ReactElement {
-  if (rows.length === 0) return <span data-testid="now-subagents">Subagents: {count}</span>;
+  if (rows.length === 0) {
+    return (
+      <>
+        <span data-testid="now-subagents">Subagents: {count}</span>
+        {hidden > 0 ? (
+          <span className="kb-nowrail__subs-more" data-testid="now-subagents-more">
+            {" "}
+            and {hidden} more (not listed)
+          </span>
+        ) : null}
+      </>
+    );
+  }
   return (
     <details className="kb-nowrail__subs">
       <summary className="kb-nowrail__subs-sum" data-testid="now-subagents">

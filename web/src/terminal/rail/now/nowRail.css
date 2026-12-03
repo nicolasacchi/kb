@@ -155,7 +155,7 @@
   padding: var(--pad-1) var(--pad-2);
   border: 1px solid var(--rule-hi);
   border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-md);
 }
 .kb-nowrail__subs-name {
   color: var(--ink);
@@ -163,10 +163,10 @@
 .kb-nowrail__subs-meta,
 .kb-nowrail__subs-more {
   color: var(--ink-mute);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
 }
 .kb-nowrail__subs-err {
   color: var(--accent);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   font-weight: 600;
 }
