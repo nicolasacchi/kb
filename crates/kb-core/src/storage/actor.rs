@@ -6474,7 +6474,9 @@ mod tests {
         }
         let all = h.list_docs_by_category("upload", u32::MAX).await.unwrap();
         assert_eq!(all.len(), 5);
-        assert!(all.iter().all(|d| d.kb_category.as_deref() == Some("upload")));
+        assert!(all
+            .iter()
+            .all(|d| d.kb_category.as_deref() == Some("upload")));
         let mut m: Vec<i64> = all.iter().map(|d| d.mtime_unix.unwrap_or(0)).collect();
         m.sort();
         assert_eq!(m.first(), Some(&1_700_000_000));
@@ -6482,7 +6484,10 @@ mod tests {
         assert_eq!(h.list_docs_by_category("upload", 2).await.unwrap().len(), 2);
         for evil in ["upload' OR '1'='1", "x'", "' OR 1=1 --", "up'load"] {
             assert!(
-                h.list_docs_by_category(evil, u32::MAX).await.unwrap().is_empty(),
+                h.list_docs_by_category(evil, u32::MAX)
+                    .await
+                    .unwrap()
+                    .is_empty(),
                 "{evil:?} must match nothing"
             );
         }
