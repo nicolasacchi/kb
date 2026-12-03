@@ -1392,8 +1392,33 @@ fn fed_scores_comparable(
 /// alone — otherwise a later corpus's same-id hit silently overwrites an
 /// earlier corpus's entry instead of surfacing as its own row.
 /// `scope=one` never reaches here.
+/// FILESIDX — the files-corpus federation guard. Returns the name of the
+/// `[terminal.files] kb` corpus when a `scope=all` read must skip it:
+/// `federated` is off (the default) and the request does not name that kb
+/// (`kb=`). Mirrors R0's transcript exclusion; the corpus is dropped BEFORE
+/// the fan-out, so ranking and the `(kb, id)` merge are untouched (#28) and
+/// the skip is not a failure (no `degraded[]` entry).
+pub(crate) fn federation_excluded<'a>(
+    cfg: &'a kb_core::config::KbConfig,
+    requested_kb: Option<&str>,
+) -> Option<&'a str> {
+    let name = cfg.terminal.files_kb()?;
+    if cfg.terminal.files_kb_federated() || requested_kb.map(str::trim) == Some(name) {
+        return None;
+    }
+    Some(name)
+}
+
 async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String) -> Response<Body> {
     let started = Instant::now();
+    // FILESIDX — the terminal files corpus is left out of a federated read
+    // unless the request names it (or `[terminal.files] federated`). Read
+    // once, clone, drop the guard before any fan-out await (#15).
+    let excluded: Option<String> = {
+        let cfg = state.config.read().await;
+        federation_excluded(&cfg, params.kb.as_deref()).map(str::to_owned)
+    };
+    let excluded = excluded.as_deref();
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).min(SEARCH_MAX_LIMIT);
     // Track F — opt-in rich hit payload (the full search page); same flag
     // as the single-kb path so federated cards carry the same metadata.
@@ -1462,6 +1487,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         let degraded = state
             .kbs
             .keys()
+            .filter(|name| Some(name.as_str()) != excluded)
             .map(|name| {
                 crate::routes::context::degraded_of(
                     name.as_str(),
@@ -1498,6 +1524,9 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         let filters = &filters;
         let mut futs: Vec<ArmFut<'_, BrowseArm>> = Vec::new();
         for (name, ctx) in state.kbs.iter() {
+            if Some(name.as_str()) == excluded {
+                continue;
+            }
             let user = user.clone();
             futs.push(Box::pin(async move {
                 let work = async move {
@@ -1694,7 +1723,10 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         crate::routes::context::QueryErrorClass,
     > = std::collections::HashMap::new();
     if wants_vector {
-        for (_, ctx) in state.kbs.iter() {
+        for (name, ctx) in state.kbs.iter() {
+            if Some(name.as_str()) == excluded {
+                continue;
+            }
             if let Some(emb) = &ctx.embedder {
                 // Cached beside the mutex; do not lock just to read the name.
                 // A cold slot's guard drops inside the helper, before the await.
@@ -1759,6 +1791,9 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     let embed_failures = &embed_failures;
     let mut futs: Vec<ArmFut<'_, HybridArm>> = Vec::new();
     for (name, ctx) in state.kbs.iter() {
+        if Some(name.as_str()) == excluded {
+            continue;
+        }
         let user = user.clone();
         futs.push(Box::pin(async move {
             let work = async move {
