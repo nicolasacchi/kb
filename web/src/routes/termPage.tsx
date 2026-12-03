@@ -102,15 +102,16 @@ export default function TermPageRoute(): ReactElement {
   const narrow = useIsMobile();
   const phonePanel = usePhonePanel();
   const row = termId ? terms.find((t) => t.id === termId) : undefined;
-  const seen = useRef(false);
-  if (row) seen.current = true;
+  // TIDY2: remembered per id, so a Restart that lands on a NEW id still honours its launch hint.
+  const seenId = useRef<string | null>(null);
+  if (row) seenId.current = row.id;
   // The launch hint is consumed once: remembered here, then cleared from
   // history.state so a reload cannot resurrect a panel for a dead id.
   const hintRef = useRef<LaunchHint | undefined>(undefined);
   const stateHint = launchHint(location.state);
   if (stateHint) hintRef.current = stateHint;
   const hint = hintRef.current;
-  const hinted = termId !== null && hint?.id === termId && !seen.current ? hint : undefined;
+  const hinted = termId !== null && hint?.id === termId && seenId.current !== termId ? hint : undefined;
   const hasStateHint = stateHint !== undefined;
   useEffect(() => {
     if (hasStateHint) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: hubDepth(location.state) > 0 ? fromHubState(hubDepth(location.state)) : null });
