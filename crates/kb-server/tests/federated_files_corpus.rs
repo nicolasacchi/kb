@@ -197,8 +197,11 @@ async fn the_context_pack_skips_the_files_corpus_unless_federated() {
 
 #[tokio::test]
 async fn recall_never_returns_the_files_corpus() {
-    // Pin: passes before and after FILESIDX (a corpus with no
-    // `memory_scope` is not a recall corpus).
+    // Structural pin, accepted as non-discriminating in this fixture: recall
+    // only walks corpora with a `memory_scope`, and the files corpus is
+    // never one, so it passes with or without FILESIDX. It guards the
+    // premise (no recall guard is needed) against a future memory_scope
+    // on the files kb leaking it here.
     let s = boot(false).await;
     let body = get_json(s.addr, "/api/memory/recall?q=zebrafish&scope=all").await;
     assert!(

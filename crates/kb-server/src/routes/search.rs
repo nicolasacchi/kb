@@ -1380,18 +1380,6 @@ fn fed_scores_comparable(
     }
 }
 
-/// SQ3 — federated search across every kb on the daemon (`scope=all`).
-/// Mirrors the memory-recall fan-out: per-corpus over-fetch, embed once
-/// per model via the shared cache, keyword fallback for embedder-less
-/// corpora, then a cross-kb Reciprocal Rank Fusion. Artifact ids are a
-/// hash of the source-relative path (`ArtifactId::from_path`), NOT
-/// globally unique — two kbs sharing a rel path (e.g. a shared root
-/// `index.html` template) hash to the SAME id, so every cross-corpus
-/// merge below (`rrf_fuse_keyed`, and the rollup/`bm25_rank`/`vec_rank`/
-/// snippet-body maps via `hit_key`) is keyed on `(kb, id)`, never `id`
-/// alone — otherwise a later corpus's same-id hit silently overwrites an
-/// earlier corpus's entry instead of surfacing as its own row.
-/// `scope=one` never reaches here.
 /// FILESIDX — the files-corpus federation guard. Returns the name of the
 /// `[terminal.files] kb` corpus when a `scope=all` read must skip it:
 /// `federated` is off (the default) and the request does not name that kb
@@ -1409,6 +1397,18 @@ pub(crate) fn federation_excluded<'a>(
     Some(name)
 }
 
+/// SQ3 — federated search across every kb on the daemon (`scope=all`).
+/// Mirrors the memory-recall fan-out: per-corpus over-fetch, embed once
+/// per model via the shared cache, keyword fallback for embedder-less
+/// corpora, then a cross-kb Reciprocal Rank Fusion. Artifact ids are a
+/// hash of the source-relative path (`ArtifactId::from_path`), NOT
+/// globally unique — two kbs sharing a rel path (e.g. a shared root
+/// `index.html` template) hash to the SAME id, so every cross-corpus
+/// merge below (`rrf_fuse_keyed`, and the rollup/`bm25_rank`/`vec_rank`/
+/// snippet-body maps via `hit_key`) is keyed on `(kb, id)`, never `id`
+/// alone — otherwise a later corpus's same-id hit silently overwrites an
+/// earlier corpus's entry instead of surfacing as its own row.
+/// `scope=one` never reaches here.
 async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String) -> Response<Body> {
     let started = Instant::now();
     // FILESIDX — the terminal files corpus is left out of a federated read
@@ -2388,6 +2388,39 @@ pub async fn queries_zero_hit_all(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn federation_excluded_guard_matrix() {
+        use kb_core::config::{KbConfig, TerminalFilesSection, TerminalSection};
+        let mk = |kb: Option<&str>, federated: bool| KbConfig {
+            terminal: TerminalSection {
+                files: Some(TerminalFilesSection {
+                    kb: kb.map(str::to_string),
+                    federated,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // No files corpus configured: nothing excluded.
+        assert_eq!(federation_excluded(&KbConfig::default(), None), None);
+        assert_eq!(federation_excluded(&mk(None, false), None), None);
+        // Default: excluded; naming it or the opt-in lifts the exclusion.
+        assert_eq!(
+            federation_excluded(&mk(Some("files"), false), None),
+            Some("files")
+        );
+        assert_eq!(
+            federation_excluded(&mk(Some("files"), false), Some("other")),
+            Some("files")
+        );
+        assert_eq!(
+            federation_excluded(&mk(Some("files"), false), Some(" files ")),
+            None
+        );
+        assert_eq!(federation_excluded(&mk(Some("files"), true), None), None);
+    }
+
     use super::*;
     use kb_core::lists::ReadState;
     use kb_core::reading::ReadRollup;
