@@ -792,7 +792,10 @@ edit and delete are in the row, an empty note deletes, a refused 101st note says
 have no CLI or kb-code twin: a recorded CLI-parity exemption, like registers; the
 note text is matched in this browser (it joins the hit list as "Your note", also
 for a turn that is not loaded) and no request carries it. The Bookmarks pill
-means starred or noted, composes with search and Mine only, and turns marked
+means starred or noted, composes with search and Mine only (in the whole-session
+server find the hit list covers every turn of the session and does not follow the
+Questions, Answers or Bookmarks pills; a hit hidden by the active pill offers a
+Show action), and turns marked
 that way but not currently loaded are listed with a Load all action. Notes
 always show, Mine only included.
 

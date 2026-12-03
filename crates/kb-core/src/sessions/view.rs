@@ -3602,6 +3602,12 @@ fn conv_lower_map(s: &str) -> (Vec<char>, Vec<usize>) {
     let mut lowered = Vec::new();
     let mut origin = Vec::new();
     for (i, c) in s.chars().enumerate() {
+        if c == '\u{130}' {
+            // `İ` folds to a plain `i` so the ASCII spelling finds it.
+            lowered.push('i');
+            origin.push(i);
+            continue;
+        }
         for lc in c.to_lowercase() {
             lowered.push(lc);
             origin.push(i);
@@ -3687,7 +3693,7 @@ fn conv_row_find_texts(span: &[&Turn], row: &ConvRow) -> (Option<String>, String
 
 /// The CONV3 find over every row (never windowed).
 fn conv_find(view: &SessionView, rows: &[ConvRow], q: &str, prompt_only: bool) -> ConvFind {
-    let needle: Vec<char> = q.chars().flat_map(|c| c.to_lowercase()).collect();
+    let needle: Vec<char> = conv_lower_map(q).0;
     let turns = &view.turns;
     let ranges = conv_row_ranges(view);
     let mut matches = Vec::new();
