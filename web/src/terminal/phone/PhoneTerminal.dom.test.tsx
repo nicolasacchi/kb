@@ -13,7 +13,10 @@ import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPr
 import { useDirectInput, type DirectInput } from "./directInput";
 import { byId, maybeById, mkDrive, press, rigFetch, type FetchRig } from "./driveTestkit";
 
-vi.mock("../../components/ConfirmProvider", () => ({ useConfirm: () => async () => true }));
+vi.mock("../../components/ConfirmProvider", async (orig) => ({
+  ...(await orig<typeof import("../../components/ConfirmProvider")>()),
+  useConfirm: () => async () => true,
+}));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

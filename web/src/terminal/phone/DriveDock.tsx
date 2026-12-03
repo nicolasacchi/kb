@@ -71,6 +71,14 @@ export function DriveDock(props: DriveDockProps) {
   // PHIN3: non-null exactly while the proxy is effective in PhoneTerminal (pref on, live sendInput, Watch).
   const directEffective = useDirectInput() !== null;
   const [longOpen, setLongOpen] = useState(false);
+  // A send closes the sheet one render LATER than the Composer's own state update, so its unmount
+  // flush sees the emptied draft (closing in the same tick would write the sent text back).
+  const [longClosing, setLongClosing] = useState(false);
+  useEffect(() => {
+    if (!longClosing) return;
+    setLongClosing(false);
+    setLongOpen(false);
+  }, [longClosing]);
   useEffect(() => {
     if (!directEffective) setLongOpen(false);
   }, [directEffective]);
@@ -231,7 +239,7 @@ export function DriveDock(props: DriveDockProps) {
           <LongMessageSheet onClose={() => setLongOpen(false)}>
             {composer(null, () => {
               onTyped?.();
-              setLongOpen(false);
+              setLongClosing(true);
             })}
           </LongMessageSheet>
         </div>
