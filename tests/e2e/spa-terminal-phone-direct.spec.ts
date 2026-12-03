@@ -3,7 +3,7 @@ import { BASE } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 
 // PHINPREF + PHIN3 - phone direct typing is ON by default with an explicit opt-out: the dock's
-// in-terminal toggle, the Settings > Terminal checkbox, `?direct=0|1`, the Shift+Enter key and the
+// in-terminal toggle, the Settings > Terminal checkbox, the Shift+Enter key and the
 // Long message sheet. Runs on the phone projects only (see playwright.config.ts) and, like the
 // PHIN0 specs, on Android Chrome only (the IME behaviour of other browsers is measured by hand).
 // Nothing here seeds the pref: an absent key is ON, a stored "0" is OFF.
@@ -35,6 +35,8 @@ async function openTerm(page: Page, query = ""): Promise<void> {
   await page.locator('[data-testid="kb-term-open"]').click();
   await expect(page.locator(VP)).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  // The fixed bottom-right StatusPill floats above sheets and would intercept taps on the dock's overlay.
+  await page.addStyleTag({ content: ".pill-container { display: none !important; }" });
 }
 
 async function tapGrid(page: Page): Promise<void> {
@@ -79,15 +81,6 @@ test.describe("PHIN3 phone direct typing by default @phone", () => {
     await expect(page.locator('[data-testid="kb-drive-composer"]')).toHaveCount(1);
 
     await page.locator('[data-testid="kb-drive-direct-toggle"]').tap();
-    await expect(page.locator(PROXY)).toHaveCount(1);
-    expect(await stored(page)).toBeNull();
-  });
-
-  test("?direct=0 seeds the opt-out and ?direct=1 clears it", async ({ page }) => {
-    await openPhone(page, "?direct=0");
-    await expect(page.locator(PROXY)).toHaveCount(0);
-    expect(await stored(page)).toBe("0");
-    await openTerm(page, "?direct=1");
     await expect(page.locator(PROXY)).toHaveCount(1);
     expect(await stored(page)).toBeNull();
   });
