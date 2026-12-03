@@ -983,7 +983,8 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
   button opens the same composer in an overlay above the dock instead, keeping the
   draft, the quick replies, attach and the REST paste rules. It closes with its
   Close button, a tap outside, Escape, the platform close request or a successful
-  send, and the draft survives a close. With direct typing off (or on but without
+  send (a quick reply and a successful attach count too: attaching a picture closes the
+  sheet, so add a caption by reopening it), and the draft survives a close. With direct typing off (or on but without
   a live input path) the dock is the inline composer and the REST key bar, exactly
   as before.
 - **Direct-only keys.** With direct typing on the key bar adds **S-Enter** (new line
@@ -1010,7 +1011,7 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
 
 Settings has a **Terminal** tab for a terminal-admitted caller. It holds the two
 browser-local preferences described above: the phone direct-typing checkbox
-(default off, with the caption "Experimental until tested on your device") and the
+(default on, with the caption "On by default. Browser-local. ...") and the
 **Notify me when another terminal needs me** switch (default off; it asks the
 browser for permission from the click and stores the choice only when granted).
 Nothing in it is sent to the daemon.

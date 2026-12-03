@@ -438,7 +438,7 @@
   right: 0;
   display: flex;
   flex-direction: column;
-  max-height: min(60dvh, 26rem);
+  max-height: min(60dvh, calc(var(--kb-term-vvh, 100dvh) * 0.6), 26rem);
   overflow-y: auto;
   background: var(--bg-card-hi);
   border: var(--drv-bw) solid var(--rule-hi);

@@ -341,6 +341,8 @@ describe("DriveDock PHIN3: the Long message sheet", () => {
     expect(sheet.contains(byId(m!.host, "kb-drive-composer"))).toBe(true);
     expect(maybeById(sheet, "kb-drive-send")).not.toBeNull();
     expect(maybeById(sheet, "kb-drive-attach")).not.toBeNull();
+    // Quick replies are reachable here: the inline composer is gone, so the sheet is their only home.
+    expect(maybeById(sheet, "kb-drive-reply-0")).not.toBeNull();
   });
 
   it("the draft survives close and reopen", () => {

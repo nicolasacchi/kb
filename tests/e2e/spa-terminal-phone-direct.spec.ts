@@ -85,6 +85,19 @@ test.describe("PHIN3 phone direct typing by default @phone", () => {
     expect(await stored(page)).toBeNull();
   });
 
+  test("?direct=0 opts out and is stripped, a reload stays off, ?direct=1 turns it back on", async ({ page }) => {
+    await openPhone(page, "?direct=0");
+    await expect(page.locator(PROXY)).toHaveCount(0);
+    expect(await stored(page)).toBe("0");
+    expect(page.url()).not.toContain("direct=");
+    await openTerm(page);
+    await expect(page.locator(PROXY)).toHaveCount(0);
+    await openTerm(page, "?direct=1");
+    await expect(page.locator(PROXY)).toHaveCount(1);
+    expect(await stored(page)).toBeNull();
+    expect(page.url()).not.toContain("direct=");
+  });
+
   test("the Long key opens the composer in a sheet; Send is one REST paste, then the sheet closes with an empty draft", async ({ page }) => {
     const stats = await openPhone(page);
     await page.locator('[data-testid="kb-drive-key-long"]').tap();
