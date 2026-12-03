@@ -143,8 +143,7 @@
 .kb-hub__ended-wrap > .kb-hub__clear {
   grid-column: 2;
   grid-row: 1;
-  position: relative;
-  z-index: 1;
+  position: relative; /* paints over the summary: it is later in the DOM */
   margin-left: 0;
 }
 .kb-hub__ended > summary {
