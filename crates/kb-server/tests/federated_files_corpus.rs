@@ -162,7 +162,13 @@ async fn naming_the_kb_lifts_the_exclusion_and_scope_one_is_unchanged() {
         "/api/search?q=zebrafish&scope=one&kb=files&mode=keyword",
     )
     .await;
-    assert_eq!(hit_kbs(&one), vec!["files".to_string()], "{one}");
+    // A single-kb hit carries no `kb`; the corpus shows in its path.
+    let hits = one["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{one}");
+    assert!(
+        hits[0]["path"].as_str().unwrap().contains("/files/"),
+        "{one}"
+    );
 }
 
 #[tokio::test]
