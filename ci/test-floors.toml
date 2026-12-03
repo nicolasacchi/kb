@@ -20,7 +20,7 @@ executed = 315
 executed = 6124 # kbt2 DOCS3: witness 6130 executed, floor 6 under (was 6110)
 
 [web-vitest]
-executed = 4780 # kbt2 DOCS3: witness 4786 executed, floor 6 under (was 4768)
+executed = 4812 # kbt2 CMDKEYS: witness 4818 executed, floor 6 under (was 4780)
 
 [web-code-vitest]
 executed = 3570
