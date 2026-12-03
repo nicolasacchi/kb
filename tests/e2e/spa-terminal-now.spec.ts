@@ -88,4 +88,34 @@ test.describe("RAILNOW Now tab", () => {
     await expect(page.locator('[data-testid="now-sec-needs"]')).toHaveCount(0);
     expect(state.livePaths).toEqual([]);
   });
+
+  test("NOWSUB: the subagents line expands to read-only rows from the card; no children or live request", async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await admit(page);
+    const seen: string[] = [];
+    page.on("request", (r) => {
+      if (/\/api\/sessions\/[^/]+\/(children|live)/.test(r.url())) seen.push(r.url());
+    });
+    await page.route("**/api/sessions/live-status", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: [liveRow(false)] }) }),
+    );
+    const kid = (n: number, over: Record<string, unknown>) => ({
+      session_id: `synthetic-kid-${n}`, display_name: `synthetic agent ${n}`, started_at: T0 - 500 + n, ended_at: T0 - 100,
+      harness: "claude", files_edited_count: 1, tool_calls: 3 + n, error_count: 0, ...over,
+    });
+    const withKids = { ...card, children: { available: true, total: 2, items: [kid(1, { error_count: 2 }), kid(2, { ended_at: 0 })] } };
+    await page.route(new RegExp(`/api/sessions/${SID}/card$`), (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(withKids) }),
+    );
+    await page.goto(`${BASE}/term/${TERM_ID}`);
+    await page.locator('[data-testid="term-tab-now"]').click();
+    const sum = page.locator('[data-testid="now-subagents"]');
+    await expect(sum).toHaveText("Subagents: 2", { timeout: 20_000 });
+    await expect(page.locator('[data-testid="now-subagent-row"]')).toHaveCount(0);
+    await sum.click();
+    await expect(page.locator('[data-testid="now-subagent-row"]')).toHaveCount(2);
+    await expect(page.locator('[data-testid="now-subagent-errors"]')).toHaveText("2 errors");
+    await expect(page.locator('[data-testid="now-subagent-row"]').nth(1)).toHaveAttribute("data-state", "no end recorded");
+    expect(seen).toEqual([]);
+  });
 });
