@@ -7,6 +7,7 @@ import { UI_PROBE } from "@kb/ui/probe";
 import { LiveTailPortalProvider } from "./context/LiveTailPortalContext";
 import { applyPrefs, loadPrefs } from "./api/prefs";
 import { queryClient, startSseInvalidationBridge } from "./api/queryClient";
+import { seedPhoneDirectFromUrl } from "./terminal/phone/directSeed";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/chrome.css";
@@ -37,6 +38,9 @@ import "./styles/mobile.css";
 // back/forward + reload (both target the same offset, but the browser can fire
 // before the virtualizer lays out, causing a one-frame jump).
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+
+// PHIN3: `?direct=1|0` is applied before the router can rewrite the query.
+seedPhoneDirectFromUrl();
 
 // Witness: imports the shared ui/ source dir so it is compiled into this bundle (OL F1).
 document.documentElement.dataset.kbUi = UI_PROBE;
