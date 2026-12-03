@@ -71,6 +71,23 @@ test.describe("HUBFIX Clear ended beside the Ended group (not inside its <summar
     });
   }
 
+  test("clicking the summary toggles the group (no dialog) and Tab goes summary then Clear ended while closed", async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await oneLiveTwoEnded(page);
+    await page.goto(`${BASE}/terminals`);
+    const group = page.locator(`details${id("hub-ended")}`);
+    await expect(group).toHaveCount(1, { timeout: 20_000 });
+    const summary = group.locator("summary");
+    await summary.focus();
+    await page.keyboard.press("Tab");
+    await expect(page.locator(id("hub-clear-ended"))).toBeFocused();
+    await summary.click({ position: { x: 10, y: 10 } });
+    await expect(group).toHaveJSProperty("open", true);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await summary.click({ position: { x: 10, y: 10 } });
+    await expect(group).toHaveJSProperty("open", false);
+  });
+
   for (const key of ["Enter", "Space"] as const) {
     test(`keyboard ${key} on it activates it once and leaves the group as it was`, async ({ page }) => {
       await installFakeTerminal(page, { total: 300, seedLines: 100 });

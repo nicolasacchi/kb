@@ -143,6 +143,7 @@
 .kb-hub__ended-wrap > .kb-hub__clear {
   grid-column: 2;
   grid-row: 1;
+  align-self: center;
   position: relative; /* paints over the summary: it is later in the DOM */
   margin-left: 0;
 }
@@ -150,10 +151,9 @@
   color: var(--ink-mute);
   cursor: pointer;
   font-size: var(--fs-sm);
-  display: flex;
-  align-items: center;
-  min-height: 28px;
-  padding: 0;
+  /* Default (list-item) display on purpose: it keeps the native disclosure
+   * triangle on desktop; the phone block below draws its own marker. */
+  padding: var(--pad-1) 0;
 }
 .kb-hub__ended .kb-hub__list {
   margin-top: var(--pad-1);

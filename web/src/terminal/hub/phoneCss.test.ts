@@ -42,6 +42,13 @@ describe("hub phone rules (HUBPHONE)", () => {
     expect(rule(actions, ".kb-hubact__menu")).toMatch(/max-width:\s*calc\(100vw - 2 \* var\(--pad-3\)\)/);
   });
 
+  it("the desktop Ended summary keeps its native disclosure triangle (no flex, no list-style none)", () => {
+    const hub = read("../../styles/terminalsHub.css");
+    const r = rule(hub, ".kb-hub__ended > summary");
+    expect(r).not.toMatch(/display:\s*flex/);
+    expect(r).not.toMatch(/list-style/);
+  });
+
   it("Clear ended is a quiet, borderless text button on the right of the summary row, as its sibling", () => {
     const actions = read("./hubActions.css");
     const block = actions.slice(actions.indexOf("@media (max-width: 860px)"));
