@@ -135,27 +135,6 @@
 .kb-termshell__soon {
   margin: 0;
 }
-.kb-termshell__chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--pad-1);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.kb-termshell__chip {
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-pill);
-  padding: 0 var(--pad-2);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-.kb-termshell__chip[data-tone="warn"] {
-  color: var(--warn);
-}
-.kb-termshell__chip[data-tone="err"] {
-  color: var(--danger);
-}
 /* Phone: the pane (the panel's own sheet) owns the screen; the shell's layer is
  * a non-modal fixed layer above it (z-modal > the sheet's z-drawer). Collapsed it
  * is only a small grip on the right edge, so it never covers the panel's header
