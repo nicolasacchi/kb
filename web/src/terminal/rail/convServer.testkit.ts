@@ -3,6 +3,8 @@
 // `conv_from` (next_cursor = start of the previous page), forward window with
 // it (next_cursor = first row after the window). Synthetic content only.
 
+import type { ConvFind } from "../../api/generated/ConvFind";
+import type { ConvMatch } from "../../api/generated/ConvMatch";
 import type { ConvRow } from "../../api/generated/ConvRow";
 import type { FetchPage, PageAnswer } from "./convPages";
 
@@ -63,4 +65,32 @@ export function stubFetchPage(all: readonly ConvRow[], gen: string, calls: [numb
     const a: PageAnswer = { rows: w.rows, next_cursor: w.next_cursor, total: w.total, capture_gen: w.capture_gen };
     return a;
   };
+}
+
+/** Full-text overrides per turn id: text the wire previews would have cut (the stub searches these). */
+export type FullText = Readonly<Record<string, { prompt?: string; answer?: string }>>;
+
+/**
+ * The server's `conv_q` answer (crates/kb-core view.rs `conv_find`) over synthetic rows: a
+ * case-insensitive substring over the full prompt then answer (`inScope` "prompt" = prompt only),
+ * whitespace collapsed, a query under 2 chars = no block, at most 100 listed matches with
+ * `total_matches` counting all.
+ */
+export function mirrorFind(all: readonly ConvRow[], rawQ: string | null, inScope: string | null, full: FullText = {}): ConvFind | undefined {
+  const q = (rawQ ?? "").split(/\s+/).filter(Boolean).join(" ").slice(0, 100);
+  if (q.length < 2) return undefined;
+  const needle = q.toLowerCase();
+  const promptOnly = inScope === "prompt";
+  const matches: ConvMatch[] = [];
+  let total = 0;
+  for (const r of all) {
+    const p = (full[r.id]?.prompt ?? r.prompt).split(/\s+/).filter(Boolean).join(" ");
+    const a = (full[r.id]?.answer ?? r.answer ?? "").split(/\s+/).filter(Boolean).join(" ");
+    const inPrompt = p.toLowerCase().includes(needle);
+    const inAnswer = !promptOnly && a.toLowerCase().includes(needle);
+    if (!inPrompt && !inAnswer) continue;
+    total += 1;
+    if (matches.length < 100) matches.push({ n: r.n, id: r.id, field: inPrompt ? "prompt" : "answer", excerpt: (inPrompt ? p : a).slice(0, 160) });
+  }
+  return { q, scope: promptOnly ? "prompt" : "all", total_matches: total, truncated: total > matches.length, matches };
 }
