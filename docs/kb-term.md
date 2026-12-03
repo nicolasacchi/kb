@@ -841,7 +841,7 @@ Emptying a project's queue removes its ledger file, so the revision restarts at
 
   | keys | where | action |
   |---|---|---|
-  | Alt+K | desktop terminal page | open the command palette (window capture listener, Alt alone; the pane never sees it, so a harness that uses Meta-k loses it) |
+  | Alt+K (default) | desktop terminal page | open the command palette (window capture listener, Alt alone; the pane never sees it, so a harness that uses Meta-k loses it). The chord is a browser-local preference in Settings > Terminal: Alt+K, Alt+J, Alt+P, Alt+/, Alt+; or Off (no listener at all); the header button's tooltip names the current one |
   | Alt+Down / Alt+Up | terminal header (while mounted) | next / previous terminal |
   | Alt+N | terminal header (while mounted) | next terminal that needs you |
   | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal |
@@ -937,12 +937,15 @@ after the defaults of their group; a default can be hidden but not reordered).
   the badge and a "Not checked" title. Editing an overlay item's text, kind or
   chord keys drops its `verified`. The status tee reads only documented
   statusLine fields (`permission_mode` comes from the prompt/turn_end hook input).
-- **Palette.** On desktop the header's Commands button and Alt+K open a searchable,
+- **Palette.** On desktop the header's Commands button and the palette shortcut (Alt+K unless you chose another in Settings > Terminal) open a searchable,
   grouped list (a native modal dialog); the same list is the rail's Commands tab.
   An entry with arguments shows an inline form first. **Paste** entries go in as
   ONE flattened line without Enter; **run** entries are one paste request carrying
   Enter, which the server may still refuse (while the bound session is blocked).
-  Claude's `/bg` and Left guards still confirm first.
+  Claude's `/bg` and Left guards still confirm first. The shortcut is a closed set of
+  Alt chords that avoid the terminal switcher's Alt+Arrow/Alt+N, Alt+Enter, Alt+digits
+  and the readline word keys, plus **Off**; the dialog footer and the button's
+  tooltip show the current one, and the harness no longer receives that Meta-key.
 - **Phone.** The phone has no header Commands button. The **Cmds** key (and a held
   `/`) opens the Commands sheet: a non-modal panel above the key bar, the same
   list, so opening it never resizes the pane.
@@ -1002,7 +1005,8 @@ browser-local preferences described above: the phone direct-typing checkbox
 (default off, with the caption "Experimental until tested on your device") and the
 **Notify me when another terminal needs me** switch (default off; it asks the
 browser for permission from the click and stores the choice only when granted).
-Nothing in it is sent to the daemon.
+It also holds a **Command palette shortcut (this browser)** select (Alt+K by default,
+a short list of other safe Alt chords, or Off). Nothing in it is sent to the daemon.
 
 ## Security model
 
@@ -1273,8 +1277,16 @@ folds away and the key bar and composer stay.
     the Commands sheet: the harness's effective command catalogue, whose entries
     are pasted (one line, no Enter) or, for run entries, sent with an Enter the
     server may refuse (see [The command catalogue](#the-command-catalogue)).
-  - Quick replies: a chip row above the composer of up to six short messages kept
-    in the browser (no server state), editable with Edit. A tap goes through the same
+  - Quick replies: a chip row above the composer. The chips are the `reply` items of
+    the daemon's command catalogue for the terminal's harness (single-line, no
+    arguments), so every device shows the same ones and Edit opens Settings >
+    Terminal commands. While the catalogue is unavailable (loading, an error) the
+    older browser-local list (up to six short messages, `kb.term.quickReplies`,
+    editable inline) is shown instead; the two are never merged. Settings > Terminal
+    commands offers a one-shot **Import N local replies** that writes the local list
+    into the overlay with one `PUT` (adding each reply as a `qr-` item for claude and
+    omp and hiding the shipped replies it does not list), and removes the local key
+    only after the daemon accepted it. A tap goes through the same
     send plan as Send, so a reply that begins with `/` or `@` is pasted and not sent,
     and a blocked session gets a paste with no Enter. The composer draft is kept per
     terminal in the browser for a day and cleared by a successful send. Drafts are
