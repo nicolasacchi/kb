@@ -2,6 +2,13 @@ import { test, expect, devices, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
+// PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
+// path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
+// seeds the pref on (PHIN0 and friends) still wins because it runs after this one.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
+});
+
 // PHONEMIN - the phone polish pass on the web terminal. CHROMIUM only, touch emulation, every read
 // synthetic (the mocks below are copied from spa-terminal-visual.spec.ts, not imported, so that spec
 // can keep changing on its own):

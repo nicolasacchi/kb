@@ -2,12 +2,15 @@ import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 
-// PHINPREF - the operator's switch for phone direct typing: the dock's in-terminal toggle, the
-// Settings > Terminal checkbox, and the Shift+Enter key. Runs on the phone projects only (see
-// playwright.config.ts) and, like the PHIN0 specs, on Android Chrome only (the IME behaviour of
-// other browsers is measured by hand). The default stays OFF: nothing here seeds the pref.
+// PHINPREF + PHIN3 - phone direct typing is ON by default with an explicit opt-out: the dock's
+// in-terminal toggle, the Settings > Terminal checkbox, the Shift+Enter key and the
+// Long message sheet. Runs on the phone projects only (see playwright.config.ts) and, like the
+// PHIN0 specs, on Android Chrome only (the IME behaviour of other browsers is measured by hand).
+// Nothing here seeds the pref: an absent key is ON, a stored "0" is OFF.
 
-type Stats = { inputs: string[] };
+type Stats = { inputs: string[]; drive: { op: string; json: Record<string, unknown> | null }[] };
+
+const PREF = "kb.term.phoneDirect";
 
 const VP = "[data-kb-term-viewport]";
 const PROXY = "[data-kb-term-input]";
@@ -19,15 +22,21 @@ const typed = (stats: Stats): string =>
     .map((m) => m.data ?? "")
     .join("");
 
-async function openPhone(page: Page): Promise<Stats> {
-  const stats = (await installFakeTerminal(page, { total: 500, seedLines: 500 })) as Stats;
-  await page.goto(`${BASE}/sessions/${SID}`);
+async function openPhone(page: Page, query = ""): Promise<Stats> {
+  const stats = (await installFakeTerminal(page, { total: 500, seedLines: 500, drive: true, viewer: "ws-e2eviewer01" })) as Stats;
+  await openTerm(page, query);
+  return stats;
+}
+
+async function openTerm(page: Page, query = ""): Promise<void> {
+  await page.goto(`${BASE}/sessions/${SID}${query}`);
   await page.locator('[data-testid="session-sec-terminal"] > summary').click();
   await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeVisible({ timeout: 15_000 });
   await page.locator('[data-testid="kb-term-open"]').click();
   await expect(page.locator(VP)).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
-  return stats;
+  // The fixed bottom-right StatusPill floats above sheets and would intercept taps on the dock's overlay.
+  await page.addStyleTag({ content: ".pill-container { display: none !important; }" });
 }
 
 async function tapGrid(page: Page): Promise<void> {
@@ -35,45 +44,74 @@ async function tapGrid(page: Page): Promise<void> {
   await page.touchscreen.tap(vis.x + 60, vis.y + 60);
 }
 
-test.describe("PHINPREF phone direct typing switch @phone", () => {
+const stored = (page: Page): Promise<string | null> => page.evaluate((k) => window.localStorage.getItem(k), PREF);
+
+test.describe("PHIN3 phone direct typing by default @phone", () => {
   test.beforeEach(({}, info) => {
     test.skip(info.project.name !== "chromium-pixel7", "Android Chrome only");
   });
 
-  test("the dock toggle turns direct typing on and off with no reload", async ({ page }) => {
+  test("fresh storage: the proxy types straight in, the inline composer is not in the DOM", async ({ page }) => {
     const stats = await openPhone(page);
-    await page.evaluate(() => ((window as unknown as { __kbNoReload?: boolean }).__kbNoReload = true));
-    await expect(page.locator(PROXY)).toHaveCount(0);
-
-    const toggle = page.locator('[data-testid="kb-drive-direct-toggle"]');
-    await expect(toggle).toHaveText("Type directly");
-    await toggle.tap();
-    await expect(toggle).toHaveText("Use composer");
     await expect(page.locator(PROXY)).toHaveCount(1);
-
+    await expect(page.locator('[data-testid="kb-drive-composer"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="kb-drive-key-long"]')).toBeVisible();
     await tapGrid(page);
     await expect(page.locator(PROXY)).toBeFocused();
     await page.keyboard.insertText("x");
     await expect.poll(() => typed(stats)).toBe("x");
-    expect(await page.evaluate(() => (window as unknown as { __kbNoReload?: boolean }).__kbNoReload)).toBe(true);
+    expect(await stored(page)).toBeNull();
+  });
 
+  test("the dock toggle opts out with no reload, and a reload keeps it off", async ({ page }) => {
+    await openPhone(page);
+    await page.evaluate(() => ((window as unknown as { __kbNoReload?: boolean }).__kbNoReload = true));
+    const toggle = page.locator('[data-testid="kb-drive-direct-toggle"]');
+    await expect(toggle).toHaveText("Use composer");
     await toggle.tap();
     await expect(toggle).toHaveText("Type directly");
     await expect(page.locator(PROXY)).toHaveCount(0);
+    await expect(page.locator('[data-testid="kb-drive-composer"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="kb-drive-key-long"]')).toHaveCount(0);
+    expect(await page.evaluate(() => (window as unknown as { __kbNoReload?: boolean }).__kbNoReload)).toBe(true);
+    expect(await stored(page)).toBe("0");
+
+    await openTerm(page);
+    await expect(page.locator(PROXY)).toHaveCount(0);
+    await expect(page.locator('[data-testid="kb-drive-composer"]')).toHaveCount(1);
+
+    await page.locator('[data-testid="kb-drive-direct-toggle"]').tap();
+    await expect(page.locator(PROXY)).toHaveCount(1);
+    expect(await stored(page)).toBeNull();
   });
 
-  test("at 360x640 the switch shares the Fit row and the Watch pane keeps at least 200 px", async ({ page }) => {
-    await page.setViewportSize({ width: 360, height: 640 });
-    await openPhone(page);
-    const fit = (await page.locator('[data-testid="kb-drive-fit"]').boundingBox())!;
-    const tog = (await page.locator('[data-testid="kb-drive-direct-toggle"]').boundingBox())!;
-    expect(Math.abs(tog.y - fit.y)).toBeLessThanOrEqual(2);
-    expect(tog.height).toBeGreaterThanOrEqual(43.5);
-    const watch = (await page.locator(".kb-term-phone__watch").boundingBox())!;
-    expect(watch.height).toBeGreaterThanOrEqual(200);
+  test("?direct=0 opts out and is stripped, a reload stays off, ?direct=1 turns it back on", async ({ page }) => {
+    await openPhone(page, "?direct=0");
+    await expect(page.locator(PROXY)).toHaveCount(0);
+    expect(await stored(page)).toBe("0");
+    expect(page.url()).not.toContain("direct=");
+    await openTerm(page);
+    await expect(page.locator(PROXY)).toHaveCount(0);
+    await openTerm(page, "?direct=1");
+    await expect(page.locator(PROXY)).toHaveCount(1);
+    expect(await stored(page)).toBeNull();
+    expect(page.url()).not.toContain("direct=");
   });
 
-  test("Settings > Terminal switches it on and the terminal types", async ({ page }) => {
+  test("the Long key opens the composer in a sheet; Send is one REST paste, then the sheet closes with an empty draft", async ({ page }) => {
+    const stats = await openPhone(page);
+    await page.locator('[data-testid="kb-drive-key-long"]').tap();
+    const sheet = page.locator('[data-testid="kb-drive-long"]');
+    await expect(sheet).toBeVisible();
+    await sheet.locator('[data-testid="kb-drive-input"]').fill("a long message");
+    await sheet.locator('[data-testid="kb-drive-send"]').tap();
+    await expect.poll(() => stats.drive.filter((c) => c.op === "paste").length).toBe(1);
+    await expect(sheet).toHaveCount(0);
+    await page.locator('[data-testid="kb-drive-key-long"]').tap();
+    await expect(page.locator('[data-testid="kb-drive-input"]')).toHaveValue("");
+  });
+
+  test("Settings > Terminal: ticked by default, honest caption, unticking opts out", async ({ page }) => {
     await page.route("**/api/identity", async (route) => {
       const res = await route.fetch();
       const j = await res.json();
@@ -82,24 +120,30 @@ test.describe("PHINPREF phone direct typing switch @phone", () => {
     await page.goto(`${BASE}/settings#terminal`);
     const box = page.locator('[data-testid="settings-phone-direct"]');
     await expect(box).toBeVisible({ timeout: 15_000 });
-    await expect(page.locator('[data-testid="settings-phone-direct-caption"]')).toContainText("Experimental");
-    await box.check();
     await expect(box).toBeChecked();
-
+    await expect(page.locator('[data-testid="settings-phone-direct-caption"]')).not.toContainText("Experimental");
+    await box.uncheck();
+    expect(await stored(page)).toBe("0");
     const stats = await openPhone(page);
-    await expect(page.locator(PROXY)).toHaveCount(1);
-    await expect(page.locator('[data-testid="kb-drive-direct-toggle"]')).toHaveText("Use composer");
-    await tapGrid(page);
-    await expect(page.locator(PROXY)).toBeFocused();
-    await page.keyboard.insertText("x");
-    await expect.poll(() => typed(stats)).toBe("x");
+    await expect(page.locator(PROXY)).toHaveCount(0);
+    expect(typed(stats)).toBe("");
   });
 
   test("the Shift+Enter key sends the CSI-u frame", async ({ page }) => {
     const stats = await openPhone(page);
-    await page.locator('[data-testid="kb-drive-direct-toggle"]').tap();
     await expect(page.locator(PROXY)).toHaveCount(1);
     await page.locator('[data-testid="kb-drive-key-shift-enter"]').tap();
     await expect.poll(() => typed(stats)).toBe("\x1b[13;2u");
+  });
+
+  test("at 360x640 the opt-out switch shares the Fit row and the Watch pane keeps at least 200 px", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await openPhone(page);
+    const fit = (await page.locator('[data-testid="kb-drive-fit"]').boundingBox())!;
+    const tog = (await page.locator('[data-testid="kb-drive-direct-toggle"]').boundingBox())!;
+    expect(Math.abs(tog.y - fit.y)).toBeLessThanOrEqual(2);
+    expect(tog.height).toBeGreaterThanOrEqual(43.5);
+    const watch = (await page.locator(".kb-term-phone__watch").boundingBox())!;
+    expect(watch.height).toBeGreaterThanOrEqual(200);
   });
 });

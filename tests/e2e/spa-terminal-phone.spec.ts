@@ -3,6 +3,13 @@ import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 import { fixtureCard, TERM_ID } from "./fixtures/fake-tap.mjs";
 
+// PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
+// path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
+// seeds the pref on (PHIN0 and friends) still wins because it runs after this one.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
+});
+
 // T17 — the phone terminal view. Runs ONLY on the three phone projects
 // (chromium-pixel7, chromium-iphone15, webkit-iphone15; see
 // playwright.config.ts). Transport is T14's `fixtures/fake-tap.mjs`; every
