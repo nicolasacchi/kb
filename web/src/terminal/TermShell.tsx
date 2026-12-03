@@ -37,8 +37,6 @@ import "./rail/registerTabs";
 import "./termShell.css";
 import "./phone/sheetTouch.css";
 
-export type Chip = { id: string; label: string; tone?: "ok" | "warn" | "err" };
-
 export interface TermShellProps {
   termId: string;
   harness: string;
@@ -50,7 +48,6 @@ export interface TermShellProps {
   header?: ReactNode;
   /** The pane. */
   children: ReactNode;
-  statusChips?: Chip[];
   /** BPHONE's key row: always a sibling of the pane (never inside the fixed grip layer). */
   keyRow?: ReactNode;
 }
@@ -81,19 +78,6 @@ function write(key: string, value: string): void {
   } catch {
     // storage unavailable: the state just does not persist
   }
-}
-
-function Chips({ chips }: { chips: Chip[] | undefined }): ReactElement | null {
-  if (!chips || chips.length === 0) return null;
-  return (
-    <ul className="kb-termshell__chips" role="list" data-testid="term-status-chips">
-      {chips.map((c) => (
-        <li key={c.id} className="kb-termshell__chip" data-tone={c.tone ?? "ok"}>
-          {c.label}
-        </li>
-      ))}
-    </ul>
-  );
 }
 
 function BadgeSpan({ n, inline = false }: { n: number | undefined; inline?: boolean }): ReactElement | null {
@@ -313,7 +297,6 @@ export function TermShell(props: TermShellProps): ReactElement {
       <section {...rootProps} data-rail={phone ? undefined : open ? "open" : "closed"}>
         <div className="kb-termshell__bar">
           <div className="kb-termshell__head">{props.header}</div>
-          <Chips chips={props.statusChips} />
           {phone ? null : (
             <button
               type="button"
