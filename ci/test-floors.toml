@@ -17,7 +17,7 @@ executed = 811 # kbt2 DOCS3: witness 817 executed, floor 6 under (BFONT already 
 executed = 315
 
 [nextest]
-executed = 6124 # kbt2 FILESIDX: +7 tests (witness raised after first CI run); DOCS3 witness 6130, floor 6 under
+executed = 6132 # kbt2 FILESIDX: witness 6138 executed, floor 6 under (was 6124)
 
 [web-vitest]
 executed = 4780 # kbt2 DOCS3: witness 4786 executed, floor 6 under (was 4768)
