@@ -8,7 +8,7 @@ const toastInfo = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: toastOk, info: toastInfo } }));
 
 import { MemoryRow } from "./MemoryRow";
-import { useFlagStore } from "./flagStore";
+import { resetFlagStore, useFlagStore } from "./flagStore";
 
 const EVIL = "<img src=x onerror=alert(1)>";
 const json = (body: unknown, status = 200) =>
@@ -33,6 +33,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetFlagStore();
   vi.unstubAllGlobals();
   toastErr.mockReset();
   toastOk.mockReset();
@@ -150,6 +151,26 @@ describe("MemoryRow Flag", () => {
     await waitFor(() => expect(screen.getAllByTestId("kn-flagged")).toHaveLength(2));
     rerender(<Two flip={true} />);
     expect(screen.getAllByTestId("kn-flagged")).toHaveLength(2);
+  });
+
+  it("KNOWMIN: the flagged chip survives unmounting the whole tab (a rail tab switch), per terminal", async () => {
+    function Tab() {
+      const flags = useFlagStore();
+      return (
+        <ul>
+          <MemoryRow row={row()} flags={flags} />
+        </ul>
+      );
+    }
+    const first = render(<Tab />);
+    fireEvent.click(screen.getByTestId("kn-flag"));
+    fireEvent.change(reason(), { target: { value: "stale" } });
+    fireEvent.click(submit());
+    await waitFor(() => expect(screen.getByTestId("kn-flagged").textContent).toBe("Flagged"));
+    first.unmount();
+    render(<Tab />);
+    expect(screen.getByTestId("kn-flagged").textContent).toBe("Flagged");
+    expect(flagPosts()).toHaveLength(1);
   });
 
   it("a row with no kb or id gets no Flag", () => {

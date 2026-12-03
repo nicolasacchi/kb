@@ -15,6 +15,7 @@ import {
   rememberToKb,
   resolveProjectSlug,
   resolveRememberTarget,
+  visibilityFor,
 } from "./knowledgeWrite";
 
 const KBS_KEY = ["kbs"] as const;
@@ -40,7 +41,11 @@ export function RememberLane({ sid: boundSid }: { sid: string | undefined }): Re
   // The project: the bound session's slug when verified, else the terminal's own cwd (never the
   // guessed session). A capture-pending or unbound terminal therefore works from cwd alone.
   const projectHint = tp.project ?? cwd;
-  const awaitingProject = tp.loading && !tp.project && !cwd;
+  // A bound session whose card/detail is still loading may name a different project than the cwd
+  // folder (a worktree): hold the form until it answers, cwd or not.
+  const awaitingProject = tp.loading && !tp.project;
+  // Only a captured, verified session names the project from the repo; anything else is the folder name.
+  const fromFolder = !(tp.state === "captured" && !tp.presumed && tp.project !== null);
   const target = useMemo(() => {
     if (!kbs) return null;
     const p = resolveProjectSlug({ cwd: projectHint, kbs });
@@ -51,7 +56,7 @@ export function RememberLane({ sid: boundSid }: { sid: string | undefined }): Re
   const valid = text.trim() !== "" && summary.trim() !== "";
   // A plain global memory is recallable from EVERY project; the slug comes from
   // the cwd's folder name (not the git main root), so make that an explicit act.
-  const plainGlobal = target?.kind === "ok" && target.scope === "global" && target.linked_kbs.length === 0;
+  const plainGlobal = target?.kind === "ok" && visibilityFor(target).global;
   const canSave = valid && !busy && target?.kind === "ok" && (!plainGlobal || ackGlobal);
 
   const save = async (): Promise<void> => {
@@ -125,6 +130,11 @@ export function RememberLane({ sid: boundSid }: { sid: string | undefined }): Re
           >
             {target?.kind === "ok" ? target.caption : (target?.reason ?? "")}
           </p>
+          {target?.kind === "ok" && fromFolder ? (
+            <p className="kb-knowrail__fresh" data-testid="kn-remember-source">
+              Project taken from the folder name
+            </p>
+          ) : null}
           <p className="kb-knowrail__fresh" data-testid="kn-remember-session">
             {sid ? "Linked to this session" : "Not linked to a session"}
           </p>

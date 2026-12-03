@@ -185,6 +185,22 @@ for (const phone of [false, true]) {
       await expect(page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flagged"]')).toHaveText("Flagged");
     });
 
+    test("KNOWMIN: the Flagged chip survives a trip to the Conversation tab and back", async ({ page }) => {
+      await installFakeTerminal(page, { total: 300, seedLines: 100 });
+      await admit(page);
+      const seen = await mockDaemon(page);
+      await openKnowledge(page, phone);
+      await page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flag"]').click();
+      await page.locator('[data-testid="kn-flag-reason"]').fill("out of date");
+      await page.locator('[data-testid="kn-flag-submit"]').click();
+      await expect(page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flagged"]')).toHaveText("Flagged");
+      await page.locator('[data-testid="term-tab-conversation"]').click();
+      await expect(page.locator('[data-testid="knowledge-rail"]')).toHaveCount(0);
+      await page.locator('[data-testid="term-tab-knowledge"]').click();
+      await expect(page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flagged"]')).toHaveText("Flagged");
+      expect(seen.flags).toHaveLength(1);
+    });
+
     test("Flag on an already-flagged memory writes nothing", async ({ page }) => {
       await installFakeTerminal(page, { total: 300, seedLines: 100 });
       await admit(page);

@@ -10,6 +10,7 @@ vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: toastOk, info
 import { RememberLane } from "./RememberLane";
 import { TermRailContext, type TermRailContextValue } from "../context";
 import { useKnowledgeSearch } from "./useKnowledge";
+import { resetFlagStore } from "./flagStore";
 
 const kb = (name: string, memory_scope: string | null = null) => ({ name, path: "/x", doc_count: 0, last_index_at: null, memory_scope });
 const json = (body: unknown, status = 200) =>
@@ -20,8 +21,10 @@ let kbsStatus: number;
 let card: unknown;
 let ingest: () => Response;
 let calls: Array<{ url: string; init?: RequestInit }>;
+let cardGate: Promise<void> | null;
 
 beforeEach(() => {
+  cardGate = null;
   kbs = [kb("memory", "global"), kb("memory-proj", "project"), kb("proj")];
   kbsStatus = 200;
   card = { schema: "kb-session-card/1", summary: { project_slug: "proj" } };
@@ -33,7 +36,10 @@ beforeEach(() => {
       calls.push({ url, init });
       if (url.endsWith("/api/kbs")) return json(kbs, kbsStatus);
       if (url.includes("/artifacts")) return ingest();
-      if (url.endsWith("/card")) return json(card);
+      if (url.endsWith("/card")) {
+        if (cardGate) await cardGate;
+        return json(card);
+      }
       if (/\/api\/sessions\/[^/?]+$/.test(url)) return json({ project_key: "-home-u-proj", project_slug: "proj", first_user_prompt: "p" });
       return json({ hits: [], ms: 1 });
     }),
@@ -41,6 +47,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetFlagStore();
   vi.unstubAllGlobals();
   toastErr.mockReset();
   toastOk.mockReset();
@@ -245,5 +252,47 @@ describe("RememberLane", () => {
     expect(recalls()).toBe(1);
     await qc.invalidateQueries({ queryKey: ["memories"] });
     await waitFor(() => expect(recalls()).toBe(2));
+  });
+  it("KNOWMIN: a verified session names the project, not a worktree folder, and an unverified one says the folder was used", async () => {
+    mount("s1", { cwd: "/w/wt/knowmin" });
+    await waitFor(() => expect(screen.getByTestId("kn-remember-target").textContent).toBe("Will save to memory-proj (project)"));
+    expect(screen.queryByTestId("kn-remember-source")).toBeNull();
+    cleanup();
+    mount(undefined, { cwd: "/w/proj" });
+    expect((await screen.findByTestId("kn-remember-source")).textContent).toBe("Project taken from the folder name");
+  });
+
+  it("KNOWMIN: no form, no Save and no POST while the bound session's project is still loading, even with a cwd", async () => {
+    let release!: () => void;
+    cardGate = new Promise<void>((r) => (release = r));
+    mount("s1", { cwd: "/w/wt/knowmin" });
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/kbs"))).toBe(true));
+    expect(screen.getByTestId("kn-state-remember-loading")).toBeTruthy();
+    expect(screen.queryByTestId("kn-remember-save")).toBeNull();
+    expect(posts()).toHaveLength(0);
+    release();
+    await waitFor(() => expect(screen.getByTestId("kn-remember-target").textContent).toBe("Will save to memory-proj (project)"));
+    expect(save().disabled).toBe(true);
+  });
+
+  it("KNOWMIN: the caption says global exactly when the wire body is global", async () => {
+    const cases: Array<[unknown[], string, boolean]> = [
+      [[kb("memory", "global"), kb("memory-proj", "project")], "/w/proj", false],
+      [[kb("memory", "global"), kb("proj")], "/w/proj", false],
+      [[kb("memory", "global")], "/w/elsewhere", true],
+    ];
+    for (const [list, cwd, global] of cases) {
+      kbs = list;
+      calls = [];
+      mount(undefined, { cwd });
+      const cap = (await target()).textContent ?? "";
+      expect(cap.includes("visible in every project")).toBe(global);
+      if (global) fireEvent.click(screen.getByTestId("kn-remember-global-ack"));
+      fill("t", "s");
+      fireEvent.click(save());
+      await waitFor(() => expect(posts()).toHaveLength(1));
+      expect(JSON.parse(String(posts()[0].init?.body)).global).toBe(global);
+      cleanup();
+    }
   });
 });

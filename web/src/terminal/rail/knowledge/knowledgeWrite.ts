@@ -128,14 +128,28 @@ export interface IngestWire {
   author: "you";
 }
 
+/**
+ * The ONE place the wire's `(global, linked_kbs)` comes from, so the caption the
+ * operator reads and the body that is sent cannot disagree. A project corpus is
+ * not global; a global corpus linked to the project kb is scoped to it; only a
+ * global corpus with nothing to link is visible in every project (the CLI's
+ * `resolve_visibility` reaches the same two global cases for a global-corpus
+ * target: `--link`/auto-link scoped, else global).
+ */
+export function visibilityFor(target: Pick<RememberTarget, "scope" | "linked_kbs">): { global: boolean; linked_kbs: string[] } {
+  const linked = [...target.linked_kbs];
+  return { global: linked.length === 0 && target.scope === "global", linked_kbs: linked };
+}
+
 export function rememberBody(input: { text: string; summary: string; sid?: string; target: RememberTarget }): IngestWire {
+  const vis = visibilityFor(input.target);
   const text = input.text.trim();
   const out: IngestWire = {
     title: deriveMemoryTitle(text),
     body: text,
     summary: input.summary.trim(),
-    global: input.target.linked_kbs.length === 0 && input.target.scope === "global",
-    linked_kbs: input.target.linked_kbs,
+    global: vis.global,
+    linked_kbs: vis.linked_kbs,
     author: "you",
   };
   if (input.sid) out.session_id = input.sid;
