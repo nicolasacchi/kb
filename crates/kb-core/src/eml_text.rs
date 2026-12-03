@@ -36,7 +36,9 @@ const TRUNC_MARK: &str = "\n[truncated]\n";
 
 type Headers = Vec<(String, String)>;
 
-/// Render a message, or `None` when it does not parse as one.
+/// Render a message, or `None` when it does not parse as one. The first
+/// header block must also contain at least one well-known mail header
+/// (`KNOWN`), so a prose file that merely starts `Note: x` falls back to raw.
 pub(crate) fn extract(bytes: &[u8]) -> Option<String> {
     let (headers, body) = parse_entity(bytes, true)?;
     if !headers.iter().any(|(n, _)| KNOWN.contains(&n.as_str())) {
@@ -53,7 +55,8 @@ pub(crate) fn extract(bytes: &[u8]) -> Option<String> {
         if let Some((_, v)) = headers.iter().find(|(n, _)| n == key) {
             out.push_str(label);
             out.push_str(": ");
-            out.push_str(&decode_words(v));
+            // A decoded RFC 2047 word may carry newlines; keep one line per header.
+            out.push_str(&decode_words(v).replace(['\r', '\n'], " "));
             out.push('\n');
         }
     }
@@ -224,8 +227,10 @@ fn split_parts<'a>(body: &'a [u8], boundary: &str) -> Vec<&'a [u8]> {
     let mut pos = 0usize;
     while pos < body.len() {
         let (line, next) = next_line(body, pos);
-        let is_close = line == close.as_bytes();
-        if is_close || line == delim.as_bytes() {
+        // RFC 2046 allows trailing whitespace after a boundary line.
+        let tline = line.trim_ascii_end();
+        let is_close = tline == close.as_bytes();
+        if is_close || tline == delim.as_bytes() {
             if let Some(s) = cur.take() {
                 parts.push(trim_eol(&body[s..pos]));
             }
@@ -515,13 +520,60 @@ mod tests {
     }
 
     #[test]
-    fn over_cap_truncates_on_char_boundary() {
-        let body = "é".repeat(INLINE_MAX_BYTES);
+    fn truncate_backs_off_mid_char_cut() {
+        for ch in ["é", "€", "😀"] {
+            let n = ch.len();
+            let target = INLINE_MAX_BYTES - TRUNC_MARK.len();
+            // Pad with ASCII so the cut index lands strictly inside a char.
+            for pad in 0..n {
+                let prefix = "a".repeat(target - (n - 1) - pad);
+                let probe = format!("{prefix}{}", ch.repeat(INLINE_MAX_BYTES));
+                if probe.is_char_boundary(target) {
+                    continue;
+                }
+                let t = truncate(probe.clone());
+                assert!(t.len() <= INLINE_MAX_BYTES);
+                assert!(t.ends_with(TRUNC_MARK));
+                let kept = t.trim_end_matches(TRUNC_MARK);
+                assert!(kept.ends_with(ch) || kept.ends_with('a'), "{ch}");
+                assert!(probe.starts_with(kept));
+                assert!(kept.len() < target);
+            }
+        }
+        // Guard the guard: the cut really is mid-char for the 2-byte case.
+        let probe = format!(
+            "{}{}",
+            "a".repeat(INLINE_MAX_BYTES - TRUNC_MARK.len() - 1),
+            "é".repeat(INLINE_MAX_BYTES)
+        );
+        assert!(!probe.is_char_boundary(INLINE_MAX_BYTES - TRUNC_MARK.len()));
+        let t = truncate(probe);
+        assert!(t.len() <= INLINE_MAX_BYTES);
+    }
+
+    #[test]
+    fn over_cap_extract_truncates_mid_char() {
+        // The rendered header block is 21 bytes; the odd "a" prefix puts the
+        // cut (65523) at body offset 65502 + 1, inside a 3-byte char.
+        let body = format!("a{}", "€".repeat(INLINE_MAX_BYTES));
         let t = ex(&format!("From: a@example.com\n\n{body}\n"));
         assert!(t.len() <= INLINE_MAX_BYTES);
         assert!(t.ends_with("\n[truncated]\n"));
-        // Each char is 2 bytes; a cut in the middle must have been backed off.
         let kept = t.trim_end_matches("\n[truncated]\n");
-        assert!(kept.ends_with('é'));
+        assert!(kept.ends_with('€'));
+    }
+
+    #[test]
+    fn known_header_rule_and_header_newline_flattening() {
+        assert!(extract(b"Note: shopping list\n\nmilk\n").is_none());
+        let t = ex("From: a@example.com\nSubject: =?utf-8?Q?x=0AFrom:_evil?=\n\nbody\n");
+        assert!(t.contains("Subject: x From: evil\n"), "{t}");
+        assert_eq!(t.matches("\nFrom:").count(), 0, "{t}");
+    }
+
+    #[test]
+    fn boundary_line_with_trailing_whitespace_splits() {
+        let t = ex("From: a@example.com\nContent-Type: multipart/mixed; boundary=\"B\"\n\n--B  \nContent-Type: text/plain\n\nsplit ok\n--B--\n");
+        assert!(t.contains("split ok"), "{t}");
     }
 }

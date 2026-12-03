@@ -818,6 +818,30 @@ mod tests {
     }
 
     #[test]
+    fn eml_known_header_undecodable_part_falls_back_to_raw() {
+        let t = tempfile::tempdir().unwrap();
+        let m = b"From: a@example.com\nContent-Transfer-Encoding: base64\n\n!!!\n";
+        let r = put(t.path(), "bad.eml", m, true).unwrap();
+        assert!(r.inlined);
+        let stub = read(t.path(), &r.stub_rel);
+        assert!(stub.contains("Content-Transfer-Encoding: base64"), "{stub}");
+        let m = b"From: a@example.com\nContent-Type: multipart/mixed\n\n--B\n\nx\n";
+        let r = put(t.path(), "nob.eml", m, true).unwrap();
+        assert!(r.inlined);
+    }
+
+    #[test]
+    fn eml_over_parse_cap_is_not_parsed() {
+        let t = tempfile::tempdir().unwrap();
+        let mut m = b"From: a@example.com\n\n".to_vec();
+        m.resize(EML_PARSE_MAX_BYTES + 1, b'x');
+        let r = put(t.path(), "huge.eml", &m, true).unwrap();
+        // Raw inline is capped at INLINE_MAX_BYTES, so a parsed extract would
+        // have inlined; the size gate leaves it a metadata-only stub.
+        assert!(!r.inlined);
+    }
+
+    #[test]
     fn eml_large_with_attachment_inlines_text_and_keeps_blob() {
         let t = tempfile::tempdir().unwrap();
         let mut m = String::from("From: a@example.com\nSubject: big\nContent-Type: multipart/mixed; boundary=B\n\n--B\nContent-Type: text/plain\n\nneedleword here\n--B\nContent-Type: application/pdf\nContent-Transfer-Encoding: base64\nContent-Disposition: attachment\n\n");
