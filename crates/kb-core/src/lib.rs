@@ -23,6 +23,7 @@ pub mod events;
 pub mod exclusions;
 pub mod extmap;
 pub mod filestore;
+pub(crate) mod eml_text;
 pub mod fsx;
 pub mod fusion;
 pub mod graph_report;
