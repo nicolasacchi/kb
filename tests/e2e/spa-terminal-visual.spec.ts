@@ -169,7 +169,21 @@ async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
     ms: 1,
     hits: [{ id: "h1", kb: "mem", title: "line one\nline two", source_relative: "m/h1.html", score: 1, salience: 1, pinned: false, path: "/p" }],
   });
-  // Files
+  // Files: the Pictures section reads the turns view; a null-sha reference
+  // renders a caption tile (no media request), so the golden is deterministic.
+  await page.route(`**/api/sessions/${SID}/view*`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("fields") !== "turns") return route.fallback();
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        grammar: "session-view/1",
+        session_id: SID,
+        turns: [{ id: "t-000000000001", ts: new Date((T0 - 600) * 1000).toISOString(), items: [{ item: "Image", mime: "image/png", sha256: null }] }],
+      }),
+    });
+  });
   await json(page, `**/api/terms/${TERM_ID}/ls?*`, {
     root: "cwd",
     dir: "/work/synthetic",
@@ -209,6 +223,7 @@ async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
   await json(page, new RegExp(`/api/sessions/${SID}/card$`), {
     schema: "kb-session-card/1",
     session_id: SID,
+    summary: { available: true, display_name: "synthetic", harness: "claude", active_secs: 300, started_at: T0 - 900, ended_at: T0 - 300 },
     outcome: { available: true, last_assistant_text: "synthetic final answer", verdict: "not_extracted", checks: [], not_committed: null },
     children: { available: true, total: 1 },
     stats: {
