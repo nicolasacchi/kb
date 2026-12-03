@@ -17,6 +17,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent,
   type ReactElement,
   type Ref,
 } from "react";
@@ -29,6 +30,7 @@ import { ResendActions } from "./resend/ResendActions";
 import type { ResendApi } from "./resend/useResend";
 import { WINDOW_THRESHOLD } from "./convPages";
 import { isTurnId } from "./convBookmarks";
+import { MAX_NOTES_PER_SESSION, MAX_NOTE_CHARS, type NoteResult } from "./convNotes";
 import { copyText, excerpt } from "./conversationRows";
 
 export type MatchMark = "current" | "match" | undefined;
@@ -50,6 +52,16 @@ export interface RowBookmarks {
   toggle: (turnId: string) => void;
 }
 
+/** CONV3: the browser-local note of a row; null hides the note control (presumed binding, no sid). */
+export interface RowNotes {
+  get: (turnId: string) => string | undefined;
+  save: (turnId: string, text: string) => NoteResult;
+  remove: (turnId: string) => void;
+}
+
+export const NOTE_CAP_MESSAGE = `Note limit reached (${MAX_NOTES_PER_SESSION})`;
+const NOTE_TOO_LONG_MESSAGE = `A note is at most ${MAX_NOTE_CHARS} characters`;
+
 export type VirtualOverrides = Partial<VirtualizerOptions<HTMLDivElement, HTMLElement>>;
 
 interface Props {
@@ -60,6 +72,7 @@ interface Props {
   matches: ReadonlySet<string>;
   current: string | null;
   bookmarks?: RowBookmarks | null;
+  notes?: RowNotes | null;
   /** Test seam only (jsdom measures zero): merged over the virtualiser options. */
   virtualOptions?: VirtualOverrides;
 }
@@ -78,13 +91,46 @@ interface RowProps {
   mine: boolean;
   mark: MatchMark;
   bookmarks?: RowBookmarks | null;
+  notes?: RowNotes | null;
   windowedIndex?: number;
   style?: CSSProperties;
   measureRef?: Ref<HTMLLIElement>;
 }
 
-function Row({ row, href, resend, mine, mark, bookmarks, windowedIndex, style, measureRef }: RowProps): ReactElement {
+function Row({ row, href, resend, mine, mark, bookmarks, notes, windowedIndex, style, measureRef }: RowProps): ReactElement {
   const starred = bookmarks ? bookmarks.has(row.id) : false;
+  const noteOn = !!notes && isTurnId(row.id);
+  const note = noteOn ? notes?.get(row.id) : undefined;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [noteErr, setNoteErr] = useState<string | null>(null);
+  const openEditor = (): void => {
+    if (editing) {
+      setEditing(false);
+      return;
+    }
+    setDraft(note ?? "");
+    setNoteErr(null);
+    setEditing(true);
+  };
+  const saveNote = (): void => {
+    if (!notes) return;
+    const r = notes.save(row.id, draft);
+    if (r === "capped") setNoteErr(NOTE_CAP_MESSAGE);
+    else if (r === "too-long") setNoteErr(NOTE_TOO_LONG_MESSAGE);
+    else if (r === "invalid") setNoteErr("This turn cannot carry a note");
+    else setEditing(false);
+  };
+  const onNoteKey = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setEditing(false);
+    } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      saveNote();
+    }
+  };
   const onCopy = async (): Promise<void> => {
     if (!(await tryWriteClipboardText(copyText(row)))) toast.err("Could not copy to the clipboard");
   };
@@ -114,6 +160,20 @@ function Row({ row, href, resend, mine, mark, bookmarks, windowedIndex, style, m
                 onClick={() => bookmarks.toggle(row.id)}
               >
                 <Icon.Star />
+              </button>
+            ) : null}
+            {noteOn ? (
+              <button
+                type="button"
+                className="kb-convrail__btn kb-convrail__iconbtn kb-convrail__notebtn"
+                data-testid="conv-note-toggle"
+                aria-pressed={note !== undefined}
+                aria-expanded={editing}
+                aria-label={note !== undefined ? `Edit note on turn ${row.n}` : `Add note to turn ${row.n}`}
+                title={note !== undefined ? "Edit note (kept in this browser only)" : "Add a note (kept in this browser only)"}
+                onClick={openEditor}
+              >
+                <Icon.Note />
               </button>
             ) : null}
             {href ? (
@@ -163,6 +223,55 @@ function Row({ row, href, resend, mine, mark, bookmarks, windowedIndex, style, m
             ))}
           </ul>
         ) : null}
+        {noteOn && editing ? (
+          <div className="kb-convrail__noteedit" data-testid="conv-note-editor">
+            <textarea
+              className="kb-convrail__input kb-convrail__noteinput"
+              data-testid="conv-note-input"
+              aria-label={`Note for turn ${row.n}`}
+              maxLength={MAX_NOTE_CHARS}
+              rows={3}
+              value={draft}
+              autoFocus
+              onChange={(e) => {
+                setDraft(e.target.value);
+                setNoteErr(null);
+              }}
+              onKeyDown={onNoteKey}
+            />
+            <div className="kb-convrail__noteactions">
+              <span className="kb-convrail__hint" data-testid="conv-note-count">{`${draft.length}/${MAX_NOTE_CHARS}`}</span>
+              <button type="button" className="kb-convrail__btn" data-testid="conv-note-save" onClick={saveNote}>
+                Save
+              </button>
+              {note !== undefined ? (
+                <button
+                  type="button"
+                  className="kb-convrail__btn"
+                  data-testid="conv-note-delete"
+                  onClick={() => {
+                    notes?.remove(row.id);
+                    setEditing(false);
+                  }}
+                >
+                  Delete
+                </button>
+              ) : null}
+              <button type="button" className="kb-convrail__btn" data-testid="conv-note-cancel" onClick={() => setEditing(false)}>
+                Cancel
+              </button>
+            </div>
+            {noteErr ? (
+              <p className="kb-convrail__hint kb-convrail__hint--warn" data-testid="conv-note-error" role="alert">
+                {noteErr}
+              </p>
+            ) : null}
+          </div>
+        ) : note !== undefined ? (
+          <p className="kb-convrail__note" data-testid="conv-note-text">
+            {note}
+          </p>
+        ) : null}
         <div className="kb-convrail__meta">
           {row.commits.map((c) => (
             <span key={c} className="kb-convrail__chip kb-convrail__chip--sha" data-testid="conv-commit">
@@ -190,7 +299,7 @@ interface WindowedProps extends Omit<Props, "virtualOptions"> {
 }
 
 const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function WindowedBody(
-  { rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks },
+  { rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes },
   handleRef,
 ) {
   const virt = useVirtualizer<HTMLDivElement, HTMLLIElement>({
@@ -228,6 +337,7 @@ const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function Windowed
             mine={mine}
             mark={markOf(r.id)}
             bookmarks={bookmarks}
+            notes={notes}
             windowedIndex={v.index}
             style={{ transform: `translateY(${v.start}px)` }}
             measureRef={virt.measureElement}
@@ -244,7 +354,7 @@ interface Anchor {
 }
 
 export const ConversationList = forwardRef<ConvListHandle, Props>(function ConversationList(
-  { rows, hrefFor, resend, mine, matches, current, bookmarks, virtualOptions },
+  { rows, hrefFor, resend, mine, matches, current, bookmarks, notes, virtualOptions },
   handleRef,
 ) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -433,12 +543,13 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
           overrides={virtualOptions}
           markOf={markOf}
           bookmarks={bookmarks}
+          notes={notes}
         />
         )
       ) : (
         <ul className="kb-convrail__list" role="list">
           {rows.map((r) => (
-            <Row key={r.id} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} />
+            <Row key={r.id} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} />
           ))}
         </ul>
       )}
