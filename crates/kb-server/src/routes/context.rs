@@ -944,10 +944,12 @@ pub async fn get(
 /// comments lane degenerates into the fleet inbox, which returns the same
 /// number every turn and is therefore a nag rather than a scent.
 ///
-/// Two exclusions, both load-bearing:
+/// Three exclusions, all load-bearing:
 /// * memory-scoped corpora — their docs ARE the memories lane (#10);
 /// * `memory-session` docs — R0 keeps transcripts out of default search, and
-///   the sessions lane already covers them as pointers (#11).
+///   the sessions lane already covers them as pointers (#11);
+/// * the terminal files corpus unless `[terminal.files] federated` is on
+///   (FILESIDX; this read never names a kb).
 ///
 /// Per-corpus futures through `buffered_join` (#28); a corpus that fails its
 /// index check or query contributes an empty partial rather than 500-ing,
@@ -957,6 +959,11 @@ async fn matching_artifacts(
     q: &str,
     deadline: Option<std::time::Instant>,
 ) -> (Vec<(String, String)>, Vec<DegradedLane>) {
+    let excluded: Option<String> = {
+        let cfg = state.config.read().await;
+        super::search::federation_excluded(&cfg, None).map(str::to_owned)
+    };
+    let excluded = excluded.as_deref();
     if deadline.is_some_and(|d| {
         d.saturating_duration_since(std::time::Instant::now())
             .is_zero()
@@ -964,7 +971,7 @@ async fn matching_artifacts(
         let degraded = state
             .kbs
             .iter()
-            .filter(|(_, ctx)| ctx.memory_scope.is_none())
+            .filter(|(name, ctx)| ctx.memory_scope.is_none() && Some(name.as_str()) != excluded)
             .map(|(name, _)| degraded_of(name.as_str(), "artifacts", QueryErrorClass::Timeout))
             .collect();
         return (Vec::new(), degraded);
@@ -979,8 +986,8 @@ async fn matching_artifacts(
     // `artifacts.vector`) instead of silently reading as a hybrid match.
     let mut embed_failures: std::collections::HashMap<&'static str, QueryErrorClass> =
         std::collections::HashMap::new();
-    for (_, ctx) in state.kbs.iter() {
-        if ctx.memory_scope.is_some() {
+    for (name, ctx) in state.kbs.iter() {
+        if ctx.memory_scope.is_some() || Some(name.as_str()) == excluded {
             continue;
         }
         if let Some(emb) = &ctx.embedder {
@@ -1018,7 +1025,7 @@ async fn matching_artifacts(
     type ContextLane = (Vec<(String, String)>, Option<DegradedLane>);
     let mut futs: Vec<super::CorpusFut<'_, ContextLane>> = Vec::new();
     for (kb_name, ctx) in state.kbs.iter() {
-        if ctx.memory_scope.is_some() {
+        if ctx.memory_scope.is_some() || Some(kb_name.as_str()) == excluded {
             continue;
         }
         futs.push(Box::pin(async move {
