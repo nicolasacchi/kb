@@ -2,6 +2,13 @@ import { test, expect, type Locator, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
+// PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
+// path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
+// seeds the pref on (PHIN0 and friends) still wins because it runs after this one.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
+});
+
 // BSNAP -- visual baselines for the web terminal page over the fake-terminal
 // harness: shell + header, the right rail (one shot per registered tab), the
 // needs-you banner, and on a phone the sheet, key bar and Drive dock. Goldens

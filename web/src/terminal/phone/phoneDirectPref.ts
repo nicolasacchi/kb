@@ -1,7 +1,7 @@
 // PHINPREF - the phone's "type directly in the terminal" pref as a small reactive store.
 //
 // The persisted value is still the one PHIN0 introduced (`PHONE_DIRECT_KEY` in
-// localStorage, "1" = on, absent = off), and `?direct=1|0` still seeds it. What
+// localStorage, "0" = off, absent = on: default on, opt-out), and `?direct=1|0` still seeds it (1 clears an opt-out). What
 // this adds is a live value: the Settings checkbox and the dock's switch flip it
 // and every mounted `PhoneTerminal` follows without a reload. Browser-local by
 // construction (no server state); a missing or throwing storage only costs the
@@ -38,10 +38,10 @@ function stripDirectParam(): void {
 
 function read(): boolean {
   if (value === null) {
-    if (typeof window === "undefined") return false;
+    if (typeof window === "undefined") return true;
     value = phoneDirectEnabled(window.location.search, storage());
     try {
-      memoryOnly = (storage()?.getItem(PHONE_DIRECT_KEY) === "1") !== value;
+      memoryOnly = (storage()?.getItem(PHONE_DIRECT_KEY) !== "0") !== value;
     } catch {
       memoryOnly = true;
     }
@@ -58,7 +58,7 @@ function onStorage(e: StorageEvent): void {
   if (e.key !== null && e.key !== PHONE_DIRECT_KEY) return;
   let next: boolean;
   try {
-    next = e.key === null ? false : e.newValue === "1";
+    next = e.key === null ? true : e.newValue !== "0";
   } catch {
     return;
   }
@@ -78,8 +78,8 @@ export function setPhoneDirectPref(on: boolean): void {
   value = on;
   const s = storage();
   try {
-    if (on) s?.setItem(PHONE_DIRECT_KEY, "1");
-    else s?.removeItem(PHONE_DIRECT_KEY);
+    if (on) s?.removeItem(PHONE_DIRECT_KEY);
+    else s?.setItem(PHONE_DIRECT_KEY, "0");
     memoryOnly = s === null;
   } catch {
     memoryOnly = true;
@@ -106,7 +106,7 @@ function subscribe(cb: () => void): () => void {
 
 /** `[on, set]`: reactive over the store; the initial value honours `?direct=1|0`. */
 export function usePhoneDirectPref(): [boolean, (on: boolean) => void] {
-  const on = useSyncExternalStore(subscribe, read, () => false);
+  const on = useSyncExternalStore(subscribe, read, () => true);
   const set = useCallback((v: boolean) => setPhoneDirectPref(v), []);
   return [on, set];
 }

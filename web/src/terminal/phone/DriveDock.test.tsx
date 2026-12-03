@@ -3,10 +3,14 @@
 // asks first only when another viewer owns the grid.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TermRow } from "../../api/terms";
 import { DriveDock } from "./DriveDock";
-import { resetPhoneDirectPrefForTest } from "./phoneDirectPref";
+import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPref";
+import { DirectInputContext, type DirectInput } from "./directInput";
+import { createDirectLine } from "./directLine";
+import { createStickyMods } from "./stickyMods";
 import type { ConfirmFn } from "./driveApi";
 import type { PhoneMeasure } from "./fitPhone";
 import { byId, click, maybeById, mount, press, rigFetch, settle, typeInto, type FetchRig, type Mounted } from "./driveTestkit";
@@ -51,12 +55,17 @@ function dock(
     grid?: { cols: number; rows: number } | null;
     compact?: boolean;
     ownerKnown?: boolean;
+    /** PHIN3: the direct-typing context the panel provides while the proxy is effective. */
+    direct?: DirectInput | null;
   } = {},
 ) {
   const qc = new QueryClient();
+  const { direct = null, ...props } = extra;
   m = mount(
     <QueryClientProvider client={qc}>
-      <DriveDock termId="abcd1234" harness="omp" viewer="ws-abc1234567" row={r} measure={measure} {...extra} />
+      <DirectInputContext.Provider value={direct}>
+        <DriveDock termId="abcd1234" harness="omp" viewer="ws-abc1234567" row={r} measure={measure} {...props} />
+      </DirectInputContext.Provider>
     </QueryClientProvider>,
   );
 }
@@ -246,7 +255,12 @@ describe("DriveDock: the owner chip while not live", () => {
   });
 });
 
-describe("DriveDock PHINPREF: the in-terminal direct-typing switch", () => {
+function mkDirect(): DirectInput {
+  const line = createDirectLine();
+  return { send: vi.fn(() => true), mods: createStickyMods(() => 0), appCursor: () => false, harness: "omp", confirm: null, line };
+}
+
+describe("DriveDock PHIN3: the direct-typing opt-out", () => {
   beforeEach(() => {
     window.localStorage.clear();
     resetPhoneDirectPrefForTest();
@@ -257,21 +271,23 @@ describe("DriveDock PHINPREF: the in-terminal direct-typing switch", () => {
   });
   const toggle = (): HTMLElement => byId(m!.host, "kb-drive-direct-toggle");
 
-  it("flips its label and the pref, never moves focus, and prevents the pointerdown default", () => {
+  it("default on: says Use composer, flips off on pointerdown (stored 0) and back, never moves focus", () => {
     dock(row());
     const ta = document.createElement("textarea");
     document.body.appendChild(ta);
     ta.focus();
-    expect(toggle().textContent).toBe("Type directly");
-    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    expect(toggle().textContent).toBe("Use composer");
+    expect(toggle().getAttribute("aria-label")).toBe("Use the message composer");
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
     const ev = press(toggle());
     expect(ev.defaultPrevented).toBe(true);
-    expect(toggle().textContent).toBe("Use composer");
-    expect(toggle().getAttribute("aria-pressed")).toBe("true");
-    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBe("1");
+    expect(toggle().textContent).toBe("Type directly");
+    expect(toggle().getAttribute("aria-label")).toBe("Type directly in the terminal");
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBe("0");
     expect(document.activeElement).toBe(ta);
     press(toggle());
-    expect(toggle().textContent).toBe("Type directly");
+    expect(toggle().textContent).toBe("Use composer");
     expect(window.localStorage.getItem("kb.term.phoneDirect")).toBeNull();
     ta.remove();
   });
@@ -284,17 +300,111 @@ describe("DriveDock PHINPREF: the in-terminal direct-typing switch", () => {
     expect(m!.host.querySelector(".kb-drive__direct")).toBeNull();
   });
 
-  it("keeps ONE accessible name whatever the state: constant label, aria-pressed carries the state", () => {
-    dock(row());
-    expect(toggle().getAttribute("aria-label")).toBe("Type directly");
-    press(toggle());
-    expect(toggle().getAttribute("aria-label")).toBe("Type directly");
-    expect(toggle().getAttribute("aria-pressed")).toBe("true");
-  });
-
   it("is also shown in compact (full screen) mode", () => {
     dock(row(), () => MEASURE, { compact: true });
     expect(maybeById(m!.host, "kb-drive-fit")).toBeNull();
     expect(maybeById(m!.host, "kb-drive-direct-toggle")).not.toBeNull();
+  });
+
+  it("pref on but the proxy not effective (no context): the inline composer stays, no Long key", () => {
+    dock(row());
+    expect(maybeById(m!.host, "kb-drive-composer")).not.toBeNull();
+    expect(maybeById(m!.host, "kb-drive-key-long")).toBeNull();
+  });
+
+  it("direct off: inline composer, no Long key", () => {
+    setPhoneDirectPref(false);
+    dock(row());
+    expect(maybeById(m!.host, "kb-drive-composer")).not.toBeNull();
+    expect(maybeById(m!.host, "kb-drive-key-long")).toBeNull();
+  });
+});
+
+describe("DriveDock PHIN3: the Long message sheet", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetPhoneDirectPrefForTest();
+  });
+  afterEach(() => {
+    window.localStorage.clear();
+    resetPhoneDirectPrefForTest();
+  });
+  const longKey = (): HTMLElement => byId(m!.host, "kb-drive-key-long");
+
+  it("direct effective: no inline composer; the Long key opens the composer in a sheet", () => {
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    expect(maybeById(m!.host, "kb-drive-composer")).toBeNull();
+    expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
+    const ev = press(longKey());
+    expect(ev.defaultPrevented).toBe(true);
+    const sheet = byId(m!.host, "kb-drive-long");
+    expect(sheet.contains(byId(m!.host, "kb-drive-composer"))).toBe(true);
+    expect(maybeById(sheet, "kb-drive-send")).not.toBeNull();
+    expect(maybeById(sheet, "kb-drive-attach")).not.toBeNull();
+  });
+
+  it("the draft survives close and reopen", () => {
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    press(longKey());
+    typeInto(byId(m!.host, "kb-drive-input") as HTMLTextAreaElement, "half a thought");
+    press(byId(m!.host, "kb-drive-long-close"));
+    expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
+    press(longKey());
+    expect((byId(m!.host, "kb-drive-input") as HTMLTextAreaElement).value).toBe("half a thought");
+  });
+
+  it("Escape and the scrim close it", () => {
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    press(longKey());
+    act(() => {
+      byId(m!.host, "kb-drive-long").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
+    press(longKey());
+    press(byId(m!.host, "kb-drive-long-scrim"));
+    expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
+  });
+
+  it("Send pastes once over REST (the paste rules), then the sheet closes and the draft is empty", async () => {
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    press(longKey());
+    typeInto(byId(m!.host, "kb-drive-input") as HTMLTextAreaElement, "hello there");
+    click(byId(m!.host, "kb-drive-send"));
+    await settle();
+    expect(rig.urls()).toEqual(["/api/terms/abcd1234/paste"]);
+    expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
+    press(longKey());
+    expect((byId(m!.host, "kb-drive-input") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("a multi-line message without bracketed paste is refused as ever (zero requests, sheet stays)", async () => {
+    dock(row({ bracket_paste_flag: false }), () => MEASURE, { direct: mkDirect() });
+    press(longKey());
+    typeInto(byId(m!.host, "kb-drive-input") as HTMLTextAreaElement, "a\nb");
+    click(byId(m!.host, "kb-drive-send"));
+    await settle();
+    expect(rig.calls).toHaveLength(0);
+    expect(maybeById(m!.host, "kb-drive-long")).not.toBeNull();
+  });
+
+  it("the sheet goes away when the proxy stops being effective", () => {
+    const qc = new QueryClient();
+    const direct = mkDirect();
+    const tree = (d: DirectInput | null) => (
+      <QueryClientProvider client={qc}>
+        <DirectInputContext.Provider value={d}>
+          <DriveDock termId="abcd1234" harness="omp" viewer={null} row={row()} measure={() => MEASURE} />
+        </DirectInputContext.Provider>
+      </QueryClientProvider>
+    );
+    m = mount(tree(direct));
+    press(longKey());
+    expect(maybeById(m!.host, "kb-drive-long")).not.toBeNull();
+    act(() => m!.root.render(tree(null)));
+    expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
+    expect(maybeById(m!.host, "kb-drive-composer")).not.toBeNull();
+    // and it does not pop back open when the proxy returns
+    act(() => m!.root.render(tree(direct)));
+    expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
   });
 });

@@ -421,3 +421,47 @@
     z-index: var(--z-popover);
   }
 }
+
+/* PHIN3 - the Long message sheet: an overlay above the dock (never in flow, so it cannot resize the
+ * Watch pane or the grid). Capped so a landscape phone keeps the pane visible. */
+.kb-drive__long-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-popover);
+  background: transparent;
+}
+
+.kb-drive__long {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: min(60dvh, 26rem);
+  overflow-y: auto;
+  background: var(--bg-card-hi);
+  border: var(--drv-bw) solid var(--rule-hi);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  z-index: calc(var(--z-popover) + 1);
+}
+
+.kb-drive__long-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
+  padding: var(--pad-1) var(--pad-2);
+}
+
+.kb-drive__long-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.kb-drive__long-host {
+  position: relative;
+  flex: none;
+}

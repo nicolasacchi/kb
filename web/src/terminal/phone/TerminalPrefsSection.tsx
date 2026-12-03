@@ -20,7 +20,7 @@ export default function TerminalPrefsSection(): ReactElement {
         Type directly in the terminal on this phone
       </label>
       <p className="muted" data-testid="settings-phone-direct-caption">
-        Experimental until tested on your device. Browser-local. If it misbehaves, turn it off or use the composer.
+        On by default. Browser-local. If typing misbehaves on your keyboard, untick this to use the message composer instead.
       </p>
       <NotifyToggle />
     </section>
