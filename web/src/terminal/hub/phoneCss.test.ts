@@ -42,12 +42,11 @@ describe("hub phone rules (HUBPHONE)", () => {
     expect(rule(actions, ".kb-hubact__menu")).toMatch(/max-width:\s*calc\(100vw - 2 \* var\(--pad-3\)\)/);
   });
 
-  it("Clear ended is a quiet, borderless text button on the right of a flex summary row", () => {
+  it("Clear ended is a quiet, borderless text button on the right of the summary row, as its sibling", () => {
     const actions = read("./hubActions.css");
     const block = actions.slice(actions.indexOf("@media (max-width: 860px)"));
     expect(rule(block, ".kb-hub__ended > summary")).toMatch(/display:\s*flex/);
-    expect(rule(block, ".kb-hub__ended > summary")).toMatch(/justify-content:\s*space-between/);
-    const clear = rule(block, ".kb-hub__ended > summary .kb-hub__clear");
+    const clear = rule(block, ".kb-hub__ended-wrap > .kb-hub__clear");
     expect(clear).toMatch(/border:\s*0/);
     expect(clear).toMatch(/background:\s*transparent/);
     expect(clear).toMatch(/margin-left:\s*auto/);

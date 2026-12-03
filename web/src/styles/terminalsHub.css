@@ -128,11 +128,33 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+/* Clear ended is a sibling of the details (a button inside a summary is invalid
+ * nesting): both share the first grid row, the button sits at the right end of
+ * the summary line. */
+.kb-hub__ended-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+.kb-hub__ended-wrap > .kb-hub__ended {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+.kb-hub__ended-wrap > .kb-hub__clear {
+  grid-column: 2;
+  grid-row: 1;
+  position: relative;
+  z-index: 1;
+  margin-left: 0;
+}
 .kb-hub__ended > summary {
   color: var(--ink-mute);
   cursor: pointer;
   font-size: var(--fs-sm);
-  padding: var(--pad-1) 0;
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0;
 }
 .kb-hub__ended .kb-hub__list {
   margin-top: var(--pad-1);

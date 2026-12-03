@@ -48,7 +48,7 @@ async function oneLiveTwoEnded(page: Page): Promise<void> {
   });
 }
 
-test.describe("HUBFIX Clear ended inside <summary>", () => {
+test.describe("HUBFIX Clear ended beside the Ended group (not inside its <summary>)", () => {
   for (const start of ["closed", "open"] as const) {
     test(`a mouse click activates it and does not toggle the group (starting ${start})`, async ({ page }) => {
       await installFakeTerminal(page, { total: 300, seedLines: 100 });
@@ -56,6 +56,7 @@ test.describe("HUBFIX Clear ended inside <summary>", () => {
       await page.goto(`${BASE}/terminals`);
       const group = page.locator(`details${id("hub-ended")}`);
       await expect(group).toHaveCount(1, { timeout: 20_000 });
+      await expect(page.locator(`summary ${id("hub-clear-ended")}`)).toHaveCount(0);
       if (start === "open") await group.locator("summary").click({ position: { x: 10, y: 10 } });
       await expect(group).toHaveJSProperty("open", start === "open");
       const btn = page.locator(id("hub-clear-ended"));

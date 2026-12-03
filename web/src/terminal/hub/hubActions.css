@@ -122,15 +122,18 @@
   .kb-hub__clear {
     min-height: 44px;
   }
+  .kb-hub__ended > summary {
+    min-height: 44px;
+  }
 }
 /* On a phone "Clear ended" is a quiet text button at the right end of the
-   summary row (the summary is a flex row; its disclosure marker is drawn from
+   summary row (a sibling of the details sharing its first grid row; the summary is a flex row; its disclosure marker is drawn from
    tokens so the row keeps an expand affordance), still a 44 px target. */
 @media (max-width: 860px) {
   .kb-hub__ended > summary {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: var(--pad-2);
     list-style: none;
   }
@@ -148,7 +151,7 @@
   .kb-hub__ended[open] > summary::before {
     transform: rotate(90deg);
   }
-  .kb-hub__ended > summary .kb-hub__clear {
+  .kb-hub__ended-wrap > .kb-hub__clear {
     margin-left: auto;
     padding: 0 var(--pad-2);
     border: 0;
