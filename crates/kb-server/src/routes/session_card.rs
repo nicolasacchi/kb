@@ -242,6 +242,7 @@ fn child_row(out: &SessionOut) -> ChildRow {
         substance: out.substance.clone(),
         files_edited_count: out.files_edited_count,
         tool_calls: out.tool_calls,
+        error_count: out.error_count,
         parent_session_id: out.parent_session_id.clone(),
     }
 }

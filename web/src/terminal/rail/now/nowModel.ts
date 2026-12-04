@@ -41,10 +41,29 @@ export interface NeedsView {
   lastLine: string | null;
 }
 
+/**
+ * NOWSUB: one subagent of the bound session, derived from the card's children
+ * lane. There is no per-subagent live state on the wire: `state` only says
+ * whether the last capture recorded an end.
+ */
+export interface SubagentRow {
+  id: string;
+  label: string;
+  harness: string;
+  state: "captured" | "no end recorded";
+  errors: number;
+  tools: number;
+  files: number;
+}
+
 export interface ActivityView {
   lastTool: { name: string; since: string | null } | null;
   background: { agent: number; shell: number; other: number } | null;
   subagents: number | null;
+  /** The card's first (up to 50) children, wire order; never summed into any stat. */
+  subagentRows: SubagentRow[];
+  /** Children counted by `total` but not listed. */
+  subagentsHidden: number;
 }
 
 export interface SiblingView {
@@ -162,11 +181,24 @@ function deriveNeeds(row: LiveStatusRow, conv: Conversation | null | undefined, 
 
 function deriveActivity(row: LiveStatusRow | null | undefined, card: SessionCard | null | undefined, nowUnix: number): ActivityView {
   const bg = row?.background;
-  const total = card?.children?.available ? card.children.total : 0;
+  const lane = card?.children?.available ? card.children : null;
+  const total = lane ? lane.total : 0;
+  const items = lane && total > 0 && Array.isArray(lane.items) ? lane.items : [];
+  const subagentRows: SubagentRow[] = items.map((c) => ({
+    id: c.session_id,
+    label: c.display_name && c.display_name.trim() !== "" ? c.display_name : c.session_id.slice(0, 8),
+    harness: c.harness,
+    state: c.ended_at > 0 ? "captured" : "no end recorded",
+    errors: typeof c.error_count === "number" && c.error_count > 0 ? c.error_count : 0,
+    tools: c.tool_calls,
+    files: c.files_edited_count,
+  }));
   return {
     lastTool: row?.last_tool ? { name: row.last_tool, since: ageText(row.last_tool_at, nowUnix) } : null,
     background: bg && bg.agent + bg.shell + bg.other > 0 ? { agent: bg.agent, shell: bg.shell, other: bg.other } : null,
     subagents: total > 0 ? total : null,
+    subagentRows,
+    subagentsHidden: Math.max(0, total - items.length),
   };
 }
 

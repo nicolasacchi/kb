@@ -441,6 +441,8 @@ export type ChildRow = {
   substance?: string,
   files_edited_count: number,
   tool_calls: number,
+  /** Older daemons omit it; read as 0. */
+  error_count?: number,
   parent_session_id?: string,
 };
 

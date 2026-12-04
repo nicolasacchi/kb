@@ -188,7 +188,7 @@ describe("needs-you", () => {
 describe("activity", () => {
   it("omits absent fields and never invents zeros", () => {
     const a = sec(buildNow(base()), "activity")!.activity;
-    expect(a).toEqual({ lastTool: null, background: null, subagents: null });
+    expect(a).toEqual({ lastTool: null, background: null, subagents: null, subagentRows: [], subagentsHidden: 0 });
   });
 
   it("carries last tool (started), background counts and subagents", () => {
@@ -202,7 +202,60 @@ describe("activity", () => {
       lastTool: { name: "Edit", since: "just now" },
       background: { agent: 1, shell: 0, other: 2 },
       subagents: 4,
+      subagentRows: [],
+      subagentsHidden: 4,
     });
+  });
+});
+
+describe("subagent rows (NOWSUB)", () => {
+  const child = (over: Record<string, unknown> = {}) => ({
+    session_id: "child-0001-aaaa",
+    display_name: "explorer",
+    started_at: 100,
+    ended_at: 200,
+    harness: "claude",
+    files_edited_count: 3,
+    tool_calls: 7,
+    error_count: 2,
+    ...over,
+  });
+  const acts = (c: SessionCard) => sec(buildNow(base({ card: c })), "activity")!.activity;
+
+  it("derives rows with errors, tools and files, in wire order", () => {
+    const a = acts(card({ children: { available: true, total: 2, items: [child(), child({ session_id: "child-0002", display_name: "writer", error_count: 0, tool_calls: 1 })] } }));
+    expect(a.subagentRows).toEqual([
+      { id: "child-0001-aaaa", label: "explorer", harness: "claude", state: "captured", errors: 2, tools: 7, files: 3 },
+      { id: "child-0002", label: "writer", harness: "claude", state: "captured", errors: 0, tools: 1, files: 3 },
+    ]);
+    expect(a.subagentsHidden).toBe(0);
+  });
+
+  it("ended_at 0 is 'no end recorded'; a missing error_count (older daemon) is 0; an empty name falls back to the short id", () => {
+    const a = acts(card({ children: { available: true, total: 1, items: [child({ ended_at: 0, error_count: undefined, display_name: "  " })] } }));
+    expect(a.subagentRows[0]).toMatchObject({ state: "no end recorded", errors: 0, label: "child-00" });
+  });
+
+  it("counts children the wire did not list", () => {
+    const a = acts(card({ children: { available: true, total: 80, items: [child()] } }));
+    expect(a.subagents).toBe(80);
+    expect(a.subagentRows).toHaveLength(1);
+    expect(a.subagentsHidden).toBe(79);
+  });
+
+  it("an unavailable lane or zero children yields no rows and a null count", () => {
+    for (const children of [{ available: false, reason: "x", total: 0, items: [] }, { available: true, total: 0, items: [] }]) {
+      const a = acts(card({ children }));
+      expect(a.subagents).toBeNull();
+      expect(a.subagentRows).toEqual([]);
+      expect(a.subagentsHidden).toBe(0);
+    }
+  });
+
+  it("never folds child counts into the parent's stats", () => {
+    const withKids = card({ children: { available: true, total: 1, items: [child({ tool_calls: 999, files_edited_count: 99 })] } });
+    const without = card({ children: { available: true, total: 0, items: [] } });
+    expect(sec(buildNow(base({ card: withKids })), "stats")).toEqual(sec(buildNow(base({ card: without })), "stats"));
   });
 });
 

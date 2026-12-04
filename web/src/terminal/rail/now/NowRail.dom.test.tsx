@@ -110,6 +110,51 @@ describe("NowRail", () => {
     expect(screen.queryByTestId("now-sec-needs")).toBeNull();
   });
 
+  it("NOWSUB: the subagents line is a collapsed read-only disclosure; rows are text and opening fetches nothing", () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const kid = (i: number, over: Record<string, unknown> = {}) => ({
+      session_id: `kid-${i}`, display_name: `agent ${i}`, started_at: i, ended_at: i + 1, harness: "claude",
+      files_edited_count: 1, tool_calls: 4, error_count: 0, ...over,
+    });
+    cardMock.card = fullCard({
+      children: {
+        available: true,
+        total: 5,
+        items: [kid(1, { error_count: 2 }), kid(2, { ended_at: 0, display_name: "<img src=x onerror=alert(1)>" })],
+      },
+    });
+    render(<NowRail />, { wrapper: wrap(SID) });
+    const sum = screen.getByTestId("now-subagents");
+    expect(sum.textContent).toBe("Subagents: 5");
+    const details = sum.closest("details")!;
+    expect(details.open).toBe(false);
+    fireEvent.click(sum);
+    const rows = screen.getAllByTestId("now-subagent-row");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByTestId("now-subagent-errors").textContent).toBe("2 errors");
+    expect(rows[1].getAttribute("data-state")).toBe("no end recorded");
+    expect(rows[1].textContent).toContain("<img src=x onerror=alert(1)>");
+    expect(screen.getByTestId("now-subagent-list").querySelector("img, a, button")).toBeNull();
+    expect(screen.getByTestId("now-subagents-more").textContent).toBe("and 3 more (not listed)");
+    expect(fetchSpy).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("NOWSUB: total > 0 with no listed items still names the unlisted count", () => {
+    cardMock.card = fullCard({ children: { available: true, total: 3, items: [] } });
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(screen.getByTestId("now-subagents").textContent).toBe("Subagents: 3");
+    expect(screen.getByTestId("now-subagents-more").textContent).toContain("and 3 more (not listed)");
+  });
+
+  it("NOWSUB: no children renders no subagents line", () => {
+    cardMock.card = fullCard({ children: { available: true, total: 0, items: [] } });
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(screen.queryByTestId("now-subagents")).toBeNull();
+    expect(screen.queryByTestId("now-subagent-list")).toBeNull();
+  });
+
   it("Open in Board selects the board tab through the rail's selectTab seam; no seam, no button", () => {
     const selectTab = vi.fn();
     const seam = ({ children }: { children: ReactNode }) => (

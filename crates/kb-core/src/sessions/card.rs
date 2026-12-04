@@ -613,6 +613,9 @@ pub struct ChildRow {
     pub substance: Option<String>,
     pub files_edited_count: u32,
     pub tool_calls: u32,
+    /// Errors the child's own capture recorded (0 = none); surfaced, never
+    /// summed into the parent.
+    pub error_count: u32,
     /// V0047 lineage (surfaced, never scored): the tree root's session id
     /// (absent on the root's own rows), repeated per child for tree math.
     #[serde(skip_serializing_if = "Option::is_none")]
