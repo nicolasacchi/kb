@@ -330,9 +330,106 @@ pub(crate) async fn gate_read(
     Ok(())
 }
 
+/// Why [`gate_navigation`] refused. The share-target route maps every
+/// variant to one redirect reason, so nothing here names the tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NavRefusal {
+    Disabled,
+    Origin,
+    Token,
+}
+
+/// The pure core of [`gate_navigation`]: enabled, then an exact PRESENT
+/// Origin, then the caller class. No intent step.
+pub(crate) fn navigation_verdict(
+    enabled: bool,
+    headers: &HeaderMap,
+    origin_cfg: &OriginConfig,
+    source: IdentitySource,
+    refuse_token_callers: bool,
+) -> Result<(), NavRefusal> {
+    if !enabled {
+        return Err(NavRefusal::Disabled);
+    }
+    check_origin(headers, origin_cfg).map_err(|_| NavRefusal::Origin)?;
+    if !caller_class_admitted(source, refuse_token_callers) {
+        return Err(NavRefusal::Token);
+    }
+    Ok(())
+}
+
+/// The gate for a browser NAVIGATION that writes (the Web Share Target
+/// POST): [`gate`] minus the intent step, because a form navigation cannot
+/// carry `X-Kb-Intent`. What keeps CSRF out is the Origin step: a browser
+/// sends `Origin` on every cross-site form POST, so a foreign page is
+/// refused, and an absent Origin fails closed. Same exact-Origin rule as
+/// [`gate`] (no artifact-suffix arm, no `KB_DEV_ORIGIN_ANY`), no loopback
+/// bypass, token callers refused per `refuse_token_callers`.
+pub(crate) async fn gate_navigation(
+    state: &KbHandles,
+    headers: &HeaderMap,
+    identity: &Identity,
+) -> Result<(), NavRefusal> {
+    let terminal = state.config.read().await.terminal.clone();
+    navigation_verdict(
+        terminal.enabled(),
+        headers,
+        &state.origin,
+        identity.source,
+        terminal.refuse_token_callers(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_verdict_table_needs_no_intent() {
+        let cfg = cfg();
+        let same = headers(Some("http://h:1"), Some("h:1"));
+        let foreign = headers(Some("https://evil.example"), Some("h:1"));
+        let none = headers(None, Some("h:1"));
+        let ok = IdentitySource::Loopback;
+        assert_eq!(navigation_verdict(true, &same, &cfg, ok, true), Ok(()));
+        assert_eq!(
+            navigation_verdict(true, &same, &cfg, IdentitySource::Header, true),
+            Ok(())
+        );
+        assert_eq!(
+            navigation_verdict(false, &same, &cfg, ok, true),
+            Err(NavRefusal::Disabled)
+        );
+        // Disabled wins over every later refusal.
+        assert_eq!(
+            navigation_verdict(false, &none, &cfg, IdentitySource::Token, true),
+            Err(NavRefusal::Disabled)
+        );
+        assert_eq!(
+            navigation_verdict(true, &foreign, &cfg, ok, true),
+            Err(NavRefusal::Origin)
+        );
+        assert_eq!(
+            navigation_verdict(true, &none, &cfg, ok, true),
+            Err(NavRefusal::Origin)
+        );
+        for src in [IdentitySource::Token, IdentitySource::Legacy] {
+            assert_eq!(
+                navigation_verdict(true, &same, &cfg, src, true),
+                Err(NavRefusal::Token)
+            );
+            // The operator escape hatch admits them, as for `gate`.
+            assert_eq!(navigation_verdict(true, &same, &cfg, src, false), Ok(()));
+        }
+        // The artifact-suffix origin stays closed.
+        let art = headers(Some("http://x.artifacts.localhost"), Some("h:1"));
+        assert_eq!(
+            navigation_verdict(true, &art, &cfg, ok, true),
+            Err(NavRefusal::Origin)
+        );
+        // No intent header is consulted: every Ok above carried none.
+        assert!(!terminal_intent(&same));
+    }
 
     fn cfg() -> OriginConfig {
         OriginConfig {

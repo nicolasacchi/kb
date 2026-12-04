@@ -264,7 +264,7 @@ fn valid_name(name: &str) -> bool {
 
 /// A private spool file the streamed bytes are teed into for the kb keep.
 /// Removed on drop (success, error or a dropped request).
-struct SpoolGuard(std::path::PathBuf);
+pub(crate) struct SpoolGuard(std::path::PathBuf);
 
 impl Drop for SpoolGuard {
     fn drop(&mut self) {
@@ -272,9 +272,9 @@ impl Drop for SpoolGuard {
     }
 }
 
-struct Spool {
-    guard: SpoolGuard,
-    file: tokio::fs::File,
+pub(crate) struct Spool {
+    pub(crate) guard: SpoolGuard,
+    pub(crate) file: tokio::fs::File,
 }
 
 /// A spool file older than this is a leftover of a crashed process (a live
@@ -309,7 +309,7 @@ fn sweep_stale_spools(dir: &std::path::Path, older_than: std::time::Duration) ->
     removed
 }
 
-async fn open_spool(state: &Arc<KbHandles>) -> Option<Spool> {
+pub(crate) async fn open_spool(state: &Arc<KbHandles>) -> Option<Spool> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     static SWEPT: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
@@ -356,7 +356,7 @@ async fn open_spool(state: &Arc<KbHandles>) -> Option<Spool> {
 }
 
 /// The files corpus source root, when `[terminal.files] kb` names a loaded kb.
-async fn files_target(state: &Arc<KbHandles>) -> Option<std::path::PathBuf> {
+pub(crate) async fn files_target(state: &Arc<KbHandles>) -> Option<std::path::PathBuf> {
     let cfg = state.config.read().await;
     let name = cfg.terminal.files_kb()?;
     state
@@ -484,7 +484,7 @@ async fn relay_and_commit(
 }
 
 /// Store the spooled bytes into the files corpus. Never fails the upload.
-async fn keep_in_kb(
+pub(crate) async fn keep_in_kb(
     target: Option<std::path::PathBuf>,
     spool: Option<Spool>,
     id: &str,

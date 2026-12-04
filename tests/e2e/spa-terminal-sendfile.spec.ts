@@ -108,3 +108,110 @@ test.describe("SHAREFILES phone upload", () => {
     await expect(page.locator('[data-testid="send-upload"]')).toBeDisabled();
   });
 });
+
+// SHAREFILE — the OS share sheet POSTs a multipart form to /capture, the daemon
+// answers a 303 to /send-file?shared=..., and the page offers "Send to
+// terminal" over the existing kept path. The daemon side is stubbed with
+// synthetic ids and bytes (the Rust route tests pin the real redirect); the
+// form below is the same navigation POST the browser makes. Emulation only.
+test.describe("SHAREFILE share-target file", () => {
+  test("a shared pdf follows the 303 to the kept page and Send pastes the path", async ({ page }) => {
+    await installFakeTerminal(page, { total: 50, seedLines: 10 });
+    await identity(page, true);
+    const pdf = Buffer.from("%PDF-synthetic-share-bytes");
+    const captureBodies: string[] = [];
+    await page.route("**/capture", async (route) => {
+      const req = route.request();
+      expect(req.method()).toBe("POST");
+      expect(req.headers()["content-type"]).toContain("multipart/form-data");
+      captureBodies.push(req.postData() ?? "");
+      await route.fulfill({ status: 303, headers: { location: "/send-file?shared=ok&n=1&k=aa11" } });
+    });
+    await page.route("**/api/terms/files/kept*", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            {
+              id: "aa11",
+              name: "paper.pdf",
+              size: pdf.length,
+              kept_at: 1_700_000_000,
+              term_id: "share",
+              mime: "application/pdf",
+              sha256: "0".repeat(64),
+              stub_rel: "2026/12/share/paper.html",
+              indexed: true,
+            },
+          ],
+          next_cursor: null,
+          kb: "files",
+        }),
+      });
+    });
+    await page.route(`**/api/terms/${TERM_ID}/kept/aa11`, async (route) => {
+      await route.fulfill({ status: 200, contentType: "application/octet-stream", body: pdf });
+    });
+    const uploads: Array<{ url: string; intent: string | undefined; body: Buffer | null }> = [];
+    await page.route(`**/api/terms/${TERM_ID}/files?*`, async (route) => {
+      uploads.push({ url: route.request().url(), intent: route.request().headers()["x-kb-intent"], body: route.request().postDataBuffer() });
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(answer("paper.pdf")) });
+    });
+    const pastes: unknown[] = [];
+    await page.route(`**/api/terms/${TERM_ID}/paste`, async (route) => {
+      pastes.push(route.request().postDataJSON());
+      await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+    });
+
+    await page.goto(`${BASE}/`);
+    // The same navigation POST the share sheet makes: a multipart form to /capture.
+    await page.evaluate((bytes) => {
+      const form = document.createElement("form");
+      form.method = "POST";
+      form.action = "/capture";
+      form.enctype = "multipart/form-data";
+      const input = document.createElement("input");
+      input.type = "file";
+      input.name = "files";
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], "paper.pdf", { type: "application/pdf" }));
+      input.files = dt.files;
+      form.appendChild(input);
+      document.body.appendChild(form);
+      form.submit();
+    }, Array.from(pdf));
+
+    await expect(page.locator('[data-testid="share-state-shared"]')).toBeVisible();
+    expect(captureBodies).toHaveLength(1);
+    expect(captureBodies[0]).toContain('filename="paper.pdf"');
+    const row = page.locator('[data-testid="shared-row"]');
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText("paper.pdf");
+    await expect(row).toContainText("Kept in kb");
+    // The share params are gone from the URL once read.
+    await expect.poll(() => new URL(page.url()).search).toBe("");
+
+    await page.locator('[data-testid="shared-send"]').click();
+    await expect.poll(() => pastes.length).toBe(1);
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0].intent).toBe("terminal");
+    expect(uploads[0].url).toContain("name=paper.pdf");
+    expect(uploads[0].url).not.toContain("index=1");
+    expect(uploads[0].body?.equals(pdf)).toBe(true);
+    expect(Object.keys(pastes[0] as Record<string, unknown>)).toEqual(["text"]);
+    expect(pastes[0]).toEqual({ text: "/run/synthetic/up/paper.pdf" });
+  });
+
+  test("not configured: the page says why the file was not kept", async ({ page }) => {
+    await installFakeTerminal(page, { total: 50, seedLines: 10 });
+    await identity(page, true);
+    await page.goto(`${BASE}/send-file?shared=refused&reason=not-configured`);
+    const card = page.locator('[data-testid="share-state-not-kept"]');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("no files corpus");
+    await expect(page.locator('[data-testid="shared-send"]')).toHaveCount(0);
+    await expect.poll(() => new URL(page.url()).search).toBe("");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+});
