@@ -1210,7 +1210,6 @@ export async function fetchLiveDelta(
 }
 
 // ---- CVDATA: Conversation-view turn windows (appended region) ----
-import type { Turn } from "./generated/Turn";
 
 export interface SessionTurns {
   turns: Turn[];
