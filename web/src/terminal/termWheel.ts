@@ -1,0 +1,169 @@
+// SCROLLPIN - wheel / drag routing for the terminal column.
+//
+// xterm scrolls its own buffer only while the pointer is over its element, and
+// the page behind a terminal is pinned (terminalScrollLock). So a wheel over the
+// column's chrome (bars, status line, gaps) would do nothing: this module routes
+// it to the active terminal's `scrollLines`, with the same carried-remainder
+// idea as the phone scroller. Everything decidable without a real terminal is
+// pure here; `registerWheelPanel` is the one DOM seam.
+
+import { accumulateLines } from "./phone/scrollerCore";
+
+export interface WheelTerm {
+  readonly rows: number;
+  readonly element?: HTMLElement | undefined;
+  scrollLines(n: number): void;
+}
+
+const DOM_DELTA_LINE = 1;
+const DOM_DELTA_PAGE = 2;
+/** Used until the first measured cell height (a glyph row at the default font). */
+export const FALLBACK_CELL_PX = 16;
+
+/**
+ * Whole lines for one wheel event; the fractional remainder is carried. Pixel
+ * (0), line (1) and page (2) delta modes are handled; one event never moves
+ * more than a screenful, so an inertial burst cannot fling past the buffer.
+ */
+export function routeWheel(
+  deltaY: number,
+  deltaMode: number,
+  rows: number,
+  cellPx: number,
+  remainder: number,
+): { lines: number; remainder: number } {
+  if (!Number.isFinite(deltaY) || deltaY === 0) return { lines: 0, remainder };
+  // A direction flip drops the old remainder (it would eat the first line back).
+  const carry = remainder !== 0 && Math.sign(remainder) !== Math.sign(deltaY) ? 0 : remainder;
+  const cap = Math.max(1, Math.trunc(rows) || 1);
+  let lines: number;
+  let next: number;
+  if (deltaMode === DOM_DELTA_PAGE) {
+    lines = Math.trunc(deltaY * cap);
+    next = 0;
+  } else if (deltaMode === DOM_DELTA_LINE) {
+    const total = carry + deltaY;
+    lines = Math.trunc(total);
+    next = total - lines;
+  } else {
+    const px = cellPx > 0 ? cellPx : FALLBACK_CELL_PX;
+    const r = accumulateLines(carry, deltaY, px);
+    lines = r.lines;
+    next = r.acc;
+  }
+  if (lines > cap) lines = cap;
+  if (lines < -cap) lines = -cap;
+  return { lines, remainder: next };
+}
+
+/** Regions that own their own scrolling or typing: never hijacked. */
+const OWN_SELECTOR = [
+  "[role=dialog]",
+  "[role=menu]",
+  "[role=listbox]",
+  "[data-kb-wheel-own]",
+  ".kb-termshell__rail",
+  ".kb-termshell__panel",
+  ".kb-termshell__sheet",
+  ".kb-term__findbar",
+  ".kb-term-read__scroll",
+  "input",
+  "textarea",
+  "select",
+].join(",");
+
+/**
+ * True when `target` (or an ancestor below `boundary`) keeps its own scroll:
+ * a named own-region, or computed overflow that actually has overflowing
+ * content. `axis` "y" is for wheels; touch also honours sideways scrollers.
+ */
+export function isOptOut(target: Element | null, boundary: Element, axis: "y" | "both" = "y"): boolean {
+  for (let el: Element | null = target; el && el !== boundary; el = el.parentElement) {
+    if (el.matches(OWN_SELECTOR)) return true;
+    const cs = getComputedStyle(el);
+    if (/(auto|scroll)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight) return true;
+    if (axis === "both" && /(auto|scroll)/.test(cs.overflowX) && el.scrollWidth > el.clientWidth) return true;
+  }
+  return false;
+}
+
+/** Row height in CSS px from the rendered screen, else the fallback. */
+export function cellPxOf(term: WheelTerm): number {
+  const screen = term.element?.querySelector(".xterm-screen");
+  const h = screen ? screen.getBoundingClientRect().height : 0;
+  return term.rows > 0 && h > 0 ? h / term.rows : FALLBACK_CELL_PX;
+}
+
+export interface WheelPanel {
+  /** The panel element (`.kb-term`). */
+  el: HTMLElement;
+  /** The wider scope whose wheel events this panel may take (the shell). */
+  scope: HTMLElement;
+  term(): WheelTerm | null;
+  /** Carried fractional line. */
+  remainder: number;
+}
+
+/** The panel under the pointer, else the focused one, else the only one. */
+export function pickPanel(
+  panels: readonly WheelPanel[],
+  target: Element,
+  x: number,
+  y: number,
+  active: Element | null,
+): WheelPanel | null {
+  const inScope = panels.filter((p) => p.scope.contains(target));
+  if (inScope.length === 0) return null;
+  const under = inScope.find((p) => p.el.contains(target));
+  if (under) return under;
+  const at = inScope.find((p) => {
+    const r = p.el.getBoundingClientRect();
+    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  });
+  if (at) return at;
+  const focused = active ? inScope.find((p) => p.el.contains(active)) : undefined;
+  return focused ?? inScope[0] ?? null;
+}
+
+const registry: WheelPanel[] = [];
+
+/** Document-level, capture phase, non-passive (it must be able to preventDefault). */
+export function onDocumentWheel(e: WheelEvent): void {
+  if (e.defaultPrevented || e.ctrlKey || e.deltaY === 0) return;
+  const target = e.target instanceof Element ? e.target : null;
+  if (!target) return;
+  const panel = pickPanel(registry, target, e.clientX, e.clientY, document.activeElement);
+  if (!panel) return;
+  const term = panel.term();
+  if (!term) return;
+  // xterm's own handler owns events over its element.
+  if (term.element?.contains(target)) return;
+  if (isOptOut(target, panel.scope)) return;
+  const r = routeWheel(e.deltaY, e.deltaMode, term.rows, cellPxOf(term), panel.remainder);
+  panel.remainder = r.remainder;
+  if (r.lines !== 0) term.scrollLines(r.lines);
+  e.preventDefault();
+}
+
+/** Register a panel; the document listener lives while any panel does. */
+export function registerWheelPanel(p: Omit<WheelPanel, "remainder">): () => void {
+  const panel: WheelPanel = { ...p, remainder: 0 };
+  if (registry.length === 0) document.addEventListener("wheel", onDocumentWheel, { capture: true, passive: false });
+  registry.push(panel);
+  return () => {
+    const i = registry.indexOf(panel);
+    if (i >= 0) registry.splice(i, 1);
+    if (registry.length === 0) document.removeEventListener("wheel", onDocumentWheel, { capture: true });
+  };
+}
+
+/**
+ * Phone: should a `touchmove` that began at `start` be cancelled? Yes when it
+ * began outside the terminal viewport (which has its own scroller) and outside
+ * every own-scroll region, so chrome drags never rubber-band the page.
+ */
+export function shouldBlockTouch(start: Element | null, root: Element): boolean {
+  if (!start) return false;
+  if (start.closest("[data-kb-term-viewport]")) return false;
+  return !isOptOut(start, root, "both");
+}

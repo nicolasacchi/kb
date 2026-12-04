@@ -484,3 +484,13 @@
   position: relative;
   flex: none;
 }
+
+/* SCROLLPIN - the dock stays pinned: a vertical drag on it does not pan the
+ * page (its own sideways rows and the multi-line input still scroll). */
+.kb-drive {
+  touch-action: pan-x;
+}
+
+.kb-drive__input {
+  overscroll-behavior: contain;
+}

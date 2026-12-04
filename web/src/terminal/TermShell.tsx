@@ -34,7 +34,9 @@ import { NeedsYouBanner } from "./needs/NeedsYouBanner";
 import { requestPendingJump } from "./needs/pendingJump";
 import { useNeedsTop } from "./needs/useNeedsTop";
 import "./rail/registerTabs";
+import { useTerminalScrollLock } from "./useScrollPin";
 import "./termShell.css";
+import "./scrollpin.css";
 import "./phone/sheetTouch.css";
 
 export interface TermShellProps {
@@ -280,6 +282,10 @@ export function TermShell(props: TermShellProps): ReactElement {
   // CloseWatcher / platform close request: no history entry, no listener while collapsed.
   useCloseRequest(phone && sheetOpen, collapseSheet);
 
+  // SCROLLPIN: the page behind a terminal never scrolls while the shell is mounted.
+  const shellRef = useRef<HTMLElement | null>(null);
+  useTerminalScrollLock(shellRef);
+
   const rootProps = {
     className: "kb-termshell",
     "aria-label": "Terminal workspace",
@@ -294,7 +300,7 @@ export function TermShell(props: TermShellProps): ReactElement {
   // remounts the panel (one socket survives a rotation).
   return (
     <TermRailContext.Provider value={railCtx}>
-      <section {...rootProps} data-rail={phone ? undefined : open ? "open" : "closed"}>
+      <section ref={shellRef} {...rootProps} data-rail={phone ? undefined : open ? "open" : "closed"}>
         <div className="kb-termshell__bar">
           <div className="kb-termshell__head">{props.header}</div>
           {phone ? null : (

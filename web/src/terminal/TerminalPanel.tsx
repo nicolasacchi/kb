@@ -31,6 +31,7 @@
 // later grows (no mid-session addon load).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useWheelRouting } from "./useScrollPin";
 import { useQueryClient } from "@tanstack/react-query";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { usePhonePanel } from "../hooks/useIsMobile";
@@ -154,6 +155,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
   // whether the terminal has focus, whether the view is scrolled up, and the
   // refit the full-screen change asks for.
   const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
+  // SCROLLPIN: a wheel over the panel's chrome scrolls the terminal (xterm owns its own element).
+  const getWheelTerm = useCallback(() => termRef.current, []);
+  useWheelRouting(panelEl, getWheelTerm);
   const [focused, setFocused] = useState(false);
   const [behind, setBehind] = useState(false);
   const fullRef = useRef(false);
