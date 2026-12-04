@@ -237,6 +237,8 @@ struct RunnerLog {
     /// precedence function against `owner`, and `grid` reports it.
     stateful: bool,
     owner: Option<String>,
+    /// Opt-in: hold the FIRST take_size reply until this flag is set (bounded).
+    first_take_gate: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 struct FakeRunner {
@@ -337,6 +339,12 @@ impl FakeRunner {
         }
         self
     }
+    /// Hold the first take_size reply until the returned flag is set.
+    fn with_first_take_gate(self) -> (FakeRunner, Arc<std::sync::atomic::AtomicBool>) {
+        let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.log.lock().unwrap().first_take_gate = Some(gate.clone());
+        (self, gate)
+    }
     /// Set the owner as the web (or its release) would.
     fn set_owner(&self, owner: Option<&str>) {
         self.log.lock().unwrap().owner = owner.map(str::to_string);
@@ -425,6 +433,15 @@ fn handle_runner_conn(
                     .unwrap()
                     .take_attempts
                     .push((cols, rows, owner.clone(), force));
+                let gate = log.lock().unwrap().first_take_gate.take();
+                if let Some(gate) = gate {
+                    let t0 = std::time::Instant::now();
+                    while !gate.load(std::sync::atomic::Ordering::SeqCst)
+                        && t0.elapsed() < Duration::from_secs(20)
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
                 let mut f = take_failures.lock().unwrap();
                 let stateful = log.lock().unwrap().stateful;
                 if stateful {
@@ -1322,6 +1339,24 @@ fn setup_rig_owned(owner: Option<&str>, script: TapScript) -> Rig {
         tap,
         sock_str,
     }
+}
+
+fn setup_rig_gated(script: TapScript) -> (Rig, Arc<std::sync::atomic::AtomicBool>) {
+    let dir = TempDir::new();
+    assert_eq!(script.session, "abcd1234");
+    std::fs::create_dir_all(dir.file("s/abcd1234")).expect("mkdir session dir");
+    let (runner, gate) = FakeRunner::start(&dir, session_list(), 0).with_first_take_gate();
+    let tap = FakeTap::start(&dir, script);
+    let sock_str = runner.sock.to_string_lossy().into_owned();
+    (
+        Rig {
+            _dir: dir,
+            runner,
+            tap,
+            sock_str,
+        },
+        gate,
+    )
 }
 
 fn count_of(out: &[u8], needle: &str) -> usize {
@@ -2316,6 +2351,51 @@ fn a_refused_window_size_take_keeps_watching_and_takes_nothing_more() {
         rig.runner.recorded_take_attempts().len(),
         2,
         "no further attempt after the refusal"
+    );
+}
+
+#[test]
+fn a_resize_during_the_initial_take_is_applied_after_it() {
+    if !term_int_gate() {
+        return;
+    }
+    // The first take_size reply is held, so the attach is provably inside the
+    // initial take round trip. A resize delivered now used to hit the default
+    // SIGWINCH disposition (the handler did not exist yet) and was lost: the
+    // grid kept the stale size. With the handler installed first, the queued
+    // signal produces one debounced take at the new size.
+    let mut script = t4_script();
+    script.exit_delay_ms = 3_000;
+    let (rig, gate) = setup_rig_gated(script);
+    let mut proc = spawn_bin(
+        &["attach", "abcd1234", "--runner-sock", &rig.sock_str],
+        201,
+        48,
+    );
+    wait_until(
+        "the initial take to reach the runner (reply held)",
+        STATE_WAIT,
+        || rig.runner.recorded_take_attempts().len() == 1,
+        || rig_dump(&rig, &proc.0),
+    );
+    resize_pty(&proc.0, 100, 24);
+    gate.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait_until(
+        "the resize to be applied with a second take",
+        STATE_WAIT,
+        || rig.runner.recorded_takes().len() >= 2,
+        || rig_dump(&rig, &proc.0),
+    );
+    let takes = rig.runner.recorded_takes();
+    assert_eq!((takes[0].0, takes[0].1), (201, 48));
+    assert_eq!((takes[1].0, takes[1].1), (100, 24));
+    assert!(!takes[1].3, "the window-size take is never forced");
+    let (code, _out) = proc.0.wait_for_exit(Duration::from_secs(25));
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        rig.runner.recorded_take_attempts().len(),
+        2,
+        "the queued signal and the post-take re-check collapse into one take"
     );
 }
 
