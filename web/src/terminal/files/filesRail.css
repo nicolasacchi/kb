@@ -268,3 +268,21 @@ a.kb-filesrail__btn {
     min-height: var(--touch-min);
   }
 }
+
+/* FILELINK - the "Add link or text" form: one column, tokens only. */
+.kb-filesrail__textarea {
+  flex: none;
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: inherit;
+}
+[data-testid="files-addtext"] input[type="text"] {
+  width: 100%;
+  box-sizing: border-box;
+}
+@media (pointer: coarse) {
+  [data-testid="files-addtext"] .kb-filesrail__btn {
+    min-height: var(--touch-min);
+  }
+}
