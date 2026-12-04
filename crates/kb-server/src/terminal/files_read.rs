@@ -660,8 +660,10 @@ const KEPT_LIST_DEFAULT: usize = 50;
 const KEPT_LIST_MAX: usize = 200;
 /// The most `upload` rows the list ever walks (newest first). More rows than
 /// this and the answer says `truncated`; the SPA mirrors the number in its
-/// caption. The storage scan itself (`list_docs`) still reads the whole
-/// corpus: only the per-stub file reads are bounded.
+/// caption. The storage read pushes the `upload` category filter into lance
+/// and projects five columns (`list_docs_by_category`), but lance cannot
+/// order-and-limit in the scan, so every `upload` row is still read and
+/// sorted here: the cap bounds the per-stub file reads, not that read.
 pub const KEPT_ROWS_CAP: usize = 1000;
 
 // One kept file, read from its stub artifact's own `<meta>` head. No blob
@@ -857,7 +859,7 @@ pub async fn kept_list(
             "no files corpus is configured ([terminal.files] kb)".to_string(),
         ));
     };
-    let Ok(docs) = ctx.storage.list_docs(u32::MAX).await else {
+    let Ok(docs) = ctx.storage.list_docs_by_category("upload", u32::MAX).await else {
         return no_store(crate::terminal::gate::Problem::response(
             ERR_TERMINAL_KEPT_LIST_FAILED,
             StatusCode::INTERNAL_SERVER_ERROR,
