@@ -1608,6 +1608,27 @@ the environment of `kb-termd`, which under systemd is the user manager's: a
 minimal `PATH` and no `KB_SESSIONS_DIR`. Put both in a user-unit drop-in (see
 `docs/kb-term-install.md`); the `runner_env_*` checks verify it took effect.
 
+### Doctor rows for Files
+
+`kb doctor --hooks` (the kb CLI, not `kb-term doctor`) ends with three rows for
+the Files tier. They read what the daemon reports on `GET /api/identity` (a
+`terminal` block: `enabled`, and the files corpus name plus its `federated`
+flag, never a path, count or file name) and `GET /api/kbs`, and ask the local
+`kb-termd` binary what it answers. They call no terminal route and never open
+`runner.sock`, so a bearer or loopback caller can run them. `--strict` exits 1
+on a WARN; a SKIP never does; `--json` carries the same rows.
+
+| row | result | what to do |
+|---|---|---|
+| `term-enabled` | PASS when `[terminal] enabled = true`; SKIP when disabled, when the daemon is unreachable, or when it predates the `terminal` identity block | enable the terminal in `kb.toml` and restart, or upgrade the daemon |
+| `term-files-kb` | PASS when `[terminal.files] kb` names a loaded kb; SKIP when unset (uploads stay session-local and Keep is refused); WARN when the name is not among the daemon's kbs | add a `[kb.<name>]` source (a writable mount) or correct `[terminal.files] kb`, then restart the daemon |
+| `term-runner` | PASS when `kb-termd --ops` lists `fs_diff` and `fs_recent`; SKIP when no `kb-termd` is on `PATH`; WARN `too old for Recent/Changes` or `too old for Recent` when an op is missing, or when the runner predates `--ops` (a release before `--ops` cannot confirm `fs_recent`) | install the release archive and restart `kb-termd` (restart the runner only, never the `kb-term@*` holders) |
+
+The Files tab shows the matching caption (`terminal-runner-too-old`) on an old
+runner, so the WARN and the tab agree. The row inspects the `kb-termd` found on
+the CLI's own `PATH`, which can differ from the one the unit runs; check
+`systemctl --user cat kb-termd.service` if they disagree.
+
 ## Known limits and unverified
 
 - **Seed fidelity.** The state-restore tail is verified at the level of the
