@@ -1536,6 +1536,13 @@ pub enum StorageMsg {
         limit: u32,
         reply: oneshot::Sender<Result<Vec<DocSummary>>>,
     },
+    /// KEPTPERF — the newest `cap` rows of one `kb_category` (bounded
+    /// top-K). A read: does NOT bump the index generation.
+    ListNewestByCategory {
+        category: String,
+        cap: usize,
+        reply: oneshot::Sender<Result<crate::storage::lance::NewestRows>>,
+    },
     /// S5 admin — wipe the history table. Returns rows deleted.
     HistoryPurge {
         reply: oneshot::Sender<Result<usize>>,
@@ -1619,6 +1626,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::ListDocs { .. }
             | StorageMsg::ListNotes { .. }
             | StorageMsg::ListDocsByCategory { .. }
+            | StorageMsg::ListNewestByCategory { .. }
             | StorageMsg::ListSupersedeTargets { .. }
             | StorageMsg::ListContentHashes { .. }
             | StorageMsg::ListFirstSeenSeedRows { .. }
@@ -3778,6 +3786,14 @@ impl StorageActor {
                 // Read-only — no bump_generation.
                 let _ = reply.send(self.storage.list_docs_by_category(&category, limit).await);
             }
+            StorageMsg::ListNewestByCategory {
+                category,
+                cap,
+                reply,
+            } => {
+                // Read-only — no bump_generation.
+                let _ = reply.send(self.storage.list_newest_by_category(&category, cap).await);
+            }
             StorageMsg::SessionsGet { session_id, reply } => {
                 let _ = reply.send(self.db.sessions_get(&session_id));
             }
@@ -4426,6 +4442,23 @@ impl StorageHandle {
         self.send_and_await(|reply| StorageMsg::ListDocsByCategory {
             category,
             limit,
+            reply,
+        })
+        .await
+    }
+
+    /// KEPTPERF — the newest `cap` rows of one `kb_category` as
+    /// `(mtime_unix, id, path)` (mtime descending, id ascending) plus whether
+    /// more matched. Read-only; does not bump the index generation.
+    pub async fn list_newest_by_category(
+        &self,
+        category: &str,
+        cap: usize,
+    ) -> Result<crate::storage::lance::NewestRows> {
+        let category = category.to_string();
+        self.send_and_await(|reply| StorageMsg::ListNewestByCategory {
+            category,
+            cap,
             reply,
         })
         .await
@@ -6490,6 +6523,45 @@ mod tests {
                     .is_empty(),
                 "{evil:?} must match nothing"
             );
+        }
+    }
+
+    /// KEPTPERF — the bounded top-K read equals the old materialise, sort,
+    /// truncate path element for element, on a fixture with more rows than the
+    /// cap, many equal mtimes and ids that do not sort in insert order.
+    #[tokio::test]
+    async fn list_newest_by_category_matches_sort_then_truncate_with_ties() {
+        let (h, _tmp) = handle().await;
+        for i in 0..20i64 {
+            let mut d =
+                Doc::placeholder(format!("u{:02}", (i * 7) % 20), format!("/tmp/u{i}.html"));
+            d.kb_category = Some("upload".into());
+            d.mtime_unix = 1_700_000_000 + (i % 4);
+            h.upsert_doc(d).await.unwrap();
+        }
+        let mut other = Doc::placeholder("zz", "/tmp/zz.html");
+        other.kb_category = Some("note".into());
+        other.mtime_unix = 1_800_000_000;
+        h.upsert_doc(other).await.unwrap();
+        let mut old: Vec<(i64, String, String)> = h
+            .list_docs_by_category("upload", u32::MAX)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.mtime_unix.unwrap_or(0), d.id, d.path))
+            .collect();
+        old.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        assert_eq!(old.len(), 20);
+        for cap in [7usize, 19, 20, 21, 1, 0] {
+            let got = h.list_newest_by_category("upload", cap).await.unwrap();
+            let mut want = old.clone();
+            want.truncate(cap);
+            assert_eq!(got.rows, want, "cap {cap}");
+            assert_eq!(got.truncated, old.len() > cap, "cap {cap}");
+        }
+        for evil in ["upload' OR '1'='1", "x'", "' OR 1=1 --", "up'load", "note2"] {
+            let got = h.list_newest_by_category(evil, 5).await.unwrap();
+            assert!(got.rows.is_empty() && !got.truncated, "{evil:?}");
         }
     }
 

@@ -1286,6 +1286,85 @@ async fn more_kept_rows_than_the_cap_are_cut_oldest_first_and_flagged_truncated(
     assert_eq!(page["truncated"], true);
 }
 
+// KEPTPERF: stubs share mtimes across the cap boundary (groups of four, the
+// cut falls inside the oldest group). The bounded selection must keep exactly
+// the cap, in (mtime desc, id asc) order, with no row lost or repeated across
+// cursor pages, and drop only the tied rows with the largest ids.
+#[tokio::test]
+async fn ties_in_mtime_across_the_cap_boundary_keep_the_old_order_and_the_exact_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let cap = kb_server::terminal::files_read::KEPT_ROWS_CAP;
+    let total = cap + 2;
+    let st = boot_with(&fake.socket, true, |root, _| {
+        for i in 0..total as i64 {
+            write_stub(
+                root,
+                &format!("u/t{i:04}.html"),
+                "upload",
+                &format!("t{i:04}.txt"),
+                "1",
+                "abcd1234",
+                false,
+                1_700_000_000 + i / 4,
+            );
+        }
+    })
+    .await;
+    let addr = st.addr;
+    let first: serde_json::Value = common::poll_until("the cap reached", || async move {
+        let v: serde_json::Value = list_req(addr, "?limit=200")
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        (v["truncated"] == true).then_some(v)
+    })
+    .await;
+    let mut rows: Vec<(i64, String, String)> = Vec::new();
+    let mut page = first;
+    loop {
+        assert_eq!(page["truncated"], true, "truncated rides every page");
+        for i in page["items"].as_array().unwrap() {
+            rows.push((
+                i["kept_at"].as_i64().unwrap(),
+                i["id"].as_str().unwrap().to_string(),
+                i["name"].as_str().unwrap().to_string(),
+            ));
+        }
+        let Some(c) = page["next_cursor"].as_str() else {
+            break;
+        };
+        page = list_req(st.addr, &format!("?limit=200&cursor={c}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    }
+    assert_eq!(rows.len(), cap, "exactly the cap, none lost or repeated");
+    let mut want = rows.clone();
+    want.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    assert_eq!(rows, want, "mtime desc, id asc across every page");
+    let mut ids: Vec<&str> = rows.iter().map(|r| r.1.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), cap, "no repeated row across pages");
+    // The oldest tie group (t0000..t0003) lost exactly its two largest ids.
+    let oldest: Vec<&(i64, String, String)> =
+        rows.iter().filter(|r| r.0 == 1_700_000_000).collect();
+    assert_eq!(oldest.len(), 2, "the cut falls inside the oldest tie group");
+    assert!(
+        oldest
+            .iter()
+            .all(|r| ["t0000.txt", "t0001.txt", "t0002.txt", "t0003.txt"].contains(&r.2.as_str())),
+        "only the oldest group is cut"
+    );
+}
+
 fn hex_cursor(mtime: i64, id: &str) -> String {
     format!("{mtime}:{id}")
         .bytes()

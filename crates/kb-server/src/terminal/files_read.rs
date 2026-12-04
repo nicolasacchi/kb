@@ -660,10 +660,11 @@ const KEPT_LIST_DEFAULT: usize = 50;
 const KEPT_LIST_MAX: usize = 200;
 /// The most `upload` rows the list ever walks (newest first). More rows than
 /// this and the answer says `truncated`; the SPA mirrors the number in its
-/// caption. The storage read pushes the `upload` category filter into lance
-/// and projects five columns (`list_docs_by_category`), but lance cannot
-/// order-and-limit in the scan, so every `upload` row is still read and
-/// sorted here: the cap bounds the per-stub file reads, not that read.
+/// caption. The storage read (`list_newest_by_category`) pushes the `upload`
+/// category filter into lance, projects three columns and keeps a bounded
+/// heap of `KEPT_ROWS_CAP + 1` rows. Lance cannot order-and-limit in the
+/// scan, so every `upload` row is still visited, but only that heap is ever
+/// held: the bound is memory and allocation, not scan I/O.
 pub const KEPT_ROWS_CAP: usize = 1000;
 
 // One kept file, read from its stub artifact's own `<meta>` head. No blob
@@ -700,14 +701,6 @@ pub struct KeptFilesAnswer {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
     pub truncated: bool,
-}
-
-/// Keep only the first `cap` rows (callers pass them newest first). True when
-/// rows were dropped.
-fn cap_rows<T>(rows: &mut Vec<T>, cap: usize) -> bool {
-    let over = rows.len() > cap;
-    rows.truncate(cap);
-    over
 }
 
 #[derive(Debug, Deserialize)]
@@ -859,7 +852,11 @@ pub async fn kept_list(
             "no files corpus is configured ([terminal.files] kb)".to_string(),
         ));
     };
-    let Ok(docs) = ctx.storage.list_docs_by_category("upload", u32::MAX).await else {
+    let Ok(newest) = ctx
+        .storage
+        .list_newest_by_category("upload", KEPT_ROWS_CAP)
+        .await
+    else {
         return no_store(crate::terminal::gate::Problem::response(
             ERR_TERMINAL_KEPT_LIST_FAILED,
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -867,16 +864,11 @@ pub async fn kept_list(
             "the files corpus could not be listed".to_string(),
         ));
     };
-    // Newest first; equal mtimes break on the id so a cursor is total.
-    let mut rows: Vec<(i64, String, String)> = docs
-        .into_iter()
-        .filter(|d| d.kb_category.as_deref() == Some("upload"))
-        .map(|d| (d.mtime_unix.unwrap_or(0), d.id, d.path))
-        .collect();
-    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    // Bound the per-stub work: only the newest KEPT_ROWS_CAP rows are ever
-    // walked, on every page, so a cursor into the cut-off region is empty.
-    let truncated = cap_rows(&mut rows, KEPT_ROWS_CAP);
+    // Newest first; equal mtimes break on the id so a cursor is total. The
+    // cap applies before the cursor, on every page, so a cursor into the
+    // cut-off region is an empty page that still says `truncated`.
+    let truncated = newest.truncated;
+    let mut rows = newest.rows;
     if let Some((cm, cid)) = after {
         rows.retain(|(m, id, _)| *m < cm || (*m == cm && id.as_str() > cid.as_str()));
     }
@@ -1111,17 +1103,6 @@ mod tests {
         assert_eq!(sibling_blob_name(&mixed, "aa"), Some("aa.txt.kbblob"));
         // A longer stem sharing the prefix is not this stem's blob.
         assert_eq!(sibling_blob_name(&names(&["aab.txt.kbblob"]), "aa"), None);
-    }
-
-    #[test]
-    fn cap_rows_keeps_the_head_and_reports_only_a_real_overflow() {
-        let mut v: Vec<u32> = (0..5).collect();
-        assert!(!cap_rows(&mut v, 5), "exactly the cap is not truncated");
-        assert_eq!(v.len(), 5);
-        assert!(cap_rows(&mut v, 3));
-        assert_eq!(v, vec![0, 1, 2]);
-        let mut empty: Vec<u32> = Vec::new();
-        assert!(!cap_rows(&mut empty, 3));
     }
 
     #[test]
