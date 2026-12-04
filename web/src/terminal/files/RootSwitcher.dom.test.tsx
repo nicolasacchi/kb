@@ -41,7 +41,7 @@ function mount() {
   return { ...r, qc };
 }
 
-const lsUrls = (): string[] => fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/ls?"));
+const lsUrls = (): string[] => fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/ls?") && !u.includes("recent=1"));
 
 beforeEach(() => {
   routes = (root) => json(200, listing(root, [ent("a.txt")], null));
