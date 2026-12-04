@@ -756,8 +756,8 @@ describe("wheel and geometry", () => {
     act(() => void q(".xterm-screen")!.dispatchEvent(ev));
     expect(ev.defaultPrevented).toBe(true);
     expect(reachedXterm).not.toHaveBeenCalled();
-    // jsdom has no layout, so the scroller cannot move; the forward is proven by the prevent + stop above.
-    expect(scroller.scrollTop).toBe(before);
+    // The strip's delta lands on the view's scroller (jsdom keeps the assigned offset).
+    expect(scroller.scrollTop).toBe(before + 40);
   });
 
   it("while closed the wheel is left alone", async () => {

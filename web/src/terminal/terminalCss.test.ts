@@ -125,7 +125,8 @@ describe("CVVIEW conversation view css contract", () => {
   });
 
   it("the panel adds no CSS transform or size to the xterm host for the view", () => {
-    expect(view).not.toMatch(/\.kb-term__view/);
-    expect(view).not.toMatch(/\.xterm/);
+    const rules = view.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(rules).not.toMatch(/\.kb-term__view/);
+    expect(rules).not.toMatch(/\.xterm/);
   });
 });
