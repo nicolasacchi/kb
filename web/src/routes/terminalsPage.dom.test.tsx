@@ -546,6 +546,27 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(ended.querySelector("summary")?.textContent).toContain("Ended (3)");
   });
 
+  it("Clear ended is not nested inside the summary and does not toggle the group", async () => {
+    m.terms = endedFixture();
+    confirmMock.mockResolvedValue(false);
+    mount();
+    const ended = screen.getByTestId("hub-ended") as HTMLDetailsElement;
+    const summary = ended.querySelector("summary") as HTMLElement;
+    const clear = screen.getByTestId("hub-clear-ended");
+    expect(summary.querySelector("button")).toBeNull();
+    expect(clear.closest("summary")).toBeNull();
+    expect(ended.contains(clear)).toBe(false);
+    expect(summary.textContent).toContain("Ended (3)");
+    expect(summary.textContent).not.toContain("Clear ended");
+    fireEvent.click(clear);
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
+    expect(ended.open).toBe(false);
+    // The summary toggles the group (jsdom does not run the default action) and never asks.
+    ended.open = true;
+    fireEvent.click(summary);
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+  });
+
   it("Ended rows and the group's open state persist after a refetch", () => {
     m.terms = endedFixture();
     const qc = new QueryClient();
@@ -584,7 +605,7 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "Remove 3 ended terminals" });
     expect(kills().sort()).toEqual(["/api/terms/dead1/kill", "/api/terms/dead2/kill", "/api/terms/gone1/kill"]);
     await waitFor(() => expect(ok).toHaveBeenCalledWith("Removed 3 of 3"));
-    // the click on the summary button did not toggle the group
+    // the click on the button did not toggle the group
     expect((screen.getByTestId("hub-ended") as HTMLDetailsElement).open).toBe(false);
   });
 
