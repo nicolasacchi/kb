@@ -256,6 +256,13 @@ pub struct TerminalFilesSection {
     /// host's file system.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browse_roots: Vec<PathBuf>,
+
+    /// FILESIDX — when true the files corpus joins `scope=all` search and
+    /// the context pack like any other corpus. Default false: it is left
+    /// out (R0-style) unless a request names the kb. `scope=one` on the
+    /// kb is unaffected either way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub federated: bool,
 }
 
 /// Most `[terminal.files] browse_roots` entries.
@@ -355,6 +362,12 @@ impl TerminalSection {
             .and_then(|f| f.kb.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty())
+    }
+
+    /// FILESIDX: whether the files corpus is federated into `scope=all`
+    /// reads (`[terminal.files] federated`, default false).
+    pub fn files_kb_federated(&self) -> bool {
+        self.files.as_ref().is_some_and(|f| f.federated)
     }
 
     /// Default socket of the `kb-termd` runner (the inner unix socket
@@ -5272,6 +5285,24 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(empty_table.files_kb(), None);
+    }
+
+    #[test]
+    fn terminal_files_federated_defaults_off_and_roundtrips() {
+        let c: KbConfig = toml::from_str("[terminal.files]\nkb = \"files\"\n").unwrap();
+        assert!(!c.terminal.files_kb_federated());
+        assert!(!TerminalSection::default().files_kb_federated());
+        let text = toml::to_string(&c.terminal).unwrap();
+        assert!(
+            !text.contains("federated"),
+            "unset must not serialize: {text}"
+        );
+        let on: KbConfig =
+            toml::from_str("[terminal.files]\nkb = \"files\"\nfederated = true\n").unwrap();
+        assert!(on.terminal.files_kb_federated());
+        let back: TerminalSection =
+            toml::from_str(&toml::to_string(&on.terminal).unwrap()).unwrap();
+        assert!(back.files_kb_federated());
     }
 
     #[test]

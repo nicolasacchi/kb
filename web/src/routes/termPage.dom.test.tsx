@@ -19,7 +19,10 @@ vi.mock("../components/ConfirmProvider", () => ({
   useConfirm: () => async () => true,
   useConfirmOptional: () => async () => true,
 }));
-vi.mock("../terminal/TerminalPanel.lazy", () => ({
+const shownEnded = vi.hoisted(() => ({ on: false }));
+vi.mock("../terminal/TerminalPanel.lazy", async () => {
+  const { TermStateOverlay } = await import("../terminal/TermStateOverlay");
+  return {
   __esModule: true,
   default: (p: { termId: string; sid: string; harness: string; onClose?: () => void; headerExtra?: React.ReactNode; headerActions?: React.ReactNode; initialInput?: string }) => (
     <div data-testid="mock-panel" data-initial={p.initialInput ?? "<none>"} data-term={p.termId} data-sid={p.sid} data-harness={p.harness}>
@@ -28,9 +31,13 @@ vi.mock("../terminal/TerminalPanel.lazy", () => ({
       <button type="button" data-testid="mock-panel-close" onClick={() => p.onClose?.()}>
         Close
       </button>
+      {shownEnded.on ? (
+        <TermStateOverlay phase="ended" caption="" exitCode={3} blockedReason={null} firstConnect={false} onBack={p.onClose} compact={false} />
+      ) : null}
     </div>
   ),
-}));
+  };
+});
 
 // BINDFIX: the header actions render here so the presumed chip can be asserted; the two
 // neighbours are not under test and need their own providers.
@@ -330,5 +337,51 @@ describe("/terminals/:id phone Back to the hub (HUBPHONE)", () => {
     mountEntries(["/other", "/terminals/t1"], 1);
     fireEvent.click(await screen.findByTestId("mock-panel-close"));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+  });
+});
+
+describe("TIDY2 ended card Restart", () => {
+  beforeEach(() => {
+    shownEnded.on = true;
+    localStorage.clear();
+  });
+  afterEach(() => {
+    shownEnded.on = false;
+  });
+
+  it("Restart launches ONCE with resume_sid, kills the old id and navigates to the new one", async () => {
+    listRows = [{ ...ROW, session_id: "s-9" }];
+    const posted: { url: string; body: unknown }[] = [];
+    const listFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posted.push({ url: String(input), body: init.body ? JSON.parse(String(init.body)) : null });
+          return new Response(JSON.stringify(String(input) === "/api/terms" ? { id: "t-new" } : { exit_code: 0 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return listFetch(input as never, init);
+      }),
+    );
+    mountAt("/terminals/t1");
+    const b = (await screen.findByTestId("kb-term-overlay-restart")) as HTMLButtonElement;
+    expect(b.disabled).toBe(false);
+    fireEvent.click(b);
+    fireEvent.click(b);
+    await waitFor(() => expect(screen.getByTestId("mock-panel").getAttribute("data-term")).toBe("t-new"));
+    const launches = posted.filter((p) => p.url === "/api/terms");
+    expect(launches).toHaveLength(1);
+    expect(launches[0].body).toEqual({ harness: "omp", cwd: "/srv/work/alpha", resume_sid: "s-9" });
+    await waitFor(() => expect(posted.some((p) => p.url === "/api/terms/t1/kill")).toBe(true));
+  });
+
+  it("no bound session: Restart is disabled with the reason", async () => {
+    mountAt("/terminals/t1");
+    const b = (await screen.findByTestId("kb-term-overlay-restart")) as HTMLButtonElement;
+    expect(b.disabled).toBe(true);
+    expect(b.title).toMatch(/session/);
   });
 });

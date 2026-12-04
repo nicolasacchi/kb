@@ -76,7 +76,7 @@ test.describe("FXUI Files tab", () => {
     await expect(row.locator('[data-testid="files-runner-path"]')).toHaveText(RUNNER_PATH);
     expect(uploads).toHaveLength(1);
     expect(uploads[0].url).toContain("name=notes.txt");
-    expect(uploads[0].url).not.toContain("index=1");
+    expect(uploads[0].url).toContain("index=1");
     expect(uploads[0].intent).toBe("terminal");
 
     await row.getByText("Paste path into terminal").click();

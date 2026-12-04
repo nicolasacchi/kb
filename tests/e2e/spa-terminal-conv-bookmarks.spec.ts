@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { convFindBlock } from "./conv-find-stub";
 
 // CONV2 - the compact two-row Conversation header and the browser-local turn
 // bookmarks. The daemon's view and session-detail routes are mocked with a stub
@@ -73,7 +74,8 @@ async function mockDaemon(page: Page, all: Turn[]): Promise<void> {
     const fromRaw = url.searchParams.get("conv_from");
     const from = fromRaw === null ? null : Number(fromRaw);
     const limit = Number(url.searchParams.get("conv_limit") ?? "100");
-    const unchanged = from === null && url.searchParams.get("conv_gen") === gen;
+    const find = convFindBlock(all, url.searchParams.get("conv_q"), url.searchParams.get("conv_q_in"));
+    const unchanged = find === undefined && from === null && url.searchParams.get("conv_gen") === gen;
     const w = windowOf(all, gen, from, limit);
     await route.fulfill({
       status: 200,
@@ -84,7 +86,7 @@ async function mockDaemon(page: Page, all: Turn[]): Promise<void> {
         kb: "mem",
         artifact_id: "synthetic",
         turns_total: all.length,
-        conversation: { schema: "conversation/1", ...w, unchanged, rows: unchanged ? [] : w.rows },
+        conversation: { schema: "conversation/1", ...w, unchanged, rows: unchanged ? [] : w.rows, ...(find ? { find } : {}) },
       }),
     });
   });

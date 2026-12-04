@@ -11,16 +11,16 @@
 # raising it is a one-line PR.
 #
 [e2e]
-executed = 811 # kbt2 DOCS3: witness 817 executed, floor 6 under (BFONT already raised it)
+executed = 816 # kbt2 TIDY2: witness 822 executed, floor 6 under
 
 [code-e2e]
 executed = 315
 
 [nextest]
-executed = 6124 # kbt2 DOCS3: witness 6130 executed, floor 6 under (was 6110)
+executed = 6132 # kbt2 FILESIDX: witness 6138 executed, floor 6 under (was 6124)
 
 [web-vitest]
-executed = 4780 # kbt2 DOCS3: witness 4786 executed, floor 6 under (was 4768)
+executed = 4812 # kbt2 CMDKEYS: witness 4818 executed, floor 6 under (was 4780)
 
 [web-code-vitest]
 executed = 3570
