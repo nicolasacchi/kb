@@ -40,14 +40,14 @@
 //! starved a legal multi-file request even when every file was individually
 //! under cap.
 
-use crate::middleware::error_to_problem_json;
+use crate::middleware::{error_to_problem_json, Identity};
 use crate::state::{KbContext, KbHandles};
 use axum::{
     body::Body,
     extract::{Multipart, Path, State},
     http::{header, HeaderMap, Response, StatusCode},
     response::IntoResponse,
-    Json,
+    Extension, Json,
 };
 use kb_core::capture::{self, CaptureInput, UrlStubInput};
 use kb_core::extmap::Pipeline;
@@ -169,6 +169,21 @@ struct CaptureForm {
     url: Option<String>,
     text: Option<String>,
     files: Vec<(Option<String>, Vec<u8>)>,
+    /// SHAREFILE: set only by the share route's classifying drain, when a
+    /// `files` part carries a name the kb's extension map cannot index.
+    has_unmapped: bool,
+    /// SHAREFILE: how many such parts exceeded the file cap (their bytes
+    /// were discarded, not buffered).
+    oversize_unmapped: usize,
+}
+
+/// SHAREFILE: the share route's per-part classification. A part whose name
+/// does not resolve in `ext_map` is a file share: it drains against
+/// `file_cap` (the terminal file cap) instead of the capture cap, and an
+/// overrun is recorded rather than answered with a 413.
+struct ShareClassify<'a> {
+    ext_map: &'a kb_core::extmap::ExtensionMap,
+    file_cap: u64,
 }
 
 /// Drain a capture multipart request: `files` parts (streaming, per-file
@@ -180,6 +195,7 @@ struct CaptureForm {
 async fn drain_capture_form(
     multipart: &mut Multipart,
     max_bytes: u64,
+    classify: Option<&ShareClassify<'_>>,
 ) -> Result<CaptureForm, Response<Body>> {
     let mut form = CaptureForm::default();
     loop {
@@ -196,11 +212,29 @@ async fn drain_capture_form(
         let name = field.name().unwrap_or_default().to_string();
         if name == "files" {
             let fname = field.file_name().map(|s| s.to_string());
+            let unmapped = classify.is_some_and(|c| {
+                c.ext_map
+                    .pipeline(FsPath::new(fname.as_deref().unwrap_or("")))
+                    .is_none()
+            });
+            let part_cap = match classify {
+                Some(c) if unmapped => c.file_cap,
+                _ => max_bytes,
+            };
+            let mut oversize = false;
             let mut buf: Vec<u8> = Vec::new();
             loop {
                 match field.chunk().await {
                     Ok(Some(chunk)) => {
-                        if buf.len() as u64 + chunk.len() as u64 > max_bytes {
+                        if oversize {
+                            continue;
+                        }
+                        if buf.len() as u64 + chunk.len() as u64 > part_cap {
+                            if unmapped {
+                                oversize = true;
+                                buf = Vec::new();
+                                continue;
+                            }
                             return Err(problem(
                                 StatusCode::PAYLOAD_TOO_LARGE,
                                 format!("capture file exceeds the {max_bytes}-byte limit"),
@@ -217,7 +251,12 @@ async fn drain_capture_form(
                     }
                 }
             }
-            if !buf.is_empty() {
+            if unmapped && (oversize || !buf.is_empty()) {
+                form.has_unmapped = true;
+            }
+            if oversize {
+                form.oversize_unmapped += 1;
+            } else if !buf.is_empty() {
                 form.files.push((fname, buf));
             }
             if form.files.len() > MAX_CAPTURE_FILES {
@@ -327,7 +366,28 @@ async fn do_capture(
     if let Some(resp) = reject_oversized_request(headers, max_request_bytes) {
         return Err(resp);
     }
-    let form = drain_capture_form(multipart, max_bytes).await?;
+    let form = drain_capture_form(multipart, max_bytes, None).await?;
+    capture_form(
+        kb_name,
+        ctx,
+        form,
+        &capture_dir,
+        default_from,
+        html_sanitize_default,
+    )
+}
+
+/// The write half of [`do_capture`], over an already-drained form: the
+/// url/text stub or the all-or-nothing per-file capture. No `await`: every
+/// write here is synchronous.
+fn capture_form(
+    kb_name: &KbName,
+    ctx: &KbContext,
+    form: CaptureForm,
+    capture_dir: &str,
+    default_from: String,
+    html_sanitize_default: bool,
+) -> Result<CaptureResponse, Response<Body>> {
     let from = form.from.clone().unwrap_or(default_from);
 
     if form.files.is_empty() {
@@ -339,7 +399,7 @@ async fn do_capture(
         }
         let out = capture::capture_url_stub(UrlStubInput {
             source_root: &ctx.source_path,
-            capture_dir: &capture_dir,
+            capture_dir,
             title: form.title.as_deref(),
             url: form.url.as_deref(),
             text: form.text.as_deref(),
@@ -388,7 +448,7 @@ async fn do_capture(
             .unwrap_or(html_sanitize_default && pipeline == Pipeline::Html);
         let out = capture::capture(CaptureInput {
             source_root: &ctx.source_path,
-            capture_dir: &capture_dir,
+            capture_dir,
             pipeline,
             ext,
             bytes,
@@ -470,7 +530,7 @@ async fn share_target_kb(state: &KbHandles) -> Option<KbName> {
 /// like any other query-value byte, not left bare). Cheap to inline vs.
 /// pulling in `percent-encoding` for one call site — same rationale as
 /// `routes::docs::url_q`.
-fn percent_encode_component(s: &str) -> String {
+pub(crate) fn percent_encode_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
         let safe = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
@@ -488,6 +548,7 @@ fn percent_encode_component(s: &str) -> String {
 /// explicitly.
 pub async fn share_target(
     State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Response<Body> {
@@ -499,17 +560,31 @@ pub async fn share_target(
     let Some(ctx) = state.kbs.get(&kb_name) else {
         return error_to_problem_json(&kb_core::Error::NotFound(format!("kb {kb_name}")));
     };
-    match do_capture(
-        &state,
-        &kb_name,
-        ctx,
-        &headers,
-        &mut multipart,
-        "share".to_string(),
-        true,
-    )
-    .await
-    {
+    let (max_bytes, max_request_bytes, capture_dir) = capture_settings(&state, &kb_name).await;
+    if let Some(resp) = reject_oversized_request(&headers, max_request_bytes) {
+        return resp;
+    }
+    // SHAREFILE: a part the kb cannot index is a FILE share. The classifying
+    // drain changes nothing for a request whose files all resolve.
+    let classify = ShareClassify {
+        ext_map: &ctx.ext_map,
+        file_cap: crate::terminal::upload::FILE_MAX_BYTES,
+    };
+    let form = match drain_capture_form(&mut multipart, max_bytes, Some(&classify)).await {
+        Ok(f) => f,
+        Err(resp) => return resp,
+    };
+    if form.has_unmapped {
+        return crate::terminal::share_file::handle(
+            &state,
+            &headers,
+            &identity,
+            form.files,
+            form.oversize_unmapped,
+        )
+        .await;
+    }
+    match capture_form(&kb_name, ctx, form, &capture_dir, "share".to_string(), true) {
         Ok(resp) => {
             let location = match resp.items.first() {
                 Some(item) => format!(
