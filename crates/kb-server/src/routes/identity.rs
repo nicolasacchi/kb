@@ -83,6 +83,40 @@ pub struct IdentityResponse {
     /// persist one (unwritable state dir): "not verified", never a mismatch.
     /// A daemon from before this field omits it entirely.
     pub state_instance: Option<String>,
+    /// TERMDOC — what the daemon is configured to do on the terminal tier, names and flags
+    /// only (no paths, `browse_roots`, counts or content). Computed per request. A daemon from
+    /// before this field omits it entirely; `kb doctor --hooks` reads it instead of calling any
+    /// terminal route.
+    pub terminal: TerminalIdentity,
+}
+
+/// TERMDOC — `[terminal]` as `GET /api/identity` reports it.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Serialize)]
+pub struct TerminalIdentity {
+    /// `[terminal] enabled`.
+    pub enabled: bool,
+    /// `[terminal.files]` when a corpus is configured, else `null` (never omitted).
+    pub files: Option<TerminalFilesIdentity>,
+}
+
+/// TERMDOC — the configured files corpus: its name and the federation flag, nothing else.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Serialize)]
+pub struct TerminalFilesIdentity {
+    pub kb: String,
+    pub federated: bool,
+}
+
+/// TERMDOC — build the identity `terminal` block from the live config. Pure.
+pub(crate) fn terminal_identity(t: &kb_core::config::TerminalSection) -> TerminalIdentity {
+    TerminalIdentity {
+        enabled: t.enabled(),
+        files: t.files_kb().map(|kb| TerminalFilesIdentity {
+            kb: kb.to_string(),
+            federated: t.files_kb_federated(),
+        }),
+    }
 }
 
 /// T13 — whether THIS request's caller may use the terminal surface at all.
@@ -115,9 +149,13 @@ pub async fn get(
     // from the extension, fail closed when missing). The probe shares the
     // gate's caller-class step, so it equals what the gate would admit
     // (Origin/intent aside).
-    let (enabled, refuse) = {
+    let (enabled, refuse, terminal) = {
         let cfg = state.config.read().await;
-        (cfg.terminal.enabled(), cfg.terminal.refuse_token_callers())
+        (
+            cfg.terminal.enabled(),
+            cfg.terminal.refuse_token_callers(),
+            terminal_identity(&cfg.terminal),
+        )
     };
     let peer_ip = peer.as_ref().map(|Extension(ConnectInfo(addr))| addr.ip());
     let terminal_admitted = terminal_admitted_for(enabled, peer_ip, identity.source, refuse);
@@ -138,6 +176,7 @@ pub async fn get(
         schema_epoch: kb_core::storage::sqlite::schema_epoch(),
         terminal_admitted,
         state_instance: state.state_instance.clone(),
+        terminal,
     });
     // `no-store`: the SPA cross-checks this against window.location to
     // detect a mis-wired proxy — a cached response from a different
@@ -148,6 +187,40 @@ pub async fn get(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn term_cfg(json: serde_json::Value) -> kb_core::config::TerminalSection {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn terminal_identity_reports_names_and_flags_only() {
+        let off =
+            serde_json::to_value(terminal_identity(&term_cfg(serde_json::json!({})))).unwrap();
+        assert_eq!(off, serde_json::json!({"enabled": false, "files": null}));
+
+        let on = serde_json::to_value(terminal_identity(&term_cfg(serde_json::json!({
+            "enabled": true,
+            "files": {"kb": "files", "federated": true, "browse_roots": ["/canary-browse-root"]}
+        }))))
+        .unwrap();
+        assert_eq!(
+            on,
+            serde_json::json!({"enabled": true, "files": {"kb": "files", "federated": true}})
+        );
+        assert!(
+            !on.to_string().contains("canary-browse-root"),
+            "browse_roots must never ride the identity body"
+        );
+
+        let no_files = serde_json::to_value(terminal_identity(&term_cfg(
+            serde_json::json!({"enabled": true}),
+        )))
+        .unwrap();
+        assert_eq!(
+            no_files,
+            serde_json::json!({"enabled": true, "files": null})
+        );
+    }
 
     #[test]
     fn terminal_admitted_is_false_when_disabled_even_on_loopback() {
