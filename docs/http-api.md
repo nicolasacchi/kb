@@ -53,6 +53,12 @@ GET  /api/identity                          daemon name + version + kbs, plus
                                             handshakes here before its first
                                             call and fails closed on a mismatch;
                                             /healthz stays pure liveness.
+                                            `terminal` is `{enabled, files}`
+                                            (`files` is `null` or `{kb,
+                                            federated}`): the `[terminal]` /
+                                            `[terminal.files]` names and flags
+                                            only, never a path or a count;
+                                            `kb doctor --hooks` reads it.
 GET  /api/users                             v0.34 — configured ∪ observed users
                                             {name,display,configured,observed}
 GET  /api/kbs[?counts=false]                list configured kbs. Default: with
@@ -1089,9 +1095,17 @@ GET  /api/sessions/{session_id}/card        A3 — the ONE read model
                                             percentage, the window is
                                             not in a transcript),
                                             `cost_usd` (only what the
-                                            harness reported, omp today;
-                                            never estimated from a price
-                                            table, null for Claude) and
+                                            harness reported: omp, or a
+                                            Claude `cost-state` record,
+                                            latest wins; never estimated
+                                            from a price table, null
+                                            otherwise), `cost_reported_at`
+                                            (the timestamp of the record
+                                            before that `cost-state`
+                                            record, which has none of its
+                                            own; a lower bound when the
+                                            harness flags an unpriced
+                                            model) and
                                             `time` (`wall_secs`,
                                             `active_secs`, per-turn
                                             mean/median/max with

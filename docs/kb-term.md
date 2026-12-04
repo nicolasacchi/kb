@@ -650,8 +650,11 @@ capture-scoped conversation view), and each section says how fresh it is.
   bound a session), **Duplicate** (a fresh launch with the same harness and
   directory), and **Copy attach command** (the host-local `kb-term attach <id>`).
   **Clear ended** (a button beside the Ended disclosure, not inside its summary)
-  removes every ended row after one confirm. The ended terminal's own page offers
-  **Restart** next to Back to terminals, through the same restart path as the row.
+  removes every ended row after one confirm. **End all live** ends every running
+  terminal in the filtered view (never rows the filter hides) after one confirm
+  that asks you to type `END`; it is disabled, with a caption, when nothing live
+  is in view. The ended terminal's own page offers **Restart** next to Back to
+  terminals, through the same restart path as the row.
   Labels (40
   characters) and pins are kept in the browser only, bounded to 64 each: terminal
   ids belong to the runner and do not roam.
@@ -1004,13 +1007,17 @@ the page then says only that terminal file transfer is not available. Only ids
 and codes ride the URL: a file name, path or content never appears in a URL, a
 log line or an event, and nothing is fetched.
 
-Two edges are worth knowing. A file over 32 MiB refuses the whole batch
-(`too-large`, nothing written); a request whose `Content-Length` exceeds
-`[server.capture].max_request_bytes` (64 MiB by default) takes the same
-redirect rather than a raw 413. When only some files land (the quota stops
-part-way, or a keep fails), the redirect adds `of=<files shared>` and the page
-says "Kept N of M shared files". A request with no `Content-Length` is still cut
-off by the streaming and body-limit caps as a plain error.
+Two edges are worth knowing. A file over 32 MiB is skipped, not fatal: every
+other file in the batch is kept, and when at least one lands the redirect adds
+`of=<files shared, skipped ones included>` and `skipped=too-large` so the page
+says "Kept N of M shared files" plus that the oversize ones were skipped; only
+when nothing at all could be kept does the share answer `too-large` (nothing
+written). A request whose body exceeds `[server.capture].max_request_bytes` (64
+MiB by default) takes the same `too-large` redirect rather than a raw 413,
+whether it declares a `Content-Length` or arrives chunked and is cut off by the
+body limit mid-stream (nothing is written, because the share buffers in memory
+until the whole form is read). When only some files land for another reason
+(the quota stops part-way, or a keep fails), the redirect adds just `of=`.
 
 `/send-file` reads the result once and then drops the parameters from the
 address bar, so a reload shows the ordinary empty page. A kept result lists one
@@ -1619,6 +1626,27 @@ any check FAILs, and with `--strict` also on any WARN; a SKIP never fails. Check
 the environment of `kb-termd`, which under systemd is the user manager's: a
 minimal `PATH` and no `KB_SESSIONS_DIR`. Put both in a user-unit drop-in (see
 `docs/kb-term-install.md`); the `runner_env_*` checks verify it took effect.
+
+### Doctor rows for Files
+
+`kb doctor --hooks` (the kb CLI, not `kb-term doctor`) ends with three rows for
+the Files tier. They read what the daemon reports on `GET /api/identity` (a
+`terminal` block: `enabled`, and the files corpus name plus its `federated`
+flag, never a path, count or file name) and `GET /api/kbs`, and ask the local
+`kb-termd` binary what it answers. They call no terminal route and never open
+`runner.sock`, so a bearer or loopback caller can run them. `--strict` exits 1
+on a WARN; a SKIP never does; `--json` carries the same rows.
+
+| row | result | what to do |
+|---|---|---|
+| `term-enabled` | PASS when `[terminal] enabled = true`; SKIP when disabled, when the daemon is unreachable, or when it predates the `terminal` identity block | enable the terminal in `kb.toml` and restart, or upgrade the daemon |
+| `term-files-kb` | PASS when `[terminal.files] kb` names a loaded kb; SKIP when unset (uploads stay session-local and Keep is refused); WARN when the name is not among the daemon's kbs | add a `[kb.<name>]` source (a writable mount) or correct `[terminal.files] kb`, then restart the daemon |
+| `term-runner` | PASS when `kb-termd --ops` lists `fs_diff` and `fs_recent`; SKIP when no `kb-termd` is on `PATH`; WARN `too old for Recent/Changes` or `too old for Recent` when an op is missing, or when the runner predates `--ops` (a release before `--ops` cannot confirm `fs_recent`) | install the release archive and restart `kb-termd` (restart the runner only, never the `kb-term@*` holders) |
+
+The Files tab shows the matching caption (`terminal-runner-too-old`) on an old
+runner, so the WARN and the tab agree. The row inspects the `kb-termd` found on
+the CLI's own `PATH`, which can differ from the one the unit runs; check
+`systemctl --user cat kb-termd.service` if they disagree.
 
 ## Known limits and unverified
 

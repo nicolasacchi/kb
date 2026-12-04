@@ -925,6 +925,7 @@ impl ViewCarry {
                     }
                 }
                 "attachment" => self.ingest_attachment(v),
+                "cost-state" => self.usage.record_cost_state(v, self.last_ts.as_deref()),
                 _ => {} // ai-title/cwd/etc already absorbed; mode/queue/snapshot: no item
             },
         }

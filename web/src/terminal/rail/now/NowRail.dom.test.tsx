@@ -74,7 +74,7 @@ const fullCard = (over: Record<string, unknown> = {}) => ({
     stats: {
       input_tokens: 10, output_tokens: 20, cache_read_tokens: 30, cache_write_tokens: 40, cache_hit_ratio: 0.5,
       turns: 2, tool_calls: 3, assistant_messages: 4, usage_conflicts: 0, usage_schema_unknown: 0,
-      context_tokens: 20000, cost_usd: null,
+      context_tokens: 20000, cost_usd: null, cost_reported_at: null,
       time: { wall_secs: 100, active_secs: 50, turns_timed: 1, turn_mean_secs: 5, turn_median_secs: 5, turn_max_secs: 9, turn_source: "timestamps", wait_secs: null, wait_gaps: 0, wait_median_secs: null, wait_gaps_excluded: 0, pending_ask: false, clock_regressions: 0 },
     },
   },
@@ -255,6 +255,17 @@ describe("NowRail", () => {
   it("shows no cost for a session whose harness reported none", () => {
     render(<NowRail />, { wrapper: wrap(SID) });
     expect(document.querySelector('[data-stat="cost"]')).toBeNull();
+  });
+
+  it("shows a captured Claude cost with its as-reported source", () => {
+    const base = fullCard() as { stats: { stats: Record<string, unknown> } };
+    cardMock.card = fullCard({
+      stats: { ...base.stats, stats: { ...base.stats.stats, cost_usd: 1.25, cost_reported_at: "2026-01-01T00:01:10Z" } },
+    });
+    render(<NowRail />, { wrapper: wrap(SID) });
+    const cell = document.querySelector('[data-stat="cost"]');
+    expect(cell?.textContent).toContain("$1.25");
+    expect(cell?.textContent).toContain("as reported at");
   });
 });
 
