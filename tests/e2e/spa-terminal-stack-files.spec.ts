@@ -206,10 +206,18 @@ test.describe.serial("FILESE2E files on the real runner", () => {
     const id = k.body.kb.id;
     expect(id).toBeTruthy();
 
-    const list = await api.json<{ items: { id: string; name: string }[]; kb: string }>("GET", "/api/terms/files/kept");
-    expect(list.status).toBe(200);
-    expect(list.body.kb).toBe("files");
-    expect(list.body.items.map((i) => i.id)).toContain(id);
+    // The kept list reads indexed rows: the stub lands shortly after the keep answer.
+    await expect
+      .poll(
+        async () => {
+          const list = await api.json<{ items: { id: string }[]; kb: string }>("GET", "/api/terms/files/kept");
+          expect(list.status).toBe(200);
+          expect(list.body.kb).toBe("files");
+          return list.body.items.map((i) => i.id);
+        },
+        { timeout: 30_000, intervals: [500, 1000, 2000] },
+      )
+      .toContain(id);
 
     const blob = await api.call("GET", `/api/terms/${term.id}/kept/${id}`);
     expect(blob.status()).toBe(200);
