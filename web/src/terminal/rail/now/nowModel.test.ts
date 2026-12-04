@@ -54,6 +54,7 @@ const stats = (over: Partial<SessionStats> = {}): SessionStats => ({
   usage_schema_unknown: 0,
   context_tokens: 100_000,
   cost_usd: null,
+  cost_reported_at: null,
   time: { ...timeStats },
   ...over,
 });
@@ -311,6 +312,19 @@ describe("stats", () => {
     const fromCapture = deriveStats(card({ stats: { available: true, model: "claude-opus-4-8", stats: stats({ cost_usd: 1.234 }) } }), row());
     expect(fromCapture.rows.find((r) => r.id === "cost")!.value).toBe("$1.23");
     const live = deriveStats(card(), row({ status: { cost_usd: 0.5 } }));
+    expect(live.rows.find((r) => r.id === "cost")).toMatchObject({ value: "$0.50", source: "harness-reported, live" });
+  });
+
+  it("labels a captured Claude cost with when it was reported, else the last-capture fallback", () => {
+    const withCost = (at: string | null, over = {}) =>
+      card({ stats: { available: true, model: "claude-opus-4-8", stats: stats({ cost_usd: 1.234, cost_reported_at: at, ...over }) } });
+    const c = deriveStats(withCost("2026-01-01T00:01:10Z"), row()).rows.find((r) => r.id === "cost")!;
+    expect(c.value).toBe("$1.23");
+    expect(c.source).toContain("as reported at");
+    for (const bad of [null, "not a time"]) {
+      expect(deriveStats(withCost(bad), row()).rows.find((x) => x.id === "cost")!.source).toBe("harness-reported, last capture");
+    }
+    const live = deriveStats(withCost("2026-01-01T00:01:10Z"), row({ status: { cost_usd: 0.5 } }));
     expect(live.rows.find((r) => r.id === "cost")).toMatchObject({ value: "$0.50", source: "harness-reported, live" });
   });
 
