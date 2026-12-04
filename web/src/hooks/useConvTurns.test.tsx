@@ -1,0 +1,337 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { OLDER_MAX_REQUESTS, WINDOW_TURNS, convTurnsKey, useConvTurns } from "./useConvTurns";
+import { conversationKey } from "./useConversation";
+import { makeServer, mkTurn, stubView } from "../terminal/convview/convTurnsFixture.testutil";
+import type { ConvTurnsValue } from "../terminal/convview/mergeTurns";
+import type { Turn } from "../api/generated/Turn";
+
+const SID = "sid-1";
+const run = (n: number, sidechain: (i: number) => boolean = () => false): Turn[] =>
+  Array.from({ length: n }, (_, i) => mkTurn(i, { sidechain: sidechain(i) }));
+
+function setup() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+  );
+  return { qc, wrapper };
+}
+const val = (qc: QueryClient) => qc.getQueryData<ConvTurnsValue>(convTurnsKey(SID));
+const rangeCalls = (calls: string[]) => calls.filter((c) => /turns=\d+\.\.\d+/.test(decodeURIComponent(c)));
+const spec = (c: string) => new URL(c, "http://x").searchParams.get("turns");
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("useConvTurns", () => {
+  it("key is a child of the conversation key", () => {
+    expect(convTurnsKey("s")).toEqual([...conversationKey("s"), "turns"]);
+    expect(convTurnsKey("s")).toEqual(["sessions", "conversation", "s", "turns"]);
+  });
+
+  it("enabled:false fires no request", async () => {
+    const srv = makeServer(run(10));
+    const f = stubView(srv);
+    const { wrapper } = setup();
+    renderHook(() => useConvTurns(SID, { enabled: false }), { wrapper });
+    await new Promise<void>((r) => setTimeout(r, 10));
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("first load: one request for the tail with its own capture_gen", async () => {
+    const srv = makeServer(run(100), "g1");
+    stubView(srv);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value?.captureGen).toBe("g1"));
+    expect(srv.calls).toHaveLength(1);
+    const u = new URL(srv.calls[0], "http://x");
+    expect(u.pathname).toBe(`/api/sessions/${SID}/view`);
+    expect(u.searchParams.get("fields")).toBe("turns,conversation");
+    expect(u.searchParams.get("conv_limit")).toBe("1");
+    expect(u.searchParams.get("turns")).toBe(String(WINDOW_TURNS));
+    expect(result.current.total).toBe(100);
+    expect(result.current.loadedFrom).toBe(60);
+    expect(result.current.turnsByOrdinal.get(99)?.ordinal).toBe(99);
+    expect(val(qc)?.windows).toHaveLength(1);
+  });
+
+  it("an unchanged probe returns the held value and never refetches turns", async () => {
+    const srv = makeServer(run(100), "g1");
+    stubView(srv);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    const before = val(qc);
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: conversationKey(SID) });
+    });
+    expect(srv.calls).toHaveLength(2);
+    const probe = new URL(srv.calls[1], "http://x").searchParams;
+    expect(probe.get("fields")).toBe("conversation");
+    expect(probe.get("conv_gen")).toBe("g1");
+    expect(probe.get("turns")).toBeNull();
+    expect(val(qc)).toBe(before);
+  });
+
+  it("RACE: session.state then session.captured, parent conversation cache still old, the new turn appears", async () => {
+    const srv = makeServer(run(50), "g1");
+    stubView(srv);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.total).toBe(50));
+
+    srv.turns = run(51);
+    srv.gen = "g2";
+    // The prefix invalidation refreshes the rail's parent query to g2 FIRST; this key
+    // still holds g1. A queryFn that probed with the parent's gen would send g2, hear
+    // "unchanged" and drop the new turn.
+    qc.setQueryData(conversationKey(SID), { kind: "ok", kb: "demo", conversation: { capture_gen: "g2", total: 51 } });
+    const callsBefore = srv.calls.length;
+    await act(async () => {
+      void qc.invalidateQueries({ queryKey: ["sessions", "conversation"] }); // session.state
+      await qc.invalidateQueries({ queryKey: ["sessions", "conversation", SID] }); // session.captured
+    });
+    await waitFor(() => expect(result.current.turnsByOrdinal.has(50)).toBe(true));
+    const probes = srv.calls.slice(callsBefore).map((c) => new URL(c, "http://x").searchParams);
+    expect(probes.some((q) => q.get("conv_gen") === "g1")).toBe(true);
+    expect(probes.some((q) => q.get("conv_gen") === "g2")).toBe(false);
+    expect(result.current.total).toBe(51);
+    expect(val(qc)?.captureGen).toBe("g2");
+    // Older ordinals from the first load are still there (same ids, total grew).
+    expect(result.current.turnsByOrdinal.has(10)).toBe(true);
+  });
+
+  it("a held-gen probe that answers changed falls through to the tail fetch", async () => {
+    const srv = makeServer(run(50), "g1");
+    stubView(srv);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.total).toBe(50));
+    srv.turns = run(52);
+    srv.gen = "g2";
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: convTurnsKey(SID) });
+    });
+    const tail = srv.calls.filter((c) => spec(c) === String(WINDOW_TURNS));
+    expect(tail).toHaveLength(2);
+    await waitFor(() => expect(result.current.total).toBe(52));
+  });
+
+  it("a 404 on first load yields an empty value, not an error", async () => {
+    const srv = makeServer([]);
+    srv.status = 404;
+    stubView(srv);
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    expect(result.current.value?.windows).toEqual([]);
+    expect(result.current.query.isError).toBe(false);
+  });
+
+  it("loadAll issues exactly one turns=all request and fills the start", async () => {
+    const srv = makeServer(run(150), "g1");
+    stubView(srv);
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    const onProgress = vi.fn();
+    await act(async () => {
+      await result.current.loadAll({ onProgress });
+    });
+    expect(srv.calls.filter((c) => spec(c) === "all")).toHaveLength(1);
+    await waitFor(() => expect(result.current.loadedFrom).toBe(0));
+    expect(result.current.turnsByOrdinal.size).toBe(150);
+    expect(onProgress).toHaveBeenCalled();
+  });
+
+  it("loadThrough fills the gap with contiguous windows, at most 2 in flight, with progress", async () => {
+    const srv = makeServer(run(200), "g1");
+    srv.delayMs = 5;
+    stubView(srv);
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    srv.maxInFlight = 0;
+    const onProgress = vi.fn();
+    await act(async () => {
+      await result.current.loadThrough(0, { onProgress });
+    });
+    const ranges = rangeCalls(srv.calls).map(spec);
+    expect(ranges.sort()).toEqual(["0..39", "120..159", "40..79", "80..119"].sort());
+    expect(srv.maxInFlight).toBe(2);
+    expect(onProgress).toHaveBeenLastCalledWith(4, 4);
+    await waitFor(() => expect(result.current.loadedFrom).toBe(0));
+    expect(result.current.turnsByOrdinal.size).toBe(200);
+  });
+
+  it("loadThrough stops issuing windows once aborted", async () => {
+    const srv = makeServer(run(400), "g1");
+    srv.delayMs = 5;
+    stubView(srv);
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    const ac = new AbortController();
+    let err: unknown;
+    await act(async () => {
+      await result.current
+        .loadThrough(0, { signal: ac.signal, onProgress: () => ac.abort() })
+        .catch((e) => (err = e));
+    });
+    expect((err as Error)?.name).toBe("AbortError");
+    // 360 turns of gap = 9 windows; abort after the first completes leaves most unissued.
+    expect(rangeCalls(srv.calls).length).toBeLessThanOrEqual(3);
+  });
+
+  it("loadThrough is a no-op when the ordinal is already held", async () => {
+    const srv = makeServer(run(100), "g1");
+    stubView(srv);
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    await act(async () => {
+      await result.current.loadThrough(70);
+    });
+    expect(srv.calls).toHaveLength(1);
+  });
+});
+
+describe("useConvTurns.loadOlder (visible-count paging)", () => {
+  const ninety = (i: number) => i % 10 !== 0; // 90% sidechain
+
+  it("keeps fetching contiguous older windows until 20 more non-sidechain turns, capped at 5 requests", async () => {
+    const srv = makeServer(run(400, ninety), "g1");
+    stubView(srv);
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    expect(result.current.visibleCount).toBe(4);
+    await act(async () => {
+      await result.current.loadOlder();
+    });
+    expect(rangeCalls(srv.calls).map(spec)).toEqual(["320..359", "280..319", "240..279", "200..239", "160..199"]);
+    expect(rangeCalls(srv.calls)).toHaveLength(OLDER_MAX_REQUESTS);
+    // 5 windows x 4 visible each = exactly the 20 gained.
+    await waitFor(() => expect(result.current.visibleCount).toBe(24));
+    expect(result.current.loadedFrom).toBe(160);
+    // Contiguous: a single window.
+    expect(result.current.value?.windows).toHaveLength(1);
+  });
+
+  it("stops early once enough visible turns arrive (all-visible window = one request)", async () => {
+    const srv = makeServer(run(400), "g1");
+    stubView(srv);
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    await act(async () => {
+      await result.current.loadOlder();
+    });
+    expect(rangeCalls(srv.calls)).toHaveLength(1);
+    await waitFor(() => expect(result.current.loadedFrom).toBe(320));
+  });
+
+  it("stops at the start of the session without exceeding what exists", async () => {
+    const srv = makeServer(run(100, ninety), "g1");
+    stubView(srv);
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    await act(async () => {
+      await result.current.loadOlder();
+    });
+    expect(rangeCalls(srv.calls).map(spec)).toEqual(["20..59", "0..19"]);
+    await waitFor(() => expect(result.current.loadedFrom).toBe(0));
+    await act(async () => {
+      await result.current.loadOlder();
+    });
+    expect(rangeCalls(srv.calls)).toHaveLength(2); // nothing left to ask
+  });
+
+  it("follows the lowest ordinal held when ordinals are sparse", async () => {
+    // 100 turns with even ordinals only (odd ones were rewound away).
+    const sparse = Array.from({ length: 100 }, (_, i) => mkTurn(i * 2));
+    const srv = makeServer(sparse, "g1");
+    stubView(srv);
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    expect(result.current.loadedFrom).toBe(120); // 40th from the end
+    await act(async () => {
+      await result.current.loadOlder();
+    });
+    expect(rangeCalls(srv.calls).map(spec)[0]).toBe("80..119");
+    await waitFor(() => expect(result.current.loadedFrom).toBeLessThanOrEqual(80));
+  });
+
+  it("an in-flight refetch does not drop windows a chain committed", async () => {
+    const srv = makeServer(run(300), "g1");
+    srv.delayMs = 5;
+    stubView(srv);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    srv.turns = run(301);
+    srv.gen = "g2";
+    await act(async () => {
+      const older = result.current.loadOlder();
+      const refetch = qc.invalidateQueries({ queryKey: convTurnsKey(SID) });
+      await Promise.all([older, refetch]);
+    });
+    await waitFor(() => expect(val(qc)?.captureGen).toBe("g2"));
+    await waitFor(() => expect(result.current.turnsByOrdinal.has(300)).toBe(true));
+    await waitFor(() => expect(result.current.loadedFrom).toBeLessThanOrEqual(220));
+  });
+
+  it("a page that lands after the capture moved on is not committed", async () => {
+    const srv = makeServer(run(300), "g1");
+    srv.delayMs = 5;
+    stubView(srv);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    await act(async () => {
+      const older = result.current.loadOlder();
+      // The tail refetch lands (new gen) while the older page is in flight.
+      qc.setQueryData<ConvTurnsValue>(convTurnsKey(SID), { ...val(qc)!, captureGen: "g2" });
+      await older;
+    });
+    expect(val(qc)?.windows).toHaveLength(1);
+    expect(result.current.loadedFrom).toBe(260);
+  });
+
+  it("a 404 mid-chain aborts instead of recording an empty loaded range", async () => {
+    const srv = makeServer(run(300), "g1");
+    stubView(srv);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    srv.status = 404;
+    await act(async () => {
+      await result.current.loadOlder();
+    });
+    expect(rangeCalls(srv.calls)).toHaveLength(1);
+    expect(val(qc)?.windows).toHaveLength(1);
+    expect(result.current.loadedFrom).toBe(260);
+  });
+
+  it("concurrent loadOlder calls share one chain", async () => {
+    const srv = makeServer(run(300), "g1");
+    srv.delayMs = 5;
+    stubView(srv);
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    await act(async () => {
+      await Promise.all([result.current.loadOlder(), result.current.loadOlder()]);
+    });
+    expect(rangeCalls(srv.calls)).toHaveLength(1);
+  });
+});
