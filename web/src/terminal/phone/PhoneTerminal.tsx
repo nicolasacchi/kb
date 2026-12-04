@@ -38,6 +38,7 @@ import { useCursorFollow } from "./useCursorFollow";
 import { StatusChips, TermHeader } from "../TermHeader";
 import type { StatusChip } from "../statusChips";
 import { TermStateOverlay } from "../TermStateOverlay";
+import { useTouchGuard } from "../useScrollPin";
 import "./phone.css";
 
 const NO_CHIPS: StatusChip[] = [];
@@ -252,6 +253,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // and no Escape lock (the phone has no Esc key to hold).
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const fs = useFullscreen(root, "phone", { overlay: false, lockEscape: false });
+  // SCROLLPIN: a drag that starts on the chrome never scrolls or rubber-bands the page.
+  useTouchGuard(root);
   const canFullscreen = typeof document !== "undefined" && phoneFullscreenAvailable(document);
   // A refused requestFullscreen (no user activation, a policy) leaves no state change at all:
   // say so after a short grace instead of failing silently.
