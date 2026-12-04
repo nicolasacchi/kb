@@ -11,7 +11,7 @@
 # raising it is a one-line PR.
 #
 [e2e]
-executed = 811 # kbt2 DOCS3: witness 817 executed, floor 6 under (BFONT already raised it)
+executed = 816 # kbt2 TIDY2: witness 822 executed, floor 6 under
 
 [code-e2e]
 executed = 315

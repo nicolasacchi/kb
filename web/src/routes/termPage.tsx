@@ -20,6 +20,12 @@ import { buildHubUrl, fromHubState, hubDepth, switchNavOptions } from "../termin
 import { takeFirstPrompt } from "../terminal/hub/firstPromptStash";
 import { HubFrame } from "../terminal/hub/HubFrame";
 import TermSwitcher from "../terminal/switcher/TermSwitcher";
+import { TermRestartContext } from "../terminal/TermRestartContext";
+import { useHubRowActions } from "../terminal/hub/useHubActions";
+import { rowActions } from "../terminal/hub/hubActions";
+import { joinHub } from "../terminal/hub/termHub";
+import { loadPrefs } from "../terminal/hub/termPrefs";
+import type { TermRow } from "../api/terms";
 import { CommandsButton } from "../terminal/commands/palette/CommandsButton";
 
 const TerminalPanel = lazy(() => import("../terminal/TerminalPanel.lazy"));
@@ -32,6 +38,55 @@ function launchHint(state: unknown): LaunchHint | undefined {
   return l && typeof l.id === "string" && typeof l.harness === "string"
     ? { id: l.id, harness: l.harness }
     : undefined;
+}
+
+/** TIDY2: a row stand-in while only a launch hint exists (Restart is then not offered). */
+function placeholderRow(id: string, harness: string): TermRow {
+  return {
+    id,
+    harness,
+    cwd: "",
+    started_unix: 0,
+    resume_sid: null,
+    pane_pid: 0,
+    cols: 0,
+    rows: 0,
+    bracket_paste_flag: false,
+    pane_dead: false,
+    exit_code: null,
+    grid_owner: null,
+    conf_version: 0,
+    anchor_pid: null,
+    stale: false,
+  };
+}
+
+const NOOP = (): void => {};
+
+/**
+ * TIDY2: provides the ended card's Restart: the hub row's own restart path (resume the
+ * same session in the same cwd, carry the label/pin, kill the old row). Always rendered
+ * at the same tree position (so the panel never remounts when the row appears); with no
+ * row it provides nothing and the card offers no Restart.
+ */
+function TermRestartHost({
+  row,
+  termId,
+  harness,
+  children,
+}: {
+  row: TermRow | undefined;
+  termId: string;
+  harness: string;
+  children: ReactElement;
+}): ReactElement {
+  const hubRow = joinHub([row ?? placeholderRow(termId, harness)], [], loadPrefs())[0]!;
+  const ctl = useHubRowActions(hubRow, NOOP, { assumeEnded: true });
+  const plan = rowActions({ ...hubRow, term: { ...hubRow.term, pane_dead: true } }).restart;
+  const value = row
+    ? { run: () => void ctl.restart(), busy: ctl.busy, why: plan.ok ? null : plan.why }
+    : null;
+  return <TermRestartContext.Provider value={value}>{children}</TermRestartContext.Provider>;
 }
 
 export default function TermPageRoute(): ReactElement {
@@ -47,15 +102,16 @@ export default function TermPageRoute(): ReactElement {
   const narrow = useIsMobile();
   const phonePanel = usePhonePanel();
   const row = termId ? terms.find((t) => t.id === termId) : undefined;
-  const seen = useRef(false);
-  if (row) seen.current = true;
+  // TIDY2: remembered per id, so a Restart that lands on a NEW id still honours its launch hint.
+  const seenId = useRef<string | null>(null);
+  if (row) seenId.current = row.id;
   // The launch hint is consumed once: remembered here, then cleared from
   // history.state so a reload cannot resurrect a panel for a dead id.
   const hintRef = useRef<LaunchHint | undefined>(undefined);
   const stateHint = launchHint(location.state);
   if (stateHint) hintRef.current = stateHint;
   const hint = hintRef.current;
-  const hinted = termId !== null && hint?.id === termId && !seen.current ? hint : undefined;
+  const hinted = termId !== null && hint?.id === termId && seenId.current !== termId ? hint : undefined;
   const hasStateHint = stateHint !== undefined;
   useEffect(() => {
     if (hasStateHint) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: hubDepth(location.state) > 0 ? fromHubState(hubDepth(location.state)) : null });
@@ -145,21 +201,23 @@ export default function TermPageRoute(): ReactElement {
     <HubFrame termId={termId}>
       <TermShell key={termId} termId={termId} harness={harness} sid={b.sid} presumed={b.presumed} cwd={b.cwd} header={narrow ? undefined : controls}>
         <Suspense fallback={<StateCard kind="loading" title="Loading terminal" reason={harness} />}>
-          <TerminalPanel
-            termId={termId}
-            sid={b.sid ?? ""}
-            harness={harness}
-            initialInput={first?.id === termId ? first.text : undefined}
-            onClose={close}
-            headerExtra={narrow ? controls : undefined}
-            headerActions={
-              <>
-                {b.presumed ? <BindingChip /> : null}
-                {phonePanel ? null : <CommandsButton termId={termId} harness={harness} />}
-                <TermSwitcher currentId={termId} />
-              </>
-            }
-          />
+          <TermRestartHost row={row} termId={termId} harness={harness}>
+            <TerminalPanel
+              termId={termId}
+              sid={b.sid ?? ""}
+              harness={harness}
+              initialInput={first?.id === termId ? first.text : undefined}
+              onClose={close}
+              headerExtra={narrow ? controls : undefined}
+              headerActions={
+                <>
+                  {b.presumed ? <BindingChip /> : null}
+                  {phonePanel ? null : <CommandsButton termId={termId} harness={harness} />}
+                  <TermSwitcher currentId={termId} />
+                </>
+              }
+            />
+          </TermRestartHost>
         </Suspense>
       </TermShell>
     </HubFrame>

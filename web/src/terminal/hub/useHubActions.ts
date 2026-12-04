@@ -38,7 +38,15 @@ function launchFailure(verb: string, e: unknown): void {
   toast.err(`could not ${verb}: ${e instanceof Error ? e.message : String(e)}`);
 }
 
-export function useHubRowActions(row: HubRow, onPrefs: () => void): HubRowController {
+export interface HubRowOptions {
+  /**
+   * Restart treats the row as ended even though the polled row may still look live
+   * (the ended card is only ever shown once the stream itself reported the end).
+   */
+  assumeEnded?: boolean;
+}
+
+export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRowOptions): HubRowController {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [launching, setLaunching] = useState(false);
@@ -80,10 +88,11 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void): HubRowContro
     [guarded, row, land],
   );
 
+  const assumeEnded = opts?.assumeEnded === true;
   const restart = useCallback(
     () =>
       guarded(async () => {
-        const plan = rowActions(row).restart;
+        const plan = rowActions(assumeEnded ? { ...row, term: { ...row.term, pane_dead: true } } : row).restart;
         if (!plan.ok) return;
         const oldId = row.term.id;
         let newId: string;
@@ -109,7 +118,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void): HubRowContro
         }
         onPrefs();
       }),
-    [guarded, row, land, refresh, onPrefs],
+    [guarded, row, assumeEnded, land, refresh, onPrefs],
   );
 
   const end = useCallback(

@@ -60,10 +60,7 @@ describe("TermShell slots", () => {
     expect(order[1].compareDocumentPosition(rail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("statusChips render as a list; none renders nothing", () => {
-    const { unmount } = render(shell({ statusChips: [{ id: "m", label: "opus", tone: "warn" }] }));
-    expect(screen.getByRole("list").textContent).toContain("opus");
-    unmount();
+  it("renders no shell status chips: they have one home, the header", () => {
     render(shell());
     expect(screen.queryByRole("list")).toBeNull();
   });

@@ -224,12 +224,22 @@ async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
   });
 }
 
-type Open = { blocked?: boolean; drive?: boolean; theme?: "dark" | "light"; rail?: "open" | "closed"; tab?: string };
+type Open = {
+  blocked?: boolean;
+  drive?: boolean;
+  theme?: "dark" | "light";
+  rail?: "open" | "closed";
+  tab?: string;
+  /** Extra `installFakeTerminal` options (exitCode, tailText, ...). */
+  fake?: Record<string, unknown>;
+  /** The pane phase to wait for before the buffer settles (default "live"). */
+  expectPhase?: string;
+};
 
 /** Mock, fix the clock, open the terminal page and wait until it is still. */
-async function openTerminal(page: Page, layout: "desktop" | "phone", o: Open = {}): Promise<void> {
+async function openTerminal(page: Page, layout: "desktop" | "phone", o: Open = {}): Promise<Awaited<ReturnType<typeof installFakeTerminal>>> {
   await page.clock.setFixedTime(T0 * 1000);
-  await installFakeTerminal(page, { total: 300, seedLines: 100, ...(o.drive ? { drive: true, viewer: VIEWER } : {}) });
+  const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, ...(o.drive ? { drive: true, viewer: VIEWER } : {}), ...(o.fake ?? {}) });
   await mockAll(page, { blocked: o.blocked ?? false });
   await page.addInitScript(
     ([theme, rail, tab]) => {
@@ -244,7 +254,7 @@ async function openTerminal(page: Page, layout: "desktop" | "phone", o: Open = {
   await page.addStyleTag({ content: HIDE_CURSOR });
   const VP = layout === "phone" ? VP_PHONE : VP_DESKTOP;
   await expect(page.locator(VP)).toBeVisible({ timeout: 20_000 });
-  await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", o.expectPhase ?? "live", { timeout: 30_000 });
   // Wait for the buffer (phone: length / viewport / base; desktop: applied
   // stream offset) to stop moving.
   const attr = async (n: string) => (await page.locator(VP).getAttribute(`data-kb-term-${n}`)) ?? "";
@@ -260,6 +270,7 @@ async function openTerminal(page: Page, layout: "desktop" | "phone", o: Open = {
       since = Date.now();
     } else if (Date.now() - since >= 400) break;
   }
+  return stats;
 }
 
 async function settle(page: Page): Promise<void> {
@@ -326,7 +337,54 @@ test.describe("BSNAP terminal page (desktop 1280x720)", () => {
     await expect(page.locator(id("needs-you"))).toBeVisible({ timeout: 25_000 });
     await shot(page, "desktop-needs-banner.png");
   });
+
+  // TIDY2: the two state cards the design called for, over the dimmed frozen pane.
+  test("reconnecting overlay", async ({ page }) => {
+    const stats = await openTerminal(page, "desktop", { rail: "closed" });
+    stats.refuse(503);
+    stats.dropNow();
+    const card = page.locator('[data-testid="kb-term-overlay"][data-overlay="reconnecting"]');
+    await expect(card).toBeVisible({ timeout: 20_000 });
+    await page.addStyleTag({ content: FIXED_CAPTION });
+    await shot(page, "desktop-overlay-reconnecting.png");
+  });
+
+  test("ended overlay with Restart and Back", async ({ page }) => {
+    await openTerminal(page, "desktop", { rail: "closed", expectPhase: "ended", fake: { exitCode: 3 } });
+    const card = page.locator('[data-testid="kb-term-overlay"][data-overlay="ended"]');
+    await expect(card).toBeVisible({ timeout: 30_000 });
+    await expect(card.locator(id("kb-term-overlay-restart"))).toBeVisible();
+    await expect(card.locator(id("kb-term-overlay-action"))).toBeVisible();
+    await shot(page, "desktop-overlay-ended.png");
+  });
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`scripted ANSI colour frame, ${theme}`, async ({ page }) => {
+      await openTerminal(page, "desktop", { theme, rail: "closed", fake: { total: 20, seedLines: 20, tailText: ANSI_TAIL } });
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await shot(page, `desktop-ansi-frame-${theme}.png`);
+    });
+  }
 });
+
+// TIDY2: the scripted ANSI frame (synthetic): 8 + 8 SGR foreground colours, bold, a 256-colour and a
+// truecolor swatch. Plain ASCII glyphs only, so no font or width table is involved.
+const ESC = "\u001b[";
+const sgr = (codes: string, text: string) => `${ESC}${codes}m${text}${ESC}0m`;
+const ANSI_TAIL = [
+  "",
+  "ANSI frame (synthetic)",
+  Array.from({ length: 8 }, (_, i) => sgr(String(30 + i), `c${30 + i}`.padEnd(5))).join(""),
+  Array.from({ length: 8 }, (_, i) => sgr(String(90 + i), `c${90 + i}`.padEnd(5))).join(""),
+  sgr("1", "bold plain ") + sgr("1;31", "bold red ") + sgr("1;34", "bold blue"),
+  Array.from({ length: 24 }, (_, i) => sgr(`48;5;${16 + i * 9}`, "  ")).join(""),
+  Array.from({ length: 24 }, (_, i) => sgr(`48;2;${i * 10};${255 - i * 10};128`, "  ")).join(""),
+  "done",
+  "",
+].join("\r\n");
+
+/** The reconnect caption counts down and may carry a reason: a fixed-width, invisible detail line, and an invisible header caption (the last item of its row, so nothing shifts). */
+const FIXED_CAPTION = `.kb-term__caption { visibility: hidden !important; } .kb-term-state-overlay__detail { color: transparent !important; display: block; width: 24ch; height: 1.2em; overflow: hidden; white-space: nowrap; }`;
 
 type Box = { x: number; y: number; width: number; height: number };
 
