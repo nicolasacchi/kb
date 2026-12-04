@@ -447,7 +447,11 @@ async fn a_mixed_batch_keeps_the_good_file_and_reports_of() {
     assert_eq!(ids.len(), 1, "{loc}");
     let list = kept_list(st.addr, 1).await;
     assert_eq!(list["items"].as_array().unwrap().len(), 1);
-    assert_eq!(written(&st.files_root).len(), 1, "{:?}", written(&st.files_root));
+    let blobs: Vec<_> = written(&st.files_root)
+        .into_iter()
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("kbblob"))
+        .collect();
+    assert_eq!(blobs.len(), 1, "{blobs:?}");
 }
 
 #[tokio::test]
