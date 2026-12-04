@@ -6,6 +6,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TermRow } from "../../api/terms";
 import { DriveDock } from "./DriveDock";
+import { effectiveBody } from "../commands/settings/commandsFake.testkit";
+import { EMPTY_OVERLAY } from "../commands/settings/overlayOps";
+import { TERM_COMMANDS_KEY } from "../commands/settings/useTermCommands";
 import { resetPhoneDirectPrefForTest } from "./phoneDirectPref";
 import type { ConfirmFn } from "./driveApi";
 import type { PhoneMeasure } from "./fitPhone";
@@ -42,6 +45,13 @@ const row = (over: Partial<TermRow> = {}): TermRow =>
     ...over,
   }) as TermRow;
 
+// CMDKEYS: the chips read the command catalogue; a fresh cached copy keeps this test's fetch rig to its own calls.
+function seededClient(): QueryClient {
+  const qc = new QueryClient();
+  qc.setQueryData(TERM_COMMANDS_KEY, effectiveBody(0, EMPTY_OVERLAY));
+  return qc;
+}
+
 function dock(
   r: TermRow | undefined,
   measure: () => PhoneMeasure | null = () => MEASURE,
@@ -53,7 +63,7 @@ function dock(
     ownerKnown?: boolean;
   } = {},
 ) {
-  const qc = new QueryClient();
+  const qc = seededClient();
   m = mount(
     <QueryClientProvider client={qc}>
       <DriveDock termId="abcd1234" harness="omp" viewer="ws-abc1234567" row={r} measure={measure} {...extra} />

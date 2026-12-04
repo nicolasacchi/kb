@@ -5,12 +5,14 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import TerminalPrefsSection from "./TerminalPrefsSection";
 import { getPhoneDirectPref, resetPhoneDirectPrefForTest } from "./phoneDirectPref";
+import { PALETTE_CHORDS, resetPaletteChordForTest } from "../commands/palette/paletteChord";
 import { byId, maybeById, mount, type Mounted } from "./driveTestkit";
 
 let m: Mounted | null = null;
 beforeEach(() => {
   window.localStorage.clear();
   resetPhoneDirectPrefForTest();
+  resetPaletteChordForTest();
 });
 afterEach(() => {
   m?.unmount();
@@ -44,5 +46,21 @@ describe("TerminalPrefsSection", () => {
       "Experimental until tested on your device. Browser-local. If it misbehaves, turn it off or use the composer.",
     );
     expect(maybeById(m.host, "settings-terminal-prefs")?.querySelectorAll('input[type="checkbox"]').length).toBe(2);
+  });
+});
+
+describe("CMDKEYS: the palette chord select", () => {
+  it("lists exactly the closed set and writes kb.term.paletteChord", () => {
+    m = mount(<TerminalPrefsSection />);
+    const sel = byId(m.host, "settings-palette-chord") as HTMLSelectElement;
+    expect([...sel.options].map((o) => o.value)).toEqual([...PALETTE_CHORDS]);
+    expect(sel.value).toBe("alt+k");
+    act(() => {
+      sel.value = "alt+j";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(window.localStorage.getItem("kb.term.paletteChord")).toBe("alt+j");
+    expect(sel.value).toBe("alt+j");
+    expect(byId(m.host, "settings-palette-chord-caption").textContent).toContain("choose Off");
   });
 });
