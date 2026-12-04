@@ -185,6 +185,48 @@ for (const phone of [false, true]) {
       await expect(page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flagged"]')).toHaveText("Flagged");
     });
 
+    test("KNOWMIN: the Flagged chip survives a trip to the Conversation tab and back", async ({ page }) => {
+      await installFakeTerminal(page, { total: 300, seedLines: 100 });
+      await admit(page);
+      const seen = await mockDaemon(page);
+      await openKnowledge(page, phone);
+      await page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flag"]').click();
+      await page.locator('[data-testid="kn-flag-reason"]').fill("out of date");
+      await page.locator('[data-testid="kn-flag-submit"]').click();
+      await expect(page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flagged"]')).toHaveText("Flagged");
+      await page.locator('[data-testid="term-tab-conversation"]').click();
+      await expect(page.locator('[data-testid="knowledge-rail"]')).toHaveCount(0);
+      await page.locator('[data-testid="term-tab-knowledge"]').click();
+      await expect(page.locator('[data-testid="kn-lane-injected"] [data-testid="kn-flagged"]')).toHaveText("Flagged");
+      expect(seen.flags).toHaveLength(1);
+    });
+
+    test("KNOWMIN: Save stays disabled, with no POST, until the session card answers", async ({ page }) => {
+      await installFakeTerminal(page, { total: 300, seedLines: 100 });
+      await admit(page);
+      await bindTerminal(page, "/w/proj");
+      const seen = await mockDaemon(page, { slug: "proj" });
+      let release: () => void = () => {};
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      await page.route(new RegExp(`/api/sessions/${SID}/card(\\?.*)?$`), async (r) => {
+        await gate;
+        await r.fulfill(json({ schema: "kb-session-card/1", summary: { project_slug: "proj" } }));
+      });
+      await openKnowledge(page, phone);
+      const save = page.locator('[data-testid="kn-remember-save"]');
+      // While the bound session's project is unresolved there is no form at all: no Save, no inputs, no POST.
+      await expect(page.locator('[data-testid="kn-state-remember-loading"]')).toBeVisible();
+      await expect(save).toHaveCount(0);
+      await expect(page.locator('[data-testid="kn-remember-text"]')).toHaveCount(0);
+      expect(seen.remember).toHaveLength(0);
+      release();
+      await expect(page.locator('[data-testid="kn-remember-target"]')).toBeVisible();
+      await expect(save).toBeDisabled();
+      expect(seen.remember).toHaveLength(0);
+    });
+
     test("Flag on an already-flagged memory writes nothing", async ({ page }) => {
       await installFakeTerminal(page, { total: 300, seedLines: 100 });
       await admit(page);
