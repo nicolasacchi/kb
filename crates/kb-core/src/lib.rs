@@ -17,6 +17,7 @@ pub mod corkboard;
 pub mod docs_query;
 pub mod embed;
 pub mod embed_ipc;
+pub(crate) mod eml_text;
 pub mod enrich;
 pub mod error;
 pub mod events;
