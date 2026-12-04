@@ -47,6 +47,8 @@ default `e2e` lane is unchanged.
 
 * `oracle.ts`: `checkNumbered` (fails when `highest != total`), `scanForQueries`
   (independent VT parser, from the spike branch's strip oracle), `frameTracker`.
+* `../spa-terminal-stack-files.spec.ts` (FILESE2E): Files and Changes against the real runner with no
+  route mocks; the main server's config carries a `[kb.files]` corpus and `[terminal.files] kb = "files"`.
 * `stack.ts`: addresses, REST helpers, scenario launching, beats, socket
   recording, scrollback read.
 * `fixtures/numbered_harness.py`: numbered lines, ED2+ED3 rebuild frames (each
