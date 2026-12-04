@@ -30,7 +30,7 @@ async function stub(page: Page): Promise<Wire> {
   const wire: Wire = { uploads: [], outbound: [] };
   const kept: Record<string, unknown>[] = [];
   page.on("request", (r) => {
-    if (r.url().includes("example.com")) wire.outbound.push(r.url());
+    if (new URL(r.url()).hostname.endsWith("example.com")) wire.outbound.push(r.url());
   });
   await page.route(LIST_URL, (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: kept, next_cursor: null, kb: "files" }) }),
