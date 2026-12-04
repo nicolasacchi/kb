@@ -1,0 +1,161 @@
+// SHAREFILE — the two designed states /send-file shows after the OS share
+// sheet handed the daemon a non-text file (`POST /capture`, see
+// `crates/kb-server/src/terminal/share_file.rs`). `share-state-shared` lists
+// what was kept (the kept list filtered by the ids in the URL, no new
+// endpoint) with a terminal picker and a per-row "Send to terminal" over the
+// existing kept path; `share-state-not-kept` says why nothing was kept.
+
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState, type ReactElement } from "react";
+import { Link } from "react-router-dom";
+import type { KeptFile } from "../../api/generated/KeptFile";
+import type { TermRow } from "../../api/terms";
+import { toast } from "../../lib/toast";
+import { useTerms } from "../useTerms";
+import { displayName } from "../files/displayName";
+import { pastePath, uploadMessage } from "../files/filesApi";
+import { fetchKeptPage } from "../files/keptApi";
+import { sendKeptToTerminal } from "../files/keptSend";
+import { addRecent } from "../files/recentStore";
+import { currentUploadTransport } from "../files/uploadRunner";
+import { formatBytes } from "./sendFileModel";
+import { refusalSentence, type Reason } from "./sharedParams";
+
+const isOpen = (t: TermRow): boolean => !t.pane_dead && !t.stale;
+
+function termLabel(t: TermRow): string {
+  const base = t.cwd.split("/").filter(Boolean).pop() ?? t.cwd;
+  return `${t.harness} · ${displayName(base)} (${t.id})`;
+}
+
+/** The indexer lags the write by a debounce: poll the list this many times for ids it has not listed yet. */
+const MAX_POLLS = 8;
+const POLL_MS = 1500;
+
+export function SharedNotKept({ reason }: { reason: Reason }): ReactElement {
+  return (
+    <div className="kb-sendfile__card" data-testid="share-state-not-kept" data-reason={reason}>
+      <h2 className="kb-sendfile__h">Not kept</h2>
+      <p className="kb-sendfile__meta" data-testid="share-not-kept-text">
+        {refusalSentence(reason)}
+      </p>
+      <Link className="kb-sendfile__btn kb-sendfile__btn--quiet" to="/">
+        Back to kb
+      </Link>
+    </div>
+  );
+}
+
+function SharedRow({ id, item, termId }: { id: string; item: KeptFile | undefined; termId: string | null }): ReactElement {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const send = async (): Promise<void> => {
+    if (item === undefined || termId === null) return;
+    setBusy(true);
+    setNote(null);
+    setErr(null);
+    try {
+      const a = await sendKeptToTerminal(termId, item, { transport: currentUploadTransport() });
+      addRecent(termId, a);
+      void qc.invalidateQueries({ queryKey: ["term", "files", termId, "up"] });
+      // The path only: no Enter, the operator presses it.
+      await pastePath(termId, a.path);
+      setNote("Path pasted. Press Enter in the terminal yourself.");
+    } catch (e) {
+      const msg = uploadMessage(e);
+      setErr(msg);
+      toast.err(`${displayName(item.name)}: ${msg}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <li className="kb-sendfile__row" data-testid="shared-row" data-id={id}>
+      <div className="kb-sendfile__rowhead">
+        <span className="kb-sendfile__name">{item === undefined ? "Shared file" : displayName(item.name === "" ? "file" : item.name)}</span>
+        {item !== undefined ? <span className="kb-sendfile__size">{formatBytes(item.size)}</span> : null}
+      </div>
+      <p className="kb-sendfile__ok" data-testid="shared-caption">
+        Kept in kb
+        {item === undefined ? ". Still being indexed; it will show in the Files tab shortly." : ""}
+      </p>
+      <div className="kb-sendfile__tools">
+        <button
+          type="button"
+          className="kb-sendfile__btn kb-sendfile__btn--primary"
+          data-testid="shared-send"
+          disabled={busy || item === undefined || termId === null}
+          onClick={() => void send()}
+        >
+          {busy ? "Sending" : "Send to terminal"}
+        </button>
+      </div>
+      {note !== null ? (
+        <p className="kb-sendfile__meta" role="status" data-testid="shared-note">
+          {note}
+        </p>
+      ) : null}
+      {err !== null ? (
+        <p className="kb-sendfile__err" role="alert" data-testid="shared-error">
+          {displayName(err)}
+        </p>
+      ) : null}
+    </li>
+  );
+}
+
+export function SharedKept({ ids }: { ids: readonly string[] }): ReactElement {
+  const { terms } = useTerms();
+  const open = useMemo(() => terms.filter(isOpen), [terms]);
+  const [picked, setPicked] = useState<string | null>(null);
+  const termId = picked !== null && open.some((t) => t.id === picked) ? picked : open.length > 0 ? open[0].id : null;
+  const key = ids.join(",");
+  const q = useQuery({
+    queryKey: ["term", "files", "shared", key],
+    queryFn: ({ signal }) => fetchKeptPage(null, signal),
+    retry: false,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchInterval: (query) => {
+      const items = query.state.data?.items ?? [];
+      const all = ids.every((id) => items.some((i) => i.id === id));
+      return all || query.state.dataUpdateCount >= MAX_POLLS || query.state.status === "error" ? false : POLL_MS;
+    },
+  });
+  const byId = useMemo(() => new Map((q.data?.items ?? []).map((i) => [i.id, i])), [q.data]);
+  // Keep the picker honest if the open terminal list changes under it.
+  useEffect(() => {
+    if (picked !== null && !open.some((t) => t.id === picked)) setPicked(null);
+  }, [open, picked]);
+  return (
+    <div className="kb-sendfile__card" data-testid="share-state-shared">
+      <h2 className="kb-sendfile__h">{ids.length === 1 ? "Shared file kept" : `${ids.length} shared files kept`}</h2>
+      <ul className="kb-sendfile__list">
+        {ids.map((id) => (
+          <SharedRow key={id} id={id} item={byId.get(id)} termId={termId} />
+        ))}
+      </ul>
+      {open.length > 0 ? (
+        <label className="kb-sendfile__field">
+          Send to terminal
+          <select value={termId ?? ""} data-testid="shared-terminal" onChange={(e) => setPicked(e.target.value === "" ? null : e.target.value)}>
+            {open.map((t) => (
+              <option key={t.id} value={t.id}>
+                {termLabel(t)}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <p className="kb-sendfile__meta" data-testid="shared-no-terminal">
+          No terminal is open. The files are kept; start a terminal to send them.{" "}
+          <Link className="kb-sendfile__btn kb-sendfile__btn--quiet" to="/terminals">
+            Open Terminals
+          </Link>
+        </p>
+      )}
+    </div>
+  );
+}

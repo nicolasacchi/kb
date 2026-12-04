@@ -17,6 +17,8 @@ import { pastePath } from "../files/filesApi";
 import { enqueueFiles, useUploadQueue } from "../files/uploadRunner";
 import { UploadEntry } from "./UploadEntry";
 import { clearHandoff, peekHandoff } from "./handoff";
+import { SharedKept, SharedNotKept } from "./SharedResult";
+import { parseSharedParams, withoutSharedParams } from "./sharedParams";
 import { buildRows, formatBytes, keepCaption, summarize, type SendRow } from "./sendFileModel";
 import "./sendFile.css";
 
@@ -286,6 +288,32 @@ function SendFileBody(): ReactElement {
   );
 }
 
+/**
+ * SHAREFILE: the share-target redirect's result, read ONCE at mount and then
+ * dropped from the URL (the `?captured=` precedent), so a reload shows the
+ * ordinary empty state. A refusal needs no identity; a kept list does.
+ */
+function SendFileContent({ admitted, search }: { admitted: boolean; search: string }): ReactElement {
+  const [shared] = useState(() => parseSharedParams(search));
+  useEffect(() => {
+    if (shared === null) return;
+    window.history.replaceState(null, "", withoutSharedParams(window.location.href));
+  }, [shared]);
+  if (shared?.state === "refused") return <SharedNotKept reason={shared.reason} />;
+  if (!admitted) {
+    return (
+      <div className="kb-sendfile__card" data-testid="share-state-disabled">
+        <h2 className="kb-sendfile__h">Terminals are not enabled</h2>
+        <p className="kb-sendfile__meta">
+          This daemon does not admit terminal access for this caller, and file upload goes through a terminal. Nothing was sent.
+        </p>
+      </div>
+    );
+  }
+  if (shared?.state === "ok") return <SharedKept ids={shared.ids} />;
+  return <SendFileBody />;
+}
+
 export default function SendFilePage(): ReactElement {
   const identity = useIdentity();
   // A new navigation (even to this same path) is a new hand-off: remount the body so it re-reads it.
@@ -294,16 +322,7 @@ export default function SendFilePage(): ReactElement {
   return (
     <section className="kb-sendfile" aria-label="Send files to a terminal" data-testid="send-file-root">
       <h1 className="kb-sendfile__title">Send files</h1>
-      {identity.terminal_admitted !== true ? (
-        <div className="kb-sendfile__card" data-testid="share-state-disabled">
-          <h2 className="kb-sendfile__h">Terminals are not enabled</h2>
-          <p className="kb-sendfile__meta">
-            This daemon does not admit terminal access for this caller, and file upload goes through a terminal. Nothing was sent.
-          </p>
-        </div>
-      ) : (
-        <SendFileBody key={loc.key} />
-      )}
+      <SendFileContent key={loc.key} admitted={identity.terminal_admitted === true} search={loc.search} />
     </section>
   );
 }
