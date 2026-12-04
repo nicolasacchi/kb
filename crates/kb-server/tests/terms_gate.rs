@@ -1807,6 +1807,9 @@ fn every_get_suffix() -> Vec<String> {
     v.push("/abcd1234/file".to_string());
     v.push("/abcd1234/ls?path=sub&root=up".to_string());
     v.push("/abcd1234/file?path=a.txt".to_string());
+    // FILERECENT: the agent-written-files walk is the same `ls` route behind
+    // the same `gate_read` gate; a refused request never dials the runner.
+    v.push("/abcd1234/ls?recent=1".to_string());
     // BROWSEROOT: a `browse:<n>` root is behind the same gate, and a refused
     // request never dials the runner whatever the root names.
     v.push("/abcd1234/ls?root=browse:0&path=sub".to_string());

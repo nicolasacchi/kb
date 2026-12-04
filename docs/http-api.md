@@ -2016,6 +2016,27 @@ GET    /api/terms/{id}/ls                   List one directory of the
                                             present, no token callers, no
                                             loopback bypass). Runner down
                                             503. `Cache-Control: no-store`.
+                                            `&recent=1` (FILERECENT) swaps
+                                            the listing for the files the
+                                            agent wrote: a depth-3 walk of
+                                            the launch directory, newest
+                                            first, only regular files with
+                                            an mtime at or after the
+                                            terminal's start, skipping
+                                            `.git`, `node_modules` and
+                                            `target`, with the same hard
+                                            denies and containment, at most
+                                            500 entries and `truncated`.
+                                            Answers `{"since_unix",
+                                            "entries":[{"path","name",
+                                            "bytes","mtime_unix"}],
+                                            "truncated","skipped"}`. `recent`
+                                            must be exactly `1` and takes no
+                                            `path` and no root other than
+                                            `cwd`, else 400 with the runner
+                                            not dialled. A runner that
+                                            predates the op answers 501
+                                            `urn:kb:errors:terminal-runner-too-old`.
 GET    /api/terms/{id}/file                 Download one regular file of the
                                             working area. Same query and
                                             gate as `/ls` (`path` is

@@ -723,7 +723,7 @@ slates, files and prompts is always rendered as text, never as HTML.
 | Now | needs-you and the pending question, current activity (last tool, background tasks, subagents), status, the latest final answer, slate asks addressed to you, sibling terminals on this project, compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
 | Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend**; paging, whole-session search and browser-local bookmarks and notes (below) | as of the last capture only (the capture SSE refreshes it); never live-read |
 | Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
-| Files | Upload, Pictures, Browse (with a Location switcher when `browse_roots` is set), Download, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
+| Files | Upload, Pictures, Browse (with a Location switcher when `browse_roots` is set), Download, Recent from the agent, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
 | Knowledge | memories injected into and written by the session, a project memory search, a Remember composer, similar past sessions, docs opened or cited; paste a memory into the terminal; Flag on a memory row | per lane, each captioned |
 | Board | the project's slate: open asks first (answerable in place, posted as you through the existing slate append), takes, warnings, the NOW line, this session's own posts | live through `slate.updated` |
 | Commands | the command palette list (below) | the catalogue query, refreshed by `term.commands` |
@@ -926,6 +926,17 @@ text** (below) and **Recent** (this browser session's uploads).
   search and the context pack unless `[terminal.files] federated = true` or the
   request names the kb (`kb=`); `scope=one` on that kb is unchanged. Stored files
   are therefore found by picking the kb, not by a fleet-wide query.
+- **Recent from the agent.** A section of the Files tab lists the regular files
+  the agent wrote in the terminal's launch directory since the terminal started,
+  newest first (`GET /api/terms/{id}/ls?recent=1`, answered by the runner: three
+  levels deep, `.git`, `node_modules` and `target` skipped, the same containment
+  and hard denies as Browse, 500 files at most with a "cut off" hint). **Download**
+  uses the ordinary download path; **Refresh** is manual and a caption says how old
+  the listing is (the listing is stale after 30 s and never polls). A file written
+  in the same second the terminal started may appear. A runner that predates the
+  op answers 501 `runner-too-old`, which the section shows as "Update the host
+  runner to see recent files", not as an error. It is separate from **Recent**
+  (uploads from this browser session).
 - **Extra browse roots.** With `[terminal.files] browse_roots` set, the Files tab
   shows a **Location** switcher (the launch directory, then each extra root by
   basename; the browser never sees a host path). An extra root is download-only
