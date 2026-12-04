@@ -50,7 +50,11 @@ const kept = (id: string, name: string, size = 1234) => ({
 });
 const flush = async (): Promise<void> => {
   await act(async () => {
-    for (let i = 0; i < 40; i += 1) await Promise.resolve();
+    // Response.json() settles on a macrotask in Node, so microtasks alone are racy.
+    for (let i = 0; i < 6; i += 1) {
+      await new Promise<void>((r) => setTimeout(r, 5));
+      for (let j = 0; j < 20; j += 1) await Promise.resolve();
+    }
   });
 };
 let fetchMock: ReturnType<typeof vi.fn>;
