@@ -74,6 +74,8 @@ function serverToml(opts: {
   kbDir: string;
   runnerSock?: string;
   ttlSecs?: number;
+  /** FILESE2E: a writable files corpus + `[terminal.files] kb` (main server only). */
+  filesDir?: string;
 }): string {
   // `[terminal]` is ABSENT on the disabled server on purpose: that proves the
   // default-off path, not an explicit `enabled = false`.
@@ -82,8 +84,9 @@ function serverToml(opts: {
 [terminal]
 enabled = true
 runner_socket = "${opts.runnerSock}"
-${opts.ttlSecs ? `ticket_ttl_secs = ${opts.ttlSecs}\n` : ""}`
+${opts.ttlSecs ? `ticket_ttl_secs = ${opts.ttlSecs}\n` : ""}${opts.filesDir ? '\n[terminal.files]\nkb = "files"\n' : ""}`
     : "";
+  const files = opts.filesDir ? `\n[kb.files]\npath = "${opts.filesDir}"\n` : "";
   return `[daemon]
 name = "${opts.name}"
 
@@ -96,7 +99,7 @@ disable_embedder_fallback = true
 [kb.mem]
 path = "${opts.kbDir}"
 memory_scope = "global"
-${terminal}`;
+${files}${terminal}`;
 }
 
 function strayPids(root: string): string[] {
@@ -269,6 +272,9 @@ export async function setupTerminalStack(opts: SetupOptions = {}): Promise<() =>
     for (const s of servers) {
       const kbDir = join(root, `kb-${s.name}`);
       mkdirSync(kbDir, { recursive: true });
+      // FILESE2E: only the main server carries the files corpus.
+      const filesDir = s.name === "main" ? join(root, "kb-files") : undefined;
+      if (filesDir) mkdirSync(filesDir, { recursive: true });
       const cfg = join(root, `kb-${s.name}.toml`);
       writeFileSync(
         cfg,
@@ -278,6 +284,7 @@ export async function setupTerminalStack(opts: SetupOptions = {}): Promise<() =>
           kbDir,
           runnerSock: s.enabled ? runnerSock : undefined,
           ttlSecs: s.ttl,
+          filesDir,
         }),
       );
       // Per-server state/cache dirs: the daemon name pins the state dir.
