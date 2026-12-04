@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, devices, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 
@@ -72,10 +72,13 @@ async function reachable(page: Page, sel: string): Promise<boolean> {
   }, sel);
 }
 
-test.describe("PHONEMIN2 phone minors @phone", () => {
-  test.beforeEach(({}, info) => {
-    test.skip(info.project.name !== "chromium-pixel7", "Android Chrome only");
-  });
+// The `chromium` project runs this file (the pixel7 project only matches the PHONE_SPEC names), so the
+// Pixel 7 emulation is applied here, the way spa-terminal-phonemin.spec.ts does it.
+const { defaultBrowserType: _browser, ...PIXEL7 } = devices["Pixel 7"];
+void _browser;
+
+test.describe("PHONEMIN2 phone minors", () => {
+  test.use({ ...PIXEL7, hasTouch: true, reducedMotion: "reduce" });
 
   test("(a) the StatusPill yields to the open Long sheet, so Send is what a tap hits", async ({ page }) => {
     await openPhone(page);
@@ -142,8 +145,31 @@ test.describe("PHONEMIN2 phone minors @phone", () => {
     expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("");
   });
 
+  test("(e) a dropped and restored socket forgets the typed line: Enter after '/bg' needs no confirm", async ({ page }) => {
+    const stats = await openPhone(page, "claude");
+    const vis = (await page.locator(".kb-term-phone__watch").boundingBox())!;
+    await page.touchscreen.tap(vis.x + 60, vis.y + 60);
+    await expect(page.locator(PROXY)).toBeFocused();
+    await page.keyboard.insertText("/bg");
+    await expect.poll(() => typed(stats)).toBe("/bg");
+    const sockets = stats.sockets;
+    stats.dropNow(1001);
+    await expect.poll(() => stats.sockets, { timeout: 30_000 }).toBeGreaterThan(sockets);
+    await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await page.touchscreen.tap(vis.x + 60, vis.y + 60);
+    await expect(page.locator(PROXY)).toBeFocused();
+    const before = stats.inputs.length;
+    await page.keyboard.press("Enter");
+    // The old line "/bg" would open the claude confirm and send nothing; a forgotten line sends the CR.
+    await expect.poll(() => stats.inputs.slice(before).map((f) => JSON.parse(f) as { t: string; data?: string }).some((m) => m.t === "input" && m.data === "\r")).toBe(true);
+    await expect(page.locator(".confirm__go")).toHaveCount(0);
+  });
+});
+
+test.describe("PHONEMIN2 landscape sheet", () => {
+  test.use({ ...PIXEL7, hasTouch: true, viewport: { width: 915, height: 412 }, screen: { width: 915, height: 412 }, reducedMotion: "reduce" });
+
   test("(d) a ~200 px landscape viewport keeps the sheet's head, Close and Send inside it", async ({ page }) => {
-    await page.setViewportSize({ width: 915, height: 412 });
     await openPhone(page);
     await page.setViewportSize({ width: 915, height: 200 });
     await openLong(page);
@@ -168,25 +194,5 @@ test.describe("PHONEMIN2 phone minors @phone", () => {
     expect(await reachable(page, id("kb-drive-send"))).toBe(true);
     await page.locator(id("kb-drive-long-close")).tap();
     await expect(page.locator(id("kb-drive-long"))).toHaveCount(0);
-  });
-
-  test("(e) a dropped and restored socket forgets the typed line: Enter after '/bg' needs no confirm", async ({ page }) => {
-    const stats = await openPhone(page, "claude");
-    const vis = (await page.locator(".kb-term-phone__watch").boundingBox())!;
-    await page.touchscreen.tap(vis.x + 60, vis.y + 60);
-    await expect(page.locator(PROXY)).toBeFocused();
-    await page.keyboard.insertText("/bg");
-    await expect.poll(() => typed(stats)).toBe("/bg");
-    const sockets = stats.sockets;
-    stats.dropNow(1001);
-    await expect.poll(() => stats.sockets, { timeout: 30_000 }).toBeGreaterThan(sockets);
-    await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
-    await page.touchscreen.tap(vis.x + 60, vis.y + 60);
-    await expect(page.locator(PROXY)).toBeFocused();
-    const before = stats.inputs.length;
-    await page.keyboard.press("Enter");
-    // The old line "/bg" would open the claude confirm and send nothing; a forgotten line sends the CR.
-    await expect.poll(() => stats.inputs.slice(before).map((f) => JSON.parse(f) as { t: string; data?: string }).some((m) => m.t === "input" && m.data === "\r")).toBe(true);
-    await expect(page.locator(".confirm__go")).toHaveCount(0);
   });
 });
