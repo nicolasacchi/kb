@@ -12,8 +12,9 @@
 //! step (exact present Origin, caller class, no loopback bypass). Every
 //! outcome is a `303` to the SPA's `/send-file` page, which reads the result
 //! from the query: `shared=ok&n=<count>&k=<artifact id>...[&of=<total>]
-//! [&skipped=too-large]` or `shared=refused&reason=<code>`. Only artifact ids ride the URL; a file
-//! name, path or content never appears in a URL, a log line or an event.
+//! [&skipped=too-large]` or `shared=refused&reason=<code>`. Only artifact
+//! ids ride the URL; a file name, path or content never appears in a URL, a
+//! log line or an event.
 //! Nothing is fetched and nothing outside the files corpus is written. A
 //! refusal writes nothing.
 

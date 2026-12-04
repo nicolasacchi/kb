@@ -163,6 +163,24 @@ describe("share-state-shared", () => {
     expect(screen.getByTestId("shared-skipped").textContent).toContain("32 MiB");
   });
 
+  it("words the skip without a false count and keeps the other-cause caveat", async () => {
+    mount("?shared=ok&n=1&k=aa11&of=4&skipped=too-large");
+    await flush();
+    const t = screen.getByTestId("shared-skipped").textContent ?? "";
+    expect(t).toContain("Files over the 32 MiB limit were skipped.");
+    expect(t).not.toMatch(/\b3 files\b/);
+    expect(t).toContain("corpus may be full");
+  });
+
+  it("names the oversize skip with no count line when the total is unknown", async () => {
+    mount("?shared=ok&n=1&k=aa11&skipped=too-large");
+    await flush();
+    expect(screen.queryByTestId("shared-partial")).toBeNull();
+    const t = screen.getByTestId("shared-skipped").textContent ?? "";
+    expect(t).toContain("32 MiB");
+    expect(t).not.toContain("corpus may be full");
+  });
+
   it("shows no partial note when every file landed", async () => {
     mount("?shared=ok&n=1&k=aa11");
     await flush();

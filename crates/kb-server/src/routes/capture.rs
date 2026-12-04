@@ -232,6 +232,10 @@ async fn drain_capture_form(
     }
 }
 
+/// The drain proper. `Err(DrainError::Response)` is a rendered problem,
+/// identical to the generic route's. `Err(DrainError::Overrun)` is returned
+/// ONLY when `classify` is `Some` (the share route) and the body limit cut the
+/// stream off; the generic route passes `None` and never sees it.
 async fn drain_capture_form_inner(
     multipart: &mut Multipart,
     max_bytes: u64,
@@ -625,7 +629,8 @@ pub async fn share_target(
     let (max_bytes, max_request_bytes, capture_dir) = capture_settings(&state, &kb_name).await;
     // SHAREFILE: the share sheet is a navigation, so an over-budget request
     // (a phone video) lands on the designed too-large page, not a raw 413.
-    // The chunked / no-Content-Length case still hits the streaming caps.
+    // A chunked / no-Content-Length body cut off mid-stream by the body
+    // limit takes the same redirect (the drain reports `DrainError::Overrun`).
     if reject_oversized_request(&headers, max_request_bytes).is_some() {
         return share_too_large_redirect();
     }

@@ -140,11 +140,8 @@ export function SharedKept({ ids, of = null, skipped = null }: { ids: readonly s
       ) : null}
       {skipped !== null ? (
         <p className="kb-sendfile__meta" data-testid="shared-skipped">
-          {of !== null && of - ids.length > 1
-            ? `${of - ids.length} files over the 32 MiB limit were skipped.`
-            : of !== null && of - ids.length === 1
-              ? "1 file over the 32 MiB limit was skipped."
-              : "Files over the 32 MiB limit were skipped."}
+          Files over the 32 MiB limit were skipped.
+          {of !== null ? " Any others were not kept (the files corpus may be full, or the bytes were identical)." : ""}
         </p>
       ) : null}
       <ul className="kb-sendfile__list">

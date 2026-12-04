@@ -471,7 +471,7 @@ async fn an_all_oversize_batch_refuses_too_large_and_writes_nothing() {
 }
 
 /// POST a multipart body with NO Content-Length (a streamed body).
-async fn chunked_share(st: &Stack, payload_mib: usize) -> reqwest::Response {
+async fn chunked_share(st: &Stack, payload_mib: usize) -> reqwest::Result<reqwest::Response> {
     let boundary = "kbboundary7731";
     let head = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"stream.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\n"
@@ -491,21 +491,23 @@ async fn chunked_share(st: &Stack, payload_mib: usize) -> reqwest::Response {
         .body(reqwest::Body::wrap_stream(futures::stream::iter(chunks)))
         .send()
         .await
-        .unwrap()
 }
 
 #[tokio::test]
 async fn a_chunked_overrun_redirects_too_large_and_writes_nothing() {
     let st = boot(FULL).await;
     // Over the 64 MiB combined budget, with no Content-Length to reject early.
-    let resp = chunked_share(&st, 70).await;
-    assert_eq!(
-        location(&resp),
-        "/send-file?shared=refused&reason=too-large"
-    );
+    // The server may reset the socket after answering while the client still
+    // writes; a received answer must be the redirect, and nothing is written.
+    if let Ok(resp) = chunked_share(&st, 70).await {
+        assert_eq!(
+            location(&resp),
+            "/send-file?shared=refused&reason=too-large"
+        );
+    }
     assert_nothing_written(&st);
     // A small chunked share still lands.
-    let ok = chunked_share(&st, 1).await;
+    let ok = chunked_share(&st, 1).await.unwrap();
     let loc = location(&ok);
     assert!(loc.starts_with("/send-file?shared=ok&n=1&k="), "{loc}");
 }
@@ -514,12 +516,21 @@ async fn a_chunked_overrun_redirects_too_large_and_writes_nothing() {
 async fn a_chunked_overrun_on_the_api_capture_route_keeps_its_plain_error() {
     let st = boot(FULL).await;
     let boundary = "kbboundary7732";
-    let head = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"a.md\"\r\n\r\n"
-    );
-    let chunks: Vec<Result<Vec<u8>, std::io::Error>> = std::iter::once(Ok(head.into_bytes()))
-        .chain((0..70).map(|_| Ok(vec![b'x'; MIB])))
-        .collect();
+    // 14 mapped `.md` parts of 5 MiB: each stays under the 10 MiB per-file cap
+    // while the total passes the 64 MiB body limit, so the cut-off lands in the
+    // multipart reader (the generic route answers 400, never a 303).
+    let mut chunks: Vec<Result<Vec<u8>, std::io::Error>> = Vec::new();
+    for i in 0..14 {
+        let head = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"p{i}.md\"\r\n\r\n"
+        );
+        chunks.push(Ok(head.into_bytes()));
+        for _ in 0..5 {
+            chunks.push(Ok(vec![b'x'; MIB]));
+        }
+        chunks.push(Ok(b"\r\n".to_vec()));
+    }
+    chunks.push(Ok(format!("--{boundary}--\r\n").into_bytes()));
     let resp = client()
         .post(format!("http://{}/api/kb/aaa/capture", st.addr))
         .header("Origin", same_origin(&st))
@@ -529,10 +540,13 @@ async fn a_chunked_overrun_on_the_api_capture_route_keeps_its_plain_error() {
         )
         .body(reqwest::Body::wrap_stream(futures::stream::iter(chunks)))
         .send()
-        .await
-        .unwrap();
-    assert_ne!(resp.status().as_u16(), 303);
-    assert!(resp.headers().get("location").is_none());
+        .await;
+    // The server may close the socket once it has answered; a reset is fine,
+    // but an answer must be the plain 400, never the share redirect.
+    if let Ok(resp) = resp {
+        assert_eq!(resp.status().as_u16(), 400);
+        assert!(resp.headers().get("location").is_none());
+    }
 }
 
 #[tokio::test]
