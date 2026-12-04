@@ -330,3 +330,15 @@
 .kb-term-read__find .kb-term-phone__find-input {
   flex: 1 1 8rem;
 }
+
+/* SCROLLPIN - the chrome rows own no vertical gesture: a drag on them never
+ * pans or rubber-bands the page (sideways scrolling rows keep pan-x). The
+ * viewport's own scroller is unchanged (touch-action none above). */
+.kb-term-phone__bar,
+.kb-term-phone__sub {
+  touch-action: pan-x;
+}
+
+.kb-term-read__scroll {
+  overscroll-behavior: contain;
+}
