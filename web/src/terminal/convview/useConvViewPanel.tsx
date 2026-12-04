@@ -268,7 +268,8 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   const recomputeRef = useRef(recomputeConv);
   recomputeRef.current = recomputeConv;
   useEffect(() => {
-    const term = termInst;
+    // `termInst` is the re-bind key; the Terminal itself is read from the ref.
+    const term = termRef.current;
     if (!convOpen || !term || isMobile) return;
     const pane = paneRef.current;
     const screen = hostRef.current?.querySelector<HTMLElement>(".xterm-screen");
