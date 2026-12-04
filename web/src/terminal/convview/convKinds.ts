@@ -4,9 +4,9 @@
 import type { Item } from "../../api/generated/Item";
 import type { Turn } from "../../api/generated/Turn";
 
-export type Kind = "mine" | "claude" | "shell" | "tools" | "system";
+export type ItemKind = "mine" | "claude" | "shell" | "tools" | "system";
 /** The kinds that own a chip. `system` is always hidden and has none. */
-export type ChipKind = Exclude<Kind, "system">;
+export type ChipKind = Exclude<ItemKind, "system">;
 export type KindState = "open" | "folded";
 export type KindStates = Record<ChipKind, KindState>;
 
@@ -37,7 +37,7 @@ function assertNever(x: never): never {
  * (the prompt is Claude's, the answer is the operator's); `kindOf` answers
  * "claude" for the item as a whole and `decisionKinds` names both faces.
  */
-export function kindOf(turn: Pick<Turn, "role">, item: Item): Kind {
+export function kindOf(turn: Pick<Turn, "role">, item: Item): ItemKind {
   switch (item.item) {
     case "Prose":
       return turn.role === "human" ? "mine" : "claude";
@@ -75,12 +75,12 @@ export function decisionKinds(item: Extract<Item, { item: "Decision" }>): {
 }
 
 /** Is the item present as a row (expanded or as a fold line)? Never for `system`. */
-export function isVisible(kind: Kind, _states: KindStates): boolean {
+export function isVisible(kind: ItemKind, _states: KindStates): boolean {
   return kind !== "system";
 }
 
 /** Is the item shown expanded under these states? Never for `system`. */
-export function isOpen(kind: Kind, states: KindStates): boolean {
+export function isOpen(kind: ItemKind, states: KindStates): boolean {
   return kind !== "system" && states[kind] === "open";
 }
 
@@ -151,7 +151,7 @@ export function countByKind(blocks: readonly TurnBlock[]): Record<ChipKind, numb
 
 export const FOLD_LINE_MAX = 120;
 
-function sourceText(kind: Kind, item: Item): { text: string; chars: number } {
+function sourceText(kind: ItemKind, item: Item): { text: string; chars: number } {
   if (kind === "system") return { text: "", chars: 0 };
   let s = "";
   let extra = 0;
@@ -189,7 +189,7 @@ function sourceText(kind: Kind, item: Item): { text: string; chars: number } {
  * source cut to 120 chars (an ellipsis only when cut), plus the character
  * count of the full source (for a tool call: headline plus the raw result).
  */
-export function foldLine(kind: Kind, item: Item): { text: string; chars: number } {
+export function foldLine(kind: ItemKind, item: Item): { text: string; chars: number } {
   const { text, chars } = sourceText(kind, item);
   const flat = text.trim().replace(/\s+/g, " ");
   const cut = flat.length > FOLD_LINE_MAX ? `${flat.slice(0, FOLD_LINE_MAX)}…` : flat;

@@ -14,7 +14,7 @@ import {
   isOpen,
   isVisible,
   kindOf,
-  type Kind,
+  type ItemKind,
 } from "./convKinds";
 
 const turn = (id: number, role: Role, items: Item[] = [], sidechain = false): Turn => ({
@@ -219,7 +219,7 @@ describe("foldLine", () => {
     expect(foldLine("tools", { ...FIXTURES.WorkflowCard, name: null })).toEqual({ text: "", chars: 0 });
   });
   it("system items have no fold line", () => {
-    expect(foldLine("system" as Kind, FIXTURES.SystemReminder)).toEqual({ text: "", chars: 0 });
+    expect(foldLine("system" as ItemKind, FIXTURES.SystemReminder)).toEqual({ text: "", chars: 0 });
   });
 });
 
