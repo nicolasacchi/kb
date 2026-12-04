@@ -309,3 +309,18 @@
   font-size: var(--drv-fs-sub);
   white-space: nowrap;
 }
+
+/* PHONEMIN2: four buttons on a 360 px bar wrap onto a second line instead of clipping. */
+.kb-term-read__bar {
+  flex-wrap: wrap;
+}
+
+.kb-term-read__find {
+  flex-wrap: wrap;
+  border-top: 0;
+  border-bottom: var(--drv-bw) solid var(--rule);
+}
+
+.kb-term-read__find .kb-term-phone__find-input {
+  flex: 1 1 8rem;
+}
