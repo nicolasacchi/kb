@@ -332,6 +332,7 @@ beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 800 });
   (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
     observe(): void {}
+    unobserve(): void {}
     disconnect(): void {}
   };
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn(async () => {}) } });
@@ -372,6 +373,8 @@ async function mountPanel(): Promise<Fake> {
   for (let r = 0; r < ROWS; r += 1) term.lines.set(term.baseY + r, `output ${r}`);
   term.lines.set(term.baseY + RULE_ROW, "─".repeat(60));
   term.cursorY = RULE_ROW + 1;
+  // Let every scroll listener (the trigger's last-seen position above all) see the live bottom.
+  act(() => term.fireScroll());
   return term;
 }
 
@@ -500,6 +503,11 @@ describe("open and close", () => {
 describe("auto-open", () => {
   async function scrollUpGesture(term: Fake, to: number): Promise<void> {
     const target = q("[data-kb-term]")!;
+    // Back at the live bottom first, so every gesture starts from the same place.
+    act(() => {
+      term.viewportY = term.baseY;
+      term.fireScroll();
+    });
     act(() => wheelUp(target));
     act(() => {
       term.viewportY = to;
@@ -537,7 +545,6 @@ describe("auto-open", () => {
     harness = "omp";
     const term = await mountPanel();
     await scrollUpGesture(term, 100);
-    term.viewportY = 200;
     await scrollUpGesture(term, 100);
     expect(view()).toBeNull();
     expect(conversationSids.every((s) => s === undefined)).toBe(true);
@@ -547,7 +554,6 @@ describe("auto-open", () => {
     conversation = { kind: "none" };
     const term = await mountPanel();
     await scrollUpGesture(term, 100);
-    term.viewportY = 200;
     await scrollUpGesture(term, 100);
     expect(view()).toBeNull();
     expect(tid("kb-term-status")!.textContent).toContain("not available yet");
@@ -668,7 +674,10 @@ describe("footer and banner", () => {
       term.fireScroll();
     });
     await settle(3);
-    term.viewportY = 200;
+    act(() => {
+      term.viewportY = 200;
+      term.fireScroll();
+    });
     act(() => wheelUp(q("[data-kb-term]")!));
     act(() => {
       term.viewportY = 100;
