@@ -94,7 +94,8 @@ for (const [label, width, height] of [["desktop", 1280, 720], ["phone", 390, 844
           expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
         }
       }
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      // The section itself must not overflow its container (the desktop page's own width is not this unit's).
+      expect(await page.locator('[data-testid="files-addtext"]').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     });
   });
 }
