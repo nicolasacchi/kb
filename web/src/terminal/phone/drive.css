@@ -332,6 +332,17 @@
   }
 }
 
+/* PHONEMIN2 - the Long message sheet wins its corner. `.pill-container` (app.css) is fixed bottom-right
+ * above the sheet's z-index, so it can sit on the sheet's Send button and swallow the tap. The pill is
+ * ambient status and the sheet a task surface the operator opened on purpose: while the sheet is mounted
+ * the pill yields (same shape as slates.css "WHY the StatusPill must yield"). Phone/touch only; this
+ * media block sits ABOVE the landscape blocks, which stay the last ones in the sheet. */
+@media (max-width: 860px), (pointer: coarse) {
+  body:has(.kb-drive__long) .pill-container {
+    display: none;
+  }
+}
+
 /* PHONEMIN - the landscape-only Fit control; the BPHONE landscape block (last) shows it. */
 .kb-drive__fit-land {
   display: none;
@@ -350,6 +361,11 @@
 
 .kb-drive__direct-toggle[aria-pressed="true"] {
   border-color: var(--accent);
+}
+
+/* PHONEMIN2: pref on but direct typing not available now - dimmed, never styled as active. */
+.kb-drive__direct-toggle[data-direct="paused"] {
+  color: var(--ink-mute);
 }
 
 /* The one-time hint is one compact line and only where height is to spare: at least
@@ -438,7 +454,10 @@
   right: 0;
   display: flex;
   flex-direction: column;
-  max-height: min(60dvh, calc(var(--kb-term-vvh, 100dvh) * 0.6), 26rem);
+  /* PHONEMIN2: also bounded by the room between the dock's top and the visual viewport's top
+   * (DriveDock measures it into --kb-drive-long-room), so a short viewport with the soft keyboard up
+   * never pushes the head and Close above the visible area; the body scrolls inside. */
+  max-height: min(60dvh, calc(var(--kb-term-vvh, 100dvh) * 0.6), 26rem, max(7rem, var(--kb-drive-long-room, 100dvh)));
   overflow-y: auto;
   background: var(--bg-card-hi);
   border: var(--drv-bw) solid var(--rule-hi);

@@ -24,7 +24,7 @@ function allCss(dir: string): string {
 }
 
 /** Names set from TypeScript at runtime (a per-element custom property), not declared in a sheet. */
-const SET_FROM_TS = new Set(["--kb-term-vvh"]);
+const SET_FROM_TS = new Set(["--kb-term-vvh", "--kb-drive-long-room"]);
 
 const FILES = {
   drive: read("./drive.css"),
@@ -225,5 +225,30 @@ describe("PHONEMIN stylesheets", () => {
     const phone = plainOf(FILES.phone);
     expect(phone).toMatch(/\.kb-term-phone__find-input \{[^}]*min-height: var\(--touch-min\)/);
     expect(phone).toMatch(/\.kb-term-phone__find-input \{[^}]*font-size: max\(var\(--fs-lg\), 16px\)/);
+  });
+});
+
+describe("PHONEMIN2 stylesheet contract", () => {
+  const drive = FILES.drive.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  it("the StatusPill yields to the open Long sheet, on the phone only, above the landscape blocks", () => {
+    const at = drive.indexOf("body:has(.kb-drive__long) .pill-container");
+    expect(at).toBeGreaterThan(0);
+    const open = drive.lastIndexOf("@media", at);
+    expect(drive.slice(open, at)).toMatch(/^@media \(max-width: 860px\), \(pointer: coarse\) \{\s*$/);
+    expect(drive.slice(at, drive.indexOf("}", at))).toContain("display: none");
+    // the landscape block stays the LAST media block of the sheet
+    expect(at).toBeLessThan(drive.lastIndexOf("@media (pointer: coarse) and (orientation: landscape)"));
+    expect(drive.slice(drive.lastIndexOf("@media")).startsWith("@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {")).toBe(true);
+  });
+
+  it("the Long sheet's max-height is also bounded by the measured room above the dock", () => {
+    expect(rule(drive, ".kb-drive__long")).toContain("var(--kb-drive-long-room");
+    expect(rule(drive, ".kb-drive__long")).toContain("var(--kb-term-vvh");
+  });
+
+  it("the Read find row wraps instead of clipping on a narrow phone", () => {
+    expect(rule(FILES.phone, ".kb-term-read__find")).toContain("flex-wrap: wrap");
+    expect(FILES.phone.replace(/\/\*[\s\S]*?\*\//g, "")).toMatch(/\.kb-term-read__bar \{\s*flex-wrap: wrap;/);
   });
 });

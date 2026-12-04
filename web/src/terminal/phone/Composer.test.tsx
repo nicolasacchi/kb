@@ -48,10 +48,11 @@ interface HostProps {
   blocked?: boolean;
   bound?: boolean;
   onTyped?: () => void;
+  onSent?: () => void;
 }
 
 /** The composer with the caption state a real dock would hold. */
-function Host({ drive, bracketPaste = true, blocked = false, bound = true, onTyped }: HostProps) {
+function Host({ drive, bracketPaste = true, blocked = false, bound = true, onTyped, onSent }: HostProps) {
   const [caption, setCaption] = useState<string | null>(null);
   return (
     <Composer
@@ -62,6 +63,7 @@ function Host({ drive, bracketPaste = true, blocked = false, bound = true, onTyp
       caption={caption}
       onCaption={setCaption}
       onTyped={onTyped}
+      {...(onSent ? { onSent } : {})}
     />
   );
 }
@@ -683,5 +685,44 @@ describe("CMDKEYS: quick replies come from the catalogue", () => {
     m = mount(withCatalogue(EMPTY_OVERLAY, false));
     await settle(12);
     expect(chips().map((c) => c.textContent)).toEqual(["local one"]);
+  });
+});
+
+// PHONEMIN2: the Long sheet closes on a SEND only; an attach also counts as typing but is not a send.
+describe("Composer PHONEMIN2: onSent is the send signal, onTyped stays the typing clock", () => {
+  const SHA = "0123456789abcdef".repeat(4);
+
+  it("a successful send calls onTyped and onSent once each", async () => {
+    const onTyped = vi.fn();
+    const onSent = vi.fn();
+    m = mount(<Host drive={mkDrive()} onTyped={onTyped} onSent={onSent} />);
+    typeInto(input(), "fix the failing test");
+    await send();
+    expect(onTyped).toHaveBeenCalledTimes(1);
+    expect(onSent).toHaveBeenCalledTimes(1);
+  });
+
+  it("a successful attach calls onTyped but NOT onSent", async () => {
+    rig.reply(200, { path: "/run/kb-term/s/abcd1234/up/x.png", bytes: 16, mime: "image/png", sha256: SHA });
+    const onTyped = vi.fn();
+    const onSent = vi.fn();
+    m = mount(<Host drive={mkDrive()} onTyped={onTyped} onSent={onSent} />);
+    const el = byId(m.host, "kb-drive-file") as HTMLInputElement;
+    Object.defineProperty(el, "files", { value: [new File([new Uint8Array(16)], "p.png", { type: "image/png" })], configurable: true });
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle(8);
+    expect(rig.urls()).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/paste"]);
+    expect(onTyped).toHaveBeenCalledTimes(1);
+    expect(onSent).not.toHaveBeenCalled();
+  });
+
+  it("a refused multi-line send calls neither", async () => {
+    const onTyped = vi.fn();
+    const onSent = vi.fn();
+    m = mount(<Host drive={mkDrive()} bracketPaste={false} onTyped={onTyped} onSent={onSent} />);
+    typeInto(input(), "a\nb");
+    await send();
+    expect(onTyped).not.toHaveBeenCalled();
+    expect(onSent).not.toHaveBeenCalled();
   });
 });

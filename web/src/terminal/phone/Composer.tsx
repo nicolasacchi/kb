@@ -84,6 +84,8 @@ export interface ComposerProps {
   caption: string | null;
   onCaption: (text: string | null) => void;
   onTyped?: () => void;
+  /** PHONEMIN2: the draft or a quick reply was SENT (not an attach): the Long sheet closes on this only. */
+  onSent?: () => void;
   /** POLISH2 — the key bar's reply host in a landscape phone (see QuickReplies). */
   repliesHost?: HTMLElement | null;
 }
@@ -101,7 +103,7 @@ export function imageChip(sha256: string, mime: string): string {
 }
 
 export function Composer(props: ComposerProps) {
-  const { drive, bracketPaste, blocked, bound, caption, onCaption, onTyped, repliesHost = null } = props;
+  const { drive, bracketPaste, blocked, bound, caption, onCaption, onTyped, onSent, repliesHost = null } = props;
   const [text, setText] = useState(() => loadDraft(drive.termId));
   const [busy, setBusy] = useState(false);
   const [chip, setChip] = useState<string | null>(null);
@@ -167,6 +169,7 @@ export function Composer(props: ComposerProps) {
       if (r.kind === "declined") return;
       if (override === undefined) setText("");
       onTyped?.();
+      onSent?.();
       if (r.kind === "pasted-not-sent") {
         // The text IS in the pane: clear it, say so, and offer no resend.
         onCaption(CAPTION.pastedNotSent(r.detail));
