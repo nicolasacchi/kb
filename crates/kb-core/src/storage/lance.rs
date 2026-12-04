@@ -3338,6 +3338,61 @@ impl Storage {
         Ok(batches_to_summaries(&batches, &self.decode_skips))
     }
 
+    /// KEPTPERF — the newest `cap` rows of ONE `kb_category` as
+    /// `(mtime_unix, id, path)`, in the order `mtime` descending then `id`
+    /// ascending, plus whether more than `cap` rows matched. The category is
+    /// a pushed-down filter and ONLY the three `NEWEST_PROJECTION` columns
+    /// are read. Lance cannot order in the scan, so every matching row is
+    /// still visited, but the stream is consumed batch by batch into a
+    /// bounded heap (`NewestSelector`): no `Vec<DocSummary>` and never more
+    /// than `cap + 1` rows live at once.
+    pub async fn list_newest_by_category(&self, category: &str, cap: usize) -> Result<NewestRows> {
+        use arrow::array::{Int64Array, StringArray};
+        let mut stream = self
+            .table
+            .query()
+            .only_if(filter_eq("kb_category", category))
+            .select(Select::columns(&NEWEST_PROJECTION))
+            .execute()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance list_newest_by_category: {e}")))?;
+        let mut sel = NewestSelector::new(cap);
+        while let Some(batch) = stream
+            .try_next()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance stream next: {e}")))?
+        {
+            let (Some(ids), Some(paths)) = (
+                batch
+                    .column_by_name("id")
+                    .and_then(|c| c.as_any().downcast_ref::<StringArray>()),
+                batch
+                    .column_by_name("path")
+                    .and_then(|c| c.as_any().downcast_ref::<StringArray>()),
+            ) else {
+                self.decode_skips.note(
+                    "list_newest_by_category: a batch is missing the id/path string \
+                     column or one drifted type; skipping the batch",
+                );
+                continue;
+            };
+            let mtime = batch
+                .column_by_name("mtime_unix")
+                .and_then(|c| c.as_any().downcast_ref::<Int64Array>());
+            for i in 0..batch.num_rows() {
+                if ids.is_null(i) || paths.is_null(i) {
+                    continue;
+                }
+                let m = mtime
+                    .filter(|a| !a.is_null(i))
+                    .map(|a| a.value(i))
+                    .unwrap_or(0);
+                sel.push((m, ids.value(i).to_string(), paths.value(i).to_string()));
+            }
+        }
+        Ok(sel.finish())
+    }
+
     /// N-track — list rows with `kb_category = 'note'`, slim projection
     /// (incl. `task_done`/`task_total`). Backs the per-kb + cross-kb notes
     /// list so the route filters server-side instead of scanning the whole
@@ -3406,6 +3461,85 @@ fn rank_sort(hits: &mut [DocSummary]) {
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.id.cmp(&b.id))
     });
+}
+
+/// KEPTPERF — the only columns `list_newest_by_category` reads.
+pub(crate) const NEWEST_PROJECTION: [&str; 3] = ["id", "path", "mtime_unix"];
+
+/// KEPTPERF — the newest rows of a category: `(mtime_unix, id, path)` in
+/// `mtime` descending, `id` ascending order, at most the requested cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewestRows {
+    pub rows: Vec<(i64, String, String)>,
+    /// True when more rows matched than the cap.
+    pub truncated: bool,
+}
+
+/// One heap entry. `Ord` makes the WORST row (oldest, then largest id) the
+/// greatest, so a max-heap's top is the next row to evict.
+#[derive(Debug, PartialEq, Eq)]
+struct NewestEntry(i64, String, String);
+
+impl Ord for NewestEntry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other.0.cmp(&self.0).then_with(|| self.1.cmp(&other.1))
+    }
+}
+impl PartialOrd for NewestEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// KEPTPERF — bounded top-K selection: keeps the newest `cap + 1` rows seen
+/// (the extra one only witnesses truncation), so memory is O(cap) however
+/// many rows stream through.
+pub(crate) struct NewestSelector {
+    cap: usize,
+    heap: std::collections::BinaryHeap<NewestEntry>,
+    #[cfg(test)]
+    max_live: usize,
+}
+
+impl NewestSelector {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            heap: std::collections::BinaryHeap::with_capacity(cap.saturating_add(1).min(4096)),
+            #[cfg(test)]
+            max_live: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, row: (i64, String, String)) {
+        self.heap.push(NewestEntry(row.0, row.1, row.2));
+        if self.heap.len() > self.cap.saturating_add(1) {
+            self.heap.pop();
+        }
+        #[cfg(test)]
+        {
+            self.max_live = self.max_live.max(self.heap.len());
+        }
+    }
+
+    /// The most rows ever held at once.
+    #[cfg(test)]
+    pub(crate) fn max_live(&self) -> usize {
+        self.max_live
+    }
+
+    pub(crate) fn finish(self) -> NewestRows {
+        let truncated = self.heap.len() > self.cap;
+        // Ascending `Ord` is best-first (newest first, then id ascending).
+        let mut rows: Vec<(i64, String, String)> = self
+            .heap
+            .into_sorted_vec()
+            .into_iter()
+            .map(|e| (e.0, e.1, e.2))
+            .collect();
+        rows.truncate(self.cap);
+        NewestRows { rows, truncated }
+    }
 }
 
 fn batches_to_summaries(
@@ -6125,6 +6259,72 @@ mod tests {
         )]));
         arrow::record_batch::RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vec![1]))])
             .unwrap()
+    }
+
+    /// KEPTPERF — reference: materialise everything, sort, truncate.
+    fn newest_reference(
+        rows: &[(i64, String, String)],
+        cap: usize,
+    ) -> (Vec<(i64, String, String)>, bool) {
+        let mut v = rows.to_vec();
+        v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let truncated = v.len() > cap;
+        v.truncate(cap);
+        (v, truncated)
+    }
+
+    /// KEPTPERF — the bound is on rows held, not time: 10 000 rows with
+    /// heavy mtime ties stream through a cap-7 selector and at no step does
+    /// the heap hold more than cap + 1; the answer equals sort-then-truncate.
+    #[test]
+    fn newest_selector_never_holds_more_than_cap_plus_one() {
+        let cap = 7;
+        let mut sel = NewestSelector::new(cap);
+        let mut all = Vec::new();
+        for i in 0..10_000u64 {
+            // Few distinct mtimes (ties) and ids that do not sort in insert order.
+            let row = (
+                (i % 13) as i64,
+                format!("id{:05}", (i * 7919) % 10_000),
+                format!("p{i}"),
+            );
+            all.push(row.clone());
+            sel.push(row);
+            assert!(
+                sel.heap.len() <= cap + 1,
+                "heap exceeded cap + 1 at row {i}"
+            );
+        }
+        assert_eq!(sel.max_live(), cap + 1);
+        let got = sel.finish();
+        let (want, truncated) = newest_reference(&all, cap);
+        assert_eq!(got.rows, want);
+        assert_eq!(got.truncated, truncated);
+        assert!(got.truncated);
+    }
+
+    #[test]
+    fn newest_selector_edges_exact_cap_and_empty_and_zero() {
+        let rows: Vec<(i64, String, String)> = (0..4)
+            .map(|i| (i as i64 % 2, format!("i{}", 3 - i), "p".to_string()))
+            .collect();
+        let mut sel = NewestSelector::new(4);
+        rows.iter().cloned().for_each(|r| sel.push(r));
+        let got = sel.finish();
+        assert!(!got.truncated, "exactly cap rows is not truncated");
+        assert_eq!(got.rows, newest_reference(&rows, 4).0);
+        assert!(!NewestSelector::new(3).finish().truncated);
+        let mut z = NewestSelector::new(0);
+        rows.iter().cloned().for_each(|r| z.push(r));
+        let got = z.finish();
+        assert!(got.rows.is_empty() && got.truncated);
+    }
+
+    /// KEPTPERF — a widened projection (title, body, vectors) would defeat
+    /// the point of the slim read.
+    #[test]
+    fn newest_projection_is_exactly_id_path_mtime() {
+        assert_eq!(NEWEST_PROJECTION, ["id", "path", "mtime_unix"]);
     }
 
     #[test]
