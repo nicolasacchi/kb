@@ -1,11 +1,334 @@
-/* CVTRIG - Conversation view stub. Tokens only (no hex, no px font-size, no
- * z-index literal); imported by nothing until the view lands. */
+/* CVVIEW - the Conversation view. Tokens only: no hex or rgb colour, no px/rem
+ * font size, no z-index literal. The view is `position: absolute` over the upper
+ * part of `.kb-term__pane` (a sibling of `.kb-term__view`, mounted BEFORE the
+ * state overlay: both sit at --z-float, so DOM order decides). It owns its own
+ * wheel (`data-kb-wheel-own`). The panel sets `height` from the xterm screen
+ * rect so the bottom edge lies on a row boundary; the host box is never touched. */
 
-.kb-convview-stub {
+.kb-convview {
   position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
   z-index: var(--z-float);
-  padding: var(--pad-2);
-  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--bg-panel);
   color: var(--ink);
+  border-bottom: 1px solid var(--rule-hi);
+  animation: kb-convview-in 120ms ease-out;
+}
+
+@keyframes kb-convview-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-convview {
+    animation: none;
+  }
+}
+
+.kb-convview__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+  padding: var(--pad-1) var(--pad-2);
+  border-bottom: 1px solid var(--rule);
+  flex: 0 0 auto;
+}
+
+.kb-convview__chips {
+  display: flex;
+  gap: var(--pad-1);
+}
+
+.kb-convview__findslot {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+
+.kb-convview__btn,
+.kb-convview__chip {
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  padding: var(--pad-1) var(--pad-2);
+  cursor: pointer;
+}
+
+.kb-convview__btn:hover,
+.kb-convview__chip:hover {
+  border-color: var(--accent);
+}
+
+.kb-convview__btn:focus-visible,
+.kb-convview__chip:focus-visible,
+.kb-convview__linkbtn:focus-visible,
+.kb-convview__fold:focus-visible,
+.kb-convview__divider:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.kb-convview__btn--primary {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.kb-convview__btn--quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-mute);
+}
+
+.kb-convview__chip--kind[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.kb-convview__count {
+  color: var(--ink-mute);
+}
+
+.kb-convview__banner {
+  margin: 0;
+  padding: var(--pad-1) var(--pad-2);
+  font-size: var(--fs-sm);
+  color: var(--warn);
+  border-bottom: 1px solid var(--rule);
+  flex: 0 0 auto;
+}
+
+.kb-convview__linkbtn {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.kb-convview__card {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  margin: var(--pad-2);
+  padding: var(--pad-2);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+}
+
+.kb-convview__scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--pad-2);
+}
+
+.kb-convview__older {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--pad-1);
+  margin-bottom: var(--pad-2);
+}
+
+.kb-convview__note {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+
+.kb-convview__empty {
+  padding: var(--pad-2);
+}
+
+.kb-convview__presumed {
+  margin-bottom: var(--pad-2);
+}
+
+.kb-convview__virt {
+  position: relative;
+  width: 100%;
+}
+
+.kb-convview__vrow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+}
+
+.kb-convview__block {
+  padding-bottom: var(--pad-3);
+  border-bottom: 1px solid var(--rule);
+  margin-bottom: var(--pad-3);
+}
+
+.kb-convview__turn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  margin-bottom: var(--pad-2);
+  font-size: var(--fs-sm);
+}
+
+.kb-convview__turn--human {
+  border-left: 3px solid var(--accent);
+  padding-left: var(--pad-2);
+}
+
+.kb-convview__turnhead {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+
+.kb-convview__item {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: var(--lh-tight);
+}
+
+.kb-convview__tool {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+
+.kb-convview__toolname {
+  color: var(--ink);
+}
+
+.kb-convview__preview {
+  display: block;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+
+.kb-convview__preview--err {
+  color: var(--warn);
+}
+
+.kb-convview__fold {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--pad-2);
+  width: 100%;
+  text-align: left;
+  background: var(--bg-panel-2);
+  color: var(--ink-mute);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  padding: var(--pad-1) var(--pad-2);
+  cursor: pointer;
+}
+
+.kb-convview__fold-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.kb-convview__fold-chars {
+  flex: 0 0 auto;
+}
+
+.kb-convview__raw {
+  margin: var(--pad-1) 0 0;
+  max-height: 24rem;
+  overflow: auto;
+  padding: var(--pad-2);
+  background: var(--bg-panel-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.kb-convview__link {
+  color: var(--accent);
+}
+
+.kb-convview__mark {
+  background: var(--accent);
+  color: var(--bg-panel);
+  border-radius: var(--radius-sm);
+}
+
+.kb-convview__mark[data-active="true"] {
+  outline: 2px solid var(--warn);
+}
+
+.kb-convview__latest {
+  position: absolute;
+  right: var(--pad-3);
+  bottom: calc(var(--pad-4) * 2);
+}
+
+.kb-convview__hint {
+  margin: 0;
+  padding: 0 var(--pad-2);
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+  text-align: center;
+  flex: 0 0 auto;
+}
+
+.kb-convview__footer {
+  margin: 0;
+  padding: var(--pad-1) var(--pad-2);
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+  border-top: 1px solid var(--rule);
+  flex: 0 0 auto;
+}
+
+.kb-convview__footer--stale {
+  color: var(--warn);
+}
+
+.kb-convview__divider {
+  flex: 0 0 auto;
+  height: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--rule-hi);
+  overflow: hidden;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.kb-convview__grip {
+  width: calc(var(--pad-4) * 2);
+  height: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--ink-mute);
+  pointer-events: none;
 }
