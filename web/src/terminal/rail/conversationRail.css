@@ -131,6 +131,8 @@
 }
 .kb-convrail__tools {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--pad-1);
 }
 .kb-convrail__prompt,
@@ -371,7 +373,7 @@
   gap: 0;
 }
 
-/* CONVCOPY: the Copy answer note shares the row hint style; no extra rule needed beyond spacing. */
-.kb-convrail__tools button[aria-busy="true"] {
+/* CONVCOPY: dim the Copy answer button while its fetch is in flight (aria-disabled, so focus stays). */
+.kb-convrail__tools button[aria-disabled="true"] {
   opacity: 0.7;
 }

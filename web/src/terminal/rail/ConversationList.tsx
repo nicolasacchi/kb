@@ -234,8 +234,7 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, wind
                 className="kb-convrail__btn"
                 data-testid="conv-copy-answer"
                 aria-label={`Copy full answer of turn ${row.n}`}
-                aria-busy={copying}
-                disabled={copying}
+                aria-disabled={copying}
                 onClick={() => void onCopyAnswer()}
               >
                 {copying ? "Copying..." : "Copy answer"}

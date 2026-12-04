@@ -152,6 +152,19 @@ async function scenario(page: Page, phone: boolean): Promise<void> {
 
   // A middle row: its end comes from the next anchor (ordinal 9 -> span 6..8).
   const mid = page.locator(ROW).nth(1);
+  if (phone) {
+    // Thumb-reachable: every tool button sits inside its card and the viewport, >= 44 px tall.
+    const card = await mid.locator(".kb-convrail__card").boundingBox();
+    const vp = page.viewportSize();
+    for (const id of ["conv-copy", "conv-copy-answer"]) {
+      const b = await mid.locator(`[data-testid="${id}"]`).boundingBox();
+      expect(b && card && vp).toBeTruthy();
+      expect(b!.height).toBeGreaterThanOrEqual(44);
+      expect(b!.x).toBeGreaterThanOrEqual(card!.x - 1);
+      expect(b!.x + b!.width).toBeLessThanOrEqual(card!.x + card!.width + 1);
+      expect(b!.x + b!.width).toBeLessThanOrEqual(vp!.width);
+    }
+  }
   await mid.locator('[data-testid="conv-copy-answer"]').click();
   await expect.poll(() => clip(page)).toBe(FULL);
   expect(mock.urls).toEqual(["conv_from=6&conv_limit=2", "turns=6..8"]);
@@ -166,6 +179,7 @@ async function scenario(page: Page, phone: boolean): Promise<void> {
   await expect.poll(() => mock.urls.length).toBe(2);
   expect(mock.urls[0]).toBe("conv_from=15&conv_limit=2");
   expect(mock.urls[1]).toBe("turns=15..4294967295");
+  await expect.poll(() => clip(page)).toBe(FULL);
 
   // No capture: the caption shows and the clipboard keeps the excerpt copied above.
   await page.locator(ROW).nth(COUNT - 1).locator('[data-testid="conv-copy"]').click();
