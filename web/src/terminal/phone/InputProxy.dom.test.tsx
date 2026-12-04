@@ -338,3 +338,26 @@ describe("PHIN1 InputProxy", () => {
     expect(send.mock.calls.map((c) => (c as unknown as [string])[0])).toEqual(["pasted"]);
   });
 });
+
+describe("PHONEMIN2: the handle's reset", () => {
+  it("puts the resting value back (the sentinel for zwsp) and forgets an unsent composition", () => {
+    const { el, send, handleRef } = mount({ ...DEFAULT_VARIANT, sentinel: "zwsp" });
+    expect(typeof handleRef.current?.reset).toBe("function");
+    act(() => {
+      el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      el.value = `${SENTINEL}half-typed`;
+    });
+    act(() => handleRef.current!.reset());
+    expect(el.value).toBe(SENTINEL);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("for the no-sentinel variant it empties the element", () => {
+    const { el, handleRef } = mount(DEFAULT_VARIANT);
+    act(() => {
+      el.value = "leftover";
+    });
+    act(() => handleRef.current!.reset());
+    expect(el.value).toBe("");
+  });
+});

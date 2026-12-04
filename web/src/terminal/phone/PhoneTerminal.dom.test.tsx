@@ -968,3 +968,88 @@ describe("PHIN3 direct typing by default", () => {
     expect(maybeById(host!, "kb-drive-key-long")).toBeNull();
   });
 });
+
+// PHONEMIN2 - the typed-text mirrors (the proxy core's value and the shared line) describe text the
+// socket that carried it saw. When the stream leaves "live" they are forgotten, once per transition.
+describe("PHONEMIN2 reconnect forgets the typed-line mirror", () => {
+  const proxy = (): HTMLTextAreaElement => host!.querySelector("[data-kb-term-input]") as HTMLTextAreaElement;
+  let direct: DirectInput | null = null;
+  const Probe = (): null => {
+    const d = useDirectInput();
+    if (d) direct = d;
+    return null;
+  };
+  beforeEach(() => {
+    direct = null;
+    window.localStorage.removeItem("kb.term.phoneDirect");
+    resetPhoneDirectPrefForTest();
+    window.history.replaceState(null, "", "/");
+    extraProps = { sendInput: vi.fn(() => true), renderDrive: () => createElement(Probe) };
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  const type = (v: string): void => {
+    act(() => {
+      proxy().value = v;
+      proxy().dispatchEvent(new InputEvent("input", { inputType: "insertText", bubbles: true }));
+    });
+  };
+  const setPhase = (f: Fake, hostRef: { current: HTMLDivElement | null }, phase: string): void => {
+    streamOver = { phase };
+    act(() => root!.render(createElement(Harness, { term: f.term, hostRef })));
+  };
+
+  it("live -> reconnecting -> live: the line is empty, the latch released, and a Backspace guard has nothing stale", () => {
+    const f = fakeTerm(false);
+    const hostRef = mount(f.term);
+    type("abc");
+    expect(direct!.line.text()).toBe("abc");
+    act(() => direct!.mods.tap());
+    expect(direct!.mods.getState()).toBe("armed");
+    setPhase(f, hostRef, "reconnecting");
+    expect(direct!.line.text()).toBe("");
+    expect(direct!.mods.getState()).toBe("off");
+    setPhase(f, hostRef, "live");
+    expect(direct!.line.text()).toBe("");
+    // typing after the reconnect is mirrored afresh
+    type("x");
+    expect(direct!.line.text()).toBe("x");
+  });
+
+  it("resets once per transition: further renders while not live leave a newer line alone", () => {
+    const f = fakeTerm(false);
+    const hostRef = mount(f.term);
+    type("abc");
+    setPhase(f, hostRef, "reconnecting");
+    expect(direct!.line.text()).toBe("");
+    act(() => direct!.line.feed("k"));
+    setPhase(f, hostRef, "reconnecting");
+    setPhase(f, hostRef, "ended");
+    expect(direct!.line.text()).toBe("k");
+  });
+
+  it("the proxy element itself is reset too (its resting value is restored)", () => {
+    window.localStorage.setItem("kb.term.phoneVariant", JSON.stringify({ send: "every", sentinel: "zwsp", attrs: "textarea" }));
+    const f = fakeTerm(false);
+    const hostRef = mount(f.term);
+    const el = proxy();
+    const rest = el.value;
+    act(() => {
+      el.value = `${rest}stale`;
+    });
+    setPhase(f, hostRef, "reconnecting");
+    expect(proxy().value).toBe(rest);
+  });
+
+  it("Read mode (proxy off) never resets: a later Watch still has the line", () => {
+    const f = fakeTerm(false);
+    const hostRef = mount(f.term);
+    type("abc");
+    const line = direct!.line;
+    click('[data-testid="kb-term-phone-mode"]');
+    expect(host!.querySelector("[data-kb-term-input]")).toBeNull();
+    setPhase(f, hostRef, "reconnecting");
+    expect(line.text()).toBe("abc");
+  });
+});

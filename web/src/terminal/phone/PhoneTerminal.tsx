@@ -222,6 +222,19 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     if (!proxyOn || stream.phase !== "live") mods.release();
   }, [proxyOn, stream.phase, mods]);
   useEffect(() => () => mods.release(), [mods]);
+  // PHONEMIN2: the typed text lives in two mirrors (the proxy core's value and the shared line). When the
+  // socket that carried it goes away they describe text the new session never saw: forget both, once per
+  // live -> not-live transition (a Backspace or the /bg guard must not act on a stale line).
+  const wasLive = useRef(false);
+  useEffect(() => {
+    const live = stream.phase === "live";
+    if (wasLive.current && !live && proxyOn) {
+      proxyHandle.current?.reset();
+      line.reset();
+      mods.release();
+    }
+    wasLive.current = live;
+  }, [stream.phase, proxyOn, line, mods]);
   // PHINPREF: turning the pref off drops what the proxy armed (the latch) and forgets the typed-line mirror.
   useEffect(() => {
     if (directPref) return;
