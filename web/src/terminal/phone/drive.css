@@ -454,7 +454,7 @@
   right: 0;
   display: flex;
   flex-direction: column;
-  /* PHONEMIN2: also bounded by the room between the dock's top and the visual viewport's top
+  /* PHONEMIN2: also bounded by the room between the sheet's anchor (just above the key bar) and the visual viewport's top
    * (DriveDock measures it into --kb-drive-long-room), so a short viewport with the soft keyboard up
    * never pushes the head and Close above the visible area; the body scrolls inside. */
   max-height: min(60dvh, calc(var(--kb-term-vvh, 100dvh) * 0.6), 26rem, max(7rem, var(--kb-drive-long-room, 100dvh)));

@@ -180,7 +180,7 @@ test.describe("PHONEMIN2 landscape sheet", () => {
       const r = (s: string) => document.querySelector(s)!.getBoundingClientRect().toJSON() as { top: number; bottom: number };
       return {
         sheet: r('[data-testid="kb-drive-long"]'),
-        dock: r('[data-testid="kb-drive"]'),
+        anchor: r('.kb-drive__long-host'),
         close: r('[data-testid="kb-drive-long-close"]'),
         send: r('[data-testid="kb-drive-send"]'),
         vvTop: window.visualViewport?.offsetTop ?? 0,
@@ -188,7 +188,7 @@ test.describe("PHONEMIN2 landscape sheet", () => {
       };
     });
     expect(boxes.sheet.top).toBeGreaterThanOrEqual(boxes.vvTop - 1);
-    expect(boxes.sheet.bottom).toBeLessThanOrEqual(boxes.dock.top + 1);
+    expect(boxes.sheet.bottom).toBeLessThanOrEqual(boxes.anchor.top + 1);
     for (const b of [boxes.close, boxes.send]) {
       expect(b.top).toBeGreaterThanOrEqual(boxes.vvTop - 1);
       expect(b.bottom).toBeLessThanOrEqual(boxes.vvTop + boxes.vvH + 1);

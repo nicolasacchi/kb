@@ -82,8 +82,8 @@ export function DriveDock(props: DriveDockProps) {
   useEffect(() => {
     if (!directEffective) setLongOpen(false);
   }, [directEffective]);
-  // PHONEMIN2: while the Long sheet is open, the room between the dock's top and the visual viewport's
-  // top bounds its height (CSS reads --kb-drive-long-room), so the soft keyboard in a short landscape
+  // PHONEMIN2: while the Long sheet is open, the room between the sheet's anchor (just above the key bar) and the visual
+  // viewport's top bounds its height (CSS reads --kb-drive-long-room), so the soft keyboard in a short landscape
   // viewport never pushes the sheet's head above the visible area.
   const dockRef = useRef<HTMLDivElement | null>(null);
   const sheetOpen = directEffective && longOpen;
@@ -92,7 +92,9 @@ export function DriveDock(props: DriveDockProps) {
     if (!sheetOpen || !el) return;
     const vv = typeof window === "undefined" ? undefined : window.visualViewport;
     const measure = (): void => {
-      const room = Math.floor(el.getBoundingClientRect().top - (vv?.offsetTop ?? 0));
+      // The sheet is anchored to its host (in flow, just above the key bar), not to the dock's own top.
+      const anchor = el.querySelector<HTMLElement>(".kb-drive__long-host") ?? el;
+      const room = Math.floor(anchor.getBoundingClientRect().top - (vv?.offsetTop ?? 0));
       el.style.setProperty("--kb-drive-long-room", `${Math.max(0, room)}px`);
     };
     measure();
