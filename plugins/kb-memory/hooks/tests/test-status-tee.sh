@@ -208,6 +208,34 @@ want='{"model":"Synthetic 1","context_pct":8,"cost_usd":0.01,"branch":"feat/demo
   && ok "the documented statusLine payload derives model, ctx %, cost and branch" \
   || bad "documented payload: $(last_status)"
 
+# SRVMIN (spike R-1): the four documented leaf paths the tee reads are present in
+# the fixture, and removing each one drops exactly its own field from the beat.
+for path in '.model.display_name' '.workspace.current_dir' '.cost.total_cost_usd' '.context_window.used_percentage'; do
+  [ "$(jq "$path | . != null" "$FIX/claude-statusline.json")" = true ] \
+    && ok "fixture carries the documented path $path" || bad "fixture lacks documented path $path"
+done
+for pair in 'model:.model.display_name, .model.id' 'context_pct:.context_window.used_percentage' 'cost_usd:.cost.total_cost_usd'; do
+  field="${pair%%:*}"
+  path="${pair#*:}"
+  : >"$SHIM_LOG"
+  tee_call "$(fixture claude-statusline.json "s-path-$field" | jq -c "del($path)")" KB_STATUS_NOW=1000
+  wait_count 1
+  st="$(last_status)"
+  if [ "$(printf '%s' "$st" | jq --arg f "$field" 'has($f)')" = false ] \
+    && [ "$(printf '%s' "$st" | jq -c 'keys | length')" = 3 ]; then
+    ok "removing $path drops only $field from the beat"
+  else
+    bad "path $path does not feed $field alone: $st"
+  fi
+done
+# workspace.current_dir feeds the branch probe: pointing it at a non-repo drops the branch only
+: >"$SHIM_LOG"
+tee_call "$(fixture claude-statusline.json s-path-branch "$TMPROOT/not-a-repo")" KB_STATUS_NOW=1000
+wait_count 1
+st="$(last_status)"
+[ "$(printf '%s' "$st" | jq 'has("branch")')" = false ] && [ "$(printf '%s' "$st" | jq -r '.model')" = "Synthetic 1" ] \
+  && ok "workspace.current_dir is the cwd the branch is read from" || bad "workspace.current_dir not honoured: $st"
+
 # used_percentage is null early in a session: omitted, never 0
 : >"$SHIM_LOG"
 tee_call "$(fixture claude-statusline-early.json s-early)" KB_STATUS_NOW=1000

@@ -3304,6 +3304,40 @@ impl Storage {
         Ok(batches_to_summaries(&batches, &self.decode_skips))
     }
 
+    /// SRVMIN — list rows of ONE `kb_category`, slim projection (id, title,
+    /// path, category, mtime). The category is a pushed-down lance filter
+    /// (escaped through `filter_eq`), so only matching rows are decoded and
+    /// only five columns are read, unlike `list_docs`' full-width scan.
+    /// `limit` bounds the row count but lance applies it in scan order, NOT
+    /// newest-first: a caller that needs the newest N must read them all
+    /// (`u32::MAX`) and sort by `mtime_unix` itself.
+    pub async fn list_docs_by_category(
+        &self,
+        category: &str,
+        limit: u32,
+    ) -> Result<Vec<DocSummary>> {
+        let stream = self
+            .table
+            .query()
+            .only_if(filter_eq("kb_category", category))
+            .select(Select::columns(&[
+                "id",
+                "title",
+                "path",
+                "kb_category",
+                "mtime_unix",
+            ]))
+            .limit(limit as usize)
+            .execute()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance list_docs_by_category: {e}")))?;
+        let batches: Vec<_> = stream
+            .try_collect()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance stream collect: {e}")))?;
+        Ok(batches_to_summaries(&batches, &self.decode_skips))
+    }
+
     /// N-track — list rows with `kb_category = 'note'`, slim projection
     /// (incl. `task_done`/`task_total`). Backs the per-kb + cross-kb notes
     /// list so the route filters server-side instead of scanning the whole

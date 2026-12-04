@@ -95,6 +95,15 @@ printf 'SPAWN kb %s\n' "$*" >>"$KB_PUSH_CALLS"
 exit 1
 STUB
 chmod +x "$TMPROOT/bin/kb"
+export KB_GIT_CALLS="$TMPROOT/git.log"
+: >"$KB_GIT_CALLS"
+cat >"$TMPROOT/bin/git" <<'STUB'
+#!/usr/bin/env bash
+printf 'GIT %s\n' "$*" >>"$KB_GIT_CALLS"
+printf 'synthetic-branch\n'
+exit 0
+STUB
+chmod +x "$TMPROOT/bin/git"
 
 export KB_HOOKS_DIR="$TMPROOT/hooks"
 export KB_CODE_HOOKS_DIR="$TMPROOT/code-hooks"
@@ -624,6 +633,32 @@ test("tool_call status beats are throttled per session", async () => {
     const c = modelCtx("omp-thr-1");
     for (let i = 0; i < 4; i++) await h.get("tool_call")({ type: "tool_call", toolName: "read", input: {} }, c);
     expect((await statusLines("omp-thr-1")).length).toBe(1);
+  } finally {
+    delete process.env.KB_STATUS_MIN_INTERVAL_SECS;
+  }
+});
+
+test("status inside the floor spawns no git; past it exactly one (SRVMIN)", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const GIT = process.env.KB_GIT_CALLS!;
+  const gitN = () => readFileSync(GIT, "utf8").split("\n").filter((l) => l.startsWith("GIT")).length;
+  process.env.KB_STATUS_MIN_INTERVAL_SECS = "1";
+  try {
+    const h = makePi();
+    const c = modelCtx("omp-floor-1");
+    const evt = { type: "tool_call", toolName: "read", input: {} };
+    writeFileSync(GIT, "");
+    await h.get("tool_call")(evt, c);
+    await Bun.sleep(400);
+    expect(gitN()).toBe(1);
+    for (let i = 0; i < 4; i++) await h.get("tool_call")(evt, c);
+    await Bun.sleep(200);
+    expect(gitN()).toBe(1); // inside the floor: no probe
+    await Bun.sleep(1100);
+    await h.get("tool_call")(evt, c);
+    await Bun.sleep(400);
+    expect(gitN()).toBe(2); // past the floor: exactly one more
   } finally {
     delete process.env.KB_STATUS_MIN_INTERVAL_SECS;
   }

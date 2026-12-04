@@ -272,6 +272,16 @@ _beat_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || _beat_d
 if [ -n "$_beat_dir" ] && [ -r "$_beat_dir/kb-hook-lib.sh" ]; then
   . "$_beat_dir/kb-hook-lib.sh" 2>/dev/null || true
 fi
+# A session start or end forgets the status floor/dedupe marker (any harness),
+# so a restarted or resumed session with the same id resends its first status
+# instead of being held by the previous run's marker. Best effort, fail open.
+case "$event" in
+  start | end)
+    if command -v hook_sid_key >/dev/null 2>&1 && [ -n "${session_id:-}" ]; then
+      rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/kb/status-$(hook_sid_key "$session_id")" 2>/dev/null || true
+    fi
+    ;;
+esac
 # hook_inferred_unblock (claude, codex, grok): a harness with a permission-
 # request hook but no resolution hook; the throttle resolves the block.
 _beat_inferred=0

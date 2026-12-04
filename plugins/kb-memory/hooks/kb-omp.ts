@@ -830,6 +830,12 @@ export default function kbMemoryOmp(pi: {
     if (info.isSub || !HOOKS || !info.sid) return;
     if ((process.env.KB_BEAT_STATUS ?? "") === "0") return;
     if (statusInflight.has(info.sid)) return;
+    if (!force) {
+      // Inside the floor nothing can be sent: skip the git probe entirely.
+      const prev = statusSent.get(info.sid);
+      const floorMs = envSecs("KB_STATUS_MIN_INTERVAL_SECS", 5) * 1000;
+      if (prev && Date.now() - prev.ms < floorMs) return;
+    }
     statusInflight.add(info.sid);
     void (async () => {
       try {
@@ -2111,6 +2117,9 @@ export default function kbMemoryOmp(pi: {
       if (kbOff()) return;
       latestCtx = ctx;
       const info = await sessionInfo(ctx);
+      // No status-state reset here: the start status is forced, which already
+      // bypasses the floor and statusDecision, so a restarted sid cannot be
+      // held by a previous run's floor.
       beat("start", info);
       // The registry row only exists once the start beat lands: let it.
       const startDelay = envSecs("KB_STATUS_START_DELAY_MS", 1500);
@@ -2419,6 +2428,7 @@ export default function kbMemoryOmp(pi: {
         waked.delete(info.sid);
         liveCapturedAt.delete(info.sid);
         statusSent.delete(info.sid);
+        statusInflight.delete(info.sid);
       }
       await capture(info);
     } catch {}
