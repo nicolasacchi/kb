@@ -13,6 +13,7 @@ import type { ConfirmFn } from "./driveApi";
 import { initialInputText } from "../initialInput";
 import { createDirectLine, type DirectLine } from "./directLine";
 import { applyCtrl, type StickyMods } from "./stickyMods";
+import { PHONE_DIRECT_KEY } from "./directSeed";
 
 /** The three switchable axes the operator uses to find what works on a given IME. */
 export interface ProxyVariant {
@@ -31,7 +32,7 @@ export const VARIANT_OPTIONS = {
   attrs: ["textarea", "input-text", "input-url", "textarea-nofill"],
 } as const;
 
-export const PHONE_DIRECT_KEY = "kb.term.phoneDirect";
+export { PHONE_DIRECT_KEY };
 export const PHONE_VARIANT_KEY = "kb.term.phoneVariant";
 
 /** Two zero-width spaces: one can be deleted without leaving the field empty. */
@@ -41,10 +42,11 @@ const ZWSP = "\u200b";
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 /**
- * The hidden pref: `?direct=1` turns it on (and remembers it), `?direct=0`
- * turns it off (and forgets it), otherwise the remembered value decides.
- * A missing or throwing storage only costs the memory: it never turns the
- * pref on, and an explicit `?direct=1` still enables it for this page.
+ * The direct-typing pref (default ON, opt-out): a stored "0" is OFF, anything
+ * else (absent, legacy "1") is ON. `?direct=0` turns it off (and remembers
+ * "0"); `?direct=1` turns it on (and clears a remembered "0"). A missing or
+ * throwing storage never turns it off by itself; an explicit `?direct=0`
+ * still disables it for this page.
  */
 export function phoneDirectEnabled(search: string, storage: StorageLike | null): boolean {
   let q: string | null = null;
@@ -55,24 +57,24 @@ export function phoneDirectEnabled(search: string, storage: StorageLike | null):
   }
   if (q === "1") {
     try {
-      storage?.setItem(PHONE_DIRECT_KEY, "1");
+      storage?.removeItem(PHONE_DIRECT_KEY);
     } catch {
-      // the pref just is not remembered
+      // the stale opt-out just stays
     }
     return true;
   }
   if (q === "0") {
     try {
-      storage?.removeItem(PHONE_DIRECT_KEY);
+      storage?.setItem(PHONE_DIRECT_KEY, "0");
     } catch {
-      // nothing remembered to forget
+      // the opt-out is just not remembered
     }
     return false;
   }
   try {
-    return storage?.getItem(PHONE_DIRECT_KEY) === "1";
+    return storage?.getItem(PHONE_DIRECT_KEY) !== "0";
   } catch {
-    return false;
+    return true;
   }
 }
 

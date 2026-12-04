@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 import type { TermRow } from "../../api/terms";
 import { DriveDock } from "./DriveDock";
+import { effectiveBody } from "../commands/settings/commandsFake.testkit";
+import { EMPTY_OVERLAY } from "../commands/settings/overlayOps";
+import { TERM_COMMANDS_KEY } from "../commands/settings/useTermCommands";
 import type { PhoneMeasure } from "./fitPhone";
 import { byId, click, mount, rigFetch, settle, type FetchRig, type Mounted } from "./driveTestkit";
 
@@ -28,9 +31,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// CMDKEYS: the chips read the command catalogue; a fresh cached copy keeps this test's fetch rig to its own calls.
+function seededClient(): QueryClient {
+  const qc = new QueryClient();
+  qc.setQueryData(TERM_COMMANDS_KEY, effectiveBody(0, EMPTY_OVERLAY));
+  return qc;
+}
+
 function dock(compact = false) {
   m = mount(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={seededClient()}>
       <DriveDock termId="abcd1234" harness="omp" viewer="ws-abc1234567" row={row} measure={() => MEASURE} compact={compact} />
     </QueryClientProvider>,
   );

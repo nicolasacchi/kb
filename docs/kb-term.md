@@ -723,7 +723,7 @@ slates, files and prompts is always rendered as text, never as HTML.
 | Now | needs-you and the pending question, current activity (last tool, background tasks, subagents), status, the latest final answer, slate asks addressed to you, sibling terminals on this project, compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
 | Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend**; paging, whole-session search and browser-local bookmarks and notes (below) | as of the last capture only (the capture SSE refreshes it); never live-read |
 | Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
-| Files | Upload, Browse (with a Location switcher when `browse_roots` is set), Download, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
+| Files | Upload, Pictures, Browse (with a Location switcher when `browse_roots` is set), Download, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
 | Knowledge | memories injected into and written by the session, a project memory search, a Remember composer, similar past sessions, docs opened or cited; paste a memory into the terminal; Flag on a memory row | per lane, each captioned |
 | Board | the project's slate: open asks first (answerable in place, posted as you through the existing slate append), takes, warnings, the NOW line, this session's own posts | live through `slate.updated` |
 | Commands | the command palette list (below) | the catalogue query, refreshed by `term.commands` |
@@ -865,7 +865,7 @@ Emptying a project's queue removes its ledger file, so the revision restarts at
 
   | keys | where | action |
   |---|---|---|
-  | Alt+K | desktop terminal page | open the command palette (window capture listener, Alt alone; the pane never sees it, so a harness that uses Meta-k loses it) |
+  | Alt+K (default) | desktop terminal page | open the command palette (window capture listener, Alt alone; the pane never sees it, so a harness that uses Meta-k loses it). The chord is a browser-local preference in Settings > Terminal: Alt+K, Alt+J, Alt+P, Alt+/, Alt+; or Off (no listener at all); the header button's tooltip names the current one |
   | Alt+Down / Alt+Up | terminal header (while mounted) | next / previous terminal |
   | Alt+N | terminal header (while mounted) | next terminal that needs you |
   | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal |
@@ -879,9 +879,15 @@ Emptying a project's queue removes its ledger file, so the revision restarts at
 
 ### Files and Keep in kb
 
-The Files tab (desktop rail and phone sheet) has four parts: **Upload** (one file
-at a time in the order added, with progress and Cancel; optional "Index content
-in kb"), **Browse** (the working tree, rooted at the directory the session was
+The Files tab (desktop rail and phone sheet) has five parts: **Upload** (one file
+at a time in the order added, with progress and Cancel; "Index content in kb" is
+ticked by default so a text-like upload is searchable, untick it per upload; Keep
+in kb stays opt-in and off), **Pictures** (the images the bound or presumed
+session's transcript refers to, the same strip as the session page: a tile opens
+a lightbox and a loaded one has a Download link; kb keeps references, not pixels,
+so a picture whose bytes the runner cannot serve shows "image not stored by kb";
+captioned "as of last capture", never live, and "Not captured yet" before the
+first capture), **Browse** (the working tree, rooted at the directory the session was
 launched in, and the session's uploads, over `GET /ls`), **Download** (a plain
 fetch saved through an object-URL anchor, always an attachment) and **Recent**
 (this browser session's uploads).
@@ -909,6 +915,10 @@ fetch saved through an object-URL anchor, always an attachment) and **Recent**
   cancelled while in flight (no error toast; the file may already be in `up/`), and
   a successful send refreshes the `up/` listing. In Changes, a collapsed edited-file
   row shows a chevron that turns when its diff is open.
+- **Not in everyday results.** The files corpus is left out of `scope=all`
+  search and the context pack unless `[terminal.files] federated = true` or the
+  request names the kb (`kb=`); `scope=one` on that kb is unchanged. Stored files
+  are therefore found by picking the kb, not by a fleet-wide query.
 - **Extra browse roots.** With `[terminal.files] browse_roots` set, the Files tab
   shows a **Location** switcher (the launch directory, then each extra root by
   basename; the browser never sees a host path). An extra root is download-only
@@ -961,12 +971,15 @@ after the defaults of their group; a default can be hidden but not reordered).
   the badge and a "Not checked" title. Editing an overlay item's text, kind or
   chord keys drops its `verified`. The status tee reads only documented
   statusLine fields (`permission_mode` comes from the prompt/turn_end hook input).
-- **Palette.** On desktop the header's Commands button and Alt+K open a searchable,
+- **Palette.** On desktop the header's Commands button and the palette shortcut (Alt+K unless you chose another in Settings > Terminal) open a searchable,
   grouped list (a native modal dialog); the same list is the rail's Commands tab.
   An entry with arguments shows an inline form first. **Paste** entries go in as
   ONE flattened line without Enter; **run** entries are one paste request carrying
   Enter, which the server may still refuse (while the bound session is blocked).
-  Claude's `/bg` and Left guards still confirm first.
+  Claude's `/bg` and Left guards still confirm first. The shortcut is a closed set of
+  Alt chords that avoid the terminal switcher's Alt+Arrow/Alt+N, Alt+Enter, Alt+digits
+  and the readline word keys, plus **Off**; the dialog footer and the button's
+  tooltip show the current one, and the harness no longer receives that Meta-key.
 - **Phone.** The phone has no header Commands button. The **Cmds** key (and a held
   `/`) opens the Commands sheet: a non-modal panel above the key bar, the same
   list, so opening it never resizes the pane.
@@ -983,28 +996,40 @@ after the defaults of their group; a default can be hidden but not reordered).
 The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
 [Phone](#phone), with these kbt2 changes:
 
-- **Direct typing** is a browser-local preference that is **off by default**
-  (it still needs a real-device acceptance). Three surfaces set it: the checkbox
-  **Type directly in the terminal on this phone** in Settings > Terminal, the dock's
-  **Type directly / Use composer** row, and a one-shot `?direct=1|0` seed that is
-  stripped from the URL after it is read. It lives in localStorage
-  (`kb.term.phoneDirect`, `1` = on) and a mounted phone terminal follows a change
-  without a reload. When on, the phone types into a proxy element whose input goes
-  out as ordinary WebSocket input frames under the same gate and ordered path as
-  desktop typing; xterm's own stdin stays disabled, typed bytes are never stored,
-  the cursor cell is kept inside the visible band by cursor-follow (a manual pan,
-  scroll or pinch suspends it for 2 s), and the key bar sends raw bytes over the
-  same WebSocket. With direct typing off the bar is byte-identical to before
-  (REST). `?inputdebug=1` adds a debug strip. While direct typing is off, the dock
-  shows a one-time hint (remembered in localStorage as `kb.term.phoneDirectHint`)
-  with **Try it** (turns it on) and **Dismiss**; both act on `click`, so a finger
-  that lands on them while scrolling changes nothing.
-- **Direct-only keys.** In direct mode the key bar adds **S-Enter** (new line
+- **Direct typing** is a browser-local preference that is **on by default** on
+  the phone panel (every browser that gets the phone panel; there is no
+  user-agent sniffing) with an explicit opt-out. Three surfaces change it: the
+  checkbox **Type directly in the terminal on this phone** in Settings > Terminal,
+  the dock's **Use composer / Type directly** row, and a one-shot `?direct=0|1`
+  seed that is stripped from the URL after it is read (`?direct=0` opts out,
+  `?direct=1` clears an opt-out). It lives in localStorage (`kb.term.phoneDirect`):
+  an absent key is on and a stored `0` is off (a legacy `1` still reads as on); a
+  missing or throwing storage reads as on. A mounted phone terminal follows a
+  change without a reload. When on, the phone types into a proxy element whose
+  input goes out as ordinary WebSocket input frames under the same gate and
+  ordered path as desktop typing; xterm's own stdin stays disabled, typed bytes
+  are never stored, the cursor cell is kept inside the visible band by
+  cursor-follow (a manual pan, scroll or pinch suspends it for 2 s), and the key
+  bar sends raw bytes over the same WebSocket. `?inputdebug=1` adds a debug strip.
+  While direct typing is on, the dock shows a one-time notice (remembered in
+  localStorage as `kb.term.phoneDirectHint`) saying typing goes straight into the
+  terminal and naming **Use composer**; its **Got it** button acts on `click`, so
+  a finger that lands on it while scrolling changes nothing.
+- **Long message sheet.** While direct typing is effective (on, with a live
+  input path, in Watch) the inline composer is not mounted; the key bar's **Long**
+  button opens the same composer in an overlay above the dock instead, keeping the
+  draft, the quick replies, attach and the REST paste rules. It closes with its
+  Close button, a tap outside, Escape, the platform close request or a successful
+  send (a quick reply and a successful attach count too: attaching a picture closes the
+  sheet, so add a caption by reopening it), and the draft survives a close. With direct typing off (or on but without
+  a live input path) the dock is the inline composer and the REST key bar, exactly
+  as before.
+- **Direct-only keys.** With direct typing on the key bar adds **S-Enter** (new line
   without sending: `ESC [ 13 ; 2 u`, the sequence the desktop panel writes for
   Shift+Enter) and Home, End, PgUp, PgDn and Delete (Home and End follow the
   pane's cursor-keys mode). These are raw WebSocket bytes, not REST key names:
   the relay's key list stays closed.
-- **Paste rule (direct mode).** A paste is sent as a bracketed paste when the pane
+- **Paste rule (direct typing on).** A paste is sent as a bracketed paste when the pane
   enabled bracketed paste; otherwise it is flattened to one line (trailing newline
   dropped, interior breaks to a space) with a notice, because a bare line break
   would press Enter.
@@ -1023,10 +1048,11 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
 
 Settings has a **Terminal** tab for a terminal-admitted caller. It holds the two
 browser-local preferences described above: the phone direct-typing checkbox
-(default off, with the caption "Experimental until tested on your device") and the
+(default on, with the caption "On by default. Browser-local. ...") and the
 **Notify me when another terminal needs me** switch (default off; it asks the
 browser for permission from the click and stores the choice only when granted).
-Nothing in it is sent to the daemon.
+It also holds a **Command palette shortcut (this browser)** select (Alt+K by default,
+a short list of other safe Alt chords, or Off). Nothing in it is sent to the daemon.
 
 ## Security model
 
@@ -1297,8 +1323,16 @@ folds away and the key bar and composer stay.
     the Commands sheet: the harness's effective command catalogue, whose entries
     are pasted (one line, no Enter) or, for run entries, sent with an Enter the
     server may refuse (see [The command catalogue](#the-command-catalogue)).
-  - Quick replies: a chip row above the composer of up to six short messages kept
-    in the browser (no server state), editable with Edit. A tap goes through the same
+  - Quick replies: a chip row above the composer. The chips are the `reply` items of
+    the daemon's command catalogue for the terminal's harness (single-line, no
+    arguments), so every device shows the same ones and Edit opens Settings >
+    Terminal commands. While the catalogue is unavailable (loading, an error) the
+    older browser-local list (up to six short messages, `kb.term.quickReplies`,
+    editable inline) is shown instead; the two are never merged. Settings > Terminal
+    commands offers a one-shot **Import N local replies** that writes the local list
+    into the overlay with one `PUT` (adding each reply as a `qr-` item for claude and
+    omp and hiding the shipped replies it does not list), and removes the local key
+    only after the daemon accepted it. A tap goes through the same
     send plan as Send, so a reply that begins with `/` or `@` is pasted and not sent,
     and a blocked session gets a paste with no Enter. The composer draft is kept per
     terminal in the browser for a day and cleared by a successful send. Drafts are
@@ -1551,9 +1585,9 @@ minimal `PATH` and no `KB_SESSIONS_DIR`. Put both in a user-unit drop-in (see
   and the other keeps a grid it did not choose until it fits again. Two local
   attaches still contend as before (refusal and fallback). Sustained contention
   is not characterised.
-- **Web terminal 2 (kbt2).** Direct typing on a phone is a Settings preference that
-  stays off by default until the operator accepts it on a real Android Firefox and
-  Chrome; system notifications do not work on Android Chrome (the toggle says so);
+- **Web terminal 2 (kbt2).** Direct typing on a phone is on by default with an
+  opt-out (Settings, the dock row, `?direct=0`); its behaviour on a real Android
+  Firefox and Chrome keyboard is measured by hand, not by the test suite; system notifications do not work on Android Chrome (the toggle says so);
   the Board's session match is the full session id when a post has one and the
   4-character short plus harness otherwise (captioned); the files listing and
   every Conversation, Changes and Knowledge section are as fresh as the last
