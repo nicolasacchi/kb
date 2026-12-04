@@ -1,0 +1,209 @@
+import { describe, expect, it } from "vitest";
+import type { SessionFileOut } from "../../api/generated/SessionFileOut";
+import { EMPTY_CTX, linkPath, linkify, type LinkCtx, type Segment } from "./convLinks";
+
+function file(path: string, over: Partial<SessionFileOut> = {}): SessionFileOut {
+  return {
+    path,
+    basename: path.split("/").pop()!,
+    action: "read",
+    in_corpus: false,
+    via_subagent: false,
+    ...over,
+  };
+}
+
+function ctxOf(files: SessionFileOut[], commits: [string, string?][] = []): LinkCtx {
+  return {
+    files: new Map(files.map((f) => [f.path, f])),
+    commits: new Set(commits.map(([s]) => s)),
+    commitSubjects: new Map(commits.filter(([, subj]) => subj).map(([s, subj]) => [s, subj!])),
+  };
+}
+
+const commitsCtx = (commits: [string, string?][]): LinkCtx => ctxOf([], commits);
+
+const join = (s: Segment[]) => s.map((x) => x.text).join("");
+const kinds = (s: Segment[]) => s.map((x) => x.t);
+
+const SHA40 = "0123456789abcdef0123456789abcdef01234567";
+
+describe("urls", () => {
+  it("trims trailing . ) , and leaves the punctuation in the next text segment", () => {
+    for (const [tail, url] of [
+      [".", "https://example.com/a"],
+      [",", "https://example.com/a"],
+      [")", "https://example.com/a"],
+    ] as const) {
+      const segs = linkify(`see ${url}${tail} ok`, EMPTY_CTX);
+      expect(segs).toEqual([
+        { t: "text", text: "see " },
+        { t: "url", text: url, href: url },
+        { t: "text", text: `${tail} ok` },
+      ]);
+    }
+  });
+  it("keeps a balanced bracket inside the url", () => {
+    const segs = linkify("(https://e.com/a_(b))", EMPTY_CTX);
+    expect(segs[1]).toEqual({ t: "url", text: "https://e.com/a_(b)", href: "https://e.com/a_(b)" });
+  });
+  it("javascript: and ftp: never become an href", () => {
+    for (const s of ["javascript:alert(1)", "ftp://example.com/x", "data:text/html,hi"]) {
+      const segs = linkify(s, EMPTY_CTX);
+      expect(segs).toEqual([{ t: "text", text: s }]);
+      expect(segs.some((x) => x.href)).toBe(false);
+    }
+  });
+  it("a url containing a known path is one url segment", () => {
+    const ctx = ctxOf([file("/r/src/a.ts")]);
+    const segs = linkify("https://x.com/r/src/a.ts?q=1", ctx);
+    expect(segs).toHaveLength(1);
+    expect(segs[0]!.t).toBe("url");
+  });
+  it("an empty ctx links only urls", () => {
+    const segs = linkify("src/a.ts abcdef1 https://e.com", EMPTY_CTX);
+    expect(kinds(segs)).toEqual(["text", "url"]);
+  });
+});
+
+describe("known files", () => {
+  const ctx = ctxOf([file("/r/src/a.ts")]);
+  it("matches the exact path and a boundary suffix", () => {
+    expect(kinds(linkify("/r/src/a.ts", ctx))).toEqual(["file"]);
+    expect(kinds(linkify("open src/a.ts now", ctx))).toEqual(["text", "file", "text"]);
+    expect(kinds(linkify("a.ts", ctx))).toEqual(["file"]);
+  });
+  it("keeps :line and :a-b inside the segment text", () => {
+    const a = linkify("at src/a.ts:12-30 here", ctx);
+    expect(a[1]).toEqual({ t: "file", text: "src/a.ts:12-30", hint: "/r/src/a.ts" });
+    const b = linkify("src/a.ts:12.", ctx);
+    expect(b.map((x) => x.text)).toEqual(["src/a.ts:12", "."]);
+  });
+  it("a trailing period is not part of the path", () => {
+    const segs = linkify("see src/a.ts.", ctx);
+    expect(segs.map((x) => x.text)).toEqual(["see ", "src/a.ts", "."]);
+  });
+  it("a suffix must start on a segment boundary", () => {
+    expect(kinds(linkify("rc/a.ts", ctx))).toEqual(["text"]);
+    expect(kinds(linkify("xsrc/a.ts", ctx))).toEqual(["text"]);
+    expect(kinds(linkify("src/a.tsx", ctx))).toEqual(["text"]);
+    expect(kinds(linkify("data.ts", ctxOf([file("/r/a.ts")])))).toEqual(["text"]);
+  });
+  it("a path inside a longer word stays plain", () => {
+    expect(kinds(linkify("mysrc/a.ts and re/src/a.ts", ctx))).toEqual(["text"]);
+  });
+  it("two files with the same trailing name make the short form ambiguous", () => {
+    const c = ctxOf([file("/r/x/util.ts"), file("/r/y/util.ts")]);
+    expect(kinds(linkify("util.ts", c))).toEqual(["text"]);
+    expect(kinds(linkify("x/util.ts", c))).toEqual(["file"]);
+    expect(kinds(linkify("/r/y/util.ts", c))).toEqual(["file"]);
+  });
+  it("an exact key wins over being the suffix of a longer path", () => {
+    const c = ctxOf([file("/r/a.ts"), file("/x/r/a.ts")]);
+    const segs = linkify("/r/a.ts", c);
+    expect(segs[0]).toMatchObject({ t: "file", hint: "/r/a.ts" });
+  });
+  it("in_corpus becomes an encoded artifact link, otherwise a file with a copy hint", () => {
+    const c = ctxOf([
+      file("/k/notes/a b.html", { in_corpus: true, kb: "my kb", source_relative: "notes/a b.html", title: "Notes" }),
+      file("/k/other.ts"),
+    ]);
+    const art = linkify("notes/a b.html", c);
+    // The space splits the token: only the unspaced forms are candidates.
+    expect(art.some((s) => s.t === "artifact")).toBe(false);
+    const c2 = ctxOf([file("/k/notes/a.html", { in_corpus: true, kb: "my kb", source_relative: "notes/a.html" })]);
+    const seg = linkify("/k/notes/a.html", c2)[0]!;
+    expect(seg).toEqual({ t: "artifact", text: "/k/notes/a.html", href: "/a/my%20kb/notes/a.html", hint: "/k/notes/a.html" });
+    expect(linkify("/k/other.ts", c)[0]).toEqual({ t: "file", text: "/k/other.ts", hint: "/k/other.ts" });
+  });
+  it("an in_corpus file without a resolved source_relative is a plain file chip", () => {
+    const c = ctxOf([file("/k/a.html", { in_corpus: true, kb: "k" })]);
+    expect(linkify("/k/a.html", c)[0]!.t).toBe("file");
+  });
+  it("non-ASCII paths match", () => {
+    const c = ctxOf([file("/r/città/é.ts")]);
+    expect(kinds(linkify("vedi città/é.ts:3", c))).toEqual(["text", "file"]);
+  });
+});
+
+describe("commits", () => {
+  const ctx = commitsCtx([[SHA40, "fix: the thing"], ["abcdef1234567890abcdef1234567890abcdef12"]]);
+  it("links a 7-char and a 40-char known sha, with the subject as hint", () => {
+    const a = linkify("fixed in 0123456.", ctx);
+    expect(a[1]).toEqual({ t: "commit", text: "0123456", hint: "fix: the thing" });
+    const b = linkify(SHA40, ctx);
+    expect(b).toEqual([{ t: "commit", text: SHA40, hint: "fix: the thing" }]);
+    expect(linkify("abcdef1", ctx)[0]).toEqual({ t: "commit", text: "abcdef1" });
+  });
+  it("matches case-insensitively", () => {
+    expect(linkify("0123456A", commitsCtx([["0123456a" + "0".repeat(32)]]))[0]!.t).toBe("commit");
+  });
+  it("a 6-char hex is never a commit", () => {
+    expect(kinds(linkify("012345", ctx))).toEqual(["text"]);
+  });
+  it("an unknown sha stays plain", () => {
+    expect(kinds(linkify("deadbeef", ctx))).toEqual(["text"]);
+  });
+  it("hex inside a longer word is plain", () => {
+    expect(kinds(linkify("x0123456", ctx))).toEqual(["text"]);
+    expect(kinds(linkify("0123456z", ctx))).toEqual(["text"]);
+    expect(kinds(linkify("01234567890123456789012345678901234567890", ctx))).toEqual(["text"]);
+  });
+  it("a prefix shared by two shas stays plain until it is long enough", () => {
+    const c = commitsCtx([["abcdef1" + "0".repeat(33)], ["abcdef1" + "f".repeat(33)]]);
+    expect(kinds(linkify("abcdef1", c))).toEqual(["text"]);
+    expect(kinds(linkify("abcdef10", c))).toEqual(["commit"]);
+  });
+  it("an abbreviated and a full form of one commit are not ambiguous", () => {
+    const c = commitsCtx([["abcdef1"], ["abcdef1" + "2".repeat(33)]]);
+    expect(kinds(linkify("abcdef1", c))).toEqual(["commit"]);
+  });
+  it("a hex-looking name inside a known file token is claimed by the file", () => {
+    const c = ctxOf([file("/r/0123456.ts")], [[SHA40]]);
+    expect(kinds(linkify("0123456.ts", c))).toEqual(["file"]);
+  });
+});
+
+describe("linkPath", () => {
+  const ctx = ctxOf([
+    file("/r/src/a.ts"),
+    file("/k/n.html", { in_corpus: true, kb: "k", source_relative: "n.html" }),
+  ]);
+  it("empty is null", () => expect(linkPath("", ctx)).toBeNull());
+  it("exact, unique-suffix and in-corpus", () => {
+    expect(linkPath("/r/src/a.ts", ctx)).toMatchObject({ t: "file", text: "/r/src/a.ts" });
+    expect(linkPath("src/a.ts", ctx)).toMatchObject({ t: "file", text: "src/a.ts", hint: "/r/src/a.ts" });
+    expect(linkPath("/k/n.html", ctx)).toMatchObject({ t: "artifact", href: "/a/k/n.html" });
+  });
+  it("is verbatim: a path with spaces is not tokenized", () => {
+    const c = ctxOf([file("/r/my dir/a.ts")]);
+    expect(linkPath("/r/my dir/a.ts", c)).toMatchObject({ t: "file", text: "/r/my dir/a.ts" });
+  });
+  it("no match is a plain text segment", () => {
+    expect(linkPath("/nope.ts", ctx)).toEqual({ t: "text", text: "/nope.ts" });
+  });
+});
+
+describe("totality", () => {
+  const ctx = ctxOf([file("/r/src/a.ts"), file("/k/n.html", { in_corpus: true, kb: "k", source_relative: "n.html" })], [[SHA40, "s"]]);
+  it("empty string is []", () => expect(linkify("", ctx)).toEqual([]));
+  it("segments concatenate back to the input", () => {
+    const inputs = [
+      "plain words",
+      "  leading and trailing  ",
+      "https://e.com/a), src/a.ts:12-30; 0123456. /k/n.html!",
+      `commit ${SHA40}\nnext line src/a.ts\n`,
+      "a\u0000b src/a.ts \u0000",
+      "emoji 😀 src/a.ts 😀 0123456",
+      "((src/a.ts))",
+      "src/a.ts:",
+      "http://",
+      ":::",
+    ];
+    for (const s of inputs) {
+      const segs = linkify(s, ctx);
+      expect(join(segs)).toBe(s);
+      for (let i = 1; i < segs.length; i++) expect(segs[i]!.t === "text" && segs[i - 1]!.t === "text").toBe(false);
+    }
+  });
+});
