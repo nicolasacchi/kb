@@ -336,7 +336,21 @@ async fn sharing_the_same_file_twice_dedupes_to_one_id() {
 #[tokio::test]
 async fn a_foreign_or_absent_origin_is_refused_and_nothing_is_written() {
     let st = boot(FULL).await;
-    for origin in [Some("https://evil.example"), None] {
+    // A foreign Origin never reaches the handler: the router's origin layer
+    // answers 403 first. Either way nothing is written.
+    let resp = share(
+        &st,
+        Some("https://evil.example"),
+        false,
+        vec![(pdf(), "paper.pdf")],
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 403);
+    assert_nothing_written(&st);
+    // An absent Origin passes that layer, and the terminal gate (exact,
+    // present Origin) refuses it. So does an artifact-suffix Origin, which the
+    // router layer admits but the terminal tier never does.
+    for origin in [None, Some("http://zz.artifacts.localhost")] {
         let resp = share(&st, origin, false, vec![(pdf(), "paper.pdf")]).await;
         assert_eq!(
             location(&resp),
