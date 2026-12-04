@@ -104,16 +104,26 @@ export function buildTiles(
     .map((e) => e.tile);
 }
 
+/** File extension for a picture mime (`image/svg+xml` -> `svg`); `bin` when unusable. */
+export function extOfMime(mime: string): string {
+  const sub = mime.split("/")[1]?.split(";")[0]?.split("+")[0]?.trim().toLowerCase() ?? "";
+  if (sub === "jpeg") return "jpg";
+  return /^[a-z0-9]{1,8}$/.test(sub) ? sub : "bin";
+}
+
 function TileView({
   tile,
   media,
   admitted,
   onOpen,
+  downloadLabel,
 }: {
   tile: Tile;
   media: MediaCache | null;
   admitted: boolean;
   onOpen: (p: OpenPicture) => void;
+  /** Set only when the strip is `downloadable`: the aria-label of this tile's Download control. */
+  downloadLabel?: string;
 }) {
   const cellRef = useRef<HTMLDivElement | null>(null);
   // Without IntersectionObserver (old engines, jsdom) every tile counts as visible.
@@ -187,6 +197,17 @@ function TileView({
           loading
         </div>
       )}
+      {downloadLabel !== undefined && loaded !== null && sha !== null ? (
+        <a
+          className="kb-imgs__dl"
+          data-testid="kb-imgs-download"
+          href={loaded.url}
+          download={`${sha.slice(0, 12)}.${extOfMime(tile.mime)}`}
+          aria-label={downloadLabel}
+        >
+          Download
+        </a>
+      ) : null}
       <div className="kb-imgs__meta">
         <span>{tile.source}</span>
         {when !== null && (
@@ -211,6 +232,8 @@ export interface ImagesStripViewProps {
   terminalImages?: readonly TerminalImage[];
   /** Test seam: fetch/URL/decode injection for the owned `MediaCache`. */
   mediaOptions?: MediaCacheOptions;
+  /** Opt in to a per-tile Download control (off by default: the session page is unchanged). */
+  downloadable?: boolean;
 }
 
 export function ImagesStripView({
@@ -218,6 +241,7 @@ export function ImagesStripView({
   refs,
   terminalImages = [],
   mediaOptions,
+  downloadable = false,
 }: ImagesStripViewProps) {
   const [media, setMedia] = useState<MediaCache | null>(null);
   const [picture, setPicture] = useState<OpenPicture | null>(null);
@@ -250,13 +274,16 @@ export function ImagesStripView({
   return (
     <>
       <div className="kb-imgs" data-testid="kb-imgs">
-        {tiles.map((t) => (
+        {tiles.map((t, i) => (
           <TileView
             key={t.key}
             tile={t}
             media={media}
             admitted={admitted}
             onOpen={setPicture}
+            downloadLabel={
+              downloadable ? `Download ${t.source} picture ${i + 1} of ${tiles.length}` : undefined
+            }
           />
         ))}
       </div>

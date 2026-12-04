@@ -1,0 +1,155 @@
+import { test, expect, type Page, type Request } from "@playwright/test";
+import { BASE } from "./helpers";
+import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+
+// CMDKEYS - the configurable palette chord (Settings > Terminal) and the quick
+// replies that come from the daemon catalogue (+ the one-shot import of the
+// browser-local list). CHROMIUM project only. The default e2e daemon has no
+// terminal tier, so the identity and `/api/terms/commands` are answered by a
+// small stateful stand-in (the CMDSETTINGS precedent). Every label is synthetic.
+
+const KEY = "kb.term.quickReplies";
+
+async function admit(page: Page): Promise<void> {
+  await page.route("**/api/identity", async (route) => {
+    const res = await route.fetch();
+    const j = (await res.json()) as Record<string, unknown>;
+    await route.fulfill({ response: res, json: { ...j, terminal_admitted: true } });
+  });
+}
+
+interface OvGroup {
+  id: string;
+  label: string;
+  items: Record<string, unknown>[];
+}
+
+/** A stateful catalogue: one command, one shipped-style reply per harness, plus whatever overlay replies were PUT. */
+async function installCatalogue(page: Page, shipped: string[]): Promise<{ puts: Request[] }> {
+  const puts: Request[] = [];
+  let rev = 0;
+  let overlay: Record<string, { groups: OvGroup[] }> = {};
+  const harness = (name: string) => ({
+    groups: [
+      {
+        id: "cmdkeys",
+        label: "Cmdkeys",
+        origin: "default",
+        items: [{ id: `c-${name}`, kind: "command", label: "/ck-cmd", text: "/ck-cmd", mode: "paste", origin: "default" }],
+      },
+      {
+        id: "replies",
+        label: "Quick replies",
+        origin: "default",
+        items: [
+          ...shipped.map((t, i) => ({ id: `reply-${i}`, kind: "reply", label: t, text: t, origin: "default" })),
+          ...(overlay[name]?.groups.flatMap((g) => g.items.map((i) => ({ ...i, origin: "overlay" }))) ?? []),
+        ],
+      },
+    ],
+  });
+  await page.route("**/api/terms/commands", async (route) => {
+    const req = route.request();
+    if (req.method() === "PUT") {
+      puts.push(req);
+      const next = JSON.parse(req.postData() ?? "{}") as { harnesses?: Record<string, { groups: OvGroup[] }> };
+      overlay = next.harnesses ?? {};
+      rev += 1;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      headers: { etag: `"${rev}"` },
+      body: JSON.stringify({
+        rev,
+        harnesses: { claude: harness("claude"), omp: harness("omp") },
+        overlay: { harnesses: overlay, hidden: {} },
+        hidden: {},
+      }),
+    });
+  });
+  return { puts };
+}
+
+test.describe("CMDKEYS palette chord", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("Settings > Terminal picks Alt+J; the terminal page opens the palette on Alt+J and not on Alt+K", async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true, harness: "claude" });
+    await admit(page);
+    await installCatalogue(page, ["yes"]);
+
+    await page.goto(`${BASE}/settings#terminal`);
+    const sel = page.getByTestId("settings-palette-chord");
+    await expect(sel).toBeVisible({ timeout: 15_000 });
+    await sel.selectOption("alt+j");
+
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    const view = page.locator("[data-kb-term]");
+    await expect(view).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    const btn = page.getByTestId("kb-term-commands-btn");
+    await expect(btn).toHaveAttribute("aria-keyshortcuts", "Alt+J");
+    await expect(btn).toHaveAttribute("title", "Commands (Alt+J)");
+
+    const dlg = page.getByRole("dialog", { name: "Commands" });
+    await page.locator(".xterm-helper-textarea").focus();
+    await page.keyboard.press("Alt+k");
+    await page.waitForTimeout(300);
+    await expect(dlg).toHaveCount(0);
+    await page.keyboard.press("Alt+j");
+    await expect(dlg).toBeVisible();
+  });
+});
+
+test.describe("CMDKEYS quick replies from the catalogue", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  async function openDrive(page: Page): Promise<void> {
+    // The chips live in the inline composer, which the dock shows with direct typing off.
+    await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
+    await installFakeTerminal(page, { total: 200, seedLines: 200, drive: true, harness: "claude" });
+    await page.goto(`${BASE}/sessions/${SID}`);
+    await page.locator('[data-testid="session-sec-terminal"] > summary').click();
+    await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeVisible({ timeout: 15_000 });
+    await page.locator('[data-testid="kb-term-open"]').click();
+    await expect(page.locator("[data-kb-term-viewport]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await expect(page.locator('[data-testid="kb-drive"]')).toBeVisible();
+  }
+  const chipTexts = (page: Page) =>
+    page.locator('[data-testid^="kb-drive-reply-"]').evaluateAll((els) =>
+      els.filter((e) => /^kb-drive-reply-\d+$/.test(e.getAttribute("data-testid") ?? "")).map((e) => e.textContent),
+    );
+
+  test("the chips are the catalogue's replies, not the local list", async ({ page }) => {
+    await page.addInitScript((k) => window.localStorage.setItem(k, JSON.stringify(["local one", "local two"])), KEY);
+    await admit(page);
+    await installCatalogue(page, ["cat alpha", "cat beta"]);
+    await openDrive(page);
+    await expect.poll(() => chipTexts(page)).toEqual(["cat alpha", "cat beta"]);
+  });
+
+  test("Import moves the local replies into the overlay with If-Match, then the chips follow", async ({ page }) => {
+    await page.addInitScript((k) => {
+      if (!window.sessionStorage.getItem("seeded")) {
+        window.sessionStorage.setItem("seeded", "1");
+        window.localStorage.setItem(k, JSON.stringify(["ship it", "go on"]));
+      }
+    }, KEY);
+    await admit(page);
+    const api = await installCatalogue(page, ["cat alpha"]);
+    await page.goto(`${BASE}/settings#terminal-commands`);
+    const go = page.getByTestId("tcs-import-local-go");
+    await expect(go).toHaveText("Import 2 local replies", { timeout: 20_000 });
+    await go.click();
+    await expect(page.getByTestId("tcs-notice")).toHaveText("Imported 2 replies");
+    expect(api.puts).toHaveLength(1);
+    expect(api.puts[0].headers()["if-match"]).toBe('"0"');
+    const body = JSON.parse(api.puts[0].postData() ?? "{}") as {
+      harnesses: Record<string, { groups: { id: string; items: { id: string; text: string }[] }[] }>;
+    };
+    const items = body.harnesses.claude.groups.find((g) => g.id === "replies")!.items;
+    expect(items.map((i) => i.text)).toEqual(["ship it", "go on"]);
+    expect(items[0].id).toMatch(/^qr-[0-9a-f]{8}$/);
+    expect(await page.evaluate((k) => window.localStorage.getItem(k), KEY)).toBeNull();
+  });
+});
