@@ -241,7 +241,8 @@ why. These are rulings, not backlog.
   phone may drive a live agent terminal through the SPA as an operator
   control surface; corpora stay read-only from mobile (the one exception:
   with `[terminal.files]` set, a file you upload to or Keep from that
-  terminal is stored in the files corpus), and agents and the `kb` CLI never
+  terminal, or share to the app from the phone's share sheet when it is a
+  non-text file, is stored in the files corpus), and agents and the `kb` CLI never
   get a terminal surface. The slate board's mobile sheet also
   answers and addresses agents' asks (2026-11, design D35): a slate post is a
   ledger line, not a corpus edit.
