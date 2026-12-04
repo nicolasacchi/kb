@@ -473,3 +473,57 @@ describe("phone width: one actions button", () => {
     expect(screen.getByTestId("hub-pin").textContent).toBe("Unpin");
   });
 });
+
+// TIDY2: the ended card drives the same restart with `assumeEnded` (the polled row may still look live).
+function RestartProbe({ row, assumeEnded }: { row: HubRow; assumeEnded?: boolean }) {
+  const ctl: HubRowController = useHubRowActions(row, () => {}, assumeEnded === undefined ? undefined : { assumeEnded });
+  return (
+    <button type="button" data-testid="probe-restart" onClick={() => void ctl.restart()}>
+      restart
+    </button>
+  );
+}
+
+function mountProbe(r: HubRow, assumeEnded?: boolean) {
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={["/terminals/a1"]}>
+        <Routes>
+          <Route path="/terminals/:id" element={<><RestartProbe row={r} assumeEnded={assumeEnded} /><Where /></>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe("TIDY2 assumeEnded restart", () => {
+  it("restarts a live-looking row: resume_sid = the session id, then kill of the OLD id", async () => {
+    mountProbe(rowOf(term("a1", { session_id: "s-1" })), true);
+    fireEvent.click(screen.getByTestId("probe-restart"));
+    await waitFor(() => expect(kills()).toHaveLength(1));
+    expect(launches()).toHaveLength(1);
+    expect(launches()[0].body).toEqual({ harness: "claude", cwd: "/w/alpha", resume_sid: "s-1" });
+    expect(kills()[0].url).toBe("/api/terms/a1/kill");
+    expect(screen.getByTestId("where").textContent).toBe("/terminals/t9");
+  });
+
+  it("without the option a live row is refused: no launch, no kill", async () => {
+    mountProbe(rowOf(term("a1", { session_id: "s-1" })));
+    fireEvent.click(screen.getByTestId("probe-restart"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(posts()).toEqual([]);
+  });
+
+  it("the terminal cap shows the server's words and does not navigate or kill", async () => {
+    launchReply = async () =>
+      json(429, { type: "urn:kb:errors:terminal-cap", title: "Too Many Requests", detail: "limit 1 of 1" });
+    const err = vi.spyOn(toast, "err");
+    mountProbe(rowOf(term("a1", { session_id: "s-1" })), true);
+    fireEvent.click(screen.getByTestId("probe-restart"));
+    await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
+    expect(String(err.mock.calls[0][0])).toBe("Terminal limit reached: limit 1 of 1");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(kills()).toEqual([]);
+    expect(screen.getByTestId("where").textContent).toBe("/terminals/a1");
+  });
+});
