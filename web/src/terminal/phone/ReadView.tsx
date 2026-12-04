@@ -159,7 +159,7 @@ export function ReadView({ read, fontSize, cols, onWatch }: ReadViewProps) {
         </button>
         <button
           type="button"
-          className="kb-term-phone__btn"
+          className="kb-term-phone__btn kb-term-read__findbtn"
           data-testid="kb-term-read-find"
           aria-expanded={findOpen}
           onClick={() => setFindOpen((o) => !o)}

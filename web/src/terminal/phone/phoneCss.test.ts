@@ -247,6 +247,10 @@ describe("PHONEMIN2 stylesheet contract", () => {
     expect(rule(drive, ".kb-drive__long")).toContain("var(--kb-term-vvh");
   });
 
+  it("the Read Find button keeps a 44 px target above terminal.css's coarse 40 px rule", () => {
+    expect(rule(FILES.phone, ".kb-term-read__bar .kb-term-read__findbtn")).toContain("min-height: var(--touch-min)");
+  });
+
   it("the Read find row wraps instead of clipping on a narrow phone", () => {
     expect(rule(FILES.phone, ".kb-term-read__find")).toContain("flex-wrap: wrap");
     expect(FILES.phone.replace(/\/\*[\s\S]*?\*\//g, "")).toMatch(/\.kb-term-read__bar \{\s*flex-wrap: wrap;/);

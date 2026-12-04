@@ -33,7 +33,10 @@ const typed = (stats: Stats): string =>
 async function openPhone(page: Page, harness = "omp"): Promise<Stats> {
   const stats = (await installFakeTerminal(page, { total: 500, seedLines: 500, drive: true, viewer: "ws-e2eviewer01", harness })) as unknown as Stats;
   await page.goto(`${BASE}/sessions/${SID}`);
-  await page.locator('[data-testid="session-sec-terminal"] > summary').click();
+  // Collapsed below the 860 px breakpoint, open above it (a landscape phone): click only when closed.
+  const sec = page.locator('[data-testid="session-sec-terminal"]');
+  await expect(sec).toBeAttached({ timeout: 15_000 });
+  if (!(await sec.evaluate((d) => (d as HTMLDetailsElement).open))) await sec.locator(":scope > summary").click();
   await expect(page.locator('[data-testid="kb-terminal-slot"]')).toBeVisible({ timeout: 15_000 });
   await page.locator('[data-testid="kb-term-open"]').click();
   await expect(page.locator(VP)).toBeVisible({ timeout: 15_000 });

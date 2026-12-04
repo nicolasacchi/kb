@@ -315,6 +315,12 @@
   flex-wrap: wrap;
 }
 
+/* terminal.css lowers every coarse-pointer phone button to 40 px; the new Find control keeps the 44 px target. */
+.kb-term-read__bar .kb-term-read__findbtn {
+  min-height: var(--touch-min);
+  min-width: var(--touch-min);
+}
+
 .kb-term-read__find {
   flex-wrap: wrap;
   border-top: 0;
