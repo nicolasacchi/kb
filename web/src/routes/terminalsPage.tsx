@@ -292,29 +292,25 @@ function HubList(): ReactElement {
             ))}
           </ul>
           {endedRows.length > 0 && (
-            <details className="kb-hub__ended" data-testid="hub-ended">
-              <summary>
-                Ended ({endedRows.length})
-                <button
-                  type="button"
-                  className="kb-hub__clear"
-                  data-testid="hub-clear-ended"
-                  disabled={clearing}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void clearEnded();
-                  }}
-                >
-                  Clear ended
-                </button>
-              </summary>
-              <ul className="kb-hub__list">
-                {endedRows.map((r) => (
-                  <HubItem key={r.term.id} row={r} now={now} onPrefs={bumpPrefs} />
-                ))}
-              </ul>
-            </details>
+            <div className="kb-hub__ended-wrap">
+              <details className="kb-hub__ended" data-testid="hub-ended">
+                <summary>Ended ({endedRows.length})</summary>
+                <ul className="kb-hub__list">
+                  {endedRows.map((r) => (
+                    <HubItem key={r.term.id} row={r} now={now} onPrefs={bumpPrefs} />
+                  ))}
+                </ul>
+              </details>
+              <button
+                type="button"
+                className="kb-hub__clear"
+                data-testid="hub-clear-ended"
+                disabled={clearing}
+                onClick={() => void clearEnded()}
+              >
+                Clear ended
+              </button>
+            </div>
           )}
           <p className="kb-hub__note" data-testid="hub-prefs-note">
             Labels and pins stay in this browser.

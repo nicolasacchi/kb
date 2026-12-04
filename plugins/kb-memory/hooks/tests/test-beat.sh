@@ -1225,6 +1225,34 @@ sleep 0.8
   || bad "unexpected companion: $(cat "$KB_BEAT_COMPANION_LOG")"
 unset KB_BEAT_COMPANION_LOG
 
+# --- SRVMIN: start/end forget the status marker -------------------------------
+echo
+echo "== status marker lifecycle (SRVMIN) =="
+smk() { printf '%s/kb/status-%s' "$XDG_CACHE_HOME" "$(hook_sid_key "$1")"; }
+seed_marker() { mkdir -p "$XDG_CACHE_HOME/kb" && printf '1000\n{"model":"Old"}\n' >"$(smk "$1")"; }
+SM='{"session_id":"s-mk-1","cwd":"/tmp","status":{"model":"Old"}}'
+for ev in start end; do
+  seed_marker s-mk-1
+  seed_marker s-mk-other
+  beat_dryrun claude "$ev" '{"session_id":"s-mk-1","cwd":"/tmp"}' KB_STATUS_NOW=1001 >/dev/null
+  [ ! -e "$(smk s-mk-1)" ] && ok "$ev clears the session's status marker" || bad "$ev left the marker"
+  [ -e "$(smk s-mk-other)" ] && ok "$ev leaves another session's marker" || bad "$ev removed a foreign marker"
+  o="$(st_dry "$SM" KB_STATUS_NOW=1002)"
+  [ "$(jget "$o" '.status.model')" = Old ] && ok "a status right after $ev is sent (old floor gone)" || bad "status after $ev held: $o"
+done
+for ev in tool prompt turn_end; do
+  seed_marker s-mk-2
+  beat_dryrun claude "$ev" '{"session_id":"s-mk-2","cwd":"/tmp"}' KB_STATUS_NOW=1001 >/dev/null
+  [ -e "$(smk s-mk-2)" ] && ok "$ev keeps the status marker" || bad "$ev cleared the marker"
+done
+# a non-writable cache dir fails open: exit 0 and the beat is still produced
+seed_marker s-mk-3
+chmod 500 "$XDG_CACHE_HOME/kb" 2>/dev/null
+o="$(printf '%s' '{"session_id":"s-mk-3","cwd":"/tmp"}' | env KB_BEAT_DRYRUN=1 KB_STATUS_NOW=1001 "$BEAT" claude start 2>/dev/null)"; rc=$?
+chmod 700 "$XDG_CACHE_HOME/kb" 2>/dev/null
+if [ "$(id -u)" -eq 0 ]; then ok "unwritable cache dir (skipped: root ignores chmod)"
+elif [ "$rc" -eq 0 ] && [ "$(jget "$o" '.event')" = start ]; then ok "unwritable cache dir fails open"; else bad "clear not fail-open rc=$rc: $o"; fi
+
 echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]
