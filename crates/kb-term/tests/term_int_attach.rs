@@ -1073,7 +1073,10 @@ fn rig_dump(rig: &Rig, proc: &PtyProc) -> String {
 
 /// Wait until the attach is connected and has painted stream output: its
 /// first take-size request reached the runner (owning attaches) and bytes
-/// reached the pty. Replaces the fixed sleep before a key.
+/// reached the pty. Replaces the fixed sleep before a key. The attach writes
+/// nothing to the pty before its pump loop, and the loop starts only after the
+/// take-size round trip and the SIGINT/SIGTERM/SIGWINCH handlers are
+/// installed, so this is also the readiness gate before sending a signal.
 fn wait_attach_up(rig: &Rig, proc: &PtyProc) {
     wait_until(
         "the attach to take (or be refused) the grid and paint stream output",
@@ -2240,12 +2243,11 @@ fn a_refused_window_size_take_keeps_watching_and_takes_nothing_more() {
         201,
         48,
     );
-    wait_until(
-        "the attach to take the grid",
-        STATE_WAIT,
-        || !rig.runner.recorded_takes().is_empty(),
-        || rig_dump(&rig, &proc.0),
-    );
+    // Not just "the runner saw the take": the attach installs its SIGWINCH
+    // handler only after the take-size round trip, and a SIGWINCH before that
+    // hits the default (ignore) disposition and is lost. Stream output on the
+    // pty is written only from inside the signal-armed loop.
+    wait_attach_up(&rig, &proc.0);
     assert_eq!(
         rig.runner.recorded_takes().len(),
         1,
