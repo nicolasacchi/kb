@@ -314,12 +314,21 @@ struct Round {
     binary: Vec<(u64, usize)>,
     seed_offset: Option<u64>,
     closed: bool,
+    /// A text `error` frame the relay surfaced before any binary (the busy
+    /// budget spent, an upstream failure): terminal, the round stops there.
+    surfaced_error: Option<String>,
 }
 
-/// Worst-case silence before the first frame: the relay's join-retry
-/// budget (4 opens x the tap's 3 s join wait + 150 + 300 + 600 ms of
-/// backoff = 13.05 s) plus margin for the runner round trips.
-const FIRST_FRAME_WAIT: Duration = Duration::from_secs(16);
+/// Ceiling on the silence before the first frame of ANY kind. The relay's
+/// designed join-retry budget is 4 opens x the tap's 3 s join wait + 150 +
+/// 300 + 600 ms of backoff = 13.05 s, but each re-open also pays a runner
+/// round trip (itself allowed seconds on a starved host), so the designed
+/// budget has no hard upper bound a fixed margin can cover. The wait is a
+/// CONDITION (the first frame, or a surfaced terminal `error` / close, both
+/// of which end the wait at once) with a deadline of that budget plus 30 s:
+/// a healthy join never waits for it, a relay stuck far past its budget still
+/// fails, naming what it saw.
+const FIRST_FRAME_WAIT: Duration = Duration::from_secs(13 + 30);
 
 async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
     let mut round = Round::default();
@@ -332,7 +341,10 @@ async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
         // BEFORE the first frame of any kind. The first-frame deadline
         // must outlast that designed budget, else the test gives up on a
         // join the relay is still legitimately retrying (it did: a round
-        // that saw only `timeout after 10s`). Later frames are flowing.
+        // that saw only `timeout after 10s`, then `after 16s` on a loaded
+        // runner). Later frames are flowing already, and the short
+        // deadline there IS the end-of-data signal for a round that wants
+        // more frames than the harness produced, so it stays 2 s.
         let wait = if i == 0 {
             FIRST_FRAME_WAIT
         } else {
@@ -369,6 +381,12 @@ async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
                     t.as_str().chars().take(80).collect::<String>()
                 ));
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) {
+                    if v.get("t").and_then(|x| x.as_str()) == Some("error")
+                        && round.binary.is_empty()
+                    {
+                        round.surfaced_error = Some(t.as_str().to_string());
+                        break;
+                    }
                     if v.get("t").and_then(|x| x.as_str()) == Some("seed") {
                         round.seed_offset = v
                             .get("offset")
@@ -523,6 +541,14 @@ async fn ws_real_tap_roundtrip() {
     // seed the tap announces for the fresh buffer).
     let mut ws = ws_connect_retry(addr, &id, None, Duration::from_secs(10)).await;
     let first = read_round(&mut ws, 40).await;
+    if let Some(err) = &first.surfaced_error {
+        panic!(
+            "the relay surfaced a terminal error frame before any binary: {err}\n\
+             the round saw {:?}\n{}",
+            first.seen,
+            tap_stderr_tail()
+        );
+    }
     let first_off = match first.binary.first() {
         Some((o, _)) => *o,
         None => panic!(
