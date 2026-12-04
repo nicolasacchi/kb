@@ -1712,14 +1712,17 @@ fn attach_grid_owned_prints_banner_and_watches_until_key() {
         201,
         48,
     );
-    // The refused first take (take_failures = 1) and the painted banner are
-    // the observable "attach is up and watching" state; only then the key.
+    // The refused first take (take_failures = 1), the painted banner and the
+    // whole first stream (its 4 ED3: mirror leading + 3 rebuilds, the count
+    // the post-run assertion relies on) are the observable "attach is up and
+    // watching" state; only then the key.
     wait_until(
-        "the first take to be refused and the grid-owned banner painted",
+        "the first take refused, the banner painted and the first stream pumped (4 ED3)",
         STATE_WAIT,
         || {
             !rig.runner.recorded_take_attempts().is_empty()
                 && proc.0.peek_contains("another kb-term attach owns the grid")
+                && count_of(&proc.0.peek(), "\x1b[3J") >= 4
         },
         || rig_dump(&rig, &proc.0),
     );
