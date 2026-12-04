@@ -176,7 +176,12 @@ test.describe.serial("FILESE2E files on the real runner", () => {
     await expect(result.locator('[data-keep="stored"]')).toBeVisible();
 
     const kept = page.locator('[data-testid="kept-section"] [data-testid="kept-row"]', { hasText: "top.txt" }).first();
-    await expect(kept).toBeVisible({ timeout: 30_000 });
+    // The kept list reads indexed rows: the stub lands a moment after the keep
+    // answer, and the list refreshes on demand, so refresh until it shows.
+    await expect(async () => {
+      await page.locator('[data-testid="kept-refresh"]').click();
+      await expect(kept).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 45_000, intervals: [500, 1000, 2000] });
     await kept.locator('[data-act="kept-send"]').click();
     const sent = kept.locator('[data-testid="kept-sent"]');
     await expect(sent).toBeVisible({ timeout: 30_000 });
