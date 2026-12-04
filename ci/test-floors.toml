@@ -11,16 +11,16 @@
 # raising it is a one-line PR.
 #
 [e2e]
-executed = 816 # kbt2 TIDY2: witness 822 executed, floor 6 under
+executed = 828 # kbt2 SHAREFILE: witness 834 executed, floor 6 under (was 816)
 
 [code-e2e]
 executed = 315
 
 [nextest]
-executed = 6132 # kbt2 FILESIDX: witness 6138 executed, floor 6 under (was 6124)
+executed = 6158 # kbt2 SHAREFILE: witness 6164 executed, floor 6 under (was 6132)
 
 [web-vitest]
-executed = 4812 # kbt2 CMDKEYS: witness 4818 executed, floor 6 under (was 4780)
+executed = 4920 # kbt2 FILELINK: witness 4926 executed, floor 6 under (was 4812)
 
 [web-code-vitest]
 executed = 3570

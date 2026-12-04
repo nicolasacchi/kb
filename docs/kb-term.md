@@ -879,7 +879,7 @@ Emptying a project's queue removes its ledger file, so the revision restarts at
 
 ### Files and Keep in kb
 
-The Files tab (desktop rail and phone sheet) has five parts: **Upload** (one file
+The Files tab (desktop rail and phone sheet) has six parts: **Upload** (one file
 at a time in the order added, with progress and Cancel; "Index content in kb" is
 ticked by default so a text-like upload is searchable, untick it per upload; Keep
 in kb stays opt-in and off), **Pictures** (the images the bound or presumed
@@ -889,9 +889,16 @@ so a picture whose bytes the runner cannot serve shows "image not stored by kb";
 captioned "as of last capture", never live, and "Not captured yet" before the
 first capture), **Browse** (the working tree, rooted at the directory the session was
 launched in, and the session's uploads, over `GET /ls`), **Download** (a plain
-fetch saved through an object-URL anchor, always an attachment) and **Recent**
-(this browser session's uploads).
+fetch saved through an object-URL anchor, always an attachment), **Add link or
+text** (below) and **Recent** (this browser session's uploads).
 
+- **Add link or text.** Paste a URL or a block of text, name it (the default is
+  `link-<host>.url.txt` for a single http(s) URL, else `note-<date>.txt`) and
+  save it as a small text file. It goes through the ordinary upload route and
+  queue (same 32 MiB cap, index content ticked by default), so it also lands in
+  the session's uploads and shows in **Kept in kb** with **Send to this
+  terminal**. A link is stored as text only: it is never opened, fetched or
+  turned into a link.
 - An upload goes to the session's own upload area (any file type, 32 MiB per file
   in chunks of at most 8 MiB, 64 files / 128 MiB per session) and, when
   `[terminal.files] kb` is set, into the files corpus as a verbatim `.kbblob`
@@ -937,9 +944,9 @@ fetch saved through an object-URL anchor, always an attachment) and **Recent**
   the existing `POST /api/terms/{id}/files` (32 MiB cap, typed refusals, intent
   header; `index=false`). The hand-off is in memory only, so
   a reload is expected to lose it and show the empty page (not exercised in a
-  real browser). The OS share sheet cannot deliver a non-text file: the manifest
-  `share_target` is a navigation POST to `/capture`, which cannot carry the
-  terminal intent header, so this picker is the fallback.
+  real browser). A non-text file shared from the OS share sheet takes a
+  different door, described under "Share target files" below; this picker stays
+  the in-app way.
 - **Keep in kb** (on working-tree and upload rows) copies a file the agent wrote
   into the files corpus only on your click. It is metadata-only unless "index
   content" is ticked; then the text is HTML-escaped and secrets-scrubbed first.
@@ -949,6 +956,58 @@ fetch saved through an object-URL anchor, always an attachment) and **Recent**
 - Containment is the kernel's: the runner opens every path with `openat2` beneath
   the recorded launch directory (or the upload area), never follows a symlink, and
   refuses where `openat2` is unavailable.
+
+#### Share target files
+
+The web app manifest's `share_target` accepts any file type (`*/*`, after the
+text entries). The share sheet POSTs a multipart form to `/capture`, a browser
+navigation, so it cannot carry the terminal intent header. The handler sorts the
+request by its file names:
+
+- Every file resolves in the kb's extension map, or there is no file (a link or
+  text share): the old quick-capture path, unchanged (`303` to
+  `/?captured=...`, the same `415` rules).
+- Any file the kb cannot index (an image, a pdf, anything else) makes the whole
+  batch a **file share**. Nothing goes to the capture corpus and the title, url
+  and text fields are ignored.
+
+A file share runs the terminal gate without its intent step: the tier must be
+on, the `Origin` must be present and exactly the parent or same-host origin (a
+cross-site form carries a foreign Origin and is refused; an absent Origin fails
+closed), and token callers are refused as on every terminal route. There is no
+loopback bypass. Admitted and with `[terminal.files]` set, each file goes
+through the same spool and keep step as an upload (term id `share`, no content
+indexing, the 32 MiB per-file cap, the corpus quota and the magic-byte sniff in
+the file store) and the answer is a `303` to `/send-file?shared=ok&n=<count>`
+plus one `k=<artifact id>` per stored file. Anything else writes nothing and
+redirects to `/send-file?shared=refused&reason=<code>` with one of
+`not-admitted` (tier off, Origin missing or foreign, token caller),
+`not-configured`, `too-large`, `quota` or `failed`. A disabled tier redirects
+instead of answering a bodiless 404, because a navigation must land somewhere;
+the page then says only that terminal file transfer is not available. Only ids
+and codes ride the URL: a file name, path or content never appears in a URL, a
+log line or an event, and nothing is fetched.
+
+Two edges are worth knowing. A file over 32 MiB refuses the whole batch
+(`too-large`, nothing written); a request whose `Content-Length` exceeds
+`[server.capture].max_request_bytes` (64 MiB by default) takes the same
+redirect rather than a raw 413. When only some files land (the quota stops
+part-way, or a keep fails), the redirect adds `of=<files shared>` and the page
+says "Kept N of M shared files". A request with no `Content-Length` is still cut
+off by the streaming and body-limit caps as a plain error.
+
+`/send-file` reads the result once and then drops the parameters from the
+address bar, so a reload shows the ordinary empty page. A kept result lists one
+row per id ("Kept in kb", names from the kept list; the indexer lags the write,
+so a row can first show without a name) with a terminal picker and **Send to
+terminal** per row. It reuses the Files tab's kept path: the stored original is
+read back through the terminal read gate, uploaded into the chosen terminal's
+upload area and its shell-quoted path pasted with no Enter. The page re-reads the kept list a bounded
+number of times (at most 8 polls) until each id has a name. A refusal shows one
+sentence and no Send button. Whether Android Chrome and Firefox send `Origin`
+on a share-target POST, and whether Chrome honours `*/*` in the manifest, are
+not verified here: if `Origin` is absent the share fails closed as
+`not-admitted`.
 
 ### The command catalogue
 
