@@ -1,0 +1,511 @@
+// @vitest-environment jsdom
+// CVTRIG - the trigger's arming, opening, hysteresis and undo rules against a
+// fake xterm (real xterm onScroll sequencing is the CVVIEW e2e's job), plus one
+// composition case through SCROLLPIN's real wheel router.
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { registerWheelPanel } from "../termWheel";
+import type { ConvGates } from "./convTerm";
+import { FakeTerm } from "./fakeTerm.testkit";
+import { attachConvViewPin } from "./useConvViewPin";
+import { attachConvViewTrigger, openThreshold, useConvViewTrigger, type ConvViewTrigger } from "./useConvViewTrigger";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+interface Rig {
+  shell: HTMLElement;
+  chrome: HTMLElement;
+  xterm: HTMLElement;
+  textarea: HTMLTextAreaElement;
+  outside: HTMLElement;
+  term: FakeTerm;
+  clock: { t: number };
+  opened: number;
+  undone: number;
+  gates: ConvGates;
+  trigger: ConvViewTrigger;
+}
+
+const OK: ConvGates = { raw: false, ineligible: false, blocked: false, stale: false, harnessOk: true };
+let rigs: Rig[] = [];
+
+function rig(o: { rows?: number; baseY?: number } = {}): Rig {
+  const shell = document.createElement("section");
+  shell.className = "kb-termshell";
+  shell.innerHTML = `<div class="kb-term"><div class="kb-term__bar"></div><div class="xterm"><textarea></textarea></div></div>`;
+  const outside = document.createElement("div");
+  document.body.append(shell, outside);
+  const xterm = shell.querySelector<HTMLElement>(".xterm")!;
+  const term = new FakeTerm(o.rows ?? 24, o.baseY ?? 200, xterm);
+  const r = {
+    shell,
+    chrome: shell.querySelector<HTMLElement>(".kb-term__bar")!,
+    xterm,
+    textarea: shell.querySelector("textarea")!,
+    outside,
+    term,
+    clock: { t: 0 },
+    opened: 0,
+    undone: 0,
+    gates: { ...OK },
+  } as Rig;
+  r.trigger = attachConvViewTrigger({
+    termRef: { current: term },
+    scopeEl: shell,
+    enabled: true,
+    now: () => r.clock.t,
+    gates: () => r.gates,
+    onOpen: () => void (r.opened += 1),
+    onUndo: () => void (r.undone += 1),
+  });
+  rigs.push(r);
+  return r;
+}
+
+afterEach(() => {
+  for (const r of rigs) r.trigger.dispose();
+  rigs = [];
+  document.body.innerHTML = "";
+});
+
+function wheel(target: Element, deltaY: number, init: WheelEventInit = {}): void {
+  target.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true, ...init }));
+}
+function key(target: Element, k: string, init: KeyboardEventInit = {}): void {
+  target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init }));
+}
+function pointerDown(target: Element): void {
+  target.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+}
+
+describe("openThreshold", () => {
+  it("is max(8, ceil(rows/4))", () => {
+    expect(openThreshold(24)).toBe(8);
+    expect(openThreshold(40)).toBe(10);
+    expect(openThreshold(100)).toBe(25);
+  });
+});
+
+describe("arming and opening", () => {
+  it("one notch (< K) does not open; a long wheel does, once", () => {
+    const r = rig();
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-3);
+    expect(r.opened).toBe(0);
+    r.clock.t = 50;
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-5); // 8 lines in total: y = base - 8
+    expect(r.opened).toBe(1);
+    r.term.scrollLines(-5);
+    expect(r.opened).toBe(1);
+  });
+
+  it("opens when SCROLLPIN's listener already routed the wheel before ours ran", () => {
+    const r = rig();
+    r.term.scrollLines(-12); // onScroll first, no intent yet
+    expect(r.opened).toBe(0);
+    wheel(r.chrome, -100);
+    expect(r.opened).toBe(1);
+  });
+
+  it("a stale unarmed scroll (older than the window) does not count", () => {
+    const r = rig();
+    r.term.scrollLines(-12);
+    r.clock.t = 1000;
+    wheel(r.chrome, -100);
+    expect(r.opened).toBe(0);
+  });
+
+  it("wheel down, deltaY 0 and ctrl-wheel never arm", () => {
+    const r = rig();
+    wheel(r.chrome, 100);
+    wheel(r.chrome, 0);
+    wheel(r.chrome, -100, { ctrlKey: true });
+    expect(r.trigger.armed).toBe(false);
+    r.term.scrollLines(-12);
+    expect(r.opened).toBe(0);
+  });
+
+  it("Shift+PageUp arms; plain PageUp and Shift+other keys never do", () => {
+    for (const [k, init] of [
+      ["PageUp", {}],
+      ["ArrowUp", { shiftKey: true }],
+      ["PageUp", { shiftKey: true, ctrlKey: true }],
+    ] as const) {
+      const r = rig();
+      key(r.textarea, k, init);
+      r.term.scrollLines(-12);
+      expect(r.opened).toBe(0);
+    }
+    const r = rig();
+    key(r.textarea, "PageUp", { shiftKey: true });
+    r.term.scrollLines(-23);
+    expect(r.opened).toBe(1);
+  });
+
+  it("the intent window is 400 ms", () => {
+    const a = rig();
+    wheel(a.chrome, -100);
+    a.clock.t = 399;
+    a.term.scrollLines(-12);
+    expect(a.opened).toBe(1);
+
+    const b = rig();
+    wheel(b.chrome, -100);
+    b.clock.t = 401;
+    b.term.scrollLines(-12);
+    expect(b.opened).toBe(0);
+  });
+
+  it("does not open when baseY < K", () => {
+    const r = rig({ baseY: 7 });
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-7);
+    expect(r.opened).toBe(0);
+  });
+
+  it("does not open on the alternate buffer", () => {
+    const r = rig();
+    r.term.type = "alternate";
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    expect(r.opened).toBe(0);
+  });
+
+  it("ignores scrolls made inside noteProgrammatic", () => {
+    const r = rig();
+    wheel(r.chrome, -100);
+    r.trigger.noteProgrammatic(() => r.term.scrollLines(-12));
+    expect(r.opened).toBe(0);
+  });
+
+  it("output while scrolled up (onScroll with an unchanged viewportY) never opens", () => {
+    const r = rig();
+    r.term.scrollLines(-7); // below K, unarmed
+    r.clock.t = 1000;
+    wheel(r.chrome, -100);
+    r.term.output(2); // baseY - viewportY is now 9 >= K, but viewportY did not decrease
+    r.term.output(2);
+    expect(r.opened).toBe(0);
+  });
+
+  it("pointerdown inside the xterm element then onScroll arms; onScroll alone never does", () => {
+    const a = rig();
+    a.term.scrollLines(-12);
+    expect(a.opened).toBe(0);
+
+    const b = rig();
+    pointerDown(b.xterm);
+    b.term.scrollLines(-12);
+    expect(b.opened).toBe(1);
+
+    const c = rig();
+    pointerDown(c.chrome); // not inside the xterm element
+    c.term.scrollLines(-12);
+    expect(c.opened).toBe(0);
+  });
+
+  it("a pointerdown's arm lapses after the window", () => {
+    const r = rig();
+    pointerDown(r.xterm);
+    r.clock.t = 500;
+    r.term.scrollLines(-12);
+    expect(r.opened).toBe(0);
+  });
+
+  it("a wheel inside the shell scope arms, even over the chrome; outside it does not", () => {
+    const a = rig();
+    wheel(a.outside, -100);
+    expect(a.trigger.armed).toBe(false);
+    a.term.scrollLines(-12);
+    expect(a.opened).toBe(0);
+
+    const b = rig();
+    wheel(b.chrome, -100);
+    expect(b.trigger.armed).toBe(true);
+    b.term.scrollLines(-12);
+    expect(b.opened).toBe(1);
+
+    const c = rig();
+    wheel(c.xterm, -100);
+    expect(c.trigger.armed).toBe(true);
+  });
+
+  it("armed reflects the 400 ms window", () => {
+    const r = rig();
+    wheel(r.chrome, -100);
+    expect(r.trigger.armed).toBe(true);
+    r.clock.t = 401;
+    expect(r.trigger.armed).toBe(false);
+  });
+
+  it("never calls preventDefault on the wheel", () => {
+    const r = rig();
+    const e = new WheelEvent("wheel", { deltaY: -100, bubbles: true, cancelable: true });
+    r.chrome.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(false);
+  });
+});
+
+describe("gates", () => {
+  it.each([
+    ["raw", { raw: true }],
+    ["ineligible", { ineligible: true }],
+    ["blocked", { blocked: true }],
+    ["stale", { stale: true }],
+    ["harnessOk=false", { harnessOk: false }],
+  ] as const)("%s blocks auto-open", (_n, g) => {
+    const r = rig();
+    r.gates = { ...OK, ...g };
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    expect(r.opened).toBe(0);
+  });
+
+  it("is read at decision time", () => {
+    const r = rig();
+    wheel(r.chrome, -100);
+    r.gates = { ...OK, raw: true };
+    r.term.scrollLines(-9);
+    expect(r.opened).toBe(0);
+    r.gates = { ...OK };
+    r.term.scrollLines(-1);
+    expect(r.opened).toBe(1);
+  });
+});
+
+describe("hysteresis", () => {
+  function reopenAttempt(r: Rig): void {
+    r.clock.t += 1000;
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+  }
+
+  it("after a close there is no auto-reopen until the bottom is observed once", () => {
+    const r = rig();
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    expect(r.opened).toBe(1);
+    r.trigger.noteClosed();
+    r.trigger.noteProgrammatic(() => r.term.scrollToBottom()); // our own pin does not count
+    reopenAttempt(r);
+    expect(r.opened).toBe(1);
+    r.trigger.noteAtBottom();
+    r.trigger.noteProgrammatic(() => r.term.scrollToBottom());
+    reopenAttempt(r);
+    expect(r.opened).toBe(2);
+  });
+
+  it("a user scroll that reaches the bottom (a Raw scrollback peek) satisfies it", () => {
+    const r = rig();
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    r.trigger.noteClosed();
+    r.trigger.noteProgrammatic(() => r.term.scrollToBottom());
+    r.gates = { ...OK, raw: true };
+    reopenAttempt(r); // the peek: scrolled up in Raw, no open
+    expect(r.opened).toBe(1);
+    r.clock.t += 1000;
+    r.term.scrollLines(+50); // back to the bottom by hand
+    r.gates = { ...OK };
+    reopenAttempt(r);
+    expect(r.opened).toBe(2);
+  });
+
+  it("does not open again while it is still open", () => {
+    const r = rig();
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    r.clock.t += 100;
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-5);
+    expect(r.opened).toBe(1);
+  });
+});
+
+describe("accidental-open undo", () => {
+  function opened(): Rig {
+    const r = rig();
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    expect(r.opened).toBe(1);
+    return r;
+  }
+
+  it("a wheel down at 1.4 s closes; at 1.6 s does not", () => {
+    const a = opened();
+    a.clock.t = 1400;
+    wheel(a.chrome, 100);
+    expect(a.undone).toBe(1);
+
+    const b = opened();
+    b.clock.t = 1600;
+    wheel(b.chrome, 100);
+    expect(b.undone).toBe(0);
+  });
+
+  it("fires once", () => {
+    const r = opened();
+    r.clock.t = 1000;
+    wheel(r.chrome, 100);
+    wheel(r.chrome, 100);
+    expect(r.undone).toBe(1);
+  });
+
+  it("the rest of the opening gesture does not cancel it, a later wheel up does", () => {
+    const a = rig();
+    wheel(a.chrome, -100);
+    a.term.scrollLines(-12);
+    a.clock.t = 100;
+    wheel(a.chrome, -100); // same gesture, still inside the window
+    a.clock.t = 1000;
+    wheel(a.chrome, 100);
+    expect(a.undone).toBe(1);
+
+    const b = opened();
+    b.clock.t = 800;
+    wheel(b.chrome, -100); // a new gesture: other interaction
+    b.clock.t = 1000;
+    wheel(b.chrome, 100);
+    expect(b.undone).toBe(0);
+  });
+
+  it("a key or pointer press since the open cancels it", () => {
+    const a = opened();
+    a.clock.t = 800;
+    key(a.textarea, "a");
+    a.clock.t = 1000;
+    wheel(a.chrome, 100);
+    expect(a.undone).toBe(0);
+
+    const b = opened();
+    b.clock.t = 800;
+    pointerDown(b.xterm);
+    b.clock.t = 1000;
+    wheel(b.chrome, 100);
+    expect(b.undone).toBe(0);
+  });
+
+  it("is not offered when the view was not opened by the trigger", () => {
+    const r = rig();
+    wheel(r.chrome, 100);
+    expect(r.undone).toBe(0);
+  });
+
+  it("openedAtMs records the auto-open time", () => {
+    const r = rig();
+    expect(r.trigger.openedAtMs).toBeNull();
+    r.clock.t = 50;
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    expect(r.trigger.openedAtMs).toBe(50);
+  });
+});
+
+describe("with the pin", () => {
+  it("our own re-pin is invisible: no re-arm, no second open", async () => {
+    const r = rig();
+    attachConvViewPin(r.term, r.trigger.noteProgrammatic);
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    await Promise.resolve();
+    expect(r.term.viewportY).toBe(r.term.baseY);
+    expect(r.opened).toBe(1);
+    expect(r.trigger.armed).toBe(true); // the wheel's own window, not ours
+    r.trigger.noteClosed();
+    r.clock.t = 1000;
+    expect(r.trigger.armed).toBe(false);
+  });
+});
+
+describe("composition with SCROLLPIN's real wheel router", () => {
+  function compose(order: "panel-first" | "trigger-first"): { r: Rig; off: () => void } {
+    const r = rig(); // the trigger is attached first (its document listener is registered first)
+    const el = r.shell.querySelector<HTMLElement>(".kb-term")!;
+    const w = { rows: r.term.rows, element: r.xterm, scrollLines: (n: number) => r.term.scrollLines(n) };
+    if (order === "trigger-first") return { r, off: registerWheelPanel({ el, scope: r.shell, term: () => w }) };
+    r.trigger.dispose();
+    const off = registerWheelPanel({ el, scope: r.shell, term: () => w });
+    r.trigger = attachConvViewTrigger({
+      termRef: { current: r.term },
+      scopeEl: r.shell,
+      enabled: true,
+      now: () => r.clock.t,
+      gates: () => r.gates,
+      onOpen: () => void (r.opened += 1),
+    });
+    return { r, off };
+  }
+
+  it.each(["panel-first", "trigger-first"] as const)("wheel over chrome -> routeWheel -> scrollLines -> opens (%s)", (order) => {
+    const { r, off } = compose(order);
+    try {
+      wheel(r.chrome, -400); // 400 px at the 16 px fallback cell = 25 lines, capped at 24 rows
+      expect(r.term.scrollLinesCalls).toEqual([-24]);
+      expect(r.opened).toBe(1);
+    } finally {
+      off();
+    }
+  });
+
+  it("a wheel over the chrome below one K does not open", () => {
+    const { r, off } = compose("panel-first");
+    try {
+      wheel(r.chrome, -48); // 3 lines
+      expect(r.term.scrollLinesCalls).toEqual([-3]);
+      expect(r.opened).toBe(0);
+    } finally {
+      off();
+    }
+  });
+});
+
+describe("useConvViewTrigger hook", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("binds on mount, opens, and unbinds on unmount", () => {
+    const shell = document.createElement("section");
+    shell.innerHTML = `<div class="bar"></div><div class="xterm"></div>`;
+    document.body.append(shell);
+    const term = new FakeTerm(24, 200, shell.querySelector<HTMLElement>(".xterm")!);
+    const clock = { t: 0 };
+    let opened = 0;
+    const box: { api: ConvViewTrigger | null } = { api: null };
+    const termRef = { current: term };
+    function Probe(): null {
+      box.api = useConvViewTrigger({ termRef, scopeEl: shell, enabled: true, now: () => clock.t, onOpen: () => void (opened += 1) });
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    act(() => root.render(createElement(Probe)));
+    wheel(shell.querySelector(".bar")!, -100);
+    expect(box.api!.armed).toBe(true);
+    term.scrollLines(-12);
+    expect(opened).toBe(1);
+    act(() => root.unmount());
+    expect(term.listeners.size).toBe(0);
+    wheel(shell.querySelector(".bar")!, -100);
+    term.scrollLines(-12);
+    expect(opened).toBe(1);
+  });
+
+  it("enabled=false attaches nothing", () => {
+    const shell = document.createElement("section");
+    document.body.append(shell);
+    const term = new FakeTerm(24, 200, shell);
+    const box: { api: ConvViewTrigger | null } = { api: null };
+    function Probe(): null {
+      box.api = useConvViewTrigger({ termRef: { current: term }, scopeEl: shell, enabled: false, onOpen: () => {} });
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    act(() => root.render(createElement(Probe)));
+    expect(term.listeners.size).toBe(0);
+    expect(box.api!.armed).toBe(false);
+    act(() => root.unmount());
+  });
+});

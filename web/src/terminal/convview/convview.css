@@ -1,0 +1,11 @@
+/* CVTRIG - Conversation view stub. Tokens only (no hex, no px font-size, no
+ * z-index literal); imported by nothing until the view lands. */
+
+.kb-convview-stub {
+  position: absolute;
+  z-index: var(--z-float);
+  padding: var(--pad-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+}
