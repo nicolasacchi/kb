@@ -1170,3 +1170,81 @@ export async function fetchLiveDelta(
   }
   return (await r.json()) as LiveDeltaResponse;
 }
+
+// ---- CVDATA: Conversation-view turn windows (appended region) ----
+import type { Turn } from "./generated/Turn";
+
+export interface SessionTurns {
+  turns: Turn[];
+  turnsTotal: number;
+  turnsReturned: number;
+}
+export interface TurnsWithGen {
+  turns: Turn[];
+  turnsTotal: number;
+  captureGen: string;
+}
+export interface GenProbe {
+  unchanged: boolean;
+  captureGen: string;
+}
+
+function viewUrl(sessionId: string, params: URLSearchParams): string {
+  return `${currentDaemonBase()}/api/sessions/${encodeURIComponent(sessionId)}/view?${params.toString()}`;
+}
+
+/** `turns` spec: a tail count (`"40"`), an inclusive ordinal range (`"12..51"`) or `"all"`. */
+export async function fetchSessionTurns(
+  sessionId: string,
+  spec: string,
+  signal?: AbortSignal,
+): Promise<SessionTurns> {
+  const params = new URLSearchParams({ fields: "turns", turns: spec });
+  const r = await fetch(viewUrl(sessionId, params), { headers: { Accept: "application/json" }, signal });
+  if (r.status === 404) return { turns: [], turnsTotal: 0, turnsReturned: 0 };
+  if (!r.ok) throw new Error(`session turns fetch failed: ${r.status}`);
+  const body = (await r.json()) as Partial<SessionViewResponse>;
+  return {
+    turns: body.turns ?? [],
+    turnsTotal: body.turns_total ?? 0,
+    turnsReturned: body.turns_returned ?? (body.turns ?? []).length,
+  };
+}
+
+/**
+ * The tail window together with the response's OWN `capture_gen`, so the turns
+ * and the generation that describes them arrive atomically. `null` on a 404.
+ */
+export async function fetchTurnsWithGen(
+  sessionId: string,
+  n: number,
+  signal?: AbortSignal,
+): Promise<TurnsWithGen | null> {
+  const params = new URLSearchParams({ fields: "turns,conversation", conv_limit: "1", turns: String(n) });
+  const r = await fetch(viewUrl(sessionId, params), { headers: { Accept: "application/json" }, signal });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`session turns fetch failed: ${r.status}`);
+  const body = (await r.json()) as Partial<SessionViewResponse>;
+  return {
+    turns: body.turns ?? [],
+    turnsTotal: body.turns_total ?? 0,
+    captureGen: body.conversation?.capture_gen ?? "",
+  };
+}
+
+/** Cheap freshness probe: no turns, no rows when `heldGen` is still current. */
+export async function probeConversationGen(
+  sessionId: string,
+  heldGen: string,
+  signal?: AbortSignal,
+): Promise<GenProbe> {
+  const params = new URLSearchParams({ fields: "conversation", conv_limit: "1", conv_gen: heldGen });
+  const r = await fetch(viewUrl(sessionId, params), { headers: { Accept: "application/json" }, signal });
+  if (r.status === 404) return { unchanged: false, captureGen: "" };
+  if (!r.ok) throw new Error(`conversation probe failed: ${r.status}`);
+  const body = (await r.json()) as Partial<SessionViewResponse>;
+  return {
+    unchanged: body.conversation?.unchanged === true,
+    captureGen: body.conversation?.capture_gen ?? "",
+  };
+}

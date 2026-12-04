@@ -1,0 +1,170 @@
+// CVDATA: the Conversation view's turn windows. Server state in TanStack (#23):
+// a CHILD of the conversation key (`["sessions","conversation",sid,"turns"]`), so
+// the existing bridge (session.state prefix-wide, session.captured per sid)
+// refetches it without an edit, and the observer is mounted only while the view
+// is open.
+//
+// The queryFn reads ONLY its own key's cache. Freshness comes from a probe that
+// sends this key's held `capture_gen`; the tail fetch returns turns and
+// `capture_gen` in one response, so they can never disagree. Reading the parent
+// conversation query's gen instead would race with its own refetch and could
+// short-circuit a new capture away.
+
+import { useCallback, useMemo } from "react";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { fetchSessionTurns, fetchTurnsWithGen, probeConversationGen } from "../api/sessions";
+import { conversationKey } from "./useConversation";
+import {
+  addWindow,
+  heldCount,
+  loadedFrom as loadedFromOf,
+  mergeTurns,
+  visibleTurnCount,
+  type ConvTurnsValue,
+} from "../terminal/convview/mergeTurns";
+import type { Turn } from "../api/generated/Turn";
+
+/** Tail window size. S1 estimate (fixture-derived) stays well under ~2 MB, so 40. */
+export const WINDOW_TURNS = 40;
+/** `loadOlder` stops once this many NEW non-sidechain turns were added. */
+export const OLDER_VISIBLE_TARGET = 20;
+/** Hard cap on requests per `loadOlder` call. */
+export const OLDER_MAX_REQUESTS = 5;
+const THROUGH_CONCURRENCY = 2;
+
+export const convTurnsKey = (sid: string | undefined) => [...conversationKey(sid), "turns"] as const;
+
+export interface LoadOpts {
+  onProgress?: (loaded: number, total: number) => void;
+  signal?: AbortSignal;
+}
+
+const abortError = () => new DOMException("aborted", "AbortError");
+
+function emptyValue(): ConvTurnsValue {
+  return { total: 0, captureGen: "", windows: [] };
+}
+
+/** Commit a window onto the CURRENT held value (functional, so an in-flight refetch cannot drop it). */
+function commitWindow(
+  qc: QueryClient,
+  sid: string,
+  turns: Turn[],
+  bounds?: { from?: number; to?: number },
+  total?: number,
+) {
+  qc.setQueryData<ConvTurnsValue>(convTurnsKey(sid), (prev) => {
+    if (!prev) return prev;
+    const next = addWindow(prev, turns, bounds);
+    return total !== undefined && total > next.total ? { ...next, total } : next;
+  });
+}
+
+export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }) {
+  const qc = useQueryClient();
+  const key = convTurnsKey(sid);
+
+  const query = useQuery<ConvTurnsValue>({
+    queryKey: key,
+    enabled: !!sid && opts.enabled,
+    staleTime: Infinity,
+    structuralSharing: false,
+    queryFn: async ({ signal }) => {
+      const held = qc.getQueryData<ConvTurnsValue>(key);
+      if (held && held.captureGen) {
+        const probe = await probeConversationGen(sid as string, held.captureGen, signal);
+        if (probe.unchanged) return qc.getQueryData<ConvTurnsValue>(key) ?? held;
+      }
+      const tail = await fetchTurnsWithGen(sid as string, WINDOW_TURNS, signal);
+      // Re-read after the await: a loadOlder chain may have committed windows meanwhile.
+      const heldNow = qc.getQueryData<ConvTurnsValue>(key);
+      if (!tail) return heldNow ?? emptyValue();
+      return mergeTurns(heldNow, { total: tail.turnsTotal, captureGen: tail.captureGen, turns: tail.turns });
+    },
+  });
+
+  const value = query.data;
+
+  const loadOlder = useCallback(
+    async (o: { signal?: AbortSignal } = {}): Promise<void> => {
+      if (!sid) return;
+      const startVisible = visibleTurnCount(qc.getQueryData<ConvTurnsValue>(key));
+      for (let req = 0; req < OLDER_MAX_REQUESTS; req++) {
+        if (o.signal?.aborted) throw abortError();
+        const cur = qc.getQueryData<ConvTurnsValue>(key);
+        if (!cur) return;
+        const from = loadedFromOf(cur);
+        if (from === undefined || from <= 0 || heldCount(cur) >= cur.total) return;
+        if (visibleTurnCount(cur) - startVisible >= OLDER_VISIBLE_TARGET) return;
+        // Follow the lowest ordinal actually held; ordinals can be sparse.
+        const a = Math.max(0, from - WINDOW_TURNS);
+        const b = from - 1;
+        const res = await fetchSessionTurns(sid, `${a}..${b}`, o.signal);
+        commitWindow(qc, sid, res.turns, { from: a, to: b });
+      }
+    },
+    [qc, sid],
+  );
+
+  const loadThrough = useCallback(
+    async (ordinal: number, o: LoadOpts = {}): Promise<void> => {
+      if (!sid) return;
+      const target = Math.max(0, ordinal);
+      const initial = qc.getQueryData<ConvTurnsValue>(key);
+      const startFrom = loadedFromOf(initial);
+      if (!initial || startFrom === undefined || startFrom <= target) return;
+      // Pre-split the gap [target, startFrom-1] into WINDOW_TURNS chunks and run 2 at a time.
+      const ranges: Array<[number, number]> = [];
+      for (let hi = startFrom - 1; hi >= target; hi -= WINDOW_TURNS) {
+        ranges.push([Math.max(target, hi - WINDOW_TURNS + 1), hi]);
+      }
+      let next = 0;
+      let done = 0;
+      const worker = async () => {
+        while (next < ranges.length) {
+          if (o.signal?.aborted) throw abortError();
+          const [a, b] = ranges[next++];
+          const res = await fetchSessionTurns(sid, `${a}..${b}`, o.signal);
+          commitWindow(qc, sid, res.turns, { from: a, to: b });
+          done += 1;
+          o.onProgress?.(done, ranges.length);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(THROUGH_CONCURRENCY, ranges.length) }, worker));
+    },
+    [qc, sid],
+  );
+
+  const loadAll = useCallback(
+    async (o: LoadOpts = {}): Promise<void> => {
+      if (!sid) return;
+      if (o.signal?.aborted) throw abortError();
+      const res = await fetchSessionTurns(sid, "all", o.signal);
+      qc.setQueryData<ConvTurnsValue>(key, (prev) => {
+        const base = prev ?? emptyValue();
+        const next = addWindow(base, res.turns, { from: 0 });
+        return { ...next, total: Math.max(next.total, res.turnsTotal) };
+      });
+      o.onProgress?.(res.turns.length, res.turnsTotal);
+    },
+    [qc, sid],
+  );
+
+  const turnsByOrdinal = useMemo(() => {
+    const m = new Map<number, Turn>();
+    for (const w of value?.windows ?? []) for (const t of w.turns) m.set(t.ordinal, t);
+    return m;
+  }, [value]);
+
+  return {
+    value,
+    query,
+    turnsByOrdinal,
+    total: value?.total ?? 0,
+    loadedFrom: loadedFromOf(value),
+    visibleCount: visibleTurnCount(value),
+    loadOlder,
+    loadThrough,
+    loadAll,
+  };
+}
