@@ -201,6 +201,30 @@ for (const phone of [false, true]) {
       expect(seen.flags).toHaveLength(1);
     });
 
+    test("KNOWMIN: Save stays disabled, with no POST, until the session card answers", async ({ page }) => {
+      await installFakeTerminal(page, { total: 300, seedLines: 100 });
+      await admit(page);
+      await bindTerminal(page, "/w/proj");
+      const seen = await mockDaemon(page, { slug: "proj" });
+      let release: () => void = () => {};
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      await page.route(new RegExp(`/api/sessions/${SID}/card(\\?.*)?$`), async (r) => {
+        await gate;
+        await r.fulfill(json({ schema: "kb-session-card/1", summary: { project_slug: "proj" } }));
+      });
+      await openKnowledge(page, phone);
+      const save = page.locator('[data-testid="kn-remember-save"]');
+      await expect(save).toBeDisabled();
+      await page.locator('[data-testid="kn-remember-text"]').fill("a durable fact").catch(() => {});
+      await page.locator('[data-testid="kn-remember-summary"]').fill("fact summary").catch(() => {});
+      await expect(save).toBeDisabled();
+      expect(seen.remember).toHaveLength(0);
+      release();
+      await expect(page.locator('[data-testid="kn-remember-target"]')).toBeVisible();
+    });
+
     test("Flag on an already-flagged memory writes nothing", async ({ page }) => {
       await installFakeTerminal(page, { total: 300, seedLines: 100 });
       await admit(page);

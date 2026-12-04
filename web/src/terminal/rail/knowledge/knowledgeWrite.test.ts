@@ -9,6 +9,7 @@ import {
   rememberToKb,
   resolveProjectSlug,
   resolveRememberTarget,
+  isPlainGlobal,
   visibilityFor,
   type RememberTarget,
 } from "./knowledgeWrite";
@@ -157,7 +158,11 @@ describe("flagMemory", () => {
 describe("visibilityFor (KNOWMIN)", () => {
   it("is global only for a global corpus with nothing linked, and always agrees with the body", () => {
     const t = (scope: "project" | "global", linked_kbs: string[]): RememberTarget => ({ kind: "ok", kb: "m", scope, linked_kbs, caption: "" });
-    expect(visibilityFor(t("project", []))).toEqual({ global: false, linked_kbs: [] });
+    // CLI parity (resolve_visibility): project corpus, no auto-link -> (true, []).
+    expect(visibilityFor(t("project", []))).toEqual({ global: true, linked_kbs: [] });
+    expect(isPlainGlobal(t("project", []))).toBe(false);
+    expect(isPlainGlobal(t("global", []))).toBe(true);
+    expect(isPlainGlobal(t("global", ["kb"]))).toBe(false);
     expect(visibilityFor(t("global", ["kb"]))).toEqual({ global: false, linked_kbs: ["kb"] });
     expect(visibilityFor(t("global", []))).toEqual({ global: true, linked_kbs: [] });
     for (const tg of [t("project", []), t("global", ["kb"]), t("global", [])]) {

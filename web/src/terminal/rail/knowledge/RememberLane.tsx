@@ -15,7 +15,7 @@ import {
   rememberToKb,
   resolveProjectSlug,
   resolveRememberTarget,
-  visibilityFor,
+  isPlainGlobal,
 } from "./knowledgeWrite";
 
 const KBS_KEY = ["kbs"] as const;
@@ -56,7 +56,7 @@ export function RememberLane({ sid: boundSid }: { sid: string | undefined }): Re
   const valid = text.trim() !== "" && summary.trim() !== "";
   // A plain global memory is recallable from EVERY project; the slug comes from
   // the cwd's folder name (not the git main root), so make that an explicit act.
-  const plainGlobal = target?.kind === "ok" && visibilityFor(target).global;
+  const plainGlobal = target?.kind === "ok" && isPlainGlobal(target);
   const canSave = valid && !busy && target?.kind === "ok" && (!plainGlobal || ackGlobal);
 
   const save = async (): Promise<void> => {

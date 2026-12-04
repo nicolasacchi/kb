@@ -130,15 +130,22 @@ export interface IngestWire {
 
 /**
  * The ONE place the wire's `(global, linked_kbs)` comes from, so the caption the
- * operator reads and the body that is sent cannot disagree. A project corpus is
- * not global; a global corpus linked to the project kb is scoped to it; only a
- * global corpus with nothing to link is visible in every project (the CLI's
- * `resolve_visibility` reaches the same two global cases for a global-corpus
- * target: `--link`/auto-link scoped, else global).
+ * operator reads and the body that is sent cannot disagree. Parity with the CLI's
+ * `resolve_visibility` (kb-cli memory.rs): with nothing linked the wire says
+ * `global: true`, INCLUDING for a `memory-<slug>` project corpus (the CLI's
+ * `resolve_memory_kb` returns no auto-link there, so it falls to the default
+ * `(true, [])`; the corpus itself, not the flag, scopes such a memory). A target
+ * linked to the project kb is `(false, [kb])`. The cross-project "visible in every
+ * project" acknowledgement is a separate question, see `isPlainGlobal`.
  */
 export function visibilityFor(target: Pick<RememberTarget, "scope" | "linked_kbs">): { global: boolean; linked_kbs: string[] } {
   const linked = [...target.linked_kbs];
-  return { global: linked.length === 0 && target.scope === "global", linked_kbs: linked };
+  return { global: linked.length === 0, linked_kbs: linked };
+}
+
+/** A global-scope corpus with nothing linked: recallable from every project, so it needs the explicit ack. */
+export function isPlainGlobal(target: Pick<RememberTarget, "scope" | "linked_kbs">): boolean {
+  return target.scope === "global" && target.linked_kbs.length === 0;
 }
 
 export function rememberBody(input: { text: string; summary: string; sid?: string; target: RememberTarget }): IngestWire {

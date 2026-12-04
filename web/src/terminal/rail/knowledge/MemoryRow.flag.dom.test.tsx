@@ -9,6 +9,7 @@ vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: toastOk, info
 
 import { MemoryRow } from "./MemoryRow";
 import { resetFlagStore, useFlagStore } from "./flagStore";
+import { TermRailContext, type TermRailContextValue } from "../context";
 
 const EVIL = "<img src=x onerror=alert(1)>";
 const json = (body: unknown, status = 200) =>
@@ -171,6 +172,33 @@ describe("MemoryRow Flag", () => {
     render(<Tab />);
     expect(screen.getByTestId("kn-flagged").textContent).toBe("Flagged");
     expect(flagPosts()).toHaveLength(1);
+  });
+
+  it("KNOWMIN: flags are isolated per terminal id", async () => {
+    const mk = (termId: string) => {
+      function Tab() {
+        const flags = useFlagStore();
+        return (
+          <ul>
+            <MemoryRow row={row()} flags={flags} />
+          </ul>
+        );
+      }
+      return (
+        <TermRailContext.Provider value={{ termId, harness: "claude", sid: "s" } as TermRailContextValue}>
+          <Tab />
+        </TermRailContext.Provider>
+      );
+    };
+    const a = render(mk("tA"));
+    fireEvent.click(screen.getByTestId("kn-flag"));
+    fireEvent.change(reason(), { target: { value: "stale" } });
+    fireEvent.click(submit());
+    await waitFor(() => expect(screen.getByTestId("kn-flagged")).toBeTruthy());
+    a.unmount();
+    render(mk("tB"));
+    expect(screen.queryByTestId("kn-flagged")).toBeNull();
+    expect(screen.getByTestId("kn-flag")).toBeTruthy();
   });
 
   it("a row with no kb or id gets no Flag", () => {

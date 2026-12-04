@@ -140,6 +140,27 @@ describe("RememberLane", () => {
     expect(save().disabled).toBe(false);
   });
 
+  it("a project-corpus save sends the CLI's (global:true, no links) wire", async () => {
+    mount("s1", { cwd: "/w/proj" });
+    await target();
+    fill("t", "s");
+    fireEvent.click(save());
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].url).toBe("/api/kb/memory-proj/artifacts");
+    expect(JSON.parse(String(posts()[0].init?.body))).toMatchObject({ global: true, linked_kbs: [] });
+  });
+
+  it("a card error with no verified slug falls back to the cwd target once loading clears", async () => {
+    card = { schema: "kb-session-card/1" };
+    sessionSlug = "";
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => (String(url).endsWith("/card") ? json({ detail: "boom" }, 500) : real(url, init))));
+    mount("s1", { cwd: "/w/proj" });
+    expect((await target()).textContent).toBe("Will save to memory-proj (project)");
+    fill("t", "s");
+    await waitFor(() => expect(save().disabled).toBe(false));
+  });
+
   it("an unbound terminal still saves, without a session id", async () => {
     mount(undefined, { cwd: "/w/proj" });
     expect((await screen.findByTestId("kn-remember-session")).textContent).toBe("Not linked to a session");
