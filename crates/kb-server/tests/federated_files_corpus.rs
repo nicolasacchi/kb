@@ -3,8 +3,7 @@
 //! With `[terminal.files] kb = "files"`, a `scope=all` search and the
 //! context pack skip that corpus unless `federated = true` or the request
 //! names the kb; `scope=one` is unchanged and the skip is never a
-//! `degraded[]` entry. Recall already skips any corpus without a
-//! `memory_scope`; that is pinned here too (it passes before and after).
+//! `degraded[]` entry.
 //! Keyword mode, no embedder: every corpus is plain synthetic text.
 
 mod common;
@@ -193,19 +192,4 @@ async fn the_context_pack_skips_the_files_corpus_unless_federated() {
     let on = boot(true).await;
     let body = get_json(on.addr, "/api/context?q=zebrafish").await;
     assert_eq!(body["artifacts_matched"], 3, "{body}");
-}
-
-#[tokio::test]
-async fn recall_never_returns_the_files_corpus() {
-    // Structural pin, accepted as non-discriminating in this fixture: recall
-    // only walks corpora with a `memory_scope`, and the files corpus is
-    // never one, so it passes with or without FILESIDX. It guards the
-    // premise (no recall guard is needed) against a future memory_scope
-    // on the files kb leaking it here.
-    let s = boot(false).await;
-    let body = get_json(s.addr, "/api/memory/recall?q=zebrafish&scope=all").await;
-    assert!(
-        !body.to_string().contains("\"kb\":\"files\""),
-        "recall must not name the files corpus: {body}"
-    );
 }

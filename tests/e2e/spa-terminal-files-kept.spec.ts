@@ -136,6 +136,18 @@ test.describe("FXKEPT Kept in kb (desktop)", () => {
     await expect.poll(() => wire.pastes.length).toBe(1);
     expect(wire.pastes[0]).toEqual({ text: `'${RUNNER_PATH}'` });
   });
+
+  test("FLOORS3: a fresh profile keeps with the index box unchecked and sends index:false", async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await admit(page);
+    const wire = await stub(page);
+    await page.goto(`${BASE}/term/${TERM_ID}`);
+    await page.locator('[data-testid="term-tab-files"]').click({ timeout: 20_000 });
+    await expect(page.locator('[data-testid="files-keep-index"]')).not.toBeChecked();
+    await page.locator('[data-testid="files-entry"]').getByText("Keep in kb").click();
+    await expect.poll(() => wire.keeps.length).toBe(1);
+    expect(wire.keeps[0]).toEqual({ path: NAME, root: "cwd", index: false });
+  });
 });
 
 test.describe("FXKEPT Kept in kb (phone)", () => {
