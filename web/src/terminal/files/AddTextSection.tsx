@@ -29,6 +29,7 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
     const file = new File([payload], normaliseName(name, suggested), { type: "text/plain" });
     enqueueFiles(termId, [file], index, qc);
     setContent("");
+    setNameEdit(null);
     setSaved(true);
   };
   return (
@@ -82,7 +83,7 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
         <input id={`${id}-i`} type="checkbox" checked={index} data-testid="addtext-index" onChange={(e) => setIndex(e.target.checked)} />
         Index content in kb
       </label>
-      <p className="kb-filesrail__hint">Indexed text is searchable in kb unless you untick this. See Kept in kb below once saved (or the row under Upload if kb is not configured).</p>
+      <p className="kb-filesrail__hint">Indexed text is searchable in kb unless you untick this. See Kept in kb below once saved. If kb is not configured the Upload row says "Not kept in kb: not-configured".</p>
       <div className="kb-filesrail__tools">
         <button type="button" className="kb-filesrail__btn" data-testid="addtext-save" disabled={blank || over} onClick={save}>
           Save to kb

@@ -104,6 +104,16 @@ describe("AddTextSection", () => {
     expect(reqs[0].url).toContain("name=mine.txt");
   });
 
+  it("resets the name after Save so the default tracks the next paste", async () => {
+    mount();
+    type(screen.getByTestId("addtext-content"), "hello");
+    type(screen.getByTestId("addtext-name"), "mine");
+    await act(async () => fireEvent.click(screen.getByTestId("addtext-save")));
+    await flush();
+    type(screen.getByTestId("addtext-content"), "https://example.com");
+    expect((screen.getByTestId("addtext-name") as HTMLInputElement).value).toBe("link-example.com.url.txt");
+  });
+
   it("over the cap disables Save and sends nothing", () => {
     mount();
     type(screen.getByTestId("addtext-content"), "a".repeat(FILE_MAX_BYTES + 1));

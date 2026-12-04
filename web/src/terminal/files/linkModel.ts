@@ -7,7 +7,7 @@ const HOST_MAX = 48;
 /** The trimmed content when it is exactly one http(s) URL, else null. */
 export function singleUrl(content: string): URL | null {
   const t = content.trim();
-  if (t === "" || /[\r\n]/.test(t)) return null;
+  if (t === "" || /\s/.test(t)) return null;
   try {
     const u = new URL(t);
     return u.protocol === "http:" || u.protocol === "https:" ? u : null;
@@ -34,7 +34,8 @@ export function defaultName(content: string, now: Date = new Date()): string {
 export function normaliseName(raw: string, fallback: string): string {
   // eslint-disable-next-line no-control-regex
   let n = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").replace(/[/\\]/g, "").trim();
-  if (n === "" || n === "." || n === "..") n = fallback;
+  n = n.replace(/\.+$/, "");
+  if (n === "") n = fallback;
   if (!/\.[A-Za-z0-9]+$/.test(n)) n = `${n}.txt`;
   if (n.length > NAME_MAX) {
     const m = /\.[A-Za-z0-9]+$/.exec(n);

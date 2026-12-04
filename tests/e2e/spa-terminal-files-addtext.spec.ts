@@ -65,6 +65,7 @@ async function stub(page: Page): Promise<Wire> {
 
 for (const [label, width, height] of [["desktop", 1280, 720], ["phone", 390, 844]] as const) {
   test.describe(`FILELINK Add link or text (${label})`, () => {
+    test.use({ hasTouch: width < 600, isMobile: width < 600 });
     test("saves a pasted URL as text through the upload route", async ({ page }) => {
       await page.setViewportSize({ width, height });
       await installFakeTerminal(page, { total: 300, seedLines: 100 });
@@ -87,6 +88,12 @@ for (const [label, width, height] of [["desktop", 1280, 720], ["phone", 390, 844
       await expect(page.locator('[data-testid="files-upload-list"]')).toContainText("Kept in kb");
       await expect(page.locator('[data-testid="kept-row"]').getByText("Send to this terminal")).toBeVisible();
       expect(wire.outbound).toEqual([]);
+      if (width < 600) {
+        for (const sel of ['[data-testid="addtext-save"]', '[data-testid="addtext-index"]', '[data-testid="addtext-content"]']) {
+          const box = await page.locator(sel).locator(sel.includes("index") ? "xpath=ancestor::label" : "xpath=.").boundingBox();
+          expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+        }
+      }
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     });
   });

@@ -24,6 +24,7 @@ describe("isSingleUrl", () => {
     expect(isSingleUrl("https://example.com")).toBe(true);
     expect(isSingleUrl("example.com")).toBe(false);
     expect(isSingleUrl("https://a.com\nmore")).toBe(false);
+    expect(isSingleUrl("https://a.com/x some words")).toBe(false);
   });
 });
 
@@ -32,6 +33,7 @@ describe("normaliseName", () => {
   it("strips separators and control characters", () => {
     expect(normaliseName("../a/b\\c\u0000d.txt", "f.txt")).toBe("..abcd.txt");
     expect(normaliseName("..", "f.txt")).toBe("f.txt");
+    expect(normaliseName("foo.", "f.txt")).toBe("foo.txt");
   });
   it("appends .txt without an extension and keeps other extensions", () => {
     expect(normaliseName("todo", "f.txt")).toBe("todo.txt");
