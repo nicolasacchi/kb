@@ -494,7 +494,8 @@ Commands**; on a phone the same tabs live in one bottom sheet, with a key bar,
 a Cmds sheet and the Drive dock above the keyboard. Files supports upload,
 browse (with extra operator-allow-listed locations), download, a **Kept in kb**
 list and **Keep in kb**; Changes expands an edited file to its diff; Conversation
-pages, searches and bookmarks turns (bookmarks stay in the browser); Knowledge can
+pages, searches and bookmarks turns (bookmarks stay in the browser) and copies a turn's
+full answer; Knowledge can
 Remember a memory and Flag one; the Now tab holds the per-project prompt queue;
 Settings has a **Terminal** tab (phone direct typing, which is on unless you opt out, and the
 notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens

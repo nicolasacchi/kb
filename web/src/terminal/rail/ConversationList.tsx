@@ -32,6 +32,9 @@ import { WINDOW_THRESHOLD } from "./convPages";
 import { isTurnId } from "./convBookmarks";
 import { MAX_NOTES_PER_SESSION, MAX_NOTE_CHARS, type NoteResult } from "./convNotes";
 import { copyText, excerpt } from "./conversationRows";
+import { LARGE_ANSWER_CHARS, type CopyAnswer } from "./convAnswer";
+
+export const ANSWER_NOT_CAPTURED = "Full answer not captured yet. Copy excerpt copies what the rail shows.";
 
 export type MatchMark = "current" | "match" | undefined;
 
@@ -73,6 +76,8 @@ interface Props {
   current: string | null;
   bookmarks?: RowBookmarks | null;
   notes?: RowNotes | null;
+  /** CONVCOPY: fetches one turn's full answer on click; absent hides "Copy answer". */
+  copyAnswer?: CopyAnswer;
   /** Test seam only (jsdom measures zero): merged over the virtualiser options. */
   virtualOptions?: VirtualOverrides;
 }
@@ -92,12 +97,13 @@ interface RowProps {
   mark: MatchMark;
   bookmarks?: RowBookmarks | null;
   notes?: RowNotes | null;
+  copyAnswer?: CopyAnswer;
   windowedIndex?: number;
   style?: CSSProperties;
   measureRef?: Ref<HTMLLIElement>;
 }
 
-function Row({ row, href, resend, mine, mark, bookmarks, notes, windowedIndex, style, measureRef }: RowProps): ReactElement {
+function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, windowedIndex, style, measureRef }: RowProps): ReactElement {
   const starred = bookmarks ? bookmarks.has(row.id) : false;
   const noteOn = !!notes && isTurnId(row.id);
   const note = noteOn ? notes?.get(row.id) : undefined;
@@ -129,6 +135,31 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, windowedIndex, s
     } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       saveNote();
+    }
+  };
+  const [copying, setCopying] = useState(false);
+  const [answerNote, setAnswerNote] = useState<string | null>(null);
+  const copyingRef = useRef(false);
+  const onCopyAnswer = async (): Promise<void> => {
+    if (!copyAnswer || copyingRef.current) return;
+    copyingRef.current = true;
+    setCopying(true);
+    setAnswerNote(null);
+    try {
+      const r = await copyAnswer(row);
+      if (r.kind === "none") {
+        setAnswerNote(ANSWER_NOT_CAPTURED);
+        toast.info(ANSWER_NOT_CAPTURED);
+      } else if (!(await tryWriteClipboardText(r.text))) {
+        toast.err("Could not copy to the clipboard");
+      } else {
+        toast.ok(r.text.length > LARGE_ANSWER_CHARS ? `Copied answer (${Math.ceil(r.text.length / 1024)} KB)` : "Copied answer");
+      }
+    } catch {
+      toast.err("Could not load the full answer");
+    } finally {
+      copyingRef.current = false;
+      setCopying(false);
     }
   };
   const onCopy = async (): Promise<void> => {
@@ -197,8 +228,26 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, windowedIndex, s
             >
               Copy excerpt
             </button>
+            {copyAnswer && row.answer !== null ? (
+              <button
+                type="button"
+                className="kb-convrail__btn"
+                data-testid="conv-copy-answer"
+                aria-label={`Copy full answer of turn ${row.n}`}
+                aria-busy={copying}
+                disabled={copying}
+                onClick={() => void onCopyAnswer()}
+              >
+                {copying ? "Copying..." : "Copy answer"}
+              </button>
+            ) : null}
           </span>
         </div>
+        {answerNote ? (
+          <p className="kb-convrail__hint" data-testid="conv-copy-answer-note" role="status">
+            {answerNote}
+          </p>
+        ) : null}
         <ResendActions row={row} resend={resend} />
         <p className="kb-convrail__prompt">{row.prompt}</p>
         {mine ? null : row.answer === null ? (
@@ -299,7 +348,7 @@ interface WindowedProps extends Omit<Props, "virtualOptions"> {
 }
 
 const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function WindowedBody(
-  { rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes },
+  { rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes, copyAnswer },
   handleRef,
 ) {
   const virt = useVirtualizer<HTMLDivElement, HTMLLIElement>({
@@ -338,6 +387,7 @@ const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function Windowed
             mark={markOf(r.id)}
             bookmarks={bookmarks}
             notes={notes}
+            copyAnswer={copyAnswer}
             windowedIndex={v.index}
             style={{ transform: `translateY(${v.start}px)` }}
             measureRef={virt.measureElement}
@@ -354,7 +404,7 @@ interface Anchor {
 }
 
 export const ConversationList = forwardRef<ConvListHandle, Props>(function ConversationList(
-  { rows, hrefFor, resend, mine, matches, current, bookmarks, notes, virtualOptions },
+  { rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, virtualOptions },
   handleRef,
 ) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -544,12 +594,13 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
           markOf={markOf}
           bookmarks={bookmarks}
           notes={notes}
+          copyAnswer={copyAnswer}
         />
         )
       ) : (
         <ul className="kb-convrail__list" role="list">
           {rows.map((r) => (
-            <Row key={r.id} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} />
+            <Row key={r.id} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} />
           ))}
         </ul>
       )}

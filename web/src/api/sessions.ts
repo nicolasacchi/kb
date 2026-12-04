@@ -68,6 +68,7 @@ import type { RecollectResponse } from "./generated/RecollectResponse";
 // W3.E/S5 — `?turn=N` resolution: the outline projection of `/view`.
 import type { OutlineRow } from "./generated/OutlineRow";
 import type { SessionViewResponse } from "./generated/SessionViewResponse";
+import type { Turn } from "./generated/Turn";
 // W6 (moonshots M4) — the project ledger.
 import type { LedgerResponse } from "./generated/LedgerResponse";
 import type { LedgerDayOut } from "./generated/LedgerDayOut";
@@ -664,6 +665,43 @@ export async function fetchConversationPage(
   const body = (await r.json()) as Partial<SessionViewResponse>;
   if (!body.conversation) return { kind: "none" };
   return { kind: "ok", kb: body.kb ?? "", conversation: body.conversation };
+}
+
+// CONVCOPY — the full turns of one ordinal span (`?fields=turns&turns=A..B`),
+// fetched on demand for the rail's "Copy answer". The server windows `turns` by
+// ordinal, inclusive; a malformed spec silently degrades to the 50-turn tail, so
+// the caller verifies the returned ordinals (`coversRange`). A 404 (no capture)
+// resolves to `{ kind: "none" }`; any other non-OK status throws.
+export const TURN_SPAN_OPEN_END = 4_294_967_295;
+
+export type TurnSpanResult = { kind: "ok"; turns: Turn[] } | { kind: "none" };
+
+export async function fetchTurnSpan(
+  sessionId: string,
+  opts: { from: number; to?: number | null; signal?: AbortSignal },
+): Promise<TurnSpanResult> {
+  const to = opts.to ?? TURN_SPAN_OPEN_END;
+  const r = await fetch(
+    `${currentDaemonBase()}/api/sessions/${encodeURIComponent(sessionId)}/view?fields=turns&turns=${opts.from}..${to}`,
+    { headers: { Accept: "application/json" }, signal: opts.signal },
+  );
+  if (r.status === 404) return { kind: "none" };
+  if (!r.ok) throw new Error(`turn span fetch failed: ${r.status}`);
+  const body = (await r.json()) as Partial<SessionViewResponse>;
+  return { kind: "ok", turns: body.turns ?? [] };
+}
+
+// CONVCOPY — where does the row anchored at ordinal `n` end? Two rows from `n`
+// (`conv_from=n&conv_limit=2`): rows[0] is this row (its id is returned so the
+// caller can detect a changed session) and rows[1], when present, is the next
+// anchor. `nextN: null` = the last row (open-ended span).
+export type ConvRowEnd = { kind: "ok"; firstId: string | null; nextN: number | null } | { kind: "none" };
+
+export async function fetchConvRowEnd(sessionId: string, n: number, signal?: AbortSignal): Promise<ConvRowEnd> {
+  const r = await fetchConversationPage(sessionId, { from: n, limit: 2, signal });
+  if (r.kind === "none") return { kind: "none" };
+  const rows = r.conversation.rows;
+  return { kind: "ok", firstId: rows[0]?.id ?? null, nextN: rows[1]?.n ?? null };
 }
 
 // CONV3 — whole-session find over the SAME projection: the server matches the

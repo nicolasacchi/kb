@@ -370,3 +370,8 @@
 [data-kb-term-layout="phone"] .kb-convrail__bar {
   gap: 0;
 }
+
+/* CONVCOPY: the Copy answer note shares the row hint style; no extra rule needed beyond spacing. */
+.kb-convrail__tools button[aria-busy="true"] {
+  opacity: 0.7;
+}
