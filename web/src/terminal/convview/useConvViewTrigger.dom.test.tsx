@@ -39,7 +39,7 @@ function rig(o: { rows?: number; baseY?: number } = {}): Rig {
   document.body.append(shell, outside);
   const xterm = shell.querySelector<HTMLElement>(".xterm")!;
   const term = new FakeTerm(o.rows ?? 24, o.baseY ?? 200, xterm);
-  const r = {
+  const r: Rig = {
     shell,
     chrome: shell.querySelector<HTMLElement>(".kb-term__bar")!,
     xterm,
@@ -50,7 +50,8 @@ function rig(o: { rows?: number; baseY?: number } = {}): Rig {
     opened: 0,
     undone: 0,
     gates: { ...OK },
-  } as Rig;
+    trigger: null as unknown as ConvViewTrigger, // assigned just below
+  };
   r.trigger = attachConvViewTrigger({
     termRef: { current: term },
     scopeEl: shell,
