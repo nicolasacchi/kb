@@ -1004,13 +1004,17 @@ the page then says only that terminal file transfer is not available. Only ids
 and codes ride the URL: a file name, path or content never appears in a URL, a
 log line or an event, and nothing is fetched.
 
-Two edges are worth knowing. A file over 32 MiB refuses the whole batch
-(`too-large`, nothing written); a request whose `Content-Length` exceeds
-`[server.capture].max_request_bytes` (64 MiB by default) takes the same
-redirect rather than a raw 413. When only some files land (the quota stops
-part-way, or a keep fails), the redirect adds `of=<files shared>` and the page
-says "Kept N of M shared files". A request with no `Content-Length` is still cut
-off by the streaming and body-limit caps as a plain error.
+Two edges are worth knowing. A file over 32 MiB is skipped, not fatal: every
+other file in the batch is kept, and when at least one lands the redirect adds
+`of=<files shared, skipped ones included>` and `skipped=too-large` so the page
+says "Kept N of M shared files" plus that the oversize ones were skipped; only
+when nothing at all could be kept does the share answer `too-large` (nothing
+written). A request whose body exceeds `[server.capture].max_request_bytes` (64
+MiB by default) takes the same `too-large` redirect rather than a raw 413,
+whether it declares a `Content-Length` or arrives chunked and is cut off by the
+body limit mid-stream (nothing is written, because the share buffers in memory
+until the whole form is read). When only some files land for another reason
+(the quota stops part-way, or a keep fails), the redirect adds just `of=`.
 
 `/send-file` reads the result once and then drops the parameters from the
 address bar, so a reload shows the ordinary empty page. A kept result lists one
