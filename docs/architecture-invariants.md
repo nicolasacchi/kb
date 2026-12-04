@@ -377,6 +377,28 @@ argv with a cleared environment, one 10 s deadline for the whole request and a
 256 KiB cap; a `filter.<name>.clean` command in the repository's own
 `.git/config` still runs, which git cannot disable.
 
+*KBT2 addendum (2026-12-04): one navigation gate, one more read.* The Web Share
+Target POST for files the kb cannot index (`POST /capture`, handed to
+`terminal::share_file`) is the ONE terminal-tier mutation that does not need
+`X-Kb-Intent`, because a form navigation cannot carry a custom header. Its gate
+is `gate_navigation` (pure core `navigation_verdict`): the tier enabled, then an
+exact PRESENT `Origin` (`check_origin`, the same rule as `gate`: no
+artifact-suffix arm, no `KB_DEV_ORIGIN_ANY`, an absent `Origin` fails closed),
+then the caller class (token and legacy callers refused per
+`[terminal] refuse_token_callers`). The loopback bypass does not apply. What keeps
+a cross-site form out is the `Origin` step: a browser sends `Origin` on every
+cross-site form POST. Every outcome, refusal included, is a `303` to the SPA's
+`/send-file` page (a navigation has to land somewhere, so a disabled tier
+redirects instead of answering a bodiless 404); a refusal carries one closed
+reason code, `not-admitted` covering a disabled tier, a missing or foreign
+`Origin` and a token caller alike, so the redirect never names the tier, and it
+writes nothing; only artifact ids and codes ever ride the URL.
+`GET /api/terms/{id}/ls?recent=1` (runner op `fs_recent`: the files written in
+the launch directory since the terminal started) is one more `gate_read` read
+with `Cache-Control: no-store`, nothing persisted and no CLI verb; it takes no
+`path` and no root other than `cwd`, and a runner that predates the op answers
+501 `runner-too-old`.
+
 ### 5. `<template id="kb-prompt">` convention
 
 The per-artifact prompt bundle. `kb_core::parser::extract` reads it; the outbound
@@ -1842,7 +1864,7 @@ lane-wise drop-on-error); no ranking module reads it. omp capture carries cache,
 cost, duration and context in an additive per-response `harness_usage` block
 beside the unchanged `usage`. (3) `/view?fields=conversation`
 (`kb-conversation/1`) is an opt-in projection over the cached scrub-first IR,
-derived per request and absent from the default response. (4) A terminal row's
+derived per request and absent from the default response; its optional `conv_q` whole-session find (CONV3) adds a bounded derived `find` block of matching turn ids over the full scrubbed text, stores nothing and reads no terminal bytes. (4) A terminal row's
 `session_hint` (a cwd match on an unbound row) is labelled `via:"cwd"`, derived
 per request, never `verified`, never persisted. (5) With `KB_CAPTURE_LIVE=1` a
 `blocked` beat triggers one debounced, interval-bypassing capture so a pending
@@ -2175,6 +2197,15 @@ denormalized `attachments: Vec<Attachment>` on `Comment`/`Reply`.
   octet-stream attachment. The comment-attachment sniff allowlist above does not
   apply here (any file type is accepted); the safety is the serve rule: never
   inline, never a sender-chosen type.
+  *Addendum (2026-12-04).* The corpus is left out of `scope=all` search and the
+  `/api/context` artifact lane unless `[terminal.files] federated = true` or (search
+  only) the request names the kb (R0-style: dropped before the fan-out, never a `degraded[]`
+  entry, `scope=one` unchanged; recall only reads corpora with a `memory_scope`).
+  An `.eml` that opts into content indexing is rendered as its From/To/Cc/Subject/
+  Date headers plus the first non-attachment `text/plain` part (decoded) inside
+  the same single escaped `<pre>`, falling back to the raw inline when unparseable;
+  the blob is untouched. A non-text file received from the OS share sheet is kept
+  through the same spool and keep step (term id `share`, `index=false`, no scrub).
 
 ### 19. Reading-progress follows the history lifecycle + is cumulative-idempotent
 
@@ -2409,6 +2440,19 @@ written by the terminals-list read (no new query, stream or invalidation); older
 Conversation pages are rail state validated against each new newest window, not
 cache entries; Conversation bookmarks, the phone direct-typing preference and the
 keep-index choice are browser-local (localStorage), never sent to the daemon.
+
+*KBT2 addendum (2026-12-04): more terminal queries.* `["term","files",termId,
+"recent"]` (the Files tab's "Recent from the agent" list) is one more no-SSE-tie
+exception with the same finite `staleTime` (30 s, `FILES_STALE_MS`) and a manual
+Refresh, no polling. `["term","files","shared",<ids joined by ",">]` (the
+`/send-file` page after a share-sheet receive) is NOT finite-stale: it reads the
+kept list with `staleTime: 0` and a bounded `refetchInterval` (1.5 s, at most 8
+polls, stopping once every shared id has a name or on an error) so the page can
+show names the indexer has not produced yet; it has no other refresh. Uploads
+invalidate the listing prefix `["term","files",termId,"up"]` (the `up` root of
+the listing key) after a write. Turn notes (CONV3), the palette chord (CMDKEYS)
+and the quick-reply fallback list are browser-local like bookmarks and never
+enter the cache.
 
 ### 24. One SSE connection per daemon per BROWSER — a SharedWorker owns the streams (SW-track)
 
