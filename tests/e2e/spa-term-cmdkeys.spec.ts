@@ -153,3 +153,99 @@ test.describe("CMDKEYS quick replies from the catalogue", () => {
     expect(await page.evaluate((k) => window.localStorage.getItem(k), KEY)).toBeNull();
   });
 });
+
+// FLOORS3 - the desktop palette chord end to end: the default chord runs an
+// entry into the pane and Esc closes, `off` binds nothing, and a boot-seeded
+// pref is read without a Settings round trip. Own catalogue (synthetic labels).
+
+type DriveCall = { op: string; json: unknown };
+type TapStats = { drive: DriveCall[]; inputs: string[] };
+
+async function floors3Catalogue(page: Page): Promise<void> {
+  const group = {
+    id: "fl3",
+    label: "Floors3",
+    origin: "default",
+    items: [
+      { id: "f1", kind: "command", label: "/fl3-alpha", text: "/fl3-alpha", mode: "paste", origin: "default" },
+      { id: "f2", kind: "command", label: "/fl3-run", text: "/fl3-run", mode: "run", origin: "default" },
+      { id: "f3", kind: "command", label: "/fl3-beta", text: "/fl3-beta", mode: "paste", origin: "default" },
+    ],
+  };
+  await page.route("**/api/terms/commands", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      headers: { etag: '"0"' },
+      body: JSON.stringify({
+        rev: 0,
+        harnesses: { claude: { groups: [group] }, omp: { groups: [group] } },
+        overlay: { harnesses: {}, hidden: {} },
+        hidden: {},
+      }),
+    }),
+  );
+}
+
+async function floors3Open(page: Page): Promise<TapStats> {
+  const stats = (await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true, harness: "claude" })) as unknown as TapStats;
+  await admit(page);
+  await floors3Catalogue(page);
+  await page.goto(`${BASE}/terminals/${TERM_ID}`);
+  await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  await page.locator(".xterm-helper-textarea").focus();
+  return stats;
+}
+
+test.describe("FLOORS3 palette chord", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  const dlg = (page: Page) => page.getByRole("dialog", { name: "Commands" });
+  const search = (page: Page) => page.getByRole("combobox", { name: "Search commands" });
+  const rows = (page: Page) => page.locator('[data-testid="kb-cmdp-row"] .kb-cmdp__label');
+
+  test("the default chord opens, filters, runs the entry into the pane, and Esc closes on reopen", async ({ page }) => {
+    const stats = await floors3Open(page);
+    await page.keyboard.press("Alt+k");
+    await expect(dlg(page)).toBeVisible();
+    await expect(rows(page)).toHaveText(["/fl3-alpha", "/fl3-run", "/fl3-beta"]);
+    await search(page).fill("fl3-run");
+    await expect(rows(page)).toHaveText(["/fl3-run"]);
+    await page.keyboard.press("Enter");
+    await expect(dlg(page)).toHaveCount(0);
+    await expect.poll(() => stats.drive.filter((c) => c.op === "paste").length).toBe(1);
+    expect(stats.drive.filter((c) => c.op === "paste")[0].json).toEqual({ text: "/fl3-run", enter: true });
+
+    await page.keyboard.press("Alt+k");
+    await expect(dlg(page)).toBeVisible();
+    await expect(search(page)).toHaveValue("");
+    await page.keyboard.press("Escape");
+    await expect(dlg(page)).toHaveCount(0);
+    expect(stats.drive.filter((c) => c.op === "paste")).toHaveLength(1);
+  });
+
+  test("chord Off: Alt+K, Alt+J and Alt+P open nothing, the button still opens it, with no advertised shortcut", async ({ page }) => {
+    await page.addInitScript(() => window.localStorage.setItem("kb.term.paletteChord", "off"));
+    await floors3Open(page);
+    const btn = page.getByTestId("kb-term-commands-btn");
+    await expect(btn).not.toHaveAttribute("aria-keyshortcuts", /.+/);
+    await expect(btn).toHaveAttribute("title", "Commands");
+    for (const chord of ["Alt+k", "Alt+j", "Alt+p"]) {
+      await page.keyboard.press(chord);
+      await page.waitForTimeout(250);
+      await expect(dlg(page)).toHaveCount(0);
+    }
+    await btn.click();
+    await expect(dlg(page)).toBeVisible();
+  });
+
+  test("a boot-seeded chord is read from storage: Alt+P opens, Alt+K does not", async ({ page }) => {
+    await page.addInitScript(() => window.localStorage.setItem("kb.term.paletteChord", "alt+p"));
+    await floors3Open(page);
+    await expect(page.getByTestId("kb-term-commands-btn")).toHaveAttribute("aria-keyshortcuts", "Alt+P");
+    await page.keyboard.press("Alt+k");
+    await page.waitForTimeout(300);
+    await expect(dlg(page)).toHaveCount(0);
+    await page.keyboard.press("Alt+p");
+    await expect(dlg(page)).toBeVisible();
+  });
+});
