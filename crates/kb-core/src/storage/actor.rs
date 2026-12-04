@@ -1529,6 +1529,13 @@ pub enum StorageMsg {
         limit: u32,
         reply: oneshot::Sender<Result<Vec<DocSummary>>>,
     },
+    /// SRVMIN — slim list of the rows of one `kb_category`. A read: does NOT
+    /// bump the index generation.
+    ListDocsByCategory {
+        category: String,
+        limit: u32,
+        reply: oneshot::Sender<Result<Vec<DocSummary>>>,
+    },
     /// S5 admin — wipe the history table. Returns rows deleted.
     HistoryPurge {
         reply: oneshot::Sender<Result<usize>>,
@@ -1611,6 +1618,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::DatasetStats { .. }
             | StorageMsg::ListDocs { .. }
             | StorageMsg::ListNotes { .. }
+            | StorageMsg::ListDocsByCategory { .. }
             | StorageMsg::ListSupersedeTargets { .. }
             | StorageMsg::ListContentHashes { .. }
             | StorageMsg::ListFirstSeenSeedRows { .. }
@@ -3762,6 +3770,14 @@ impl StorageActor {
                 // table but the route filters; the gallery memo is unaffected).
                 let _ = reply.send(self.storage.list_notes(limit).await);
             }
+            StorageMsg::ListDocsByCategory {
+                category,
+                limit,
+                reply,
+            } => {
+                // Read-only — no bump_generation.
+                let _ = reply.send(self.storage.list_docs_by_category(&category, limit).await);
+            }
             StorageMsg::SessionsGet { session_id, reply } => {
                 let _ = reply.send(self.db.sessions_get(&session_id));
             }
@@ -4396,6 +4412,23 @@ impl StorageHandle {
     pub async fn list_notes(&self, limit: u32) -> Result<Vec<DocSummary>> {
         self.send_and_await(|reply| StorageMsg::ListNotes { limit, reply })
             .await
+    }
+
+    /// SRVMIN — slim list of the rows of one `kb_category` (id, title, path,
+    /// category, mtime). Read-only; does not bump the index generation. The
+    /// `limit` is applied in scan order, not newest-first.
+    pub async fn list_docs_by_category(
+        &self,
+        category: &str,
+        limit: u32,
+    ) -> Result<Vec<DocSummary>> {
+        let category = category.to_string();
+        self.send_and_await(|reply| StorageMsg::ListDocsByCategory {
+            category,
+            limit,
+            reply,
+        })
+        .await
     }
 
     pub async fn list_supersede_targets(&self) -> Result<Vec<String>> {
@@ -6420,6 +6453,44 @@ mod tests {
         let docs = h.list_docs(10).await.expect("read after panic works");
         assert_eq!(docs.len(), 1);
         assert_eq!(docs[0].id, "survivor");
+    }
+
+    /// SRVMIN — the category-pushed-down slim list returns only that
+    /// category, honours the limit, reads the mtime, and treats a quote in the
+    /// category as data (no filter injection, no error).
+    #[tokio::test]
+    async fn list_docs_by_category_filters_limits_and_escapes() {
+        let (h, _tmp) = handle().await;
+        for i in 0..5i64 {
+            let mut d = Doc::placeholder(format!("up{i}"), format!("/tmp/up{i}.html"));
+            d.kb_category = Some("upload".into());
+            d.mtime_unix = 1_700_000_000 + i;
+            h.upsert_doc(d).await.unwrap();
+        }
+        for (i, cat) in [Some("note"), None, Some("memory")].into_iter().enumerate() {
+            let mut d = Doc::placeholder(format!("o{i}"), format!("/tmp/o{i}.html"));
+            d.kb_category = cat.map(String::from);
+            h.upsert_doc(d).await.unwrap();
+        }
+        let all = h.list_docs_by_category("upload", u32::MAX).await.unwrap();
+        assert_eq!(all.len(), 5);
+        assert!(all
+            .iter()
+            .all(|d| d.kb_category.as_deref() == Some("upload")));
+        let mut m: Vec<i64> = all.iter().map(|d| d.mtime_unix.unwrap_or(0)).collect();
+        m.sort();
+        assert_eq!(m.first(), Some(&1_700_000_000));
+        assert_eq!(m.last(), Some(&1_700_000_004));
+        assert_eq!(h.list_docs_by_category("upload", 2).await.unwrap().len(), 2);
+        for evil in ["upload' OR '1'='1", "x'", "' OR 1=1 --", "up'load"] {
+            assert!(
+                h.list_docs_by_category(evil, u32::MAX)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "{evil:?} must match nothing"
+            );
+        }
     }
 
     #[tokio::test]
