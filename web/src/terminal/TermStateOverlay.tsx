@@ -5,6 +5,7 @@
 // by CSS; it never sizes the pane, so tmux geometry is never renegotiated.
 
 import type { ReactNode } from "react";
+import { useTermRestart } from "./TermRestartContext";
 
 export type OverlayKind = "connecting" | "reconnecting" | "expired" | "ended" | "blocked";
 
@@ -64,6 +65,7 @@ export function announceText(phase: string, firstConnect: boolean, exitCode: num
 
 export function TermStateOverlay(props: TermStateOverlayProps): ReactNode {
   const kind = overlayKind(props.phase, props.firstConnect);
+  const restart = useTermRestart();
   if (kind === null) return null;
   let title: string;
   let detail: string | null = null;
@@ -91,6 +93,18 @@ export function TermStateOverlay(props: TermStateOverlayProps): ReactNode {
       detail = props.blockedReason ?? "blocked";
       action = { label: "Back to terminals", run: props.onBack };
   }
+  const offerRestart = kind === "ended" && restart !== null;
+  const backButton =
+    action && action.run ? (
+      <button
+        type="button"
+        className="kb-term__btn kb-term-state-overlay__action"
+        data-testid="kb-term-overlay-action"
+        onClick={action.run}
+      >
+        {action.label}
+      </button>
+    ) : null;
   const dim = kind === "ended" || kind === "blocked";
   return (
     <div
@@ -111,14 +125,23 @@ export function TermStateOverlay(props: TermStateOverlayProps): ReactNode {
           </div>
         ) : null}
         {action && action.run ? (
-          <button
-            type="button"
-            className="kb-term__btn kb-term-state-overlay__action"
-            data-testid="kb-term-overlay-action"
-            onClick={action.run}
-          >
-            {action.label}
-          </button>
+          offerRestart ? (
+            <div className="kb-term-state-overlay__actions">
+              <button
+                type="button"
+                className="kb-term__btn kb-term-state-overlay__action"
+                data-testid="kb-term-overlay-restart"
+                disabled={restart.busy || restart.why !== null}
+                title={restart.why ?? undefined}
+                onClick={restart.run}
+              >
+                Restart
+              </button>
+              {backButton}
+            </div>
+          ) : (
+            backButton
+          )
         ) : null}
       </div>
     </div>

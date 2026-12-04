@@ -175,3 +175,34 @@ describe("ImagesStripView", () => {
     expect(html).toContain(NOT_STORED_CAPTION);
   });
 });
+
+describe("ImagesStripView downloadable", () => {
+  it("absent: no Download control even for a loaded tile", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(ok()));
+    render(
+      <ImagesStripView
+        admitted
+        refs={[ref(SHA_A, "t-0123456789ab", null)]}
+        mediaOptions={opts(fetchImpl as unknown as typeof fetch)}
+      />,
+    );
+    await waitFor(() => expect(document.querySelector("img")).not.toBeNull());
+    expect(screen.queryByTestId("kb-imgs-download")).toBeNull();
+  });
+
+  it("present: a loaded tile gets a sha-named Download, a caption tile gets none", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(ok()));
+    render(
+      <ImagesStripView
+        admitted
+        downloadable
+        refs={[ref(SHA_A, "t-0123456789ab", null), ref(null, "t-ba9876543210", null)]}
+        mediaOptions={opts(fetchImpl as unknown as typeof fetch)}
+      />,
+    );
+    const dl = await screen.findAllByTestId("kb-imgs-download");
+    expect(dl).toHaveLength(1);
+    expect(dl[0].getAttribute("download")).toBe(`${"a".repeat(12)}.png`);
+    expect(dl[0].getAttribute("aria-label")).toBe("Download transcript picture 1 of 2");
+  });
+});

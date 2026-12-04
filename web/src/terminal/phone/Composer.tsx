@@ -238,7 +238,7 @@ export function Composer(props: ComposerProps) {
         void send();
       }}
     >
-      <QuickReplies onSend={(t) => void send(t)} disabled={busy} host={repliesHost} />
+      <QuickReplies onSend={(t) => void send(t)} disabled={busy} host={repliesHost} harness={drive.harness} />
       <textarea
         className="kb-drive__input"
         data-testid="kb-drive-input"

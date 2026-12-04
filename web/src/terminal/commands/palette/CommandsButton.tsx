@@ -1,19 +1,23 @@
 // CMDPALETTE: the header Commands button, owner of the palette's open state
-// and of the Alt+K shortcut. Passed through TerminalPanel's `headerActions`.
+// and of the palette shortcut. Passed through TerminalPanel's `headerActions`.
 //
-// Alt+K is a window keydown listener in the CAPTURE phase, registered only
-// while this button is mounted (the terminal page). It matches
-// `event.code === "KeyK"` with Alt alone, and stops the event so the pane never
-// sees it. No bare key and no Ctrl chord is bound. Alt+K reaches a pty as
-// ESC-k (Meta-k): the one accepted loss, named in the dialog footer.
+// The shortcut (CMDKEYS: a browser-local pref, Alt+K by default, see
+// `paletteChord.ts`) is a window keydown listener in the CAPTURE phase,
+// registered only while this button is mounted (the terminal page) and only
+// while the pref is not `off`. It matches `event.code` with Alt alone, and
+// stops the event so the pane never sees it. No bare key and no Ctrl chord is
+// bound. The chord reaches a pty as ESC-<key> (Meta-<key>): the one accepted
+// loss, named in the dialog footer and in Settings > Terminal.
 
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { CommandPalette } from "./CommandPalette";
+import { DEFAULT_PALETTE_CHORD, matchesChord, paletteChordLabel, usePaletteChord } from "./paletteChord";
 import { focusTerminalPane } from "./sendEntry";
 
+/** Whether `e` is the DEFAULT chord (Alt+K); the live chord is the pref. */
 export function isPaletteChord(e: KeyboardEvent): boolean {
-  return e.code === "KeyK" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing;
+  return matchesChord(e, DEFAULT_PALETTE_CHORD);
 }
 
 export function CommandsButton({ termId, harness }: { termId: string; harness: string }): ReactElement {
@@ -21,17 +25,19 @@ export function CommandsButton({ termId, harness }: { termId: string; harness: s
   const phone = usePhonePanel();
   const btn = useRef<HTMLButtonElement | null>(null);
   const restore = useRef<"button" | "pane" | null>(null);
+  const chord = usePaletteChord();
 
   useEffect(() => {
+    if (chord === "off") return;
     const onKey = (e: KeyboardEvent): void => {
-      if (!isPaletteChord(e)) return;
+      if (!matchesChord(e, chord)) return;
       e.preventDefault();
       e.stopPropagation();
       setOpen(true);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [chord]);
 
   // Focus moves only AFTER the modal dialog is gone (a modal dialog makes the rest inert).
   useEffect(() => {
@@ -64,7 +70,8 @@ export function CommandsButton({ termId, harness }: { termId: string; harness: s
         className="kb-cmdp__open"
         data-testid="kb-term-commands-btn"
         aria-haspopup="dialog"
-        aria-keyshortcuts="Alt+K"
+        aria-keyshortcuts={chord === "off" ? undefined : paletteChordLabel(chord)}
+        title={chord === "off" ? "Commands" : `Commands (${paletteChordLabel(chord)})`}
         onClick={() => setOpen(true)}
       >
         Commands
