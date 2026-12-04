@@ -13,6 +13,7 @@ import type { ConfirmFn } from "./driveApi";
 import { initialInputText } from "../initialInput";
 import { createDirectLine, type DirectLine } from "./directLine";
 import { applyCtrl, type StickyMods } from "./stickyMods";
+import { PHONE_DIRECT_KEY } from "./directSeed";
 
 /** The three switchable axes the operator uses to find what works on a given IME. */
 export interface ProxyVariant {
@@ -31,7 +32,7 @@ export const VARIANT_OPTIONS = {
   attrs: ["textarea", "input-text", "input-url", "textarea-nofill"],
 } as const;
 
-export const PHONE_DIRECT_KEY = "kb.term.phoneDirect";
+export { PHONE_DIRECT_KEY };
 export const PHONE_VARIANT_KEY = "kb.term.phoneVariant";
 
 /** Two zero-width spaces: one can be deleted without leaving the field empty. */

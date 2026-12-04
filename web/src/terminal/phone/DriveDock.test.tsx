@@ -7,6 +7,9 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TermRow } from "../../api/terms";
 import { DriveDock } from "./DriveDock";
+import { effectiveBody } from "../commands/settings/commandsFake.testkit";
+import { EMPTY_OVERLAY } from "../commands/settings/overlayOps";
+import { TERM_COMMANDS_KEY } from "../commands/settings/useTermCommands";
 import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPref";
 import { DirectInputContext, type DirectInput } from "./directInput";
 import { createDirectLine } from "./directLine";
@@ -46,6 +49,13 @@ const row = (over: Partial<TermRow> = {}): TermRow =>
     ...over,
   }) as TermRow;
 
+// CMDKEYS: the chips read the command catalogue; a fresh cached copy keeps this test's fetch rig to its own calls.
+function seededClient(): QueryClient {
+  const qc = new QueryClient();
+  qc.setQueryData(TERM_COMMANDS_KEY, effectiveBody(0, EMPTY_OVERLAY));
+  return qc;
+}
+
 function dock(
   r: TermRow | undefined,
   measure: () => PhoneMeasure | null = () => MEASURE,
@@ -59,7 +69,7 @@ function dock(
     direct?: DirectInput | null;
   } = {},
 ) {
-  const qc = new QueryClient();
+  const qc = seededClient();
   const { direct = null, ...props } = extra;
   m = mount(
     <QueryClientProvider client={qc}>
