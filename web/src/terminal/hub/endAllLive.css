@@ -1,0 +1,33 @@
+/* HUBEND: bulk "End all live" row, above the Ended group. */
+.kb-hub__endall-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+  padding: var(--pad-1) 0;
+}
+.kb-hub__endall {
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--danger);
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  padding: var(--pad-1) var(--pad-3);
+  cursor: pointer;
+}
+.kb-hub__endall:disabled {
+  color: var(--ink-mute);
+  cursor: not-allowed;
+}
+.kb-hub__endall-caption {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  min-width: 0;
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-hub__endall {
+    min-height: var(--touch-min);
+    min-width: var(--touch-min);
+  }
+}

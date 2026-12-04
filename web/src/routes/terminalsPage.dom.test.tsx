@@ -866,3 +866,27 @@ describe("TITLEHUB: Upload entry in the header", () => {
     expect(peekHandoff().map((x) => x.name)).toEqual(["notes.txt"]);
   });
 });
+
+describe("HUBEND: End all live follows the filter", () => {
+  it("with ?harness=omp the confirm counts only omp live rows and only they are killed", async () => {
+    m.terms = {
+      isLoading: false,
+      isError: false,
+      terms: [
+        term("o1", { harness: "omp" }),
+        term("o2", { harness: "omp" }),
+        term("c1", { harness: "claude" }),
+        term("od", { harness: "omp", pane_dead: true }),
+      ],
+    };
+    confirmMock.mockResolvedValue(true);
+    mount("/terminals?harness=omp");
+    fireEvent.click(screen.getByTestId("hub-end-all"));
+    await waitFor(() => expect(posts().filter((c) => c.url.endsWith("/kill"))).toHaveLength(2));
+    expect(confirmMock.mock.calls[0][0]).toMatchObject({
+      title: "End 2 terminals",
+      expectedToken: "END",
+    });
+    expect(posts().map((c) => c.url).sort()).toEqual(["/api/terms/o1/kill", "/api/terms/o2/kill"]);
+  });
+});

@@ -31,6 +31,7 @@ import { LaunchDialog } from "../terminal/hub/LaunchDialog";
 import { useConfirm } from "../components/ConfirmProvider";
 import { LABELS_KEY, PINS_KEY, loadPrefs, prunePrefs } from "../terminal/hub/termPrefs";
 import { HubRowActions } from "../terminal/hub/HubRowActions";
+import { EndAllLive } from "../terminal/hub/EndAllLive";
 import { isEndedRow } from "../terminal/hub/hubActions";
 import { AttentionMarks } from "../terminal/hub/AttentionMarks";
 import {
@@ -291,6 +292,7 @@ function HubList(): ReactElement {
               <HubItem key={r.term.id} row={r} now={now} onPrefs={bumpPrefs} />
             ))}
           </ul>
+          <EndAllLive rows={rows} admitted filtered={filtered} onDone={refresh} />
           {endedRows.length > 0 && (
             <div className="kb-hub__ended-wrap">
               <details className="kb-hub__ended" data-testid="hub-ended">
