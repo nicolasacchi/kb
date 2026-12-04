@@ -23,6 +23,7 @@ pub mod launch_guard;
 pub mod media;
 pub mod prompts;
 pub mod runner_client;
+pub mod share_file;
 pub mod ticket;
 pub mod upload;
 pub mod wire;
