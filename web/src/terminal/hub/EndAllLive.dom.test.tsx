@@ -80,14 +80,14 @@ describe("EndAllLive", () => {
   it("names the live count in the confirm; ended rows are not counted", async () => {
     mount(rowsOf([term("a"), term("b"), term("d", { pane_dead: true })]));
     fireEvent.click(screen.getByTestId("hub-end-all"));
-    expect(await screen.findByText("End 2 terminals")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "End 2 terminals", hidden: true })).toBeTruthy();
     expect(goBtn().textContent).toBe("End 2 terminals");
   });
 
   it("uses the singular for one", async () => {
     mount(rowsOf([term("a")]));
     fireEvent.click(screen.getByTestId("hub-end-all"));
-    expect(await screen.findByText("End 1 terminal")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "End 1 terminal", hidden: true })).toBeTruthy();
   });
 
   it("requires the END token; cancel kills nothing", async () => {
