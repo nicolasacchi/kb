@@ -1250,7 +1250,8 @@ seed_marker s-mk-3
 chmod 500 "$XDG_CACHE_HOME/kb" 2>/dev/null
 o="$(printf '%s' '{"session_id":"s-mk-3","cwd":"/tmp"}' | env KB_BEAT_DRYRUN=1 KB_STATUS_NOW=1001 "$BEAT" claude start 2>/dev/null)"; rc=$?
 chmod 700 "$XDG_CACHE_HOME/kb" 2>/dev/null
-if [ "$rc" -eq 0 ] && [ "$(jget "$o" '.event')" = start ]; then ok "unwritable cache dir fails open"; else bad "clear not fail-open rc=$rc: $o"; fi
+if [ "$(id -u)" -eq 0 ]; then ok "unwritable cache dir (skipped: root ignores chmod)"
+elif [ "$rc" -eq 0 ] && [ "$(jget "$o" '.event')" = start ]; then ok "unwritable cache dir fails open"; else bad "clear not fail-open rc=$rc: $o"; fi
 
 echo
 echo "passed=$PASS failed=$FAIL"

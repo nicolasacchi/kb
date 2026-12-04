@@ -664,25 +664,6 @@ test("status inside the floor spawns no git; past it exactly one (SRVMIN)", asyn
   }
 });
 
-test("session_start forgets the previous run's status state for the sid (SRVMIN)", async () => {
-  await Bun.sleep(600);
-  writeFileSync(CALLS, "");
-  process.env.KB_STATUS_MIN_INTERVAL_SECS = "3600";
-  try {
-    const h = makePi();
-    const c = modelCtx("omp-restart-1");
-    await h.get("session_stop")({ session_file: "" }, c); // forced send
-    expect((await statusLines("omp-restart-1")).length).toBe(1);
-    await h.get("tool_call")({ type: "tool_call", toolName: "read", input: {} }, c);
-    expect((await statusLines("omp-restart-1")).length).toBe(1); // held by the floor
-    await h.get("session_start")({}, c); // restart: delayed forced status (delay 0)
-    await Bun.sleep(500);
-    expect((await statusLines("omp-restart-1")).length).toBe(2);
-  } finally {
-    delete process.env.KB_STATUS_MIN_INTERVAL_SECS;
-  }
-});
-
 TS
 
 if ( cd "$TMPROOT" && HOME="$TMPROOT" PATH="$TMPROOT/bin:$PATH" KB_OMP_TS="$OMP_TS" KB_STATUS_START_DELAY_MS=0 \

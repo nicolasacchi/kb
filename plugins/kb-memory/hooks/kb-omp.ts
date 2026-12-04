@@ -2117,11 +2117,9 @@ export default function kbMemoryOmp(pi: {
       if (kbOff()) return;
       latestCtx = ctx;
       const info = await sessionInfo(ctx);
-      if (info.sid) {
-        // A restarted/resumed sid must not inherit the previous run's floor.
-        statusSent.delete(info.sid);
-        statusInflight.delete(info.sid);
-      }
+      // No status-state reset here: the start status is forced, which already
+      // bypasses the floor and statusDecision, so a restarted sid cannot be
+      // held by a previous run's floor.
       beat("start", info);
       // The registry row only exists once the start beat lands: let it.
       const startDelay = envSecs("KB_STATUS_START_DELAY_MS", 1500);
