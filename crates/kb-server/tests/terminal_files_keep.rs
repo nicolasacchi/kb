@@ -1339,7 +1339,10 @@ async fn the_kept_list_reads_only_upload_rows_among_mixed_categories() {
         names,
         ["up5.txt", "up4.txt", "up3.txt", "up2.txt", "up1.txt", "up0.txt"]
     );
-    assert!(v.get("truncated").is_none(), "truncated is on the wire only when true");
+    assert!(
+        v.get("truncated").is_none(),
+        "truncated is on the wire only when true"
+    );
     assert!(v["next_cursor"].is_null());
     // Paging is unchanged: a page of two hands back a cursor to the rest.
     let p1: serde_json::Value = list_req(st.addr, "?limit=2")
