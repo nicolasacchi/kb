@@ -29,6 +29,7 @@ pub mod launch;
 pub mod media;
 pub mod paste;
 pub mod persist;
+pub mod recent;
 pub mod rpc;
 pub mod server;
 pub mod stream;

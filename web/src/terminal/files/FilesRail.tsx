@@ -17,6 +17,7 @@ import { toast } from "../../lib/toast";
 import { DriveError } from "../phone/driveApi";
 import { useTermRail } from "../rail/context";
 import { displayName } from "./displayName";
+import { AgentRecentSection } from "./AgentRecentSection";
 import { crumbsOf } from "./crumbs";
 import {
   absPath,
@@ -483,6 +484,7 @@ export function FilesRail(): ReactElement {
       <KeptSection termId={termId} />
       <PicturesSection />
       <BrowseSection termId={termId} />
+      <AgentRecentSection termId={termId} />
       <RecentSection termId={termId} />
     </div>
   );

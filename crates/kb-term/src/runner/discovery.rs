@@ -268,6 +268,16 @@ pub(crate) async fn launch_cwd<S: Supervisor>(
     p.is_absolute().then_some(p)
 }
 
+/// The unix time the session was LAUNCHED at (`@kb_started`), or `None`
+/// when the holder does not answer or never recorded one (FILERECENT).
+pub(crate) async fn launch_started<S: Supervisor>(runner: &Runner<S>, id: &str) -> Option<i64> {
+    let sock = runner.holder_socket(id);
+    show_option(runner, &sock, "@kb_started")
+        .await?
+        .parse()
+        .ok()
+}
+
 /// The pids of every client attached to the holder (for adopt checks).
 pub async fn client_pids<S: Supervisor>(runner: &Runner<S>, id: &str) -> Vec<u32> {
     let sock = runner.holder_socket(id);

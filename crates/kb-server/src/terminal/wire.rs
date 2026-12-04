@@ -296,6 +296,14 @@ pub enum RunnerRequest {
         /// File, relative to the launch cwd or absolute under it.
         path: String,
     },
+    /// Regular files written in the launch working directory since the
+    /// session started (FILERECENT); the runner answers
+    /// [`TermRecentAnswer`]. An older runner answers `bad-request`
+    /// (unknown variant `fs_recent`).
+    FsRecent {
+        /// Session id.
+        id: String,
+    },
     /// Tell the tap that `viewer` just typed (T18), so an OSC 52
     /// clipboard write reaches only the device that typed.
     Typed {
@@ -413,6 +421,32 @@ pub struct TermLsAnswer {
 pub struct BrowseRootLabel {
     pub index: u32,
     pub label: String,
+}
+
+// One file of `GET /api/terms/{id}/ls?recent=1` (FILERECENT). Mirrors
+// `kb-term`'s `FsRecentEntry`. (Plain comments: ts-rs would copy doc
+// comments into the generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsRecentEntry {
+    pub path: String,
+    pub name: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub bytes: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub mtime_unix: i64,
+}
+
+// The answer of `GET /api/terms/{id}/ls?recent=1`, exactly the runner's
+// `fs_recent` data (`kb-term`'s `FsRecentData`).
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermRecentAnswer {
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub since_unix: i64,
+    pub entries: Vec<FsRecentEntry>,
+    pub truncated: bool,
+    pub skipped: u32,
 }
 
 /// The answer of `GET /api/terms/{id}/diff`: the runner's `fs_diff` data
@@ -639,6 +673,10 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_fs_diff.json"),
             ),
             (
+                "req_fs_recent",
+                include_str!("../../../kb-term/tests/golden/req_fs_recent.json"),
+            ),
+            (
                 "req_fs_ls_browse",
                 include_str!("../../../kb-term/tests/golden/req_fs_ls_browse.json"),
             ),
@@ -725,6 +763,14 @@ mod tests {
         let golden = include_str!("../../../kb-term/tests/golden/fs_ls_data.json").trim_end();
         let data: TermLsAnswer = serde_json::from_str(golden).expect("fs_ls_data golden");
         assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+    }
+
+    #[test]
+    fn fs_recent_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/fs_recent_data.json").trim_end();
+        let data: TermRecentAnswer = serde_json::from_str(golden).expect("fs_recent_data golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        assert_eq!(data.entries.len(), 2);
     }
 
     #[test]

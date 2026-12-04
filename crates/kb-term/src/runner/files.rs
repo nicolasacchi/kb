@@ -302,7 +302,7 @@ pub fn fs_get_with(
 }
 
 #[cfg(target_os = "linux")]
-mod sys {
+pub(crate) mod sys {
     use std::collections::BTreeMap;
     use std::ffi::{CStr, CString, OsStr};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -327,12 +327,12 @@ mod sys {
         resolve: u64,
     }
 
-    fn errno() -> i32 {
+    pub(crate) fn errno() -> i32 {
         std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
     }
 
     /// Map the errno of an `openat2` (or the root `open`) to a typed refusal.
-    fn map_open_errno(e: i32) -> RunnerError {
+    pub(crate) fn map_open_errno(e: i32) -> RunnerError {
         match e {
             libc::ENOENT | libc::ENOTDIR => {
                 RunnerError::NotFound("no such file or directory".to_string())
@@ -354,7 +354,7 @@ mod sys {
 
     /// Open the root directory (a trusted path: the recorded launch cwd or
     /// the runner's own session dir) as a path descriptor.
-    fn open_root(root: &Path) -> Result<OwnedFd, RunnerError> {
+    pub(crate) fn open_root(root: &Path) -> Result<OwnedFd, RunnerError> {
         let c = CString::new(root.as_os_str().as_bytes())
             .map_err(|_| RunnerError::BadRequest("root contains a NUL byte".to_string()))?;
         // SAFETY: `c` is a valid NUL-terminated string for the call.
@@ -372,7 +372,7 @@ mod sys {
     }
 
     /// Resolve `rel` beneath `dirfd` in the kernel and open it read-only.
-    fn open_beneath(dirfd: RawFd, rel: &Path) -> Result<OwnedFd, RunnerError> {
+    pub(crate) fn open_beneath(dirfd: RawFd, rel: &Path) -> Result<OwnedFd, RunnerError> {
         let c = CString::new(OsStr::as_bytes(rel.as_os_str()))
             .map_err(|_| RunnerError::BadRequest("path contains a NUL byte".to_string()))?;
         let how = OpenHow {
@@ -397,7 +397,7 @@ mod sys {
         Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
     }
 
-    fn fstat(fd: RawFd) -> Result<libc::stat, RunnerError> {
+    pub(crate) fn fstat(fd: RawFd) -> Result<libc::stat, RunnerError> {
         // SAFETY: a zeroed `stat` is a valid out-parameter.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: `fd` is open and `st` is writable.
@@ -407,7 +407,7 @@ mod sys {
         Ok(st)
     }
 
-    fn kind(st: &libc::stat) -> u32 {
+    pub(crate) fn kind(st: &libc::stat) -> u32 {
         st.st_mode & libc::S_IFMT
     }
 
