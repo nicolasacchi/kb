@@ -5,9 +5,18 @@
 //   - a document-level PASSIVE capture `wheel` (deltaY < 0, no ctrl) whose
 //     target is inside the xterm element or the shell scope (so a wheel over the
 //     chrome, which SCROLLPIN turns into scrollLines, still arms);
-//   - `pointerdown` inside the xterm element, then an onScroll (scrollbar drag);
+//   - `pointerdown` inside the xterm element, then an onScroll (scrollbar drag;
+//     live while the button is held, 400 ms after release);
 //   - `keydown` Shift+PageUp inside the xterm element (plain PageUp goes to the
 //     agent and never arms).
+// All three are DOCUMENT-level capture listeners that call bind() first, so the
+// lazily created Terminal (termRef null at attach) is picked up by whichever
+// gesture comes first; no `bindKey` is needed for a late first Terminal.
+// Contract: every onOpen must be matched by noteClosed() when the view closes
+// (or onOpen returns false to say it declined); otherwise the trigger stays
+// latched open and never auto-opens again.
+// Unverified: scrollback-trim viewportY decreases (full scrollback, output while
+// scrolled up) can feed the unarmed `pending` baseline by a few lines.
 // An armed intent lives 400 ms (refreshed by the same gesture). It opens when,
 // on an onScroll that DECREASED viewportY since the intent began,
 // `viewportY <= baseY - K`, K = max(8, ceil(rows/4)), baseY >= K, the buffer is
@@ -26,12 +35,14 @@ export function openThreshold(rows: number): number {
 
 export interface ConvTriggerOptions {
   termRef: RefObject<ConvTerm | null>;
-  /** The shell scope `termWheel.pickPanel` uses (`.kb-termshell`), or the panel. */
-  scopeEl: HTMLElement | null;
+  /** The shell scope `termWheel.pickPanel` uses (`.kb-termshell`), or the panel. Read at event time. */
+  readonly scopeEl: HTMLElement | null;
   enabled: boolean;
-  onOpen: () => void;
+  /** Return false when the view declined to open (overlayBox/stripRowsFor null): the latch is released. */
+  onOpen: () => void | boolean;
   /** A wheel down right after an auto-open: close the view. */
   onUndo?: () => void;
+  /** Read once at attach; the React hook passes a stable wrapper. */
   now?: () => number;
   /** Read at decision time. */
   gates?: ConvGates | (() => ConvGates);
@@ -58,6 +69,7 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
   let intentUntil = -Infinity;
   let intentY: number | null = null;
   let pointerAt: number | null = null;
+  let pointerHeld = false;
   let programmatic = 0;
   let lastY: number | null = null;
   // An onScroll decrease seen while unarmed: a wheel that arrives right after
@@ -69,7 +81,6 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
   let undoArmed = false;
   let boundTerm: ConvTerm | null = null;
   let sub: { dispose(): void } | null = null;
-  let keyEl: HTMLElement | null = null;
   let disposed = false;
 
   const gates = (): ConvGates => {
@@ -91,7 +102,11 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     isOpen = true;
     openedAtMs = now();
     undoArmed = true;
-    o.onOpen();
+    if (o.onOpen() === false) {
+      isOpen = false;
+      openedAtMs = null;
+      undoArmed = false;
+    }
   };
 
   const onScroll = (): void => {
@@ -108,7 +123,7 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     }
     const t = now();
     const decreased = before !== null && y < before;
-    const pointerLive = pointerAt !== null && t - pointerAt <= INTENT_WINDOW_MS;
+    const pointerLive = pointerHeld || (pointerAt !== null && t - pointerAt <= INTENT_WINDOW_MS);
     if (active(t) || pointerLive) {
       if (!decreased) return;
       if (!active(t)) intentY = before;
@@ -125,17 +140,11 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     const term = o.termRef.current;
     if (term === boundTerm) return term;
     sub?.dispose();
-    keyEl?.removeEventListener("keydown", onKey, true);
-    keyEl?.removeEventListener("pointerdown", onPointer, true);
     boundTerm = term;
     sub = null;
-    keyEl = null;
     if (term) {
       lastY = term.buffer.active.viewportY;
       sub = term.onScroll(onScroll);
-      keyEl = term.element ?? null;
-      keyEl?.addEventListener("keydown", onKey, true);
-      keyEl?.addEventListener("pointerdown", onPointer, true);
     }
     return term;
   };
@@ -144,19 +153,32 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     undoArmed = false;
   };
 
+  const inXterm = (e: Event, term: ConvTerm | null): boolean =>
+    e.target instanceof Node && (term?.element?.contains(e.target) ?? false);
+
   function onKey(e: KeyboardEvent): void {
     if (disposed) return;
+    const term = bind();
+    if (!inXterm(e, term)) return;
     noteInteraction();
     if (e.key !== "PageUp" || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
-    arm(boundTerm);
+    arm(term);
   }
 
-  function onPointer(): void {
+  function onPointer(e: Event): void {
     if (disposed) return;
+    const term = bind();
+    if (!inXterm(e, term)) return;
     noteInteraction();
     pointerAt = now();
-    bind();
-    if (boundTerm) lastY = boundTerm.buffer.active.viewportY;
+    pointerHeld = true;
+    if (term) lastY = term.buffer.active.viewportY;
+  }
+
+  function onPointerEnd(): void {
+    if (!pointerHeld) return;
+    pointerHeld = false;
+    pointerAt = now();
   }
 
   /** Start or refresh an intent; a new one baselines at the current viewportY. */
@@ -192,6 +214,10 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
   };
 
   document.addEventListener("wheel", onWheel, { capture: true, passive: true });
+  document.addEventListener("keydown", onKey, true);
+  document.addEventListener("pointerdown", onPointer, true);
+  document.addEventListener("pointerup", onPointerEnd, true);
+  document.addEventListener("pointercancel", onPointerEnd, true);
   bind();
 
   return {
@@ -224,13 +250,16 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
       disposed = true;
       document.removeEventListener("wheel", onWheel, { capture: true });
       sub?.dispose();
-      keyEl?.removeEventListener("keydown", onKey, true);
-      keyEl?.removeEventListener("pointerdown", onPointer, true);
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("pointerdown", onPointer, true);
+      document.removeEventListener("pointerup", onPointerEnd, true);
+      document.removeEventListener("pointercancel", onPointerEnd, true);
     },
   };
 }
 
-/** The React seam: one trigger per (term, scope, enabled); stable identity. */
+/** The React seam: one trigger per (termRef, enabled, bindKey); stable identity.
+ * `now` and `scopeEl` are read live, so inline arrows do not reset the state machine. */
 export function useConvViewTrigger(
   opts: ConvTriggerOptions & { /** Change to re-bind after the Terminal is re-created. */ bindKey?: unknown },
 ): ConvViewTrigger {
@@ -258,9 +287,11 @@ export function useConvViewTrigger(
     if (!opts.enabled) return;
     const t = attachConvViewTrigger({
       termRef: opts.termRef,
-      scopeEl: opts.scopeEl,
+      get scopeEl() {
+        return latest.current.scopeEl;
+      },
       enabled: true,
-      now: opts.now,
+      now: () => (latest.current.now ?? (() => performance.now()))(),
       onOpen: () => latest.current.onOpen(),
       onUndo: () => latest.current.onUndo?.(),
       gates: () => {
@@ -273,6 +304,6 @@ export function useConvViewTrigger(
       t.dispose();
       if (holder.current === t) holder.current = null;
     };
-  }, [opts.enabled, opts.termRef, opts.scopeEl, opts.now, opts.bindKey]);
+  }, [opts.enabled, opts.termRef, opts.bindKey]);
   return stable;
 }

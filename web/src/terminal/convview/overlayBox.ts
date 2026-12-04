@@ -17,6 +17,8 @@ export interface OverlayBoxIn {
    * Rows of the strip that must stay visible (the prompt box's floor). The
    * strip beyond it is capped so the view keeps `minViewPx`; the floor itself
    * is never capped, so a floor that leaves less than `minViewPx` returns null.
+   * MANDATORY whenever a rule floor exists (CVVIEW must pass `floorRows`):
+   * without it an oversized strip is only capped and never closes the view.
    */
   floorRows?: number;
 }

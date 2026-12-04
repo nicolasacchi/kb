@@ -76,6 +76,14 @@ describe("stripRowsFor", () => {
     expect(stripRowsFor({ ...base, rows: 24, cursorY: term.cursorY, ruleRow: null })).toBeLessThan(13);
   });
 
+  it("a titled rule counts, a line with a few dashes among text does not", () => {
+    const { term } = box(24, 3);
+    term.lines.set(100 + 16, "─── plan " + "─".repeat(40));
+    expect(findRuleRow(term.buffer.active, 24)).toBe(16);
+    term.lines.set(100 + 16, "─".repeat(20) + " ".repeat(10) + "some prose text here that is long");
+    expect(findRuleRow(term.buffer.active, 24)).not.toBe(16);
+  });
+
   it("falls back to the cursor formula when no rule is found", () => {
     expect(stripRowsFor({ ...base, rows: 24, cursorY: 18, ruleRow: null })).toBe(11);
     expect(stripRowsFor({ ...base, rows: 40, cursorY: 34, ruleRow: null })).toBe(11);

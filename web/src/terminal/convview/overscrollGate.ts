@@ -11,7 +11,7 @@ export const OVERSCROLL_QUIET_MS = 250;
 export interface OverscrollGate {
   /** The list is at its end (idempotent while it stays there). */
   atEnd(): void;
-  /** One wheel event; true = close the view. */
+  /** One wheel event; `deltaY` in CSS PIXELS (the caller converts deltaMode 1/2); true = close the view. */
   wheel(deltaY: number): boolean;
   /** The list left its end. */
   reset(): void;

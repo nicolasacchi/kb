@@ -80,6 +80,9 @@ function key(target: Element, k: string, init: KeyboardEventInit = {}): void {
 function pointerDown(target: Element): void {
   target.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
 }
+function pointerUp(target: Element): void {
+  target.dispatchEvent(new Event("pointerup", { bubbles: true, cancelable: true }));
+}
 
 describe("openThreshold", () => {
   it("is max(8, ceil(rows/4))", () => {
@@ -211,9 +214,18 @@ describe("arming and opening", () => {
   it("a pointerdown's arm lapses after the window", () => {
     const r = rig();
     pointerDown(r.xterm);
+    pointerUp(r.xterm);
     r.clock.t = 500;
     r.term.scrollLines(-12);
     expect(r.opened).toBe(0);
+  });
+
+  it("a held scrollbar drag stays armed past 400 ms", () => {
+    const r = rig();
+    pointerDown(r.xterm);
+    r.clock.t = 900;
+    r.term.scrollLines(-12);
+    expect(r.opened).toBe(1);
   });
 
   it("a wheel inside the shell scope arms, even over the chrome; outside it does not", () => {
@@ -463,6 +475,77 @@ describe("composition with SCROLLPIN's real wheel router", () => {
   });
 });
 
+describe("lazily created terminal (termRef null at attach)", () => {
+  function lazy() {
+    const shell = document.createElement("section");
+    shell.innerHTML = `<div class="bar"></div><div class="xterm"><textarea></textarea></div>`;
+    document.body.append(shell);
+    const xterm = shell.querySelector<HTMLElement>(".xterm")!;
+    const termRef: { current: FakeTerm | null } = { current: null };
+    const clock = { t: 0 };
+    const o = { opened: 0 };
+    const trigger = attachConvViewTrigger({
+      termRef,
+      scopeEl: shell,
+      enabled: true,
+      now: () => clock.t,
+      onOpen: () => void (o.opened += 1),
+    });
+    rigs.push({ trigger } as unknown as Rig);
+    const term = new FakeTerm(24, 200, xterm);
+    return { shell, xterm, termRef, term, o };
+  }
+
+  it("pointerdown then onScroll arms once the term appears", () => {
+    const l = lazy();
+    l.termRef.current = l.term;
+    pointerDown(l.xterm);
+    l.term.scrollLines(-12);
+    expect(l.o.opened).toBe(1);
+  });
+
+  it("Shift+PageUp arms once the term appears", () => {
+    const l = lazy();
+    l.termRef.current = l.term;
+    key(l.xterm.querySelector("textarea")!, "PageUp", { shiftKey: true });
+    l.term.scrollLines(-12);
+    expect(l.o.opened).toBe(1);
+  });
+
+  it("the first wheel binds and arms", () => {
+    const l = lazy();
+    l.termRef.current = l.term;
+    wheel(l.shell.querySelector(".bar")!, -100);
+    l.term.scrollLines(-12);
+    expect(l.o.opened).toBe(1);
+  });
+});
+
+describe("onOpen declining", () => {
+  it("returning false releases the latch so a later gesture can open", () => {
+    const r = rig();
+    let n = 0;
+    r.trigger.dispose();
+    r.trigger = attachConvViewTrigger({
+      termRef: { current: r.term },
+      scopeEl: r.shell,
+      enabled: true,
+      now: () => r.clock.t,
+      onOpen: () => {
+        n += 1;
+        return n > 1;
+      },
+    });
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    expect(n).toBe(1);
+    r.clock.t = 1000;
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-2);
+    expect(n).toBe(2);
+  });
+});
+
 describe("useConvViewTrigger hook", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
@@ -492,6 +575,33 @@ describe("useConvViewTrigger hook", () => {
     wheel(shell.querySelector(".bar")!, -100);
     term.scrollLines(-12);
     expect(opened).toBe(1);
+  });
+
+  it("an inline now arrow does not reset the hysteresis across re-renders", () => {
+    const shell = document.createElement("section");
+    shell.innerHTML = `<div class="bar"></div><div class="xterm"></div>`;
+    document.body.append(shell);
+    const term = new FakeTerm(24, 200, shell.querySelector<HTMLElement>(".xterm")!);
+    const clock = { t: 0 };
+    let opened = 0;
+    const box: { api: ConvViewTrigger | null } = { api: null };
+    const termRef = { current: term };
+    function Probe(): null {
+      box.api = useConvViewTrigger({ termRef, scopeEl: shell, enabled: true, now: () => clock.t, onOpen: () => void (opened += 1) });
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    act(() => root.render(createElement(Probe)));
+    wheel(shell.querySelector(".bar")!, -100);
+    term.scrollLines(-12);
+    expect(opened).toBe(1);
+    box.api!.noteClosed();
+    act(() => root.render(createElement(Probe))); // new inline arrow identity
+    clock.t = 1000;
+    wheel(shell.querySelector(".bar")!, -100);
+    term.scrollLines(-12);
+    expect(opened).toBe(1); // still no reopen until the bottom
+    act(() => root.unmount());
   });
 
   it("enabled=false attaches nothing", () => {

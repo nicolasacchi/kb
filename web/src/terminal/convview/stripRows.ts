@@ -18,16 +18,15 @@ export const MIN_VIEW_ROWS = 4;
 const RULE = "─";
 
 function isRuleLine(text: string): boolean {
-  let run = 0;
-  for (const ch of text) {
-    if (ch === RULE) {
-      run += 1;
-      if (run >= MIN_RULE_CHARS) return true;
-    } else {
-      run = 0;
-    }
+  const t = text.trim();
+  let n = 0;
+  let total = 0;
+  for (const ch of t) {
+    total += 1;
+    if (ch === RULE) n += 1;
   }
-  return false;
+  // Mostly dashes (a titled rule keeps a few label characters).
+  return n >= MIN_RULE_CHARS && n >= total * 0.8;
 }
 
 /**
