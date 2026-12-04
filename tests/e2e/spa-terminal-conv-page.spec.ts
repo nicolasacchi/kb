@@ -1,6 +1,7 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { convFindBlock } from "./conv-find-stub";
 
 // CONVPAGE - page through a whole session in the Conversation tab. The daemon's
 // view and session-detail routes are mocked with a stub that mirrors the
@@ -84,7 +85,8 @@ async function mockDaemon(page: Page, server: Server): Promise<void> {
     const fromRaw = url.searchParams.get("conv_from");
     const from = fromRaw === null ? null : Number(fromRaw);
     const limit = Number(url.searchParams.get("conv_limit") ?? "100");
-    const unchanged = from === null && url.searchParams.get("conv_gen") === server.gen;
+    const find = convFindBlock(server.all, url.searchParams.get("conv_q"), url.searchParams.get("conv_q_in"));
+    const unchanged = find === undefined && from === null && url.searchParams.get("conv_gen") === server.gen;
     const w = windowOf(server.all, server.gen, from, limit);
     await route.fulfill({
       status: 200,
@@ -95,7 +97,7 @@ async function mockDaemon(page: Page, server: Server): Promise<void> {
         kb: "mem",
         artifact_id: "synthetic",
         turns_total: server.all.length,
-        conversation: { schema: "conversation/1", ...w, unchanged, rows: unchanged ? [] : w.rows },
+        conversation: { schema: "conversation/1", ...w, unchanged, rows: unchanged ? [] : w.rows, ...(find ? { find } : {}) },
       }),
     });
   });
@@ -227,19 +229,29 @@ test.describe("CONVPAGE Conversation paging desktop 1280x720", () => {
     expect(server.calls.some((c) => c.get("conv_from") !== null)).toBe(true);
   });
 
-  test("a phrase on the oldest page: the search says N of M, Load all finds it", async ({ page }) => {
+  test("a phrase on the oldest page: the server finds it, loading the turns turns the search client-side", async ({ page }) => {
     test.setTimeout(120_000);
     const server: Server = { all: turns(300), gen: `${Math.floor(Date.now() / 1000)}-300`, calls: [] };
     await openConversation(page, server);
 
     await page.locator('[data-testid="conv-search-toggle"]').click();
     await page.locator('[data-testid="conv-search"]').fill("zebrafish");
-    await expect(page.locator('[data-testid="conv-search-count"]')).toHaveText("0 matches");
-    await expect(page.locator('[data-testid="conv-search-partial"]')).toContainText("Searching 100 of 300 loaded turns");
-    await page.locator('[data-testid="conv-load-all"]').click();
-    await expect(page.locator('[data-testid="conv-loaded"]')).toHaveText("300 of 300 turns loaded", { timeout: 20_000 });
+    // Turns 1-200 are not loaded: the whole session is searched on the server and the caption says so.
+    await expect(page.locator('[data-testid="conv-find-caption"]')).toContainText("Searched all 300 turns on the server", { timeout: 10_000 });
+    await expect(page.locator('[data-testid="conv-find-caption"]')).toContainText("1 match");
     await expect(page.locator('[data-testid="conv-search-count"]')).toHaveText("1 of 1");
-    await expect(page.locator('[data-testid="conv-search-partial"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="conv-find-hit"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="conv-find-show"]')).toHaveCount(0);
+    expect(server.calls.some((c) => c.get("conv_q") === "zebrafish")).toBe(true);
+
+    await page.locator('[data-testid="conv-load-earlier"]').click();
+    await expect(page.locator('[data-testid="conv-loaded"]')).toHaveText("200 of 300 turns loaded", { timeout: 15_000 });
+    await page.locator('[data-testid="conv-load-earlier"]').click();
+    await expect(page.locator('[data-testid="conv-loaded"]')).toHaveText("300 of 300 turns loaded", { timeout: 15_000 });
+    // Every turn held: the find is client-side again and says so.
+    await expect(page.locator('[data-testid="conv-find-caption"]')).toHaveText("Searched all 300 loaded turns (excerpts)");
+    await expect(page.locator('[data-testid="conv-search-count"]')).toHaveText("1 of 1");
+    await page.locator('[data-testid="conv-search-next"]').click();
     await expect.poll(() => inView(page, turnId(20)), { timeout: 8_000 }).toBe(true);
     await expect(page.locator(`${ROW}[data-turn="${turnId(20)}"]`)).toHaveAttribute("data-match", "current");
   });

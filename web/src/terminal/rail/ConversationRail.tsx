@@ -3,8 +3,9 @@
 // asks, commits), read from the capture-scoped `fields=conversation`
 // projection. Derived and honest: freshness is "as of the last capture", never
 // live. CONVPAGE adds paging back through the whole session (older pages are
-// client state validated against the newest window), a find box over the
-// LOADED excerpts, and a windowed list. All text is rendered as text nodes. No
+// client state validated against the newest window), a find box and a windowed
+// list. CONV3: find asks the server over the WHOLE session when turns are not
+// loaded (and says what it searched), turns can carry browser-local notes. All text is rendered as text nodes. No
 // xterm import (registerTabs.ts keeps this out of the terminal chunk).
 
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
@@ -12,16 +13,19 @@ import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import type { ConvRow } from "../../api/generated/ConvRow";
 import { conversationKey, useConversation } from "../../hooks/useConversation";
+import { normalizeFindQuery, useConvFind } from "../../hooks/useConvFind";
 import { clearPendingJump, hasPendingJump, usePendingJumpTick } from "../needs/pendingJump";
 import { PresumedCaption } from "../BindingChip";
 import { LOAD_ALL_CAP } from "./convPages";
 import { useTermProject } from "../useTermProject";
 import { useTermRail } from "./context";
 import { useResend } from "./resend/useResend";
-import { ConversationList, type ConvListHandle, type RowBookmarks } from "./ConversationList";
+import { ConversationList, NOTE_CAP_MESSAGE, type ConvListHandle, type RowBookmarks, type RowNotes } from "./ConversationList";
+import { ConvFindCaption, ConvFindResults, type FindCaption } from "./ConvFindPanel";
 import { ConvFilterRow, ConvMetaRow, ConvPagerNotes, ConvSearchBar } from "./ConvPagerBar";
 import { MAX_BOOKMARKS_PER_SESSION, useConvBookmarks } from "./convBookmarks";
-import { matchIds, matchCountText, missingBookmarks, shownRows, stepMatch } from "./convSearch";
+import { MAX_NOTES_PER_SESSION, useConvNotes } from "./convNotes";
+import { matchIds, matchCountText, mergeFindHits, missingBookmarks, shownRows, stepMatch } from "./convSearch";
 import { useConvPaging } from "./useConvPaging";
 import { CONV_FILTERS, LIVE_CAPTURE_HINT, freshnessText, jumpHref, type ConvFilter } from "./conversationRows";
 import "./conversationRail.css";
@@ -48,14 +52,47 @@ export function ConversationRail(): ReactElement {
   const bmEnabled = !presumed && !!sid;
   const bookmarks = useConvBookmarks(sid, bmEnabled);
   const bookmarkToggle = bookmarks.toggle;
+  // CONV3: notes follow the bookmark rule (verified sid only, browser-local); the Bookmarks pill is
+  // "starred OR noted".
+  const notes = useConvNotes(sid, bmEnabled);
+  const marked = useMemo<ReadonlySet<string>>(
+    () => (notes.ids.length === 0 ? bookmarks.set : new Set<string>([...bookmarks.ids, ...notes.ids])),
+    [bookmarks.set, bookmarks.ids, notes.ids],
+  );
   const [pinned, setPinned] = useState<string | null>(null);
   const [now, setNow] = useState<number>(() => Date.now());
   const listRef = useRef<ConvListHandle | null>(null);
   const jumpTick = usePendingJumpTick();
 
   const effFilter: ConvFilter = filter === "bookmarks" && !bmEnabled ? "all" : filter;
-  const shown = useMemo<ConvRow[]>(() => shownRows(paging.rows, effFilter, bookmarks.set), [paging.rows, effFilter, bookmarks.set]);
-  const ids = useMemo(() => matchIds(shown, query, mine), [shown, query, mine]);
+  const shown = useMemo<ConvRow[]>(() => shownRows(paging.rows, effFilter, marked), [paging.rows, effFilter, marked]);
+  const shownIds = useMemo(() => new Set(shown.map((r) => r.id)), [shown]);
+  const clientIds = useMemo(() => matchIds(shown, query, mine, notes.notes), [shown, query, mine, notes.notes]);
+  // CONV3: with turns not loaded the find asks the server over the whole session (Mine only = prompt
+  // text only); with every turn held it stays client-side over the loaded excerpts.
+  const queryOn = query.trim() !== "";
+  const serverFind = useConvFind(sid, query, mine, bound === "captured" && q.data?.kind === "ok" && !paging.allHeld);
+  const serverResult = serverFind.status === "ok" ? serverFind.result : undefined;
+  const serverBlock = serverResult?.kind === "ok" ? serverResult.find : null;
+  const lane: FindCaption["lane"] | null = !queryOn
+    ? null
+    : paging.allHeld
+      ? "client"
+      : normalizeFindQuery(query).length < 2
+        ? "short"
+        : serverFind.status === "pending"
+          ? "pending"
+          : serverBlock
+            ? "server"
+            : "error";
+  const hits = useMemo(
+    () => (lane === "server" && serverBlock ? mergeFindHits(serverBlock.matches, notes.notes, query, paging.rows) : []),
+    [lane, serverBlock, notes.notes, query, paging.rows],
+  );
+  const ids = useMemo(
+    () => (lane === "server" ? hits.map((h) => h.id) : lane === "pending" ? [] : clientIds),
+    [lane, hits, clientIds],
+  );
   const idSet = useMemo(() => new Set(ids), [ids]);
   const currentId = pinned !== null && idSet.has(pinned) ? pinned : (ids[0] ?? null);
 
@@ -85,7 +122,7 @@ export function ConversationRail(): ReactElement {
   const currentIdx = currentId === null ? -1 : ids.indexOf(currentId);
 
   // CONV2: bookmark stepping walks the bookmarked rows currently in the list, in list order, wrapping.
-  const bmIds = useMemo(() => (bmEnabled ? shown.filter((r) => bookmarks.set.has(r.id)).map((r) => r.id) : []), [shown, bookmarks.set, bmEnabled]);
+  const bmIds = useMemo(() => (bmEnabled ? shown.filter((r) => marked.has(r.id)).map((r) => r.id) : []), [shown, marked, bmEnabled]);
   const onBmStep = (dir: 1 | -1): void => {
     if (bmIds.length === 0) return;
     const next = stepMatch(bmIds.length, bmCursor === null ? -1 : bmIds.indexOf(bmCursor), dir);
@@ -94,9 +131,17 @@ export function ConversationRail(): ReactElement {
     listRef.current?.scrollToId(bmIds[next], "center");
   };
   const rowBookmarks = useMemo<RowBookmarks | null>(
-    () => (bmEnabled ? { has: (id) => bookmarks.set.has(id), cursor: bmCursor !== null && bookmarks.set.has(bmCursor) ? bmCursor : null, toggle: (id) => void bookmarkToggle(id) } : null),
-    [bmEnabled, bookmarks.set, bookmarkToggle, bmCursor],
+    () => (bmEnabled ? { has: (id) => bookmarks.set.has(id), cursor: bmCursor !== null && marked.has(bmCursor) ? bmCursor : null, toggle: (id) => void bookmarkToggle(id) } : null),
+    [bmEnabled, bookmarks.set, marked, bookmarkToggle, bmCursor],
   );
+  const rowNotes = useMemo<RowNotes | null>(
+    () => (bmEnabled ? { get: (id) => notes.notes[id], save: notes.save, remove: notes.remove } : null),
+    [bmEnabled, notes.notes, notes.save, notes.remove],
+  );
+  const onShowHit = (id: string): void => {
+    setPinned(id);
+    listRef.current?.scrollToId(id, "center");
+  };
   const onSearchToggle = (): void => {
     if (searchOpen || query !== "") {
       setSearchOpen(false);
@@ -220,9 +265,21 @@ export function ConversationRail(): ReactElement {
     );
   }
   const stale = q.isError;
-  const missing = missingBookmarks(paging.rows, bookmarks.ids);
+  const missing = missingBookmarks(paging.rows, notes.ids.length === 0 ? bookmarks.ids : Array.from(marked));
   const rel = detail?.source_relative;
-  const hrefFor = (r: ConvRow): string | null => (rel && kb ? jumpHref(kb, rel, r.id) : null);
+  const hrefForId = (id: string): string | null => (rel && kb ? jumpHref(kb, rel, id) : null);
+  const hrefFor = (r: ConvRow): string | null => hrefForId(r.id);
+  const findCaption: FindCaption | null =
+    lane === null
+      ? null
+      : {
+          lane,
+          loaded: paging.loaded,
+          total: paging.total,
+          matches: serverBlock ? serverBlock.total_matches + hits.filter((h) => h.field === "note").length : 0,
+          showing: serverBlock?.truncated ? serverBlock.matches.length : null,
+          promptOnly: mine,
+        };
 
   return (
     <div className="kb-convrail" data-testid="conv-rail">
@@ -232,7 +289,8 @@ export function ConversationRail(): ReactElement {
           filters={CONV_FILTERS.filter((f) => f !== "bookmarks" || bmEnabled)}
           filter={effFilter}
           onFilter={setFilter}
-          bookmarkCount={bookmarks.ids.length}
+          bookmarkCount={marked.size}
+          noted={notes.ids.length > 0}
           mine={mine}
           onMine={setMine}
           searchOpen={searchOpen || query !== ""}
@@ -240,14 +298,17 @@ export function ConversationRail(): ReactElement {
         />
         {searchOpen || query !== "" ? (
           <ConvSearchBar
-            paging={paging}
             query={query}
             onQuery={onQuery}
             count={ids.length}
-            countText={matchCountText(ids.length, currentIdx)}
+            countText={lane === "pending" ? "Searching…" : matchCountText(ids.length, currentIdx)}
             onStep={onStep}
             focusOnMount={searchOpen}
           />
+        ) : null}
+        {findCaption ? <ConvFindCaption caption={findCaption} /> : null}
+        {lane === "server" ? (
+          <ConvFindResults hits={hits} current={currentId} hrefForId={hrefForId} isShown={(id) => shownIds.has(id)} onShow={onShowHit} />
         ) : null}
         <ConvMetaRow
           paging={paging}
@@ -279,9 +340,14 @@ export function ConversationRail(): ReactElement {
             {`Bookmark limit reached (${MAX_BOOKMARKS_PER_SESSION} per session): remove one to add another.`}
           </p>
         ) : null}
+        {notes.count >= MAX_NOTES_PER_SESSION ? (
+          <p className="kb-convrail__hint kb-convrail__hint--warn" data-testid="conv-note-cap">
+            {`${NOTE_CAP_MESSAGE}: delete one to add another.`}
+          </p>
+        ) : null}
         {effFilter === "bookmarks" && missing.length > 0 ? (
           <p className="kb-convrail__hint" data-testid="conv-bm-missing">
-            {`${missing.length} bookmarked turn${missing.length === 1 ? "" : "s"} not loaded`}
+            {`${missing.length} ${notes.ids.length > 0 ? "bookmarked or noted" : "bookmarked"} turn${missing.length === 1 ? "" : "s"} not loaded`}
             {paging.allHeld ? (
               " (not in this session's current turns)"
             ) : (
@@ -319,6 +385,7 @@ export function ConversationRail(): ReactElement {
           matches={idSet}
           current={currentId}
           bookmarks={rowBookmarks}
+          notes={rowNotes}
         />
       )}
     </div>

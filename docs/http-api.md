@@ -1324,6 +1324,29 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             cheaply with `&conv_gen=<the
                                             capture_gen you hold>`
                                             (`unchanged: true`, no rows).
+                                            `&conv_q=<text>` (+ optional
+                                            `&conv_q_in=prompt`) adds a
+                                            derived, bounded `find` block to
+                                            the projection: a case-insensitive
+                                            substring match over the FULL
+                                            scrubbed prompt, final answer and
+                                            ask text of every turn (the row
+                                            previews are capped, the match is
+                                            not), `{q, scope: all|prompt,
+                                            total_matches, truncated,
+                                            matches: [{n, id, field:
+                                            prompt|answer|ask, excerpt}]}`
+                                            with at most 100 matches and
+                                            excerpts of at most 160 chars
+                                            cut from already-scrubbed text.
+                                            Under 2 chars is ignored, over
+                                            100 is cut, never a 400; a valid
+                                            `conv_q` bypasses the
+                                            `conv_gen` short-circuit; absent
+                                            `conv_q` leaves the response
+                                            byte-identical. Nothing is
+                                            stored and no terminal bytes are
+                                            read.
                                             CLI: `kb sessions read <id>`
                                             (`--json` prints this wire
                                             verbatim; `--full`/`--tail N`/

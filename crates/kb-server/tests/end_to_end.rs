@@ -27878,6 +27878,129 @@ async fn view_route_conversation_cache_hit_equals_cold_build() {
     assert!(!proj(&cold)["rows"].as_array().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn view_route_conversation_find_returns_matching_turn_ids() {
+    let (_tmp, addr) = conv_boot("conv-e2e", "first prompt").await;
+    let get = |path: String| async move {
+        let body = conv_get_text(addr, &path).await;
+        serde_json::from_str::<serde_json::Value>(&body).unwrap_or_else(|e| panic!("{e}: {body}"))
+    };
+    let base = get("/api/sessions/conv-e2e/view?fields=conversation".into()).await;
+    let rows = base["conversation"]["rows"].as_array().unwrap().clone();
+    assert!(base["conversation"].get("find").is_none(), "{base}");
+
+    let hit =
+        get("/api/sessions/conv-e2e/view?fields=conversation&conv_limit=1&conv_q=COMMITTED".into())
+            .await;
+    let f = &hit["conversation"]["find"];
+    assert_eq!(f["q"], "COMMITTED", "{hit}");
+    assert_eq!(f["scope"], "all");
+    assert_eq!(f["total_matches"], 1);
+    assert_eq!(f["truncated"], false);
+    assert_eq!(f["matches"][0]["n"], rows[1]["n"], "{f}");
+    assert_eq!(f["matches"][0]["id"], rows[1]["id"]);
+    assert_eq!(f["matches"][0]["field"], "answer");
+    // The window is untouched by the find: one tail row, found row elsewhere.
+    assert_eq!(hit["conversation"]["rows"].as_array().unwrap().len(), 1);
+
+    // Prompt-only scope does not see answer text.
+    let only = get(
+        "/api/sessions/conv-e2e/view?fields=conversation&conv_q=committed&conv_q_in=prompt".into(),
+    )
+    .await;
+    assert_eq!(only["conversation"]["find"]["total_matches"], 0, "{only}");
+    assert_eq!(only["conversation"]["find"]["scope"], "prompt");
+    let prompt = get(
+        "/api/sessions/conv-e2e/view?fields=conversation&conv_q=what%20next&conv_q_in=prompt"
+            .into(),
+    )
+    .await;
+    assert_eq!(
+        prompt["conversation"]["find"]["matches"][0]["field"],
+        "prompt"
+    );
+
+    // `conv_q` is only read for the conversation projection.
+    let none = conv_get_text(
+        addr,
+        "/api/sessions/conv-e2e/view?fields=header&conv_q=committed",
+    )
+    .await;
+    assert!(!none.contains("\"find\""), "{none}");
+}
+
+#[tokio::test]
+async fn view_route_conversation_without_conv_q_is_byte_identical() {
+    let (_tmp, addr) = conv_boot("conv-e2e", "first prompt").await;
+    let base = "/api/sessions/conv-e2e/view?fields=conversation";
+    let plain = conv_get_text(addr, base).await;
+    assert!(!plain.contains("\"find\""), "{plain}");
+    // A query too short to search is the same as none; so is an empty one.
+    for q in ["conv_q=", "conv_q=a", "conv_q=%20%20", "conv_q_in=prompt"] {
+        let got = conv_get_text(addr, &format!("{base}&{q}")).await;
+        assert_eq!(got, plain, "{q}");
+    }
+}
+
+#[tokio::test]
+async fn view_route_conversation_find_survives_gen_oversize_and_junk() {
+    let (_tmp, addr) = conv_boot("conv-e2e", "first prompt").await;
+    let base = "/api/sessions/conv-e2e/view?fields=conversation";
+    let first: serde_json::Value = serde_json::from_str(&conv_get_text(addr, base).await).unwrap();
+    let gen = first["conversation"]["capture_gen"].as_str().unwrap();
+    // An unchanged generation short-circuits ... unless a find is asked for.
+    let plain = conv_get_text(addr, &format!("{base}&conv_gen={gen}")).await;
+    assert!(plain.contains("\"unchanged\":true"), "{plain}");
+    let asked: serde_json::Value = serde_json::from_str(
+        &conv_get_text(addr, &format!("{base}&conv_gen={gen}&conv_q=committed")).await,
+    )
+    .unwrap();
+    assert_eq!(asked["conversation"]["unchanged"], false, "{asked}");
+    assert_eq!(asked["conversation"]["find"]["total_matches"], 1);
+    // Oversize and junk parameters degrade; never a 400.
+    let huge = "z".repeat(5000);
+    for q in [
+        format!("conv_q={huge}"),
+        "conv_q=committed&conv_q_in=%00junk".to_string(),
+        "conv_q=%FF%FE".to_string(),
+    ] {
+        let resp = reqwest::Client::new()
+            .get(url(addr, &format!("{base}&{q}")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200, "{}", &q[..q.len().min(40)]);
+    }
+    let cut: serde_json::Value =
+        serde_json::from_str(&conv_get_text(addr, &format!("{base}&conv_q={huge}")).await).unwrap();
+    assert_eq!(
+        cut["conversation"]["find"]["q"].as_str().unwrap().len(),
+        100,
+        "{cut}"
+    );
+}
+
+#[tokio::test]
+async fn view_route_conversation_find_cannot_see_a_scrubbed_secret() {
+    let secret = "sk-ABCDEFGHIJ0123456789abcdefghij";
+    let prompt = format!("use {secret} then leave");
+    let (_tmp, addr) = conv_boot("conv-e2e", &prompt).await;
+    let base = "/api/sessions/conv-e2e/view?fields=conversation";
+    // Control: unscrubbed (loopback), the value is findable.
+    let raw = conv_get_text(addr, &format!("{base}&conv_q=ABCDEFGHIJ0123")).await;
+    assert!(raw.contains("\"total_matches\":1"), "{raw}");
+    // Scrub-forced: unfindable by value, excerpts clean.
+    let by_value =
+        conv_get_text(addr, &format!("{base}&scrub=secrets&conv_q=ABCDEFGHIJ0123")).await;
+    assert!(by_value.contains("\"total_matches\":0"), "{by_value}");
+    let by_word = conv_get_text(addr, &format!("{base}&scrub=secrets&conv_q=then%20leave")).await;
+    assert!(by_word.contains("\"total_matches\":1"), "{by_word}");
+    assert!(
+        !by_word.contains("sk-ABC") && !by_word.contains("ABCDEFGHIJ"),
+        "{by_word}"
+    );
+}
+
 // ===== CONVBIND: `session_hint` (via cwd) on unbound terminal rows ==========
 
 const HINT_CWD: &str = "/work/demo/repo";
