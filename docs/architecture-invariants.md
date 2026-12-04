@@ -387,7 +387,9 @@ artifact-suffix arm, no `KB_DEV_ORIGIN_ANY`, an absent `Origin` fails closed),
 then the caller class (token and legacy callers refused per
 `[terminal] refuse_token_callers`). The loopback bypass does not apply. What keeps
 a cross-site form out is the `Origin` step: a browser sends `Origin` on every
-cross-site form POST. Every outcome, refusal included, is a `303` to the SPA's
+cross-site form POST. Every outcome of a request that reaches the file handler,
+refusal included (a malformed or over-cap body is still answered as problem+json
+before it, and a text-only share keeps its own redirect), is a `303` to the SPA's
 `/send-file` page (a navigation has to land somewhere, so a disabled tier
 redirects instead of answering a bodiless 404); a refusal carries one closed
 reason code, `not-admitted` covering a disabled tier, a missing or foreign
