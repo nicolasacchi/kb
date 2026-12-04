@@ -6,7 +6,7 @@
 
 import { useEffect, useRef, type KeyboardEvent, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
-import { LOAD_ALL_CAP, RESET_MESSAGE } from "./convPages";
+import { RESET_MESSAGE } from "./convPages";
 import { loadedCaption, type ConvFilter } from "./conversationRows";
 import type { ConvPaging } from "./useConvPaging";
 
@@ -23,6 +23,7 @@ export function ConvFilterRow({
   filter,
   onFilter,
   bookmarkCount,
+  noted,
   mine,
   onMine,
   searchOpen,
@@ -31,7 +32,10 @@ export function ConvFilterRow({
   filters: readonly ConvFilter[];
   filter: ConvFilter;
   onFilter: (f: ConvFilter) => void;
+  /** Starred or noted turns. */
   bookmarkCount: number;
+  /** At least one turn carries a note (the pill then says "or noted"). */
+  noted: boolean;
   mine: boolean;
   onMine: (v: boolean) => void;
   searchOpen: boolean;
@@ -49,7 +53,7 @@ export function ConvFilterRow({
             className={f === "bookmarks" ? "kb-convrail__filter kb-convrail__iconbtn" : "kb-convrail__filter"}
             data-testid={`conv-filter-${f}`}
             aria-label={f === "bookmarks" ? `Bookmarks (${bookmarkCount})` : undefined}
-            title={f === "bookmarks" ? `Bookmarked turns (${bookmarkCount})` : undefined}
+            title={f === "bookmarks" ? `${noted ? "Bookmarked or noted turns" : "Bookmarked turns"} (${bookmarkCount})` : undefined}
             onClick={() => onFilter(f)}
           >
             {f === "bookmarks" ? (
@@ -79,8 +83,8 @@ export function ConvFilterRow({
         className="kb-convrail__filter kb-convrail__iconbtn"
         data-testid="conv-search-toggle"
         aria-expanded={searchOpen}
-        aria-label="Search loaded turns"
-        title="Search loaded turns"
+        aria-label="Search turns"
+        title="Search turns"
         onClick={onSearchToggle}
       >
         <Icon.Search />
@@ -228,7 +232,6 @@ export function ConvPagerNotes({ paging }: { paging: ConvPaging }): ReactElement
 
 /** The expanded search field: mounted only while the toggle is on or a query is active. */
 export function ConvSearchBar({
-  paging,
   query,
   onQuery,
   count,
@@ -236,7 +239,6 @@ export function ConvSearchBar({
   onStep,
   focusOnMount,
 }: {
-  paging: ConvPaging;
   query: string;
   onQuery: (q: string) => void;
   count: number;
@@ -264,8 +266,8 @@ export function ConvSearchBar({
           type="search"
           className="kb-convrail__input"
           data-testid="conv-search"
-          aria-label="Search loaded turns"
-          placeholder="Search loaded turns (excerpts)"
+          aria-label="Search turns"
+          placeholder="Search turns"
           value={query}
           onChange={(e) => onQuery(e.target.value)}
           onKeyDown={onKey}
@@ -294,21 +296,6 @@ export function ConvSearchBar({
       {searching ? (
         <p className="kb-convrail__hint" data-testid="conv-search-count" role="status">
           {countText}
-        </p>
-      ) : null}
-      {searching && !paging.allHeld ? (
-        <p className="kb-convrail__hint" data-testid="conv-search-partial">
-          Searching {paging.loaded} of {paging.total} loaded turns{" "}
-          <button
-            type="button"
-            className="kb-convrail__btn"
-            data-testid="conv-load-all"
-            disabled={paging.busy !== null}
-            title={paging.total > LOAD_ALL_CAP ? `Stops at ${LOAD_ALL_CAP.toLocaleString("en-US")} turns` : undefined}
-            onClick={paging.loadAll}
-          >
-            Load all
-          </button>
         </p>
       ) : null}
     </div>

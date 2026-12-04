@@ -18,7 +18,7 @@ vi.mock("../useTerms", () => ({ useTerms: () => ({ terms: liveMock.terms, isLoad
 import { ConversationRail } from "./ConversationRail";
 import { TermRailContext } from "./context";
 import { requestPendingJump, resetPendingJumpForTests, hasPendingJump } from "../needs/pendingJump";
-import { mkRows, serverWindow } from "./convServer.testkit";
+import { mirrorFind, mkRows, serverWindow, type FullText } from "./convServer.testkit";
 
 const NOW = 1_700_000_000;
 const rowsBody = {
@@ -48,13 +48,18 @@ function mockFetch(status: number, body: unknown = { kb: "demo", conversation: r
 }
 // A fetch that answers like the server: tail window without conv_from, forward
 // window with it (the same windowing the stub kit mirrors).
-function serverFetch(all: ReturnType<typeof mkRows>, gen = `${NOW - 300}-${all.length}`) {
+function serverFetch(all: ReturnType<typeof mkRows>, gen = `${NOW - 300}-${all.length}`, full: FullText = {}) {
   const f = vi.fn(async (url: string) => {
     const u = new URL(url, "http://x");
     const from = u.searchParams.get("conv_from");
     const limit = Number(u.searchParams.get("conv_limit") ?? "100");
     const w = serverWindow(all, gen, { from: from === null ? undefined : Number(from), limit });
-    return { ok: true, status: 200, json: async () => ({ kb: "demo", conversation: { schema: "conversation/1", unchanged: false, ...w } }) };
+    const find = mirrorFind(all, u.searchParams.get("conv_q"), u.searchParams.get("conv_q_in"), full);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ kb: "demo", conversation: { schema: "conversation/1", unchanged: false, ...w, ...(find ? { find } : {}) } }),
+    };
   });
   vi.stubGlobal("fetch", f);
   return f;
@@ -409,19 +414,24 @@ describe("CONVPAGE paging, search and row labels", () => {
     expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 1");
   });
 
-  it("with turns not loaded the search says so and Load all fetches the rest", async () => {
+  it("with turns not loaded the find asks the server over the whole session; once every turn is held it is client-side again", async () => {
     const all = mkRows(130);
-    serverFetch(all);
+    const f = serverFetch(all);
     mount("sid-1");
     await screen.findAllByTestId("conv-row");
-    expect(screen.queryByTestId("conv-search-partial")).toBeNull();
+    expect(screen.queryByTestId("conv-find-caption")).toBeNull();
     openSearch();
     fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "prompt 5" } });
-    expect(screen.getByTestId("conv-search-partial").textContent).toContain("Searching 100 of 130 loaded turns");
-    const before = screen.getByTestId("conv-search-count").textContent;
-    fireEvent.click(screen.getByTestId("conv-load-all"));
-    await waitFor(() => expect(screen.getByTestId("conv-loaded").textContent).toBe("130 of 130 turns loaded"));
+    await waitFor(() => expect(screen.getByTestId("conv-find-caption").textContent).toContain("Searched all 130 turns on the server"), { timeout: 4000 });
+    expect(screen.getByTestId("conv-find-caption").getAttribute("data-lane")).toBe("server");
+    expect(screen.getByTestId("conv-find-caption").textContent).toContain("11 matches");
+    expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 11");
     expect(screen.queryByTestId("conv-search-partial")).toBeNull();
-    expect(screen.getByTestId("conv-search-count").textContent).not.toBe(before);
+    expect(f.mock.calls.some(([u]) => new URL(String(u), "http://x").searchParams.get("conv_q") === "prompt 5")).toBe(true);
+    fireEvent.click(screen.getByTestId("conv-load-earlier"));
+    await waitFor(() => expect(screen.getByTestId("conv-loaded").textContent).toBe("130 of 130 turns loaded"));
+    expect(screen.getByTestId("conv-find-caption").textContent).toBe("Searched all 130 loaded turns (excerpts)");
+    expect(screen.getByTestId("conv-find-caption").getAttribute("data-lane")).toBe("client");
+    expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 11");
   });
 });

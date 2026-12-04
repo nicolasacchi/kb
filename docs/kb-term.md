@@ -721,7 +721,7 @@ slates, files and prompts is always rendered as text, never as HTML.
 | tab | what it shows | freshness |
 |---|---|---|
 | Now | needs-you and the pending question, current activity (last tool, background tasks, subagents), status, the latest final answer, slate asks addressed to you, sibling terminals on this project, compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
-| Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend**; paging, search and browser-local bookmarks (below) | as of the last capture only (the capture SSE refreshes it); never live-read |
+| Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend**; paging, whole-session search and browser-local bookmarks and notes (below) | as of the last capture only (the capture SSE refreshes it); never live-read |
 | Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
 | Files | Upload, Pictures, Browse (with a Location switcher when `browse_roots` is set), Download, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
 | Knowledge | memories injected into and written by the session, a project memory search, a Remember composer, similar past sessions, docs opened or cited; paste a memory into the terminal; Flag on a memory row | per lane, each captioned |
@@ -750,30 +750,54 @@ flag is ignored), never a resume token, and never raises the needs-you banner, t
 Now badge or a notification; the full text of a turn is not fetched for Resend
 (the excerpt paste still works, and the full-prompt action says "presumed"). The
 Remember composer treats a presumed terminal as unbound, and Conversation
-bookmarks are switched off (no star, no storage key). The prompt queue and the
+bookmarks and notes are switched off (no star, no note control, no storage key). The prompt queue and the
 Board address the terminal's own folder (the working directory's last segment)
 before any session is captured, and the tabs that truly need a capture say
 "Appears after the first capture". The first verified beat replaces the hint.
 
-**Conversation paging, search and bookmarks.** Until a session is paged the tab
+**Conversation paging, search, bookmarks and notes.** Until a session is paged the tab
 shows the newest 100 turns. **Load earlier** pages backwards and a
 `N of M turns loaded` caption says how much is held, with First / Latest jumps.
 The server pages only backwards from the tail window, so older pages are client
 state in the rail: each is validated against every new newest window and dropped
-with a caption when the session rewound, shrank, or no longer overlaps. Search
-is client-side over the loaded excerpts only (count, next/previous, Enter and
-Shift+Enter) and offers **Load all** (stops at 2,000 turns and says so);
-**Mine only** is a prompt-only view, not an author filter. A list over 150 rows
+with a caption when the session rewound, shrank, or no longer overlaps.
+**Search** (count, next/previous, Enter and Shift+Enter) has two lanes and a
+caption that says which one ran. While every turn is held it is client-side over
+the loaded excerpts: "Searched all N loaded turns (excerpts)". While turns are
+not loaded (and the query is 2 or more characters) it asks the daemon, over the
+whole session: the additive `conv_q` filter on the existing
+`?fields=conversation` read (see the HTTP API) matches the full scrubbed prompt,
+final answer and ask text of every turn, so a word beyond the 160/240-character
+previews is found without loading anything. The caption reads "Searched all M
+turns on the server (full prompt and answer text): K matches" (plus "showing
+first 100" when capped) and a hit list shows each match with its turn number, a
+bounded excerpt, **Open turn** in the session reader and **Show in list** (only
+for a turn that is held). While the request is in flight the caption says it is
+searching; if it fails the caption says so and the search falls back to the loaded
+excerpts, named as such. A single character searches the loaded turns and says
+how many. **Mine only** is a prompt-only view, not an author filter, and asks the
+daemon for prompt text only. No new route and no new stream: a capture refreshes
+the result like any other conversation read. A list over 150 rows
 is windowed. The header is two compact rows (filter pills All, Questions,
 Answers, Bookmarks, a Mine toggle and a search toggle; then one meta line with
 Earlier, First and Latest and an info toggle for the live-capture hint).
 **Bookmarks** are a star per turn, kept in this browser's localStorage under
 `kb-term-conv-bookmarks:<session id>` (stable `t-<12 hex>` turn ids; 200 per
 session, 100 sessions with oldest-session eviction; an unavailable storage falls
-back to memory). They are never sent to the server and have no CLI or kb-code
-twin: a recorded CLI-parity exemption, like registers. A Bookmarks filter
-composes with search and Mine only, and bookmarked turns that are not currently
-loaded are listed with a Load all action.
+back to memory). **Notes** are a short text per turn (a note button beside the
+star; 280 characters, 100 notes per session, 100 sessions, the same eviction and
+fallback) under `kb-term-conv-notes:<session id>` as a turn-id to text map; save,
+edit and delete are in the row, an empty note deletes, a refused 101st note says
+"Note limit reached (100)". Bookmarks and notes are never sent to the server and
+have no CLI or kb-code twin: a recorded CLI-parity exemption, like registers; the
+note text is matched in this browser (it joins the hit list as "Your note", also
+for a turn that is not loaded) and no request carries it. The Bookmarks pill
+means starred or noted, composes with search and Mine only (in the whole-session
+server find the hit list covers every turn of the session and does not follow the
+Questions, Answers or Bookmarks pills; a hit hidden by the active pill offers a
+Show action), and turns marked
+that way but not currently loaded are listed with a Load all action. Notes
+always show, Mine only included.
 
 **Changes: per-file diff.** The file name of an edited row is a toggle that
 expands the working-tree diff of that file against HEAD, fetched on demand from
