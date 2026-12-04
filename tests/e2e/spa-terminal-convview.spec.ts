@@ -330,7 +330,13 @@ test.describe("CVVIEW desktop 1280x720", () => {
     await openTerm(page, { turns: 12 });
     await openByWheel(page);
     await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(600);
+    // The rest of the opening gesture is forwarded to the view and scrolls it up: pin the offset
+    // so the frame does not depend on how many wheel events landed after the open.
+    await page.waitForTimeout(400);
+    await page.locator(SCROLL).evaluate((e) => {
+      e.scrollTop = 0;
+    });
+    await page.waitForTimeout(400);
     await expect(page.locator('[data-testid="kb-terminal"]')).toHaveScreenshot("convview-open-1280x720.png", {
       maxDiffPixelRatio: 0.02,
       mask: [page.locator('[data-testid="convview-footer"]'), page.locator('[data-testid="convview-banner"]'), page.locator('[data-testid="kb-term-bar"]')],
