@@ -174,6 +174,9 @@ test.describe("CONVRESEND phone 390x844 coarse", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
   test("buttons are 44 px and a tap keeps focus where it was", async ({ page }) => {
+    // Direct typing is on by default (PHIN3) and would mount a real input proxy ahead of the
+    // stand-in below, so the refocus would land on that one. This test pins the stand-in.
+    await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
     const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true });
     await admit(page);
     await mockDaemon(page);
@@ -185,7 +188,7 @@ test.describe("CONVRESEND phone 390x844 coarse", () => {
       expect(box.height).toBeGreaterThanOrEqual(44);
       expect(box.width).toBeGreaterThanOrEqual(44);
     }
-    // A stand-in for the phone input proxy (this route mounts none): a tap must
+    // A stand-in for the phone input proxy (none is mounted with direct typing off): a tap must
     // leave focus on it, whether or not the paste refocuses it.
     await page.evaluate(() => {
       const ta = document.createElement("textarea");
