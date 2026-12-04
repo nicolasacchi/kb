@@ -111,9 +111,12 @@ test.describe("RAILNOW Now tab", () => {
     await page.locator('[data-testid="term-tab-now"]').click();
     const sum = page.locator('[data-testid="now-subagents"]');
     await expect(sum).toHaveText("Subagents: 2", { timeout: 20_000 });
-    await expect(page.locator('[data-testid="now-subagent-row"]')).toHaveCount(0);
+    // A native <details>: collapsed rows stay in the DOM but are not rendered.
+    await expect(page.locator("details.kb-nowrail__subs")).not.toHaveAttribute("open", /.*/);
+    await expect(page.locator('[data-testid="now-subagent-row"]').first()).toBeHidden();
     await sum.click();
     await expect(page.locator('[data-testid="now-subagent-row"]')).toHaveCount(2);
+    await expect(page.locator('[data-testid="now-subagent-row"]').first()).toBeVisible();
     await expect(page.locator('[data-testid="now-subagent-errors"]')).toHaveText("2 errors");
     await expect(page.locator('[data-testid="now-subagent-row"]').nth(1)).toHaveAttribute("data-state", "no end recorded");
     expect(seen).toEqual([]);
