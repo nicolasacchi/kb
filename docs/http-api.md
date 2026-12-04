@@ -1095,9 +1095,17 @@ GET  /api/sessions/{session_id}/card        A3 — the ONE read model
                                             percentage, the window is
                                             not in a transcript),
                                             `cost_usd` (only what the
-                                            harness reported, omp today;
-                                            never estimated from a price
-                                            table, null for Claude) and
+                                            harness reported: omp, or a
+                                            Claude `cost-state` record,
+                                            latest wins; never estimated
+                                            from a price table, null
+                                            otherwise), `cost_reported_at`
+                                            (the timestamp of the record
+                                            before that `cost-state`
+                                            record, which has none of its
+                                            own; a lower bound when the
+                                            harness flags an unpriced
+                                            model) and
                                             `time` (`wall_secs`,
                                             `active_secs`, per-turn
                                             mean/median/max with

@@ -1,0 +1,100 @@
+/* SCROLLPIN - the terminal route is a fixed-height, non-scrolling column.
+ * terminalScrollLock sets data-kb-scrollpin on the document element and on the
+ * routed `.view` (the real page scroller); nothing here applies on any other
+ * route. Tokens only. */
+
+html[data-kb-scrollpin],
+html[data-kb-scrollpin] body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.view[data-kb-scrollpin] {
+  overflow: hidden;
+  overscroll-behavior: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* The frame, its main slot and the shell form one definite-height chain. */
+.view[data-kb-scrollpin] > .kb-hubframe {
+  flex: 1 1 auto;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.view[data-kb-scrollpin] > .kb-hubframe[data-phone="1"] {
+  display: flex;
+  flex-direction: column;
+}
+
+.view[data-kb-scrollpin] .kb-hubframe__side {
+  min-height: 0;
+  max-height: 100%;
+}
+
+.view[data-kb-scrollpin] .kb-hubframe__main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.view[data-kb-scrollpin] .kb-termshell {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.view[data-kb-scrollpin] .kb-termshell__body {
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.view[data-kb-scrollpin] .kb-termshell__pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* The panel fills the pane; its view takes what the bar and status leave (the
+ * same rule the maximised panel uses), and the existing fit refits the font. */
+.view[data-kb-scrollpin] .kb-termshell__pane > .kb-term {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.view[data-kb-scrollpin] .kb-termshell__pane .kb-term__pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.view[data-kb-scrollpin] .kb-termshell__pane .kb-term__view {
+  height: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* The rail keeps its own scroll and never chains it to the page. */
+.view[data-kb-scrollpin] .kb-termshell__rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+
+.view[data-kb-scrollpin] .kb-termshell__panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overscroll-behavior: contain;
+}
+
+.kb-hubframe__panel,
+.kb-termshell__sheet-body,
+.kb-termshell__needs {
+  overscroll-behavior: contain;
+}
