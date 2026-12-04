@@ -897,6 +897,9 @@ struct PtyProc {
     master: std::fs::File,
     child: Child,
     reader_rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+    /// Everything the reader thread has collected so far, readable while the
+    /// child still runs (`reader_rx` only delivers at exit).
+    seen: Arc<Mutex<Vec<u8>>>,
 }
 
 fn bin_path() -> String {
@@ -922,6 +925,8 @@ fn spawn_bin(args: &[&str], cols: u16, rows: u16) -> (PtyProc, std::fs::File) {
     drop(slave);
     let master_read = master.try_clone().expect("dup master");
     let (tx, rx) = std::sync::mpsc::channel();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_w = seen.clone();
     std::thread::spawn(move || {
         let mut m = std::fs::File::from(master_read);
         let mut out = Vec::new();
@@ -929,7 +934,10 @@ fn spawn_bin(args: &[&str], cols: u16, rows: u16) -> (PtyProc, std::fs::File) {
         loop {
             match m.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Ok(n) => {
+                    out.extend_from_slice(&buf[..n]);
+                    seen_w.lock().unwrap().extend_from_slice(&buf[..n]);
+                }
                 // `open_pty` sets the master O_NONBLOCK: a momentarily
                 // empty read is EAGAIN, not EOF — retry, or the child
                 // blocks forever once the pty buffer fills (it can
@@ -949,12 +957,22 @@ fn spawn_bin(args: &[&str], cols: u16, rows: u16) -> (PtyProc, std::fs::File) {
             master: master_write,
             child,
             reader_rx: Some(rx),
+            seen,
         },
         stdin_end,
     )
 }
 
 impl PtyProc {
+    /// A copy of the bytes the child has written to the pty so far.
+    fn peek(&self) -> Vec<u8> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    fn peek_contains(&self, needle: &str) -> bool {
+        count_of(&self.seen.lock().unwrap(), needle) > 0
+    }
+
     fn wait_for_exit(&mut self, timeout: Duration) -> (Option<i32>, Vec<u8>) {
         let deadline = Instant::now() + timeout;
         loop {
@@ -997,6 +1015,120 @@ impl PtyProc {
             }
         }
     }
+}
+
+// ------------------------------------------------------- condition waits --
+
+/// Generous ceiling for every observable-state wait: a hung attach fails with
+/// a dump instead of burning the lane timeout, a slow runner just waits.
+const STATE_WAIT: Duration = Duration::from_secs(30);
+
+/// Poll `cond` every 20 ms until it holds. At `deadline` panic naming `what`
+/// plus `dump()` (a bounded poll on an observable condition, never a retry).
+fn wait_until(
+    what: &str,
+    deadline: Duration,
+    mut cond: impl FnMut() -> bool,
+    dump: impl Fn() -> String,
+) {
+    let end = Instant::now() + deadline;
+    loop {
+        if cond() {
+            return;
+        }
+        if Instant::now() >= end {
+            panic!(
+                "timed out after {deadline:?} waiting for {what}\n{}",
+                dump()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// One-log diagnosis of a rig + attach: every runner request, the take
+/// attempts and takes, the keys, and the tail of the pty output (which
+/// carries the attach's own `reconnecting` diagnostics).
+fn rig_dump(rig: &Rig, proc: &PtyProc) -> String {
+    let seen = proc.peek();
+    let text = String::from_utf8_lossy(&seen).into_owned();
+    let mut start = text.len().saturating_sub(1_500);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!(
+        "take_attempts: {:?}\ntakes: {:?}\nkeys: {:?}\nops: {:?}\ntap opens: {}\n\
+         pty bytes so far: {} (reconnecting: {}, session ended: {})\npty tail: {:?}",
+        rig.runner.recorded_take_attempts(),
+        rig.runner.recorded_takes(),
+        rig.runner.recorded_keys(),
+        rig.runner.recorded_ops(),
+        rig.tap.recorded_opens().len(),
+        seen.len(),
+        text.contains("reconnecting"),
+        text.contains("[session ended"),
+        &text[start..],
+    )
+}
+
+/// Wait until the attach is connected and has painted stream output: its
+/// first take-size request reached the runner (owning attaches) and bytes
+/// reached the pty. Replaces the fixed sleep before a key.
+fn wait_attach_up(rig: &Rig, proc: &PtyProc) {
+    wait_until(
+        "the attach to take (or be refused) the grid and paint stream output",
+        STATE_WAIT,
+        || !rig.runner.recorded_take_attempts().is_empty() && !proc.peek().is_empty(),
+        || rig_dump(rig, proc),
+    );
+}
+
+/// Same for a `--watch` attach, which never sends take-size: the viewer
+/// opened and bytes reached the pty.
+fn wait_watch_up(rig: &Rig, proc: &PtyProc) {
+    wait_until(
+        "the watch attach to open its viewer and paint stream output",
+        STATE_WAIT,
+        || !rig.runner.recorded_opened().is_empty() && !proc.peek().is_empty(),
+        || rig_dump(rig, proc),
+    );
+}
+
+/// Wait for `needle` to appear in the pty output.
+fn wait_painted(rig: &Rig, proc: &PtyProc, needle: &str) {
+    wait_until(
+        &format!("{needle:?} on the pty"),
+        STATE_WAIT,
+        || proc.peek_contains(needle),
+        || rig_dump(rig, proc),
+    );
+}
+
+#[test]
+fn wait_until_returns_on_the_condition_and_panics_with_the_dump_at_its_deadline() {
+    let mut polls = 0;
+    wait_until(
+        "third poll",
+        Duration::from_secs(5),
+        || {
+            polls += 1;
+            polls >= 3
+        },
+        || unreachable!("the dump is only built on timeout"),
+    );
+    assert_eq!(polls, 3, "returns as soon as the condition holds");
+    let err = std::panic::catch_unwind(|| {
+        wait_until(
+            "never",
+            Duration::from_millis(80),
+            || false,
+            || "THE-DUMP".to_string(),
+        )
+    })
+    .expect_err("a condition that never holds must panic at the deadline");
+    let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(msg.contains("waiting for never"), "names the wait: {msg}");
+    assert!(msg.contains("THE-DUMP"), "carries the dump: {msg}");
 }
 
 // ------------------------------------------------------------- dump logic --
@@ -1229,7 +1361,7 @@ fn attach_t4_seed_then_3_rebuilds_last_segment_1_to_n_once() {
         201,
         48,
     );
-    std::thread::sleep(Duration::from_millis(1_500));
+    wait_attach_up(&rig, &proc.0);
     proc.1.write_all(b"T").expect("write key");
     let (code, out) = proc.0.wait_for_exit(Duration::from_secs(25));
     let report = model(&out, 3300);
@@ -1389,7 +1521,7 @@ fn attach_watch_sends_no_takesize_and_reads_no_stdin() {
     );
     // stdin bytes ARE written mid-run; a watch must still never read
     // them (no keys, no take-size), and the stream still completes.
-    std::thread::sleep(Duration::from_millis(1_000));
+    wait_watch_up(&rig, &proc.0);
     proc.1.write_all(b"w").expect("write stdin in watch");
     let (code, out) = proc.0.wait_for_exit(Duration::from_secs(20));
     assert_eq!(code, Some(0));
@@ -1416,7 +1548,7 @@ fn attach_under_a_web_owner_never_takes_the_grid_until_the_web_releases() {
         201,
         48,
     );
-    std::thread::sleep(Duration::from_millis(1_500));
+    wait_attach_up(&rig, &proc.0);
     // Two keys inside the 10 s window: both refused, ONE notice.
     proc.1.write_all(b"k").expect("first key");
     std::thread::sleep(Duration::from_millis(300));
@@ -1439,7 +1571,12 @@ fn attach_under_a_web_owner_never_takes_the_grid_until_the_web_releases() {
     // The web releases: the next key takes the grid and the attach types.
     rig.runner.set_owner(None);
     proc.1.write_all(b"k").expect("take key");
-    std::thread::sleep(Duration::from_millis(1_200));
+    wait_until(
+        "the key after the release to take the grid",
+        STATE_WAIT,
+        || !rig.runner.recorded_takes().is_empty(),
+        || rig_dump(&rig, &proc.0),
+    );
     let takes = rig.runner.recorded_takes();
     assert!(!takes.is_empty(), "the key after release takes the grid");
     assert!(takes[0].2.starts_with("local:"), "taken by the attach");
@@ -1491,7 +1628,12 @@ fn an_owning_attach_that_loses_the_grid_watches_and_never_retakes() {
         201,
         48,
     );
-    std::thread::sleep(Duration::from_millis(800));
+    wait_until(
+        "the attach to take the grid",
+        STATE_WAIT,
+        || !rig.runner.recorded_takes().is_empty(),
+        || rig_dump(&rig, &proc.0),
+    );
     assert_eq!(
         rig.runner.recorded_takes().len(),
         1,
@@ -1499,7 +1641,7 @@ fn an_owning_attach_that_loses_the_grid_watches_and_never_retakes() {
     );
     // The web takes the grid (no force); the tap then streams the marker.
     rig.runner.set_owner(Some("kb-term"));
-    std::thread::sleep(Duration::from_millis(3_000));
+    wait_painted(&rig, &proc.0, "web panel owns the grid");
     proc.1.write_all(b"k").expect("key after the loss");
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(
@@ -1561,17 +1703,31 @@ fn attach_grid_owned_prints_banner_and_watches_until_key() {
         return;
     }
     let mut script = t4_script();
-    script.exit_delay_ms = 3_000;
+    // Both joins hold their Exit; the headroom keeps a starved host from
+    // delivering the Exit before the key has been handled.
+    script.exit_delay_ms = 8_000;
     let rig = setup_rig(1, script);
-    std::thread::sleep(Duration::from_millis(100));
     let mut proc = spawn_bin(
         &["attach", "abcd1234", "--runner-sock", &rig.sock_str],
         201,
         48,
     );
-    std::thread::sleep(Duration::from_millis(1_500));
+    // The refused first take (take_failures = 1), the painted banner and the
+    // whole first stream (its 4 ED3: mirror leading + 3 rebuilds, the count
+    // the post-run assertion relies on) are the observable "attach is up and
+    // watching" state; only then the key.
+    wait_until(
+        "the first take refused, the banner painted and the first stream pumped (4 ED3)",
+        STATE_WAIT,
+        || {
+            !rig.runner.recorded_take_attempts().is_empty()
+                && proc.0.peek_contains("another kb-term attach owns the grid")
+                && count_of(&proc.0.peek(), "\x1b[3J") >= 4
+        },
+        || rig_dump(&rig, &proc.0),
+    );
     proc.1.write_all(b"k").expect("take key");
-    let (code, out) = proc.0.wait_for_exit(Duration::from_secs(20));
+    let (code, out) = proc.0.wait_for_exit(Duration::from_secs(40));
     assert_eq!(code, Some(0));
     assert!(
         out.windows(b"another kb-term attach owns the grid".len())
@@ -1582,7 +1738,16 @@ fn attach_grid_owned_prints_banner_and_watches_until_key() {
     // Two takes: the forced take the key triggers, and the normal
     // take the restart join does (spec §6: on success the attach
     // restarts at steps 3-5, whose take-size succeeds).
-    assert_eq!(takes.len(), 2, "forced take + restart take");
+    assert_eq!(
+        takes.len(),
+        2,
+        "forced take + restart take\ntake_attempts: {:?}\ntakes: {takes:?}\nops: {:?}\n\
+         tap opens: {}\nreconnecting on the pty: {}",
+        rig.runner.recorded_take_attempts(),
+        rig.runner.recorded_ops(),
+        rig.tap.recorded_opens().len(),
+        String::from_utf8_lossy(&out).contains("reconnecting"),
+    );
     assert!(takes[0].3, "the first take was forced (any key)");
     assert!(!takes[1].3, "the restart take is a normal take-size");
     assert!(
@@ -1623,7 +1788,7 @@ fn attach_clipboard_and_typed_notified() {
         201,
         48,
     );
-    std::thread::sleep(Duration::from_millis(1_500));
+    wait_attach_up(&rig, &proc.0);
     proc.1.write_all(b"x").expect("key");
     let (code, out) = proc.0.wait_for_exit(Duration::from_secs(20));
     assert_eq!(code, Some(0));
@@ -1707,7 +1872,12 @@ fn attach_keys_failure_exits_nonzero() {
     let sock_str = runner.sock.to_string_lossy().into_owned();
     std::thread::sleep(Duration::from_millis(100));
     let mut proc = spawn_bin(&["attach", "abcd1234", "--runner-sock", &sock_str], 201, 48);
-    std::thread::sleep(Duration::from_millis(1_200));
+    wait_until(
+        "the attach to take the grid and paint stream output",
+        STATE_WAIT,
+        || !runner.recorded_take_attempts().is_empty() && !proc.0.peek().is_empty(),
+        || format!("ops: {:?}", runner.recorded_ops()),
+    );
     proc.1.write_all(b"x").expect("key");
     let (code, out) = proc.0.wait_for_exit(Duration::from_secs(20));
     assert_eq!(
@@ -2021,7 +2191,7 @@ fn attach_sigwinch_retakes_once_debounced() {
         201,
         48,
     );
-    std::thread::sleep(Duration::from_millis(1_500));
+    wait_attach_up(&rig, &proc.0);
     let pid = proc.0.child.id();
     // Resize the pty so the new size differs from the last take.
     unsafe {
@@ -2070,10 +2240,12 @@ fn a_refused_window_size_take_keeps_watching_and_takes_nothing_more() {
         201,
         48,
     );
-    let up = Instant::now() + Duration::from_millis(1_200);
-    while rig.runner.recorded_takes().is_empty() && Instant::now() < up {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until(
+        "the attach to take the grid",
+        STATE_WAIT,
+        || !rig.runner.recorded_takes().is_empty(),
+        || rig_dump(&rig, &proc.0),
+    );
     assert_eq!(
         rig.runner.recorded_takes().len(),
         1,
@@ -2085,10 +2257,12 @@ fn a_refused_window_size_take_keeps_watching_and_takes_nothing_more() {
     rig.runner.set_owner(Some("kb-term"));
     resize_pty(&proc.0, 100, 24);
     kill_pid(proc.0.child.id(), 28);
-    let deadline = Instant::now() + Duration::from_millis(1_800);
-    while rig.runner.recorded_take_attempts().len() < 2 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until(
+        "the SIGWINCH take to reach the runner",
+        STATE_WAIT,
+        || rig.runner.recorded_take_attempts().len() >= 2,
+        || rig_dump(&rig, &proc.0),
+    );
     let attempts = rig.runner.recorded_take_attempts();
     assert_eq!(
         attempts.len(),
@@ -2170,7 +2344,7 @@ fn an_owning_rejoin_after_a_sigwinch_starts_from_the_new_outer_size() {
         201,
         48,
     );
-    std::thread::sleep(Duration::from_millis(1_200));
+    wait_attach_up(&rig, &proc.0);
     resize_pty(&proc.0, 100, 24);
     kill_pid(proc.0.child.id(), 28); // SIGWINCH
     let (code, _out) = proc.0.wait_for_exit(Duration::from_secs(40));
