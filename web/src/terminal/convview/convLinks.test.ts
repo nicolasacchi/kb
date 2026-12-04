@@ -21,6 +21,8 @@ function ctxOf(files: SessionFileOut[], commits: [string, string?][] = []): Link
   };
 }
 
+const commitsCtx = (commits: [string, string?][]): LinkCtx => ctxOf([], commits);
+
 const join = (s: Segment[]) => s.map((x) => x.text).join("");
 const kinds = (s: Segment[]) => s.map((x) => x.t);
 
@@ -125,7 +127,7 @@ describe("known files", () => {
 });
 
 describe("commits", () => {
-  const ctx = ctxOf([[SHA40, "fix: the thing"], ["abcdef1234567890abcdef1234567890abcdef12"]]);
+  const ctx = commitsCtx([[SHA40, "fix: the thing"], ["abcdef1234567890abcdef1234567890abcdef12"]]);
   it("links a 7-char and a 40-char known sha, with the subject as hint", () => {
     const a = linkify("fixed in 0123456.", ctx);
     expect(a[1]).toEqual({ t: "commit", text: "0123456", hint: "fix: the thing" });
@@ -134,7 +136,7 @@ describe("commits", () => {
     expect(linkify("abcdef1", ctx)[0]).toEqual({ t: "commit", text: "abcdef1" });
   });
   it("matches case-insensitively", () => {
-    expect(linkify("0123456A", ctxOf([["0123456a" + "0".repeat(32)]]))[0]!.t).toBe("commit");
+    expect(linkify("0123456A", commitsCtx([["0123456a" + "0".repeat(32)]]))[0]!.t).toBe("commit");
   });
   it("a 6-char hex is never a commit", () => {
     expect(kinds(linkify("012345", ctx))).toEqual(["text"]);
@@ -148,12 +150,12 @@ describe("commits", () => {
     expect(kinds(linkify("01234567890123456789012345678901234567890", ctx))).toEqual(["text"]);
   });
   it("a prefix shared by two shas stays plain until it is long enough", () => {
-    const c = ctxOf([["abcdef1" + "0".repeat(33)], ["abcdef1" + "f".repeat(33)]]);
+    const c = commitsCtx([["abcdef1" + "0".repeat(33)], ["abcdef1" + "f".repeat(33)]]);
     expect(kinds(linkify("abcdef1", c))).toEqual(["text"]);
     expect(kinds(linkify("abcdef10", c))).toEqual(["commit"]);
   });
   it("an abbreviated and a full form of one commit are not ambiguous", () => {
-    const c = ctxOf([["abcdef1"], ["abcdef1" + "2".repeat(33)]], );
+    const c = commitsCtx([["abcdef1"], ["abcdef1" + "2".repeat(33)]]);
     expect(kinds(linkify("abcdef1", c))).toEqual(["commit"]);
   });
   it("a hex-looking name inside a known file token is claimed by the file", () => {
