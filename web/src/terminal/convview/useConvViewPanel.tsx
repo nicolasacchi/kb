@@ -334,7 +334,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
         >
           Conversation
         </button>
-        <label className="kb-term__sr" data-testid="kb-term-raw-label" title="This terminal, this browser">
+        <label className="kb-convview-menuitem" data-testid="kb-term-raw-label" title="This terminal, this browser">
           <input
             type="checkbox"
             data-testid="kb-term-raw"
@@ -345,7 +345,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
             }}
           />
           Raw terminal
-          <span className="kb-term__hint">This terminal, this browser</span>
+          <span className="kb-convview-menuitem__hint">This terminal, this browser</span>
         </label>
       </>
     ),

@@ -332,3 +332,19 @@
   background: var(--ink-mute);
   pointer-events: none;
 }
+
+/* The two More-menu entries (the header's own .kb-term__sr is a visually-hidden
+ * rule, so the Raw terminal switch has a class of its own). */
+.kb-convview-menuitem {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+  font-size: var(--fs-sm);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.kb-convview-menuitem__hint {
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
