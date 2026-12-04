@@ -25,6 +25,7 @@ use crate::runner::files;
 use crate::runner::ids::{valid_harness, valid_id};
 use crate::runner::kill;
 use crate::runner::launch;
+use crate::runner::recent;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::upload;
 use crate::runner::{Runner, RunnerError};
@@ -495,6 +496,16 @@ async fn dispatch_inner<S: Supervisor>(
             let data = blocking(move || diff::fs_diff(&root_dir, &path)).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        // FILERECENT: files written in the launch cwd since the session
+        // started. The walk is blocking, so it runs off the async workers.
+        Request::FsRecent { id } => {
+            let (root_dir, _) = fs_root(runner, id, "cwd", &[]).await?;
+            let since = discovery::launch_started(runner, id)
+                .await
+                .ok_or_else(|| RunnerError::NotFound("no start time recorded".to_string()))?;
+            let data = blocking(move || recent::fs_recent(&root_dir, since)).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
         // `fs_get` carries raw bytes after its header line (the `media`
         // framing); the connection handler answers it
         // (`server::respond_fs_get`) before dispatch.
@@ -641,6 +652,7 @@ mod parse_tests {
         );
         // And this runner knows the op it ships.
         assert!(parse_request(br#"{"op":"fs_diff","id":"abcd1234","path":"a"}"#).is_ok());
+        assert!(parse_request(br#"{"op":"fs_recent","id":"abcd1234"}"#).is_ok());
     }
 }
 
