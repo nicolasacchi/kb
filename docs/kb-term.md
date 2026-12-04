@@ -1095,10 +1095,15 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
   button opens the same composer in an overlay above the dock instead, keeping the
   draft, the quick replies, attach and the REST paste rules. It closes with its
   Close button, a tap outside, Escape, the platform close request or a successful
-  send (a quick reply and a successful attach count too: attaching a picture closes the
-  sheet, so add a caption by reopening it), and the draft survives a close. With direct typing off (or on but without
+  send (attaching a picture does not close it, so a caption can follow), and the draft
+  survives a close. Its height follows the room above the dock, so the soft keyboard
+  in a short landscape view cannot push it off screen, and the daemon-news status pill
+  stays hidden while it is open. With direct typing off (or on but without
   a live input path) the dock is the inline composer and the REST key bar, exactly
-  as before.
+  as before. When the preference is on but there is no live input path (Read mode,
+  a dropped connection), the dock row reads **Direct paused** instead of
+  **Use composer**, and a reconnect forgets the typed-line mirror, so the `/bg`
+  guard does not fire for text typed before the drop.
 - **Direct-only keys.** With direct typing on the key bar adds **S-Enter** (new line
   without sending: `ESC [ 13 ; 2 u`, the sequence the desktop panel writes for
   Shift+Enter) and Home, End, PgUp, PgDn and Delete (Home and End follow the
@@ -1351,7 +1356,8 @@ folds away and the key bar and composer stay.
   (on the normal screen; the alternate screen opens at the newest line). `http`
   and `https` text in Read is a link (new tab, `noopener,noreferrer`; a row-wrapped
   URL is linked per row, since Read keeps the grid's rows). **Copy all** copies the
-  snapshot with soft-wrapped rows joined back, so a wrapped URL copies whole.
+  snapshot with soft-wrapped rows joined back, so a wrapped URL copies whole. **Find** in the Read view searches the snapshot text and
+  marks the match with a DOM selection; it writes nothing to the terminal.
 - **Drive:** a native `<textarea>` composer (xterm's hidden textarea is unreliable
   for phone input; with direct typing on, the default, it moves into the **Long**
   message sheet, see [Phone input, keys and the Drive dock](#phone-input-keys-and-the-drive-dock)), a key bar, a choice bar and the explicit **Fit to phone**.

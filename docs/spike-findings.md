@@ -2158,9 +2158,8 @@ real-browser pass of `fs_diff` against an OLD runner binary.
 
 ### kbt2 waves 3 and 4 — files, phone, conversation (2026-12-04)
 
-Pull requests 460 to 477 on `main` (plus the Files "Recent from the agent" and the
-phone minors listed below, when merged), each green on GitHub-hosted CI and none
-verified on a local build. This note supersedes four lines of the addendum above:
+Pull requests 460 to 477 on `main`, each green on GitHub-hosted CI and none
+verified on a local build. This note supersedes lines of the addendum above:
 phone direct typing is now on by default, the OS share sheet now receives non-text
 files, the Conversation rail has whole-session search and turn notes. Invariant text
 was amended inside the existing #4, #11, #18 and #23 slots (the navigation gate, one
@@ -2193,10 +2192,10 @@ query keys); no numbered invariant was added.
 - **Gates.** A lock-only dompurify bump for two advisories and a pinned resend focus
   test (DEPFIX2); a desktop chord e2e, the Keep default pinned, one
   non-discriminating test dropped (FLOORS3).
-- **Pending when this note was written.** "Recent from the agent" (`ls?recent=1`,
-  runner op `fs_recent`, FILERECENT) and the phone Read find bar, honest
-  **Direct paused** toggle and pill-over-sheet rule (PHONEMIN2) are in review: the
-  invariant and surface text for them lands with those pull requests only if they merge.
+- **Files and phone minors.** Files tab "Recent from the agent" (`ls?recent=1`,
+  runner op `fs_recent`, FILERECENT); the phone Read find bar, the honest
+  **Direct paused** toggle, a reconnect reset of the typed-line mirror, and the status
+  pill yielding to the Long sheet, which now closes only on send (PHONEMIN2).
 
 **Not done.** The Android share-sheet path is unverified on a real device: whether
 Chrome and Firefox send `Origin` on a share-target POST (without it the share fails
