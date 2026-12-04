@@ -10,7 +10,7 @@
 // conversation query's gen instead would race with its own refetch and could
 // short-circuit a new capture away.
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { fetchSessionTurns, fetchTurnsWithGen, probeConversationGen } from "../api/sessions";
 import { conversationKey } from "./useConversation";
@@ -26,7 +26,11 @@ import type { Turn } from "../api/generated/Turn";
 
 /** Tail window size. S1 estimate (fixture-derived) stays well under ~2 MB, so 40. */
 export const WINDOW_TURNS = 40;
-/** `loadOlder` stops once this many NEW non-sidechain turns were added. */
+/**
+ * `loadOlder` stops once this many NEW non-sidechain turns were added by THIS call
+ * (a delta relative to the call start, not an absolute visible total: ruling kept so
+ * each sentinel refire is guaranteed to reveal about one screenful more).
+ */
 export const OLDER_VISIBLE_TARGET = 20;
 /** Hard cap on requests per `loadOlder` call. */
 export const OLDER_MAX_REQUESTS = 5;
@@ -50,15 +54,19 @@ function commitWindow(
   qc: QueryClient,
   sid: string,
   turns: Turn[],
-  bounds?: { from?: number; to?: number },
-  total?: number,
-) {
-  qc.setQueryData<ConvTurnsValue>(convTurnsKey(sid), (prev) => {
-    if (!prev) return prev;
-    const next = addWindow(prev, turns, bounds);
-    return total !== undefined && total > next.total ? { ...next, total } : next;
-  });
+  bounds: { from?: number; to?: number },
+  startGen: string,
+): boolean {
+  const cur = qc.getQueryData<ConvTurnsValue>(convTurnsKey(sid));
+  // A refetch moved to a new capture (or the entry is gone) while this page was in
+  // flight: the page describes the old transcript, so it must not land next to the new tail.
+  if (!cur || cur.captureGen !== startGen) return false;
+  qc.setQueryData<ConvTurnsValue>(convTurnsKey(sid), addWindow(cur, turns, bounds));
+  return true;
 }
+
+/** A 404 is surfaced by the fetcher as an empty result with total 0; never record it as a loaded range. */
+const isMissing = (r: { turns: Turn[]; turnsTotal: number }) => r.turnsTotal === 0 && r.turns.length === 0;
 
 export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }) {
   const qc = useQueryClient();
@@ -84,10 +92,12 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
   });
 
   const value = query.data;
+  const olderInFlight = useRef<Promise<void> | null>(null);
 
-  const loadOlder = useCallback(
+  const loadOlderImpl = useCallback(
     async (o: { signal?: AbortSignal } = {}): Promise<void> => {
       if (!sid) return;
+      const startGen = qc.getQueryData<ConvTurnsValue>(key)?.captureGen ?? "";
       const startVisible = visibleTurnCount(qc.getQueryData<ConvTurnsValue>(key));
       for (let req = 0; req < OLDER_MAX_REQUESTS; req++) {
         if (o.signal?.aborted) throw abortError();
@@ -100,10 +110,24 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
         const a = Math.max(0, from - WINDOW_TURNS);
         const b = from - 1;
         const res = await fetchSessionTurns(sid, `${a}..${b}`, o.signal);
-        commitWindow(qc, sid, res.turns, { from: a, to: b });
+        if (isMissing(res)) return;
+        if (!commitWindow(qc, sid, res.turns, { from: a, to: b }, startGen)) return;
       }
     },
     [qc, sid],
+  );
+
+  // Two sentinel refires share one chain instead of fetching the same range twice.
+  const loadOlder = useCallback(
+    (o: { signal?: AbortSignal } = {}): Promise<void> => {
+      if (olderInFlight.current) return olderInFlight.current;
+      const p = loadOlderImpl(o).finally(() => {
+        olderInFlight.current = null;
+      });
+      olderInFlight.current = p;
+      return p;
+    },
+    [loadOlderImpl],
   );
 
   const loadThrough = useCallback(
@@ -111,6 +135,7 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
       if (!sid) return;
       const target = Math.max(0, ordinal);
       const initial = qc.getQueryData<ConvTurnsValue>(key);
+      const startGen = initial?.captureGen ?? "";
       const startFrom = loadedFromOf(initial);
       if (!initial || startFrom === undefined || startFrom <= target) return;
       // Pre-split the gap [target, startFrom-1] into WINDOW_TURNS chunks and run 2 at a time.
@@ -120,12 +145,16 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
       }
       let next = 0;
       let done = 0;
+      let stop = false;
       const worker = async () => {
-        while (next < ranges.length) {
+        while (next < ranges.length && !stop) {
           if (o.signal?.aborted) throw abortError();
           const [a, b] = ranges[next++];
           const res = await fetchSessionTurns(sid, `${a}..${b}`, o.signal);
-          commitWindow(qc, sid, res.turns, { from: a, to: b });
+          if (isMissing(res) || !commitWindow(qc, sid, res.turns, { from: a, to: b }, startGen)) {
+            stop = true;
+            return;
+          }
           done += 1;
           o.onProgress?.(done, ranges.length);
         }

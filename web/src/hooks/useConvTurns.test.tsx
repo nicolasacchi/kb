@@ -84,18 +84,24 @@ describe("useConvTurns", () => {
     const srv = makeServer(run(50), "g1");
     stubView(srv);
     const { qc, wrapper } = setup();
-    // The rail's parent query holds the OLD generation and is never refreshed in this test.
-    qc.setQueryData(conversationKey(SID), { kind: "ok", kb: "demo", conversation: { capture_gen: "g1" } });
     const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
     await waitFor(() => expect(result.current.total).toBe(50));
 
     srv.turns = run(51);
     srv.gen = "g2";
+    // The prefix invalidation refreshes the rail's parent query to g2 FIRST; this key
+    // still holds g1. A queryFn that probed with the parent's gen would send g2, hear
+    // "unchanged" and drop the new turn.
+    qc.setQueryData(conversationKey(SID), { kind: "ok", kb: "demo", conversation: { capture_gen: "g2", total: 51 } });
+    const callsBefore = srv.calls.length;
     await act(async () => {
       void qc.invalidateQueries({ queryKey: ["sessions", "conversation"] }); // session.state
       await qc.invalidateQueries({ queryKey: ["sessions", "conversation", SID] }); // session.captured
     });
     await waitFor(() => expect(result.current.turnsByOrdinal.has(50)).toBe(true));
+    const probes = srv.calls.slice(callsBefore).map((c) => new URL(c, "http://x").searchParams);
+    expect(probes.some((q) => q.get("conv_gen") === "g1")).toBe(true);
+    expect(probes.some((q) => q.get("conv_gen") === "g2")).toBe(false);
     expect(result.current.total).toBe(51);
     expect(val(qc)?.captureGen).toBe("g2");
     // Older ordinals from the first load are still there (same ids, total grew).
@@ -282,5 +288,50 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
     await waitFor(() => expect(val(qc)?.captureGen).toBe("g2"));
     await waitFor(() => expect(result.current.turnsByOrdinal.has(300)).toBe(true));
     await waitFor(() => expect(result.current.loadedFrom).toBeLessThanOrEqual(220));
+  });
+
+  it("a page that lands after the capture moved on is not committed", async () => {
+    const srv = makeServer(run(300), "g1");
+    srv.delayMs = 5;
+    stubView(srv);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    await act(async () => {
+      const older = result.current.loadOlder();
+      // The tail refetch lands (new gen) while the older page is in flight.
+      qc.setQueryData<ConvTurnsValue>(convTurnsKey(SID), { ...val(qc)!, captureGen: "g2" });
+      await older;
+    });
+    expect(val(qc)?.windows).toHaveLength(1);
+    expect(result.current.loadedFrom).toBe(260);
+  });
+
+  it("a 404 mid-chain aborts instead of recording an empty loaded range", async () => {
+    const srv = makeServer(run(300), "g1");
+    stubView(srv);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    srv.status = 404;
+    await act(async () => {
+      await result.current.loadOlder();
+    });
+    expect(rangeCalls(srv.calls)).toHaveLength(1);
+    expect(val(qc)?.windows).toHaveLength(1);
+    expect(result.current.loadedFrom).toBe(260);
+  });
+
+  it("concurrent loadOlder calls share one chain", async () => {
+    const srv = makeServer(run(300), "g1");
+    srv.delayMs = 5;
+    stubView(srv);
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    await act(async () => {
+      await Promise.all([result.current.loadOlder(), result.current.loadOlder()]);
+    });
+    expect(rangeCalls(srv.calls)).toHaveLength(1);
   });
 });
