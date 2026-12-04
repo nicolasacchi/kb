@@ -866,6 +866,15 @@ pub enum Request {
         /// File, relative to the launch cwd or absolute under it.
         path: String,
     },
+    /// Regular files modified in a session's launch working directory since
+    /// the session started (FILERECENT): a depth-3, newest-first walk under
+    /// the same contained root as `fs_ls`. READ-ONLY; the runner answers
+    /// [`FsRecentData`]. An older runner answers `bad-request` (unknown
+    /// variant `fs_recent`).
+    FsRecent {
+        /// Session id.
+        id: String,
+    },
     /// Tell the tap that `viewer` just typed (T18). The phone's composer,
     /// key bar and choice bar travel over REST, not the WebSocket, so the
     /// relay reports the typing device here; the tap releases an OSC 52
@@ -1046,6 +1055,33 @@ pub struct FsLsData {
     /// Entries left out because they are not a regular file or a
     /// directory (symlinks, fifos, sockets, devices) or their name cannot
     /// be represented (not UTF-8, control characters).
+    pub skipped: u32,
+}
+
+/// One file of an `fs_recent` reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsRecentEntry {
+    /// Path relative to the launch working directory, `/`-joined.
+    pub path: String,
+    /// The file's own name (final path component).
+    pub name: String,
+    /// `st_size`.
+    pub bytes: u64,
+    /// Modification time, unix seconds.
+    pub mtime_unix: i64,
+}
+
+/// Success payload for `fs_recent`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsRecentData {
+    /// The session start time the walk compared against, unix seconds.
+    pub since_unix: i64,
+    /// At most 500 files, newest first (ties by path, bytewise).
+    pub entries: Vec<FsRecentEntry>,
+    /// True iff more files matched than were returned, or the scan cap hit.
+    pub truncated: bool,
+    /// Entries left out by the hard denies (dotenv, key material, git
+    /// objects) or because their name cannot be represented.
     pub skipped: u32,
 }
 

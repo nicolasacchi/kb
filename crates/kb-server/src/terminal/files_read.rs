@@ -75,7 +75,9 @@ use crate::terminal::binding::is_valid_term_id;
 use crate::terminal::gate::gate_read;
 use crate::terminal::runner_client::{FsGetReply, RunnerError, UnixRunner};
 use crate::terminal::upload::{CHUNK_MAX_BYTES, FILE_MAX_BYTES};
-use crate::terminal::wire::{BrowseRootLabel, RunnerReply, RunnerRequest, TermLsAnswer};
+use crate::terminal::wire::{
+    BrowseRootLabel, RunnerReply, RunnerRequest, TermLsAnswer, TermRecentAnswer,
+};
 
 /// `urn:kb:errors:terminal-not-a-file` — the path names something that is
 /// not a regular file (or, for a listing, not a directory): a symlink,
@@ -105,6 +107,8 @@ pub(crate) const DOWNLOAD_NAME_MAX_BYTES: usize = 120;
 pub struct PathQuery {
     path: Option<String>,
     root: Option<String>,
+    // FILERECENT: `recent=1` switches `ls` to the agent-written-files walk.
+    recent: Option<String>,
 }
 
 /// Validate the request-shaped parts shared by both routes. Nothing here
@@ -257,10 +261,23 @@ pub async fn ls(
     if !is_valid_term_id(&id) {
         return bad_request("invalid terminal id");
     }
+    let recent = query.as_ref().ok().and_then(|q| q.0.recent.clone());
     let (root, path) = match parse_query(query, false) {
         Ok(v) => v,
         Err(e) => return e,
     };
+    if let Some(flag) = recent {
+        // FILERECENT: the walk's root is always the launch cwd, so it takes
+        // no path and no other root; anything else is a 400 and the runner
+        // is never dialled.
+        if flag != "1" {
+            return bad_request("recent must be `1`");
+        }
+        if !path.is_empty() || root != "cwd" {
+            return bad_request("recent takes no path or root");
+        }
+        return recent_answer(&state, id).await;
+    }
     let roots = match roots_for(&state, &root).await {
         Ok(r) => r,
         Err(e) => return e,
@@ -282,6 +299,35 @@ pub async fn ls(
                 answer.browse_roots = (!roots.labels.is_empty()).then_some(roots.labels);
                 no_store(axum::Json(answer).into_response())
             }
+            Err(_) => runner_bad_reply(),
+        },
+    }
+}
+
+/// What an old runner's `bad-request` says to the `fs_recent` op (serde's
+/// unknown-variant wording for the op name).
+const OLD_RUNNER_UNKNOWN_RECENT: &str = "unknown variant `fs_recent`";
+
+/// True iff a runner `bad-request` is the old-runner unknown-op answer.
+fn is_unknown_recent_op(code: &str, message: &str) -> bool {
+    code == "bad-request" && message.contains(OLD_RUNNER_UNKNOWN_RECENT)
+}
+
+/// `GET /api/terms/{id}/ls?recent=1`: ask the runner for the files written
+/// in the launch working directory since the session started.
+async fn recent_answer(state: &Arc<KbHandles>, id: String) -> Response<Body> {
+    let runner = runner_for(state).await;
+    match runner.call(&RunnerRequest::FsRecent { id }).await {
+        Err(e) => failure(e),
+        Ok(RunnerReply::Err { code, message }) => {
+            if is_unknown_recent_op(&code, &message) {
+                runner_too_old()
+            } else {
+                runner_err(&code, &message)
+            }
+        }
+        Ok(RunnerReply::Ok { data }) => match serde_json::from_value::<TermRecentAnswer>(data) {
+            Ok(answer) => no_store(axum::Json(answer).into_response()),
             Err(_) => runner_bad_reply(),
         },
     }
