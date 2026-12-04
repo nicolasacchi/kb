@@ -1,13 +1,23 @@
 // FUKEYBAR — operator quick replies: a chip row of canned messages.
 //
-// Client-only (browser localStorage, no server state). A tap hands the text to
-// the composer's own send path (`planSend`), so every guard applies: a reply
-// starting with `/` or `@` is pasted only, a blocked session pastes and holds,
-// a multi-line reply is refused without bracketed paste. Nothing here talks
-// to the terminal itself.
+// CMDKEYS: the chips are the daemon catalogue's `reply` items for the
+// terminal's harness (source of truth, shared by every device and edited in
+// Settings > Terminal commands). The browser-local list (`kb.term.quickReplies`)
+// is only the FALLBACK while the catalogue is unavailable (loading, an error,
+// no query client), and the one-shot Import in Settings moves it into the
+// overlay. The two are never merged.
+//
+// A tap hands the text to the composer's own send path (`planSend`), so every
+// guard applies: a reply starting with `/` or `@` is pasted only, a blocked
+// session pastes and holds, a multi-line reply is refused without bracketed
+// paste. Nothing here talks to the terminal itself.
 
-import { useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { useContext, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { Link, useInRouterContext } from "react-router-dom";
+import { forHarness, type Effective } from "../commands/catalog";
+import { useTermCommands } from "../commands/settings/useTermCommands";
 
 export const REPLIES_KEY = "kb.term.quickReplies";
 export const REPLIES_MAX = 6;
@@ -56,6 +66,8 @@ export interface QuickRepliesProps {
    * Null/absent: the chips render in place, above the composer.
    */
   host?: HTMLElement | null;
+  /** The terminal's harness: which catalogue replies are offered. */
+  harness: string;
 }
 
 // Buttons act on click but never take focus on press (the soft keyboard stays up).
@@ -64,7 +76,96 @@ const keepFocus = {
   onMouseDown: (e: { preventDefault(): void }) => e.preventDefault(),
 };
 
-export function QuickReplies({ onSend, disabled = false, host = null }: QuickRepliesProps) {
+interface Chip {
+  label: string;
+  text: string;
+}
+
+/**
+ * The catalogue's reply chips for `harness`, in catalogue order: `reply` items
+ * with no args and a single-line text. Null when the harness is not in the
+ * catalogue at all (the fallback applies); an empty list when every reply was
+ * hidden (the operator removed them).
+ */
+export function catalogueChips(c: Effective | undefined, harness: string): Chip[] | null {
+  if (c === undefined || !c.harnesses || !Object.prototype.hasOwnProperty.call(c.harnesses, harness)) return null;
+  const out: Chip[] = [];
+  for (const e of forHarness(c, harness)) {
+    const it = e.item;
+    if (it.kind !== "reply" || (it.args?.length ?? 0) > 0) continue;
+    const text = it.text ?? "";
+    if (text.trim() === "" || /[\r\n]/.test(text)) continue;
+    out.push({ label: it.label, text });
+  }
+  return out;
+}
+
+interface RowProps {
+  chips: Chip[];
+  edit: ReactNode;
+  onSend: (text: string) => void;
+  disabled: boolean;
+  host: HTMLElement | null;
+}
+
+function ChipRow({ chips, edit, onSend, disabled, host }: RowProps) {
+  const row = (
+    <div className="kb-drive__replies" data-testid="kb-drive-replies" role="toolbar" aria-label="Quick replies">
+      {chips.map((r, i) => (
+        <button
+          key={`${i}-${r.text}`}
+          type="button"
+          className="kb-drive__key"
+          data-testid={`kb-drive-reply-${i}`}
+          disabled={disabled}
+          {...keepFocus}
+          onClick={() => onSend(r.text)}
+        >
+          {r.label}
+        </button>
+      ))}
+      {edit}
+    </div>
+  );
+  return host ? createPortal(row, host) : row;
+}
+
+/** Catalogue mode's Edit: Settings > Terminal commands. */
+function SettingsEditLink() {
+  const routed = useInRouterContext();
+  const props = {
+    className: "kb-drive__key",
+    "data-testid": "kb-drive-replies-edit",
+    "aria-label": "Edit quick replies",
+    ...keepFocus,
+  };
+  return routed ? (
+    <Link to="/settings#terminal-commands" {...props}>
+      Edit
+    </Link>
+  ) : (
+    <a href="/settings#terminal-commands" {...props}>
+      Edit
+    </a>
+  );
+}
+
+export function QuickReplies(props: QuickRepliesProps) {
+  // Some trees (and tests) render the dock with no query client: the local list serves there.
+  const client = useContext(QueryClientContext);
+  return client === undefined ? <LocalReplies {...props} /> : <CatalogueReplies {...props} />;
+}
+
+function CatalogueReplies(props: QuickRepliesProps) {
+  const { onSend, disabled = false, host = null, harness } = props;
+  const q = useTermCommands();
+  const chips = catalogueChips(q.isError ? undefined : (q.data as unknown as Effective | undefined), harness);
+  if (chips === null) return <LocalReplies {...props} />;
+  return <ChipRow chips={chips} edit={<SettingsEditLink />} onSend={onSend} disabled={disabled} host={host} />;
+}
+
+/** The browser-local list: the fallback while the catalogue is unavailable. */
+function LocalReplies({ onSend, disabled = false, host = null }: QuickRepliesProps) {
   const [replies, setReplies] = useState<string[]>(loadReplies);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -105,35 +206,28 @@ export function QuickReplies({ onSend, disabled = false, host = null }: QuickRep
     );
   }
 
-  const chips = (
-    <div className="kb-drive__replies" data-testid="kb-drive-replies" role="toolbar" aria-label="Quick replies">
-      {replies.map((r, i) => (
-        <button
-          key={`${i}-${r}`}
-          type="button"
-          className="kb-drive__key"
-          data-testid={`kb-drive-reply-${i}`}
-          disabled={disabled}
-          {...keepFocus}
-          onClick={() => onSend(r)}
-        >
-          {r}
-        </button>
-      ))}
-      <button
-        type="button"
-        className="kb-drive__key"
-        data-testid="kb-drive-replies-edit"
-        aria-label="Edit quick replies"
-        {...keepFocus}
-        onClick={() => {
-          setDraft(replies.join("\n"));
-          setEditing(true);
-        }}
-      >
-        Edit
-      </button>
-    </div>
+  const edit = (
+    <button
+      type="button"
+      className="kb-drive__key"
+      data-testid="kb-drive-replies-edit"
+      aria-label="Edit quick replies"
+      {...keepFocus}
+      onClick={() => {
+        setDraft(replies.join("\n"));
+        setEditing(true);
+      }}
+    >
+      Edit
+    </button>
   );
-  return host ? createPortal(chips, host) : chips;
+  return (
+    <ChipRow
+      chips={replies.map((r) => ({ label: r, text: r }))}
+      edit={edit}
+      onSend={onSend}
+      disabled={disabled}
+      host={host}
+    />
+  );
 }

@@ -35,6 +35,7 @@ import {
   validateOverlay,
   type ItemOrigin,
 } from "./overlayOps";
+import { clearLocalReplies, importOverlay, importWouldChange, readLocalReplies } from "./importReplies";
 import { TERM_COMMANDS_KEY, useTermCommands } from "./useTermCommands";
 import type { CmdError } from "../schema";
 import "./TerminalCommandsSection.css";
@@ -65,6 +66,9 @@ export function TerminalCommandsSection() {
   const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(false);
   const [importText, setImportText] = useState("");
+  // CMDKEYS: the browser-local quick replies, offered once for import into the overlay.
+  const [localReplies, setLocalReplies] = useState<string[] | null>(readLocalReplies);
+  const [skipLocalImport, setSkipLocalImport] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const overlay: OverlayPut = data?.overlay ?? EMPTY_OVERLAY;
@@ -190,6 +194,16 @@ export function TerminalCommandsSection() {
     }
   };
 
+  /** ONE PUT of the local replies into the overlay; the local key goes only after the daemon accepted it. */
+  const importLocalReplies = async (): Promise<void> => {
+    if (!data || localReplies === null) return;
+    const n = localReplies.length;
+    if (!(await save(importOverlay(overlay, localReplies), data.rev))) return;
+    clearLocalReplies();
+    setLocalReplies(null);
+    setNotice(`Imported ${n} ${n === 1 ? "reply" : "replies"}`);
+  };
+
   const exportJson = (): void => {
     const text = JSON.stringify({ harnesses: overlay.harnesses, hidden: overlay.hidden }, null, 2);
     setImportText(text);
@@ -280,6 +294,20 @@ export function TerminalCommandsSection() {
         </p>
       )}
       {!draft && problemBlock}
+      {localReplies !== null && !skipLocalImport && importWouldChange(overlay, localReplies) && (
+        <div className="tcs__notice" role="status" data-testid="tcs-import-local">
+          <span>
+            This browser has {localReplies.length} quick {localReplies.length === 1 ? "reply" : "replies"} of its own.
+            Import them to share them with every device; the phone then uses the catalogue.
+          </span>{" "}
+          <button type="button" className="tcs__btn tcs__btn--primary" disabled={busy} data-testid="tcs-import-local-go" onClick={() => void importLocalReplies()}>
+            Import {localReplies.length} local {localReplies.length === 1 ? "reply" : "replies"}
+          </button>{" "}
+          <button type="button" className="tcs__btn" data-testid="tcs-import-local-skip" onClick={() => setSkipLocalImport(true)}>
+            Not now
+          </button>
+        </div>
+      )}
 
       <div className="tcs__bar" role="group" aria-label="harness">
         {EDITOR_HARNESSES.map((h) => (

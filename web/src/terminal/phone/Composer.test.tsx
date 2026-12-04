@@ -3,7 +3,13 @@
 
 import { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import { toast } from "../../lib/toast";
+import { effectiveBody } from "../commands/settings/commandsFake.testkit";
+import { EMPTY_OVERLAY } from "../commands/settings/overlayOps";
+import { TERM_COMMANDS_KEY } from "../commands/settings/useTermCommands";
+import type { OverlayPut } from "../../api/generated/OverlayPut";
 import { Composer, DRAFT_DEBOUNCE_MS, DRAFT_TTL_MS } from "./Composer";
 import type { Drive } from "./driveApi";
 import { UPLOAD_MAX_BYTES } from "../upload";
@@ -595,5 +601,87 @@ describe("FUMINPHONE: picture paste hardening", () => {
     paste(["Files"], [png(16)]);
     await settle(12);
     expect(caption()).toBe(CAPTION.pastedOnly);
+  });
+});
+
+describe("CMDKEYS: quick replies come from the catalogue", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+  const chips = (): HTMLElement[] =>
+    [...m!.host.querySelectorAll<HTMLElement>('[data-testid^="kb-drive-reply-"]')].filter((e) =>
+      /^kb-drive-reply-\d+$/.test(e.dataset.testid ?? ""),
+    );
+  const overlay: OverlayPut = {
+    harnesses: {
+      omp: {
+        groups: [
+          {
+            id: "replies",
+            label: "Quick replies",
+            items: [
+              { id: "qr-1", kind: "reply", label: "ship it", text: "ship it" },
+              { id: "qr-args", kind: "reply", label: "with args", text: "do {x}", args: [{ name: "x", hint: "x" }] },
+              { id: "qr-multi", kind: "reply", label: "multi", text: "a\nb" },
+              { id: "qr-slash", kind: "reply", label: "compact", text: "/compact" },
+            ],
+          },
+        ],
+      },
+      claude: { groups: [{ id: "replies", label: "Quick replies", items: [{ id: "qr-c", kind: "reply", label: "claude only", text: "claude only" }] }] },
+    },
+    hidden: { omp: ["reply-yes-proceed", "reply-run-tests", "reply-commit-push"] },
+  };
+  function withCatalogue(ov: OverlayPut, seed = true) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    if (seed) qc.setQueryData(TERM_COMMANDS_KEY, effectiveBody(3, ov));
+    return (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <Host drive={mkDrive()} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+  }
+
+  it("renders this harness's catalogue replies (no args, single line) and ignores a populated local key", () => {
+    localStorage.setItem("kb.term.quickReplies", JSON.stringify(["local one", "local two"]));
+    m = mount(withCatalogue(overlay));
+    expect(chips().map((c) => c.textContent)).toEqual(["continue", "ship it", "compact"]);
+  });
+
+  it("Edit is a link to Settings > Terminal commands, not the local editor", () => {
+    m = mount(withCatalogue(overlay));
+    const edit = byId(m.host, "kb-drive-replies-edit");
+    expect(edit.tagName).toBe("A");
+    expect(edit.getAttribute("href")).toBe("/settings#terminal-commands");
+    expect(maybeById(m.host, "kb-drive-replies-editor")).toBeNull();
+  });
+
+  it("a tap still goes through planSend: a / reply is pasted only", async () => {
+    m = mount(withCatalogue(overlay));
+    const slash = chips().find((c) => c.textContent === "compact")!;
+    click(slash);
+    await settle();
+    expect(rig.urls()).toEqual(["/api/terms/abcd1234/paste"]);
+    expect(rig.calls[0].json?.text).toBe("/compact");
+    expect(rig.calls[0].json?.enter).toBeUndefined();
+    expect(byId(m.host, "kb-drive-caption").textContent).toBe(CAPTION.pastedOnly);
+  });
+
+  it("while the catalogue has no data the local list serves, with the old editor", () => {
+    localStorage.setItem("kb.term.quickReplies", JSON.stringify(["local one"]));
+    // No seeded data and a query client whose fetch is the rig's empty `{}` answer: no usable catalogue yet.
+    m = mount(withCatalogue(EMPTY_OVERLAY, false));
+    expect(chips().map((c) => c.textContent)).toEqual(["local one"]);
+    expect(byId(m.host, "kb-drive-replies-edit").tagName).toBe("BUTTON");
+  });
+
+  it("a failing catalogue fetch falls back to the local list", async () => {
+    localStorage.setItem("kb.term.quickReplies", JSON.stringify(["local one"]));
+    rig.reply(500, { type: "about:blank", title: "boom" });
+    m = mount(withCatalogue(EMPTY_OVERLAY, false));
+    await settle(12);
+    expect(chips().map((c) => c.textContent)).toEqual(["local one"]);
   });
 });
