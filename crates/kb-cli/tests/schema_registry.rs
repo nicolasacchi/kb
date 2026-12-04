@@ -542,6 +542,10 @@ fn sibling_hello_from_kb_identity_validates() {
         schema_epoch: kb_core::storage::sqlite::schema_epoch(),
         terminal_admitted: false,
         state_instance: Some("0123456789abcdef0123456789abcdef".into()),
+        terminal: kb_server::routes::identity::TerminalIdentity {
+            enabled: false,
+            files: None,
+        },
     };
     let v = serde_json::to_value(&body).unwrap();
     let dir = tempfile::tempdir().unwrap();

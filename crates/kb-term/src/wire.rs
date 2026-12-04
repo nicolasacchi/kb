@@ -912,6 +912,57 @@ pub enum Request {
     },
 }
 
+/// Every runner RPC op name (the snake_case serde tags of [`Request`]), in
+/// declaration order. `kb-termd --ops` prints exactly this list so a doctor can
+/// ask a runner what it answers without calling its socket. A test derives the
+/// real names from serde and fails when a variant is added without updating
+/// this list, so adding an op means adding it here.
+pub const RUNNER_OPS: &[&str] = &[
+    "list",
+    "launch",
+    "kill",
+    "resize",
+    "ping",
+    "paste",
+    "enter",
+    "keys",
+    "history",
+    "read",
+    "take_size",
+    "release_size",
+    "grid",
+    "viewer_open",
+    "viewer_close",
+    "media",
+    "upload",
+    "upload_begin",
+    "upload_append",
+    "upload_commit",
+    "upload_abort",
+    "fs_ls",
+    "fs_get",
+    "fs_diff",
+    "fs_recent",
+    "typed",
+    "stream",
+];
+
+/// The runner ops the Files tab's Changes and Recent views need beyond the
+/// base set. `kb doctor --hooks` checks that a local runner lists both; the
+/// kb CLI has no kb-term dependency, so its copy of this array is pinned by a
+/// text test below.
+pub const FILES_TIER_OPS: [&str; 2] = ["fs_diff", "fs_recent"];
+
+/// The `--ops` listing: one op per line.
+pub fn ops_listing() -> String {
+    let mut out = String::new();
+    for op in RUNNER_OPS {
+        out.push_str(op);
+        out.push('\n');
+    }
+    out
+}
+
 /// Key input for the `keys` RPC (kind-tagged; unknown fields rejected).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
@@ -1238,5 +1289,70 @@ mod handoff_wire_tests {
     fn launch_still_rejects_unknown_fields() {
         let bad = r#"{"op":"launch","harness":"claude","argv":null,"resume_sid":null,"cwd":"/w","handoff":"x"}"#;
         assert!(serde_json::from_str::<Request>(bad).is_err());
+    }
+}
+
+#[cfg(test)]
+mod runner_ops_tests {
+    use super::*;
+
+    /// The op names serde itself accepts for [`Request`], read off the
+    /// unknown-variant error ("expected one of `a`, `b`, ...").
+    fn ops_from_serde() -> Vec<String> {
+        let err = serde_json::from_str::<Request>(r#"{"op":"zz_not_an_op"}"#)
+            .unwrap_err()
+            .to_string();
+        let tail = err
+            .split("expected one of")
+            .nth(1)
+            .unwrap_or_else(|| panic!("no `expected one of` list in: {err}"));
+        let list = tail.split(" at line").next().unwrap_or(tail);
+        list.split('`')
+            .enumerate()
+            .filter(|(i, _)| i % 2 == 1)
+            .map(|(_, s)| s.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn runner_ops_lists_every_request_variant() {
+        let mut real = ops_from_serde();
+        real.sort();
+        let mut listed: Vec<String> = RUNNER_OPS.iter().map(|s| s.to_string()).collect();
+        listed.sort();
+        assert_eq!(
+            listed, real,
+            "RUNNER_OPS must list exactly the Request ops: update it when a variant is added"
+        );
+    }
+
+    #[test]
+    fn files_tier_ops_are_runner_ops() {
+        for op in FILES_TIER_OPS {
+            assert!(RUNNER_OPS.contains(&op), "{op} is not a runner op");
+        }
+    }
+
+    #[test]
+    fn ops_listing_is_one_op_per_line() {
+        let out = ops_listing();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines, RUNNER_OPS);
+        assert!(out.ends_with('\n'));
+    }
+
+    /// kb-cli carries no kb-term dependency, so its doctor keeps its own copy
+    /// of the Files-tier op names; pin the copy by text.
+    #[test]
+    fn kb_cli_doctor_copy_of_files_tier_ops_matches() {
+        let src = include_str!("../../kb-cli/src/commands/doctor/term_files.rs");
+        let expect = format!(
+            "const FILES_TIER_OPS: [&str; 2] = [{:?}, {:?}];",
+            FILES_TIER_OPS[0], FILES_TIER_OPS[1]
+        );
+        assert!(
+            src.contains(&expect),
+            "kb-cli doctor/term_files.rs must contain `{expect}`"
+        );
     }
 }

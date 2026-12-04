@@ -141,6 +141,9 @@ struct Cli {
     /// Enter gate: max wait (ms).
     #[arg(long, default_value_t = 5000)]
     enter_max_wait_ms: u64,
+    /// Print the runner RPC ops this binary answers, one per line, and exit.
+    #[arg(long)]
+    ops: bool,
 }
 
 fn home() -> String {
@@ -163,6 +166,12 @@ impl RunnerConfig {
     pub fn from_cli(version: &'static str) -> Self {
         let matches = Cli::command().version(version).get_matches();
         let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+        if cli.ops {
+            // Before any socket, tmux or config work: `kb doctor --hooks` runs this
+            // to learn what the runner answers without touching runner.sock.
+            print!("{}", crate::wire::ops_listing());
+            std::process::exit(0);
+        }
         Self::from_cli_parts(cli)
     }
 
@@ -244,6 +253,14 @@ pub fn parse_cell_px(s: &str) -> Option<(u16, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ops_flag_parses_without_any_other_argument() {
+        let cli = Cli::try_parse_from(["kb-termd", "--ops"]).expect("--ops parses alone");
+        assert!(cli.ops);
+        let plain = Cli::try_parse_from(["kb-termd"]).expect("bare parse");
+        assert!(!plain.ops, "--ops is opt-in");
+    }
 
     #[test]
     fn conf_is_versioned_and_has_every_documented_option() {

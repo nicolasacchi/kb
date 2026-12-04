@@ -41,11 +41,19 @@
 //! whether the claude `statusLine` tee wrapper and the omp extension are
 //! installed and current on this host. It never writes a file; a harness that
 //! is not installed is a SKIP.
+//!
+//! The terminal Files tier group (`term-enabled`, `term-files-kb`,
+//! `term-runner`; child module `term_files`) reads `[terminal]` /
+//! `[terminal.files]` from `GET /api/identity` + `GET /api/kbs` and asks the
+//! local `kb-termd` binary (`--ops`, never its socket) whether it answers
+//! `fs_diff` and `fs_recent`. It calls no terminal route (token callers are
+//! refused there by design); an absent runner is a SKIP.
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 mod term;
+mod term_files;
 
 // ============================================================ status/render
 
@@ -2344,6 +2352,10 @@ struct DaemonStamp {
     /// (it could not persist one) both read as "not verified".
     #[serde(default)]
     state_instance: Option<String>,
+    /// The `[terminal]` block (`GET /api/identity` `terminal`: names and flags
+    /// only). Absent on a daemon from before the field (TERMDOC).
+    #[serde(default)]
+    terminal: Option<term_files::TerminalLite>,
 }
 
 async fn fetch_identity(client: &reqwest::Client, base: &str) -> Result<DaemonStamp> {
@@ -2785,6 +2797,23 @@ pub async fn hooks(
         },
     };
     checks.extend(term::status_lane_checks(&lane_env, &lane_live));
+
+    // k) terminal Files tier: what the daemon reports for [terminal] /
+    // [terminal.files] (identity + kbs, both already read above) and whether
+    // the local runner answers fs_diff + fs_recent. Calls no terminal route.
+    let term_probe = match &identity {
+        Err(_) => term_files::TerminalProbe::Unreachable,
+        Ok(s) => match &s.terminal {
+            Some(t) => term_files::TerminalProbe::Reported(t.clone()),
+            None => term_files::TerminalProbe::Predates,
+        },
+    };
+    let runner_probe = term_files::probe_runner(std::env::var_os("PATH"));
+    checks.extend(term_files::files_tier_checks(
+        &term_probe,
+        configured.as_deref(),
+        &runner_probe,
+    ));
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&to_json(&checks))?);

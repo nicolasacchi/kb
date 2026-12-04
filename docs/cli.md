@@ -154,7 +154,28 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     dangling symlink). An unreachable,
                                     refusing or malformed daemon
                                     answer SKIPs the samples rows and
-                                    names which it was. Links: session marker files, the git
+                                    names which it was. Three terminal
+                                    Files tier rows follow, read-only and
+                                    free of any terminal route (those
+                                    refuse token callers by design; no
+                                    verb is added): `term-enabled` (the
+                                    daemon's `[terminal] enabled`, read
+                                    from the `terminal` block of `GET
+                                    /api/identity`: names and flags only),
+                                    `term-files-kb` (`[terminal.files]
+                                    kb` is a loaded kb in `GET
+                                    /api/kbs`; WARN when it is not) and
+                                    `term-runner` (the `kb-termd` on
+                                    `PATH` lists `fs_diff` and `fs_recent`
+                                    in `kb-termd --ops`, spawned with a
+                                    scrubbed environment and a 3 s
+                                    deadline, never its socket; WARN when
+                                    too old for Recent/Changes, with an
+                                    install fix). A disabled terminal, an
+                                    unset files corpus, an unreachable
+                                    daemon or no runner on this host is
+                                    a SKIP, never a WARN, so `--strict`
+                                    ignores it. Links: session marker files, the git
                                     Kb-Session trailer hook, the
                                     memory_recalls ledger, the provenance
                                     lint (orphaned origin sessions +

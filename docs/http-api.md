@@ -53,6 +53,12 @@ GET  /api/identity                          daemon name + version + kbs, plus
                                             handshakes here before its first
                                             call and fails closed on a mismatch;
                                             /healthz stays pure liveness.
+                                            `terminal` is `{enabled, files}`
+                                            (`files` is `null` or `{kb,
+                                            federated}`): the `[terminal]` /
+                                            `[terminal.files]` names and flags
+                                            only, never a path or a count;
+                                            `kb doctor --hooks` reads it.
 GET  /api/users                             v0.34 — configured ∪ observed users
                                             {name,display,configured,observed}
 GET  /api/kbs[?counts=false]                list configured kbs. Default: with
