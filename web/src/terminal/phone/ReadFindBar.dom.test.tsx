@@ -74,7 +74,8 @@ describe("ReadFindBar", () => {
     open();
     expect(screen.getByTestId("kb-term-read-findbar")).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByTestId("kb-term-read-find-input"));
-    expect(document.getSelection()?.rangeCount).toBe(0);
+    // Focusing the field may leave a collapsed caret range in jsdom: what matters is that no text is selected.
+    expect(selected()).toBe("");
   });
 
   it("counts matches over the rendered text, never counting the [image] placeholder line", () => {
