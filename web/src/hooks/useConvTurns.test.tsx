@@ -115,7 +115,7 @@ describe("useConvTurns", () => {
     });
     const tail = srv.calls.filter((c) => spec(c) === String(WINDOW_TURNS));
     expect(tail).toHaveLength(2);
-    expect(result.current.total).toBe(52);
+    await waitFor(() => expect(result.current.total).toBe(52));
   });
 
   it("a 404 on first load yields an empty value, not an error", async () => {
@@ -140,7 +140,7 @@ describe("useConvTurns", () => {
       await result.current.loadAll({ onProgress });
     });
     expect(srv.calls.filter((c) => spec(c) === "all")).toHaveLength(1);
-    expect(result.current.loadedFrom).toBe(0);
+    await waitFor(() => expect(result.current.loadedFrom).toBe(0));
     expect(result.current.turnsByOrdinal.size).toBe(150);
     expect(onProgress).toHaveBeenCalled();
   });
@@ -161,7 +161,7 @@ describe("useConvTurns", () => {
     expect(ranges.sort()).toEqual(["0..39", "120..159", "40..79", "80..119"].sort());
     expect(srv.maxInFlight).toBe(2);
     expect(onProgress).toHaveBeenLastCalledWith(4, 4);
-    expect(result.current.loadedFrom).toBe(0);
+    await waitFor(() => expect(result.current.loadedFrom).toBe(0));
     expect(result.current.turnsByOrdinal.size).toBe(200);
   });
 
@@ -213,7 +213,7 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
     expect(rangeCalls(srv.calls).map(spec)).toEqual(["320..359", "280..319", "240..279", "200..239", "160..199"]);
     expect(rangeCalls(srv.calls)).toHaveLength(OLDER_MAX_REQUESTS);
     // 5 windows x 4 visible each = exactly the 20 gained.
-    expect(result.current.visibleCount).toBe(24);
+    await waitFor(() => expect(result.current.visibleCount).toBe(24));
     expect(result.current.loadedFrom).toBe(160);
     // Contiguous: a single window.
     expect(result.current.value?.windows).toHaveLength(1);
@@ -229,7 +229,7 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
       await result.current.loadOlder();
     });
     expect(rangeCalls(srv.calls)).toHaveLength(1);
-    expect(result.current.loadedFrom).toBe(320);
+    await waitFor(() => expect(result.current.loadedFrom).toBe(320));
   });
 
   it("stops at the start of the session without exceeding what exists", async () => {
@@ -242,7 +242,7 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
       await result.current.loadOlder();
     });
     expect(rangeCalls(srv.calls).map(spec)).toEqual(["20..59", "0..19"]);
-    expect(result.current.loadedFrom).toBe(0);
+    await waitFor(() => expect(result.current.loadedFrom).toBe(0));
     await act(async () => {
       await result.current.loadOlder();
     });
@@ -262,7 +262,7 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
       await result.current.loadOlder();
     });
     expect(rangeCalls(srv.calls).map(spec)[0]).toBe("80..119");
-    expect(result.current.loadedFrom).toBeLessThanOrEqual(80);
+    await waitFor(() => expect(result.current.loadedFrom).toBeLessThanOrEqual(80));
   });
 
   it("an in-flight refetch does not drop windows a chain committed", async () => {
@@ -280,7 +280,7 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
       await Promise.all([older, refetch]);
     });
     await waitFor(() => expect(val(qc)?.captureGen).toBe("g2"));
-    expect(result.current.turnsByOrdinal.has(300)).toBe(true);
-    expect(result.current.loadedFrom).toBeLessThanOrEqual(220);
+    await waitFor(() => expect(result.current.turnsByOrdinal.has(300)).toBe(true));
+    await waitFor(() => expect(result.current.loadedFrom).toBeLessThanOrEqual(220));
   });
 });
