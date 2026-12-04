@@ -8,7 +8,8 @@ const toastInfo = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: toastOk, info: toastInfo } }));
 
 import { MemoryRow } from "./MemoryRow";
-import { useFlagStore } from "./flagStore";
+import { resetFlagStore, useFlagStore } from "./flagStore";
+import { TermRailContext, type TermRailContextValue } from "../context";
 
 const EVIL = "<img src=x onerror=alert(1)>";
 const json = (body: unknown, status = 200) =>
@@ -33,6 +34,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetFlagStore();
   vi.unstubAllGlobals();
   toastErr.mockReset();
   toastOk.mockReset();
@@ -150,6 +152,53 @@ describe("MemoryRow Flag", () => {
     await waitFor(() => expect(screen.getAllByTestId("kn-flagged")).toHaveLength(2));
     rerender(<Two flip={true} />);
     expect(screen.getAllByTestId("kn-flagged")).toHaveLength(2);
+  });
+
+  it("KNOWMIN: the flagged chip survives unmounting the whole tab (a rail tab switch), per terminal", async () => {
+    function Tab() {
+      const flags = useFlagStore();
+      return (
+        <ul>
+          <MemoryRow row={row()} flags={flags} />
+        </ul>
+      );
+    }
+    const first = render(<Tab />);
+    fireEvent.click(screen.getByTestId("kn-flag"));
+    fireEvent.change(reason(), { target: { value: "stale" } });
+    fireEvent.click(submit());
+    await waitFor(() => expect(screen.getByTestId("kn-flagged").textContent).toBe("Flagged"));
+    first.unmount();
+    render(<Tab />);
+    expect(screen.getByTestId("kn-flagged").textContent).toBe("Flagged");
+    expect(flagPosts()).toHaveLength(1);
+  });
+
+  it("KNOWMIN: flags are isolated per terminal id", async () => {
+    const mk = (termId: string) => {
+      function Tab() {
+        const flags = useFlagStore();
+        return (
+          <ul>
+            <MemoryRow row={row()} flags={flags} />
+          </ul>
+        );
+      }
+      return (
+        <TermRailContext.Provider value={{ termId, harness: "claude", sid: "s" } as TermRailContextValue}>
+          <Tab />
+        </TermRailContext.Provider>
+      );
+    };
+    const a = render(mk("tA"));
+    fireEvent.click(screen.getByTestId("kn-flag"));
+    fireEvent.change(reason(), { target: { value: "stale" } });
+    fireEvent.click(submit());
+    await waitFor(() => expect(screen.getByTestId("kn-flagged")).toBeTruthy());
+    a.unmount();
+    render(mk("tB"));
+    expect(screen.queryByTestId("kn-flagged")).toBeNull();
+    expect(screen.getByTestId("kn-flag")).toBeTruthy();
   });
 
   it("a row with no kb or id gets no Flag", () => {

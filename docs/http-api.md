@@ -3808,6 +3808,26 @@ POST   /capture                             the Web Share Target action
                                             `route_layer` — invariant #4's
                                             fail-closed guarantee still
                                             applies on a public bind.
+                                            A batch with ANY file the kb
+                                            cannot index (an image, a pdf)
+                                            is a FILE share instead: no
+                                            capture write; with the terminal
+                                            tier on, `[terminal.files]` set
+                                            and an admitted caller (exact
+                                            present Origin, no token caller,
+                                            no intent header: a navigation
+                                            cannot send one) each file is
+                                            kept in the files corpus (32 MiB
+                                            per file, `index=false`), and the
+                                            answer is `303` to
+                                            `/send-file?shared=ok&n=<count>
+                                            &k=<artifact id>...`; otherwise
+                                            nothing is written and the `303`
+                                            is `/send-file?shared=refused&
+                                            reason=not-admitted|
+                                            not-configured|too-large|quota|
+                                            failed`. Only ids and codes ride
+                                            the URL.
 POST   /api/kb/{kb}/desk                    ephemeral LLM↔human handoff.
                                             Multipart: name (required stable
                                             slug) + one file (or `text`) +
