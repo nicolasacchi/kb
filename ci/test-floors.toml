@@ -11,31 +11,31 @@
 # raising it is a one-line PR.
 #
 [e2e]
-executed = 828 # kbt2 SHAREFILE: witness 834 executed, floor 6 under (was 816)
+executed = 858 # kbt2 FLOORS4: witness 864 executed, floor 6 under (was 828)
 
 [code-e2e]
 executed = 315
 
 [nextest]
-executed = 6158 # kbt2 SHAREFILE: witness 6164 executed, floor 6 under (was 6132)
+executed = 6241 # kbt2 FLOORS4: witness 6247 executed, floor 6 under (was 6158)
 
 [web-vitest]
-executed = 4920 # kbt2 FILELINK: witness 4926 executed, floor 6 under (was 4812)
+executed = 5277 # kbt2 FLOORS4: witness 5283 executed, floor 6 under (was 4920)
 
 [web-code-vitest]
-executed = 3570
+executed = 3575 # kbt2 FLOORS4: witness 3581 executed, floor 6 under (was 3570)
 
 # kb-code-server + kb-code-cli + kb-lip under nextest (the code-test lane).
 # Seeded from PR #228's first run: 3918 executed (3920 run, 2 then-missing
 # goldens failing), floor a few percent under. Raised to the witness-suggested
 # value of main run 44324512951 (4172 executed).
 [code-nextest]
-executed = 4165
+executed = 4166 # kbt2 FLOORS4: witness 4172 executed, floor 6 under (was 4165)
 
 # kb-term (T2): bun placeholder tests and the tmux 3.7c smoke cases. Later
 # units raise these in the PR that adds tests; never lower without a reason.
 [term-tap]
-executed = 340
+executed = 347 # kbt2 FLOORS4: witness 353 executed, floor 6 under (was 340)
 
 # The term-int floor is witnessed only from the term-int lane, where
 # KB_REQUIRE_TMUX=1 makes the tmux-absent early-return impossible (it panics
@@ -44,7 +44,7 @@ executed = 340
 # <skipped/> handling needs witness.py (T2-owned) and is an orchestrator
 # follow-up, not required for lane correctness.
 [term-int]
-executed = 30
+executed = 40 # kbt2 FLOORS4: witness 46 executed, floor 6 under (was 30)
 
 
 # T25 - the real-stack terminal end-to-end lane (tests/e2e/spa-terminal-stack.spec.ts,
