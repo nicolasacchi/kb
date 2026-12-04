@@ -88,17 +88,39 @@ describe("upload", () => {
     expect(within(screen.getByTestId("files-upload-list")).getAllByTestId("files-runner-path").map((n) => n.textContent)).toEqual(["/run/up/a.pdf", "/run/up/b.json"]);
   });
 
-  it("sends index=1 only when the box is ticked, and the box starts off", async () => {
+  it("uploads start with the index box ticked (index=1) and unticking drops it", async () => {
     const urls: string[] = [];
     setUploadTransport(async (req) => (urls.push(req.url), ok(answer("a.pdf"))));
     mount();
-    expect((screen.getByTestId("files-index") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByTestId("files-index") as HTMLInputElement).checked).toBe(true);
     expect(screen.getByText(/unscrubbed/)).toBeTruthy();
     await pick(file("a.pdf"));
     fireEvent.click(screen.getByTestId("files-index"));
     await pick(file("b.pdf"));
-    expect(urls[0]).not.toContain("index=1");
-    expect(urls[1]).toContain("index=1");
+    expect(urls[0]).toContain("index=1");
+    expect(urls[1]).not.toContain("index=1");
+  });
+
+  it("a drop on the rail follows the index box, ticked or not", async () => {
+    const urls: string[] = [];
+    setUploadTransport(async (req) => (urls.push(req.url), ok(answer("a.pdf"))));
+    mount();
+    const drop = async (): Promise<void> => {
+      await act(async () => {
+        fireEvent.drop(screen.getByTestId("files-rail"), { dataTransfer: { types: ["Files"], files: [file("d.pdf")] } });
+      });
+      await flush();
+    };
+    await drop();
+    fireEvent.click(screen.getByTestId("files-index"));
+    await drop();
+    expect(urls[0]).toContain("index=1");
+    expect(urls[1]).not.toContain("index=1");
+  });
+
+  it("the Keep index box still starts unchecked on an empty localStorage", async () => {
+    mount();
+    expect((screen.getByTestId("files-keep-index") as HTMLInputElement).checked).toBe(false);
   });
 
   it("cancelling the in-flight file aborts it, shows cancelled, and the next file still goes", async () => {

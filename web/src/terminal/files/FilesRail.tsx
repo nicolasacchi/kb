@@ -33,6 +33,7 @@ import { keepAnswerProblem, keepFile, keepMessage, keepRefusal } from "./keepApi
 import { KEPT_KEY, readKeepIndexPref, writeKeepIndexPref } from "./keptApi";
 import { KeptSection } from "./KeptSection";
 import { DownloadKept, errText, fmtBytes, fmtTime, PasteButton } from "./railShared";
+import { PicturesSection } from "./PicturesSection";
 import { useRecent } from "./recentStore";
 import { RootSwitcher, rootLabel } from "./RootSwitcher";
 import { cancelUpload, clearUploads, enqueueFiles, useUploadQueue } from "./uploadRunner";
@@ -133,7 +134,7 @@ function QueueRow({ termId, item }: { termId: string; item: QueueItem }): ReactE
 function UploadSection({ termId }: { termId: string }): ReactElement {
   const qc = useQueryClient();
   const q = useUploadQueue(termId);
-  const [index, setIndex] = useState(false);
+  const [index, setIndex] = useState(true);
   const input = useRef<HTMLInputElement | null>(null);
   const idxId = useId();
   const finished = q.items.some((i) => i.status === "done" || i.status === "error" || i.status === "cancelled");
@@ -168,7 +169,7 @@ function UploadSection({ termId }: { termId: string }): ReactElement {
         <input id={idxId} type="checkbox" checked={index} data-testid="files-index" onChange={(e) => setIndex(e.target.checked)} />
         Index content in kb
       </label>
-      <p className="kb-filesrail__hint">Session files may contain unscrubbed content. Leave this off unless you want the text searchable in kb.</p>
+      <p className="kb-filesrail__hint">Text-like uploads are indexed so they are searchable in kb, unless you untick this. Session files may contain unscrubbed content.</p>
       <p className="kb-filesrail__hint">On a phone the chooser decides the sources (camera, gallery or files). On a desktop you can also drop files anywhere on this tab. Up to 32 MiB each.</p>
       {q.items.length > 0 ? (
         <ul className="kb-filesrail__list" data-testid="files-upload-list">
@@ -478,6 +479,7 @@ export function FilesRail(): ReactElement {
     >
       <UploadSection termId={termId} />
       <KeptSection termId={termId} />
+      <PicturesSection />
       <BrowseSection termId={termId} />
       <RecentSection termId={termId} />
     </div>
@@ -486,5 +488,5 @@ export function FilesRail(): ReactElement {
 
 /** The "Index content in kb" tickbox is read from the DOM at drop time (one source of truth). */
 function readIndex(root: Element): boolean {
-  return root.querySelector<HTMLInputElement>('[data-testid="files-index"]')?.checked ?? false;
+  return root.querySelector<HTMLInputElement>('[data-testid="files-index"]')?.checked ?? true;
 }
