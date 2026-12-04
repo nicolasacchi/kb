@@ -2,6 +2,7 @@
 
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { TermRestartContext, type TermRestartContextValue } from "./TermRestartContext";
 import { TermStateOverlay, announceText, overlayKind, type TermStateOverlayProps } from "./TermStateOverlay";
 
 const base: TermStateOverlayProps = {
@@ -80,5 +81,41 @@ describe("TermStateOverlay", () => {
     expect(announceText("reconnecting", false, null, null)).toBe("Reconnecting");
     expect(announceText("ended", false, 1, null)).toBe("Session ended, exited (code 1)");
     expect(announceText("blocked", false, null, "nope")).toBe("Blocked, nope");
+  });
+});
+
+describe("TermStateOverlay Restart (TIDY2)", () => {
+  const withRestart = (over: Partial<TermStateOverlayProps>, v: TermRestartContextValue): string =>
+    renderToString(
+      <TermRestartContext.Provider value={v}>
+        <TermStateOverlay {...base} {...over} />
+      </TermRestartContext.Provider>,
+    );
+  const ok: TermRestartContextValue = { run: () => {}, busy: false, why: null };
+
+  it("ended with a provider shows Restart and Back to terminals", () => {
+    const out = withRestart({ phase: "ended", exitCode: 3 }, ok);
+    expect(out).toContain('data-testid="kb-term-overlay-restart"');
+    expect(out).toContain("Restart");
+    expect(out).toContain('data-testid="kb-term-overlay-action"');
+    expect(out).toContain("Back to terminals");
+    expect(out).not.toContain("disabled");
+  });
+
+  it("without a provider there is no Restart", () => {
+    expect(html({ phase: "ended" })).not.toContain("kb-term-overlay-restart");
+  });
+
+  it("a reason disables Restart and becomes its title; busy disables it too", () => {
+    const why = withRestart({ phase: "ended" }, { ...ok, why: "this terminal never bound a session to resume" });
+    expect(why).toMatch(/<button[^>]*disabled[^>]*data-testid="kb-term-overlay-restart"|<button[^>]*data-testid="kb-term-overlay-restart"[^>]*disabled/);
+    expect(why).toContain('title="this terminal never bound a session to resume"');
+    expect(withRestart({ phase: "ended" }, { ...ok, busy: true })).toContain("disabled");
+  });
+
+  it("reconnecting, expired and blocked never show Restart", () => {
+    for (const phase of ["reconnecting", "expired", "blocked", "connecting"]) {
+      expect(withRestart({ phase, firstConnect: phase === "connecting", blockedReason: "x" }, ok)).not.toContain("kb-term-overlay-restart");
+    }
   });
 });

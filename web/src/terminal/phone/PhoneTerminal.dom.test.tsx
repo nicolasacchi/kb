@@ -2,14 +2,22 @@
 // T17 — the phone view never resizes the grid, never sends a byte, never
 // raises the soft keyboard and never owns the terminal's lifetime.
 
-import { act, createElement, useState } from "react";
+import { act, createElement, useState, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PhoneTerminal, type PhoneMode, type PhoneTerm } from "./PhoneTerminal";
+import { DriveDock } from "./DriveDock";
 import { KeyBar } from "./KeyBar";
-import { setPhoneDirectPref } from "./phoneDirectPref";
+import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPref";
 import { useDirectInput, type DirectInput } from "./directInput";
 import { byId, maybeById, mkDrive, press, rigFetch, type FetchRig } from "./driveTestkit";
+
+vi.mock("../../components/ConfirmProvider", async (orig) => ({
+  ...(await orig<typeof import("../../components/ConfirmProvider")>()),
+  useConfirm: () => async () => true,
+}));
+vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -106,7 +114,16 @@ function mount(term: PhoneTerm | null) {
   return hostRef;
 }
 
+// PHIN3: direct typing is on by default; this suite's subject is mostly the read-only / REST path,
+// so it starts from the stored opt-out. The "default on" describe clears the key itself, and
+// `?direct=1` (which clears the opt-out) or setPhoneDirectPref(true) turn it on explicitly.
+beforeEach(() => {
+  window.localStorage.setItem("kb.term.phoneDirect", "0");
+  resetPhoneDirectPrefForTest();
+});
+
 afterEach(() => {
+  resetPhoneDirectPrefForTest();
   extraProps = {};
   streamOver = {};
   act(() => root?.unmount());
@@ -472,7 +489,7 @@ describe("PhoneTerminal", () => {
   });
 });
 
-// PHIN0 - direct typing behind the hidden pref. Off = the read-only view, no new DOM.
+// PHIN0 - direct typing pref. Opted out (stored 0) = the read-only view, no new DOM.
 describe("PHIN0 direct typing flag", () => {
   const setSearch = (s: string): void => window.history.replaceState(null, "", `/${s}`);
   afterEach(() => {
@@ -491,7 +508,6 @@ describe("PHIN0 direct typing flag", () => {
     expect(strip()).toBeNull();
     expect(f.term.options.disableStdin).toBe(true);
     expect(f.textarea.readOnly).toBe(true);
-    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBeNull();
     expect(window.localStorage.getItem("kb.term.phoneVariant")).toBeNull();
     expect(send).not.toHaveBeenCalled();
   });
@@ -524,7 +540,8 @@ describe("PHIN0 direct typing flag", () => {
     expect(f.term.options.disableStdin).toBe(true);
     expect(f.textarea.readOnly).toBe(true);
     expect(f.textarea.inputMode).toBe("none");
-    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBe("1");
+    // ?direct=1 clears the stored opt-out: default on again.
+    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBeNull();
     expect(strip()).toBeNull();
     act(() => root!.unmount());
     expect(document.querySelector("[data-kb-term-input]")).toBeNull();
@@ -826,7 +843,7 @@ describe("PHINPREF the pref flips live, without a remount", () => {
     expect(ctrl()).not.toBeNull();
     // the view was not remounted
     expect(q("[data-kb-term-viewport]")).toBe(viewport);
-    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBe("1");
+    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBeNull();
 
     press(ctrl()!);
     expect(ctrl()!.getAttribute("aria-pressed")).toBe("true");
@@ -834,7 +851,7 @@ describe("PHINPREF the pref flips live, without a remount", () => {
     act(() => setPhoneDirectPref(false));
     expect(proxy()).toBeNull();
     expect(ctrl()).toBeNull();
-    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBeNull();
+    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBe("0");
 
     // the latch did not survive the flip
     act(() => setPhoneDirectPref(true));
@@ -873,5 +890,81 @@ describe("PHINPREF the pref flips live, without a remount", () => {
     for (let i = 0; i < 4; i += 1) await act(async () => Promise.resolve());
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys"]);
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+// PHIN3 - direct typing is the default: no stored value means the proxy is mounted, the inline
+// composer is not, and the stored opt-out brings the composer back, live, without a remount.
+describe("PHIN3 direct typing by default", () => {
+  const proxy = (): HTMLElement | null => host!.querySelector("[data-kb-term-input]");
+  beforeEach(() => {
+    window.localStorage.removeItem("kb.term.phoneDirect");
+    resetPhoneDirectPrefForTest();
+    window.history.replaceState(null, "", "/");
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 4; i += 1) await act(async () => Promise.resolve());
+  };
+  const wrap = (children: ReactNode): ReactNode => createElement(QueryClientProvider, { client: new QueryClient() }, children);
+
+  it("fresh storage: the proxy is present and the dock has no inline composer", async () => {
+    rigFetch();
+    extraProps = {
+      sendInput: vi.fn(() => true),
+      renderDrive: () => wrap(createElement(DriveDock, { termId: "abcd1234", harness: "omp", viewer: null, row: undefined, measure: () => null })),
+    };
+    mount(fakeTerm(false).term);
+    await settle();
+    expect(proxy()).not.toBeNull();
+    expect(maybeById(host!, "kb-drive-composer")).toBeNull();
+    expect(maybeById(host!, "kb-drive-key-long")).not.toBeNull();
+  });
+
+  it("a stored 0: no proxy, the inline composer is back, and no Long key", async () => {
+    window.localStorage.setItem("kb.term.phoneDirect", "0");
+    rigFetch();
+    extraProps = {
+      sendInput: vi.fn(() => true),
+      renderDrive: () => wrap(createElement(DriveDock, { termId: "abcd1234", harness: "omp", viewer: null, row: undefined, measure: () => null })),
+    };
+    mount(fakeTerm(false).term);
+    await settle();
+    expect(proxy()).toBeNull();
+    expect(maybeById(host!, "kb-drive-composer")).not.toBeNull();
+    expect(maybeById(host!, "kb-drive-key-long")).toBeNull();
+  });
+
+  it("flipping the pref swaps proxy and composer live, both ways, on the same mounted tree", async () => {
+    rigFetch();
+    extraProps = {
+      sendInput: vi.fn(() => true),
+      renderDrive: () => wrap(createElement(DriveDock, { termId: "abcd1234", harness: "omp", viewer: null, row: undefined, measure: () => null })),
+    };
+    mount(fakeTerm(false).term);
+    await settle();
+    const viewport = q("[data-kb-term-viewport]");
+    expect(maybeById(host!, "kb-drive-composer")).toBeNull();
+    act(() => setPhoneDirectPref(false));
+    expect(proxy()).toBeNull();
+    expect(maybeById(host!, "kb-drive-composer")).not.toBeNull();
+    act(() => setPhoneDirectPref(true));
+    expect(proxy()).not.toBeNull();
+    expect(maybeById(host!, "kb-drive-composer")).toBeNull();
+    expect(q("[data-kb-term-viewport]")).toBe(viewport);
+  });
+
+  it("on but no sendInput (the proxy cannot run): the composer stays mounted", async () => {
+    rigFetch();
+    extraProps = {
+      renderDrive: () => wrap(createElement(DriveDock, { termId: "abcd1234", harness: "omp", viewer: null, row: undefined, measure: () => null })),
+    };
+    mount(fakeTerm(false).term);
+    await settle();
+    expect(proxy()).toBeNull();
+    expect(maybeById(host!, "kb-drive-composer")).not.toBeNull();
+    expect(maybeById(host!, "kb-drive-key-long")).toBeNull();
   });
 });

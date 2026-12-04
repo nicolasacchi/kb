@@ -13,6 +13,7 @@ import { CAPTION } from "../../phone/planSend";
 import type { Drive } from "../../phone/driveApi";
 import { termCommandsQueryOptions } from "../settings/useTermCommands";
 import { effectiveCatalogue, forHarness, type Effective, groupEntries, provenanceCaption, searchEntries, toKeystrokes, type Entry, type Keystrokes } from "../catalog";
+import { paletteChordLabel, usePaletteChord } from "./paletteChord";
 import { sendEntry, unsendable } from "./sendEntry";
 import "./palette.css";
 
@@ -76,6 +77,7 @@ export function CommandList(props: CommandListProps): ReactElement {
   const uid = useId();
   const confirm = useConfirm();
   const { catalogue, fallback } = useCatalogue();
+  const chord = usePaletteChord();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [pending, setPending] = useState<Entry | null>(null);
@@ -304,7 +306,7 @@ export function CommandList(props: CommandListProps): ReactElement {
       </div>
       <div className="kb-cmdp__foot">
         {editLink}
-        {variant === "dialog" && <span className="kb-cmdp__hint">Alt+K</span>}
+        {variant === "dialog" && chord !== "off" && <span className="kb-cmdp__hint">{paletteChordLabel(chord)}</span>}
       </div>
     </div>
   );

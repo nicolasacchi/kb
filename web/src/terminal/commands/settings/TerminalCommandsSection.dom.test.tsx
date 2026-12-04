@@ -326,3 +326,60 @@ describe("server answers", () => {
     expect((screen.getByLabelText("Label") as HTMLInputElement).value).toBe("typing");
   });
 });
+
+describe("CMDKEYS: import the browser-local quick replies", () => {
+  const KEY = "kb.term.quickReplies";
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("shows no banner without a local list, with an empty one, or one the catalogue already offers", async () => {
+    await mount();
+    expect(screen.queryByTestId("tcs-import-local")).toBeNull();
+    cleanup();
+    localStorage.setItem(KEY, "[]");
+    await mount();
+    expect(screen.queryByTestId("tcs-import-local")).toBeNull();
+    cleanup();
+    localStorage.setItem(KEY, JSON.stringify(["yes, proceed", "continue", "run the tests", "commit and push"]));
+    await mount();
+    expect(screen.queryByTestId("tcs-import-local")).toBeNull();
+  });
+
+  it("one PUT with If-Match carries qr- items for both harnesses and hides the unlisted shipped replies; success clears the key", async () => {
+    localStorage.setItem(KEY, JSON.stringify(["ship it", "continue"]));
+    await mount();
+    const banner = screen.getByTestId("tcs-import-local");
+    expect(within(banner).getByText("Import 2 local replies")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("tcs-import-local-go"));
+    await waitFor(() => expect(localStorage.getItem(KEY)).toBeNull());
+    expect(fake.puts()).toHaveLength(1);
+    expect(fake.puts()[0].ifMatch).toBe('"0"');
+    const put = lastPut();
+    for (const h of ["claude", "omp"]) {
+      const g = put.harnesses[h].groups.find((x) => x.id === "replies");
+      expect(g?.items).toEqual([expect.objectContaining({ kind: "reply", text: "ship it", label: "ship it" })]);
+      expect(String(g?.items[0].id)).toMatch(/^qr-[0-9a-f]{8}$/);
+      expect(put.hidden[h]).toEqual(["reply-commit-push", "reply-run-tests", "reply-yes-proceed"]);
+    }
+    expect(screen.getByTestId("tcs-notice").textContent).toBe("Imported 2 replies");
+    expect(screen.queryByTestId("tcs-import-local")).toBeNull();
+  });
+
+  it("a 412 keeps the local key and shows the existing changed-elsewhere banner", async () => {
+    localStorage.setItem(KEY, JSON.stringify(["ship it"]));
+    await mount();
+    fake.external({ harnesses: {}, hidden: { claude: ["clear"] } });
+    fireEvent.click(screen.getByTestId("tcs-import-local-go"));
+    expect(await screen.findByTestId("tcs-stale")).toBeTruthy();
+    expect(localStorage.getItem(KEY)).not.toBeNull();
+  });
+
+  it("Not now hides the banner for the visit and keeps the key", async () => {
+    localStorage.setItem(KEY, JSON.stringify(["ship it"]));
+    await mount();
+    fireEvent.click(screen.getByTestId("tcs-import-local-skip"));
+    expect(screen.queryByTestId("tcs-import-local")).toBeNull();
+    expect(localStorage.getItem(KEY)).not.toBeNull();
+    expect(fake.puts()).toHaveLength(0);
+  });
+});

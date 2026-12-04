@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchCountText, matchIds, missingBookmarks, searchText, shownRows, stepMatch } from "./convSearch";
+import { matchCountText, matchIds, mergeFindHits, missingBookmarks, noteMatchIds, searchText, shownRows, stepMatch } from "./convSearch";
 import { mkRow } from "./convServer.testkit";
 
 const rows = [
@@ -88,5 +88,48 @@ describe("CONV2 bookmark selector composes with the radio filter, search and Min
     const ids = [rows[0].id, "t-ffffffffffff"];
     expect(missingBookmarks(rows, ids)).toEqual(["t-ffffffffffff"]);
     expect(missingBookmarks(rows, [])).toEqual([]);
+  });
+});
+
+describe("CONV3 notes in the search", () => {
+  const notes = { [rows[2].id]: "ask about the Zebra later", [rows[0].id]: "parser rewrite note" };
+  it("a note is searched with the prompt and answer", () => {
+    expect(searchText(rows[2], false, "my note")).toBe("unrelated\nmy note");
+    expect(matchIds(rows, "zebra", false, notes)).toEqual([rows[2].id]);
+    expect(matchIds(rows, "zebra", false)).toEqual([]);
+    expect(matchIds(rows, "rewrite", false, notes)).toEqual([rows[0].id]);
+  });
+  it("Mine only still hides the answer text but keeps the notes searchable", () => {
+    const withAnswerNote = { [rows[1].id]: "second thought" };
+    expect(matchIds(rows, "documented", true, withAnswerNote)).toEqual([]);
+    expect(matchIds(rows, "second thought", true, withAnswerNote)).toEqual([rows[1].id]);
+  });
+  it("noteMatchIds matches the notes alone, held or not, and an empty query matches nothing", () => {
+    const withUnloaded = { ...notes, "t-ffffffffffff": "Zebra on an unloaded turn" };
+    expect(noteMatchIds(withUnloaded, " ZEBRA ").sort()).toEqual([rows[2].id, "t-ffffffffffff"].sort());
+    expect(noteMatchIds(withUnloaded, "")).toEqual([]);
+    expect(noteMatchIds({}, "zebra")).toEqual([]);
+  });
+  it("mergeFindHits lists the server matches then the note-only turns, ordered by ordinal, unloaded last", () => {
+    const server = [
+      { n: 3, id: rows[0].id, field: "prompt", excerpt: "Fix the Parser" },
+      { n: 12, id: rows[3].id, field: "answer", excerpt: "…parser…" },
+    ];
+    const withUnloaded = { [rows[0].id]: "parser note on a listed turn", [rows[2].id]: "parser follow-up", "t-ffffffffffff": "parser on an unloaded turn" };
+    const hits = mergeFindHits(server, withUnloaded, "parser", rows);
+    expect(hits.map((h) => [h.id, h.n, h.field])).toEqual([
+      [rows[0].id, 3, "prompt"],
+      [rows[2].id, 9, "note"],
+      [rows[3].id, 12, "answer"],
+      ["t-ffffffffffff", null, "note"],
+    ]);
+    expect(hits[1].excerpt).toBe("parser follow-up");
+  });
+  it("mergeFindHits maps an unknown server field to prompt and cuts a long note excerpt", () => {
+    const long = `parser ${"x".repeat(400)}`;
+    const hits = mergeFindHits([{ n: 3, id: rows[0].id, field: "weird", excerpt: "e" }], { [rows[1].id]: long }, "parser", rows);
+    expect(hits[0].field).toBe("prompt");
+    expect(hits[1].excerpt.length).toBe(160);
+    expect(hits[1].excerpt.endsWith("…")).toBe(true);
   });
 });

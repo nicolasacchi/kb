@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const toastErr = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: vi.fn(), info: vi.fn() } }));
@@ -9,17 +9,22 @@ const phone = vi.hoisted(() => ({ value: false }));
 vi.mock("../../../hooks/useIsMobile", () => ({ usePhonePanel: () => phone.value }));
 
 import { CommandsButton } from "./CommandsButton";
+import { resetPaletteChordForTest, setPaletteChord } from "./paletteChord";
 import { installDialogPolyfill, rigFetch, wrap, type Rig } from "./paletteTestkit";
 
 beforeAll(installDialogPolyfill);
 
 let rig: Rig;
 beforeEach(() => {
+  localStorage.clear();
+  resetPaletteChordForTest();
   phone.value = false;
   toastErr.mockReset();
   rig = rigFetch();
 });
 afterEach(() => {
+  localStorage.clear();
+  resetPaletteChordForTest();
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -296,5 +301,58 @@ describe("Alt+K", () => {
     const media = css.slice(css.indexOf("@media (pointer: coarse) and (orientation: landscape)"));
     expect(media).toContain(".kb-cmdp--sheet .kb-cmdp__desc");
     expect(media).not.toContain("kb-cmdp__prov");
+  });
+});
+
+describe("CMDKEYS: the palette chord is a browser-local pref", () => {
+  const key = (init: KeyboardEventInit): KeyboardEvent => new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+  const press = (code: string): KeyboardEvent => {
+    const ev = key({ code, altKey: true });
+    window.dispatchEvent(ev);
+    return ev;
+  };
+
+  it("Alt+J opens the palette and Alt+K no longer does; the tooltip and footer name the chord", async () => {
+    setPaletteChord("alt+j");
+    mountPage();
+    const btn = screen.getByTestId("kb-term-commands-btn");
+    expect(btn.getAttribute("aria-keyshortcuts")).toBe("Alt+J");
+    expect(btn.getAttribute("title")).toBe("Commands (Alt+J)");
+    expect(press("KeyK").defaultPrevented).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(press("KeyJ").defaultPrevented).toBe(true);
+    const dlg = await screen.findByRole("dialog");
+    expect(dlg.querySelector(".kb-cmdp__hint")?.textContent).toBe("Alt+J");
+  });
+
+  it("the default stays Alt+K with its tooltip", () => {
+    mountPage();
+    const btn = screen.getByTestId("kb-term-commands-btn");
+    expect(btn.getAttribute("aria-keyshortcuts")).toBe("Alt+K");
+    expect(btn.getAttribute("title")).toBe("Commands (Alt+K)");
+  });
+
+  it("off registers no listener at all, keeps the button, and shows no chord", async () => {
+    setPaletteChord("off");
+    const add = vi.spyOn(window, "addEventListener");
+    mountPage();
+    expect(add.mock.calls.filter(([t]) => t === "keydown")).toEqual([]);
+    const btn = screen.getByTestId("kb-term-commands-btn");
+    expect(btn.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(btn.getAttribute("title")).toBe("Commands");
+    expect(press("KeyK").defaultPrevented).toBe(false);
+    expect(press("KeyJ").defaultPrevented).toBe(false);
+    fireEvent.click(btn);
+    const dlg = await screen.findByRole("dialog");
+    expect(dlg.querySelector(".kb-cmdp__hint")).toBeNull();
+    add.mockRestore();
+  });
+
+  it("changing the pref live re-binds without a remount", () => {
+    mountPage();
+    act(() => setPaletteChord("alt+p"));
+    expect(press("KeyK").defaultPrevented).toBe(false);
+    expect(press("KeyP").defaultPrevented).toBe(true);
+    expect(screen.getByTestId("kb-term-commands-btn").getAttribute("title")).toBe("Commands (Alt+P)");
   });
 });
