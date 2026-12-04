@@ -282,7 +282,13 @@ export function deriveStats(card: SessionCard | null | undefined, row: LiveStatu
   if (typeof liveCost === "number" && Number.isFinite(liveCost)) {
     rows.push({ id: "cost", label: "Cost", value: `$${liveCost.toFixed(2)}`, source: "harness-reported, live" });
   } else if (s && typeof s.cost_usd === "number" && Number.isFinite(s.cost_usd)) {
-    rows.push({ id: "cost", label: "Cost", value: `$${s.cost_usd.toFixed(2)}`, source: "harness-reported, last capture" });
+    const at = formatReportedAt(s.cost_reported_at);
+    rows.push({
+      id: "cost",
+      label: "Cost",
+      value: `$${s.cost_usd.toFixed(2)}`,
+      source: at ? `harness-reported, as reported at ${at}` : "harness-reported, last capture",
+    });
   }
   return {
     available: rows.length > 0,
@@ -290,6 +296,13 @@ export function deriveStats(card: SessionCard | null | undefined, row: LiveStatu
     rows,
     ...(card?.capture_pending && rows.length === 0 ? { pending: true as const } : {}),
   };
+}
+
+/** Local absolute time for an ISO timestamp, or null when it does not parse. */
+function formatReportedAt(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? new Date(t).toLocaleString() : null;
 }
 
 function clamp(text: string, max: number): string {

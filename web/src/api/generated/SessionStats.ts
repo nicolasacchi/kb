@@ -37,10 +37,17 @@ usage_schema_unknown: number,
 context_tokens: number | null, 
 /**
  * STATSX4: cost the HARNESS reported (omp `harness_usage.cost.total`,
- * summed once per response). Always `None` for Claude transcripts;
- * never estimated from a price table.
+ * summed once per response, or a Claude `cost-state` record's
+ * `totalCostUSD`, latest wins). `None` when none was reported; never
+ * estimated from a price table.
  */
 cost_usd: number | null, 
+/**
+ * CLAUDECOST: timestamp of the record preceding the Claude `cost-state`
+ * record (a proxy: the record itself carries no timestamp). Set only
+ * together with a Claude `cost_usd`; `None` for omp.
+ */
+cost_reported_at: string | null, 
 /**
  * Time figures (wall, active, per-turn, operator wait). Surfaced, never
  * scored.
