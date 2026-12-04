@@ -235,6 +235,7 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, wind
                 data-testid="conv-copy-answer"
                 aria-label={`Copy full answer of turn ${row.n}`}
                 aria-disabled={copying}
+                aria-busy={copying}
                 onClick={() => void onCopyAnswer()}
               >
                 {copying ? "Copying..." : "Copy answer"}

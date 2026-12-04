@@ -224,7 +224,7 @@ describe("ConversationList Copy answer (CONVCOPY)", () => {
     fireEvent.click(btn);
     await waitFor(() => expect(btn.getAttribute("aria-busy")).toBe("true"));
     expect(btn.textContent).toBe("Copying...");
-    expect((btn as HTMLButtonElement).disabled).toBe(true);
+    expect(btn.getAttribute("aria-disabled")).toBe("true");
     release({ kind: "ok", text: "the full answer ".repeat(100) });
     await waitFor(() => expect(write).toHaveBeenCalledWith("the full answer ".repeat(100)));
     await waitFor(() => expect(btn.textContent).toBe("Copy answer"));
