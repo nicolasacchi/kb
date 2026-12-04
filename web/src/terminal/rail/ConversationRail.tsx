@@ -27,6 +27,7 @@ import { MAX_BOOKMARKS_PER_SESSION, useConvBookmarks } from "./convBookmarks";
 import { MAX_NOTES_PER_SESSION, useConvNotes } from "./convNotes";
 import { matchIds, matchCountText, mergeFindHits, missingBookmarks, shownRows, stepMatch } from "./convSearch";
 import { useConvPaging } from "./useConvPaging";
+import { makeCopyAnswer } from "./convAnswer";
 import { CONV_FILTERS, LIVE_CAPTURE_HINT, freshnessText, jumpHref, type ConvFilter } from "./conversationRows";
 import "./conversationRail.css";
 
@@ -59,6 +60,8 @@ export function ConversationRail(): ReactElement {
     () => (notes.ids.length === 0 ? bookmarks.set : new Set<string>([...bookmarks.ids, ...notes.ids])),
     [bookmarks.set, bookmarks.ids, notes.ids],
   );
+  // CONVCOPY: on-demand full answer, only for a captured binding and the sid the rows were read with.
+  const copyAnswer = useMemo(() => (bound === "captured" && sid ? makeCopyAnswer(qc, sid) : undefined), [qc, bound, sid]);
   const [pinned, setPinned] = useState<string | null>(null);
   const [now, setNow] = useState<number>(() => Date.now());
   const listRef = useRef<ConvListHandle | null>(null);
@@ -386,6 +389,7 @@ export function ConversationRail(): ReactElement {
           current={currentId}
           bookmarks={rowBookmarks}
           notes={rowNotes}
+          copyAnswer={copyAnswer}
         />
       )}
     </div>

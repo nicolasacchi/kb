@@ -560,6 +560,15 @@ async fn run_one_join_inner(
         status.set(Some(fallback::grid_status(Some(owner.as_str()))));
         grid_owned = Some(owner.clone());
     }
+    // Signals: installed BEFORE the initial take so a resize during its
+    // round trip is queued by the stream instead of dropped.
+    let mut sig_int =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+    let mut sig_term =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    let mut sig_winch =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change()).ok();
+    let mut winch_deadline: Option<tokio::time::Instant> = None;
     if !ctx.is_watch() && preset.is_none() {
         let args_id = ctx.args.id.clone();
         let viewer = ctx.viewer.clone();
@@ -576,14 +585,14 @@ async fn run_one_join_inner(
             }
         }
     }
-    // Signals.
-    let mut sig_int =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
-    let mut sig_term =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-    let mut sig_winch =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change()).ok();
-    let mut winch_deadline: Option<tokio::time::Instant> = None;
+    // A resize that lands after the initial take was sized is re-read below
+    // and handed to the debounced SIGWINCH arm.
+    if !ctx.is_watch()
+        && grid_owned.is_none()
+        && size_changed_since_take(last_taken, RawGuard::size(0))
+    {
+        winch_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(100));
+    }
     // A pending bare Esc becomes a key once idle for 20 ms.
     let mut esc_deadline: Option<tokio::time::Instant> = None;
     let mut sink: Vec<u8> = Vec::new();
@@ -1178,6 +1187,12 @@ fn clipboard_osc52(data_b64: &str) -> Option<Vec<u8>> {
     Some(format!("\x1b]52;c;{data_b64}\x07").into_bytes())
 }
 
+/// Whether the outer terminal's size differs from the size last sent to the
+/// runner (an unreadable size counts as unchanged).
+fn size_changed_since_take(last_taken: (u16, u16), now: Option<(u16, u16)>) -> bool {
+    matches!(now, Some(n) if n != last_taken)
+}
+
 async fn runner_takesize(
     runner: &mut RunnerClient,
     id: &str,
@@ -1602,6 +1617,13 @@ pub async fn run_new(args: NewArgs) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn size_changed_since_take_decision() {
+        assert!(!size_changed_since_take((201, 48), Some((201, 48))));
+        assert!(size_changed_since_take((201, 48), Some((100, 24))));
+        assert!(!size_changed_since_take((201, 48), None));
+    }
+
     #[test]
     fn kill_reply_lines_and_exit_codes() {
         use serde_json::json;

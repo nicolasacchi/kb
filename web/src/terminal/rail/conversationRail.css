@@ -131,6 +131,8 @@
 }
 .kb-convrail__tools {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--pad-1);
 }
 .kb-convrail__prompt,
@@ -369,4 +371,9 @@
 }
 [data-kb-term-layout="phone"] .kb-convrail__bar {
   gap: 0;
+}
+
+/* CONVCOPY: dim the Copy answer button while its fetch is in flight (aria-disabled, so focus stays). */
+.kb-convrail__tools button[aria-disabled="true"] {
+  opacity: 0.7;
 }
