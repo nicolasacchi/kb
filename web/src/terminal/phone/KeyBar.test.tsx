@@ -618,6 +618,44 @@ describe("KeyBar over the direct-typing WS path (PHIN2)", () => {
   });
 });
 
+// PHIN3 - the Long key: only with the direct context (and a handler), no focus steal.
+describe("KeyBar Long message key (PHIN3)", () => {
+  function bar(withDirect: boolean, onLong?: () => void) {
+    const line = createDirectLine();
+    const direct: DirectInput = {
+      send: vi.fn(() => true),
+      mods: createStickyMods(() => 0),
+      appCursor: () => false,
+      harness: "omp",
+      confirm: null,
+      line,
+    };
+    m = mount(
+      wrap(
+        <DirectInputContext.Provider value={withDirect ? direct : null}>
+          <KeyBar drive={mkDrive()} onCaption={vi.fn()} onLong={onLong} />
+        </DirectInputContext.Provider>,
+      ),
+    );
+  }
+  it("is present with the context and a handler; pointerdown prevents default and calls onLong once", () => {
+    const onLong = vi.fn();
+    bar(true, onLong);
+    const key = byId(m!.host, "kb-drive-key-long");
+    expect(key.getAttribute("aria-label")).toBe("Write a long message");
+    const ev = press(key);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(onLong).toHaveBeenCalledTimes(1);
+  });
+  it("is absent without the direct context, and without a handler", () => {
+    bar(false, vi.fn());
+    expect(maybeById(m!.host, "kb-drive-key-long")).toBeNull();
+    m!.unmount();
+    bar(true, undefined);
+    expect(maybeById(m!.host, "kb-drive-key-long")).toBeNull();
+  });
+});
+
 // PHINPREF - Shift+Enter and the navigation keys: direct-mode raw WS bytes only.
 describe("KeyBar PHINPREF direct-only keys", () => {
   function directBar(over: Partial<DirectInput> = {}, drive: Drive = mkDrive()) {

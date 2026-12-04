@@ -7,7 +7,7 @@
 // `../takeGrid.ts`: the web outranks a local attach, so it asks only for an
 // owner of any other class), and Release gives the grid back.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useConfirm } from "../../components/ConfirmProvider";
 import type { TermRow } from "../../api/terms";
@@ -19,7 +19,9 @@ import { chipText, ownerClass, trustedOwner } from "../gridOwner";
 import { releaseGrid, takeGrid, type GridCtx } from "../takeGrid";
 import { fitDims, type PhoneMeasure } from "./fitPhone";
 import { DirectHint } from "./DirectHint";
+import { useDirectInput } from "./directInput";
 import { KeyBar } from "./KeyBar";
+import { LongMessageSheet } from "./LongMessageSheet";
 import { usePhoneDirectPref } from "./phoneDirectPref";
 import { LANDSCAPE_PHONE_QUERY } from "./queries";
 import { useLandscapePhone } from "./useLandscapePhone";
@@ -66,6 +68,20 @@ export function DriveDock(props: DriveDockProps) {
   // POLISH2: in a landscape phone the quick replies join the key row.
   const landscape = useLandscapePhone();
   const [directOn, setDirectOn] = usePhoneDirectPref();
+  // PHIN3: non-null exactly while the proxy is effective in PhoneTerminal (pref on, live sendInput, Watch).
+  const directEffective = useDirectInput() !== null;
+  const [longOpen, setLongOpen] = useState(false);
+  // A send closes the sheet one render LATER than the Composer's own state update, so its unmount
+  // flush sees the emptied draft (closing in the same tick would write the sent text back).
+  const [longClosing, setLongClosing] = useState(false);
+  useEffect(() => {
+    if (!longClosing) return;
+    setLongClosing(false);
+    setLongOpen(false);
+  }, [longClosing]);
+  useEffect(() => {
+    if (!directEffective) setLongOpen(false);
+  }, [directEffective]);
   const [repliesHost, setRepliesHost] = useState<HTMLElement | null>(null);
 
   const drive = useMemo<Drive>(() => ({ termId, harness, viewer, confirm }), [termId, harness, viewer, confirm]);
@@ -122,7 +138,7 @@ export function DriveDock(props: DriveDockProps) {
       tabIndex={-1}
       className="kb-drive__key kb-drive__direct-toggle"
       data-testid="kb-drive-direct-toggle"
-      aria-label="Type directly"
+      aria-label={directOn ? "Use the message composer" : "Type directly in the terminal"}
       aria-pressed={directOn}
       onPointerDown={(e) => {
         // Never steals focus: the soft keyboard and the proxy keep theirs.
@@ -133,6 +149,20 @@ export function DriveDock(props: DriveDockProps) {
     >
       {directOn ? "Use composer" : "Type directly"}
     </button>
+  );
+
+  // The ONE Composer element: inline with direct typing off (or not effective), the Long message sheet's body otherwise.
+  const composer = (host: HTMLElement | null, typed: (() => void) | undefined) => (
+    <Composer
+      drive={drive}
+      bracketPaste={row?.bracket_paste_flag ?? null}
+      blocked={blocked}
+      bound={bound}
+      caption={caption}
+      onCaption={setCaption}
+      onTyped={typed}
+      repliesHost={host}
+    />
   );
 
   return (
@@ -204,17 +234,24 @@ export function DriveDock(props: DriveDockProps) {
       </button>
       <DirectHint />
       <ChoiceBar drive={drive} onTyped={onTyped} />
-      <KeyBar drive={drive} onCaption={setCaption} onTyped={onTyped} repliesRef={setRepliesHost} />
-      <Composer
+      {directEffective && longOpen ? (
+        <div className="kb-drive__long-host">
+          <LongMessageSheet onClose={() => setLongOpen(false)}>
+            {composer(null, () => {
+              onTyped?.();
+              setLongClosing(true);
+            })}
+          </LongMessageSheet>
+        </div>
+      ) : null}
+      <KeyBar
         drive={drive}
-        bracketPaste={row?.bracket_paste_flag ?? null}
-        blocked={blocked}
-        bound={bound}
-        caption={caption}
         onCaption={setCaption}
         onTyped={onTyped}
-        repliesHost={landscape ? repliesHost : null}
+        repliesRef={setRepliesHost}
+        onLong={directEffective ? () => setLongOpen((o) => !o) : undefined}
       />
+      {directEffective ? null : composer(landscape ? repliesHost : null, onTyped)}
     </div>
   );
 }
