@@ -105,6 +105,8 @@ test.describe("CMDKEYS quick replies from the catalogue", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
   async function openDrive(page: Page): Promise<void> {
+    // The chips live in the inline composer, which the dock shows with direct typing off.
+    await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
     await installFakeTerminal(page, { total: 200, seedLines: 200, drive: true, harness: "claude" });
     await page.goto(`${BASE}/sessions/${SID}`);
     await page.locator('[data-testid="session-sec-terminal"] > summary').click();

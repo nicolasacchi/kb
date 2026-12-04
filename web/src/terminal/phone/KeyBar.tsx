@@ -30,6 +30,8 @@ export interface KeyBarProps {
   onTyped?: () => void;
   /** POLISH2 — receives the span the landscape quick replies render into (end of the key row). */
   repliesRef?: (el: HTMLElement | null) => void;
+  /** PHIN3: open the Long message sheet; the key shows only with direct typing effective. */
+  onLong?: () => void;
 }
 
 /** More keys sit past the right edge of the scrolling row (a pixel of slack). */
@@ -95,7 +97,7 @@ function StickyCtrl({ mods }: { mods: StickyMods }) {
   );
 }
 
-export function KeyBar({ drive, onCaption, onTyped, repliesRef }: KeyBarProps) {
+export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBarProps) {
   // PHIN2: non-null = direct typing is on, so keys ride the proxy's WS input path (REST otherwise).
   const direct = useDirectInput();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -305,6 +307,22 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef }: KeyBarProps) {
                 />
               ))}
             </>
+          ) : null}
+          {direct && onLong ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              className="kb-drive__key kb-drive__key--wide"
+              data-testid="kb-drive-key-long"
+              aria-label="Write a long message"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                onLong();
+              }}
+              onMouseDown={(e) => e.preventDefault()}
+            >
+              Long
+            </button>
           ) : null}
           <span className="kb-drive__replies-host" ref={repliesRef} />
         </div>

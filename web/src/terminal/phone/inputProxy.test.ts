@@ -94,35 +94,36 @@ function fakeStorage(init: Record<string, string> = {}, opts: { throws?: boolean
   };
 }
 
-describe("phoneDirectEnabled", () => {
-  it("?direct=1 is on and remembered", () => {
-    const f = fakeStorage();
+describe("phoneDirectEnabled (default on, opt-out)", () => {
+  it("?direct=1 is on and clears a remembered opt-out", () => {
+    const f = fakeStorage({ [PHONE_DIRECT_KEY]: "0" });
     expect(phoneDirectEnabled("?direct=1", f.s)).toBe(true);
-    expect(f.m.get(PHONE_DIRECT_KEY)).toBe("1");
-  });
-  it("?direct=0 is off and forgets", () => {
-    const f = fakeStorage({ [PHONE_DIRECT_KEY]: "1" });
-    expect(phoneDirectEnabled("?direct=0", f.s)).toBe(false);
     expect(f.m.has(PHONE_DIRECT_KEY)).toBe(false);
   });
-  it("without a query it reads the remembered value", () => {
-    expect(phoneDirectEnabled("", fakeStorage({ [PHONE_DIRECT_KEY]: "1" }).s)).toBe(true);
-    expect(phoneDirectEnabled("?x=1", fakeStorage().s)).toBe(false);
-    expect(phoneDirectEnabled("?direct=maybe", fakeStorage({ [PHONE_DIRECT_KEY]: "1" }).s)).toBe(true);
-  });
-  it("off writes nothing: the flag-off page touches no storage", () => {
+  it("?direct=0 is off and remembers the opt-out as 0", () => {
     const f = fakeStorage();
-    expect(phoneDirectEnabled("", f.s)).toBe(false);
+    expect(phoneDirectEnabled("?direct=0", f.s)).toBe(false);
+    expect(f.m.get(PHONE_DIRECT_KEY)).toBe("0");
+  });
+  it("without a query: absent is on, a stored 0 is off, anything else (legacy 1) is on", () => {
+    expect(phoneDirectEnabled("", fakeStorage().s)).toBe(true);
+    expect(phoneDirectEnabled("?x=1", fakeStorage().s)).toBe(true);
+    expect(phoneDirectEnabled("", fakeStorage({ [PHONE_DIRECT_KEY]: "0" }).s)).toBe(false);
+    expect(phoneDirectEnabled("", fakeStorage({ [PHONE_DIRECT_KEY]: "1" }).s)).toBe(true);
+    expect(phoneDirectEnabled("?direct=maybe", fakeStorage({ [PHONE_DIRECT_KEY]: "0" }).s)).toBe(false);
+    expect(phoneDirectEnabled("?direct=maybe", fakeStorage().s)).toBe(true);
+  });
+  it("a plain read writes nothing", () => {
+    const f = fakeStorage();
+    expect(phoneDirectEnabled("", f.s)).toBe(true);
     expect(f.calls.every((c) => c.startsWith("get"))).toBe(true);
   });
-  it("a null or throwing storage never turns the remembered pref on", () => {
-    expect(phoneDirectEnabled("", null)).toBe(false);
-    expect(phoneDirectEnabled("", fakeStorage({ [PHONE_DIRECT_KEY]: "1" }, { throws: true }).s)).toBe(false);
+  it("a null or throwing storage is on; an explicit ?direct=0 still turns this page off", () => {
+    expect(phoneDirectEnabled("", null)).toBe(true);
+    expect(phoneDirectEnabled("", fakeStorage({ [PHONE_DIRECT_KEY]: "0" }, { throws: true }).s)).toBe(true);
+    expect(phoneDirectEnabled("?direct=0", null)).toBe(false);
     expect(phoneDirectEnabled("?direct=0", fakeStorage({}, { throws: true }).s)).toBe(false);
-  });
-  it("an explicit ?direct=1 still enables this page when the storage cannot remember it", () => {
     expect(phoneDirectEnabled("?direct=1", null)).toBe(true);
-    expect(phoneDirectEnabled("?direct=1", fakeStorage({}, { throws: true }).s)).toBe(true);
   });
 });
 

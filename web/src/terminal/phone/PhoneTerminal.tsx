@@ -120,9 +120,9 @@ export interface PhoneTerminalProps {
    */
   renderDrive?: (api: { measure: () => PhoneMeasure | null; fullscreen: boolean }) => ReactNode;
   /**
-   * PHIN0: one WS input frame (false when it was not sent). Only used behind
-   * the hidden `?direct=1` / `kb.term.phoneDirect` pref; without it (or with
-   * the pref off) the view is the read-only one, untouched.
+   * PHIN0: one WS input frame (false when it was not sent). Used while the
+   * `kb.term.phoneDirect` pref is on (the default; a stored `0` opts out);
+   * without it (or with the pref off) the view is the read-only one, untouched.
    */
   sendInput?: (data: string) => boolean;
 }

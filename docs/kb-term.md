@@ -972,28 +972,40 @@ after the defaults of their group; a default can be hidden but not reordered).
 The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
 [Phone](#phone), with these kbt2 changes:
 
-- **Direct typing** is a browser-local preference that is **off by default**
-  (it still needs a real-device acceptance). Three surfaces set it: the checkbox
-  **Type directly in the terminal on this phone** in Settings > Terminal, the dock's
-  **Type directly / Use composer** row, and a one-shot `?direct=1|0` seed that is
-  stripped from the URL after it is read. It lives in localStorage
-  (`kb.term.phoneDirect`, `1` = on) and a mounted phone terminal follows a change
-  without a reload. When on, the phone types into a proxy element whose input goes
-  out as ordinary WebSocket input frames under the same gate and ordered path as
-  desktop typing; xterm's own stdin stays disabled, typed bytes are never stored,
-  the cursor cell is kept inside the visible band by cursor-follow (a manual pan,
-  scroll or pinch suspends it for 2 s), and the key bar sends raw bytes over the
-  same WebSocket. With direct typing off the bar is byte-identical to before
-  (REST). `?inputdebug=1` adds a debug strip. While direct typing is off, the dock
-  shows a one-time hint (remembered in localStorage as `kb.term.phoneDirectHint`)
-  with **Try it** (turns it on) and **Dismiss**; both act on `click`, so a finger
-  that lands on them while scrolling changes nothing.
-- **Direct-only keys.** In direct mode the key bar adds **S-Enter** (new line
+- **Direct typing** is a browser-local preference that is **on by default** on
+  the phone panel (every browser that gets the phone panel; there is no
+  user-agent sniffing) with an explicit opt-out. Three surfaces change it: the
+  checkbox **Type directly in the terminal on this phone** in Settings > Terminal,
+  the dock's **Use composer / Type directly** row, and a one-shot `?direct=0|1`
+  seed that is stripped from the URL after it is read (`?direct=0` opts out,
+  `?direct=1` clears an opt-out). It lives in localStorage (`kb.term.phoneDirect`):
+  an absent key is on and a stored `0` is off (a legacy `1` still reads as on); a
+  missing or throwing storage reads as on. A mounted phone terminal follows a
+  change without a reload. When on, the phone types into a proxy element whose
+  input goes out as ordinary WebSocket input frames under the same gate and
+  ordered path as desktop typing; xterm's own stdin stays disabled, typed bytes
+  are never stored, the cursor cell is kept inside the visible band by
+  cursor-follow (a manual pan, scroll or pinch suspends it for 2 s), and the key
+  bar sends raw bytes over the same WebSocket. `?inputdebug=1` adds a debug strip.
+  While direct typing is on, the dock shows a one-time notice (remembered in
+  localStorage as `kb.term.phoneDirectHint`) saying typing goes straight into the
+  terminal and naming **Use composer**; its **Got it** button acts on `click`, so
+  a finger that lands on it while scrolling changes nothing.
+- **Long message sheet.** While direct typing is effective (on, with a live
+  input path, in Watch) the inline composer is not mounted; the key bar's **Long**
+  button opens the same composer in an overlay above the dock instead, keeping the
+  draft, the quick replies, attach and the REST paste rules. It closes with its
+  Close button, a tap outside, Escape, the platform close request or a successful
+  send (a quick reply and a successful attach count too: attaching a picture closes the
+  sheet, so add a caption by reopening it), and the draft survives a close. With direct typing off (or on but without
+  a live input path) the dock is the inline composer and the REST key bar, exactly
+  as before.
+- **Direct-only keys.** With direct typing on the key bar adds **S-Enter** (new line
   without sending: `ESC [ 13 ; 2 u`, the sequence the desktop panel writes for
   Shift+Enter) and Home, End, PgUp, PgDn and Delete (Home and End follow the
   pane's cursor-keys mode). These are raw WebSocket bytes, not REST key names:
   the relay's key list stays closed.
-- **Paste rule (direct mode).** A paste is sent as a bracketed paste when the pane
+- **Paste rule (direct typing on).** A paste is sent as a bracketed paste when the pane
   enabled bracketed paste; otherwise it is flattened to one line (trailing newline
   dropped, interior breaks to a space) with a notice, because a bare line break
   would press Enter.
@@ -1012,7 +1024,7 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
 
 Settings has a **Terminal** tab for a terminal-admitted caller. It holds the two
 browser-local preferences described above: the phone direct-typing checkbox
-(default off, with the caption "Experimental until tested on your device") and the
+(default on, with the caption "On by default. Browser-local. ...") and the
 **Notify me when another terminal needs me** switch (default off; it asks the
 browser for permission from the click and stores the choice only when granted).
 It also holds a **Command palette shortcut (this browser)** select (Alt+K by default,
@@ -1549,9 +1561,9 @@ minimal `PATH` and no `KB_SESSIONS_DIR`. Put both in a user-unit drop-in (see
   and the other keeps a grid it did not choose until it fits again. Two local
   attaches still contend as before (refusal and fallback). Sustained contention
   is not characterised.
-- **Web terminal 2 (kbt2).** Direct typing on a phone is a Settings preference that
-  stays off by default until the operator accepts it on a real Android Firefox and
-  Chrome; system notifications do not work on Android Chrome (the toggle says so);
+- **Web terminal 2 (kbt2).** Direct typing on a phone is on by default with an
+  opt-out (Settings, the dock row, `?direct=0`); its behaviour on a real Android
+  Firefox and Chrome keyboard is measured by hand, not by the test suite; system notifications do not work on Android Chrome (the toggle says so);
   the Board's session match is the full session id when a post has one and the
   4-character short plus harness otherwise (captioned); the files listing and
   every Conversation, Changes and Knowledge section are as fresh as the last

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// PHINPREF - the one-time "you can type straight into the terminal" hint.
+// PHIN3 - the one-time "typing goes straight into the terminal" notice.
 
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,62 +28,52 @@ const click = (el: Element): void => {
 const hint = () => maybeById(m!.host, "kb-drive-direct-hint");
 
 describe("DirectHint", () => {
-  it("shows the first time, with the text and no focus steal", () => {
+  it("shows the first time while direct typing is on, with the text and no focus steal", () => {
     m = mount(<DirectHint />);
-    expect(hint()?.textContent).toContain("You can type straight into the terminal.");
+    expect(hint()?.textContent).toContain("Typing goes straight into the terminal. Tap Use composer below to switch it off.");
     const ev = press(maybeById(m.host, "kb-drive-direct-hint-dismiss")!);
     expect(ev.defaultPrevented).toBe(true);
-    const mouse = press(maybeById(m.host, "kb-drive-direct-hint-try")!, "mousedown");
+    const mouse = press(maybeById(m.host, "kb-drive-direct-hint-dismiss")!, "mousedown");
     expect(mouse.defaultPrevented).toBe(true);
+    expect(maybeById(m.host, "kb-drive-direct-hint-try")).toBeNull();
+    expect(m.host.textContent).not.toContain("Try it");
   });
 
-  it("pointerdown alone acts on nothing: a scroll that starts on a button leaves the pref off", () => {
+  it("pointerdown alone acts on nothing: a scroll that starts on the button keeps the notice", () => {
     m = mount(<DirectHint />);
-    press(maybeById(m.host, "kb-drive-direct-hint-try")!);
-    press(maybeById(m.host, "kb-drive-direct-hint-try")!, "pointerup");
-    expect(getPhoneDirectPref()).toBe(false);
-    expect(hint()).not.toBeNull();
-    expect(window.localStorage.getItem(DIRECT_HINT_KEY)).toBeNull();
     press(maybeById(m.host, "kb-drive-direct-hint-dismiss")!);
+    press(maybeById(m.host, "kb-drive-direct-hint-dismiss")!, "pointerup");
     expect(hint()).not.toBeNull();
     expect(window.localStorage.getItem(DIRECT_HINT_KEY)).toBeNull();
   });
 
-  it("both buttons are reachable by keyboard (no negative tabindex)", () => {
+  it("Got it is reachable by keyboard (no negative tabindex)", () => {
     m = mount(<DirectHint />);
-    for (const id of ["kb-drive-direct-hint-try", "kb-drive-direct-hint-dismiss"]) {
-      const b = maybeById(m.host, id)!;
-      expect(b.tagName).toBe("BUTTON");
-      expect(b.getAttribute("type")).toBe("button");
-      expect(b.hasAttribute("tabindex")).toBe(false);
-      expect((b as HTMLButtonElement).tabIndex).toBeGreaterThanOrEqual(0);
-    }
+    const b = maybeById(m.host, "kb-drive-direct-hint-dismiss")!;
+    expect(b.tagName).toBe("BUTTON");
+    expect(b.getAttribute("type")).toBe("button");
+    expect(b.hasAttribute("tabindex")).toBe(false);
+    expect(b.textContent).toBe("Got it");
   });
 
-  it("Dismiss marks it seen and a fresh mount no longer shows it", () => {
+  it("Got it marks it seen, leaves the pref on and a fresh mount no longer shows it", () => {
     m = mount(<DirectHint />);
     click(maybeById(m.host, "kb-drive-direct-hint-dismiss")!);
     expect(hint()).toBeNull();
     expect(window.localStorage.getItem(DIRECT_HINT_KEY)).toBe("1");
-    expect(getPhoneDirectPref()).toBe(false);
+    expect(getPhoneDirectPref()).toBe(true);
     m.unmount();
     m = mount(<DirectHint />);
     expect(hint()).toBeNull();
   });
 
-  it("Try it turns the pref on and marks it seen", () => {
-    m = mount(<DirectHint />);
-    click(maybeById(m.host, "kb-drive-direct-hint-try")!);
-    expect(getPhoneDirectPref()).toBe(true);
-    expect(window.localStorage.getItem(DIRECT_HINT_KEY)).toBe("1");
-    expect(hint()).toBeNull();
-  });
-
-  it("never shows while the pref is on, and turning it on elsewhere counts as seen", () => {
-    setPhoneDirectPref(true);
+  it("never shows while the pref is off, and turning it off hides it", () => {
+    setPhoneDirectPref(false);
     m = mount(<DirectHint />);
     expect(hint()).toBeNull();
-    expect(window.localStorage.getItem(DIRECT_HINT_KEY)).toBe("1");
+    expect(window.localStorage.getItem(DIRECT_HINT_KEY)).toBeNull();
+    act(() => setPhoneDirectPref(true));
+    expect(hint()).not.toBeNull();
     act(() => setPhoneDirectPref(false));
     expect(hint()).toBeNull();
   });

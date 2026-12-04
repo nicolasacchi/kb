@@ -4,9 +4,9 @@
 // to the direct-typing proxy only when that is on, and never writes a byte to the socket.
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PhoneTerminal, type PhoneMode, type PhoneTerm } from "./PhoneTerminal";
-import { setPhoneDirectPref } from "./phoneDirectPref";
+import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPref";
 import { usePhoneFind } from "./phoneFind";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -88,13 +88,19 @@ const type = (v: string) => {
   });
 };
 
+// PHIN3: direct typing is on by default; this suite starts from the stored opt-out.
+beforeEach(() => {
+  window.localStorage.setItem("kb.term.phoneDirect", "0");
+  resetPhoneDirectPrefForTest();
+});
+
 afterEach(() => {
   act(() => root?.unmount());
   host?.remove();
   root = host = null;
   mode = "watch";
-  act(() => setPhoneDirectPref(false));
   window.localStorage.clear();
+  resetPhoneDirectPrefForTest();
 });
 
 describe("phone Find in PhoneTerminal", () => {
