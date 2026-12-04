@@ -54,6 +54,8 @@ export function createDebugLog(cap = DEBUG_RING): DebugLog {
 export interface ProxyHandle {
   focus(): void;
   blur(): void;
+  /** PHONEMIN2: forget the typed text both mirrors describe (the socket that carried it is gone). */
+  reset(): void;
 }
 
 /** The slice of xterm the proxy follows (a fake in tests). */
@@ -216,6 +218,7 @@ export function InputProxy(props: InputProxyProps) {
     handleRef.current = {
       focus: () => el.focus({ preventScroll: true }),
       blur: () => el.blur(),
+      reset: () => core.reset(),
     };
     // A variant change re-attaches while the element may still hold focus: no focus event follows.
     if (document.activeElement === el) focusRef.current?.(true);

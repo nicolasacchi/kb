@@ -282,7 +282,7 @@ describe("DriveDock PHIN3: the direct-typing opt-out", () => {
   const toggle = (): HTMLElement => byId(m!.host, "kb-drive-direct-toggle");
 
   it("default on: says Use composer, flips off on pointerdown (stored 0) and back, never moves focus", () => {
-    dock(row());
+    dock(row(), () => MEASURE, { direct: mkDirect() });
     const ta = document.createElement("textarea");
     document.body.appendChild(ta);
     ta.focus();
@@ -300,6 +300,29 @@ describe("DriveDock PHIN3: the direct-typing opt-out", () => {
     expect(toggle().textContent).toBe("Use composer");
     expect(window.localStorage.getItem("kb.term.phoneDirect")).toBeNull();
     ta.remove();
+  });
+
+  it("PHONEMIN2: three honest labels - on and effective, off, and on but direct typing not available", () => {
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    expect(toggle().textContent).toBe("Use composer");
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    m!.unmount();
+    setPhoneDirectPref(false);
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    expect(toggle().textContent).toBe("Type directly");
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    m!.unmount();
+    setPhoneDirectPref(true);
+    // pref on, no DirectInputContext (no sendInput, or not Watch): the inline composer is what shows
+    dock(row());
+    expect(toggle().textContent).toBe("Direct paused");
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    expect(toggle().getAttribute("aria-label")).toBe("Direct typing is on but not available now. Tap to use the composer");
+    expect(maybeById(m!.host, "kb-drive-composer")).not.toBeNull();
+    // a tap still opts out
+    press(toggle());
+    expect(toggle().textContent).toBe("Type directly");
+    expect(window.localStorage.getItem("kb.term.phoneDirect")).toBe("0");
   });
 
   it("sits inline in the head row (a child of the row that holds Fit), never a row of its own", () => {
@@ -387,6 +410,32 @@ describe("DriveDock PHIN3: the Long message sheet", () => {
     expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
     press(longKey());
     expect((byId(m!.host, "kb-drive-input") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("PHONEMIN2: an attach inside the sheet leaves it open (path pasted); a send closes it", async () => {
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    press(longKey());
+    rig.reply(200, { path: "/run/kb-term/s/abcd1234/up/x.png", bytes: 16, mime: "image/png", sha256: "0123456789abcdef".repeat(4) });
+    const el = byId(m!.host, "kb-drive-file") as HTMLInputElement;
+    Object.defineProperty(el, "files", { value: [new File([new Uint8Array(16)], "p.png", { type: "image/png" })], configurable: true });
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle(12);
+    expect(rig.urls()).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/paste"]);
+    expect(maybeById(m!.host, "kb-drive-long")).not.toBeNull();
+    typeInto(byId(m!.host, "kb-drive-input") as HTMLTextAreaElement, "now the text");
+    click(byId(m!.host, "kb-drive-send"));
+    await settle(12);
+    expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
+  });
+
+  it("PHONEMIN2: the sheet's height room (--kb-drive-long-room) is set while it is open and removed on close", () => {
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    const dockEl = byId(m!.host, "kb-drive");
+    expect(dockEl.style.getPropertyValue("--kb-drive-long-room")).toBe("");
+    press(longKey());
+    expect(dockEl.style.getPropertyValue("--kb-drive-long-room")).toMatch(/^\d+px$/);
+    press(byId(m!.host, "kb-drive-long-close"));
+    expect(dockEl.style.getPropertyValue("--kb-drive-long-room")).toBe("");
   });
 
   it("a multi-line message without bracketed paste is refused as ever (zero requests, sheet stays)", async () => {

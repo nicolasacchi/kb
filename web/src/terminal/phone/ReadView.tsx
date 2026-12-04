@@ -14,6 +14,7 @@ import {
   type ReadBuffer,
 } from "./readText";
 import { takePressedLine } from "./pressedLine";
+import { ReadFindBar } from "./ReadFindBar";
 
 const MAX_LINES = 20_000;
 
@@ -94,6 +95,8 @@ export function ReadView({ read, fontSize, cols, onWatch }: ReadViewProps) {
   const scroller = useRef<HTMLDivElement | null>(null);
   const text = useRef<HTMLPreElement | null>(null);
   const [copied, setCopied] = useState(false);
+  // PHONEMIN2: Find over the snapshot text (the dock, and so the Commands sheet, is hidden in Read).
+  const [findOpen, setFindOpen] = useState(false);
   // FUPHONELINKS — the row a long press opened Read on, used for the first snapshot only.
   const target = useRef<number | null | undefined>(undefined);
   if (target.current === undefined) target.current = takePressedLine();
@@ -156,6 +159,15 @@ export function ReadView({ read, fontSize, cols, onWatch }: ReadViewProps) {
         </button>
         <button
           type="button"
+          className="kb-term-phone__btn kb-term-read__findbtn"
+          data-testid="kb-term-read-find"
+          aria-expanded={findOpen}
+          onClick={() => setFindOpen((o) => !o)}
+        >
+          Find
+        </button>
+        <button
+          type="button"
           className="kb-term-phone__btn"
           data-testid="kb-term-read-copy"
           onClick={copyAll}
@@ -171,6 +183,15 @@ export function ReadView({ read, fontSize, cols, onWatch }: ReadViewProps) {
           Watch
         </button>
       </div>
+      {findOpen ? (
+        <ReadFindBar
+          getText={() => text.current?.textContent ?? ""}
+          rev={snap}
+          scroller={scroller}
+          pre={text}
+          onClose={() => setFindOpen(false)}
+        />
+      ) : null}
       <div className="kb-term-read__scroll" ref={scroller} data-kb-term-read-scroll="">
         <pre
           className="kb-term-read__text"

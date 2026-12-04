@@ -35,8 +35,6 @@ async function openTerm(page: Page, query = ""): Promise<void> {
   await page.locator('[data-testid="kb-term-open"]').click();
   await expect(page.locator(VP)).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
-  // The fixed bottom-right StatusPill floats above sheets and would intercept taps on the dock's overlay.
-  await page.addStyleTag({ content: ".pill-container { display: none !important; }" });
 }
 
 async function tapGrid(page: Page): Promise<void> {

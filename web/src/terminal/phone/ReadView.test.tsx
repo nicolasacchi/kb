@@ -213,3 +213,19 @@ describe("FUPHONELINKS ReadView links, copy and centring", () => {
     });
   });
 });
+
+describe("ReadView PHONEMIN2: Find", () => {
+  it("the bar has a Find button (a 44 px phone button) that toggles the find row without a mode change or a Refresh", () => {
+    const onWatch = mount(() => buffer(["alpha", "beta"]));
+    const btn = host!.querySelector('[data-testid="kb-term-read-find"]') as HTMLElement;
+    expect(btn.classList.contains("kb-term-phone__btn")).toBe(true);
+    expect(host!.querySelector('[data-testid="kb-term-read-findbar"]')).toBeNull();
+    act(() => btn.click());
+    expect(host!.querySelector('[data-testid="kb-term-read-findbar"]')).not.toBeNull();
+    const caption = host!.querySelector('[data-testid="kb-term-read-caption"]')!.textContent;
+    act(() => btn.click());
+    expect(host!.querySelector('[data-testid="kb-term-read-findbar"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="kb-term-read-caption"]')!.textContent).toBe(caption);
+    expect(onWatch).not.toHaveBeenCalled();
+  });
+});
