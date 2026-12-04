@@ -132,7 +132,9 @@ test.describe("SCROLLPIN phone 390x844", () => {
     const steps = 12;
     for (let i = 1; i <= steps; i += 1) {
       await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: pt(y0 + ((y1 - y0) * i) / steps) });
+      await page.waitForTimeout(16);
     }
+    await page.waitForTimeout(150);
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await cdp.detach();
   }
@@ -159,8 +161,9 @@ test.describe("SCROLLPIN phone 390x844", () => {
     expect(await dock.boundingBox()).toEqual(dockBox);
 
     // the terminal: a one-finger drag down scrolls the scrollback up
-    const vb = (await vp.boundingBox())!;
-    await drag(page, vb.x + 60, vb.y + 40, vb.y + 240);
+    // The Watch area is bottom-anchored: aim inside the part that is visible.
+    const vb = (await page.locator(".kb-term-phone__watch").boundingBox())!;
+    await drag(page, Math.round(vb.x + 40), Math.round(vb.y + 20), Math.round(vb.y + 20 + 200));
     await expect.poll(async () => Number(await vp.getAttribute("data-kb-term-vy"))).toBeLessThan(vy0);
     expect((await pageScroll(page)).doc).toBe(0);
     expect(await dock.boundingBox()).toEqual(dockBox);
