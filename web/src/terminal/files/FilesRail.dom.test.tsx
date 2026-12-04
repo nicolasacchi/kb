@@ -54,7 +54,7 @@ beforeEach(() => {
   // AgentRecentSection.dom.test.tsx); here it answers an empty list and stays
   // out of `fetchMock`, so the listing-call counts below mean the Browse listing.
   vi.stubGlobal("fetch", async (u: string, init?: RequestInit) =>
-    String(u).includes("/ls?recent=1") ? json(200, { since_unix: 0, entries: [], truncated: false, skipped: 0 }) : fetchMock(u, init),
+    String(u).includes("/ls?recent=1") ? json(200, { since_unix: 0, entries: [], truncated: false, skipped: 0 }) : (fetchMock as unknown as (u: string, init?: RequestInit) => Promise<Response>)(u, init),
   );
 });
 afterEach(() => {
