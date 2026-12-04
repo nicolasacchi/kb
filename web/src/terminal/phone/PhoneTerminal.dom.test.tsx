@@ -1042,7 +1042,7 @@ describe("PHONEMIN2 reconnect forgets the typed-line mirror", () => {
     expect(proxy().value).toBe(rest);
   });
 
-  it("Read mode (proxy off) never resets: a later Watch still has the line", () => {
+  it("a drop while in Read mode also forgets the line: a later Watch does not trust it", () => {
     const f = fakeTerm(false);
     const hostRef = mount(f.term);
     type("abc");
@@ -1050,6 +1050,6 @@ describe("PHONEMIN2 reconnect forgets the typed-line mirror", () => {
     click('[data-testid="kb-term-phone-mode"]');
     expect(host!.querySelector("[data-kb-term-input]")).toBeNull();
     setPhase(f, hostRef, "reconnecting");
-    expect(line.text()).toBe("abc");
+    expect(line.text()).toBe("");
   });
 });
