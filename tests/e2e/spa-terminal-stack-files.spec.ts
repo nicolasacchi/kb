@@ -149,17 +149,21 @@ test.describe.serial("FILESE2E files on the real runner", () => {
     await page.locator('[data-testid="files-input"]').setInputFiles({ name, mimeType: "text/plain", buffer: bytes });
     const row = page.locator('[data-testid="files-upload-row"]', { hasText: name });
     await expect(row).toHaveAttribute("data-status", "done", { timeout: 30_000 });
-    await expect(row.locator('[data-testid="files-runner-path"]')).toContainText("/up/");
+    const runnerPath = row.locator('[data-testid="files-runner-path"]');
+    await expect(runnerPath).toContainText("/up/");
+    // The runner prefixes the stored name with a content id; the path says which.
+    const stored = ((await runnerPath.innerText()).trim().split("/").pop() ?? "").replace(/^'|'$/g, "");
+    expect(stored).toContain(name);
 
     const ls = await api.json<{ entries: { name: string }[] }>("GET", `/api/terms/${term.id}/ls?root=up`);
     expect(ls.status).toBe(200);
-    expect(ls.body.entries.map((e) => e.name)).toContain(name);
-    const got = await api.call("GET", `/api/terms/${term.id}/file?root=up&path=${q(name)}`);
+    expect(ls.body.entries.map((e) => e.name)).toContain(stored);
+    const got = await api.call("GET", `/api/terms/${term.id}/file?root=up&path=${q(stored)}`);
     expect(got.status()).toBe(200);
     expect(sha256(await got.body())).toBe(sha256(bytes));
 
     await page.locator('[data-testid="files-root-up"]').click();
-    await expect(entry(page, name)).toBeVisible({ timeout: 15_000 });
+    await expect(entry(page, stored)).toBeVisible({ timeout: 15_000 });
   });
 
   test("keep: a file is kept into the files corpus, listed under Kept, sent back to the terminal and pasted", async ({ page }) => {
