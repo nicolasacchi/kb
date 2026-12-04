@@ -7,7 +7,7 @@
 // `../takeGrid.ts`: the web outranks a local attach, so it asks only for an
 // owner of any other class), and Release gives the grid back.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useConfirm } from "../../components/ConfirmProvider";
 import type { TermRow } from "../../api/terms";
@@ -82,6 +82,35 @@ export function DriveDock(props: DriveDockProps) {
   useEffect(() => {
     if (!directEffective) setLongOpen(false);
   }, [directEffective]);
+  // PHONEMIN2: while the Long sheet is open, the room between the sheet's anchor (just above the key bar) and the visual
+  // viewport's top bounds its height (CSS reads --kb-drive-long-room), so the soft keyboard in a short landscape
+  // viewport never pushes the sheet's head above the visible area.
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const sheetOpen = directEffective && longOpen;
+  useEffect(() => {
+    const el = dockRef.current;
+    if (!sheetOpen || !el) return;
+    const vv = typeof window === "undefined" ? undefined : window.visualViewport;
+    const measure = (): void => {
+      // The sheet is anchored to its host (in flow, just above the key bar), not to the dock's own top.
+      const anchor = el.querySelector<HTMLElement>(".kb-drive__long-host") ?? el;
+      const room = Math.floor(anchor.getBoundingClientRect().top - (vv?.offsetTop ?? 0));
+      el.style.setProperty("--kb-drive-long-room", `${Math.max(0, room)}px`);
+    };
+    measure();
+    vv?.addEventListener("resize", measure);
+    vv?.addEventListener("scroll", measure);
+    window.addEventListener("resize", measure);
+    const ro = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    ro?.observe(el);
+    return () => {
+      vv?.removeEventListener("resize", measure);
+      vv?.removeEventListener("scroll", measure);
+      window.removeEventListener("resize", measure);
+      ro?.disconnect();
+      el.style.removeProperty("--kb-drive-long-room");
+    };
+  }, [sheetOpen]);
   const [repliesHost, setRepliesHost] = useState<HTMLElement | null>(null);
 
   const drive = useMemo<Drive>(() => ({ termId, harness, viewer, confirm }), [termId, harness, viewer, confirm]);
@@ -132,14 +161,24 @@ export function DriveDock(props: DriveDockProps) {
   };
 
   // PHINPREF: the direct-typing switch rides the dock's first row (never a row of its own in portrait).
+  // PHONEMIN2: three honest states. Pref on but not effective (no live sendInput, or not Watch) means the
+  // inline composer is what shows, so the label says direct typing is paused instead of "Use composer".
+  const directPaused = directOn && !directEffective;
   const directToggle = (
     <button
       type="button"
       tabIndex={-1}
       className="kb-drive__key kb-drive__direct-toggle"
       data-testid="kb-drive-direct-toggle"
-      aria-label={directOn ? "Use the message composer" : "Type directly in the terminal"}
-      aria-pressed={directOn}
+      aria-label={
+        directPaused
+          ? "Direct typing is on but not available now. Tap to use the composer"
+          : directOn
+            ? "Use the message composer"
+            : "Type directly in the terminal"
+      }
+      aria-pressed={directOn && directEffective}
+      data-direct={directPaused ? "paused" : directOn ? "on" : "off"}
       onPointerDown={(e) => {
         // Never steals focus: the soft keyboard and the proxy keep theirs.
         e.preventDefault();
@@ -147,12 +186,12 @@ export function DriveDock(props: DriveDockProps) {
       }}
       onMouseDown={(e) => e.preventDefault()}
     >
-      {directOn ? "Use composer" : "Type directly"}
+      {directPaused ? "Direct paused" : directOn ? "Use composer" : "Type directly"}
     </button>
   );
 
   // The ONE Composer element: inline with direct typing off (or not effective), the Long message sheet's body otherwise.
-  const composer = (host: HTMLElement | null, typed: (() => void) | undefined) => (
+  const composer = (host: HTMLElement | null, typed: (() => void) | undefined, sent?: () => void) => (
     <Composer
       drive={drive}
       bracketPaste={row?.bracket_paste_flag ?? null}
@@ -161,12 +200,13 @@ export function DriveDock(props: DriveDockProps) {
       caption={caption}
       onCaption={setCaption}
       onTyped={typed}
+      {...(sent ? { onSent: sent } : {})}
       repliesHost={host}
     />
   );
 
   return (
-    <div className="kb-drive" data-testid="kb-drive">
+    <div className="kb-drive" data-testid="kb-drive" ref={dockRef}>
       {compact ? (
         // Full screen has no head row: the switch keeps a row of its own there (portrait only matters
         // for the head; a landscape phone floats it, see drive.css).
@@ -237,10 +277,12 @@ export function DriveDock(props: DriveDockProps) {
       {directEffective && longOpen ? (
         <div className="kb-drive__long-host">
           <LongMessageSheet onClose={() => setLongOpen(false)}>
-            {composer(null, () => {
-              onTyped?.();
-              setLongClosing(true);
-            })}
+            {composer(
+              null,
+              onTyped,
+              // Only a SEND closes the sheet; an attach keeps it open (its path joins the draft context).
+              () => setLongClosing(true),
+            )}
           </LongMessageSheet>
         </div>
       ) : null}
