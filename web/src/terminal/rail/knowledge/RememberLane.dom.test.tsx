@@ -301,23 +301,28 @@ describe("RememberLane", () => {
     expect(save().disabled).toBe(true);
   });
 
-  it("KNOWMIN: the caption says global exactly when the wire body is global", async () => {
-    const cases: Array<[unknown[], string, boolean]> = [
-      [[kb("memory", "global"), kb("memory-proj", "project")], "/w/proj", false],
-      [[kb("memory", "global"), kb("proj")], "/w/proj", false],
-      [[kb("memory", "global")], "/w/elsewhere", true],
+  it("KNOWMIN: the every-project caption and ack appear exactly for a plain global target, and the wire body is visibilityFor(target)", async () => {
+    // [kbs, cwd, plainGlobal, wire global, wire linked_kbs]
+    const cases: Array<[unknown[], string, boolean, boolean, string[]]> = [
+      // project corpus: wire global=true (CLI parity) but it is NOT recallable from every project
+      [[kb("memory", "global"), kb("memory-proj", "project")], "/w/proj", false, true, []],
+      [[kb("memory", "global"), kb("proj")], "/w/proj", false, false, ["proj"]],
+      [[kb("memory", "global")], "/w/elsewhere", true, true, []],
     ];
-    for (const [list, cwd, global] of cases) {
+    for (const [list, cwd, plainGlobal, global, linked] of cases) {
       kbs = list;
       calls = [];
       mount(undefined, { cwd });
       const cap = (await target()).textContent ?? "";
-      expect(cap.includes("visible in every project")).toBe(global);
-      if (global) fireEvent.click(screen.getByTestId("kn-remember-global-ack"));
+      expect(cap.includes("visible in every project")).toBe(plainGlobal);
+      expect(screen.queryByTestId("kn-remember-global-ack") !== null).toBe(plainGlobal);
+      if (plainGlobal) fireEvent.click(screen.getByTestId("kn-remember-global-ack"));
       fill("t", "s");
       fireEvent.click(save());
       await waitFor(() => expect(posts()).toHaveLength(1));
-      expect(JSON.parse(String(posts()[0].init?.body)).global).toBe(global);
+      const body = JSON.parse(String(posts()[0].init?.body));
+      expect(body.global).toBe(global);
+      expect(body.linked_kbs).toEqual(linked);
       cleanup();
     }
   });

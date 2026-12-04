@@ -216,13 +216,15 @@ for (const phone of [false, true]) {
       });
       await openKnowledge(page, phone);
       const save = page.locator('[data-testid="kn-remember-save"]');
-      await expect(save).toBeDisabled();
-      await page.locator('[data-testid="kn-remember-text"]').fill("a durable fact").catch(() => {});
-      await page.locator('[data-testid="kn-remember-summary"]').fill("fact summary").catch(() => {});
-      await expect(save).toBeDisabled();
+      // While the bound session's project is unresolved there is no form at all: no Save, no inputs, no POST.
+      await expect(page.locator('[data-testid="kn-state-remember-loading"]')).toBeVisible();
+      await expect(save).toHaveCount(0);
+      await expect(page.locator('[data-testid="kn-remember-text"]')).toHaveCount(0);
       expect(seen.remember).toHaveLength(0);
       release();
       await expect(page.locator('[data-testid="kn-remember-target"]')).toBeVisible();
+      await expect(save).toBeDisabled();
+      expect(seen.remember).toHaveLength(0);
     });
 
     test("Flag on an already-flagged memory writes nothing", async ({ page }) => {

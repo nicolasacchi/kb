@@ -77,12 +77,13 @@ describe("rememberBody", () => {
     const b = rememberBody({ text: "  line one\nmore ", summary: " sum ", sid: "s1", target: linked });
     expect(b).toEqual({ title: "line one", body: "line one\nmore", summary: "sum", session_id: "s1", global: false, linked_kbs: ["kb"], author: "you" });
   });
-  it("omits session_id when unbound and is global only when unlinked global", () => {
+  it("omits session_id when unbound; global is true exactly when nothing is linked (CLI parity)", () => {
     const plain: RememberTarget = { ...linked, linked_kbs: [] };
     const b = rememberBody({ text: "t", summary: "s", target: plain });
     expect("session_id" in b).toBe(false);
     expect(b.global).toBe(true);
-    expect(rememberBody({ text: "t", summary: "s", target: { ...plain, scope: "project", kb: "memory-kb" } }).global).toBe(false);
+    expect(rememberBody({ text: "t", summary: "s", target: { ...plain, scope: "project", kb: "memory-kb" } }).global).toBe(true);
+    expect(rememberBody({ text: "t", summary: "s", target: linked }).global).toBe(false);
   });
 });
 
