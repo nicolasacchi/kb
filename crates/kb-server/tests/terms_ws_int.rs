@@ -409,6 +409,74 @@ async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
     round
 }
 
+/// Extra first-join attempts after a surfaced `error{busy}`. The tap answers
+/// `busy` (and closes) when its twin is not quiescent within its own 3 s
+/// join wait; its contract is that the CLIENT retries. The relay retries 4
+/// opens and only then forwards the frame, and the SPA's terminal session
+/// ignores the frame and reconnects on the close with a fresh ticket
+/// (`scheduleReconnect`). A first join on a loaded runner can exhaust the
+/// relay's budget, so the test follows the same contract, boundedly.
+const FIRST_JOIN_BUSY_RETRIES: usize = 3;
+
+/// What to do with a first-join round.
+#[derive(Debug, PartialEq, Eq)]
+enum FirstRound {
+    /// Data arrived (or the round is otherwise the caller's to judge).
+    Done,
+    /// Only an `error{busy}` was surfaced: reconnect with a fresh ticket.
+    Retry,
+    /// Any other surfaced error, or busy with the retries spent.
+    Fatal,
+}
+
+/// Pure decision for [`first_join_with_busy_retry`]; `retries_left` is the
+/// number of reconnects still allowed. Matches the exact `code == "busy"`
+/// by parsing the frame, never by substring.
+fn classify_first_round(round: &Round, retries_left: usize) -> FirstRound {
+    let Some(raw) = &round.surfaced_error else {
+        return FirstRound::Done;
+    };
+    if !round.binary.is_empty() {
+        return FirstRound::Fatal;
+    }
+    let frame: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+    let is_busy = frame["t"] == "error" && frame["code"] == "busy";
+    if is_busy && retries_left > 0 {
+        FirstRound::Retry
+    } else {
+        FirstRound::Fatal
+    }
+}
+
+/// The first join to a fresh tap: connect with a fresh ticket, read a round,
+/// and reconnect (bounded by [`FIRST_JOIN_BUSY_RETRIES`]) only on a surfaced
+/// `error{busy}`. Every other surfaced error still panics, naming every
+/// attempt's frames and the tap's stderr.
+async fn first_join_with_busy_retry(addr: std::net::SocketAddr, id: &str) -> (WsStream, Round) {
+    let mut history: Vec<Vec<String>> = Vec::new();
+    for attempt in 0..=FIRST_JOIN_BUSY_RETRIES {
+        let mut ws = ws_connect_retry(addr, id, None, Duration::from_secs(10)).await;
+        let round = read_round(&mut ws, 40).await;
+        match classify_first_round(&round, FIRST_JOIN_BUSY_RETRIES - attempt) {
+            FirstRound::Done => return (ws, round),
+            FirstRound::Retry => {
+                history.push(round.seen);
+                drop(ws);
+            }
+            FirstRound::Fatal => {
+                history.push(round.seen.clone());
+                panic!(
+                    "the relay surfaced a terminal error frame before any binary: {}\n\
+                     attempts saw {history:?}\n{}",
+                    round.surfaced_error.as_deref().unwrap_or(""),
+                    tap_stderr_tail()
+                );
+            }
+        }
+    }
+    unreachable!("the last attempt classifies Fatal or Done")
+}
+
 /// Deduped contiguity: walk the intervals sorted by offset; a prefix
 /// already covered by the cursor must be fully contained (a duplicate
 /// resume replay — deduped bytes are not re-counted); otherwise the
@@ -539,16 +607,7 @@ async fn ws_real_tap_roundtrip() {
 
     // (a) First join: the first binary frame starts at 0 (or at the
     // seed the tap announces for the fresh buffer).
-    let mut ws = ws_connect_retry(addr, &id, None, Duration::from_secs(10)).await;
-    let first = read_round(&mut ws, 40).await;
-    if let Some(err) = &first.surfaced_error {
-        panic!(
-            "the relay surfaced a terminal error frame before any binary: {err}\n\
-             the round saw {:?}\n{}",
-            first.seen,
-            tap_stderr_tail()
-        );
-    }
+    let (ws, first) = first_join_with_busy_retry(addr, &id).await;
     let first_off = match first.binary.first() {
         Some((o, _)) => *o,
         None => panic!(
@@ -681,4 +740,57 @@ async fn ws_real_tap_roundtrip() {
     drop(_serve_task);
     drop(_handle);
     drop(rundir);
+}
+
+// The classifier is pure and env-free, so these run outside the term-int
+// lane (the race itself cannot be forced in CI).
+#[test]
+fn busy_only_round_retries_while_attempts_remain() {
+    let busy = r#"{"t":"error","code":"busy","msg":"join deferred: frame in progress"}"#;
+    let round = Round {
+        surfaced_error: Some(busy.to_string()),
+        ..Default::default()
+    };
+    assert_eq!(classify_first_round(&round, 3), FirstRound::Retry);
+    assert_eq!(classify_first_round(&round, 1), FirstRound::Retry);
+    assert_eq!(classify_first_round(&round, 0), FirstRound::Fatal);
+}
+
+#[test]
+fn busy_after_a_binary_frame_is_not_retried() {
+    let round = Round {
+        binary: vec![(0, 10)],
+        surfaced_error: Some(r#"{"t":"error","code":"busy"}"#.to_string()),
+        ..Default::default()
+    };
+    assert_eq!(classify_first_round(&round, 3), FirstRound::Fatal);
+}
+
+#[test]
+fn any_other_error_code_is_fatal() {
+    let round = Round {
+        surfaced_error: Some(r#"{"t":"error","code":"nope","msg":"busy"}"#.to_string()),
+        ..Default::default()
+    };
+    assert_eq!(classify_first_round(&round, 3), FirstRound::Fatal);
+}
+
+#[test]
+fn a_text_that_merely_mentions_busy_is_not_a_busy_error() {
+    for raw in [
+        "this terminal is busy",
+        r#"{"t":"notice","code":"busy"}"#,
+        r#"{"t":"error","msg":"busy"}"#,
+    ] {
+        let round = Round {
+            surfaced_error: Some(raw.to_string()),
+            ..Default::default()
+        };
+        assert_eq!(classify_first_round(&round, 3), FirstRound::Fatal, "{raw}");
+    }
+}
+
+#[test]
+fn a_round_with_no_surfaced_error_is_done() {
+    assert_eq!(classify_first_round(&Round::default(), 3), FirstRound::Done);
 }
