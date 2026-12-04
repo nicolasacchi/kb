@@ -9,6 +9,8 @@ import {
   rememberToKb,
   resolveProjectSlug,
   resolveRememberTarget,
+  isPlainGlobal,
+  visibilityFor,
   type RememberTarget,
 } from "./knowledgeWrite";
 
@@ -75,12 +77,13 @@ describe("rememberBody", () => {
     const b = rememberBody({ text: "  line one\nmore ", summary: " sum ", sid: "s1", target: linked });
     expect(b).toEqual({ title: "line one", body: "line one\nmore", summary: "sum", session_id: "s1", global: false, linked_kbs: ["kb"], author: "you" });
   });
-  it("omits session_id when unbound and is global only when unlinked global", () => {
+  it("omits session_id when unbound; global is true exactly when nothing is linked (CLI parity)", () => {
     const plain: RememberTarget = { ...linked, linked_kbs: [] };
     const b = rememberBody({ text: "t", summary: "s", target: plain });
     expect("session_id" in b).toBe(false);
     expect(b.global).toBe(true);
-    expect(rememberBody({ text: "t", summary: "s", target: { ...plain, scope: "project", kb: "memory-kb" } }).global).toBe(false);
+    expect(rememberBody({ text: "t", summary: "s", target: { ...plain, scope: "project", kb: "memory-kb" } }).global).toBe(true);
+    expect(rememberBody({ text: "t", summary: "s", target: linked }).global).toBe(false);
   });
 });
 
@@ -150,5 +153,22 @@ describe("flagMemory", () => {
     const calls = stub(() => json({}));
     await expect(flagMemory("mem", "id1", "   ")).rejects.toBeInstanceOf(KnowledgeWriteError);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("visibilityFor (KNOWMIN)", () => {
+  it("is global only for a global corpus with nothing linked, and always agrees with the body", () => {
+    const t = (scope: "project" | "global", linked_kbs: string[]): RememberTarget => ({ kind: "ok", kb: "m", scope, linked_kbs, caption: "" });
+    // CLI parity (resolve_visibility): project corpus, no auto-link -> (true, []).
+    expect(visibilityFor(t("project", []))).toEqual({ global: true, linked_kbs: [] });
+    expect(isPlainGlobal(t("project", []))).toBe(false);
+    expect(isPlainGlobal(t("global", []))).toBe(true);
+    expect(isPlainGlobal(t("global", ["kb"]))).toBe(false);
+    expect(visibilityFor(t("global", ["kb"]))).toEqual({ global: false, linked_kbs: ["kb"] });
+    expect(visibilityFor(t("global", []))).toEqual({ global: true, linked_kbs: [] });
+    for (const tg of [t("project", []), t("global", ["kb"]), t("global", [])]) {
+      const b = rememberBody({ text: "x", summary: "s", target: tg });
+      expect({ global: b.global, linked_kbs: b.linked_kbs }).toEqual(visibilityFor(tg));
+    }
   });
 });

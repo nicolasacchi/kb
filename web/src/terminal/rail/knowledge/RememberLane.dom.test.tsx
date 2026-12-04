@@ -10,6 +10,7 @@ vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: toastOk, info
 import { RememberLane } from "./RememberLane";
 import { TermRailContext, type TermRailContextValue } from "../context";
 import { useKnowledgeSearch } from "./useKnowledge";
+import { resetFlagStore } from "./flagStore";
 
 const kb = (name: string, memory_scope: string | null = null) => ({ name, path: "/x", doc_count: 0, last_index_at: null, memory_scope });
 const json = (body: unknown, status = 200) =>
@@ -20,8 +21,12 @@ let kbsStatus: number;
 let card: unknown;
 let ingest: () => Response;
 let calls: Array<{ url: string; init?: RequestInit }>;
+let cardGate: Promise<void> | null;
+let sessionSlug: string;
 
 beforeEach(() => {
+  cardGate = null;
+  sessionSlug = "proj";
   kbs = [kb("memory", "global"), kb("memory-proj", "project"), kb("proj")];
   kbsStatus = 200;
   card = { schema: "kb-session-card/1", summary: { project_slug: "proj" } };
@@ -33,14 +38,18 @@ beforeEach(() => {
       calls.push({ url, init });
       if (url.endsWith("/api/kbs")) return json(kbs, kbsStatus);
       if (url.includes("/artifacts")) return ingest();
-      if (url.endsWith("/card")) return json(card);
-      if (/\/api\/sessions\/[^/?]+$/.test(url)) return json({ project_key: "-home-u-proj", project_slug: "proj", first_user_prompt: "p" });
+      if (url.endsWith("/card")) {
+        if (cardGate) await cardGate;
+        return json(card);
+      }
+      if (/\/api\/sessions\/[^/?]+$/.test(url)) return json({ project_key: "-home-u-proj", project_slug: sessionSlug, first_user_prompt: "p" });
       return json({ hits: [], ms: 1 });
     }),
   );
 });
 afterEach(() => {
   cleanup();
+  resetFlagStore();
   vi.unstubAllGlobals();
   toastErr.mockReset();
   toastOk.mockReset();
@@ -85,12 +94,14 @@ describe("RememberLane", () => {
 
   it("states a global target linked to the project kb", async () => {
     kbs = [kb("memory", "global"), kb("other")];
+    sessionSlug = "other";
     mount("s1", { cwd: "/w/other" });
     expect((await target()).textContent).toBe("Will save to memory, linked to other");
   });
 
   it("states a plain global target", async () => {
     kbs = [kb("memory", "global")];
+    sessionSlug = "unknown";
     mount("s1", { cwd: "/w/unknown" });
     expect((await target()).textContent).toContain("global");
   });
@@ -127,6 +138,27 @@ describe("RememberLane", () => {
     expect(toastOk).not.toHaveBeenCalled();
     expect((screen.getByTestId("kn-remember-text") as HTMLTextAreaElement).value).toBe("keep me");
     expect(save().disabled).toBe(false);
+  });
+
+  it("a project-corpus save sends the CLI's (global:true, no links) wire", async () => {
+    mount("s1", { cwd: "/w/proj" });
+    await target();
+    fill("t", "s");
+    fireEvent.click(save());
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].url).toBe("/api/kb/memory-proj/artifacts");
+    expect(JSON.parse(String(posts()[0].init?.body))).toMatchObject({ global: true, linked_kbs: [] });
+  });
+
+  it("a card error with no verified slug falls back to the cwd target once loading clears", async () => {
+    card = { schema: "kb-session-card/1" };
+    sessionSlug = "";
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => (String(url).endsWith("/card") ? json({ detail: "boom" }, 500) : real(url, init))));
+    mount("s1", { cwd: "/w/proj" });
+    expect((await target()).textContent).toBe("Will save to memory-proj (project)");
+    fill("t", "s");
+    await waitFor(() => expect(save().disabled).toBe(false));
   });
 
   it("an unbound terminal still saves, without a session id", async () => {
@@ -208,6 +240,7 @@ describe("RememberLane", () => {
 
   it("a plain global target needs an explicit acknowledgement before Save", async () => {
     kbs = [kb("memory", "global")];
+    sessionSlug = "elsewhere";
     mount("s1", { cwd: "/w/elsewhere" });
     await target();
     fill("t", "s");
@@ -245,5 +278,52 @@ describe("RememberLane", () => {
     expect(recalls()).toBe(1);
     await qc.invalidateQueries({ queryKey: ["memories"] });
     await waitFor(() => expect(recalls()).toBe(2));
+  });
+  it("KNOWMIN: a verified session names the project, not a worktree folder, and an unverified one says the folder was used", async () => {
+    mount("s1", { cwd: "/w/wt/knowmin" });
+    await waitFor(() => expect(screen.getByTestId("kn-remember-target").textContent).toBe("Will save to memory-proj (project)"));
+    expect(screen.queryByTestId("kn-remember-source")).toBeNull();
+    cleanup();
+    mount(undefined, { cwd: "/w/proj" });
+    expect((await screen.findByTestId("kn-remember-source")).textContent).toBe("Project taken from the folder name");
+  });
+
+  it("KNOWMIN: no form, no Save and no POST while the bound session's project is still loading, even with a cwd", async () => {
+    let release!: () => void;
+    cardGate = new Promise<void>((r) => (release = r));
+    mount("s1", { cwd: "/w/wt/knowmin" });
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/kbs"))).toBe(true));
+    expect(screen.getByTestId("kn-state-remember-loading")).toBeTruthy();
+    expect(screen.queryByTestId("kn-remember-save")).toBeNull();
+    expect(posts()).toHaveLength(0);
+    release();
+    await waitFor(() => expect(screen.getByTestId("kn-remember-target").textContent).toBe("Will save to memory-proj (project)"));
+    expect(save().disabled).toBe(true);
+  });
+
+  it("KNOWMIN: the every-project caption and ack appear exactly for a plain global target, and the wire body is visibilityFor(target)", async () => {
+    // [kbs, cwd, plainGlobal, wire global, wire linked_kbs]
+    const cases: Array<[unknown[], string, boolean, boolean, string[]]> = [
+      // project corpus: wire global=true (CLI parity) but it is NOT recallable from every project
+      [[kb("memory", "global"), kb("memory-proj", "project")], "/w/proj", false, true, []],
+      [[kb("memory", "global"), kb("proj")], "/w/proj", false, false, ["proj"]],
+      [[kb("memory", "global")], "/w/elsewhere", true, true, []],
+    ];
+    for (const [list, cwd, plainGlobal, global, linked] of cases) {
+      kbs = list;
+      calls = [];
+      mount(undefined, { cwd });
+      const cap = (await target()).textContent ?? "";
+      expect(cap.includes("visible in every project")).toBe(plainGlobal);
+      expect(screen.queryByTestId("kn-remember-global-ack") !== null).toBe(plainGlobal);
+      if (plainGlobal) fireEvent.click(screen.getByTestId("kn-remember-global-ack"));
+      fill("t", "s");
+      fireEvent.click(save());
+      await waitFor(() => expect(posts()).toHaveLength(1));
+      const body = JSON.parse(String(posts()[0].init?.body));
+      expect(body.global).toBe(global);
+      expect(body.linked_kbs).toEqual(linked);
+      cleanup();
+    }
   });
 });

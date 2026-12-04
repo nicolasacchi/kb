@@ -7,6 +7,7 @@ const toastErr = vi.hoisted(() => vi.fn());
 const toastOk = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: toastOk, info: vi.fn() } }));
 
+import { resetFlagStore } from "./flagStore";
 import { KnowledgeRail } from "./KnowledgeRail";
 import { TermRailContext } from "../context";
 
@@ -95,6 +96,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetFlagStore();
   vi.unstubAllGlobals();
   toastErr.mockReset();
   toastOk.mockReset();
