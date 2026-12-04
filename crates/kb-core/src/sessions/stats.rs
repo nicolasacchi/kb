@@ -132,6 +132,19 @@ pub(crate) struct UsageLedger {
     cost_by_key: HashMap<String, f64>,
     cost_keyless: f64,
     cost_seen: bool,
+    /// CLAUDECOST: the latest valid Claude `cost-state` total and the
+    /// timestamp of the record that preceded it. Never summed with the omp
+    /// per-response cost.
+    claude_cost: Option<(f64, Option<String>)>,
+}
+
+/// CLAUDECOST: the total a Claude `cost-state` record reports
+/// (`totalCostUSD`), `None` when it is absent, not a finite number, or
+/// negative. Never estimated from tokens.
+pub(crate) fn reported_claude_cost(v: &Value) -> Option<f64> {
+    v.get("totalCostUSD")?
+        .as_f64()
+        .filter(|c| c.is_finite() && *c >= 0.0)
 }
 
 /// STATSX4: the harness-reported cost a record carries
@@ -231,10 +244,34 @@ impl UsageLedger {
         self.context
     }
 
-    /// Harness-reported cost, `None` when no record carried one.
+    /// CLAUDECOST: take a main-thread `cost-state` record. The latest VALID
+    /// record wins; a malformed one is ignored (never erases an earlier
+    /// valid one). `preceding_ts` is the nearest preceding record timestamp.
+    pub(crate) fn record_cost_state(&mut self, v: &Value, preceding_ts: Option<&str>) {
+        if v.get("isSidechain").and_then(|x| x.as_bool()) == Some(true) {
+            return;
+        }
+        if let Some(c) = reported_claude_cost(v) {
+            self.claude_cost = Some((c, preceding_ts.map(str::to_string)));
+        }
+    }
+
+    /// Harness-reported cost, `None` when no record carried one. The omp
+    /// per-response sum wins; a Claude `cost-state` total is the fallback.
     pub fn cost_usd(&self) -> Option<f64> {
-        self.cost_seen
-            .then(|| self.cost_by_key.values().sum::<f64>() + self.cost_keyless)
+        if self.cost_seen {
+            return Some(self.cost_by_key.values().sum::<f64>() + self.cost_keyless);
+        }
+        self.claude_cost.as_ref().map(|(c, _)| *c)
+    }
+
+    /// CLAUDECOST: the preceding record's timestamp, only alongside a
+    /// Claude `cost-state` cost (never for omp).
+    pub fn cost_reported_at(&self) -> Option<String> {
+        if self.cost_seen {
+            return None;
+        }
+        self.claude_cost.as_ref().and_then(|(_, t)| t.clone())
     }
 
     fn add(&mut self, u: Usage) {
@@ -546,9 +583,14 @@ pub struct SessionStats {
     /// percentage here: the window is not in a transcript.
     pub context_tokens: Option<u64>,
     /// STATSX4: cost the HARNESS reported (omp `harness_usage.cost.total`,
-    /// summed once per response). Always `None` for Claude transcripts;
-    /// never estimated from a price table.
+    /// summed once per response, or a Claude `cost-state` record's
+    /// `totalCostUSD`, latest wins). `None` when none was reported; never
+    /// estimated from a price table.
     pub cost_usd: Option<f64>,
+    /// CLAUDECOST: timestamp of the record preceding the Claude `cost-state`
+    /// record (a proxy: the record itself carries no timestamp). Set only
+    /// together with a Claude `cost_usd`; `None` for omp.
+    pub cost_reported_at: Option<String>,
     /// Time figures (wall, active, per-turn, operator wait). Surfaced, never
     /// scored.
     pub time: SessionTimeStats,
@@ -579,6 +621,7 @@ impl SessionStats {
             usage_schema_unknown: ledger.schema_unknown(),
             context_tokens: ledger.context_tokens(),
             cost_usd: ledger.cost_usd(),
+            cost_reported_at: ledger.cost_reported_at(),
             time,
         }
     }
@@ -803,6 +846,90 @@ mod tests {
     fn claude_transcripts_never_carry_a_cost() {
         let j = join(&[user("a"), rec(Some("m1"), None, 1, "")]);
         assert_eq!(session_stats_for_jsonl(&j).cost_usd, None);
+    }
+
+    fn cost_state(body: &str) -> String {
+        format!(r#"{{"type":"cost-state","sessionId":"syn",{body}}}"#)
+    }
+
+    fn ts_user(ts: &str, n: u32) -> String {
+        format!(
+            r#"{{"type":"user","uuid":"tu{n}","timestamp":"{ts}","message":{{"role":"user","content":"hi"}}}}"#
+        )
+    }
+
+    #[test]
+    fn claude_cost_state_latest_record_wins() {
+        let a = cost_state(r#""totalCostUSD":0.5"#);
+        let b = cost_state(r#""totalCostUSD":1.25"#);
+        let j = join(&[user("a"), a.clone(), b.clone()]);
+        assert_eq!(session_stats_for_jsonl(&j).cost_usd, Some(1.25));
+        let j = join(&[user("a"), b, a]);
+        assert_eq!(session_stats_for_jsonl(&j).cost_usd, Some(0.5));
+    }
+
+    #[test]
+    fn claude_cost_state_absent_is_none() {
+        let j = join(&[user("a")]);
+        let s = session_stats_for_jsonl(&j);
+        assert_eq!((s.cost_usd, s.cost_reported_at), (None, None));
+    }
+
+    #[test]
+    fn claude_cost_state_malformed_is_none() {
+        for body in [
+            r#""totalCostUSD":-1"#,
+            r#""totalCostUSD":"1.2""#,
+            r#""totalCostUSD":null"#,
+            r#""startTime":1"#,
+        ] {
+            let j = join(&[user("a"), cost_state(body)]);
+            assert_eq!(session_stats_for_jsonl(&j).cost_usd, None, "{body}");
+        }
+        let j = join(&[
+            user("a"),
+            cost_state(r#""totalCostUSD":2.0"#),
+            cost_state(r#""totalCostUSD":"x""#),
+        ]);
+        assert_eq!(session_stats_for_jsonl(&j).cost_usd, Some(2.0));
+    }
+
+    #[test]
+    fn claude_cost_state_ignores_sidechain() {
+        let j = join(&[
+            user("a"),
+            cost_state(r#""isSidechain":true,"totalCostUSD":9.0"#),
+        ]);
+        assert_eq!(session_stats_for_jsonl(&j).cost_usd, None);
+    }
+
+    #[test]
+    fn claude_cost_reported_at_is_the_preceding_timestamp() {
+        let j = join(&[
+            ts_user("2026-01-01T00:00:10Z", 1),
+            ts_user("2026-01-01T00:01:10Z", 2),
+            cost_state(r#""totalCostUSD":1.25"#),
+        ]);
+        let s = session_stats_for_jsonl(&j);
+        assert_eq!(s.cost_usd, Some(1.25));
+        assert_eq!(s.cost_reported_at.as_deref(), Some("2026-01-01T00:01:10Z"));
+        // No timestamped record precedes: cost set, reported_at None.
+        let j = join(&[cost_state(r#""totalCostUSD":1.25"#)]);
+        let s = session_stats_for_jsonl(&j);
+        assert_eq!((s.cost_usd, s.cost_reported_at), (Some(1.25), None));
+        // No cost: no reported_at.
+        let j = join(&[ts_user("2026-01-01T00:00:10Z", 3)]);
+        assert_eq!(session_stats_for_jsonl(&j).cost_reported_at, None);
+    }
+
+    #[test]
+    fn omp_cost_unchanged_with_a_cost_state_present() {
+        let omp = r#"{"type":"assistant","uuid":"oc1","timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","model":"m-1","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":1,"output_tokens":1},"harness_usage":{"schema":"omp-usage/1","response_id":"r1","input":11,"output":6,"cache_read":40,"cache_write":2,"cost":{"total":0.25}}}}"#.to_string();
+        let plain = session_stats_for_jsonl(&join(&[omp.clone()]));
+        let with = session_stats_for_jsonl(&join(&[omp, cost_state(r#""totalCostUSD":7.0"#)]));
+        assert_eq!(plain.cost_usd, Some(0.25));
+        assert_eq!(with.cost_usd, plain.cost_usd);
+        assert_eq!(with.cost_reported_at, None);
     }
 
     #[test]
@@ -1213,6 +1340,7 @@ mod tests {
                 "operator_wait",
                 "wait_secs",
                 "usage_schema_unknown",
+                "cost_reported_at",
             ] {
                 assert!(
                     !src.contains(needle),

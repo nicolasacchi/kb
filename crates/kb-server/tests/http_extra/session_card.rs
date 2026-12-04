@@ -2097,6 +2097,29 @@ async fn stats_lane_carries_omp_reported_cost_once_per_response() {
 }
 
 #[tokio::test]
+async fn stats_lane_carries_claude_reported_cost() {
+    let (tmp, addr, paths) = boot().await;
+    let client = reqwest::Client::new();
+    let r = row("art-cc", "st-cc", 1_000);
+    let jsonl = [
+        r#"{"type":"user","uuid":"cc-1","timestamp":"2026-01-01T00:00:05Z","message":{"role":"user","content":"hi"}}"#,
+        r#"{"type":"assistant","uuid":"cc-2","timestamp":"2026-01-01T00:01:10Z","message":{"id":"m1","role":"assistant","model":"synthetic-model","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":5,"output_tokens":6}}}"#,
+        r#"{"type":"cost-state","sessionId":"st-cc","totalCostUSD":1.25,"startTime":1767225600000}"#,
+    ]
+    .join("\n");
+    write_capture(&tmp, &r.source_relative, &jsonl);
+    {
+        let mut db = open_db(&paths);
+        db.sessions_upsert(&r).unwrap();
+    }
+    let (status, card, _) = get_json(&client, addr, "/api/sessions/st-cc/card").await;
+    assert_eq!(status, 200, "{card}");
+    let st = &card["stats"]["stats"];
+    assert_eq!(st["cost_usd"], 1.25, "{st}");
+    assert_eq!(st["cost_reported_at"], "2026-01-01T00:01:10Z", "{st}");
+}
+
+#[tokio::test]
 async fn an_unreadable_capture_drops_the_stats_lane_only() {
     let (_tmp, addr, paths) = boot().await;
     let client = reqwest::Client::new();
