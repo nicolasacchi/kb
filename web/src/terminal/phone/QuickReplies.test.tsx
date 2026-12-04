@@ -9,9 +9,11 @@ import {
   REPLIES_KEY,
   REPLIES_MAX,
   REPLY_MAX_CHARS,
+  catalogueChips,
   loadReplies,
   normalizeReplies,
 } from "./QuickReplies";
+import { effectiveCatalogue } from "../commands/catalog";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => localStorage.clear());
@@ -67,5 +69,54 @@ describe("loadReplies", () => {
     expect(loadReplies()).toEqual(["yes"]);
     localStorage.setItem(REPLIES_KEY, "[]");
     expect(loadReplies()).toEqual([]);
+  });
+});
+
+describe("catalogueChips (CMDKEYS)", () => {
+  it("the shipped catalogue offers the four default replies for each harness, in order", () => {
+    const c = effectiveCatalogue(null);
+    for (const h of ["claude", "omp"]) {
+      expect(catalogueChips(c, h)?.map((x) => x.text)).toEqual([...DEFAULT_REPLIES]);
+    }
+  });
+
+  it("is null for a harness the catalogue does not know, and for no catalogue", () => {
+    expect(catalogueChips(effectiveCatalogue(null), "nope")).toBeNull();
+    expect(catalogueChips(undefined, "claude")).toBeNull();
+    expect(catalogueChips({} as never, "claude")).toBeNull();
+  });
+
+  it("an overlay that hides every reply leaves an empty row, not the local list", () => {
+    const hidden = ["reply-yes-proceed", "reply-continue", "reply-run-tests", "reply-commit-push"];
+    const c = effectiveCatalogue({ harnesses: {}, hidden: { claude: hidden } });
+    expect(catalogueChips(c, "claude")).toEqual([]);
+  });
+
+  it("drops arg-bearing, multi-line, blank and non-reply items", () => {
+    const c = effectiveCatalogue({
+      harnesses: {
+        claude: {
+          groups: [
+            {
+              id: "replies",
+              label: "Quick replies",
+              items: [
+                { id: "a", kind: "reply", label: "args", text: "x {p}", args: [{ name: "p", hint: "p" }] },
+                { id: "b", kind: "reply", label: "multi", text: "a\nb" },
+                { id: "c", kind: "reply", label: "blank", text: "  " },
+                { id: "d", kind: "command", label: "/cmd", text: "/cmd" },
+                { id: "e", kind: "reply", label: "Fine", text: "fine text" },
+              ],
+            },
+          ],
+        },
+      },
+      hidden: {},
+    });
+    const chips = catalogueChips(c, "claude");
+    expect(chips?.slice(-1)).toEqual([{ label: "Fine", text: "fine text" }]);
+    expect(chips?.map((x) => x.text)).not.toContain("x {p}");
+    expect(chips?.map((x) => x.text)).not.toContain("/cmd");
+    expect(chips?.every((x) => !/\n/.test(x.text))).toBe(true);
   });
 });

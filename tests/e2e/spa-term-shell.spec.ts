@@ -348,3 +348,31 @@ test.describe("TERMSWITCH header switcher", () => {
     });
   });
 });
+
+test.describe("TIDY2 ended card Restart", () => {
+  test("Restart on the ended card resumes the same session and opens the new terminal", async ({ page }) => {
+    await installFakeTerminal(page, { total: 200, seedLines: 100, exitCode: 3 });
+    await admit(page);
+    const launches: unknown[] = [];
+    const kills: string[] = [];
+    await page.route("**/api/terms", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      launches.push(route.request().postDataJSON());
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: "t-new" }) });
+    });
+    await page.route("**/api/terms/*/kill", async (route) => {
+      kills.push(route.request().url());
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ exit_code: 3 }) });
+    });
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    const card = page.locator('[data-testid="kb-term-overlay"][data-overlay="ended"]');
+    await expect(card).toBeVisible({ timeout: 30_000 });
+    await expect(card.locator('[data-testid="kb-term-overlay-action"]')).toHaveText("Back to terminals");
+    await card.locator('[data-testid="kb-term-overlay-restart"]').click();
+    await expect(page).toHaveURL(/\/terminals\/t-new$/, { timeout: 15_000 });
+    expect(launches).toHaveLength(1);
+    expect(launches[0]).toMatchObject({ resume_sid: SID });
+    await expect.poll(() => kills.length, { timeout: 10_000 }).toBe(1);
+    expect(kills[0]).toContain(`/api/terms/${TERM_ID}/kill`);
+  });
+});

@@ -262,13 +262,91 @@
   flex: none;
 }
 
+/* CONV3 — turn notes (browser-local) and the whole-session find hit list. */
+.kb-convrail__notebtn[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.kb-convrail__note {
+  margin: 0;
+  padding: var(--pad-1) var(--pad-2);
+  border-left: 2px solid var(--accent);
+  font-size: var(--fs-sm);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.kb-convrail__noteedit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+.kb-convrail__noteinput {
+  flex: none;
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: inherit;
+}
+.kb-convrail__noteactions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1);
+}
+.kb-convrail__noteactions > .kb-convrail__hint {
+  flex: 1 1 auto;
+}
+.kb-convrail__hits {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(30dvh, 14rem);
+  overflow-y: auto;
+  min-width: 0;
+}
+.kb-convrail__hit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  padding: var(--pad-1) var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  min-width: 0;
+}
+.kb-convrail__hit[aria-current="true"] {
+  border-color: var(--accent);
+}
+.kb-convrail__hithead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1);
+}
+.kb-convrail__hithead > .kb-convrail__tools {
+  margin-left: auto;
+}
+.kb-convrail__hittext {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-mute);
+  overflow-wrap: anywhere;
+}
+
 /* Phone sheet and coarse pointers: every header button, row action and star is a 44px target. */
 @media (pointer: coarse) {
   .kb-convrail__filter,
   .kb-convrail__btn,
   .kb-convrail__input,
   .kb-convrail__card button,
-  .kb-convrail__card a {
+  .kb-convrail__card a,
+  .kb-convrail__hit button,
+  .kb-convrail__hit a {
     min-height: 44px;
     min-width: 44px;
   }
@@ -280,7 +358,9 @@
 [data-kb-term-layout="phone"] .kb-convrail__btn,
 [data-kb-term-layout="phone"] .kb-convrail__input,
 [data-kb-term-layout="phone"] .kb-convrail__card button,
-[data-kb-term-layout="phone"] .kb-convrail__card a {
+[data-kb-term-layout="phone"] .kb-convrail__card a,
+[data-kb-term-layout="phone"] .kb-convrail__hit button,
+[data-kb-term-layout="phone"] .kb-convrail__hit a {
   min-height: 44px;
   min-width: 44px;
 }

@@ -496,6 +496,13 @@
   border-color: var(--accent);
 }
 
+.kb-term-state-overlay__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--pad-2);
+}
+
 .kb-term-state-overlay--compact {
   padding: var(--pad-2);
 }

@@ -59,6 +59,7 @@ import type { ResearchRollupOut } from "./generated/ResearchRollupOut";
 // W3.A — the projects facet + the by-artifact join + two-lane search.
 import type { ProjectOut } from "./generated/ProjectOut";
 import type { Conversation } from "./generated/Conversation";
+import type { ConvFind } from "./generated/ConvFind";
 import type { SessionStats } from "./generated/SessionStats";
 import type { SessionsProjectsResponse } from "./generated/SessionsProjectsResponse";
 import type { ByArtifactResponse } from "./generated/ByArtifactResponse";
@@ -663,6 +664,32 @@ export async function fetchConversationPage(
   const body = (await r.json()) as Partial<SessionViewResponse>;
   if (!body.conversation) return { kind: "none" };
   return { kind: "ok", kb: body.kb ?? "", conversation: body.conversation };
+}
+
+// CONV3 — whole-session find over the SAME projection: the server matches the
+// full scrubbed prompt, final answer and ask text of EVERY turn and returns the
+// matching turn ids with bounded excerpts in an additive `find` block. One row
+// is requested (`conv_limit=1`) and the rows are ignored: the answer is never
+// merged into paging or the conversation cache. No `conv_gen` (a find always
+// answers). `promptOnly` asks for prompt text only (`conv_q_in=prompt`).
+export type ConvFindResult = { kind: "ok"; find: ConvFind } | { kind: "none" };
+
+export async function fetchConversationFind(
+  sessionId: string,
+  opts: { q: string; promptOnly?: boolean; signal?: AbortSignal },
+): Promise<ConvFindResult> {
+  const params = new URLSearchParams({ fields: "conversation", conv_limit: "1", conv_q: opts.q });
+  if (opts.promptOnly) params.set("conv_q_in", "prompt");
+  const r = await fetch(
+    `${currentDaemonBase()}/api/sessions/${encodeURIComponent(sessionId)}/view?${params.toString()}`,
+    { headers: { Accept: "application/json" }, signal: opts.signal },
+  );
+  if (r.status === 404) return { kind: "none" };
+  if (!r.ok) throw new Error(`conversation find failed: ${r.status}`);
+  const body = (await r.json()) as Partial<SessionViewResponse>;
+  const find = body.conversation?.find;
+  if (!find) throw new Error("conversation find: no find block in the answer");
+  return { kind: "ok", find };
 }
 
 // W3.C/P5 — lane B of the two-lane sessions search: semantic "has this been
