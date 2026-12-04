@@ -380,6 +380,7 @@ async fn do_capture(
 /// The write half of [`do_capture`], over an already-drained form: the
 /// url/text stub or the all-or-nothing per-file capture. No `await`: every
 /// write here is synchronous.
+#[allow(clippy::result_large_err)]
 fn capture_form(
     kb_name: &KbName,
     ctx: &KbContext,
