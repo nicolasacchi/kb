@@ -11,8 +11,8 @@
 //! `X-Kb-Intent`: [`gate_navigation`] is the terminal gate minus that one
 //! step (exact present Origin, caller class, no loopback bypass). Every
 //! outcome is a `303` to the SPA's `/send-file` page, which reads the result
-//! from the query: `shared=ok&n=<count>&k=<artifact id>...` or
-//! `shared=refused&reason=<code>`. Only artifact ids ride the URL; a file
+//! from the query: `shared=ok&n=<count>&k=<artifact id>...[&of=<total>]
+//! [&skipped=too-large]` or `shared=refused&reason=<code>`. Only artifact ids ride the URL; a file
 //! name, path or content never appears in a URL, a log line or an event.
 //! Nothing is fetched and nothing outside the files corpus is written. A
 //! refusal writes nothing.
@@ -75,7 +75,9 @@ pub(crate) fn refused_location(reason: Reason) -> String {
 /// `total` is how many files the share carried; when fewer ids came back
 /// (a quota stop, a failed keep, identical bytes) `&of=<total>` is appended so
 /// the page can say "kept N of M" rather than imply every file landed.
-pub(crate) fn ok_location(ids: &[String], total: usize) -> String {
+/// `oversize` (already counted in `total`) appends `&skipped=too-large` so the
+/// page can name why some files were left out.
+pub(crate) fn ok_location(ids: &[String], total: usize, oversize: usize) -> String {
     let mut out = format!("/send-file?shared=ok&n={}", ids.len());
     for id in ids {
         out.push_str("&k=");
@@ -84,13 +86,19 @@ pub(crate) fn ok_location(ids: &[String], total: usize) -> String {
     if total > ids.len() {
         out.push_str(&format!("&of={total}"));
     }
+    if oversize > 0 {
+        out.push_str("&skipped=too-large");
+    }
     out
 }
 
 /// Keep a drained file share. `files` is every `files` part of the request
 /// (named or not); `oversize` counts the parts over the file cap, whose bytes
-/// were discarded. Never fails the whole request on one bad file: the answer
-/// is `ok` when at least one file was stored.
+/// were discarded. Oversize parts are skipped (they count toward the shared
+/// total) and every remaining file is kept or counted as a failure. The
+/// answer is `ok` when at least one file was stored; the share is refused only
+/// when none was: `too-large` if oversize parts were the only problem, else
+/// the first quota or failure reason.
 pub(crate) async fn handle(
     state: &Arc<KbHandles>,
     headers: &HeaderMap,
@@ -105,10 +113,7 @@ pub(crate) async fn handle(
     let Some(target) = files_target(state).await else {
         return refuse(Reason::NotConfigured);
     };
-    if oversize > 0 {
-        return refuse(Reason::TooLarge);
-    }
-    let total = files.len();
+    let total = files.len() + oversize;
     let mut ids: Vec<String> = Vec::new();
     let mut first_failure: Option<Reason> = None;
     for (fname, bytes) in files {
@@ -149,9 +154,13 @@ pub(crate) async fn handle(
         }
     }
     if ids.is_empty() {
-        return refuse(first_failure.unwrap_or(Reason::Failed));
+        return refuse(match first_failure {
+            Some(r) => r,
+            None if oversize > 0 => Reason::TooLarge,
+            None => Reason::Failed,
+        });
     }
-    see_other(ok_location(&ids, total))
+    see_other(ok_location(&ids, total, oversize))
 }
 
 #[cfg(test)]
@@ -165,12 +174,20 @@ mod tests {
             "/send-file?shared=refused&reason=not-configured"
         );
         assert_eq!(
-            ok_location(&["ab12".to_string(), "cd34".to_string()], 2),
+            ok_location(&["ab12".to_string(), "cd34".to_string()], 2, 0),
             "/send-file?shared=ok&n=2&k=ab12&k=cd34"
         );
         assert_eq!(
-            ok_location(&["ab12".to_string()], 3),
+            ok_location(&["ab12".to_string()], 3, 0),
             "/send-file?shared=ok&n=1&k=ab12&of=3"
+        );
+        assert_eq!(
+            ok_location(&["ab12".to_string()], 2, 1),
+            "/send-file?shared=ok&n=1&k=ab12&of=2&skipped=too-large"
+        );
+        assert_eq!(
+            ok_location(&["ab12".to_string()], 3, 1),
+            "/send-file?shared=ok&n=1&k=ab12&of=3&skipped=too-large"
         );
         for r in [
             Reason::NotAdmitted,

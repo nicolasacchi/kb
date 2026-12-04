@@ -106,7 +106,7 @@ function SharedRow({ id, item, termId }: { id: string; item: KeptFile | undefine
   );
 }
 
-export function SharedKept({ ids, of = null }: { ids: readonly string[]; of?: number | null }): ReactElement {
+export function SharedKept({ ids, of = null, skipped = null }: { ids: readonly string[]; of?: number | null; skipped?: "too-large" | null }): ReactElement {
   const { terms } = useTerms();
   const open = useMemo(() => terms.filter(isOpen), [terms]);
   const [picked, setPicked] = useState<string | null>(null);
@@ -134,7 +134,17 @@ export function SharedKept({ ids, of = null }: { ids: readonly string[]; of?: nu
       <h2 className="kb-sendfile__h">{ids.length === 1 ? "Shared file kept" : `${ids.length} shared files kept`}</h2>
       {of !== null ? (
         <p className="kb-sendfile__meta" data-testid="shared-partial">
-          Kept {ids.length} of {of} shared files. The rest were not kept (the files corpus may be full, or the bytes were identical).
+          Kept {ids.length} of {of} shared files.
+          {skipped === null ? " The rest were not kept (the files corpus may be full, or the bytes were identical)." : ""}
+        </p>
+      ) : null}
+      {skipped !== null ? (
+        <p className="kb-sendfile__meta" data-testid="shared-skipped">
+          {of !== null && of - ids.length > 1
+            ? `${of - ids.length} files over the 32 MiB limit were skipped.`
+            : of !== null && of - ids.length === 1
+              ? "1 file over the 32 MiB limit was skipped."
+              : "Files over the 32 MiB limit were skipped."}
         </p>
       ) : null}
       <ul className="kb-sendfile__list">

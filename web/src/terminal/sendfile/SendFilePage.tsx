@@ -310,7 +310,7 @@ function SendFileContent({ admitted, search }: { admitted: boolean; search: stri
       </div>
     );
   }
-  if (shared?.state === "ok") return <SharedKept ids={shared.ids} of={shared.of} />;
+  if (shared?.state === "ok") return <SharedKept ids={shared.ids} of={shared.of} skipped={shared.skipped} />;
   return <SendFileBody />;
 }
 

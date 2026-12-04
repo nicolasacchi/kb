@@ -424,23 +424,111 @@ async fn a_disabled_terminal_tier_redirects_not_admitted_and_writes_nothing() {
     assert_nothing_written(&st);
 }
 
-#[tokio::test]
-async fn a_33_mib_file_is_too_large_and_nothing_is_written() {
-    let st = boot(FULL).await;
+fn big_pdf(mib: usize) -> Vec<u8> {
     let mut big = b"%PDF-1.4\n".to_vec();
-    big.resize(33 * MIB, b'x');
+    big.resize(mib * MIB, b'x');
+    big
+}
+
+#[tokio::test]
+async fn a_mixed_batch_keeps_the_good_file_and_reports_of() {
+    let st = boot(FULL).await;
     let resp = share(
         &st,
         Some(&same_origin(&st)),
         false,
-        vec![(pdf(), "small.pdf"), (big, "big.pdf")],
+        vec![(pdf(), "small.pdf"), (big_pdf(33), "big.pdf")],
     )
     .await;
+    let loc = location(&resp);
+    assert!(loc.starts_with("/send-file?shared=ok&n=1&k="), "{loc}");
+    assert!(loc.ends_with("&of=2&skipped=too-large"), "{loc}");
+    let ids = kept_ids(&loc);
+    assert_eq!(ids.len(), 1, "{loc}");
+    let list = kept_list(st.addr, 1).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(written(&st.files_root).len(), 1, "{:?}", written(&st.files_root));
+}
+
+#[tokio::test]
+async fn an_all_oversize_batch_refuses_too_large_and_writes_nothing() {
+    let st = boot(FULL).await;
+    for parts in [
+        vec![(big_pdf(33), "big.pdf")],
+        vec![(big_pdf(33), "one.pdf"), (big_pdf(33), "two.pdf")],
+    ] {
+        let resp = share(&st, Some(&same_origin(&st)), false, parts).await;
+        assert_eq!(
+            location(&resp),
+            "/send-file?shared=refused&reason=too-large"
+        );
+        assert_nothing_written(&st);
+    }
+}
+
+/// POST a multipart body with NO Content-Length (a streamed body).
+async fn chunked_share(st: &Stack, payload_mib: usize) -> reqwest::Response {
+    let boundary = "kbboundary7731";
+    let head = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"stream.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\n"
+    );
+    let tail = format!("\r\n--{boundary}--\r\n");
+    let chunks: Vec<Result<Vec<u8>, std::io::Error>> = std::iter::once(Ok(head.into_bytes()))
+        .chain((0..payload_mib).map(|_| Ok(vec![b'x'; MIB])))
+        .chain(std::iter::once(Ok(tail.into_bytes())))
+        .collect();
+    client()
+        .post(format!("http://{}/capture", st.addr))
+        .header("Origin", same_origin(st))
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(reqwest::Body::wrap_stream(futures::stream::iter(chunks)))
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_chunked_overrun_redirects_too_large_and_writes_nothing() {
+    let st = boot(FULL).await;
+    // Over the 64 MiB combined budget, with no Content-Length to reject early.
+    let resp = chunked_share(&st, 70).await;
     assert_eq!(
         location(&resp),
         "/send-file?shared=refused&reason=too-large"
     );
     assert_nothing_written(&st);
+    // A small chunked share still lands.
+    let ok = chunked_share(&st, 1).await;
+    let loc = location(&ok);
+    assert!(loc.starts_with("/send-file?shared=ok&n=1&k="), "{loc}");
+}
+
+#[tokio::test]
+async fn a_chunked_overrun_on_the_api_capture_route_keeps_its_plain_error() {
+    let st = boot(FULL).await;
+    let boundary = "kbboundary7732";
+    let head = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"a.md\"\r\n\r\n"
+    );
+    let chunks: Vec<Result<Vec<u8>, std::io::Error>> = std::iter::once(Ok(head.into_bytes()))
+        .chain((0..70).map(|_| Ok(vec![b'x'; MIB])))
+        .collect();
+    let resp = client()
+        .post(format!("http://{}/api/kb/aaa/capture", st.addr))
+        .header("Origin", same_origin(&st))
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(reqwest::Body::wrap_stream(futures::stream::iter(chunks)))
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(resp.status().as_u16(), 303);
+    assert!(resp.headers().get("location").is_none());
 }
 
 #[tokio::test]

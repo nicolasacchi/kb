@@ -155,6 +155,14 @@ describe("share-state-shared", () => {
     expect(screen.getByTestId("shared-partial").textContent).toContain("Kept 1 of 3");
   });
 
+  it("names the oversize skip and does not blame a full corpus", async () => {
+    mount("?shared=ok&n=1&k=aa11&of=2&skipped=too-large");
+    await flush();
+    expect(screen.getByTestId("shared-partial").textContent).toContain("Kept 1 of 2");
+    expect(screen.getByTestId("shared-partial").textContent).not.toContain("corpus may be full");
+    expect(screen.getByTestId("shared-skipped").textContent).toContain("32 MiB");
+  });
+
   it("shows no partial note when every file landed", async () => {
     mount("?shared=ok&n=1&k=aa11");
     await flush();

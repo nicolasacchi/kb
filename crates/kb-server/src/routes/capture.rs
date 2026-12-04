@@ -186,6 +186,31 @@ struct ShareClassify<'a> {
     file_cap: u64,
 }
 
+/// SHAREMIN: why a drain stopped. `Overrun` is produced only by the share
+/// route's classifying drain, when the request body limit cut the stream off
+/// (a 413 from the multipart extractor); every other failure is a rendered
+/// problem response, exactly as before.
+enum DrainError {
+    Response(Response<Body>),
+    Overrun,
+}
+
+impl DrainError {
+    /// Classify a multipart read error: a body-limit 413 on the share route
+    /// is an `Overrun`, anything else keeps `fallback`'s rendered problem.
+    fn from_multipart(
+        e: &axum::extract::multipart::MultipartError,
+        classify: bool,
+        fallback: impl FnOnce() -> Response<Body>,
+    ) -> Self {
+        if classify && e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            DrainError::Overrun
+        } else {
+            DrainError::Response(fallback())
+        }
+    }
+}
+
 /// Drain a capture multipart request: `files` parts (streaming, per-file
 /// size cap — same shape as `routes::attachments::drain_files`) plus the
 /// `title`/`tags`/`sanitize`/`from`/`url`/`text` text fields. `Err` is a
@@ -195,18 +220,32 @@ struct ShareClassify<'a> {
 async fn drain_capture_form(
     multipart: &mut Multipart,
     max_bytes: u64,
-    classify: Option<&ShareClassify<'_>>,
 ) -> Result<CaptureForm, Response<Body>> {
+    match drain_capture_form_inner(multipart, max_bytes, None).await {
+        Ok(f) => Ok(f),
+        Err(DrainError::Response(r)) => Err(r),
+        // Unreachable without a classifier; answer the plain 413 regardless.
+        Err(DrainError::Overrun) => Err(problem(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "capture request exceeds the body limit".to_string(),
+        )),
+    }
+}
+
+async fn drain_capture_form_inner(
+    multipart: &mut Multipart,
+    max_bytes: u64,
+    classify: Option<&ShareClassify<'_>>,
+) -> Result<CaptureForm, DrainError> {
     let mut form = CaptureForm::default();
     loop {
         let mut field = match multipart.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
             Err(e) => {
-                return Err(problem(
-                    StatusCode::BAD_REQUEST,
-                    format!("malformed multipart: {e}"),
-                ))
+                return Err(DrainError::from_multipart(&e, classify.is_some(), || {
+                    problem(StatusCode::BAD_REQUEST, format!("malformed multipart: {e}"))
+                }))
             }
         };
         let name = field.name().unwrap_or_default().to_string();
@@ -235,19 +274,18 @@ async fn drain_capture_form(
                                 buf = Vec::new();
                                 continue;
                             }
-                            return Err(problem(
+                            return Err(DrainError::Response(problem(
                                 StatusCode::PAYLOAD_TOO_LARGE,
                                 format!("capture file exceeds the {max_bytes}-byte limit"),
-                            ));
+                            )));
                         }
                         buf.extend_from_slice(chunk.as_ref());
                     }
                     Ok(None) => break,
                     Err(e) => {
-                        return Err(problem(
-                            StatusCode::BAD_REQUEST,
-                            format!("upload read failed: {e}"),
-                        ))
+                        return Err(DrainError::from_multipart(&e, classify.is_some(), || {
+                            problem(StatusCode::BAD_REQUEST, format!("upload read failed: {e}"))
+                        }))
                     }
                 }
             }
@@ -260,20 +298,22 @@ async fn drain_capture_form(
                 form.files.push((fname, buf));
             }
             if form.files.len() > MAX_CAPTURE_FILES {
-                return Err(problem(
+                return Err(DrainError::Response(problem(
                     StatusCode::BAD_REQUEST,
                     format!("too many files in one capture (max {MAX_CAPTURE_FILES})"),
-                ));
+                )));
             }
             continue;
         }
         let text = match field.text().await {
             Ok(t) => t,
             Err(e) => {
-                return Err(problem(
-                    StatusCode::BAD_REQUEST,
-                    format!("malformed multipart field `{name}`: {e}"),
-                ))
+                return Err(DrainError::from_multipart(&e, classify.is_some(), || {
+                    problem(
+                        StatusCode::BAD_REQUEST,
+                        format!("malformed multipart field `{name}`: {e}"),
+                    )
+                }))
             }
         };
         match name.as_str() {
@@ -366,7 +406,7 @@ async fn do_capture(
     if let Some(resp) = reject_oversized_request(headers, max_request_bytes) {
         return Err(resp);
     }
-    let form = drain_capture_form(multipart, max_bytes, None).await?;
+    let form = drain_capture_form(multipart, max_bytes).await?;
     capture_form(
         kb_name,
         ctx,
@@ -544,6 +584,27 @@ pub(crate) fn percent_encode_component(s: &str) -> String {
     out
 }
 
+/// SHAREFILE/SHAREMIN: the share sheet is a navigation, so an over-budget
+/// request (declared by Content-Length or cut off mid-stream) lands on the
+/// designed too-large page, not a raw 413.
+fn share_too_large_redirect() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(
+            header::LOCATION,
+            crate::terminal::share_file::refused_location(
+                crate::terminal::share_file::Reason::TooLarge,
+            ),
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::empty())
+        .unwrap_or_else(|_| {
+            error_to_problem_json(&kb_core::Error::Storage(
+                "response build failed".to_string(),
+            ))
+        })
+}
+
 /// `POST /capture` — the Web Share Target action. See the module doc for
 /// the TRAP note on why `router.rs` must layer auth onto this route
 /// explicitly.
@@ -566,21 +627,7 @@ pub async fn share_target(
     // (a phone video) lands on the designed too-large page, not a raw 413.
     // The chunked / no-Content-Length case still hits the streaming caps.
     if reject_oversized_request(&headers, max_request_bytes).is_some() {
-        return Response::builder()
-            .status(StatusCode::SEE_OTHER)
-            .header(
-                header::LOCATION,
-                crate::terminal::share_file::refused_location(
-                    crate::terminal::share_file::Reason::TooLarge,
-                ),
-            )
-            .header(header::CACHE_CONTROL, "no-store")
-            .body(Body::empty())
-            .unwrap_or_else(|_| {
-                error_to_problem_json(&kb_core::Error::Storage(
-                    "response build failed".to_string(),
-                ))
-            });
+        return share_too_large_redirect();
     }
     // SHAREFILE: a part the kb cannot index is a FILE share. The classifying
     // drain changes nothing for a request whose files all resolve.
@@ -588,9 +635,12 @@ pub async fn share_target(
         ext_map: &ctx.ext_map,
         file_cap: crate::terminal::upload::FILE_MAX_BYTES,
     };
-    let form = match drain_capture_form(&mut multipart, max_bytes, Some(&classify)).await {
+    let form = match drain_capture_form_inner(&mut multipart, max_bytes, Some(&classify)).await {
         Ok(f) => f,
-        Err(resp) => return resp,
+        Err(DrainError::Response(resp)) => return resp,
+        // SHAREMIN: a length-less body that overran the budget mid-stream.
+        // Nothing was written (the drain buffers in memory).
+        Err(DrainError::Overrun) => return share_too_large_redirect(),
     };
     if form.has_unmapped {
         return crate::terminal::share_file::handle(
