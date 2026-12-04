@@ -981,13 +981,22 @@ the page then says only that terminal file transfer is not available. Only ids
 and codes ride the URL: a file name, path or content never appears in a URL, a
 log line or an event, and nothing is fetched.
 
+Two edges are worth knowing. A file over 32 MiB refuses the whole batch
+(`too-large`, nothing written); a request whose `Content-Length` exceeds
+`[server.capture].max_request_bytes` (64 MiB by default) takes the same
+redirect rather than a raw 413. When only some files land (the quota stops
+part-way, or a keep fails), the redirect adds `of=<files shared>` and the page
+says "Kept N of M shared files". A request with no `Content-Length` is still cut
+off by the streaming and body-limit caps as a plain error.
+
 `/send-file` reads the result once and then drops the parameters from the
 address bar, so a reload shows the ordinary empty page. A kept result lists one
 row per id ("Kept in kb", names from the kept list; the indexer lags the write,
 so a row can first show without a name) with a terminal picker and **Send to
 terminal** per row. It reuses the Files tab's kept path: the stored original is
 read back through the terminal read gate, uploaded into the chosen terminal's
-upload area and its shell-quoted path pasted with no Enter. A refusal shows one
+upload area and its shell-quoted path pasted with no Enter. The page re-reads the kept list a bounded
+number of times (at most 8 polls) until each id has a name. A refusal shows one
 sentence and no Send button. Whether Android Chrome and Firefox send `Origin`
 on a share-target POST, and whether Chrome honours `*/*` in the manifest, are
 not verified here: if `Origin` is absent the share fails closed as

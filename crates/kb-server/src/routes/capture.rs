@@ -562,8 +562,25 @@ pub async fn share_target(
         return error_to_problem_json(&kb_core::Error::NotFound(format!("kb {kb_name}")));
     };
     let (max_bytes, max_request_bytes, capture_dir) = capture_settings(&state, &kb_name).await;
-    if let Some(resp) = reject_oversized_request(&headers, max_request_bytes) {
-        return resp;
+    // SHAREFILE: the share sheet is a navigation, so an over-budget request
+    // (a phone video) lands on the designed too-large page, not a raw 413.
+    // The chunked / no-Content-Length case still hits the streaming caps.
+    if reject_oversized_request(&headers, max_request_bytes).is_some() {
+        return Response::builder()
+            .status(StatusCode::SEE_OTHER)
+            .header(
+                header::LOCATION,
+                crate::terminal::share_file::refused_location(
+                    crate::terminal::share_file::Reason::TooLarge,
+                ),
+            )
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::empty())
+            .unwrap_or_else(|_| {
+                error_to_problem_json(&kb_core::Error::Storage(
+                    "response build failed".to_string(),
+                ))
+            });
     }
     // SHAREFILE: a part the kb cannot index is a FILE share. The classifying
     // drain changes nothing for a request whose files all resolve.

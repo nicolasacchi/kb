@@ -7,7 +7,7 @@
 export const SHARE_REASONS = ["not-admitted", "not-configured", "too-large", "quota", "failed"] as const;
 export type Reason = (typeof SHARE_REASONS)[number];
 
-export type SharedParams = { state: "ok"; ids: string[] } | { state: "refused"; reason: Reason } | null;
+export type SharedParams = { state: "ok"; ids: string[]; of: number | null } | { state: "refused"; reason: Reason } | null;
 
 /** An artifact id is a short token; anything else is not an id. */
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -31,13 +31,16 @@ export function parseSharedParams(search: string): SharedParams {
     for (const k of p.getAll("k")) {
       if (ID_RE.test(k) && !ids.includes(k)) ids.push(k);
     }
-    return ids.length > 0 && ids.length <= MAX_SHARED_IDS ? { state: "ok", ids } : null;
+    const ofRaw = p.get("of");
+    const ofN = ofRaw !== null && /^[0-9]{1,3}$/.test(ofRaw) ? Number(ofRaw) : null;
+    const of = ofN !== null && ofN > ids.length && ofN <= MAX_SHARED_IDS ? ofN : null;
+    return ids.length > 0 && ids.length <= MAX_SHARED_IDS ? { state: "ok", ids, of } : null;
   }
   return null;
 }
 
 /** The params this page owns; dropped from the URL once read. */
-export const SHARED_PARAM_NAMES = ["shared", "reason", "n", "k"] as const;
+export const SHARED_PARAM_NAMES = ["shared", "reason", "n", "k", "of"] as const;
 
 /** `href` with the share params removed (pure; the caller applies it with `history.replaceState`). */
 export function withoutSharedParams(href: string): string {

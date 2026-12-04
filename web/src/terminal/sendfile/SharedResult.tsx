@@ -106,7 +106,7 @@ function SharedRow({ id, item, termId }: { id: string; item: KeptFile | undefine
   );
 }
 
-export function SharedKept({ ids }: { ids: readonly string[] }): ReactElement {
+export function SharedKept({ ids, of = null }: { ids: readonly string[]; of?: number | null }): ReactElement {
   const { terms } = useTerms();
   const open = useMemo(() => terms.filter(isOpen), [terms]);
   const [picked, setPicked] = useState<string | null>(null);
@@ -132,6 +132,11 @@ export function SharedKept({ ids }: { ids: readonly string[] }): ReactElement {
   return (
     <div className="kb-sendfile__card" data-testid="share-state-shared">
       <h2 className="kb-sendfile__h">{ids.length === 1 ? "Shared file kept" : `${ids.length} shared files kept`}</h2>
+      {of !== null ? (
+        <p className="kb-sendfile__meta" data-testid="shared-partial">
+          Kept {ids.length} of {of} shared files. The rest were not kept (the files corpus may be full, or the bytes were identical).
+        </p>
+      ) : null}
       <ul className="kb-sendfile__list">
         {ids.map((id) => (
           <SharedRow key={id} id={id} item={byId.get(id)} termId={termId} />

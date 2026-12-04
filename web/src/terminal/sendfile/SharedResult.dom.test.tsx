@@ -145,6 +145,18 @@ describe("share-state-shared", () => {
     expect((screen.getByTestId("shared-send") as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("says how many of the shared files were kept when only some landed", async () => {
+    mount("?shared=ok&n=1&k=aa11&of=3");
+    await flush();
+    expect(screen.getByTestId("shared-partial").textContent).toContain("Kept 1 of 3");
+  });
+
+  it("shows no partial note when every file landed", async () => {
+    mount("?shared=ok&n=1&k=aa11");
+    await flush();
+    expect(screen.queryByTestId("shared-partial")).toBeNull();
+  });
+
   it("a failed send shows the error and does not paste", async () => {
     m.send.mockRejectedValueOnce(new Error("boom"));
     mount("?shared=ok&n=1&k=aa11");

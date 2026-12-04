@@ -513,10 +513,40 @@ async fn no_log_line_names_a_shared_file() {
         vec![(b"%PDF-1.4\nother bytes\n".to_vec(), name)],
     )
     .await;
-    assert!(location(&bad).contains("shared="));
+    // Running as root ignores the read-only dirs, so the keep succeeds and
+    // there is no failure to observe; otherwise it must be the refused page.
+    let root = std::fs::metadata("/proc/self").map(|m| {
+        use std::os::unix::fs::MetadataExt;
+        m.uid() == 0
+    });
+    if root.unwrap_or(false) {
+        assert!(location(&bad).contains("shared="));
+    } else {
+        assert_eq!(location(&bad), "/send-file?shared=refused&reason=failed");
+    }
     for d in &dirs {
         std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let text = String::from_utf8_lossy(&cap.0.lock().unwrap()).to_string();
     assert!(!text.contains("zq-unique-share-name-7731"), "{text}");
+}
+
+#[tokio::test]
+async fn an_over_budget_request_lands_on_the_too_large_page() {
+    let st = boot(FULL).await;
+    // 65 MiB in one part: over the 64 MiB combined budget by Content-Length.
+    let mut big = b"%PDF-1.4\n".to_vec();
+    big.resize(65 * MIB, b'x');
+    let resp = share(
+        &st,
+        Some(&same_origin(&st)),
+        false,
+        vec![(big, "movie.pdf")],
+    )
+    .await;
+    assert_eq!(
+        location(&resp),
+        "/send-file?shared=refused&reason=too-large"
+    );
+    assert_nothing_written(&st);
 }

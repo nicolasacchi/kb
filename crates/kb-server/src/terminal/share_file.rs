@@ -71,11 +71,18 @@ pub(crate) fn refused_location(reason: Reason) -> String {
 }
 
 /// `/send-file?shared=ok&n=<count>&k=<id>...` (ids deduplicated by the caller).
-pub(crate) fn ok_location(ids: &[String]) -> String {
+///
+/// `total` is how many files the share carried; when fewer ids came back
+/// (a quota stop, a failed keep, identical bytes) `&of=<total>` is appended so
+/// the page can say "kept N of M" rather than imply every file landed.
+pub(crate) fn ok_location(ids: &[String], total: usize) -> String {
     let mut out = format!("/send-file?shared=ok&n={}", ids.len());
     for id in ids {
         out.push_str("&k=");
         out.push_str(&percent_encode_component(id));
+    }
+    if total > ids.len() {
+        out.push_str(&format!("&of={total}"));
     }
     out
 }
@@ -101,6 +108,7 @@ pub(crate) async fn handle(
     if oversize > 0 {
         return refuse(Reason::TooLarge);
     }
+    let total = files.len();
     let mut ids: Vec<String> = Vec::new();
     let mut first_failure: Option<Reason> = None;
     for (fname, bytes) in files {
@@ -143,7 +151,7 @@ pub(crate) async fn handle(
     if ids.is_empty() {
         return refuse(first_failure.unwrap_or(Reason::Failed));
     }
-    see_other(ok_location(&ids))
+    see_other(ok_location(&ids, total))
 }
 
 #[cfg(test)]
@@ -157,8 +165,12 @@ mod tests {
             "/send-file?shared=refused&reason=not-configured"
         );
         assert_eq!(
-            ok_location(&["ab12".to_string(), "cd34".to_string()]),
+            ok_location(&["ab12".to_string(), "cd34".to_string()], 2),
             "/send-file?shared=ok&n=2&k=ab12&k=cd34"
+        );
+        assert_eq!(
+            ok_location(&["ab12".to_string()], 3),
+            "/send-file?shared=ok&n=1&k=ab12&of=3"
         );
         for r in [
             Reason::NotAdmitted,
