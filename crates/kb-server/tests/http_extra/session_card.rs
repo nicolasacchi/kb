@@ -327,6 +327,37 @@ async fn parent_files_are_not_summed_with_children() {
     );
 }
 
+/// NOWSUB — each child row carries its own `error_count` (0 included), on
+/// the card and on `/children`; the parent's figures are not touched.
+#[tokio::test]
+async fn child_rows_carry_their_own_error_count() {
+    let (_tmp, addr, paths) = boot().await;
+    let client = reqwest::Client::new();
+    {
+        let mut db = open_db(&paths);
+        db.sessions_upsert(&row("art-root", "err-R", 1_000))
+            .unwrap();
+        for (i, errs) in [(1_i64, 2_u32), (2, 0)] {
+            let mut c = row(&format!("art-e{i}"), &format!("err-C{i}"), 1_000 + i);
+            c.root_session_id = Some("err-R".into());
+            c.parent_session_id = Some("err-R".into());
+            c.error_count = errs;
+            db.sessions_upsert(&c).unwrap();
+        }
+    }
+    let (status, card, _) = get_json(&client, addr, "/api/sessions/err-R/card").await;
+    assert_eq!(status, 200, "{card}");
+    let items = &card["children"]["items"];
+    assert_eq!(items[0]["session_id"], "err-C1");
+    assert_eq!(items[0]["error_count"], 2);
+    assert_eq!(items[1]["error_count"], 0);
+    assert_eq!(card["children"]["total"], 2);
+    let (status, kids, _) = get_json(&client, addr, "/api/sessions/err-R/children").await;
+    assert_eq!(status, 200, "{kids}");
+    assert_eq!(kids["items"][0]["error_count"], 2);
+    assert_eq!(kids["items"][1]["error_count"], 0);
+}
+
 /// Test 7 — 120 children + 2 grandchildren (the root's flood is 122
 /// rows) page 50/50/22 with no gaps/dups, `next_after` null on the
 /// last page, a colon-bearing id round-trips through the cursor, a

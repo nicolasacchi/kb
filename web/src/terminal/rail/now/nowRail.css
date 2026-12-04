@@ -128,3 +128,45 @@
 .kb-nowrail__stat dd {
   margin: 0;
 }
+/* NOWSUB: the subagents disclosure. Text only, read-only. */
+.kb-nowrail__subs-sum {
+  cursor: pointer;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+}
+@media (pointer: coarse) {
+  .kb-nowrail__subs-sum {
+    min-height: 44px;
+  }
+}
+.kb-nowrail__subs-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  margin: var(--pad-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-nowrail__subs-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--pad-1) var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-md);
+}
+.kb-nowrail__subs-name {
+  color: var(--ink);
+}
+.kb-nowrail__subs-meta,
+.kb-nowrail__subs-more {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-nowrail__subs-err {
+  color: var(--accent);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}

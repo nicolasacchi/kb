@@ -21,7 +21,7 @@ import { useTermProject } from "../../useTermProject";
 import { buildHubUrl } from "../../hub/termHub";
 import { useTermRail } from "../context";
 import { isOpenAsk, splitAsks } from "../board/boardRows";
-import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection } from "./nowModel";
+import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection, type SubagentRow } from "./nowModel";
 import { NowQueueSeam } from "./NowQueueSeam";
 import "./nowRail.css";
 
@@ -31,6 +31,55 @@ const NEEDS_LABEL: Record<NeedsView["kind"], string> = {
   plan: "A plan awaits approval",
   waiting: "Waiting for you",
 };
+
+/**
+ * NOWSUB: the subagents line as a native disclosure (collapsed by default,
+ * open state is the browser's own, nothing persisted). Read-only text nodes
+ * from the card already fetched; no links, no buttons, no fetch on open.
+ */
+function Subagents({ count, rows, hidden }: { count: number; rows: SubagentRow[]; hidden: number }): ReactElement {
+  if (rows.length === 0) {
+    return (
+      <>
+        <span data-testid="now-subagents">Subagents: {count}</span>
+        {hidden > 0 ? (
+          <span className="kb-nowrail__subs-more" data-testid="now-subagents-more">
+            {" "}
+            and {hidden} more (not listed)
+          </span>
+        ) : null}
+      </>
+    );
+  }
+  return (
+    <details className="kb-nowrail__subs">
+      <summary className="kb-nowrail__subs-sum" data-testid="now-subagents">
+        Subagents: {count}
+      </summary>
+      <ul className="kb-nowrail__subs-list" role="list" data-testid="now-subagent-list">
+        {rows.map((r) => (
+          <li key={r.id} className="kb-nowrail__subs-row" data-testid="now-subagent-row" data-state={r.state}>
+            <span className="kb-nowrail__subs-name">{r.label}</span>
+            <span className="kb-nowrail__subs-meta">
+              {r.harness} · {r.state} as of last capture · {r.tools} {r.tools === 1 ? "tool call" : "tool calls"}
+              {r.files > 0 ? ` · ${r.files} ${r.files === 1 ? "file" : "files"} edited` : ""}
+            </span>
+            {r.errors > 0 ? (
+              <span className="kb-nowrail__subs-err" data-testid="now-subagent-errors">
+                {r.errors} {r.errors === 1 ? "error" : "errors"}
+              </span>
+            ) : null}
+          </li>
+        ))}
+        {hidden > 0 ? (
+          <li className="kb-nowrail__subs-more" data-testid="now-subagents-more">
+            and {hidden} more (not listed)
+          </li>
+        ) : null}
+      </ul>
+    </details>
+  );
+}
 
 function Head({
   title,
@@ -97,7 +146,11 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
               {a.background.other > 0 ? ` ${a.background.other} other` : ""}
             </li>
           ) : null}
-          {a.subagents !== null ? <li data-testid="now-subagents">Subagents: {a.subagents}</li> : null}
+          {a.subagents !== null ? (
+            <li>
+              <Subagents count={a.subagents} rows={a.subagentRows} hidden={a.subagentsHidden} />
+            </li>
+          ) : null}
         </ul>
       );
     }
