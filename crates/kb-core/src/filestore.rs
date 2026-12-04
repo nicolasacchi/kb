@@ -29,6 +29,8 @@ use std::path::{Path, PathBuf};
 
 /// Largest content (bytes) that is inlined into a stub.
 pub const INLINE_MAX_BYTES: usize = 64 * 1024;
+/// Largest `.eml` (bytes) the header/body reader will parse.
+pub const EML_PARSE_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Default quota for the files corpus, in bytes (sum of every `.kbblob`).
 pub const FILES_QUOTA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Extension of the verbatim original.
@@ -329,7 +331,24 @@ pub fn store_file(input: StoreInput<'_>) -> Result<StoredFile, FileStoreError> {
     let size = input.bytes.len() as u64;
     let (kind, mime) = sniff(input.bytes, &ext);
 
-    let inline_text: Option<String> = if input.index_content
+    // An opted-in `.eml` inlines its decoded headers + first text/plain part;
+    // anything unparseable falls through to the raw-text rule below.
+    let eml_inline: Option<String> = if input.index_content
+        && kind == FileKind::Text
+        && ext == "eml"
+        && input.bytes.len() <= EML_PARSE_MAX_BYTES
+    {
+        crate::eml_text::extract(input.bytes)
+    } else {
+        None
+    };
+    let inline_text: Option<String> = if let Some(raw) = eml_inline {
+        let scrubbed = match input.scrub {
+            Some(f) => f(&raw),
+            None => raw,
+        };
+        Some(scrubbed.chars().filter(|c| keep_char(*c)).collect())
+    } else if input.index_content
         && kind == FileKind::Text
         && input.bytes.len() <= INLINE_MAX_BYTES
         && text_like(input.bytes)
@@ -752,5 +771,119 @@ mod tests {
         let c = put(t.path(), "a.txt", b"hello needle", false).unwrap();
         assert!(!c.created && c.inlined);
         assert!(read(t.path(), &c.stub_rel).contains("hello needle"));
+    }
+
+    const EML: &[u8] = b"From: a@example.com\nSubject: =?UTF-8?B?Y2Fmw6k=?=\nContent-Transfer-Encoding: quoted-printable\n\nzebra caf=C3=A9 body\n";
+
+    #[test]
+    fn eml_indexed_inlines_decoded_headers_and_body() {
+        let t = tempfile::tempdir().unwrap();
+        let r = put(t.path(), "m.eml", EML, true).unwrap();
+        let stub = read(t.path(), &r.stub_rel);
+        assert!(r.inlined);
+        assert!(stub.contains("Subject: café"), "{stub}");
+        assert!(stub.contains("zebra café body"), "{stub}");
+        assert_eq!(stub.matches("<pre").count(), 1);
+        assert_eq!(std::fs::read(t.path().join(&r.blob_rel)).unwrap(), EML);
+    }
+
+    #[test]
+    fn eml_not_indexed_has_no_pre_and_txt_is_untouched() {
+        let t = tempfile::tempdir().unwrap();
+        let r = put(t.path(), "m.eml", EML, false).unwrap();
+        assert!(!read(t.path(), &r.stub_rel).contains("<pre"));
+        let r = put(t.path(), "m.txt", EML, true).unwrap();
+        let stub = read(t.path(), &r.stub_rel);
+        assert!(stub.contains("=C3=A9"), "{stub}");
+        assert!(!stub.contains("Subject: café"));
+    }
+
+    #[test]
+    fn eml_hostile_markup_stays_escaped() {
+        let t = tempfile::tempdir().unwrap();
+        let m = b"From: </pre><script>x</script>\nSubject: s\n\n</pre><script>y</script>\n";
+        let r = put(t.path(), "h.eml", m, true).unwrap();
+        let stub = read(t.path(), &r.stub_rel);
+        assert_eq!(stub.matches("<pre").count(), 1, "{stub}");
+        assert!(!stub.contains("<script"), "{stub}");
+        assert!(stub.contains("&lt;script&gt;y"));
+    }
+
+    #[test]
+    fn eml_malformed_falls_back_to_raw_inline() {
+        let t = tempfile::tempdir().unwrap();
+        let r = put(t.path(), "p.eml", b"plain prose, not a mail\n", true).unwrap();
+        assert!(r.inlined);
+        assert!(read(t.path(), &r.stub_rel).contains("plain prose, not a mail"));
+    }
+
+    #[test]
+    fn eml_known_header_undecodable_part_falls_back_to_raw() {
+        let t = tempfile::tempdir().unwrap();
+        let m = b"From: a@example.com\nContent-Transfer-Encoding: base64\n\n!!!\n";
+        let r = put(t.path(), "bad.eml", m, true).unwrap();
+        assert!(r.inlined);
+        let stub = read(t.path(), &r.stub_rel);
+        assert!(stub.contains("Content-Transfer-Encoding: base64"), "{stub}");
+        let m = b"From: a@example.com\nContent-Type: multipart/mixed\n\n--B\n\nx\n";
+        let r = put(t.path(), "nob.eml", m, true).unwrap();
+        assert!(r.inlined);
+    }
+
+    #[test]
+    fn eml_over_parse_cap_is_not_parsed() {
+        let t = tempfile::tempdir().unwrap();
+        let mut m = b"From: a@example.com\n\n".to_vec();
+        m.resize(EML_PARSE_MAX_BYTES + 1, b'x');
+        let r = put(t.path(), "huge.eml", &m, true).unwrap();
+        // Raw inline is capped at INLINE_MAX_BYTES, so a parsed extract would
+        // have inlined; the size gate leaves it a metadata-only stub.
+        assert!(!r.inlined);
+    }
+
+    #[test]
+    fn eml_large_with_attachment_inlines_text_and_keeps_blob() {
+        let t = tempfile::tempdir().unwrap();
+        let mut m = String::from("From: a@example.com\nSubject: big\nContent-Type: multipart/mixed; boundary=B\n\n--B\nContent-Type: text/plain\n\nneedleword here\n--B\nContent-Type: application/pdf\nContent-Transfer-Encoding: base64\nContent-Disposition: attachment\n\n");
+        for _ in 0..3000 {
+            m.push_str("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9w\n");
+        }
+        m.push_str("--B--\n");
+        assert!(m.len() > 150_000);
+        let r = put(t.path(), "big.eml", m.as_bytes(), true).unwrap();
+        let stub = read(t.path(), &r.stub_rel);
+        assert!(r.inlined);
+        assert!(stub.contains("needleword here"));
+        assert!(!stub.contains("QUJDREVG"));
+        assert_eq!(
+            std::fs::read(t.path().join(&r.blob_rel)).unwrap(),
+            m.as_bytes()
+        );
+    }
+
+    #[test]
+    fn eml_scrub_sees_extracted_text_once() {
+        let t = tempfile::tempdir().unwrap();
+        let seen = std::cell::RefCell::new(Vec::<String>::new());
+        let scrub = |s: &str| {
+            seen.borrow_mut().push(s.to_string());
+            s.to_string()
+        };
+        store_file(StoreInput {
+            source_root: t.path(),
+            term_id: "t1",
+            original_name: "k.eml",
+            bytes: EML,
+            tags: &[],
+            index_content: true,
+            scrub: Some(&scrub),
+            now_unix: NOW,
+            quota_bytes: BIG,
+        })
+        .unwrap();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("From: a@example.com\n"));
+        assert!(seen[0].contains("zebra café body"));
     }
 }
