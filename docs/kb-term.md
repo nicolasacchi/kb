@@ -879,7 +879,7 @@ Emptying a project's queue removes its ledger file, so the revision restarts at
 
 ### Files and Keep in kb
 
-The Files tab (desktop rail and phone sheet) has five parts: **Upload** (one file
+The Files tab (desktop rail and phone sheet) has six parts: **Upload** (one file
 at a time in the order added, with progress and Cancel; "Index content in kb" is
 ticked by default so a text-like upload is searchable, untick it per upload; Keep
 in kb stays opt-in and off), **Pictures** (the images the bound or presumed
@@ -889,9 +889,16 @@ so a picture whose bytes the runner cannot serve shows "image not stored by kb";
 captioned "as of last capture", never live, and "Not captured yet" before the
 first capture), **Browse** (the working tree, rooted at the directory the session was
 launched in, and the session's uploads, over `GET /ls`), **Download** (a plain
-fetch saved through an object-URL anchor, always an attachment) and **Recent**
-(this browser session's uploads).
+fetch saved through an object-URL anchor, always an attachment), **Add link or
+text** (below) and **Recent** (this browser session's uploads).
 
+- **Add link or text.** Paste a URL or a block of text, name it (the default is
+  `link-<host>.url.txt` for a single http(s) URL, else `note-<date>.txt`) and
+  save it as a small text file. It goes through the ordinary upload route and
+  queue (same 32 MiB cap, index content ticked by default), so it also lands in
+  the session's uploads and shows in **Kept in kb** with **Send to this
+  terminal**. A link is stored as text only: it is never opened, fetched or
+  turned into a link.
 - An upload goes to the session's own upload area (any file type, 32 MiB per file
   in chunks of at most 8 MiB, 64 files / 128 MiB per session) and, when
   `[terminal.files] kb` is set, into the files corpus as a verbatim `.kbblob`

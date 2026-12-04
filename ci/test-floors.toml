@@ -20,7 +20,7 @@ executed = 315
 executed = 6158 # kbt2 SHAREFILE: witness 6164 executed, floor 6 under (was 6132)
 
 [web-vitest]
-executed = 4812 # kbt2 CMDKEYS: witness 4818 executed, floor 6 under (was 4780)
+executed = 4920 # kbt2 FILELINK: witness 4926 executed, floor 6 under (was 4812)
 
 [web-code-vitest]
 executed = 3570

@@ -1,0 +1,150 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AddTextSection } from "./AddTextSection";
+import { FILE_MAX_BYTES, type TransportRequest, type TransportResponse } from "./filesApi";
+import { resetUploads, setUploadTransport } from "./uploadRunner";
+import { FilesRail } from "./FilesRail";
+import { TermRailContext } from "../rail/context";
+
+const TID = "t1";
+const kb = { status: "stored", reason: null, id: "id1", stub_rel: "files/a.html", created: true, inlined: true };
+const ok = (name: string): TransportResponse => ({
+  status: 200,
+  statusText: "OK",
+  text: JSON.stringify({ path: `/run/up/${name}`, name, bytes: 3, kind: "text", sha256: "s", mime: null, kb }),
+});
+const readBlob = (b: Blob): Promise<string> =>
+  new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result));
+    r.onerror = () => rej(r.error);
+    r.readAsText(b);
+  });
+const flush = async (): Promise<void> => {
+  await act(async () => {
+    for (let i = 0; i < 40; i += 1) await Promise.resolve();
+  });
+};
+const mount = () =>
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <AddTextSection termId={TID} />
+    </QueryClientProvider>,
+  );
+const type = (el: HTMLElement, value: string): void => {
+  fireEvent.change(el, { target: { value } });
+};
+
+let fetchMock: ReturnType<typeof vi.fn>;
+let reqs: TransportRequest[];
+beforeEach(() => {
+  reqs = [];
+  fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  setUploadTransport(async (req) => (reqs.push(req), ok("x.txt")));
+});
+afterEach(() => {
+  cleanup();
+  resetUploads();
+  setUploadTransport(undefined);
+  vi.unstubAllGlobals();
+});
+
+describe("AddTextSection", () => {
+  it("has named controls and Save is disabled while blank", () => {
+    mount();
+    expect(screen.getByRole("heading", { name: "Add link or text" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Link or text" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "File name" })).toBeTruthy();
+    expect((screen.getByRole("checkbox", { name: "Index content in kb" }) as HTMLInputElement).checked).toBe(true);
+    const save = screen.getByRole("button", { name: "Save to kb" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    type(screen.getByTestId("addtext-content"), "   \n ");
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(reqs).toHaveLength(0);
+  });
+
+  it("saves a URL as link-<host>.url.txt with index=1 and the URL plus a newline", async () => {
+    mount();
+    type(screen.getByTestId("addtext-content"), "https://example.com/a?b=1");
+    expect((screen.getByTestId("addtext-name") as HTMLInputElement).value).toBe("link-example.com.url.txt");
+    await act(async () => fireEvent.click(screen.getByTestId("addtext-save")));
+    await flush();
+    expect(reqs).toHaveLength(1);
+    expect(reqs[0].url).toContain(`/api/terms/${TID}/files?name=link-example.com.url.txt`);
+    expect(reqs[0].url).toContain("index=1");
+    expect(await readBlob(reqs[0].body)).toBe("https://example.com/a?b=1\n");
+    expect(screen.getByTestId("addtext-status").textContent).toBe("Saved");
+    expect((screen.getByTestId("addtext-content") as HTMLTextAreaElement).value).toBe("");
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes("example.com"))).toBe(false);
+  });
+
+  it("a note gets the dated default name and unticking index drops index=1", async () => {
+    mount();
+    type(screen.getByTestId("addtext-content"), "two\nlines");
+    expect((screen.getByTestId("addtext-name") as HTMLInputElement).value).toMatch(/^note-\d{4}-\d{2}-\d{2}\.txt$/);
+    fireEvent.click(screen.getByTestId("addtext-index"));
+    await act(async () => fireEvent.click(screen.getByTestId("addtext-save")));
+    await flush();
+    expect(reqs[0].url).not.toContain("index=1");
+    expect(await readBlob(reqs[0].body)).toBe("two\nlines");
+  });
+
+  it("an edited name wins and is not overwritten by later content", async () => {
+    mount();
+    type(screen.getByTestId("addtext-content"), "hello");
+    type(screen.getByTestId("addtext-name"), "mine");
+    type(screen.getByTestId("addtext-content"), "https://example.com");
+    expect((screen.getByTestId("addtext-name") as HTMLInputElement).value).toBe("mine");
+    await act(async () => fireEvent.click(screen.getByTestId("addtext-save")));
+    await flush();
+    expect(reqs[0].url).toContain("name=mine.txt");
+  });
+
+  it("resets the name after Save so the default tracks the next paste", async () => {
+    mount();
+    type(screen.getByTestId("addtext-content"), "hello");
+    type(screen.getByTestId("addtext-name"), "mine");
+    await act(async () => fireEvent.click(screen.getByTestId("addtext-save")));
+    await flush();
+    type(screen.getByTestId("addtext-content"), "https://example.com");
+    expect((screen.getByTestId("addtext-name") as HTMLInputElement).value).toBe("link-example.com.url.txt");
+  });
+
+  it("over the cap disables Save and sends nothing", () => {
+    mount();
+    type(screen.getByTestId("addtext-content"), "a".repeat(FILE_MAX_BYTES + 1));
+    expect((screen.getByTestId("addtext-save") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain("32 MiB");
+    fireEvent.click(screen.getByTestId("addtext-save"));
+    expect(reqs).toHaveLength(0);
+  });
+
+  it("never renders the pasted URL as an href", () => {
+    const { container } = mount();
+    type(screen.getByTestId("addtext-content"), "https://example.com/x");
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.innerHTML).not.toContain('href="https://example.com');
+  });
+});
+
+describe("in the Files rail", () => {
+  it("renders after Upload and the saved file shows its Kept in kb row", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ root: "cwd", dir: "/w", entries: [], truncated: false, skipped: 0 }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <TermRailContext.Provider value={{ termId: TID, harness: "claude" }}>
+          <FilesRail />
+        </TermRailContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId("files-addtext")).toBeTruthy();
+    type(screen.getByTestId("addtext-content"), "https://example.com");
+    await act(async () => fireEvent.click(screen.getByTestId("addtext-save")));
+    await flush();
+    expect(screen.getByTestId("files-upload-list").textContent).toContain("Kept in kb");
+  });
+});

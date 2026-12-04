@@ -31,6 +31,7 @@ import {
 } from "./filesApi";
 import { keepAnswerProblem, keepFile, keepMessage, keepRefusal } from "./keepApi";
 import { KEPT_KEY, readKeepIndexPref, writeKeepIndexPref } from "./keptApi";
+import { AddTextSection } from "./AddTextSection";
 import { KeptSection } from "./KeptSection";
 import { DownloadKept, errText, fmtBytes, fmtTime, PasteButton } from "./railShared";
 import { PicturesSection } from "./PicturesSection";
@@ -478,6 +479,7 @@ export function FilesRail(): ReactElement {
       onDrop={onDrop}
     >
       <UploadSection termId={termId} />
+      <AddTextSection termId={termId} />
       <KeptSection termId={termId} />
       <PicturesSection />
       <BrowseSection termId={termId} />
