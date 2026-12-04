@@ -925,7 +925,7 @@ mod tests {
     #[test]
     fn omp_cost_unchanged_with_a_cost_state_present() {
         let omp = r#"{"type":"assistant","uuid":"oc1","timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","model":"m-1","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":1,"output_tokens":1},"harness_usage":{"schema":"omp-usage/1","response_id":"r1","input":11,"output":6,"cache_read":40,"cache_write":2,"cost":{"total":0.25}}}}"#.to_string();
-        let plain = session_stats_for_jsonl(&join(&[omp.clone()]));
+        let plain = session_stats_for_jsonl(&join(std::slice::from_ref(&omp)));
         let with = session_stats_for_jsonl(&join(&[omp, cost_state(r#""totalCostUSD":7.0"#)]));
         assert_eq!(plain.cost_usd, Some(0.25));
         assert_eq!(with.cost_usd, plain.cost_usd);
