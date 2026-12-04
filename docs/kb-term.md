@@ -891,6 +891,10 @@ fetch saved through an object-URL anchor, always an attachment) and **Recent**
   cancelled while in flight (no error toast; the file may already be in `up/`), and
   a successful send refreshes the `up/` listing. In Changes, a collapsed edited-file
   row shows a chevron that turns when its diff is open.
+- **Not in everyday results.** The files corpus is left out of `scope=all`
+  search and the context pack unless `[terminal.files] federated = true` or the
+  request names the kb (`kb=`); `scope=one` on that kb is unchanged. Stored files
+  are therefore found by picking the kb, not by a fleet-wide query.
 - **Extra browse roots.** With `[terminal.files] browse_roots` set, the Files tab
   shows a **Location** switcher (the launch directory, then each extra root by
   basename; the browser never sees a host path). An extra root is download-only
