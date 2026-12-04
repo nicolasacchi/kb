@@ -723,7 +723,7 @@ slates, files and prompts is always rendered as text, never as HTML.
 | Now | needs-you and the pending question, current activity (last tool, background tasks, subagents), status, the latest final answer, slate asks addressed to you, sibling terminals on this project, compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
 | Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend**; paging, search and browser-local bookmarks (below) | as of the last capture only (the capture SSE refreshes it); never live-read |
 | Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
-| Files | Upload, Browse (with a Location switcher when `browse_roots` is set), Download, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
+| Files | Upload, Pictures, Browse (with a Location switcher when `browse_roots` is set), Download, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
 | Knowledge | memories injected into and written by the session, a project memory search, a Remember composer, similar past sessions, docs opened or cited; paste a memory into the terminal; Flag on a memory row | per lane, each captioned |
 | Board | the project's slate: open asks first (answerable in place, posted as you through the existing slate append), takes, warnings, the NOW line, this session's own posts | live through `slate.updated` |
 | Commands | the command palette list (below) | the catalogue query, refreshed by `term.commands` |
@@ -855,9 +855,15 @@ Emptying a project's queue removes its ledger file, so the revision restarts at
 
 ### Files and Keep in kb
 
-The Files tab (desktop rail and phone sheet) has four parts: **Upload** (one file
-at a time in the order added, with progress and Cancel; optional "Index content
-in kb"), **Browse** (the working tree, rooted at the directory the session was
+The Files tab (desktop rail and phone sheet) has five parts: **Upload** (one file
+at a time in the order added, with progress and Cancel; "Index content in kb" is
+ticked by default so a text-like upload is searchable, untick it per upload; Keep
+in kb stays opt-in and off), **Pictures** (the images the bound or presumed
+session's transcript refers to, the same strip as the session page: a tile opens
+a lightbox and a loaded one has a Download link; kb keeps references, not pixels,
+so a picture whose bytes the runner cannot serve shows "image not stored by kb";
+captioned "as of last capture", never live, and "Not captured yet" before the
+first capture), **Browse** (the working tree, rooted at the directory the session was
 launched in, and the session's uploads, over `GET /ls`), **Download** (a plain
 fetch saved through an object-URL anchor, always an attachment) and **Recent**
 (this browser session's uploads).
@@ -885,6 +891,10 @@ fetch saved through an object-URL anchor, always an attachment) and **Recent**
   cancelled while in flight (no error toast; the file may already be in `up/`), and
   a successful send refreshes the `up/` listing. In Changes, a collapsed edited-file
   row shows a chevron that turns when its diff is open.
+- **Not in everyday results.** The files corpus is left out of `scope=all`
+  search and the context pack unless `[terminal.files] federated = true` or the
+  request names the kb (`kb=`); `scope=one` on that kb is unchanged. Stored files
+  are therefore found by picking the kb, not by a fleet-wide query.
 - **Extra browse roots.** With `[terminal.files] browse_roots` set, the Files tab
   shows a **Location** switcher (the launch directory, then each extra root by
   basename; the browser never sees a host path). An extra root is download-only
