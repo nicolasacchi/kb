@@ -497,8 +497,8 @@ list and **Keep in kb**; Changes expands an edited file to its diff; Conversatio
 pages, searches and bookmarks turns (bookmarks stay in the browser) and copies a turn's
 full answer; Knowledge can
 Remember a memory and Flag one; the Now tab holds the per-project prompt queue;
-Settings has a **Terminal** tab (phone direct typing, which is on unless you opt out, and the
-notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens
+Settings has a **Terminal** tab (phone direct typing, which is on unless you opt out, the palette
+chord, and the notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens
 the command palette, Alt+Down/Alt+Up/Alt+N switch terminals, and `[` `]` `n` `N`
 step through them from the page. The full description, the limits and the
 security model are in [kb-term.md](kb-term.md#the-web-terminal-hub-page-rail).

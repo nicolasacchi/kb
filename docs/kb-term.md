@@ -649,7 +649,10 @@ capture-scoped conversation view), and each section says how fresh it is.
   session in the same directory; disabled with the reason when the row never
   bound a session), **Duplicate** (a fresh launch with the same harness and
   directory), and **Copy attach command** (the host-local `kb-term attach <id>`).
-  **Clear ended** removes every ended row after one confirm. Labels (40
+  **Clear ended** (a button beside the Ended disclosure, not inside its summary)
+  removes every ended row after one confirm. The ended terminal's own page offers
+  **Restart** next to Back to terminals, through the same restart path as the row.
+  Labels (40
   characters) and pins are kept in the browser only, bounded to 64 each: terminal
   ids belong to the runner and do not roam.
 - **Launching.** **New session** opens the launcher (a modal on desktop, a sheet
@@ -720,7 +723,7 @@ slates, files and prompts is always rendered as text, never as HTML.
 
 | tab | what it shows | freshness |
 |---|---|---|
-| Now | needs-you and the pending question, current activity (last tool, background tasks, subagents), status, the latest final answer, slate asks addressed to you, sibling terminals on this project, compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
+| Now | needs-you and the pending question, current activity (last tool, background tasks, subagents expandable into read-only rows from the session card's children, never folded into the parent's counts), status, the latest final answer, slate asks addressed to you, sibling terminals on this project, compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
 | Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend**; paging, whole-session search and browser-local bookmarks and notes (below) | as of the last capture only (the capture SSE refreshes it); never live-read |
 | Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
 | Files | Upload, Pictures, Browse (with a Location switcher when `browse_roots` is set), Download, Recent from the agent, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
@@ -902,7 +905,9 @@ text** (below) and **Recent** (this browser session's uploads).
 - An upload goes to the session's own upload area (any file type, 32 MiB per file
   in chunks of at most 8 MiB, 64 files / 128 MiB per session) and, when
   `[terminal.files] kb` is set, into the files corpus as a verbatim `.kbblob`
-  original plus a small stub artifact. Without that key the upload still succeeds
+  original plus a small stub artifact (with content indexing on, an `.eml` is indexed as its
+  From, To, Cc, Subject and Date headers plus the first decoded `text/plain` part; an
+  unparseable one falls back to the raw text). Without that key the upload still succeeds
   and says the kb copy was skipped. A picture dropped in the composer still uses
   the picture-only door (8 MiB, nothing persisted by kb).
 - **Paste path** puts the file's absolute path into the terminal, shell-quoted and
@@ -1090,10 +1095,15 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
   button opens the same composer in an overlay above the dock instead, keeping the
   draft, the quick replies, attach and the REST paste rules. It closes with its
   Close button, a tap outside, Escape, the platform close request or a successful
-  send (a quick reply and a successful attach count too: attaching a picture closes the
-  sheet, so add a caption by reopening it), and the draft survives a close. With direct typing off (or on but without
+  send (attaching a picture does not close it, so a caption can follow), and the draft
+  survives a close. Its height follows the room above the dock, so the soft keyboard
+  in a short landscape view cannot push it off screen, and the daemon-news status pill
+  stays hidden while it is open. With direct typing off (or on but without
   a live input path) the dock is the inline composer and the REST key bar, exactly
-  as before.
+  as before. When the preference is on but there is no live input path (Read mode,
+  a dropped connection), the dock row reads **Direct paused** instead of
+  **Use composer**, and a reconnect forgets the typed-line mirror, so the `/bg`
+  guard does not fire for text typed before the drop.
 - **Direct-only keys.** With direct typing on the key bar adds **S-Enter** (new line
   without sending: `ESC [ 13 ; 2 u`, the sequence the desktop panel writes for
   Shift+Enter) and Home, End, PgUp, PgDn and Delete (Home and End follow the
@@ -1346,9 +1356,11 @@ folds away and the key bar and composer stay.
   (on the normal screen; the alternate screen opens at the newest line). `http`
   and `https` text in Read is a link (new tab, `noopener,noreferrer`; a row-wrapped
   URL is linked per row, since Read keeps the grid's rows). **Copy all** copies the
-  snapshot with soft-wrapped rows joined back, so a wrapped URL copies whole.
+  snapshot with soft-wrapped rows joined back, so a wrapped URL copies whole. **Find** in the Read view searches the snapshot text and
+  marks the match with a DOM selection; it writes nothing to the terminal.
 - **Drive:** a native `<textarea>` composer (xterm's hidden textarea is unreliable
-  for phone input), a key bar, a choice bar and the explicit **Fit to phone**.
+  for phone input; with direct typing on, the default, it moves into the **Long**
+  message sheet, see [Phone input, keys and the Drive dock](#phone-input-keys-and-the-drive-dock)), a key bar, a choice bar and the explicit **Fit to phone**.
   - **Fit to phone** and **Release grid** share the desktop's take rule (see
     [Desktop panel](#desktop-panel)): no confirmation for a free, web or local-attach
     owner, a confirmation for any other owner class. Release shows while the web
@@ -1607,6 +1619,27 @@ any check FAILs, and with `--strict` also on any WARN; a SKIP never fails. Check
 the environment of `kb-termd`, which under systemd is the user manager's: a
 minimal `PATH` and no `KB_SESSIONS_DIR`. Put both in a user-unit drop-in (see
 `docs/kb-term-install.md`); the `runner_env_*` checks verify it took effect.
+
+### Doctor rows for Files
+
+`kb doctor --hooks` (the kb CLI, not `kb-term doctor`) ends with three rows for
+the Files tier. They read what the daemon reports on `GET /api/identity` (a
+`terminal` block: `enabled`, and the files corpus name plus its `federated`
+flag, never a path, count or file name) and `GET /api/kbs`, and ask the local
+`kb-termd` binary what it answers. They call no terminal route and never open
+`runner.sock`, so a bearer or loopback caller can run them. `--strict` exits 1
+on a WARN; a SKIP never does; `--json` carries the same rows.
+
+| row | result | what to do |
+|---|---|---|
+| `term-enabled` | PASS when `[terminal] enabled = true`; SKIP when disabled, when the daemon is unreachable, or when it predates the `terminal` identity block | enable the terminal in `kb.toml` and restart, or upgrade the daemon |
+| `term-files-kb` | PASS when `[terminal.files] kb` names a loaded kb; SKIP when unset (uploads stay session-local and Keep is refused); WARN when the name is not among the daemon's kbs | add a `[kb.<name>]` source (a writable mount) or correct `[terminal.files] kb`, then restart the daemon |
+| `term-runner` | PASS when `kb-termd --ops` lists `fs_diff` and `fs_recent`; SKIP when no `kb-termd` is on `PATH`; WARN `too old for Recent/Changes` or `too old for Recent` when an op is missing, or when the runner predates `--ops` (a release before `--ops` cannot confirm `fs_recent`) | install the release archive and restart `kb-termd` (restart the runner only, never the `kb-term@*` holders) |
+
+The Files tab shows the matching caption (`terminal-runner-too-old`) on an old
+runner, so the WARN and the tab agree. The row inspects the `kb-termd` found on
+the CLI's own `PATH`, which can differ from the one the unit runs; check
+`systemctl --user cat kb-termd.service` if they disagree.
 
 ## Known limits and unverified
 

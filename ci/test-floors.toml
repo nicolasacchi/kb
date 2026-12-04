@@ -48,6 +48,6 @@ executed = 30
 
 
 # T25 - the real-stack terminal end-to-end lane (tests/e2e/spa-terminal-stack.spec.ts,
-# the `term-e2e` job, KB_E2E_TERMINAL=1). DOCS3 witness: 56 executed, floor 50.
+# the `term-e2e` job, KB_E2E_TERMINAL=1). FILESE2E witness: 66 executed, floor 60.
 [term-e2e]
-executed = 50
+executed = 60
