@@ -649,7 +649,10 @@ capture-scoped conversation view), and each section says how fresh it is.
   session in the same directory; disabled with the reason when the row never
   bound a session), **Duplicate** (a fresh launch with the same harness and
   directory), and **Copy attach command** (the host-local `kb-term attach <id>`).
-  **Clear ended** removes every ended row after one confirm. Labels (40
+  **Clear ended** removes every ended row after one confirm. **End all live** ends
+  every running terminal in the filtered view (never rows the filter hides) after
+  one confirm that asks you to type `END`; it is disabled, with a caption, when
+  nothing live is in view. Labels (40
   characters) and pins are kept in the browser only, bounded to 64 each: terminal
   ids belong to the runner and do not roam.
 - **Launching.** **New session** opens the launcher (a modal on desktop, a sheet
