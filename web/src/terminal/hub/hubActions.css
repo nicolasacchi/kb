@@ -97,7 +97,8 @@
   }
 }
 
-/* Clear ended sits in the Ended group's summary row; the note is a caption. */
+/* Clear ended: a bordered button on desktop (a sibling of the Ended details,
+   overlaid on its summary row); the note is a caption. */
 .kb-hub__clear {
   margin-left: var(--pad-3);
   min-height: 28px;
@@ -122,15 +123,19 @@
   .kb-hub__clear {
     min-height: 44px;
   }
+  .kb-hub__ended > summary {
+    min-height: 44px;
+  }
 }
 /* On a phone "Clear ended" is a quiet text button at the right end of the
-   summary row (the summary is a flex row; its disclosure marker is drawn from
-   tokens so the row keeps an expand affordance), still a 44 px target. */
+   summary row. It is a sibling of the details sharing its first grid row.
+   The summary is a flex row whose disclosure marker is drawn from tokens, so
+   the row keeps an expand affordance. Still a 44 px target. */
 @media (max-width: 860px) {
   .kb-hub__ended > summary {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: var(--pad-2);
     list-style: none;
   }
@@ -148,7 +153,7 @@
   .kb-hub__ended[open] > summary::before {
     transform: rotate(90deg);
   }
-  .kb-hub__ended > summary .kb-hub__clear {
+  .kb-hub__ended-wrap > .kb-hub__clear {
     margin-left: auto;
     padding: 0 var(--pad-2);
     border: 0;
