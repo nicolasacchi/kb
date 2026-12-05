@@ -2441,7 +2441,7 @@ polling and no persistence; `max_terms`/`live_count` ride a tiny module store
 written by the terminals-list read (no new query, stream or invalidation); older
 Conversation pages are rail state validated against each new newest window, not
 cache entries; Conversation bookmarks, the phone direct-typing preference and the
-keep-index choice are browser-local (localStorage), never sent to the daemon. The Conversation view's own keys, `["sessions","conversation",sid,"turns"]` and `["sessions","files",sid]` / `["sessions","commits",sid]`, are read only while the view is mounted and open, with `staleTime: Infinity`, the existing sessions SSE bridge as their only freshness, no new SSE kind and no polling.
+keep-index choice are browser-local (localStorage), never sent to the daemon. The Conversation view's own keys, `["sessions","conversation",sid,"turns"]` and `["sessions","files",sid]` / `["sessions","commits",sid]`, are read only while the view is mounted and open, with `staleTime: Infinity`, no new SSE kind and no polling. Only the turns key rides the existing bridge (it is a child of the conversation key that `session.state` and `session.captured` invalidate); files and commits are fetched on first open and have no event-driven refresh.
 
 *KBT2 addendum (2026-12-04): more terminal queries.* `["term","files",termId,
 "recent"]` (the Files tab's "Recent from the agent" list) is one more no-SSE-tie
@@ -2515,7 +2515,7 @@ own; the two new kinds (`term.prompts`, `term.commands`) and `session.status`
 arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a
-key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: its Esc and Enter handling is capture-phase on the mounted terminal host, and its scroll-intent listeners are passive document-level capture listeners.
+key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: Esc is a capture-phase keydown on the mounted terminal host, a bare Enter is read from the terminal's own input callback, and the scroll-intent trigger's document-level listeners are capture-phase (the wheel one passive).
 
 ### 25. Reading lists — derived read-state, review::Anchor reuse, no generation bumps (RL-track, v0.18)
 

@@ -862,8 +862,9 @@ the keyboard and receives every key as before; a divider above it can be dragged
   scrollbar drag, or Shift+PageUp (a plain PageUp goes to the agent and never
   opens it). A single wheel notch does not open it.
 - On a cold terminal (the session answer has not landed yet) the first long scroll
-  opens the view once the answer arrives, if you have not typed or clicked in the
-  meantime.
+  opens the view once the answer arrives, if that happens within 3 seconds of the
+  gesture and you have not typed or clicked in the meantime (a single wheel notch
+  never waits).
 - **More > Conversation** opens it by hand, on any harness. With no capture yet it
   says "Conversation view: not available yet (no capture for this terminal)"
   (the same line appears once per browser the first time a scroll finds nothing to
@@ -881,7 +882,7 @@ the keyboard and receives every key as before; a divider above it can be dragged
 list (the inertia of the gesture that got you there does not count, and a
 wheel-down right after an automatic open undoes it); starting terminal Find; the
 session entering a needs-you state ("Claude is waiting for you in the terminal");
-or the view losing its room. On a phone it also closes on Android Back (the
+or the view losing its room (including the layout switching to the phone one). On a phone it also closes on Android Back (the
 platform close request, before the sheet's own), on sending a message, and on
 switching to Read mode. Esc inside the view's own find box belongs to the find
 box.
@@ -947,7 +948,7 @@ to the bottom yourself.
 **Browser-local preferences.** Stored in this browser's localStorage and never
 sent to the daemon: `kb-term-convview-raw` (the terminals with Raw on, at most
 64), `kb-term-convview-kinds` (the chip states), `kb-term-convview-strip` (the
-strip height in rows, 4 to 200, written when the divider is dragged) and
+strip height in rows, 4 to 200, written when the divider is moved) and
 `kb-term-convview-hint-seen` (the once-only "not available yet" caption).
 
 ### The switcher, notifications and keys
@@ -1434,7 +1435,7 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   whole in an inline Open / Cancel row first. A browser-cancelled touch is never a
   tap. OSC 8 labelled links are not tappable on the phone (the scroller owns the
   gesture); use the Read view for those.
-- **Scrollback.** "Jump to latest" appears while the view is scrolled up. Find
+- **Scrollback.** Scrolling up on a Claude session opens the [Conversation view](#the-conversation-view). "Jump to latest" appears while the view is scrolled up. Find
   restarts from the top when the query changes, Enter steps through the hits, and
   closing Find returns the keyboard to the terminal.
 - **Attention.** The panel bar shows the title the program sets with OSC 0/2, as
