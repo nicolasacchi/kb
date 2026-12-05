@@ -846,6 +846,111 @@ Emptying a project's queue removes its ledger file, so the revision restarts at
 0: clients treat any revision change as a reload, and a stale write is answered
 412 with the current `rev`.
 
+### The Conversation view
+
+Scrolling a Claude terminal up opens the **Conversation view**: a read view of
+the session over the upper part of the pane, built from the session's captured
+turns (the same capture the rail's Conversation tab reads). The terminal itself
+is never resized or refitted. The live prompt strip stays at the bottom, keeps
+the keyboard and receives every key as before; a divider above it can be dragged
+(or moved with the arrow keys, Home and End) to give the strip more or fewer rows.
+
+**Opening it.**
+
+- One continuous upward scroll of at least max(8, a quarter of the grid's rows)
+  rows within 400 ms of the gesture, on a terminal running Claude: the wheel, a
+  scrollbar drag, or Shift+PageUp (a plain PageUp goes to the agent and never
+  opens it). A single wheel notch does not open it.
+- On a cold terminal (the session answer has not landed yet) the first long scroll
+  opens the view once the answer arrives, if that happens within 3 seconds of the
+  gesture and you have not typed or clicked in the meantime (a single wheel notch
+  never waits).
+- **More > Conversation** opens it by hand, on any harness. With no capture yet it
+  says "Conversation view: not available yet (no capture for this terminal)"
+  (the same line appears once per browser the first time a scroll finds nothing to
+  show); with no room above the prompt it says "Not enough room above the prompt
+  for the conversation view".
+- Automatic opening is for the `claude` harness only; other harnesses open it by
+  hand. It stays off while the terminal's Raw switch is on, while the session is
+  waiting for you, and while the capture is stale.
+- On a phone it opens by itself when you drag the terminal down past the same
+  distance in Watch (there is no menu entry). There is no room for it on a short
+  landscape phone; there the drag keeps scrolling the terminal's own history.
+
+**Closing it.** **Back to live**; Esc (the key still reaches the agent, so Claude's
+"esc to interrupt" keeps working); a bare Enter; wheeling down past the end of the
+list (the inertia of the gesture that got you there does not count, and a
+wheel-down right after an automatic open undoes it); starting terminal Find; the
+session entering a needs-you state ("Claude is waiting for you in the terminal");
+or the view losing its room (including the layout switching to the phone one). On a phone it also closes on Android Back (the
+platform close request, before the sheet's own), on sending a message, and on
+switching to Read mode. Esc inside the view's own find box belongs to the find
+box.
+
+**What it shows.** The newest 40 turns first, with **Load earlier** paging
+backwards and a "Showing the last N of M turns" line. Items are grouped by kind
+with four chips: **Mine**, **Claude**, **Shell** and **Tools**, each with a count.
+Mine and Claude start open; Shell and Tools start folded to a one-line stand-in
+with its character count (click the line to open that one). A chip folds or opens
+every item of its kind. A tool result can be shown whole with **Show full result**,
+bounded at 200,000 characters ("truncated in view" says so). **Copy prompt** (your
+turns) and **Copy answer** (Claude's turns) copy the written text only; tool output
+is never part of the answer.
+
+**Links.** Only what the session itself touched becomes a link. URLs open in a new
+tab. A file the session read or edited shows as a chip that **copies its path**; if
+that file is an indexed artifact it is a link to the artifact instead. A commit the
+session made shows as a chip that **copies its hash**. Nothing is scanned for
+artifact titles or ids.
+
+**Find.** One field in the view's toolbar (`/` focuses it from inside the view)
+with two result groups that are never merged:
+
+- **Prompts, answers, asks (whole session)** is answered by the daemon over the
+  full text of every turn, so it is instant and covers turns that are not loaded;
+  choosing a hit loads the gap before it and jumps there. Two or more characters.
+- **Tool output and other text** appears only after **Also search tool output**:
+  the view loads every turn once (with progress and **Cancel**), then searches
+  tool headlines and results in the browser. A caption states the coverage ("N of
+  M turns loaded"), and a session too large to load fully says how many turns
+  could be searched.
+
+Enter and Shift+Enter step through the hits, matches are marked in the list, and
+the query is never stored or put in a URL. Esc with text in the box clears it and
+returns the keyboard to the terminal; Esc with an empty box returns the keyboard
+to the terminal, and the next Esc closes the view.
+
+**What it does not know.**
+
+- The answer still being written is only in the terminal. While Claude works the
+  view says so ("The current answer is only in the terminal.", with **Show raw
+  scrollback.**) and the footer reads "In progress"; a working session that has
+  gone quiet reads "stalled?".
+- The newest turn is shown only as far as the last capture. The footer says how old
+  that capture is and adds "Live capture may be off: new turns appear after the
+  next capture."; when a finished turn's capture is more than two minutes behind,
+  the footer is marked stale and automatic opening stays off.
+- Subagent turns are not shown; the "Showing the last N of M turns" line counts
+  them as "subagent turns not shown".
+- A terminal bound only by working folder (the rail's presumed binding) shows the
+  rail's caption, "Linked by folder: a guess until the harness reports. Nothing
+  here is sent to it.", at the top of the list.
+- Nothing here changes what the daemon stores: the view is a presentation of
+  existing reads, derived per request, and adds no route or stream.
+
+**Raw terminal and Raw scrollback.** **More > Raw terminal** turns the automatic
+opening off for this terminal in this browser (the manual open still works);
+turning it on closes an open view. **Raw scrollback** in the view's toolbar (or
+**Show raw scrollback.** in the working banner) closes the view for one look at
+the terminal's own history and keeps automatic opening off until you scroll back
+to the bottom yourself.
+
+**Browser-local preferences.** Stored in this browser's localStorage and never
+sent to the daemon: `kb-term-convview-raw` (the terminals with Raw on, at most
+64), `kb-term-convview-kinds` (the chip states), `kb-term-convview-strip` (the
+strip height in rows, 4 to 200, written when the divider is moved) and
+`kb-term-convview-hint-seen` (the once-only "not available yet" caption).
+
 ### The switcher, notifications and keys
 
 - **Switcher.** Every terminal header carries a popover (count plus a needs-you
@@ -1330,7 +1435,7 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   whole in an inline Open / Cancel row first. A browser-cancelled touch is never a
   tap. OSC 8 labelled links are not tappable on the phone (the scroller owns the
   gesture); use the Read view for those.
-- **Scrollback.** "Jump to latest" appears while the view is scrolled up. Find
+- **Scrollback.** Scrolling up on a Claude session opens the [Conversation view](#the-conversation-view). "Jump to latest" appears while the view is scrolled up. Find
   restarts from the top when the query changes, Enter steps through the hits, and
   closing Find returns the keyboard to the terminal.
 - **Attention.** The panel bar shows the title the program sets with OSC 0/2, as
