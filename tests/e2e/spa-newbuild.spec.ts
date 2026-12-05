@@ -10,7 +10,7 @@ const NEW_SHA = "feedfacefeedfacefeedfacefeedfacefeedface";
 
 type Stats = { inputs: string[] };
 
-async function open(page: Page, mode: { sha: string | null }): Promise<Stats> {
+async function open(page: Page, mode: { sha: string | null }, vp = "[data-kb-term]"): Promise<Stats> {
   const stats = (await installFakeTerminal(page, { total: 300, seedLines: 100 })) as Stats;
   await page.route("**/api/identity", async (route) => {
     const res = await route.fetch();
@@ -21,7 +21,7 @@ async function open(page: Page, mode: { sha: string | null }): Promise<Stats> {
     });
   });
   await page.goto(`${BASE}/terminals/${TERM_ID}`);
-  await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  await expect(page.locator(vp)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   return stats;
 }
 
@@ -79,7 +79,7 @@ test.describe("NEWBUILD notice on the phone terminal", () => {
     test.skip(test.info().project.name !== "chromium", "chromium only");
     await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "1"));
     const mode: { sha: string | null } = { sha: null };
-    const stats = await open(page, mode);
+    const stats = await open(page, mode, "[data-kb-term-viewport]");
     mode.sha = NEW_SHA;
     await restore(page);
     const notice = page.locator('[data-testid="new-build-notice"]');

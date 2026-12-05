@@ -20,7 +20,7 @@ function bundleSha(): string {
 let memoryDismissed: string | null = null;
 function readDismissed(): string | null {
   try {
-    return window.sessionStorage.getItem(DISMISS_KEY) ?? memoryDismissed;
+    return window.sessionStorage.getItem(DISMISS_KEY);
   } catch {
     return memoryDismissed;
   }
