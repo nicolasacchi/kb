@@ -207,9 +207,13 @@ test.describe("CVTYPE phone 390x844", () => {
 
     await page.locator(PROXY).focus();
     await diag(page, "keyboard-down");
-    await keyboard(page, 400);
+    // 480 = a tall phone (about 790 px of browser viewport) minus a ~300 px soft keyboard. Measured on CI
+    // at 390x844: header above the watch 153 px, dock 105 px with the keyboard up, 40 rows of 16 px, a
+    // one-line prompt box floor of 7 rows = 112 px. At 480 the watch is ~222 px, so ~110 px is left for the
+    // view: below the normal 120 px minimum (which would close it) and above the reduced 72 px one.
+    await keyboard(page, 480);
     await page.waitForTimeout(500);
-    await diag(page, "keyboard-400");
+    await diag(page, "keyboard-480");
     await expect(page.locator(CONV)).toBeVisible();
     // Several frames of layout settling: the view must not close "geometry".
     await page.waitForTimeout(600);
@@ -264,17 +268,17 @@ test.describe("CVTYPE phone 390x844", () => {
     await expect(page.locator(CONV)).toBeVisible({ timeout: 6_000 });
   });
 
-  test("with the keyboard up and no room for even the reduced view: raw scroll, ONE hint", async ({ page }) => {
+  test("with the keyboard up and no room for even the reduced view (a 400 px viewport leaves ~30 px): raw scroll, ONE hint", async ({ page }) => {
     await openPhone(page);
     // Prime the lazy eligibility read (a tiny drag below the threshold), then raise the keyboard.
     await dragTerminal(page, 30);
     await page.waitForTimeout(800);
     await page.locator(PROXY).focus();
-    await keyboard(page, 250);
-    await diag(page, "keyboard-250");
+    await keyboard(page, 400);
+    await diag(page, "keyboard-400");
     const hint = page.getByText(KB_NO_ROOM);
-    await dragTerminal(page, 170, 5);
-    await diag(page, "after-drag-250");
+    await dragTerminal(page, 200, 5);
+    await diag(page, "after-drag-400");
     await expect(page.locator(CONV)).toHaveCount(0);
     await expect(hint).toHaveCount(1);
     // Raw scrolling went on: the live terminal left the bottom.
@@ -284,7 +288,7 @@ test.describe("CVTYPE phone 390x844", () => {
     }).toBe(true);
     // Once per terminal per page load: after the toast expires a second drag says nothing.
     await expect(hint).toHaveCount(0, { timeout: 8_000 });
-    await dragTerminal(page, 170, 5);
+    await dragTerminal(page, 200, 5);
     await page.waitForTimeout(600);
     await expect(hint).toHaveCount(0);
   });
