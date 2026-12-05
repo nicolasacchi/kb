@@ -15,7 +15,9 @@ import {
   useMemo,
   useRef,
   useState,
+  useContext,
   type ReactElement,
+  type ReactNode,
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Item } from "../../api/generated/Item";
@@ -23,7 +25,7 @@ import type { Turn } from "../../api/generated/Turn";
 import { toast } from "../../lib/toast";
 import { PresumedCaption } from "../BindingChip";
 import { tryWriteClipboardText } from "../clipboard";
-import { ConvText, keepFocus } from "./ConvText";
+import { ConvHighlightContext, ConvText, keepFocus } from "./ConvText";
 import { foldLine, isOpen, kindOf, decisionKinds, type ItemKind, type KindStates, type TurnBlock } from "./convKinds";
 import type { LinkCtx } from "./convLinks";
 import { answerText, cappedRaw, promptText } from "./convState";
@@ -84,8 +86,37 @@ function copy(text: string): void {
   });
 }
 
-function RawResult({ raw }: { raw: string }): ReactElement {
+/** The raw result with every occurrence of the find query marked; the text itself when there is nothing to mark. */
+function markRaw(text: string, query: string, activeFirst: boolean): ReactNode {
+  const needle = query.trim().toLowerCase();
+  if (needle.length < 2 || text === "") return text;
+  const lower = text.toLowerCase();
+  const out: ReactNode[] = [];
+  let at = 0;
+  let n = 0;
+  for (let i = lower.indexOf(needle); i !== -1; i = lower.indexOf(needle, at)) {
+    if (i > at) out.push(text.slice(at, i));
+    out.push(
+      <mark key={`m${n}`} className="kb-convview__mark" data-active={activeFirst && n === 0 ? "true" : undefined}>
+        {text.slice(i, i + needle.length)}
+      </mark>,
+    );
+    n += 1;
+    at = i + needle.length;
+  }
+  if (n === 0) return text;
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+
+function RawResult({ raw, hitKey }: { raw: string; hitKey: string }): ReactElement {
+  const hl = useContext(ConvHighlightContext);
+  const rawActive = hl.activeKey === `${hitKey}:raw`;
   const [open, setOpen] = useState(false);
+  // The find opens the one result that holds its active hit; nothing else changes.
+  useEffect(() => {
+    if (rawActive) setOpen(true);
+  }, [rawActive]);
   const capped = open ? cappedRaw(raw) : null;
   return (
     <div className="kb-convview__rawwrap">
@@ -102,7 +133,7 @@ function RawResult({ raw }: { raw: string }): ReactElement {
       {capped ? (
         <>
           <pre className="kb-convview__raw" data-testid="convview-raw">
-            {capped.text}
+            {markRaw(capped.text, hl.query, rawActive)}
           </pre>
           {capped.truncated ? <p className="kb-convview__note">truncated in view</p> : null}
         </>
@@ -123,9 +154,12 @@ interface ItemProps {
 }
 
 function ItemRow({ turn, item, index, kind, states, expanded, onExpand, linkCtx }: ItemProps): ReactElement | null {
+  const hl = useContext(ConvHighlightContext);
   if (kind === "system") return null;
   const hitKey = `${turn.id}:${index}`;
-  if (!isOpen(kind, states) && !expanded) {
+  // The find's active hit shows its own line open (that hit only; the fold state is untouched).
+  const forced = hl.activeKey !== null && (hl.activeKey === hitKey || hl.activeKey.startsWith(`${hitKey}:`));
+  if (!isOpen(kind, states) && !expanded && !forced) {
     const fl = foldLine(kind, item);
     return (
       <button
@@ -165,7 +199,7 @@ function ItemRow({ turn, item, index, kind, states, expanded, onExpand, linkCtx 
               <span className={`kb-convview__preview${item.result.is_error ? " kb-convview__preview--err" : ""}`}>
                 <ConvText text={item.result.preview} ctx={linkCtx} hitKey={`${hitKey}:r`} />
               </span>
-              {item.result.raw ? <RawResult raw={item.result.raw} /> : null}
+              {item.result.raw ? <RawResult raw={item.result.raw} hitKey={hitKey} /> : null}
             </>
           ) : null}
         </>
