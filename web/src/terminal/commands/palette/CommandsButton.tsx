@@ -9,7 +9,7 @@
 // bound. The chord reaches a pty as ESC-<key> (Meta-<key>): the one accepted
 // loss, named in the dialog footer and in Settings > Terminal.
 
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { CommandPalette } from "./CommandPalette";
 import { DEFAULT_PALETTE_CHORD, matchesChord, paletteChordLabel, usePaletteChord } from "./paletteChord";
@@ -40,7 +40,9 @@ export function CommandsButton({ termId, harness }: { termId: string; harness: s
   }, [chord]);
 
   // Focus moves only AFTER the modal dialog is gone (a modal dialog makes the rest inert).
-  useEffect(() => {
+  // A layout effect: it runs in the same synchronous commit that removes the
+  // dialog, so no frame (and no observer callback) ever sees focus on <body>.
+  useLayoutEffect(() => {
     if (open || restore.current === null) return;
     const to = restore.current;
     restore.current = null;

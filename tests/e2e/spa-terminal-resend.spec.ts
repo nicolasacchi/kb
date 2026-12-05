@@ -173,7 +173,27 @@ test.describe("CONVRESEND desktop 1280x720", () => {
 test.describe("CONVRESEND phone 390x844 coarse", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  test("buttons are 44 px and a tap keeps focus where it was", async ({ page }) => {
+  test("buttons are 44 px and a tap keeps focus where it was", async ({ page }, testInfo) => {
+    // Diagnostic only (FOCUSFLAKE): record who moves focus; attached to the report on failure.
+    await page.addInitScript(() => {
+      type Entry = { type: string; target: string; stack?: string; t: number };
+      const log: Entry[] = [];
+      (window as unknown as { __focusLog: Entry[] }).__focusLog = log;
+      const name = (n: EventTarget | null): string => {
+        const e = n as HTMLElement | null;
+        return e && e.getAttribute ? `${e.tagName.toLowerCase()}[${e.getAttribute("data-testid") ?? ""}].${String(e.className ?? "").slice(0, 40)}` : String(n);
+      };
+      for (const m of ["focus", "blur"] as const) {
+        const orig = HTMLElement.prototype[m];
+        HTMLElement.prototype[m] = function (this: HTMLElement, ...a: []) {
+          log.push({ type: `call-${m}`, target: name(this), stack: new Error().stack?.split("\n").slice(2, 7).join("\n"), t: performance.now() });
+          return orig.apply(this, a);
+        };
+      }
+      for (const t of ["focusin", "focusout", "mousedown", "pointerdown"]) {
+        document.addEventListener(t, (e) => log.push({ type: t, target: name(e.target), t: performance.now() }), true);
+      }
+    });
     // Direct typing is on by default (PHIN3) and would mount a real input proxy ahead of the
     // stand-in below, so the refocus would land on that one. This test pins the stand-in.
     await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
@@ -205,7 +225,13 @@ test.describe("CONVRESEND phone 390x844 coarse", () => {
     await expect(page.locator('[data-testid="term-sheet"]')).toHaveAttribute("data-open", "0");
     // Polled: the paste path hands focus back asynchronously, so a single read right after the
     // note appears raced it (failed on main twice while passing on PR runs).
-    await expect.poll(proxyFocused).toBe(true);
+    try {
+      await expect.poll(proxyFocused).toBe(true);
+    } catch (err) {
+      const log = await page.evaluate(() => (window as unknown as { __focusLog: unknown[] }).__focusLog).catch(() => []);
+      await testInfo.attach("focus-log.json", { body: JSON.stringify(log, null, 1), contentType: "application/json" });
+      throw err;
+    }
     expect((stats.drive as Drive).filter((d) => d.op === "paste")).toHaveLength(1);
   });
 });
