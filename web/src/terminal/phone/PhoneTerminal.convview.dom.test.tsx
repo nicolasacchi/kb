@@ -475,6 +475,10 @@ describe("while open", () => {
     dragDown();
     await settle();
     expect(q(VIEW).style.height).toBe("340px");
+    // Let the open effect's own first frame run, so the next schedule is not coalesced into it.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 60));
+    });
     // Frames run when the test says so (a coasting fling must not recurse through a sync mock).
     const queued: FrameRequestCallback[] = [];
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => queued.push(cb));
