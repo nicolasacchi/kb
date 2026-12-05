@@ -1,0 +1,111 @@
+/* CVFIND - the find input and its two result groups. Tokens only. The panel hangs
+ * under the view's toolbar (positioned against `.kb-convview__bar`) and owns its wheel. */
+
+/* Scoped to a bar that holds find, so it never overrides the view's own bar rule. */
+.kb-convview__bar:has(.kb-convfind-slot) {
+  position: relative;
+}
+
+.kb-convfind-slot {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kb-convfind {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+
+.kb-convfind__input {
+  min-width: 0;
+  flex: 1 1 auto;
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  padding: var(--pad-1) var(--pad-2);
+}
+
+.kb-convfind__input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.kb-convfind__count,
+.kb-convfind__status {
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.kb-convfind__panel {
+  position: absolute;
+  top: 100%;
+  left: var(--pad-2);
+  right: var(--pad-2);
+  z-index: var(--z-float);
+  max-height: 50vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-panel);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  padding: var(--pad-1) var(--pad-2);
+}
+
+.kb-convfind__group + .kb-convfind__group {
+  border-top: 1px solid var(--rule);
+  margin-top: var(--pad-1);
+  padding-top: var(--pad-1);
+}
+
+.kb-convfind__head {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+
+.kb-convfind__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.kb-convfind__row {
+  display: flex;
+  width: 100%;
+  gap: var(--pad-2);
+  text-align: left;
+  background: transparent;
+  color: var(--ink);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  padding: var(--pad-1);
+  cursor: pointer;
+}
+
+.kb-convfind__row:hover,
+.kb-convfind__row[aria-current="true"] {
+  background: var(--bg-card);
+}
+
+.kb-convfind__ord {
+  color: var(--ink-mute);
+  flex: 0 0 auto;
+}
+
+.kb-convfind__excerpt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kb-convfind__note,
+.kb-convfind__rownote {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
