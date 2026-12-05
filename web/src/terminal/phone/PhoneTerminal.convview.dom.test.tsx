@@ -326,16 +326,41 @@ describe("automatic open", () => {
     expect(has(VIEW)).toBe(false);
   });
 
-  it.each([
-    ["a non-claude harness", { harness: "codex" }, () => {}],
-    ["a terminal with no bound session", { sid: undefined }, () => {}],
-    ["an ineligible capture", {}, () => void (conv.data = { kind: "none" })],
-    ["a blocked session", {}, () => void (conv.live = [liveRow({ blocked: true })])],
-    ["a stale capture", {}, () => void (conv.live = [liveRow({ holder: "human", since_unix: 5000 })])],
-    ["Raw terminal on for this terminal", {}, () => convPrefs.setRaw("t1", true)],
-  ] as const)("never auto-opens for %s", async (_name, o, setup) => {
+  const NEVER: Array<{ name: string; o: MountOpts; setup: () => void }> = [
+    { name: "a non-claude harness", o: { harness: "codex" }, setup: () => {} },
+    { name: "a terminal with no bound session", o: { sid: undefined }, setup: () => {} },
+    {
+      name: "an ineligible capture",
+      o: {},
+      setup: () => {
+        conv.data = { kind: "none" };
+      },
+    },
+    {
+      name: "a blocked session",
+      o: {},
+      setup: () => {
+        conv.live = [liveRow({ blocked: true })];
+      },
+    },
+    {
+      name: "a stale capture",
+      o: {},
+      setup: () => {
+        conv.live = [liveRow({ holder: "human", since_unix: 5000 })];
+      },
+    },
+    {
+      name: "Raw terminal on for this terminal",
+      o: {},
+      setup: () => {
+        convPrefs.setRaw("t1", true);
+      },
+    },
+  ];
+  it.each(NEVER)("never auto-opens for $name", async ({ o, setup }) => {
     setup();
-    mount(o as MountOpts);
+    mount(o);
     dragDown();
     await settle();
     expect(has(VIEW)).toBe(false);
