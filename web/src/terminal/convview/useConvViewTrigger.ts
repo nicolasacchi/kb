@@ -28,6 +28,8 @@ import { gatesAllowAutoOpen, type ConvGates, type ConvTerm } from "./convTerm";
 
 export const INTENT_WINDOW_MS = 400;
 export const UNDO_WINDOW_MS = 1500;
+/** A refusal caused ONLY by the lazy eligibility read is resumable for this long (ms). */
+export const CONV_DEFER_MS = 3000;
 
 export function openThreshold(rows: number): number {
   return Math.max(8, Math.ceil(rows / 4));
@@ -64,6 +66,12 @@ export interface ConvViewTrigger {
   noteAtBottom(): void;
   /** The view closed: no auto-reopen until the bottom is observed once. */
   noteClosed(): void;
+  /**
+   * The eligibility answer landed. Opens when the last evaluation refused ONLY
+   * because the gate was ineligible, it was within CONV_DEFER_MS, nothing was typed
+   * or clicked since, and the viewport is still at least K rows above the bottom.
+   */
+  resume(): void;
   dispose(): void;
 }
 
@@ -87,6 +95,14 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
   let boundTerm: ConvTerm | null = null;
   let sub: { dispose(): void } | null = null;
   let disposed = false;
+  // Set when an otherwise-complete open decision refused only because the lazy
+  // eligibility read had not answered yet; `resume()` consumes it.
+  let deferredAt: number | null = null;
+  // When the current intent began, and how many upward wheel events it has seen: the
+  // CONV_DEFER_MS bound runs from the intent's start, and a SINGLE notch never defers
+  // (a one-notch gesture stays refused exactly as before the lazy read).
+  let intentStartedAt = 0;
+  let intentWheels = 0;
 
   const gates = (): ConvGates => {
     const g = o.gates;
@@ -97,13 +113,7 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
   const inScope = (target: Element, term: ConvTerm | null): boolean =>
     (term?.element?.contains(target) ?? false) || (o.scopeEl?.contains(target) ?? false);
 
-  const evaluate = (term: ConvTerm): void => {
-    if (isOpen || needBottom || !o.enabled) return;
-    const b = term.buffer.active;
-    const k = openThreshold(term.rows);
-    if (b.type !== "normal" || b.baseY < k || b.viewportY > b.baseY - k) return;
-    if (intentY === null || b.viewportY >= intentY) return;
-    if (!gatesAllowAutoOpen(gates())) return;
+  const tryOpen = (): void => {
     isOpen = true;
     openedAtMs = now();
     undoArmed = true;
@@ -112,6 +122,34 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
       openedAtMs = null;
       undoArmed = false;
     }
+  };
+
+  const evaluate = (term: ConvTerm): void => {
+    if (isOpen || needBottom || !o.enabled) return;
+    const b = term.buffer.active;
+    const k = openThreshold(term.rows);
+    if (b.type !== "normal" || b.baseY < k || b.viewportY > b.baseY - k) return;
+    if (intentY === null || b.viewportY >= intentY) return;
+    const g = gates();
+    if (!gatesAllowAutoOpen(g)) {
+      deferredAt = g.ineligible && !g.raw && !g.blocked && !g.stale && g.harnessOk && intentWheels !== 1 ? intentStartedAt : null;
+      return;
+    }
+    deferredAt = null;
+    tryOpen();
+  };
+
+  const resume = (): void => {
+    const at = deferredAt;
+    deferredAt = null;
+    const term = boundTerm;
+    if (at === null || !term || disposed || isOpen || needBottom || !o.enabled) return;
+    if (now() - at > CONV_DEFER_MS) return;
+    const b = term.buffer.active;
+    const k = openThreshold(term.rows);
+    if (b.type !== "normal" || b.baseY < k || b.viewportY > b.baseY - k) return;
+    if (!gatesAllowAutoOpen(gates())) return;
+    tryOpen();
   };
 
   const onScroll = (): void => {
@@ -124,6 +162,7 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     if (y >= term.buffer.active.baseY) {
       needBottom = false;
       pending = null;
+      deferredAt = null;
       return;
     }
     const t = now();
@@ -131,7 +170,11 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     const pointerLive = pointerHeld || (pointerAt !== null && t - pointerAt <= INTENT_WINDOW_MS);
     if (active(t) || pointerLive) {
       if (!decreased) return;
-      if (!active(t)) intentY = before;
+      if (!active(t)) {
+        intentY = before;
+        intentStartedAt = t;
+        intentWheels = 0;
+      }
       intentUntil = t + INTENT_WINDOW_MS;
       evaluate(term);
       return;
@@ -154,8 +197,14 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     return term;
   };
 
-  const noteInteraction = (): void => {
+  const noteInteraction = (endGesture = true): void => {
     undoArmed = false;
+    deferredAt = null;
+    if (!endGesture) return;
+    // A key or click ends the gesture: later scroll events cannot re-arm a deferral from it.
+    intentUntil = -Infinity;
+    intentY = null;
+    pending = null;
   };
 
   const inXterm = (e: Event, term: ConvTerm | null): boolean =>
@@ -187,9 +236,14 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
   }
 
   /** Start or refresh an intent; a new one baselines at the current viewportY. */
-  function arm(term: ConvTerm | null): void {
+  function arm(term: ConvTerm | null, wheel = false): void {
     const t = now();
-    if (!active(t)) intentY = term?.buffer.active.viewportY ?? lastY;
+    if (!active(t)) {
+      intentY = term?.buffer.active.viewportY ?? lastY;
+      intentStartedAt = t;
+      intentWheels = 0;
+    }
+    if (wheel) intentWheels += 1;
     intentUntil = t + INTENT_WINDOW_MS;
   }
 
@@ -207,15 +261,18 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
       return;
     }
     // A wheel up after the gesture's window lapsed is "other interaction".
-    if (!active(t)) noteInteraction();
+    if (!active(t)) noteInteraction(false);
     if (pending && t - pending.at <= INTENT_WINDOW_MS && !active(t)) {
       intentY = pending.from;
+      intentStartedAt = t;
+      intentWheels = 1;
       intentUntil = t + INTENT_WINDOW_MS;
       pending = null;
       if (term) evaluate(term);
       return;
     }
-    arm(term);
+    arm(term, true);
+    if (term && intentWheels >= 2) evaluate(term);
   };
 
   document.addEventListener("wheel", onWheel, { capture: true, passive: true });
@@ -254,9 +311,12 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
       intentUntil = -Infinity;
       intentY = null;
       pending = null;
+      deferredAt = null;
     },
+    resume,
     dispose() {
       disposed = true;
+      deferredAt = null;
       document.removeEventListener("wheel", onWheel, { capture: true });
       sub?.dispose();
       document.removeEventListener("keydown", onKey, true);
@@ -289,6 +349,7 @@ export function useConvViewTrigger(
       arm: () => holder.current?.arm(),
       noteAtBottom: () => holder.current?.noteAtBottom(),
       noteClosed: () => holder.current?.noteClosed(),
+      resume: () => holder.current?.resume(),
       dispose: () => holder.current?.dispose(),
     }),
     [],

@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { useConversation } from "../../hooks/useConversation";
+import { toast } from "../../lib/toast";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { useTermRail } from "../rail/context";
 import type { ConvGates, ConvTerm } from "./convTerm";
@@ -26,6 +27,8 @@ export const CONV_MIN_VIEW_PX = 120;
 /** The "not available yet" caption stays this long in the status line. */
 export const CONV_HINT_MS = 8_000;
 export const CONV_HINT_TEXT = "Conversation view: not available yet (no capture for this terminal)";
+/** A manual open that the geometry declines (the prompt box leaves under CONV_MIN_VIEW_PX). */
+export const CONV_NO_ROOM_TEXT = "Not enough room above the prompt for the conversation view";
 
 export type ConvCloseWhy = "back" | "esc" | "enter" | "find" | "raw" | "blocked" | "geometry" | "peek" | "undo" | "mobile";
 
@@ -182,6 +185,13 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   });
   useConvViewPin(convTermRef, convOpen, convTrigger.noteProgrammatic, termInst);
 
+  // The (lazy) eligibility answer landed: a scroll that was refused only for want of it
+  // opens now, so ONE continuous gesture on a cold terminal is enough.
+  useEffect(() => {
+    if (convEligible) convTrigger.resume();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [convEligible]);
+
   // The first deliberate upward wheel over the panel starts the (lazy) eligibility read.
   useEffect(() => {
     if (!panelEl || isMobile || rawOn || o.harness !== "claude") return;
@@ -215,9 +225,11 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     if (convEligible) {
       setConvWantManual(false);
       if (openConv()) termRef.current?.focus();
+      else if (termRef.current && !convOpenRef.current) toast.info(CONV_NO_ROOM_TEXT);
     } else if (convUnavailable) {
       setConvWantManual(false);
       setStatus(CONV_HINT_TEXT);
+      toast.info(CONV_HINT_TEXT);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [convWantManual, convEligible, convUnavailable]);
@@ -226,6 +238,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     probeConv();
     if (!convSid) {
       setStatus(CONV_HINT_TEXT);
+      toast.info(CONV_HINT_TEXT);
       return;
     }
     setConvWantManual(true);
