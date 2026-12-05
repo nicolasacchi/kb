@@ -1,0 +1,304 @@
+import { test, expect, type Page } from "@playwright/test";
+import { BASE, installCloseWatcherStub } from "./helpers";
+import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { touchDrag } from "./fixtures/touch-drag";
+
+// CVTYPE - the Conversation view stays open while the operator types (desktop and phone) and closes on
+// SEND. The phone cases model the soft keyboard with CDP `Emulation.setDeviceMetricsOverride` (the layout
+// and visual viewport shrink, the SCREEN keeps its size): `page.setViewportSize` alone is not a keyboard.
+// The `/view` read is mocked with SYNTHETIC turns; the xterm, the phone scroller, the geometry and the fake
+// tap's recorded input are real. CHROMIUM only (real Android is the operator's by-hand pass).
+
+interface Stats {
+  inputs: string[];
+}
+
+const PROXY = "[data-kb-term-input]";
+const VP = "[data-kb-term-viewport]";
+const CONV = ".kb-term-phone__conv";
+const WATCH = ".kb-term-phone__watch";
+const SCROLL = '[data-testid="convview-scroll"]';
+const VIEW = "[data-kb-convview]";
+const KB_NO_ROOM = "No room for the conversation view above the prompt while the keyboard is open.";
+
+const BOX = [
+  "\r\n",
+  "─".repeat(100),
+  "\r\n> \r\n",
+  "─".repeat(100),
+  "\r\n  status line\r\n  mode line",
+  "\u001b[3A\u001b[3G",
+].join("");
+
+function turn(ordinal: number): unknown {
+  const human = ordinal % 2 === 0;
+  return {
+    id: `t-${String(ordinal).padStart(12, "0")}`,
+    ordinal,
+    role: human ? "human" : "assistant",
+    ts: null,
+    sidechain: false,
+    agent_id: null,
+    items: [{ item: "Prose", text: human ? `synthetic operator prompt number ${ordinal}` : `synthetic answer ${ordinal}. ${"filler text for height ".repeat(14)}` }],
+    raw_lines: [ordinal],
+  };
+}
+
+/** `delayFirstMs` delays only the FIRST `/view` answer (a cold eligibility read). */
+async function mockView(page: Page, total: number, delayFirstMs = 0): Promise<void> {
+  const turns = Array.from({ length: total }, (_, i) => turn(i));
+  const gen = `${Math.floor(Date.now() / 1000) - 30}-${total}`;
+  let first = true;
+  await page.route(`**/api/sessions/${SID}/view*`, async (route) => {
+    if (first) {
+      first = false;
+      if (delayFirstMs > 0) await new Promise((r) => setTimeout(r, delayFirstMs));
+    }
+    const u = new URL(route.request().url());
+    const fields = (u.searchParams.get("fields") ?? "").split(",");
+    const spec = u.searchParams.get("turns") ?? "40";
+    let picked = turns as Array<{ ordinal: number }>;
+    if (/^\d+$/.test(spec)) picked = picked.slice(Math.max(0, picked.length - Number(spec)));
+    else if (spec.includes("..")) {
+      const [a, b] = spec.split("..").map(Number);
+      picked = picked.filter((t) => t.ordinal >= a && t.ordinal <= b);
+    }
+    const body: Record<string, unknown> = {
+      grammar: "session-view/1",
+      session_id: SID,
+      kb: "mem",
+      artifact_id: "synthetic",
+      turns_total: turns.length,
+      turns_returned: picked.length,
+    };
+    if (fields.includes("turns")) body.turns = picked;
+    if (fields.includes("conversation")) {
+      body.conversation = {
+        schema: "conversation/1",
+        total: 0,
+        from: null,
+        next_cursor: null,
+        capture_gen: gen,
+        unchanged: u.searchParams.get("conv_gen") === gen,
+        rows: [],
+      };
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  });
+  await page.route(new RegExp(`/api/sessions/${SID}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ session_id: SID, kb: "mem", source_relative: "sessions/synthetic-convview.html" }),
+    }),
+  );
+}
+
+const typed = (stats: Stats): string =>
+  stats.inputs
+    .map((f) => JSON.parse(f) as { t: string; data?: string })
+    .filter((m) => m.t === "input")
+    .map((m) => m.data ?? "")
+    .join("");
+
+async function openPhone(page: Page, delayFirstMs = 0): Promise<Stats> {
+  await installCloseWatcherStub(page);
+  const stats = (await installFakeTerminal(page, {
+    total: 300,
+    seedLines: 300,
+    harness: "claude",
+    tailText: BOX,
+    drive: true,
+    viewer: "ws-e2eviewer01",
+  })) as Stats;
+  await mockView(page, 24, delayFirstMs);
+  await page.goto(`${BASE}/term/${TERM_ID}`);
+  await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  await expect(page.locator(".kb-drive")).toBeVisible();
+  return stats;
+}
+
+async function dragTerminal(page: Page, px = 300, dy = 20): Promise<void> {
+  const w = (await page.locator(WATCH).boundingBox())!;
+  await touchDrag(page, Math.round(w.x + 40), Math.round(w.y + dy), Math.round(w.y + dy + px));
+}
+
+async function viewport(page: Page): Promise<{ vy: number; base: number }> {
+  const vp = page.locator(VP);
+  return { vy: Number(await vp.getAttribute("data-kb-term-vy")), base: Number(await vp.getAttribute("data-kb-term-base")) };
+}
+
+/**
+ * The soft keyboard, modelled: the layout and visual viewport shrink to `height`, the screen keeps its size.
+ * The session stays attached so the override holds until the page closes (or `height` is the full 844 again).
+ */
+async function keyboard(page: Page, height: number): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 390,
+    height,
+    deviceScaleFactor: 1,
+    mobile: true,
+    screenWidth: 390,
+    screenHeight: 844,
+  });
+  await expect.poll(() => page.evaluate(() => Math.round(window.visualViewport?.height ?? 0))).toBe(height);
+}
+
+async function geometry(page: Page): Promise<Record<string, number>> {
+  return page.evaluate((sel) => {
+    const r = (s: string): DOMRect => document.querySelector(s)!.getBoundingClientRect();
+    const rows = Number(document.querySelector(sel.vp)!.getAttribute("data-kb-term-rows"));
+    const screen = r(".xterm-screen");
+    const conv = document.querySelector(sel.conv);
+    return {
+      visualViewportH: Math.round(window.visualViewport?.height ?? 0),
+      aboveWatchH: Math.round(r(sel.watch).top),
+      dockH: Math.round(r(".kb-drive").height),
+      watchH: Math.round(r(sel.watch).height),
+      cellPx: Math.round((screen.height / rows) * 10) / 10,
+      rows,
+      convH: conv ? Math.round(conv.getBoundingClientRect().height) : -1,
+    };
+  }, { vp: VP, conv: CONV, watch: WATCH });
+}
+
+test.describe("CVTYPE phone 390x844", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("the view stays open while typing with the keyboard up, keeps its scroll, and a send closes it", async ({ page }) => {
+    const stats = await openPhone(page);
+    await dragTerminal(page);
+    await expect(page.locator(CONV)).toBeVisible();
+    const sc = page.locator(SCROLL);
+    await sc.evaluate((e) => {
+      e.scrollTop = 120;
+    });
+    const before = await sc.evaluate((e) => e.scrollTop);
+    expect(before).toBeGreaterThan(0);
+    const down = await geometry(page);
+
+    await page.locator(PROXY).focus();
+    await keyboard(page, 400);
+    await expect(page.locator(CONV)).toBeVisible();
+    // Several frames of layout settling: the view must not close "geometry".
+    await page.waitForTimeout(600);
+    await expect(page.locator(CONV)).toBeVisible();
+    const up = await geometry(page);
+    test.info().annotations.push({ type: "geometry-keyboard-down", description: JSON.stringify(down) });
+    test.info().annotations.push({ type: "geometry-keyboard-up", description: JSON.stringify(up) });
+    expect(up.convH).toBeGreaterThanOrEqual(72);
+
+    await page.keyboard.insertText("hello");
+    await expect.poll(() => typed(stats)).toBe("hello");
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => typed(stats)).toBe("hello\x7f");
+    await page.keyboard.press("ArrowLeft");
+    await page.waitForTimeout(300);
+    await expect(page.locator(CONV)).toBeVisible();
+    expect(Math.abs((await sc.evaluate((e) => e.scrollTop)) - before)).toBeLessThanOrEqual(2);
+    // The view never covers the typing row: it ends above the screen's last rows.
+    const clear = await page.evaluate((sel) => {
+      const c = document.querySelector(sel.conv)!.getBoundingClientRect();
+      const s = document.querySelector(".xterm-screen")!.getBoundingClientRect();
+      const rows = Number(document.querySelector(sel.vp)!.getAttribute("data-kb-term-rows"));
+      return s.bottom - 7 * (s.height / rows) - c.bottom;
+    }, { vp: VP, conv: CONV });
+    expect(clear).toBeGreaterThanOrEqual(-2);
+
+    // The tap saw the typing, and the live terminal was not scrolled by it.
+    const v = await viewport(page);
+    expect(v.vy).toBe(v.base);
+
+    await page.keyboard.press("Enter");
+    await expect(page.locator(CONV)).toHaveCount(0);
+    expect(typed(stats)).toContain("\r");
+  });
+
+  test("Tab on the key bar (typing, not a send) keeps the view open; Enter on the key bar closes it", async ({ page }) => {
+    const stats = await openPhone(page);
+    await dragTerminal(page);
+    await expect(page.locator(CONV)).toBeVisible();
+    await page.locator('[data-testid="kb-drive-key-Tab"]').click();
+    await expect.poll(() => stats.inputs.length).toBeGreaterThan(0);
+    await expect(page.locator(CONV)).toBeVisible();
+    await page.locator('[data-testid="kb-drive-key-Enter"]').click();
+    await expect(page.locator(CONV)).toHaveCount(0);
+  });
+
+  test("a cold short drag opens the view when the eligibility answer lands, with no second drag", async ({ page }) => {
+    await openPhone(page, 900);
+    await dragTerminal(page, 220);
+    // The answer has not landed when the finger lifts: raw scrolling, no view yet.
+    await expect(page.locator(CONV)).toHaveCount(0);
+    await expect(page.locator(CONV)).toBeVisible({ timeout: 6_000 });
+  });
+
+  test("with the keyboard up and no room for even the reduced view: raw scroll, ONE hint", async ({ page }) => {
+    await openPhone(page);
+    // Prime the lazy eligibility read (a tiny drag below the threshold), then raise the keyboard.
+    await dragTerminal(page, 30);
+    await page.waitForTimeout(800);
+    await page.locator(PROXY).focus();
+    await keyboard(page, 250);
+    const hint = page.getByText(KB_NO_ROOM);
+    await dragTerminal(page, 170, 5);
+    await expect(page.locator(CONV)).toHaveCount(0);
+    await expect(hint).toHaveCount(1);
+    // Raw scrolling went on: the live terminal left the bottom.
+    await expect.poll(async () => {
+      const v = await viewport(page);
+      return v.vy < v.base;
+    }).toBe(true);
+    // Once per terminal per page load: after the toast expires a second drag says nothing.
+    await expect(hint).toHaveCount(0, { timeout: 8_000 });
+    await dragTerminal(page, 170, 5);
+    await page.waitForTimeout(600);
+    await expect(hint).toHaveCount(0);
+  });
+});
+
+test.describe("CVTYPE desktop 1280x720", () => {
+  test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
+
+  test("typing, Backspace, arrows and a multi-line paste keep the view open; a bare Enter closes it", async ({ page }) => {
+    const stats = (await installFakeTerminal(page, { total: 300, seedLines: 300, harness: "claude", tailText: BOX })) as Stats;
+    await mockView(page, 24);
+    await page.goto(`${BASE}/term/${TERM_ID}`);
+    await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await page.waitForTimeout(400);
+
+    const g = await page.evaluate(() => {
+      const b = document.querySelector(".xterm-screen")!.getBoundingClientRect();
+      return { x: b.x + b.width / 2, y: b.y + 40 };
+    });
+    await page.mouse.move(g.x, g.y);
+    await page.mouse.wheel(0, -30);
+    await page.waitForTimeout(600);
+    for (let i = 0; i < 4; i += 1) {
+      await page.mouse.wheel(0, -300);
+      await page.waitForTimeout(40);
+    }
+    await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
+
+    await page.locator(".xterm-helper-textarea").focus();
+    await page.keyboard.type("hello");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowUp");
+    await page.evaluate(() => {
+      const ta = document.querySelector(".xterm-helper-textarea") as HTMLTextAreaElement;
+      const dt = new DataTransfer();
+      dt.setData("text/plain", "line one\nline two");
+      ta.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await expect.poll(() => typed(stats)).toContain("hello");
+    await expect.poll(() => typed(stats)).toContain("\x7f");
+    await expect.poll(() => typed(stats)).toContain("line two");
+    await page.waitForTimeout(300);
+    await expect(page.locator(VIEW)).toBeVisible();
+
+    await page.keyboard.press("Enter");
+    await expect(page.locator(VIEW)).toHaveCount(0);
+  });
+});
