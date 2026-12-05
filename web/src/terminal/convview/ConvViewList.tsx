@@ -17,18 +17,17 @@ import {
   useState,
   useContext,
   type ReactElement,
-  type ReactNode,
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Item } from "../../api/generated/Item";
 import type { Turn } from "../../api/generated/Turn";
-import { toast } from "../../lib/toast";
 import { PresumedCaption } from "../BindingChip";
-import { tryWriteClipboardText } from "../clipboard";
-import { ConvHighlightContext, ConvText, keepFocus } from "./ConvText";
+import { ConvMarkdown } from "./ConvMarkdown";
+import { ConvToolLine } from "./ConvToolLine";
+import { ConvHighlightContext, ConvText, copyText, keepFocus } from "./ConvText";
 import { foldLine, isOpen, kindOf, decisionKinds, type ItemKind, type KindStates, type TurnBlock } from "./convKinds";
 import type { LinkCtx } from "./convLinks";
-import { answerText, cappedRaw, promptText } from "./convState";
+import { answerText, promptText } from "./convState";
 
 export const WINDOW_BLOCKS = 40;
 const ESTIMATE_BLOCK_PX = 180;
@@ -80,85 +79,24 @@ function timeOf(ts: string | null): string | null {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function copy(text: string): void {
-  void tryWriteClipboardText(text).then((ok) => {
-    if (!ok) toast.err("Could not copy to the clipboard");
-  });
+const copy = copyText;
+
+/** A quiet "N min later" for a TimeGap item; null under a minute (not worth a line). */
+export function gapText(secs: number): string | null {
+  if (!Number.isFinite(secs) || secs < 60) return null;
+  const m = Math.round(secs / 60);
+  if (m < 60) return `${m} min later`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h} h later`;
+  return `${Math.round(h / 24)} days later`;
 }
 
-/** The raw result with every occurrence of the find query marked; the text itself when there is nothing to mark. */
-function markRaw(text: string, query: string, activeFirst: boolean): ReactNode {
-  const needle = query.trim().toLowerCase().replace(/\s+/g, " ");
-  if (needle.length < 2 || text === "") return text;
-  // A whitespace-folded copy (as the find scan folds), each folded char keeping its original span.
-  let folded = "";
-  const starts: number[] = [];
-  const ends: number[] = [];
-  for (let k = 0; k < text.length; ) {
-    let j = k + 1;
-    if (/\s/.test(text[k])) {
-      while (j < text.length && /\s/.test(text[j])) j += 1;
-      folded += " ";
-    } else {
-      folded += text[k].toLowerCase();
-    }
-    starts.push(k);
-    ends.push(j);
-    k = j;
-  }
-  if (folded.length !== starts.length) return text; // a case map changed the length: do not guess
-  const out: ReactNode[] = [];
-  let at = 0;
-  let n = 0;
-  let fi = 0;
-  for (let i = folded.indexOf(needle); i !== -1; i = folded.indexOf(needle, fi)) {
-    const from = starts[i];
-    const to = ends[i + needle.length - 1];
-    if (from > at) out.push(text.slice(at, from));
-    out.push(
-      <mark key={`m${n}`} className="kb-convview__mark" data-active={activeFirst && n === 0 ? "true" : undefined}>
-        {text.slice(from, to)}
-      </mark>,
-    );
-    n += 1;
-    at = to;
-    fi = i + needle.length;
-  }
-  if (n === 0) return text;
-  if (at < text.length) out.push(text.slice(at));
-  return out;
-}
-
-function RawResult({ raw, hitKey }: { raw: string; hitKey: string }): ReactElement {
-  const hl = useContext(ConvHighlightContext);
-  const rawActive = hl.activeKey === `${hitKey}:raw`;
-  const [open, setOpen] = useState(false);
-  // The find opens the one result that holds its active hit; nothing else changes.
-  useEffect(() => {
-    if (rawActive) setOpen(true);
-  }, [rawActive]);
-  const capped = open ? cappedRaw(raw) : null;
+function CopyIcon(): ReactElement {
   return (
-    <div className="kb-convview__rawwrap">
-      <button
-        type="button"
-        className="kb-convview__btn kb-convview__btn--quiet"
-        data-testid="convview-show-full"
-        aria-expanded={open}
-        onMouseDown={keepFocus}
-        onClick={() => setOpen((o) => !o)}
-      >
-        {open ? "Hide full result" : "Show full result"}
-      </button>
-      {capped ? (
-        <>
-          <pre className="kb-convview__raw" data-testid="convview-raw">
-            {markRaw(capped.text, hl.query, rawActive)}
-          </pre>
-          {capped.truncated ? <p className="kb-convview__note">truncated in view</p> : null}
-        </>
-      ) : null}
-    </div>
+    <svg className="kb-convview__icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    </svg>
   );
 }
 
@@ -199,7 +137,12 @@ function ItemRow({ turn, item, index, kind, states, expanded, onExpand, linkCtx 
   let body: ReactElement;
   switch (item.item) {
     case "Prose":
-      body = <ConvText text={item.text} ctx={linkCtx} hitKey={hitKey} />;
+      body =
+        kind === "claude" ? (
+          <ConvMarkdown text={item.text} ctx={linkCtx} hitKey={hitKey} />
+        ) : (
+          <ConvText text={item.text} ctx={linkCtx} hitKey={hitKey} />
+        );
       break;
     case "Command":
       body = <ConvText text={item.args ? `${item.name} ${item.args}` : item.name} ctx={linkCtx} hitKey={hitKey} />;
@@ -208,22 +151,7 @@ function ItemRow({ turn, item, index, kind, states, expanded, onExpand, linkCtx 
       body = <ConvText text={kind === "mine" ? (item.answer ?? "") : item.prompt} ctx={linkCtx} hitKey={hitKey} />;
       break;
     case "ToolCall":
-      body = (
-        <>
-          <span className="kb-convview__tool">
-            <span className="kb-convview__toolname">{item.name}</span>{" "}
-            <ConvText text={item.headline} ctx={linkCtx} hitKey={hitKey} />
-          </span>
-          {item.result ? (
-            <>
-              <span className={`kb-convview__preview${item.result.is_error ? " kb-convview__preview--err" : ""}`}>
-                <ConvText text={item.result.preview} ctx={linkCtx} hitKey={`${hitKey}:r`} />
-              </span>
-              {item.result.raw ? <RawResult raw={item.result.raw} hitKey={hitKey} /> : null}
-            </>
-          ) : null}
-        </>
-      );
+      body = <ConvToolLine item={item} ctx={linkCtx} hitKey={hitKey} />;
       break;
     case "KbCommand":
       body = <ConvText text={`kb ${item.verb} ${item.args}`} ctx={linkCtx} hitKey={hitKey} />;
@@ -238,7 +166,11 @@ function ItemRow({ turn, item, index, kind, states, expanded, onExpand, linkCtx 
       return null;
   }
   return (
-    <div className="kb-convview__item" data-kb-kind={kind} data-testid="convview-item">
+    <div
+      className={`kb-convview__item${item.item === "Prose" && kind === "claude" ? " kb-convview__item--md" : ""}${item.item === "ToolCall" ? " kb-convview__item--tool" : ""}`}
+      data-kb-kind={kind}
+      data-testid="convview-item"
+    >
       {body}
     </div>
   );
@@ -261,32 +193,42 @@ function TurnView(props: {
       data-testid="convview-turn"
     >
       <div className="kb-convview__turnhead">
-        <span className="kb-convview__ord">#{turn.ordinal}</span>
         {time ? <span className="kb-convview__time">{time}</span> : null}
         {human ? (
           <button
             type="button"
-            className="kb-convview__btn kb-convview__btn--quiet"
+            className="kb-convview__copy"
             data-testid="convview-copy-prompt"
+            aria-label="Copy prompt"
+            title="Copy prompt"
             onMouseDown={keepFocus}
             onClick={() => copy(promptText(turn))}
           >
-            Copy prompt
+            <CopyIcon />
           </button>
         ) : (
           <button
             type="button"
-            className="kb-convview__btn kb-convview__btn--quiet"
+            className="kb-convview__copy"
             data-testid="convview-copy-answer"
+            aria-label="Copy answer"
             title="Copies Claude's written answer for this turn. Tool output is not included."
             onMouseDown={keepFocus}
             onClick={() => copy(answerText(turn))}
           >
-            Copy answer
+            <CopyIcon />
           </button>
         )}
       </div>
       {turn.items.map((item, i) => {
+        if (item.item === "TimeGap") {
+          const g = gapText(item.secs);
+          return g ? (
+            <div key={`${turn.id}:${i}:gap`} className="kb-convview__gap" data-testid="convview-gap">
+              {g}
+            </div>
+          ) : null;
+        }
         const faces: ItemKind[] = [];
         if (item.item === "Decision") {
           const f = decisionKinds(item);
