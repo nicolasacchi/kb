@@ -277,17 +277,12 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   useEffect(() => {
     if (data.eligible) trigger.resume();
   }, [data.eligible, trigger]);
-  // CVTYPE: the keyboard baseline is sampled while the keyboard is still down (mount, any viewport resize).
+  // CVTYPE: the keyboard baseline is sampled while the keyboard is still down (mount, any window resize; every `keyboardOpen()` read samples too, so no extra visual-viewport listener).
   useEffect(() => {
     sampleKeyboardBaseline();
-    const vv = window.visualViewport;
     const sample = (): void => sampleKeyboardBaseline();
-    vv?.addEventListener("resize", sample);
     window.addEventListener("resize", sample);
-    return () => {
-      vv?.removeEventListener("resize", sample);
-      window.removeEventListener("resize", sample);
-    };
+    return () => window.removeEventListener("resize", sample);
   }, []);
 
   // Close paths that are state, not events.

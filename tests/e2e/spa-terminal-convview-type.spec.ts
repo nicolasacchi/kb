@@ -145,6 +145,33 @@ async function keyboard(page: Page, height: number): Promise<void> {
   await expect.poll(() => page.evaluate(() => Math.round(window.visualViewport?.height ?? 0))).toBe(height);
 }
 
+/** Diagnostics for the keyboard signal and the room, printed to the CI log (the numbers behind the PR body). */
+async function diag(page: Page, label: string): Promise<void> {
+  const d = await page.evaluate((sel) => {
+    const a = document.activeElement;
+    const watch = document.querySelector(sel.watch)?.getBoundingClientRect();
+    const screen = document.querySelector(".xterm-screen")?.getBoundingClientRect();
+    const rows = Number(document.querySelector(sel.vp)?.getAttribute("data-kb-term-rows"));
+    return {
+      innerH: window.innerHeight,
+      vvH: window.visualViewport?.height,
+      vvScale: window.visualViewport?.scale,
+      screenWH: [window.screen.width, window.screen.height],
+      active: a ? `${a.tagName}${a.hasAttribute("data-kb-term-input") ? "[proxy]" : ""}` : null,
+      watchTop: watch?.top,
+      watchH: watch?.height,
+      dockH: document.querySelector(".kb-drive")?.getBoundingClientRect().height,
+      screenTop: screen?.top,
+      screenH: screen?.height,
+      rows,
+      cell: screen && rows ? screen.height / rows : null,
+      conv: !!document.querySelector(sel.conv),
+      toasts: [...document.querySelectorAll("[role=status],[role=alert],.toast")].map((e) => e.textContent),
+    };
+  }, { vp: VP, conv: CONV, watch: WATCH });
+  console.log(`CVTYPE-DIAG ${label} ${JSON.stringify(d)}`);
+}
+
 async function geometry(page: Page): Promise<Record<string, number>> {
   return page.evaluate((sel) => {
     const r = (s: string): DOMRect => document.querySelector(s)!.getBoundingClientRect();
@@ -179,7 +206,10 @@ test.describe("CVTYPE phone 390x844", () => {
     const down = await geometry(page);
 
     await page.locator(PROXY).focus();
+    await diag(page, "keyboard-down");
     await keyboard(page, 400);
+    await page.waitForTimeout(500);
+    await diag(page, "keyboard-400");
     await expect(page.locator(CONV)).toBeVisible();
     // Several frames of layout settling: the view must not close "geometry".
     await page.waitForTimeout(600);
@@ -241,8 +271,10 @@ test.describe("CVTYPE phone 390x844", () => {
     await page.waitForTimeout(800);
     await page.locator(PROXY).focus();
     await keyboard(page, 250);
+    await diag(page, "keyboard-250");
     const hint = page.getByText(KB_NO_ROOM);
     await dragTerminal(page, 170, 5);
+    await diag(page, "after-drag-250");
     await expect(page.locator(CONV)).toHaveCount(0);
     await expect(hint).toHaveCount(1);
     // Raw scrolling went on: the live terminal left the bottom.
