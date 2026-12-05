@@ -1,9 +1,21 @@
-// CVVIEW - the find slot of the Conversation view. A STUB: the find unit
-// replaces this file and nothing else. The toolbar mounts it through
-// `toolbarSlot`, so the list never needs an edit.
+// CVFIND - find in the Conversation view: ONE toolbar input, two result groups that
+// are never merged or de-duplicated.
+//   Group 1 "Prompts, answers, asks (whole session)": the server find over the full
+//     prompt/answer/ask text of every turn. Instant; no turns=all.
+//   Group 2 "Tool output and other text": only after the explicit button. One turns=all
+//     load, then a client scan over every item the view can show (tool headline, result
+//     preview, raw result included), with the coverage stated (N of M turns loaded).
+// The highlight reaches the list only through `onHighlight`; the query is never stored,
+// logged or put in a URL.
 
-import type { ReactElement } from "react";
-import type { ConvHighlight } from "./ConvText";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import type { ConvMatch } from "../../api/generated/ConvMatch";
+import { useConvFind, FIND_MIN_CHARS, normalizeFindQuery } from "../../hooks/useConvFind";
+import { useConvTurns } from "../../hooks/useConvTurns";
+import { heldCount } from "./mergeTurns";
+import { keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
+import { buildIndex, coverageCaption, hitKeyFor, scan, step, SCAN_CAP, type ScanHit } from "./convFind";
+import "./convFind.css";
 
 export interface ConvViewFindProps {
   sid: string | undefined;
@@ -13,6 +25,422 @@ export interface ConvViewFindProps {
   jumpTo(turnId: string): boolean;
 }
 
-export function ConvViewFind(_props: ConvViewFindProps): ReactElement | null {
-  return null;
+const SCAN_DEBOUNCE_MS = 250;
+const SETTLE_MS = 50;
+const SETTLE_TRIES = 12;
+const MARK_SCROLL_MS = 80;
+const GAP_LEAD_TURNS = 5;
+const NOT_SHOWN = "Turn not shown in this view";
+
+type Group = 1 | 2;
+interface Sel {
+  group: Group;
+  i: number;
+}
+type Load = { kind: "idle" } | { kind: "earlier"; done: number; total: number } | { kind: "all" };
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => window.setTimeout(r, ms));
+const isAbort = (e: unknown): boolean => e instanceof DOMException && e.name === "AbortError";
+
+/** Hand the keyboard back to the terminal: ConvView's close paths do it through a prop Find does not get. */
+function focusTerminal(from: HTMLElement | null): void {
+  const scope: ParentNode = from?.closest(".kb-term") ?? document;
+  scope.querySelector<HTMLElement>(".xterm-helper-textarea")?.focus();
+}
+
+/** Bring the active mark near the top of the list's own scroller. */
+function scrollToActiveMark(from: HTMLElement | null): void {
+  const view = from?.closest("[data-kb-convview]");
+  const sc = view?.querySelector<HTMLElement>('[data-testid="convview-scroll"]');
+  const mark = sc?.querySelector<HTMLElement>('mark[data-active="true"]');
+  if (!sc || !mark) return;
+  const dy = mark.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+  sc.scrollTop += dy - sc.clientHeight / 4;
+}
+
+function FindBody(props: ConvViewFindProps): ReactElement {
+  const { sid } = props;
+  const [query, setQuery] = useState("");
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [sel, setSel] = useState<Sel | null>(null);
+  const [lastGroup, setLastGroup] = useState<Group>(1);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [load, setLoad] = useState<Load>({ kind: "idle" });
+  const [toolsOn, setToolsOn] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [notes, setNotes] = useState<Readonly<Record<string, string>>>({});
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null); // the group 1 gap load
+  const allRef = useRef<AbortController | null>(null); // the turns=all load (survives typing)
+
+  const normQ = normalizeFindQuery(query);
+  const asked = normQ.length >= FIND_MIN_CHARS;
+
+  // Group 1: the server find (its own 250 ms debounce; a superseded answer is never shown).
+  const find = useConvFind(sid, query, false, true);
+  const g1: ConvMatch[] = find.status === "ok" && find.result?.kind === "ok" ? find.result.find.matches : [];
+  const g1Truncated = find.status === "ok" && find.result?.kind === "ok" ? find.result.find.truncated : false;
+
+  // The held turns share the view's cache key, so a window loaded here lands in the view too.
+  const turns = useConvTurns(sid, { enabled: true });
+  const turnList = useMemo(() => turns.value?.windows.flatMap((w) => w.turns) ?? [], [turns.value]);
+  const held = heldCount(turns.value);
+
+  // Group 2: a debounced scan over an index built once per held value and opt-in.
+  const [scanQ, setScanQ] = useState("");
+  useEffect(() => {
+    if (!asked) {
+      setScanQ("");
+      return;
+    }
+    const t = window.setTimeout(() => setScanQ(normQ), SCAN_DEBOUNCE_MS);
+    return () => window.clearTimeout(t);
+  }, [normQ, asked]);
+  const dq = asked ? scanQ : "";
+  const index = useMemo(() => (toolsOn ? buildIndex(turnList, { includeTools: true }) : []), [turnList, toolsOn]);
+  const g2 = useMemo(() => (toolsOn && dq !== "" ? scan(index, dq) : { hits: [] as ScanHit[], capped: false }), [index, dq, toolsOn]);
+  const g2Fresh = dq === normQ;
+
+  const latest = useRef({ g1, g2, turns, props, normQ });
+  latest.current = { g1, g2, turns, props, normQ };
+
+  // A new query starts from scratch: nothing selected, nothing loading, no row notes.
+  useEffect(() => {
+    abortRef.current?.abort();
+    setSel(null);
+    setActiveKey(null);
+    setNotes({});
+    setLoad((l) => (l.kind === "all" ? l : { kind: "idle" }));
+    setLoadError(null);
+  }, [normQ]);
+
+  // Highlight only through onHighlight; clearing the query or unmounting clears it.
+  const sentRef = useRef(false);
+  useEffect(() => {
+    if (dq === "") {
+      if (sentRef.current) {
+        sentRef.current = false;
+        latest.current.props.onHighlight(NO_HIGHLIGHT);
+      }
+      return;
+    }
+    sentRef.current = true;
+    latest.current.props.onHighlight({ query: dq, activeKey });
+  }, [dq, activeKey]);
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      allRef.current?.abort();
+      latest.current.props.onHighlight(NO_HIGHLIGHT);
+    },
+    [],
+  );
+
+  // The shell engaged this body from a focus: keep the keyboard in the input.
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const setNote = useCallback((key: string, text: string | null): void => {
+    setNotes((n) => {
+      if (text === null) {
+        if (!(key in n)) return n;
+        const next = { ...n };
+        delete next[key];
+        return next;
+      }
+      return { ...n, [key]: text };
+    });
+  }, []);
+
+  const finishJump = useCallback(
+    (ok: boolean, noteKey: string): void => {
+      if (!ok) {
+        setNote(noteKey, NOT_SHOWN);
+        return;
+      }
+      setPanelOpen(false);
+      window.setTimeout(() => scrollToActiveMark(rootRef.current), MARK_SCROLL_MS);
+    },
+    [setNote],
+  );
+
+  const activate = useCallback(
+    async (group: Group, i: number): Promise<void> => {
+      const cur = latest.current;
+      setSel({ group, i });
+      setLastGroup(group);
+      abortRef.current?.abort();
+      const ac = new AbortController();
+      abortRef.current = ac;
+      const noteKey = `g${group}:${i}`;
+      setNote(noteKey, null);
+      if (group === 2) {
+        const hit = cur.g2.hits[i];
+        if (!hit) return;
+        setActiveKey(hit.key);
+        finishJump(latest.current.props.jumpTo(hit.turnId), noteKey);
+        return;
+      }
+      const m = cur.g1[i];
+      if (!m) return;
+      let loaded = false;
+      const from = cur.turns.loadedFrom;
+      if (from !== undefined && m.n < from) {
+        loaded = true;
+        setLoad({ kind: "earlier", done: 0, total: 0 });
+        try {
+          await cur.turns.loadThrough(Math.max(0, m.n - GAP_LEAD_TURNS), {
+            signal: ac.signal,
+            onProgress: (done, total) => setLoad({ kind: "earlier", done, total }),
+          });
+        } catch (e) {
+          if (!ac.signal.aborted && !isAbort(e)) setNote(noteKey, "Could not load earlier turns");
+          if (abortRef.current === ac) setLoad({ kind: "idle" });
+          return;
+        }
+        if (abortRef.current === ac) setLoad({ kind: "idle" });
+      }
+      // The committed window reaches this component one render later.
+      for (let k = 0; k < SETTLE_TRIES && !ac.signal.aborted; k += 1) {
+        if (latest.current.turns.turnsByOrdinal.has(m.n) || !loaded) break;
+        await sleep(SETTLE_MS);
+      }
+      if (ac.signal.aborted) return;
+      const turn = latest.current.turns.turnsByOrdinal.get(m.n);
+      setActiveKey(turn ? hitKeyFor(turn, latest.current.normQ) : null);
+      finishJump(latest.current.props.jumpTo(m.id), noteKey);
+    },
+    [finishJump, setNote],
+  );
+
+  const searchTools = useCallback(async (): Promise<void> => {
+    allRef.current?.abort();
+    const ac = new AbortController();
+    allRef.current = ac;
+    setLoadError(null);
+    setLoad({ kind: "all" });
+    try {
+      await latest.current.turns.loadAll({ signal: ac.signal });
+    } catch (e) {
+      if (allRef.current === ac) setLoad({ kind: "idle" });
+      if (!ac.signal.aborted && !isAbort(e)) setLoadError("Could not load every turn");
+      return;
+    }
+    if (ac.signal.aborted) return;
+    setLoad({ kind: "idle" });
+    setToolsOn(true);
+  }, []);
+
+  const cancel = (): void => {
+    abortRef.current?.abort();
+    allRef.current?.abort();
+    setLoad({ kind: "idle" });
+  };
+
+  const clear = (): void => {
+    abortRef.current?.abort();
+    allRef.current?.abort();
+    setQuery("");
+    setScanQ("");
+    setPanelOpen(false);
+    setToolsOn(false);
+    setSel(null);
+    setActiveKey(null);
+    setLoad({ kind: "idle" });
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
+    if (e.key === "Escape") {
+      if (query === "") {
+        // ConvView ignores keys from inputs, so hand the keyboard to the terminal; the NEXT Esc closes the view.
+        e.currentTarget.blur();
+        focusTerminal(rootRef.current);
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      clear();
+      e.currentTarget.blur();
+      focusTerminal(rootRef.current);
+      return;
+    }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const counts: Record<Group, number> = { 1: g1.length, 2: g2Fresh ? g2.hits.length : 0 };
+    const other: Group = lastGroup === 1 ? 2 : 1;
+    const group: Group = counts[lastGroup] > 0 ? lastGroup : counts[other] > 0 ? other : lastGroup;
+    const next = step(counts[group], sel && sel.group === group ? sel.i : -1, e.shiftKey ? -1 : 1);
+    if (next >= 0) void activate(group, next);
+  };
+
+  const selCount = sel ? (sel.group === 1 ? g1.length : g2.hits.length) : 0;
+  const showPanel = asked && panelOpen;
+
+  return (
+    <div className="kb-convfind" ref={rootRef} data-testid="convview-find">
+      <input
+        ref={inputRef}
+        type="text"
+        className="kb-convfind__input"
+        data-testid="convview-find-input"
+        aria-label="Find in conversation"
+        placeholder="Find (/)"
+        autoComplete="off"
+        spellCheck={false}
+        value={query}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setPanelOpen(true);
+        }}
+        onFocus={() => setPanelOpen(true)}
+        onKeyDown={onKeyDown}
+      />
+      {sel ? (
+        <span className="kb-convfind__count" data-testid="convview-find-count">
+          {`${sel.i + 1} of ${selCount}`}
+        </span>
+      ) : null}
+      {load.kind !== "idle" ? (
+        <span className="kb-convfind__status" role="status" data-testid="convview-find-progress">
+          {load.kind === "earlier"
+            ? load.total > 0
+              ? `Loading earlier turns ${load.done}/${load.total}`
+              : "Loading earlier turns"
+            : "Loading every turn"}
+          <button type="button" className="kb-convview__btn" data-testid="convview-find-cancel" onMouseDown={keepFocus} onClick={cancel}>
+            Cancel
+          </button>
+        </span>
+      ) : null}
+      {showPanel ? (
+        <div className="kb-convfind__panel" data-testid="convview-find-panel" data-kb-wheel-own="">
+          <section className="kb-convfind__group" data-testid="convview-find-g1" aria-label="Prompts, answers, asks">
+            <h3 className="kb-convfind__head">{`Prompts, answers, asks (whole session)${find.status === "ok" ? ` - ${g1.length}` : ""}`}</h3>
+            {find.status === "pending" ? <p className="kb-convfind__note">Searching...</p> : null}
+            {find.status === "error" ? <p className="kb-convfind__note">The search failed</p> : null}
+            {find.status === "ok" && g1.length === 0 ? <p className="kb-convfind__note">No matches</p> : null}
+            <ul className="kb-convfind__list">
+              {g1.map((m, i) => (
+                <li key={`${m.id}:${i}`}>
+                  <button
+                    type="button"
+                    className="kb-convfind__row"
+                    data-testid="convview-find-g1-hit"
+                    aria-current={sel?.group === 1 && sel.i === i ? "true" : undefined}
+                    onMouseDown={keepFocus}
+                    onClick={() => void activate(1, i)}
+                  >
+                    <span className="kb-convfind__ord">{`#${m.n}`}</span>
+                    <span className="kb-convfind__excerpt">{m.excerpt}</span>
+                  </button>
+                  {notes[`g1:${i}`] ? <span className="kb-convfind__rownote">{notes[`g1:${i}`]}</span> : null}
+                </li>
+              ))}
+            </ul>
+            {g1Truncated ? <p className="kb-convfind__note">more matches than shown</p> : null}
+          </section>
+          <section className="kb-convfind__group" data-testid="convview-find-g2" aria-label="Tool output and other text">
+            {toolsOn ? (
+              <>
+                <h3 className="kb-convfind__head" data-testid="convview-find-g2-head">
+                  {`${coverageCaption(held, turns.total)}${g2Fresh ? ` - ${g2.hits.length}${g2.capped ? "+" : ""}` : ""}`}
+                </h3>
+                {held < turns.total ? <p className="kb-convfind__note">{`Only ${held} of ${turns.total} turns could be searched.`}</p> : null}
+                {!g2Fresh ? <p className="kb-convfind__note">Searching...</p> : null}
+                {g2Fresh && g2.hits.length === 0 ? <p className="kb-convfind__note">No matches</p> : null}
+                <ul className="kb-convfind__list">
+                  {(g2Fresh ? g2.hits : []).map((h, i) => (
+                    <li key={`${h.key}:${i}`}>
+                      <button
+                        type="button"
+                        className="kb-convfind__row"
+                        data-testid="convview-find-g2-hit"
+                        data-field={h.field}
+                        aria-current={sel?.group === 2 && sel.i === i ? "true" : undefined}
+                        onMouseDown={keepFocus}
+                        onClick={() => void activate(2, i)}
+                      >
+                        <span className="kb-convfind__ord">{`#${h.ordinal}`}</span>
+                        <span className="kb-convfind__excerpt">{h.excerpt}</span>
+                      </button>
+                      {notes[`g2:${i}`] ? <span className="kb-convfind__rownote">{notes[`g2:${i}`]}</span> : null}
+                    </li>
+                  ))}
+                </ul>
+                {g2.capped ? <p className="kb-convfind__note">{`showing first ${SCAN_CAP}`}</p> : null}
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="kb-convview__btn"
+                  data-testid="convview-find-tools"
+                  disabled={load.kind === "all"}
+                  onMouseDown={keepFocus}
+                  onClick={() => void searchTools()}
+                >
+                  Also search tool output
+                </button>
+                {loadError ? <p className="kb-convfind__note">{loadError}</p> : null}
+              </>
+            )}
+          </section>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The find slot. Until the operator focuses the input (click, or `/` from inside the view)
+ * it is a bare field: no query hook is mounted, so an idle view costs nothing. The first
+ * focus swaps in the engine, which takes the keyboard back.
+ */
+export function ConvViewFind(props: ConvViewFindProps): ReactElement {
+  const [engaged, setEngaged] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const engagedRef = useRef(false);
+  engagedRef.current = engaged;
+
+  // `/` focuses the input from inside the view (never from another text field).
+  useEffect(() => {
+    const view = wrapRef.current?.closest("[data-kb-convview]");
+    if (!view) return;
+    const onKey = (e: Event): void => {
+      const ev = e as globalThis.KeyboardEvent;
+      if (ev.key !== "/" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const t = ev.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      ev.preventDefault();
+      if (engagedRef.current) wrapRef.current?.querySelector("input")?.focus();
+      else setEngaged(true);
+    };
+    view.addEventListener("keydown", onKey);
+    return () => view.removeEventListener("keydown", onKey);
+  }, []);
+
+  return (
+    <div className="kb-convfind-slot" ref={wrapRef}>
+      {engaged ? (
+        <FindBody {...props} />
+      ) : (
+        <div className="kb-convfind">
+          <input
+            type="text"
+            className="kb-convfind__input"
+            data-testid="convview-find-input"
+            aria-label="Find in conversation"
+            placeholder="Find (/)"
+            autoComplete="off"
+            spellCheck={false}
+            value=""
+            readOnly
+            onFocus={() => setEngaged(true)}
+          />
+        </div>
+      )}
+    </div>
+  );
 }
