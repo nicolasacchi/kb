@@ -125,8 +125,23 @@ describe("CommandPalette", () => {
     await openPalette();
     fireEvent.click(rowFor("/compact"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".xterm-helper-textarea")));
     expect(rig.drive()).toEqual([{ op: "paste", body: { text: "/compact" } }]);
-    expect(document.activeElement).toBe(document.querySelector(".xterm-helper-textarea"));
+  });
+
+  it("focus is already on the pane in the same commit that removes the dialog", async () => {
+    await openPalette();
+    const pane = document.querySelector(".xterm-helper-textarea");
+    let atRemoval: Element | null | undefined;
+    const mo = new MutationObserver(() => {
+      if (atRemoval === undefined && screen.queryByRole("dialog") === null) atRemoval = document.activeElement;
+    });
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true });
+    fireEvent.click(rowFor("/compact"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(atRemoval).not.toBeUndefined());
+    mo.disconnect();
+    expect(atRemoval).toBe(pane);
   });
 
   it("Enter sends the active row", async () => {
@@ -202,7 +217,7 @@ describe("CommandPalette", () => {
     const dlg = await openPalette();
     fireEvent(dlg, new Event("cancel", { cancelable: true }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(document.activeElement).toBe(screen.getByTestId("kb-term-commands-btn"));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("kb-term-commands-btn")));
   });
 
   it("the query resets on every open", async () => {
