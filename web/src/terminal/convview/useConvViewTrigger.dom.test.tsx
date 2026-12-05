@@ -627,6 +627,7 @@ describe("CVMIN resume after the lazy eligibility answer", () => {
     r.gates = { ...OK, ineligible: true };
     wheel(r.chrome, -100);
     r.term.scrollLines(-12);
+    wheel(r.chrome, -100); // the gesture continues: a SECOND wheel event makes it deferrable
     expect(r.opened).toBe(0);
   }
 
@@ -715,6 +716,7 @@ describe("CVMIN resume after the lazy eligibility answer", () => {
     r.gates = { ...OK, ineligible: true, blocked: true };
     wheel(r.chrome, -100);
     r.term.scrollLines(-12);
+    wheel(r.chrome, -100);
     r.gates = { ...OK };
     r.trigger.resume();
     expect(r.opened).toBe(0);
@@ -750,5 +752,44 @@ describe("CVMIN resume after the lazy eligibility answer", () => {
     expect(calls).toBe(1);
     r.trigger.resume();
     expect(calls).toBe(1); // consumed, not retried
+  });
+
+  it("a single notch that moves K rows is refused and never resumed", () => {
+    const r = rig();
+    r.gates = { ...OK, ineligible: true };
+    wheel(r.chrome, -30);
+    r.term.scrollLines(-12);
+    r.clock.t = 500;
+    r.gates = { ...OK };
+    r.trigger.resume();
+    expect(r.opened).toBe(0);
+  });
+
+  it("scroll events after a keydown cannot re-arm the deferral", () => {
+    const r = rig();
+    r.gates = { ...OK, ineligible: true };
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-6);
+    wheel(r.chrome, -100);
+    key(r.textarea, "a");
+    r.term.scrollLines(-6); // still inside the old 400 ms window, viewport K rows up
+    r.gates = { ...OK };
+    r.trigger.resume();
+    expect(r.opened).toBe(0);
+  });
+
+  it("the 3 s bound runs from the start of the intent, not the last refusal", () => {
+    const r = rig();
+    r.gates = { ...OK, ineligible: true };
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-6);
+    for (let i = 1; i <= 12; i += 1) {
+      r.clock.t = i * 300; // a continuous gesture, each event inside the window
+      wheel(r.chrome, -100);
+      r.term.scrollLines(-1);
+    }
+    r.gates = { ...OK };
+    r.trigger.resume();
+    expect(r.opened).toBe(0);
   });
 });

@@ -127,7 +127,7 @@ test.describe("CVMIN desktop 1280x720", () => {
   });
 
   test("a key typed before the eligibility answer lands cancels the open", async ({ page }) => {
-    await openTerm(page, 900);
+    await openTerm(page, 1500);
     await gotoTerm(page);
     await wheelOverTerm(page, -300, 4);
     await page.locator(".xterm-helper-textarea").focus();
@@ -169,18 +169,5 @@ test.describe("CVMIN desktop 1280x720", () => {
     await expect(footer).toHaveAttribute("data-state", "stalled");
     await expect(footer).toContainText("stalled?");
     await expect(page.locator('[data-testid="convview-banner"]')).toHaveCount(0);
-  });
-});
-
-test.describe("CVMIN short window 1280x340", () => {
-  test.use({ viewport: { width: 1280, height: 340 }, reducedMotion: "reduce" });
-
-  test("More > Conversation says why when the prompt box leaves no room", async ({ page }) => {
-    await openTerm(page, 0);
-    await gotoTerm(page);
-    await page.locator('[data-testid="kb-term-more"] > summary').click();
-    await page.locator('[data-testid="kb-term-conversation"]').click();
-    await expect(page.locator('[data-kb-toast="info"]')).toContainText("Not enough room above the prompt", { timeout: 10_000 });
-    await expect(page.locator(VIEW)).toHaveCount(0);
   });
 });

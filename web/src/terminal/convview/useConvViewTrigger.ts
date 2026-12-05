@@ -93,6 +93,11 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
   // Set when an otherwise-complete open decision refused only because the lazy
   // eligibility read had not answered yet; `resume()` consumes it.
   let deferredAt: number | null = null;
+  // When the current intent began, and how many upward wheel events it has seen: the
+  // CONV_DEFER_MS bound runs from the intent's start, and a SINGLE notch never defers
+  // (a one-notch gesture stays refused exactly as before the lazy read).
+  let intentStartedAt = 0;
+  let intentWheels = 0;
 
   const gates = (): ConvGates => {
     const g = o.gates;
@@ -122,7 +127,7 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     if (intentY === null || b.viewportY >= intentY) return;
     const g = gates();
     if (!gatesAllowAutoOpen(g)) {
-      deferredAt = g.ineligible && !g.raw && !g.blocked && !g.stale && g.harnessOk ? now() : null;
+      deferredAt = g.ineligible && !g.raw && !g.blocked && !g.stale && g.harnessOk && intentWheels !== 1 ? intentStartedAt : null;
       return;
     }
     deferredAt = null;
@@ -160,7 +165,11 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     const pointerLive = pointerHeld || (pointerAt !== null && t - pointerAt <= INTENT_WINDOW_MS);
     if (active(t) || pointerLive) {
       if (!decreased) return;
-      if (!active(t)) intentY = before;
+      if (!active(t)) {
+        intentY = before;
+        intentStartedAt = t;
+        intentWheels = 0;
+      }
       intentUntil = t + INTENT_WINDOW_MS;
       evaluate(term);
       return;
@@ -183,9 +192,14 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     return term;
   };
 
-  const noteInteraction = (): void => {
+  const noteInteraction = (endGesture = true): void => {
     undoArmed = false;
     deferredAt = null;
+    if (!endGesture) return;
+    // A key or click ends the gesture: later scroll events cannot re-arm a deferral from it.
+    intentUntil = -Infinity;
+    intentY = null;
+    pending = null;
   };
 
   const inXterm = (e: Event, term: ConvTerm | null): boolean =>
@@ -217,9 +231,14 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
   }
 
   /** Start or refresh an intent; a new one baselines at the current viewportY. */
-  function arm(term: ConvTerm | null): void {
+  function arm(term: ConvTerm | null, wheel = false): void {
     const t = now();
-    if (!active(t)) intentY = term?.buffer.active.viewportY ?? lastY;
+    if (!active(t)) {
+      intentY = term?.buffer.active.viewportY ?? lastY;
+      intentStartedAt = t;
+      intentWheels = 0;
+    }
+    if (wheel) intentWheels += 1;
     intentUntil = t + INTENT_WINDOW_MS;
   }
 
@@ -237,15 +256,18 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
       return;
     }
     // A wheel up after the gesture's window lapsed is "other interaction".
-    if (!active(t)) noteInteraction();
+    if (!active(t)) noteInteraction(false);
     if (pending && t - pending.at <= INTENT_WINDOW_MS && !active(t)) {
       intentY = pending.from;
+      intentStartedAt = t;
+      intentWheels = 1;
       intentUntil = t + INTENT_WINDOW_MS;
       pending = null;
       if (term) evaluate(term);
       return;
     }
-    arm(term);
+    arm(term, true);
+    if (term && intentWheels >= 2) evaluate(term);
   };
 
   document.addEventListener("wheel", onWheel, { capture: true, passive: true });
