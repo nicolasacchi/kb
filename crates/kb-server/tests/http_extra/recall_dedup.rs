@@ -104,6 +104,79 @@ async fn seed_one_serve(client: &reqwest::Client, addr: std::net::SocketAddr) ->
     first
 }
 
+/// Upper bound on the wall-clock skew between the baseline request and the
+/// deduped request. The route reads `SystemTime::now()` per request (there is
+/// no injectable clock and recall has no as-of parameter), so the two
+/// requests, issued a few milliseconds apart, can straddle a second boundary:
+/// that tick is the only legitimate difference between a survivor and its
+/// baseline hit. 5 s leaves room for a loaded runner.
+const CLOCK_SKEW_DAYS: f64 = 5.0 / 86_400.0;
+
+/// Compare a deduped survivor with its baseline hit.
+///
+/// Exactly three fields derive from the request's `now`:
+/// - `age_days`: `(now - mtime) / 86400`;
+/// - `decay`: `exp(-decay_k * age_days)`;
+/// - `score`: `rel * salience * decay` (times `relevance_factor` when
+///   relevance scoring is on), so it moves with `decay`.
+///
+/// Those are removed from both sides, everything else must be byte-equal,
+/// and the removed fields are checked separately: present on both sides,
+/// `age_days` within the skew, `decay` within the slope bound `decay_k` times
+/// the skew, and each side's `score` consistent with its OWN decay.
+fn check_survivor(
+    got: &serde_json::Value,
+    base: &serde_json::Value,
+    relevance: bool,
+) -> Result<(), String> {
+    const CLOCK_FIELDS: [&str; 3] = ["age_days", "decay", "score"];
+    let num = |v: &serde_json::Value, side: &str, f: &str| -> Result<f64, String> {
+        v.get(f)
+            .and_then(|x| x.as_f64())
+            .ok_or_else(|| format!("{side} hit has no numeric `{f}`: {v}"))
+    };
+    let mut g = got.clone();
+    let mut b = base.clone();
+    for f in CLOCK_FIELDS {
+        // Presence is asserted below; a missing field must fail, not skip.
+        num(got, "deduped", f)?;
+        num(base, "baseline", f)?;
+        g.as_object_mut().ok_or("hit is not an object")?.remove(f);
+        b.as_object_mut().ok_or("hit is not an object")?.remove(f);
+    }
+    if g != b {
+        return Err(format!("non-clock fields differ:\n got {g}\nbase {b}"));
+    }
+    let age_delta = (num(got, "deduped", "age_days")? - num(base, "baseline", "age_days")?).abs();
+    if age_delta > CLOCK_SKEW_DAYS {
+        return Err(format!("age_days differ by {age_delta} days (> skew)"));
+    }
+    let k = num(base, "baseline", "decay_k")?;
+    let decay_delta = (num(got, "deduped", "decay")? - num(base, "baseline", "decay")?).abs();
+    if decay_delta > k * CLOCK_SKEW_DAYS + 1e-6 {
+        return Err(format!("decay differ by {decay_delta} (> k * skew)"));
+    }
+    for (side, v) in [("deduped", got), ("baseline", base)] {
+        let mut expect = num(v, side, "rel")? * num(v, side, "salience")? * num(v, side, "decay")?;
+        if relevance {
+            expect *= num(v, side, "relevance_factor")?;
+        }
+        let score = num(v, side, "score")?;
+        if (score - expect).abs() > expect.abs() * 1e-4 + 1e-12 {
+            return Err(format!(
+                "{side} score {score} is not its own rel*salience*decay {expect}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn assert_survivor(got: &serde_json::Value, base: &serde_json::Value, relevance: bool) {
+    if let Err(e) = check_survivor(got, base, relevance) {
+        panic!("relevance={relevance}: {e}");
+    }
+}
+
 async fn survivors_match_baseline(relevance: bool) {
     let (_tmp, addr) = boot_sessions(relevance).await;
     let client = reqwest::Client::new();
@@ -128,8 +201,8 @@ async fn survivors_match_baseline(relevance: bool) {
     assert_eq!(deduped["dedup_removed"], 1, "{deduped}");
     let got = deduped["hits"].as_array().unwrap();
     assert_eq!(got.len(), 2, "replaced, not shortened: {deduped}");
-    assert_eq!(got[0], base_hits[1], "relevance={relevance}");
-    assert_eq!(got[1], base_hits[2], "relevance={relevance}");
+    assert_survivor(&got[0], &base_hits[1], relevance);
+    assert_survivor(&got[1], &base_hits[2], relevance);
     assert!(!ids(&deduped).contains(&first));
 }
 
@@ -233,4 +306,84 @@ async fn missing_ledger_degrades_loudly_and_dedups_nothing() {
         degraded.iter().any(|d| d["lane"] == "recall.dedup"),
         "{body}"
     );
+}
+
+#[cfg(test)]
+mod survivor_helper {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn hit(age: f64, relevance: bool) -> Value {
+        let (rel, sal, k) = (1.0 / 62.0, 0.8, 0.01);
+        let decay = (-k * age).exp();
+        let rf = 0.7;
+        let mut score = rel * sal * decay;
+        let mut h = json!({"id": "x", "rank": 2, "rel": rel, "salience": sal,
+            "decay_k": k, "title": "t"});
+        if relevance {
+            score *= rf;
+            h["relevance_factor"] = json!(rf);
+        }
+        h["age_days"] = json!(age);
+        h["decay"] = json!(decay);
+        h["score"] = json!(score);
+        h
+    }
+
+    #[test]
+    fn identical_hits_pass() {
+        let h = hit(0.0, true);
+        assert!(check_survivor(&h, &h.clone(), true).is_ok());
+    }
+
+    #[test]
+    fn one_second_tick_passes() {
+        // The observed CI failure shape: age 0 vs 1 s, consistent scores.
+        for rel in [true, false] {
+            let (a, b) = (hit(1.0 / 86_400.0, rel), hit(0.0, rel));
+            assert_ne!(a, b, "the old exact comparison would fail");
+            assert!(check_survivor(&a, &b, rel).is_ok());
+        }
+    }
+
+    #[test]
+    fn large_skew_fails() {
+        assert!(check_survivor(&hit(1.0 / 24.0, true), &hit(0.0, true), true).is_err());
+    }
+
+    #[test]
+    fn non_clock_field_difference_fails() {
+        for (f, v) in [
+            ("salience", json!(0.5)),
+            ("rank", json!(3)),
+            ("relevance_factor", json!(0.6)),
+        ] {
+            let mut a = hit(0.0, true);
+            a[f] = v;
+            assert!(check_survivor(&a, &hit(0.0, true), true).is_err(), "{f}");
+        }
+    }
+
+    #[test]
+    fn inconsistent_score_fails() {
+        let mut a = hit(0.0, true);
+        a["score"] = json!(a["score"].as_f64().unwrap() * 1.01);
+        assert!(check_survivor(&a, &hit(0.0, true), true).is_err());
+    }
+
+    #[test]
+    fn missing_clock_field_fails() {
+        for f in ["age_days", "decay", "score"] {
+            let mut a = hit(0.0, true);
+            a.as_object_mut().unwrap().remove(f);
+            assert!(
+                check_survivor(&a, &hit(0.0, true), true).is_err(),
+                "got {f}"
+            );
+            assert!(
+                check_survivor(&hit(0.0, true), &a, true).is_err(),
+                "base {f}"
+            );
+        }
+    }
 }
