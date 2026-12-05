@@ -55,6 +55,11 @@ export interface ConvViewTrigger {
   readonly openedAtMs: number | null;
   /** Run a scroll that must be invisible to the trigger (our own pin). */
   noteProgrammatic(fn: () => void): void;
+  /**
+   * Start or refresh an intent window baselined at the current viewportY, from a
+   * gesture the trigger cannot observe itself (the phone scroller's drag).
+   */
+  arm(): void;
   /** The xterm was observed at the bottom: hysteresis is satisfied. */
   noteAtBottom(): void;
   /** The view closed: no auto-reopen until the bottom is observed once. */
@@ -235,6 +240,10 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
         programmatic -= 1;
       }
     },
+    arm() {
+      if (disposed) return;
+      arm(bind());
+    },
     noteAtBottom() {
       needBottom = false;
     },
@@ -277,6 +286,7 @@ export function useConvViewTrigger(
         return holder.current?.openedAtMs ?? null;
       },
       noteProgrammatic: (fn) => (holder.current ? holder.current.noteProgrammatic(fn) : fn()),
+      arm: () => holder.current?.arm(),
       noteAtBottom: () => holder.current?.noteAtBottom(),
       noteClosed: () => holder.current?.noteClosed(),
       dispose: () => holder.current?.dispose(),
