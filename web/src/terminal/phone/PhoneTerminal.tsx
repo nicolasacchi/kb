@@ -14,7 +14,7 @@
 // The renderer is the DOM one on a phone (the panel skips the WebGL addon
 // when it creates the terminal on a phone-sized viewport).
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { cloneElement, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Terminal } from "@xterm/xterm";
 import { ReadView } from "./ReadView";
 import { PhoneFindBar } from "./PhoneFindBar";
@@ -39,6 +39,8 @@ import { StatusChips, TermHeader } from "../TermHeader";
 import type { StatusChip } from "../statusChips";
 import { TermStateOverlay } from "../TermStateOverlay";
 import { useTouchGuard } from "../useScrollPin";
+import { useTermRail } from "../rail/context";
+import { usePhoneConvView, type PhoneConvCloseWhy, type PhoneConvTerm } from "./usePhoneConvView";
 import "./phone.css";
 
 const NO_CHIPS: StatusChip[] = [];
@@ -159,6 +161,21 @@ function setAttr(el: HTMLElement, name: string, value: string | number | undefin
   if (el.getAttribute(name) !== s) el.setAttribute(name, s);
 }
 
+/**
+ * CVPHONE: the dock's REST sends (composer, key bar over REST) report through its `onTyped`; a send closes
+ * the Conversation view. The dock is built by the panel, so the seam is the element's own `onTyped` prop.
+ */
+function withConvClose(node: ReactNode, close: (why: PhoneConvCloseWhy) => void): ReactNode {
+  if (!isValidElement<{ onTyped?: () => void }>(node)) return node;
+  const orig = node.props.onTyped;
+  return cloneElement(node, {
+    onTyped: () => {
+      orig?.();
+      close("send");
+    },
+  });
+}
+
 export function PhoneTerminal(props: PhoneTerminalProps) {
   const { term, profile, hostRef, mode, onMode, stream, caption, onClose, renderDrive, harness, headerExtra, headerActions, project, chips, sendInput, onReconnect, overlayFirstConnect, announce } = props;
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
@@ -196,10 +213,13 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   line.configure(harness || "", confirm);
   const sendRef = useRef(sendInput);
   sendRef.current = sendInput;
+  // CVPHONE: anything the operator sends (composer, key bar, proxy) brings the live terminal back.
+  const convCloseRef = useRef<(why: PhoneConvCloseWhy) => void>(() => {});
   const send = useCallback(
     (d: string): boolean => {
       const ok = sendRef.current?.(d) ?? false;
       if (!ok) mods.release();
+      else convCloseRef.current("send");
       return ok;
     },
     [mods],
@@ -255,6 +275,18 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   const fs = useFullscreen(root, "phone", { overlay: false, lockEscape: false });
   // SCROLLPIN: a drag that starts on the chrome never scrolls or rubber-bands the page.
   useTouchGuard(root);
+  // CVPHONE: the Conversation view (sid, harness and terminal id come from the shell's rail context).
+  const rail = useTermRail();
+  const conv = usePhoneConvView({
+    term: term as unknown as PhoneConvTerm | null,
+    watch,
+    mode,
+    harness: rail.harness || harness || "",
+    termId: rail.termId,
+    sid: rail.sid || undefined,
+    presumed: !!rail.presumed,
+  });
+  convCloseRef.current = conv.close;
   const canFullscreen = typeof document !== "undefined" && phoneFullscreenAvailable(document);
   // A refused requestFullscreen (no user activation, a policy) leaves no state change at all:
   // say so after a short grace instead of failing silently.
@@ -357,7 +389,12 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     onLongPress: () => onMode("read"),
     onActivity: refresh,
     onFont: setFont,
-    ...(proxyOn ? { onTapFocus: () => proxyHandle.current?.focus(), onManual: () => followGate.noteManual() } : {}),
+    // CVPHONE: a manual drag also arms the Conversation view's trigger (with the proxy off too).
+    onManual: () => {
+      followGate.noteManual();
+      conv.arm();
+    },
+    ...(proxyOn ? { onTapFocus: () => proxyHandle.current?.focus() } : {}),
   });
 
   // PHIN1: with direct typing on and the proxy focused, the cursor cell stays visible above the keyboard.
@@ -538,6 +575,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           onBack={onClose}
           compact
         />
+        {conv.view}
       </div>
       {proxyOn && debugLog ? (
         <InputDebugStrip
@@ -563,7 +601,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
       {renderDrive ? (
         <div hidden={mode === "read"}>
           <PhoneFindContext.Provider value={mode === "watch" && term ? find : null}>
-            <DirectInputContext.Provider value={direct}>{renderDrive({ measure, fullscreen: fs.on })}</DirectInputContext.Provider>
+            <DirectInputContext.Provider value={direct}>{withConvClose(renderDrive({ measure, fullscreen: fs.on }), conv.close)}</DirectInputContext.Provider>
           </PhoneFindContext.Provider>
         </div>
       ) : null}
