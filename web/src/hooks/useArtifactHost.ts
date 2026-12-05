@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchIdentity, type Identity } from "../api/client";
+import { currentDaemonBase } from "../api/base";
 import { deriveArtifactHostSuffix } from "../lib/artifactHost";
 
 // Single source of truth for the daemon's `/api/identity` payload.
@@ -40,6 +41,25 @@ function loadIdentity(): Promise<Identity | null> {
       });
   }
   return inflight;
+}
+
+/// Re-read `/api/identity` of the PAGE ORIGIN (the daemon that served this bundle), never
+/// `currentDaemonBase()` (which may be a remote configured daemon). Refreshes the shared
+/// module cache only when the active base is that same origin. A failure is never cached;
+/// it resolves `null`.
+export async function refreshIdentity(): Promise<Identity | null> {
+  try {
+    const r = await fetch(`${window.location.origin}/api/identity`, {
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    });
+    if (!r.ok) return null;
+    const id = (await r.json()) as Identity;
+    if (currentDaemonBase() === "") cached = id;
+    return id;
+  } catch {
+    return null;
+  }
 }
 
 // Bounded retries for the startup warm so a daemon that's slow to boot —
