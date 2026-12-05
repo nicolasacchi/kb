@@ -40,12 +40,12 @@ export function looksLikeDiff(text: string): boolean {
   return (hunk || (minus && plus)) && changes > 0;
 }
 
-export interface DiffLine {
+export interface ConvDiffLine {
   kind: DiffKind;
   text: string;
 }
 
 /** The text split into classified lines (the caller joins them back with "\n"). */
-export function diffLines(text: string): DiffLine[] {
+export function diffLines(text: string): ConvDiffLine[] {
   return text.split("\n").map((l) => ({ kind: diffKind(l), text: l }));
 }

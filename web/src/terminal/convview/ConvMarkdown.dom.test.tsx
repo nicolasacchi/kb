@@ -125,13 +125,13 @@ describe("ConvMarkdown safety", () => {
     expect(made).not.toContain("img");
   });
 
-  it("source never uses dangerouslySetInnerHTML or rehype-raw", () => {
-    const fs = (globalThis as unknown as { process: { getBuiltinModule(n: string): { readFileSync(p: string, e: string): string; readdirSync(p: string): string[] } } }).process.getBuiltinModule("node:fs");
-    const dir = decodeURIComponent(new URL("./", import.meta.url).pathname);
-    for (const f of fs.readdirSync(dir).filter((n) => /\.(tsx?|css)$/.test(n) && !/\.test\./.test(n))) {
-      const src = fs.readFileSync(dir + f, "utf8");
-      expect(src.includes("dangerouslySetInnerHTML"), f).toBe(false);
-      expect(src.includes("rehype-raw"), f).toBe(false);
+  it("source never uses an inner-HTML sink or a raw-HTML plugin", () => {
+    const sources = import.meta.glob("./*.{ts,tsx,css}", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+    const names = Object.keys(sources).filter((n) => !/\.test\./.test(n));
+    expect(names.length).toBeGreaterThan(10);
+    for (const n of names) {
+      expect(sources[n].includes("dangerouslySetInnerHTML"), n).toBe(false);
+      expect(sources[n].includes("rehype-raw"), n).toBe(false);
     }
   });
 });

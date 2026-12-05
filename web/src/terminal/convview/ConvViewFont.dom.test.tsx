@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // CVLOOK - the view reads the terminal's real font size from the sibling host's live xterm.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { readTermFontPx } from "./convTheme";
 
 function pane(host: unknown): HTMLElement {
@@ -14,6 +14,10 @@ function pane(host: unknown): HTMLElement {
   document.body.append(p);
   return v;
 }
+
+afterEach(() => {
+  document.body.innerHTML = "";
+});
 
 describe("readTermFontPx", () => {
   it("returns the live xterm's fontSize (desktop fit and the phone's pinch step both set it)", () => {
