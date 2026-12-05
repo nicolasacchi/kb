@@ -471,22 +471,28 @@ describe("close paths", () => {
 
 describe("while open", () => {
   it("a grid or watch resize re-clamps the height (the soft keyboard); too small closes", async () => {
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-      cb(0);
-      return 1;
-    });
     mount();
     dragDown();
     await settle();
     expect(q(VIEW).style.height).toBe("340px");
+    // Frames run when the test says so (a coasting fling must not recurse through a sync mock).
+    const queued: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => queued.push(cb));
+    const frame = (): void => {
+      act(() => {
+        for (const cb of queued.splice(0)) cb(0);
+      });
+    };
     // The keyboard shrinks the watch; the bottom-anchored grid's top rows are clipped.
     geom.watchH = 300;
     geom.screenTop = -210;
     act(() => term.fireResize());
+    frame();
     expect(q(VIEW).style.height).toBe("130px");
     // Too little left above the strip: the view closes, the live terminal is back.
     geom.watchH = 230;
     act(() => term.fireResize());
+    frame();
     expect(has(VIEW)).toBe(false);
   });
 
