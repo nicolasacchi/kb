@@ -29,6 +29,18 @@ async function restore(page: Page): Promise<void> {
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
 }
 
+/// The notice's box must not intersect the target's box (when the target is laid out).
+async function expectClear(page: Page, sel: string): Promise<void> {
+  const n = (await page.locator('[data-testid="new-build-notice"]').boundingBox())!;
+  const els = page.locator(sel);
+  for (let i = 0; i < (await els.count()); i++) {
+    const b = await els.nth(i).boundingBox();
+    if (!b || b.width === 0 || b.height === 0) continue;
+    const overlap = n.x < b.x + b.width && b.x < n.x + n.width && n.y < b.y + b.height && b.y < n.y + n.height;
+    expect(overlap, `notice overlaps ${sel}`).toBe(false);
+  }
+}
+
 const typed = (stats: Stats): string =>
   stats.inputs
     .map((f) => JSON.parse(f) as { t: string; data?: string })
@@ -43,7 +55,7 @@ test.describe("NEWBUILD notice on the terminal page", () => {
     const mode: { sha: string | null } = { sha: null };
     const stats = await open(page, mode);
     await restore(page);
-    await page.waitForTimeout(6000);
+    await page.waitForTimeout(6000); // two settle reads (2 s apart) must have completed
     await expect(page.locator('[data-testid="new-build-notice"]')).toHaveCount(0);
 
     mode.sha = NEW_SHA;
@@ -51,6 +63,8 @@ test.describe("NEWBUILD notice on the terminal page", () => {
     await expect(page.locator('[data-testid="new-build-notice"]')).toBeVisible({ timeout: 20_000 });
     await expect(page.locator('[data-testid="new-build-notice"]')).toContainText("Reloading does not end your open terminals");
 
+    await expect(page.locator('[data-testid="new-build-notice"]')).toHaveAttribute("data-slot", "term");
+    await expectClear(page, "[data-kb-term-input]");
     await page.locator("[data-kb-term]").click();
     await page.keyboard.type("newbuild-marker");
     await expect.poll(() => typed(stats)).toContain("newbuild-marker");
@@ -65,8 +79,10 @@ test.describe("NEWBUILD notice on the terminal page", () => {
     await open(page, mode);
     for (const sha of ["unknown", "0.0.0-dev", ""]) {
       mode.sha = sha;
+      const reads = page.waitForResponse((r) => r.url().includes("/api/identity"));
       await restore(page);
-      await page.waitForTimeout(6000);
+      await reads;
+      await page.waitForResponse((r) => r.url().includes("/api/identity")); // settle read #2
       await expect(page.locator('[data-testid="new-build-notice"]')).toHaveCount(0);
     }
   });
@@ -84,6 +100,9 @@ test.describe("NEWBUILD notice on the phone terminal", () => {
     await restore(page);
     const notice = page.locator('[data-testid="new-build-notice"]');
     await expect(notice).toBeVisible({ timeout: 20_000 });
+    await expect(notice).toHaveAttribute("data-slot", "term");
+    await expectClear(page, "[data-kb-term-input]");
+    await expectClear(page, ".kb-term-phone__header, [data-kb-term-header]");
     for (const id of ["new-build-reload", "new-build-dismiss"]) {
       const box = (await page.locator(`[data-testid="${id}"]`).boundingBox())!;
       expect(box.height).toBeGreaterThanOrEqual(44);

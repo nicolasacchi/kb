@@ -1,3 +1,4 @@
+import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { pageActions, useNewBuild } from "../../hooks/useNewBuild";
@@ -17,8 +18,29 @@ const TERM_SLOT = '[data-testid="term-needs-slot"]';
 export default function NewBuildNotice() {
   const { pathname } = useLocation();
   const { visible, dismiss } = useNewBuild();
+  const [slot, setSlot] = useState<Element | null>(null);
+  // The terminal route is lazy: its slot may mount after this component renders. Resolve it
+  // in a layout effect and, when absent on a terminal path, watch the DOM until it appears.
+  useLayoutEffect(() => {
+    if (!visible || !TERM_PAGE.test(pathname)) {
+      setSlot(null);
+      return;
+    }
+    const find = () => document.querySelector(TERM_SLOT);
+    const now = find();
+    setSlot(now);
+    if (now) return;
+    const mo = new MutationObserver(() => {
+      const el = find();
+      if (el) {
+        setSlot(el);
+        mo.disconnect();
+      }
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, [pathname, visible]);
   if (!visible) return null;
-  const slot = TERM_PAGE.test(pathname) ? document.querySelector(TERM_SLOT) : null;
   const node = (
     <div
       className="kb-newbuild"

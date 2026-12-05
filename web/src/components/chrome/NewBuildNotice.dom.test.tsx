@@ -228,3 +228,50 @@ describe("NewBuildNotice", () => {
     expect(screen.getByTestId("new-build-notice").getAttribute("data-slot")).toBe("app");
   });
 });
+
+describe("NewBuildNotice terminal slot and dismiss key", () => {
+  it("moves into the terminal slot when the user navigates there with the notice already shown", async () => {
+    vi.mocked(refreshIdentity).mockResolvedValue(ident("bbbbbbbb"));
+    const { Routes, Route, useNavigate } = await import("react-router-dom");
+    let go: (p: string) => void = () => {};
+    function Nav() {
+      go = useNavigate();
+      return null;
+    }
+    const r = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <Nav />
+        <NewBuildNotice />
+        <Routes>
+          <Route path="*" element={null} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await reconnect(r);
+    await settle();
+    expect(screen.getByTestId("new-build-notice").getAttribute("data-slot")).toBe("app");
+    act(() => go("/terminals/x"));
+    const slot = document.createElement("div");
+    slot.setAttribute("data-testid", "term-needs-slot");
+    await act(async () => {
+      document.body.appendChild(slot);
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("new-build-notice").getAttribute("data-slot")).toBe("term");
+    expect(slot.contains(screen.getByTestId("new-build-notice"))).toBe(true);
+    slot.remove();
+  });
+
+  it("dismiss is keyed on the base sha: a -dirty flip of the same build stays dismissed", async () => {
+    vi.mocked(refreshIdentity).mockResolvedValue(ident("bbbbbbbb"));
+    const r = mount();
+    await reconnect(r);
+    await settle();
+    fireEvent.click(screen.getByTestId("new-build-dismiss"));
+    expect(window.sessionStorage.getItem(DISMISS_KEY)).toBe("bbbbbbbb");
+    vi.mocked(refreshIdentity).mockResolvedValue(ident("bbbbbbbb-dirty"));
+    await reconnect(r);
+    await settle();
+    expect(screen.queryByTestId("new-build-notice")).toBeNull();
+  });
+});

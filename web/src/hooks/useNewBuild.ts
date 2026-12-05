@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useDaemonStatus } from "./useDaemonStatus";
 import { refreshIdentity } from "./useArtifactHost";
 import { buildDrift } from "../lib/buildDrift";
+import { baseSha } from "../lib/artifactHost";
 
 /// Wait before the first re-read and between the two settle reads. A redeploy's new daemon
 /// may serve before the proxy/tab have settled; two identical answers this far apart are
@@ -99,11 +100,12 @@ export function useNewBuild(): NewBuild {
   }, [recheck]);
 
   const drift = buildDrift(bundleSha(), settled) === "drift";
-  const visible = drift && settled !== null && dismissed !== settled;
+  const key = settled === null ? null : baseSha(settled);
+  const visible = drift && key !== null && dismissed !== key;
   const dismiss = useCallback(() => {
-    if (settled === null) return;
-    writeDismissed(settled);
-    setDismissed(settled);
-  }, [settled]);
+    if (key === null) return;
+    writeDismissed(key);
+    setDismissed(key);
+  }, [key]);
   return { visible, daemonSha: settled, dismiss };
 }
