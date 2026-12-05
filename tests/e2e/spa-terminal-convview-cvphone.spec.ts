@@ -186,7 +186,8 @@ test.describe("CVPHONE phone 390x844", () => {
     const sc = page.locator(SCROLL);
     const b = (await sc.boundingBox())!;
     const before = await sc.evaluate((e) => e.scrollTop);
-    await touchDrag(page, Math.round(b.x + b.width / 2), Math.round(b.y + b.height - 20), Math.round(b.y + 20));
+    // The list opens at its end: a finger moving DOWN scrolls it back through the history.
+    await touchDrag(page, Math.round(b.x + b.width / 2), Math.round(b.y + 20), Math.round(b.y + b.height - 20));
     await expect.poll(() => sc.evaluate((e) => e.scrollTop)).not.toBe(before);
     expect(await page.evaluate(() => (document.scrollingElement as HTMLElement).scrollTop)).toBe(0);
     const v = await viewport(page);
