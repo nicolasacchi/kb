@@ -180,6 +180,8 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
       ["sessions", "card"],
       ["session"],
       ["sessions", "conversation"],
+      ["sessions", "files"],
+      ["sessions", "commits"],
       ["changes"],
     ]);
   });
@@ -192,6 +194,8 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
       ["sessions", "card"],
       ["session"],
       ["sessions", "conversation"],
+      ["sessions", "files"],
+      ["sessions", "commits"],
       ["changes"],
     ]);
   });
@@ -395,6 +399,37 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(queryClient.getQueryState(["sessions", "conversation", "s1"])?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(["sessions", "conversation", "other"])?.isInvalidated).toBe(false);
     queryClient.removeQueries({ queryKey: ["sessions", "conversation"] });
+  });
+
+  // CVREFS — the Conversation view's file and commit link lists follow
+  // session.captured (scoped to the sid), never session.state.
+  it("session.captured with a session_id invalidates that session's files and commits keys", () => {
+    emit("session.captured", { kb: "demo", session_id: "s1" });
+    expect(keys()).toContainEqual(["sessions", "files", "s1"]);
+    expect(keys()).toContainEqual(["sessions", "commits", "s1"]);
+    expect(keys()).not.toContainEqual(["sessions", "files"]);
+    expect(keys()).not.toContainEqual(["sessions", "commits"]);
+  });
+
+  it("real cache: session.captured leaves another session's files and commits entries valid", () => {
+    spy.mockRestore();
+    for (const sid of ["s1", "other"]) {
+      queryClient.setQueryData(["sessions", "files", sid], []);
+      queryClient.setQueryData(["sessions", "commits", sid], []);
+    }
+    emit("session.captured", { kb: "demo", session_id: "s1" });
+    expect(queryClient.getQueryState(["sessions", "files", "s1"])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(["sessions", "commits", "s1"])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(["sessions", "files", "other"])?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(["sessions", "commits", "other"])?.isInvalidated).toBe(false);
+    queryClient.removeQueries({ queryKey: ["sessions", "files"] });
+    queryClient.removeQueries({ queryKey: ["sessions", "commits"] });
+  });
+
+  it("session.state does not invalidate the files or commits keys", () => {
+    emit("session.state", { session_id: "s1", kb: "demo" });
+    const hit = keys().some((k) => Array.isArray(k) && (k[1] === "files" || k[1] === "commits"));
+    expect(hit).toBe(false);
   });
 
   it("a cached session card is invalidated by slate.updated", () => {
