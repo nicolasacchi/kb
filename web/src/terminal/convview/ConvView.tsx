@@ -12,9 +12,11 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactElement,
   type ReactNode,
@@ -32,6 +34,8 @@ import { EMPTY_CTX, type LinkCtx } from "./convLinks";
 import { STALLED_LABEL, STALLED_TITLE } from "../../lib/liveSessionLanes";
 import { BLOCKED_FOOTER, footerKind, statesFromPrefs, STALE_CAPTURE_SECS, WORKING_BANNER, wheelDeltaPx } from "./convState";
 import { prefs, useConvViewPrefs } from "./convViewPrefs";
+import { TERM_FONT_FAMILY } from "../fonts";
+import { readTermFontPx, useConvTheme } from "./convTheme";
 import { createOverscrollGate } from "./overscrollGate";
 import { heldCount } from "./mergeTurns";
 import "./convview.css";
@@ -101,6 +105,23 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [highlight, setHighlight] = useState<ConvHighlight>(NO_HIGHLIGHT);
   const gate = useMemo(() => createOverscrollGate(), []);
+
+  // CVLOOK: the view wears the terminal's colours and its font size (the xterm underneath).
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const themeVars = useConvTheme();
+  const [fontPx, setFontPx] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    setFontPx(readTermFontPx(rootRef.current));
+  }, [props.cellPx, props.height]);
+  const rootStyle = useMemo<CSSProperties>(
+    () => ({
+      ...themeVars,
+      fontFamily: TERM_FONT_FAMILY,
+      ...(fontPx !== null ? ({ "--kbcv-font-size": `${fontPx}px` } as CSSProperties) : {}),
+      height: props.height,
+    }),
+    [themeVars, fontPx, props.height],
+  );
 
   const captureGen = turns.value?.captureGen ?? "";
   const captureGenRef = useRef(captureGen);
@@ -229,7 +250,8 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
         data-harness={props.harness}
         role="region"
         aria-label="Conversation"
-        style={{ height: props.height }}
+        ref={rootRef}
+        style={rootStyle}
         onKeyDown={onKeyDown}
         onMouseUp={onMouseUp}
       >
