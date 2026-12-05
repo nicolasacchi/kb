@@ -58,7 +58,7 @@ function scrollToActiveMark(from: HTMLElement | null): void {
   sc.scrollTop += dy - sc.clientHeight / 4;
 }
 
-export function ConvViewFind(props: ConvViewFindProps): ReactElement {
+function FindBody(props: ConvViewFindProps): ReactElement {
   const { sid } = props;
   const [query, setQuery] = useState("");
   const [panelOpen, setPanelOpen] = useState(false);
@@ -132,20 +132,9 @@ export function ConvViewFind(props: ConvViewFindProps): ReactElement {
     [],
   );
 
-  // `/` focuses the input from inside the view (never from another text field).
+  // The shell engaged this body from a focus: keep the keyboard in the input.
   useEffect(() => {
-    const view = rootRef.current?.closest("[data-kb-convview]");
-    if (!view) return;
-    const onKey = (e: Event): void => {
-      const ev = e as globalThis.KeyboardEvent;
-      if (ev.key !== "/" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-      const t = ev.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-      ev.preventDefault();
-      inputRef.current?.focus();
-    };
-    view.addEventListener("keydown", onKey);
-    return () => view.removeEventListener("keydown", onKey);
+    inputRef.current?.focus();
   }, []);
 
   const setNote = useCallback((key: string, text: string | null): void => {
@@ -387,6 +376,58 @@ export function ConvViewFind(props: ConvViewFindProps): ReactElement {
           </section>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The find slot. Until the operator focuses the input (click, or `/` from inside the view)
+ * it is a bare field: no query hook is mounted, so an idle view costs nothing. The first
+ * focus swaps in the engine, which takes the keyboard back.
+ */
+export function ConvViewFind(props: ConvViewFindProps): ReactElement {
+  const [engaged, setEngaged] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const engagedRef = useRef(false);
+  engagedRef.current = engaged;
+
+  // `/` focuses the input from inside the view (never from another text field).
+  useEffect(() => {
+    const view = wrapRef.current?.closest("[data-kb-convview]");
+    if (!view) return;
+    const onKey = (e: Event): void => {
+      const ev = e as globalThis.KeyboardEvent;
+      if (ev.key !== "/" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const t = ev.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      ev.preventDefault();
+      if (engagedRef.current) wrapRef.current?.querySelector("input")?.focus();
+      else setEngaged(true);
+    };
+    view.addEventListener("keydown", onKey);
+    return () => view.removeEventListener("keydown", onKey);
+  }, []);
+
+  return (
+    <div className="kb-convfind-slot" ref={wrapRef}>
+      {engaged ? (
+        <FindBody {...props} />
+      ) : (
+        <div className="kb-convfind">
+          <input
+            type="text"
+            className="kb-convfind__input"
+            data-testid="convview-find-input"
+            aria-label="Find in conversation"
+            placeholder="Find (/)"
+            autoComplete="off"
+            spellCheck={false}
+            value=""
+            readOnly
+            onFocus={() => setEngaged(true)}
+          />
+        </div>
+      )}
     </div>
   );
 }

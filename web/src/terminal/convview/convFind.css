@@ -5,6 +5,11 @@
   position: relative;
 }
 
+.kb-convfind-slot {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .kb-convfind {
   display: flex;
   align-items: center;

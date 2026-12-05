@@ -58,12 +58,12 @@ describe("buildIndex", () => {
   });
 
   it("builds one folded concatenation per turn and skips sidechain and unshown items", () => {
-    const side = mkTurn(2, { sidechain: true, items: [{ item: "Prose", text: "needle in a sidechain" }] });
-    const thinking = mkTurn(3, { role: "assistant", items: [{ item: "Thinking", empty: false, len: 6, text: "needle thought" }] });
+    const side = mkTurn(2, { sidechain: true, items: [{ item: "Prose", text: "lantern in a sidechain" }] });
+    const thinking = mkTurn(3, { role: "assistant", items: [{ item: "Thinking", empty: false, len: 6, text: "lantern thought" }] });
     const idx = buildIndex([...turns, side, thinking], { includeTools: true });
     expect(idx.map((t) => t.ordinal)).toEqual([0, 1]);
     expect(idx[0].folded).toBe("alpha prompt");
-    expect(scan(idx, "needle").hits).toHaveLength(0);
+    expect(scan(idx, "lantern").hits).toHaveLength(0);
   });
 
   it("is ordinal ordered whatever the input order", () => {

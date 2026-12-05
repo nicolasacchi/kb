@@ -211,7 +211,7 @@ describe("ConvViewFind", () => {
     expect(g2.getAttribute("data-field")).toBe("raw");
     expect(screen.getByTestId("convview-find-g2-head").textContent).toContain("Tool output and other text (100 of 100 turns loaded)");
     // Never merged: group 1 still lists its own row.
-    expect(screen.getAllByTestId("convview-find-g1-hit")).toHaveLength(1);
+    await waitFor(() => expect(screen.getAllByTestId("convview-find-g1-hit")).toHaveLength(1), { timeout: 3000 });
     fireEvent.click(g2);
     await waitFor(() => expect(h.jumpTo).toHaveBeenCalledWith(idOf(80)));
     await waitFor(() => expect(lastHl(h)?.activeKey).toBe(`${idOf(80)}:0:raw`));
