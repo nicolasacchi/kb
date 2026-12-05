@@ -104,3 +104,25 @@ describe("divider drag", () => {
     expect(dragStripRows(11, 40, 0, 6, 15)).toBe(11);
   });
 });
+
+describe("CVMIN footerKind honours the derived state", () => {
+  const agent = (state?: "working" | "stalled" | "waiting" | "cold" | "finished" | "presumed_ended") => ({
+    holder: "agent" as const,
+    since_unix: 1_700_000_010,
+    blocked: false,
+    ...(state ? { state } : {}),
+  });
+  it("working only for the working state (or an absent state)", () => {
+    expect(footerKind(agent("working"), GEN)).toBe("working");
+    expect(footerKind(agent(), GEN)).toBe("working");
+  });
+  it("stalled is its own kind", () => {
+    expect(footerKind(agent("stalled"), GEN)).toBe("stalled");
+  });
+  it("presumed_ended falls through to the idle capture-freshness line", () => {
+    expect(footerKind(agent("presumed_ended"), GEN)).toBe("idle");
+  });
+  it("blocked still wins over a stalled state", () => {
+    expect(footerKind({ ...agent("stalled"), blocked: true }, GEN)).toBe("blocked");
+  });
+});

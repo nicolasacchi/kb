@@ -12,7 +12,7 @@ export const STALE_CAPTURE_SECS = 120;
 /** "Show full result" never mounts more than this many characters. */
 export const RAW_CAP_CHARS = 200_000;
 
-type LiveLike = Pick<LiveStatusRow, "holder" | "since_unix" | "blocked"> & { last_line?: string };
+type LiveLike = Pick<LiveStatusRow, "holder" | "since_unix" | "blocked"> & { last_line?: string; state?: LiveStatusRow["state"] };
 
 /**
  * Stale = the live row is human-held (the turn ended) and the last capture is
@@ -25,11 +25,16 @@ export function isStaleCapture(row: LiveLike | undefined, captureGen: string | u
   return t !== null && row.since_unix - t > STALE_CAPTURE_SECS;
 }
 
-export type FooterKind = "blocked" | "working" | "stale" | "idle";
+export type FooterKind = "blocked" | "working" | "stalled" | "stale" | "idle";
 
 export function footerKind(row: LiveLike | undefined, captureGen: string | undefined): FooterKind {
   if (row?.blocked) return "blocked";
-  if (row?.holder === "agent") return "working";
+  if (row?.holder === "agent") {
+    // "In progress" only for a row that is actually working; an absent state keeps the
+    // pre-state behaviour. A presumed-ended row is not live: it reads like an idle one.
+    if (row.state === undefined || row.state === "working") return "working";
+    if (row.state === "stalled") return "stalled";
+  }
   return isStaleCapture(row, captureGen) ? "stale" : "idle";
 }
 
