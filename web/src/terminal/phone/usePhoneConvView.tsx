@@ -25,6 +25,31 @@ import { findRuleRow, MIN_VIEW_ROWS, stripRowsFor } from "../convview/stripRows"
 import { useConvViewPin } from "../convview/useConvViewPin";
 import { useConvViewTrigger } from "../convview/useConvViewTrigger";
 import { CONV_MIN_VIEW_PX, type ConvCloseWhy } from "../convview/useConvViewPanel";
+import { toast } from "../../lib/toast";
+import { keyboardOpen, sampleKeyboardBaseline } from "./keyboardOpen";
+
+/**
+ * CVTYPE: with the soft keyboard up the watch is short, so the view may be smaller than the 120 px it keeps
+ * otherwise. 72 px is about three text lines at the phone's default font (12 px, cell ~15 px, ConvView line
+ * ~20 px): enough to read the last answer's tail above the prompt, still below what a reader can scan.
+ * UNVERIFIED on hardware.
+ */
+export const PHONE_CONV_KB_MIN_PX = 72;
+export const PHONE_CONV_NO_ROOM_TEXT = "No room for the conversation view above the prompt. Close the keyboard or rotate to portrait.";
+export const PHONE_CONV_KB_NO_ROOM_TEXT = "No room for the conversation view above the prompt while the keyboard is open.";
+
+// One hint per terminal per page load, the two texts keyed independently.
+const hinted = { kb: new Set<string>(), plain: new Set<string>() };
+export function __resetPhoneConvHints(): void {
+  hinted.kb.clear();
+  hinted.plain.clear();
+}
+function hintNoRoom(termId: string, kb: boolean): void {
+  const set = kb ? hinted.kb : hinted.plain;
+  if (set.has(termId)) return;
+  set.add(termId);
+  toast.info(kb ? PHONE_CONV_KB_NO_ROOM_TEXT : PHONE_CONV_NO_ROOM_TEXT);
+}
 
 export type PhoneConvCloseWhy = ConvCloseWhy | "send" | "read";
 
@@ -89,13 +114,16 @@ export function phoneConvBox(i: {
   rows: number;
   stripRows: number;
   floorRows: number;
+  /** Smallest view that is worth showing (default `CONV_MIN_VIEW_PX`; CVTYPE lowers it with the keyboard up). */
+  minViewPx?: number;
 }): { top: number; height: number } | null {
+  const minViewPx = i.minViewPx ?? CONV_MIN_VIEW_PX;
   const box = overlayBox({
     paneRect: i.watch,
     screenRect: i.screen,
     rows: i.rows,
     stripRows: i.stripRows,
-    minViewPx: CONV_MIN_VIEW_PX,
+    minViewPx,
     floorRows: i.floorRows,
   });
   if (!box) return null;
@@ -104,7 +132,7 @@ export function phoneConvBox(i: {
   // the intersection, from the screen top (never above the watch top) down to the strip.
   const top = Math.max(0, i.screen.top - i.watch.top);
   const height = Math.min(box.height, i.watch.height) - top;
-  if (!(height >= CONV_MIN_VIEW_PX)) return null;
+  if (!(height >= minViewPx)) return null;
   return { top, height };
 }
 
@@ -147,8 +175,14 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   const [open, setOpen] = useState(false);
   const [geo, setGeo] = useState<Geo | null>(null);
 
+  /** The pieces `measure` needs exist (a null `measure` is then a geometry verdict, not "not ready"). */
+  const canMeasure = (): boolean => {
+    const t = termRef.current;
+    return !!t && !!watchRef.current && !!t.element?.querySelector(".xterm-screen") && t.buffer.active.type === "normal";
+  };
+
   /** The geometry the view would have right now, or null (raw scrolling then). */
-  const measure = (): Geo | null => {
+  const measure = (kb = keyboardOpen()): Geo | null => {
     const t = termRef.current;
     const w = watchRef.current;
     const screen = t?.element?.querySelector<HTMLElement>(".xterm-screen");
@@ -157,7 +191,10 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     if (buf.type !== "normal") return null;
     const rows = t.rows;
     const ruleRow = findRuleRow(buf, rows);
-    const strip = stripRowsFor({ rows, cursorY: buf.cursorY, ruleRow, dragged: stripRef.current, floorOn: ruleRow !== null });
+    // CVTYPE: keyboard up = the strip is the prompt box's floor alone (no +3 margin, the remembered drag
+    // ignored): the rule row stays visible and the typing row is never covered.
+    const dragged = kb && ruleRow !== null ? rows - ruleRow : stripRef.current;
+    const strip = stripRowsFor({ rows, cursorY: buf.cursorY, ruleRow, dragged, floorOn: ruleRow !== null });
     if (strip === null) return null;
     const sr = screen.getBoundingClientRect();
     const wr = w.getBoundingClientRect();
@@ -167,6 +204,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
       rows,
       stripRows: strip,
       floorRows: ruleRow !== null ? rows - ruleRow : 0,
+      minViewPx: kb ? PHONE_CONV_KB_MIN_PX : CONV_MIN_VIEW_PX,
     });
     if (!box) return null;
     const half = Math.floor(rows / 2);
@@ -199,8 +237,14 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   const openConv = (): boolean => {
     const t = termRef.current;
     if (!t || !sid || openRef.current) return false;
-    const g = measure();
-    if (!g) return false;
+    const kb = keyboardOpen();
+    const g = measure(kb);
+    if (!g) {
+      // A geometry decline (the screen is measurable, the buffer is the normal one) is said once, never a
+      // silent raw scroll; no screen / alternate buffer is not a geometry problem.
+      if (canMeasure()) hintNoRoom(termId, kb);
+      return false;
+    }
     openRef.current = true;
     setGeo(g);
     setOpen(true);
@@ -228,6 +272,24 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     trigger.arm();
   }, [harness, sid, rawOn, startProbe, trigger]);
 
+  // CVTYPE: the lazy eligibility read answered after a short first drag deferred the open: resume it
+  // (the desktop panel does the same). The trigger keeps every cancel rule (3 s, a new touch, the bottom).
+  useEffect(() => {
+    if (data.eligible) trigger.resume();
+  }, [data.eligible, trigger]);
+  // CVTYPE: the keyboard baseline is sampled while the keyboard is still down (mount, any viewport resize).
+  useEffect(() => {
+    sampleKeyboardBaseline();
+    const vv = window.visualViewport;
+    const sample = (): void => sampleKeyboardBaseline();
+    vv?.addEventListener("resize", sample);
+    window.addEventListener("resize", sample);
+    return () => {
+      vv?.removeEventListener("resize", sample);
+      window.removeEventListener("resize", sample);
+    };
+  }, []);
+
   // Close paths that are state, not events.
   useEffect(() => {
     if (rawOn) closeRef.current("raw");
@@ -253,9 +315,11 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     const run = (): void => {
       raf = 0;
       if (!openRef.current) return;
-      const g = measure();
+      const kb = keyboardOpen();
+      const g = measure(kb);
       if (!g) {
         closeRef.current("geometry");
+        if (kb) hintNoRoom(termId, true);
         return;
       }
       setGeo((p) =>
@@ -276,12 +340,16 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     }
     const vv = window.visualViewport;
     vv?.addEventListener("resize", schedule);
+    // CVTYPE: the phone scroller / cursor follow pan the wrap while typing: re-place, never close.
+    const wrapEl = watch?.querySelector<HTMLElement>(".kb-term-phone__wrap") ?? null;
+    wrapEl?.addEventListener("scroll", schedule, { passive: true });
     const cursor = t.onCursorMove?.(schedule);
     const resize = t.onResize?.(schedule);
     schedule();
     return () => {
       ro?.disconnect();
       vv?.removeEventListener("resize", schedule);
+      wrapEl?.removeEventListener("scroll", schedule);
       cursor?.dispose();
       resize?.dispose();
       if (raf > 0) window.cancelAnimationFrame(raf);

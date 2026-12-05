@@ -12,7 +12,15 @@ import { TermRailContext, type TermRailContextValue } from "../rail/context";
 import { FakeTerm } from "../convview/fakeTerm.testkit";
 import { prefs as convPrefs, resetPrefsSnapshotForTests } from "../convview/convViewPrefs";
 import { PhoneTerminal, type PhoneMode, type PhoneTerm } from "./PhoneTerminal";
-import { phoneConvBox } from "./usePhoneConvView";
+import { toast } from "../../lib/toast";
+import {
+  __resetPhoneConvHints,
+  PHONE_CONV_KB_MIN_PX,
+  PHONE_CONV_KB_NO_ROOM_TEXT,
+  PHONE_CONV_NO_ROOM_TEXT,
+  phoneConvBox,
+} from "./usePhoneConvView";
+import { resetKeyboardBaselineForTests } from "./keyboardOpen";
 import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPref";
 import { useDirectInput } from "./directInput";
 
@@ -185,7 +193,7 @@ const q = (sel: string): HTMLElement => host!.querySelector(sel) as HTMLElement;
 const has = (sel: string): boolean => host!.querySelector(sel) !== null;
 const VIEW = ".kb-term-phone__conv";
 
-function ptr(type: string, id: number, x: number, y: number): void {
+function ptr(type: string, id: number, x: number, y: number, target?: Element): void {
   const ev = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperties(ev, {
     pointerId: { value: id },
@@ -194,7 +202,7 @@ function ptr(type: string, id: number, x: number, y: number): void {
     pointerType: { value: "touch" },
   });
   act(() => {
-    q("[data-kb-term-viewport]").dispatchEvent(ev);
+    (target ?? q("[data-kb-term-viewport]")).dispatchEvent(ev);
   });
 }
 
@@ -216,7 +224,25 @@ function liveRow(over: Partial<LiveStatusRow>): LiveStatusRow {
   return { session_id: "s1", holder: "agent", blocked: false, since_unix: 0, ...over } as LiveStatusRow;
 }
 
+/** CVTYPE: model the soft keyboard (a shorter visual viewport + a focused editable). jsdom has neither. */
+function setViewport(h: number, scale = 1): void {
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+  Object.defineProperty(window, "visualViewport", {
+    configurable: true,
+    value: { height: h, scale, addEventListener: () => {}, removeEventListener: () => {} },
+  });
+}
+function focusEditable(): void {
+  const ta = document.createElement("textarea");
+  document.body.appendChild(ta);
+  ta.focus();
+}
+
 beforeEach(() => {
+  vi.spyOn(toast, "info").mockImplementation(() => undefined as never);
+  __resetPhoneConvHints();
+  resetKeyboardBaselineForTests();
+  setViewport(844);
   window.localStorage.clear();
   window.localStorage.setItem("kb.term.phoneDirect", "0");
   resetPhoneDirectPrefForTest();
@@ -232,6 +258,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete (window as unknown as { visualViewport?: unknown }).visualViewport;
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 768 });
   resetPhoneDirectPrefForTest();
   act(() => root?.unmount());
   host?.remove();
@@ -398,9 +426,9 @@ describe("close paths", () => {
     expect(sheetClosed).toBe(1);
   });
 
-  it("a composer / key-bar send (the dock's onTyped) closes", async () => {
-    function Dock(p: { onTyped?: () => void }): ReactElement {
-      return createElement("button", { "data-testid": "dock-typed", onClick: () => p.onTyped?.() });
+  it("a composer / key-bar SEND (the dock's onTyped(true)) closes", async () => {
+    function Dock(p: { onTyped?: (submit?: boolean) => void }): ReactElement {
+      return createElement("button", { "data-testid": "dock-typed", onClick: () => p.onTyped?.(true) });
     }
     await opened({ drive: () => createElement(Dock, {}) });
     act(() => q('[data-testid="dock-typed"]').click());
@@ -408,16 +436,16 @@ describe("close paths", () => {
     expect(await reopens()).toBe(true);
   });
 
-  it("a direct input send closes (the shared send path), not term.onData", async () => {
+  it("a direct input Enter closes (the shared send path), not term.onData", async () => {
     setPhoneDirectPref(true);
     function Dock(): ReactElement {
       const d = useDirectInput();
-      return createElement("button", { "data-testid": "dock-direct", onClick: () => void d?.send("x") });
+      return createElement("button", { "data-testid": "dock-direct", onClick: () => void d?.send("\r") });
     }
     const send = vi.fn(() => true);
     await opened({ sendInput: send, drive: () => createElement(Dock) });
     act(() => q('[data-testid="dock-direct"]').click());
-    expect(send).toHaveBeenCalledWith("x");
+    expect(send).toHaveBeenCalledWith("\r");
     expect(has(VIEW)).toBe(false);
   });
 
@@ -425,7 +453,7 @@ describe("close paths", () => {
     setPhoneDirectPref(true);
     function Dock(): ReactElement {
       const d = useDirectInput();
-      return createElement("button", { "data-testid": "dock-direct", onClick: () => void d?.send("x") });
+      return createElement("button", { "data-testid": "dock-direct", onClick: () => void d?.send("\r") });
     }
     await opened({ sendInput: () => false, drive: () => createElement(Dock) });
     act(() => q('[data-testid="dock-direct"]').click());
@@ -512,5 +540,350 @@ describe("while open", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// CVTYPE - the view stays open while the operator types and closes on SEND; it survives the soft keyboard.
+
+/** Frames run when the test says so (a coasting fling must not recurse through a sync mock). */
+async function manualFrames(): Promise<() => void> {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  const queued: FrameRequestCallback[] = [];
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => queued.push(cb));
+  return () => {
+    act(() => {
+      for (const cb of queued.splice(0)) cb(0);
+    });
+  };
+}
+
+describe("CVTYPE: typing keeps the view open, a send closes it", () => {
+  async function openedWithDock(drive: () => ReactElement, sendInput?: (d: string) => boolean): Promise<void> {
+    mount({ drive, ...(sendInput ? { sendInput } : {}) });
+    dragDown();
+    await settle();
+    expect(has(VIEW)).toBe(true);
+  }
+
+  function DirectDock(): ReactElement {
+    const d = useDirectInput();
+    const btn = (id: string, bytes: string): ReactElement =>
+      createElement("button", { key: id, "data-testid": id, onClick: () => void d?.send(bytes) });
+    return createElement(
+      "div",
+      null,
+      btn("k-abc", "abc"),
+      btn("k-del", "\x7f"),
+      btn("k-arrow", "\x1b[A"),
+      btn("k-paste", "\x1b[200~one\ntwo\x1b[201~"),
+      btn("k-enter", "\r"),
+    );
+  }
+
+  it.each(["k-abc", "k-del", "k-arrow", "k-paste"])("direct typing (%s) reaches the terminal and keeps the view open", async (id) => {
+    setPhoneDirectPref(true);
+    const send = vi.fn(() => true);
+    await openedWithDock(() => createElement(DirectDock), send);
+    act(() => q(`[data-testid="${id}"]`).click());
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(has(VIEW)).toBe(true);
+  });
+
+  it("a direct Enter closes the view after typing left it open", async () => {
+    setPhoneDirectPref(true);
+    const send = vi.fn(() => true);
+    await openedWithDock(() => createElement(DirectDock), send);
+    act(() => q('[data-testid="k-abc"]').click());
+    expect(has(VIEW)).toBe(true);
+    act(() => q('[data-testid="k-enter"]').click());
+    expect(has(VIEW)).toBe(false);
+  });
+
+  it("the dock's onTyped() with no submit flag (typing, a quick reply that only pastes, Fit to phone) keeps it open; onTyped(true) closes", async () => {
+    function Dock(p: { onTyped?: (submit?: boolean) => void }): ReactElement {
+      return createElement(
+        "div",
+        null,
+        createElement("button", { "data-testid": "dock-plain", onClick: () => p.onTyped?.() }),
+        createElement("button", { "data-testid": "dock-submit", onClick: () => p.onTyped?.(true) }),
+      );
+    }
+    await openedWithDock(() => createElement(Dock, {}));
+    act(() => q('[data-testid="dock-plain"]').click());
+    expect(has(VIEW)).toBe(true);
+    act(() => q('[data-testid="dock-submit"]').click());
+    expect(has(VIEW)).toBe(false);
+  });
+
+  it("the panel's own onTyped (the typing clock) still hears every call, with and without submit", async () => {
+    const seen: Array<boolean | undefined> = [];
+    function Dock(p: { onTyped?: (submit?: boolean) => void }): ReactElement {
+      return createElement(
+        "div",
+        null,
+        createElement("button", { "data-testid": "dock-plain", onClick: () => p.onTyped?.() }),
+        createElement("button", { "data-testid": "dock-submit", onClick: () => p.onTyped?.(true) }),
+      );
+    }
+    await openedWithDock(() => createElement(Dock, { onTyped: (submit?: boolean) => void seen.push(submit) } as never));
+    act(() => q('[data-testid="dock-plain"]').click());
+    act(() => q('[data-testid="dock-submit"]').click());
+    expect(seen).toEqual([undefined, true]);
+  });
+});
+
+describe("CVTYPE: the soft keyboard", () => {
+  // 30 rows x 17 px, a one-line prompt box: rule row 23, floor 7 rows = 119 px.
+  const FLOOR_PX = 7 * CELL;
+
+  /** Watch height `h`, grid bottom-anchored (its top rows clipped). */
+  function watchOf(h: number): void {
+    geom.watchH = h;
+    geom.screenTop = h - SCREEN_H;
+  }
+  function keyboardUp(): void {
+    setViewport(400);
+    focusEditable();
+  }
+
+  it("the reduced minimum is below the normal one and the numbers behind it hold", () => {
+    expect(PHONE_CONV_KB_MIN_PX).toBe(72);
+    expect(PHONE_CONV_KB_MIN_PX).toBeLessThan(120);
+  });
+
+  it("phoneConvBox: an explicit minViewPx lowers the floor of the box; the default is unchanged", () => {
+    const i = { watch: { top: 0, height: 219 }, screen: { top: -291, height: SCREEN_H }, rows: ROWS, stripRows: 7, floorRows: 7 };
+    expect(phoneConvBox(i)).toBeNull();
+    expect(phoneConvBox({ ...i, minViewPx: PHONE_CONV_KB_MIN_PX })).toEqual({ top: 0, height: 100 });
+  });
+
+  it("opening with the keyboard up: the normal minimum fails, the reduced one fits, the rule row stays visible and the typing row is uncovered", async () => {
+    mount();
+    watchOf(FLOOR_PX + 100);
+    keyboardUp();
+    dragDown();
+    await settle();
+    expect(has(VIEW)).toBe(true);
+    const top = parseFloat(q(VIEW).style.top);
+    const h = parseFloat(q(VIEW).style.height);
+    expect(h).toBe(100);
+    const ruleRowTop = geom.screenTop + 23 * CELL;
+    // The view ends at or above the prompt box's top rule (the rule row and everything below stay visible).
+    expect(top + h).toBeLessThanOrEqual(ruleRowTop);
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it("the same geometry with the keyboard DOWN does not open (byte-identical to before), and says so once", async () => {
+    mount();
+    watchOf(FLOOR_PX + 100);
+    dragDown();
+    await settle();
+    expect(has(VIEW)).toBe(false);
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(toast.info).toHaveBeenCalledWith(PHONE_CONV_NO_ROOM_TEXT);
+  });
+
+  it("the keyboard opening under an open view keeps it (shrunk to the reduced minimum) instead of closing 'geometry'", async () => {
+    mount();
+    dragDown();
+    await settle();
+    expect(q(VIEW).style.height).toBe("340px");
+    const frame = await manualFrames();
+    watchOf(FLOOR_PX + 100);
+    keyboardUp();
+    act(() => term.fireResize());
+    frame();
+    expect(has(VIEW)).toBe(true);
+    // The strip is the floor alone (no +3): the view is exactly what the floor leaves.
+    expect(q(VIEW).style.height).toBe("100px");
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it("closing the keyboard again restores the keyboard-down geometry (the view is not remounted)", async () => {
+    mount();
+    dragDown();
+    await settle();
+    const frame = await manualFrames();
+    const node = q(VIEW);
+    watchOf(FLOOR_PX + 100);
+    keyboardUp();
+    act(() => term.fireResize());
+    frame();
+    expect(q(VIEW)).toBe(node);
+    Object.assign(geom, { screenTop: 0, screenH: SCREEN_H, watchTop: 0, watchH: 600 });
+    setViewport(844);
+    act(() => term.fireResize());
+    frame();
+    expect(q(VIEW)).toBe(node);
+    expect(q(VIEW).style.height).toBe("340px");
+  });
+
+  it("not even the reduced minimum fits with the keyboard up: it does not open, ONE hint, no second hint on the next drag", async () => {
+    mount();
+    watchOf(FLOOR_PX + 50);
+    keyboardUp();
+    dragDown();
+    await settle();
+    expect(has(VIEW)).toBe(false);
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(toast.info).toHaveBeenCalledWith(PHONE_CONV_KB_NO_ROOM_TEXT);
+    dragDown(300, 2);
+    await settle();
+    expect(has(VIEW)).toBe(false);
+    expect(toast.info).toHaveBeenCalledTimes(1);
+  });
+
+  it("an open view the keyboard leaves no room for closes once with the one-line hint", async () => {
+    mount();
+    dragDown();
+    await settle();
+    const frame = await manualFrames();
+    watchOf(FLOOR_PX + 50);
+    keyboardUp();
+    act(() => term.fireResize());
+    frame();
+    expect(has(VIEW)).toBe(false);
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(toast.info).toHaveBeenCalledWith(PHONE_CONV_KB_NO_ROOM_TEXT);
+  });
+
+  it("a keyboard-down 'geometry' re-clamp close says nothing", async () => {
+    mount();
+    dragDown();
+    await settle();
+    const frame = await manualFrames();
+    geom.watchH = 230;
+    geom.screenTop = -210;
+    act(() => term.fireResize());
+    frame();
+    expect(has(VIEW)).toBe(false);
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it("a pinch zoom (visual viewport scale above 1) is not the keyboard", async () => {
+    mount();
+    watchOf(FLOOR_PX + 100);
+    setViewport(400, 2);
+    focusEditable();
+    dragDown();
+    await settle();
+    // Treated as keyboard-down: the normal minimum applies, so no view and the plain hint.
+    expect(has(VIEW)).toBe(false);
+    expect(toast.info).toHaveBeenCalledWith(PHONE_CONV_NO_ROOM_TEXT);
+  });
+
+  it("a shorter visual viewport without a focused editable is not the keyboard", async () => {
+    mount();
+    watchOf(FLOOR_PX + 100);
+    setViewport(400);
+    dragDown();
+    await settle();
+    expect(has(VIEW)).toBe(false);
+  });
+
+  it("the prompt box growing a line re-places the view (one cell shorter) and keeps it open", async () => {
+    mount();
+    dragDown();
+    await settle();
+    expect(q(VIEW).style.height).toBe("340px");
+    const frame = await manualFrames();
+    term.promptBox(3); // rule-to-bottom 7 -> 8 rows
+    act(() => term.fireResize());
+    frame();
+    expect(has(VIEW)).toBe(true);
+    expect(q(VIEW).style.height).toBe(`${340 - CELL}px`);
+  });
+
+  it("the wrap being panned re-measures the open view (a moved grid re-places it, never closes it)", async () => {
+    mount();
+    dragDown();
+    await settle();
+    const frame = await manualFrames();
+    geom.screenTop = -17;
+    act(() => {
+      q(".kb-term-phone__wrap").dispatchEvent(new Event("scroll"));
+    });
+    frame();
+    expect(has(VIEW)).toBe(true);
+    expect(q(VIEW).style.top).toBe("0px");
+    expect(q(VIEW).style.height).toBe("323px");
+  });
+
+  describe("no hint when the view was never going to open", () => {
+    const CASES: Array<{ name: string; o: MountOpts; setup: () => void; drag?: number }> = [
+      { name: "a short drag", o: {}, setup: () => {}, drag: 100 },
+      { name: "a non-claude harness", o: { harness: "codex" }, setup: () => {} },
+      { name: "no bound session", o: { sid: undefined }, setup: () => {} },
+      { name: "an ineligible capture", o: {}, setup: () => void (conv.data = { kind: "none" }) },
+      { name: "a blocked session", o: {}, setup: () => void (conv.live = [liveRow({ blocked: true })]) },
+      { name: "a stale capture", o: {}, setup: () => void (conv.live = [liveRow({ holder: "human", since_unix: 5000 })]) },
+      { name: "Raw terminal", o: {}, setup: () => convPrefs.setRaw("t1", true) },
+    ];
+    it.each(CASES)("$name: no hint even when there is no room", async ({ o, setup, drag }) => {
+      setup();
+      mount(o);
+      geom.watchH = 200;
+      dragDown(drag ?? 300);
+      await settle();
+      expect(has(VIEW)).toBe(false);
+      expect(toast.info).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("CVTYPE: a cold first drag resumes when the eligibility read lands", () => {
+  const answer = (): void => {
+    conv.data = { kind: "ok", kb: "k", conversation: { capture_gen: OK_GEN } };
+    act(() => rerender());
+  };
+
+  it("the drag ends before the answer, the answer lands within 3 s: the view opens with no second drag", async () => {
+    conv.data = undefined;
+    mount();
+    dragDown();
+    await settle();
+    expect(has(VIEW)).toBe(false);
+    answer();
+    await settle();
+    expect(has(VIEW)).toBe(true);
+  });
+
+  it("a new touch inside the terminal before the answer cancels the deferral", async () => {
+    conv.data = undefined;
+    mount();
+    dragDown();
+    await settle();
+    // A real touch lands on the xterm's own element: the trigger's document listener sees it as other interaction.
+    ptr("pointerdown", 7, 100, 100, term.element!);
+    ptr("pointerup", 7, 100, 100, term.element!);
+    answer();
+    await settle();
+    expect(has(VIEW)).toBe(false);
+  });
+
+  it("returning to the bottom before the answer cancels the deferral", async () => {
+    conv.data = undefined;
+    mount();
+    dragDown();
+    await settle();
+    act(() => term.scrollToBottom());
+    answer();
+    await settle();
+    expect(has(VIEW)).toBe(false);
+  });
+
+  it("an answer later than 3 s does not open it", async () => {
+    conv.data = undefined;
+    mount();
+    dragDown();
+    await settle();
+    const t0 = performance.now();
+    vi.spyOn(performance, "now").mockReturnValue(t0 + 4000);
+    answer();
+    await settle();
+    expect(has(VIEW)).toBe(false);
   });
 });
