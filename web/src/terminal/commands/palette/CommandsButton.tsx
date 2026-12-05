@@ -9,7 +9,7 @@
 // bound. The chord reaches a pty as ESC-<key> (Meta-<key>): the one accepted
 // loss, named in the dialog footer and in Settings > Terminal.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { CommandPalette } from "./CommandPalette";
 import { DEFAULT_PALETTE_CHORD, matchesChord, paletteChordLabel, usePaletteChord } from "./paletteChord";
