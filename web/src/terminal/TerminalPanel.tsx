@@ -14,7 +14,8 @@
 // explicit "Fit to window" / "Release grid" clicks (`GridControls.tsx`); a
 // window resize, opening the panel and focusing it refit the FONT only.
 // `sizechanged` updates the chip and the caption. No `focus()` on mount
-// (click focuses), no Escape binding, no global key handler.
+// (click focuses), no global key handler; the only Escape listener is the
+// Conversation view's, which closes the view and never consumes the key.
 // FUTERMFULL: full screen (`fullscreen.ts`: native where Esc can stay with the
 // terminal, else a maximised overlay; never a take-size), the typing/click-to-type
 // chip, Ctrl/Cmd+C copies only with a selection (else ^C), http(s) links open on
@@ -30,7 +31,7 @@
 // cap and the persisted phone font; it stays that way if the viewport
 // later grows (no mid-session addon load).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useWheelRouting } from "./useScrollPin";
 import { useQueryClient } from "@tanstack/react-query";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
@@ -84,6 +85,10 @@ import { scrollbackFor } from "./phone/scrollback";
 import { bindNetworkKicks } from "./networkKicks";
 import { bellNeedsAttention, sanitizeOscTitle } from "../lib/termAttention";
 import { createPortal } from "react-dom";
+import { ConvView, type ConvViewHandle } from "./convview/ConvView";
+import { convCopyAction, selectionInsideView } from "./convview/convCopy";
+import { wheelDeltaPx } from "./convview/convState";
+import { useConvViewPanel, type ConvCloseWhy, type PanelTerm } from "./convview/useConvViewPanel";
 import "./terminal.css";
 
 const TRANSIENT_MS = 2_000;
@@ -118,6 +123,12 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const phoneHostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  // CVVIEW: the Conversation view's open flag lives in a ref too, because the
+  // terminal's own handlers (keys, data, wheel) are created once per Terminal.
+  const convOpenRef = useRef(false);
+  const convHandleRef = useRef<ConvViewHandle | null>(null);
+  const closeConvRef = useRef<(why: ConvCloseWhy) => void>(() => {});
   const sessionRef = useRef<TermSession | null>(null);
   const lastTypedRef = useRef(0);
   // T18 — the viewer id the tap's hello named for THIS socket (the Drive layer reports it on its REST input calls).
@@ -480,6 +491,24 @@ export function TerminalPanel(props: TerminalPanelProps) {
           }
           return false;
         }
+        // CVVIEW: a DOM selection inside the Conversation view is not xterm's
+        // (`hasSelection()` is false), so Ctrl/Cmd+C would reach the agent as ^C.
+        if (
+          convOpenRef.current &&
+          (ev.key === "c" || ev.key === "C") &&
+          selectionInsideView(window.getSelection(), host.parentElement?.querySelector<HTMLElement>("[data-kb-convview]") ?? null)
+        ) {
+          if (convCopyAction(ev, true) === "copy") {
+            ev.preventDefault();
+            const picked = window.getSelection()?.toString() ?? "";
+            if (picked) {
+              void tryWriteClipboardText(picked).then((ok) => {
+                if (!dead && !ok) toast.err("Could not copy to the clipboard");
+              });
+            }
+            return false;
+          }
+        }
         // Copy only with a selection (else Ctrl/Cmd+C stays ^C); Ctrl/Cmd+Shift+C
         // always copies and +V leaves the paste to the browser's paste event.
         const action = clipboardAction(ev, term.hasSelection());
@@ -549,6 +578,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
       });
       term.onData((data) => {
         if (sessionRef.current?.sendInput(data) ?? false) lastTypedRef.current = Date.now();
+        // CVVIEW: a bare Enter submits from the strip and closes the view; a paste
+        // ending in a newline or a multi-key chunk never equals "\r".
+        if (data === "\r" && convOpenRef.current) closeConvRef.current("enter");
       });
       term.onBinary((bytes) => {
         if (sessionRef.current?.sendInput(bytes) ?? false) {
@@ -726,6 +758,20 @@ export function TerminalPanel(props: TerminalPanelProps) {
     (host as TermSeam).__kbTerm = term;
     const onHostClick = (): void => term.focus();
     host.addEventListener("click", onHostClick);
+    // CVVIEW: while the view is open the strip's wheel belongs to the view (xterm
+    // stays pinned at the bottom), and Esc closes it WITHOUT being consumed: the
+    // agent still receives the Esc. Both read the open flag at event time.
+    const onConvWheel = (e: WheelEvent): void => {
+      if (!convOpenRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      convHandleRef.current?.forwardWheel(wheelDeltaPx(e, host.clientHeight || 400));
+    };
+    const onConvKey = (e: KeyboardEvent): void => {
+      if (e.key === "Escape" && convOpenRef.current) closeConvRef.current("esc");
+    };
+    host.addEventListener("wheel", onConvWheel, { capture: true, passive: false });
+    host.addEventListener("keydown", onConvKey, true);
     const onFocusIn = (): void => setFocused(true);
     const onFocusOut = (): void => setFocused(false);
     host.addEventListener("focusin", onFocusIn);
@@ -747,6 +793,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
       details?.removeEventListener("toggle", refit);
       if (fitTimer !== null) window.clearTimeout(fitTimer);
       host.removeEventListener("click", onHostClick);
+      host.removeEventListener("wheel", onConvWheel, true);
+      host.removeEventListener("keydown", onConvKey, true);
       host.removeEventListener("focusin", onFocusIn);
       host.removeEventListener("focusout", onFocusOut);
       setFocused(false);
@@ -798,6 +846,24 @@ export function TerminalPanel(props: TerminalPanelProps) {
   // own so edge-swipe Back closes it instead of leaving the page.
   const popSheetEntry = useSheetHistory(isMobile, closePanel);
 
+  // CVVIEW: the Conversation view's wiring lives in `convview/useConvViewPanel`.
+  const conv = useConvViewPanel({
+    termRef: termRef as unknown as RefObject<PanelTerm | null>,
+    hostRef,
+    paneRef,
+    panelEl,
+    termInst,
+    isMobile,
+    harness: props.harness,
+    termId: props.termId,
+    gridRows: grid?.rows ?? 0,
+    liveRows,
+    setStatus,
+    openRef: convOpenRef,
+    closeRef: closeConvRef,
+  });
+  const closeConv = conv.close;
+
   // Closing Find hands the keyboard back to the terminal.
   const closeFind = (): void => {
     setFindOpen(false);
@@ -807,6 +873,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const runFind = (dir: 1 | -1): void => {
     const term = termRef.current;
     if (!term) return;
+    // CVVIEW: Find scrolls the xterm, which the view keeps pinned: it closes first.
+    closeConv("find");
     const buf = term.buffer.active;
     const source = {
       length: buf.length,
@@ -905,6 +973,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
         chips={chips}
         actions={props.headerActions}
         compact={false}
+        conversation={conv.menu}
         more={
           <>
             <span
@@ -959,7 +1028,14 @@ export function TerminalPanel(props: TerminalPanelProps) {
               type="button"
               className={placement === "menu" ? "kb-term__btn kb-term__btn--menu" : "kb-term__btn"}
               data-testid="kb-term-find-toggle"
-              onClick={() => (findOpen ? closeFind() : setFindOpen(true))}
+              onClick={() => {
+                if (findOpen) {
+                  closeFind();
+                  return;
+                }
+                closeConv("find");
+                setFindOpen(true);
+              }}
             >
               Find
             </button>
@@ -1017,6 +1093,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       </div>
       <div
         className="kb-term__pane"
+        ref={paneRef}
         role="region"
         aria-label={`${props.harness} terminal${project ? ` in ${project}` : ""}`}
         onFocus={(e) => {
@@ -1041,6 +1118,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
           data-kb-term-scrollback={scrollback > 0 ? scrollback : undefined}
           ref={hostRef}
         />
+        {/* CVVIEW: BEFORE the state overlay. Both sit at --z-float, so DOM order decides. */}
+        {conv.view ? <ConvView ref={convHandleRef} {...conv.view} /> : null}
         <TermStateOverlay
           phase={state.phase}
           caption={state.caption}
