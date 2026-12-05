@@ -992,7 +992,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
                 font {fit.fontSize}px
               </span>
             ) : null}
-            <label className="kb-term__sr" data-testid="kb-term-screen-reader-label">
+            <label className="kb-term__sr-switch" data-testid="kb-term-screen-reader-label">
               <input
                 type="checkbox"
                 data-testid="kb-term-screen-reader"

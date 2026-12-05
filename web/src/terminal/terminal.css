@@ -524,15 +524,21 @@
 
 /* BA11Y — visible focus ring on header buttons and the screen-reader switch. */
 .kb-term__btn:focus-visible,
-.kb-term__sr input:focus-visible {
+.kb-term__sr-switch input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.kb-term__sr {
+.kb-term__sr-switch {
   display: inline-flex;
+  align-self: stretch;
   align-items: center;
   gap: var(--pad-1);
   font-size: var(--fs-sm);
   color: var(--ink-mute);
   cursor: pointer;
+}
+@media (pointer: coarse) {
+  .kb-term__sr-switch {
+    min-height: 44px;
+  }
 }
