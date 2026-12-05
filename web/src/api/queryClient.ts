@@ -737,6 +737,13 @@ export function startSseInvalidationBridge(): () => void {
     // CONVRAIL — a landed capture changes the Conversation rail's rows; scoped
     // to the captured sid (prefix-wide when the payload carries no id).
     invalidate(sid ? ["sessions", "conversation", sid] : ["sessions", "conversation"]);
+    // CVREFS — the Conversation view's file/commit link lists change only
+    // when a capture lands (the files/commits tables are capture-derived), so
+    // session.captured alone refreshes them; session.state deliberately does
+    // not (it would refetch two lists on every working/waiting flip). Only a
+    // mounted view (an active observer) refetches.
+    invalidate(sid ? ["sessions", "files", sid] : ["sessions", "files"]);
+    invalidate(sid ? ["sessions", "commits", sid] : ["sessions", "commits"]);
   });
   // SL4 — kb-slate/1. `slate.updated {slug, seq, kind, id, topic, re, hide,
   // pin}` fires ONCE PER APPEND (routes/slates.rs emits it inside the
