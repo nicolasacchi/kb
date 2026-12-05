@@ -223,6 +223,10 @@ export function isLongWait(row: Pick<LiveStatusRow, "state">): boolean {
   return row.state === "cold";
 }
 
+export const STALLED_LABEL = "stalled?";
+export const STALLED_TITLE =
+  "the agent still holds the turn, but this is well past any plausible single tool call — silence is not evidence it's actually waiting on you";
+
 /// `stalled` decorates an IN-PROGRESS row: the agent still holds the turn
 /// (never demoted to waiting — design §3), but its lease is well past any
 /// plausible single tool call. A doubt marker, not a state change.
