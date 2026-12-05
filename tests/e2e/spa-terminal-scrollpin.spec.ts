@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { touchDrag as drag } from "./fixtures/touch-drag";
 
 // SCROLLPIN - the terminal route never scrolls the page; a wheel (desktop) or a one-finger drag
 // (phone) over the terminal column scrolls the terminal's scrollback only. On desktop there is no
@@ -124,20 +125,6 @@ test.describe("SCROLLPIN desktop 1280x720", () => {
 
 test.describe("SCROLLPIN phone 390x844", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-
-  async function drag(page: Page, x: number, y0: number, y1: number): Promise<void> {
-    const cdp = await page.context().newCDPSession(page);
-    const pt = (y: number) => [{ x, y, id: 1 }];
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: pt(y0) });
-    const steps = 12;
-    for (let i = 1; i <= steps; i += 1) {
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: pt(y0 + ((y1 - y0) * i) / steps) });
-      await page.waitForTimeout(16);
-    }
-    await page.waitForTimeout(150);
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await cdp.detach();
-  }
 
   test("a drag on the chrome moves neither the page nor the dock; a drag on the terminal scrolls it", async ({ page }) => {
     await installFakeTerminal(page, { total: 300, seedLines: 200, drive: true, viewer: "ws-e2eviewer01" });
