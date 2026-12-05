@@ -808,6 +808,8 @@ describe("CVMIN cold first open", () => {
       term.viewportY = to;
       term.fireScroll();
     });
+    // The gesture continues (a deferral needs more than one notch).
+    act(() => wheelUp(q("[data-kb-term]")!));
     await settle(3);
   };
   const xtermEl = (term: Fake): HTMLElement => (term as unknown as { element: HTMLElement }).element;
