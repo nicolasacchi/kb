@@ -41,6 +41,8 @@ export interface TermHeaderProps {
   actions?: ReactNode;
   extra?: ReactNode;
   more?: ReactNode;
+  /** CVVIEW: the Conversation entry and the Raw terminal switch, rendered inside the More menu after `more`. */
+  conversation?: ReactNode;
   /**
    * VIS2: verbs that fold into the More menu under width pressure (desktop only).
    * Called with where to render them; each verb renders exactly once, so test ids
@@ -112,7 +114,7 @@ function StateDot({ phase, compact }: { phase: HeaderPhase; compact: boolean }) 
 }
 
 export function TermHeader(props: TermHeaderProps) {
-  const { harness, project, phase, caption, progTitle, chips, actions, extra, more, foldable, compact, children } = props;
+  const { harness, project, phase, caption, progTitle, chips, actions, extra, more, conversation, foldable, compact, children } = props;
   const barRef = useRef<HTMLDivElement | null>(null);
   const moreRef = useRef<HTMLDetailsElement | null>(null);
   const verbsRef = useRef<HTMLSpanElement | null>(null);
@@ -226,6 +228,7 @@ export function TermHeader(props: TermHeaderProps) {
             }}
           >
             {more}
+            {conversation}
             {inMenu ? foldable?.("menu") : null}
           </div>
         </details>

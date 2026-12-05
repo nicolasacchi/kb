@@ -87,3 +87,46 @@ describe("BSTATE state overlay css contract", () => {
     expect(css).toMatch(/pointer: coarse\) \{\s*\.kb-term-state-overlay__action \{\s*min-height: 44px/);
   });
 });
+
+describe("CVVIEW conversation view css contract", () => {
+  const view = read("./convview/convview.css");
+  const tsx = read("./convview/ConvView.tsx");
+  const viewRule = (sel: string): string => {
+    const i = view.indexOf(`${sel} {`);
+    if (i < 0) throw new Error(`no rule for ${sel}`);
+    return view.slice(i, view.indexOf("}", i));
+  };
+
+  it("sits over the pane at --z-float, owns its wheel and never bleeds scroll into the page", () => {
+    const root = viewRule(".kb-convview");
+    expect(root).toContain("position: absolute");
+    expect(root).toContain("z-index: var(--z-float)");
+    expect(root).toContain("overflow-y: auto");
+    expect(root).toContain("overscroll-behavior: contain");
+    expect(viewRule(".kb-convview__scroll")).toContain("overscroll-behavior: contain");
+    expect(tsx).toContain("data-kb-wheel-own");
+    expect(tsx).toContain("data-kb-convview");
+  });
+
+  it("the raw result is bounded to 24rem", () => {
+    expect(viewRule(".kb-convview__raw")).toContain("max-height: 24rem");
+  });
+
+  it("the divider is 8px", () => {
+    expect(viewRule(".kb-convview__divider")).toContain("height: 8px");
+  });
+
+  it("uses tokens only: no hex or rgb colour, no px font size, no z-index literal", () => {
+    expect(view).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(view).not.toMatch(/rgba?\(/);
+    expect(view).not.toMatch(/font-size:\s*[0-9.]+(px|rem|em)/);
+    for (const m of view.matchAll(/font-size:\s*([^;]+);/g)) expect(m[1]).toMatch(/^var\(--fs-/);
+    for (const m of view.matchAll(/z-index:\s*([^;]+);/g)) expect(m[1]).toMatch(/^var\(--z-/);
+  });
+
+  it("the panel adds no CSS transform or size to the xterm host for the view", () => {
+    const rules = view.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(rules).not.toMatch(/\.kb-term__view/);
+    expect(rules).not.toMatch(/\.xterm/);
+  });
+});
