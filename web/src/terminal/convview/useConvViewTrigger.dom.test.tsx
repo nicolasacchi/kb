@@ -620,3 +620,66 @@ describe("useConvViewTrigger hook", () => {
     act(() => root.unmount());
   });
 });
+
+describe("arm() (a gesture the trigger cannot observe)", () => {
+  it("baselines at the current viewportY, and a later drop past K opens", () => {
+    const r = rig();
+    r.term.scrollLines(-3); // before the arm: not part of the intent
+    r.trigger.arm();
+    expect(r.trigger.armed).toBe(true);
+    r.term.scrollLines(-5); // 5 below the baseline, 8 below the base: opens at K = 8
+    expect(r.opened).toBe(1);
+  });
+
+  it("an onScroll that never decreased since the arm does not open", () => {
+    const r = rig();
+    r.term.scrollLines(-12); // unarmed
+    r.trigger.arm();
+    r.term.output(1); // output while scrolled up fires onScroll with no decrease
+    expect(r.opened).toBe(0);
+  });
+
+  it("a lapsed intent window does not open", () => {
+    const r = rig();
+    r.trigger.arm();
+    r.clock.t = 1000;
+    r.term.scrollLines(-12);
+    expect(r.opened).toBe(0);
+  });
+
+  it("picks up a lazily created terminal (the first arm binds)", () => {
+    const shell = document.createElement("section");
+    document.body.append(shell);
+    const termRef: { current: FakeTerm | null } = { current: null };
+    let opened = 0;
+    const t = attachConvViewTrigger({ termRef, scopeEl: shell, enabled: true, now: () => 0, onOpen: () => void (opened += 1) });
+    const term = new FakeTerm(24, 200, shell);
+    termRef.current = term;
+    t.arm();
+    term.scrollLines(-9);
+    expect(opened).toBe(1);
+    t.dispose();
+  });
+
+  it("the React wrapper forwards arm and is a no-op while disabled", () => {
+    const shell = document.createElement("section");
+    document.body.append(shell);
+    const term = new FakeTerm(24, 200, shell);
+    let opened = 0;
+    const box: { api: ConvViewTrigger | null } = { api: null };
+    function Probe(p: { enabled: boolean }): null {
+      box.api = useConvViewTrigger({ termRef: { current: term }, scopeEl: shell, enabled: p.enabled, now: () => 0, onOpen: () => void (opened += 1) });
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    act(() => root.render(createElement(Probe, { enabled: false })));
+    box.api!.arm();
+    term.scrollLines(-12);
+    expect(opened).toBe(0);
+    act(() => root.render(createElement(Probe, { enabled: true })));
+    box.api!.arm();
+    term.scrollLines(-12);
+    expect(opened).toBe(1);
+    act(() => root.unmount());
+  });
+});
