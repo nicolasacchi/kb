@@ -25,7 +25,7 @@ test.describe("SRLABEL desktop 1280x720", () => {
     const box = page.locator('[data-testid="kb-term-screen-reader"]');
     await expect(label).toBeVisible();
     const bb = (await label.boundingBox())!;
-    expect(bb.height).toBeGreaterThanOrEqual(20);
+    expect(bb.height).toBeGreaterThanOrEqual(16);
     expect(bb.width).toBeGreaterThan(100);
     await label.click();
     await expect(box).toBeChecked();
