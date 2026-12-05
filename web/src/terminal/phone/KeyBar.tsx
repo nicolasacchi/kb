@@ -27,7 +27,8 @@ export interface KeyBarProps {
   /** The composer's caption line (shared so a refused Enter shows where the operator is looking). */
   onCaption: (text: string | null) => void;
   /** A key or menu entry went to the session (the OSC 52 typing clock). */
-  onTyped?: () => void;
+  /** `submit` marks a REST Enter (CVTYPE). Direct-typing sends close through the shared `send` instead. */
+  onTyped?: (submit?: boolean) => void;
   /** POLISH2 — receives the span the landscape quick replies render into (end of the key row). */
   repliesRef?: (el: HTMLElement | null) => void;
   /** PHIN3: open the Long message sheet; the key shows only with direct typing effective. */
@@ -169,7 +170,9 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
     onCaption(null);
     sendKey(drive, key).then(
       (r) => {
-        if (r.kind === "sent") onTyped?.();
+        if (r.kind !== "sent") return;
+        if (key === "Enter") onTyped?.(true);
+        else onTyped?.();
       },
       failed,
     );
@@ -191,7 +194,7 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
       return;
     }
     pressEnter(drive).then(
-      () => onTyped?.(),
+      () => onTyped?.(true),
       (e: unknown) => {
         // A 409 is the runner saying "not now" (blocked, paste-only, busy):
         // an answer, not a failure — shown where the composer shows its own.
