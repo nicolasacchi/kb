@@ -29,6 +29,7 @@ import { ConvViewFind } from "./ConvViewFind";
 import { ConvViewList, type ConvListHandle, type ConvPlace } from "./ConvViewList";
 import { countByKind, groupTurns, KIND_CHIPS, KIND_LABELS, type ChipKind } from "./convKinds";
 import { EMPTY_CTX, type LinkCtx } from "./convLinks";
+import { STALLED_LABEL, STALLED_TITLE } from "../../lib/liveSessionLanes";
 import { BLOCKED_FOOTER, footerKind, statesFromPrefs, STALE_CAPTURE_SECS, WORKING_BANNER, wheelDeltaPx } from "./convState";
 import { prefs, useConvViewPrefs } from "./convViewPrefs";
 import { createOverscrollGate } from "./overscrollGate";
@@ -215,6 +216,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   let footerText: string;
   if (kind === "blocked") footerText = BLOCKED_FOOTER;
   else if (kind === "working") footerText = live?.last_line ? `In progress: ${live.last_line}` : "In progress";
+  else if (kind === "stalled") footerText = `${STALLED_LABEL} ${live?.last_line ?? ""}`.trim();
   else footerText = freshnessText(captureGen, now);
 
   return (
@@ -341,6 +343,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
           className={`kb-convview__footer${kind === "stale" ? " kb-convview__footer--stale" : ""}`}
           data-testid="convview-footer"
           data-state={kind}
+          title={kind === "stalled" ? STALLED_TITLE : undefined}
         >
           {footerText}
           {kind === "idle" || kind === "stale" ? <span className="kb-convview__hintcap"> {LIVE_CAPTURE_HINT}</span> : null}

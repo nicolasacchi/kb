@@ -202,16 +202,19 @@ vi.mock("./fonts", async (orig) => ({
 vi.mock("./theme", () => ({ readTheme: () => ({ background: "#111111" }) }));
 vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => async () => true }));
 const toastErr = vi.fn();
-vi.mock("../lib/toast", () => ({ toast: { err: (m: string) => toastErr(m), ok: vi.fn(), info: vi.fn() } }));
+const toastInfo = vi.fn();
+vi.mock("../lib/toast", () => ({ toast: { err: (m: string) => toastErr(m), ok: vi.fn(), info: (m: string) => toastInfo(m) } }));
 
 // The conversation reads: eligibility and the turn windows.
 const conversationSids: Array<string | undefined> = [];
 let conversation: { kind: "ok" | "none" } = { kind: "ok" };
+// CVMIN: while true the eligibility read has not answered yet.
+let conversationLate = false;
 const GEN = "1700000000-6";
 vi.mock("../hooks/useConversation", () => ({
   useConversation: (sid: string | undefined) => {
     conversationSids.push(sid);
-    if (!sid) return { data: undefined, isFetched: false };
+    if (!sid || conversationLate) return { data: undefined, isFetched: false };
     return {
       data: conversation.kind === "ok" ? { kind: "ok", kb: "k", conversation: { capture_gen: GEN } } : { kind: "none" },
       isFetched: true,
@@ -249,6 +252,7 @@ import { TerminalPanel } from "./TerminalPanel";
 import { TermRailContext } from "./rail/context";
 import { clearConvPlaces } from "./convview/ConvView";
 import { resetPrefsSnapshotForTests } from "./convview/convViewPrefs";
+import { CONV_HINT_TEXT, CONV_NO_ROOM_TEXT } from "./convview/useConvViewPanel";
 import { rigFetch, settle } from "./phone/driveTestkit";
 
 // ---------------------------------------------------------------- harness
@@ -311,6 +315,8 @@ beforeEach(() => {
   lastSession = null;
   sendInputMock.mockReset();
   toastErr.mockReset();
+  toastInfo.mockReset();
+  conversationLate = false;
   conversationSids.length = 0;
   turnsEnabled = [];
   filesEnabled = [];
@@ -792,5 +798,127 @@ describe("wheel and geometry", () => {
     window.dispatchEvent(new StorageEvent("storage", { key: "kb-term-convview-strip" }));
     await settle(3);
     expect(view()).toBeNull();
+  });
+});
+
+describe("CVMIN cold first open", () => {
+  const wheelAndScroll = async (term: Fake, to: number): Promise<void> => {
+    act(() => wheelUp(q("[data-kb-term]")!));
+    act(() => {
+      term.viewportY = to;
+      term.fireScroll();
+    });
+    await settle(3);
+  };
+  const xtermEl = (term: Fake): HTMLElement => (term as unknown as { element: HTMLElement }).element;
+
+  it("ONE scroll gesture opens the view when the eligibility answer lands later, with no fetch before the scroll", async () => {
+    conversationLate = true;
+    const term = await mountPanel();
+    expect(conversationSids.every((s) => s === undefined)).toBe(true);
+    await wheelAndScroll(term, 150);
+    expect(conversationSids).toContain("s1"); // the scroll started the read
+    expect(view()).toBeNull(); // not answered yet
+    conversationLate = false;
+    await rerender(); // the answer lands; no second wheel
+    expect(view()).not.toBeNull();
+    expect(term.viewportY).toBe(term.baseY);
+  });
+
+  it("a key typed into the terminal before the answer cancels the open", async () => {
+    conversationLate = true;
+    const term = await mountPanel();
+    await wheelAndScroll(term, 150);
+    act(() => xtermEl(term).dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true })));
+    conversationLate = false;
+    await rerender();
+    expect(view()).toBeNull();
+  });
+
+  it("scrolling back to the bottom before the answer cancels the open", async () => {
+    conversationLate = true;
+    const term = await mountPanel();
+    await wheelAndScroll(term, 150);
+    act(() => {
+      term.viewportY = term.baseY;
+      term.fireScroll();
+    });
+    conversationLate = false;
+    await rerender();
+    expect(view()).toBeNull();
+  });
+});
+
+describe("CVMIN manual open feedback", () => {
+  it("says so when the prompt box leaves no room (the view stays closed)", async () => {
+    window.localStorage.setItem("kb-term-convview-strip", "6");
+    const term = await mountPanel();
+    term.lines.set(term.baseY + RULE_ROW, `output ${RULE_ROW}`);
+    term.lines.set(term.baseY + 3, "─".repeat(60));
+    term.cursorY = 5;
+    await openManual();
+    expect(view()).toBeNull();
+    expect(toastInfo).toHaveBeenCalledWith(CONV_NO_ROOM_TEXT);
+    expect(CONV_NO_ROOM_TEXT).toBe("Not enough room above the prompt for the conversation view");
+  });
+
+  it("says the not-available hint on every click even when the once-per-browser caption was seen", async () => {
+    conversation = { kind: "none" };
+    window.localStorage.setItem("kb-term-convview-hint-seen", "true");
+    await mountPanel();
+    await openManual();
+    expect(toastInfo).toHaveBeenCalledWith(CONV_HINT_TEXT);
+    toastInfo.mockClear();
+    await openManual();
+    expect(toastInfo).toHaveBeenCalledWith(CONV_HINT_TEXT);
+    expect(view()).toBeNull();
+  });
+
+  it("a successful manual open gives no toast; an auto-open decline stays silent", async () => {
+    await mountPanel();
+    await openManual();
+    expect(view()).not.toBeNull();
+    expect(toastInfo).not.toHaveBeenCalled();
+  });
+
+  it("auto-open declined (no conversation) shows a status caption only, never a toast", async () => {
+    conversation = { kind: "none" };
+    const term = await mountPanel();
+    act(() => wheelUp(q("[data-kb-term]")!));
+    act(() => {
+      term.viewportY = 100;
+      term.fireScroll();
+    });
+    await settle(3);
+    expect(view()).toBeNull();
+    expect(toastInfo).not.toHaveBeenCalled();
+  });
+});
+
+describe("CVMIN footer honesty", () => {
+  const NOW_S = 1_700_000_000;
+
+  it("stalled: no banner, no 'In progress', the rail's stalled wording", async () => {
+    liveRows = [{ session_id: "s1", holder: "agent", state: "stalled", blocked: false, since_unix: NOW_S, last_line: "compiling" }];
+    await mountPanel();
+    await openManual();
+    expect(tid("convview-banner")).toBeNull();
+    const f = tid("convview-footer")!;
+    expect(f.getAttribute("data-state")).toBe("stalled");
+    expect(f.textContent).toBe("stalled? compiling");
+    expect(f.textContent).not.toContain("In progress");
+    expect(f.getAttribute("title")).toContain("well past any plausible single tool call");
+  });
+
+  it("presumed_ended: the capture freshness line like an idle session, no banner", async () => {
+    liveRows = [{ session_id: "s1", holder: "agent", state: "presumed_ended", blocked: false, since_unix: NOW_S, last_line: "old line" }];
+    await mountPanel();
+    await openManual();
+    expect(tid("convview-banner")).toBeNull();
+    const f = tid("convview-footer")!;
+    expect(f.getAttribute("data-state")).toBe("idle");
+    expect(f.textContent).toContain("As of last capture");
+    expect(f.textContent).toContain("Live capture may be off");
+    expect(f.textContent).not.toContain("In progress");
   });
 });

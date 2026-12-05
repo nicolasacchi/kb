@@ -620,3 +620,135 @@ describe("useConvViewTrigger hook", () => {
     act(() => root.unmount());
   });
 });
+
+describe("CVMIN resume after the lazy eligibility answer", () => {
+  /** A long wheel-up gesture while the eligibility read has not answered. */
+  function coldGesture(r: Rig): void {
+    r.gates = { ...OK, ineligible: true };
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    expect(r.opened).toBe(0);
+  }
+
+  it("declines while ineligible, then opens once on resume() when the answer lands", () => {
+    const r = rig();
+    coldGesture(r);
+    r.clock.t = 1200; // the 400 ms intent window is long gone
+    r.gates = { ...OK };
+    r.trigger.resume();
+    expect(r.opened).toBe(1);
+    r.trigger.resume();
+    expect(r.opened).toBe(1);
+  });
+
+  it("resume() with no refused gesture does nothing", () => {
+    const r = rig();
+    r.trigger.resume();
+    expect(r.opened).toBe(0);
+  });
+
+  it("is bounded: 3001 ms after the refusal it does not open; 3000 does", () => {
+    const a = rig();
+    coldGesture(a);
+    a.clock.t = 3001;
+    a.gates = { ...OK };
+    a.trigger.resume();
+    expect(a.opened).toBe(0);
+
+    const b = rig();
+    coldGesture(b);
+    b.clock.t = 3000;
+    b.gates = { ...OK };
+    b.trigger.resume();
+    expect(b.opened).toBe(1);
+  });
+
+  it("a keydown inside the xterm in between cancels it", () => {
+    const r = rig();
+    coldGesture(r);
+    key(r.textarea, "a");
+    r.gates = { ...OK };
+    r.trigger.resume();
+    expect(r.opened).toBe(0);
+  });
+
+  it("a pointerdown inside the xterm in between cancels it", () => {
+    const r = rig();
+    coldGesture(r);
+    pointerDown(r.xterm);
+    pointerUp(r.xterm);
+    r.gates = { ...OK };
+    r.trigger.resume();
+    expect(r.opened).toBe(0);
+  });
+
+  it("returning to the bottom in between cancels it", () => {
+    const r = rig();
+    coldGesture(r);
+    r.term.scrollLines(12);
+    r.gates = { ...OK };
+    r.trigger.resume();
+    expect(r.opened).toBe(0);
+  });
+
+  it("a viewport that is no longer K rows up does not open", () => {
+    const r = rig();
+    coldGesture(r);
+    r.trigger.noteProgrammatic(() => r.term.scrollLines(10)); // 2 rows up, invisible to the trigger
+    r.gates = { ...OK };
+    r.trigger.resume();
+    expect(r.opened).toBe(0);
+  });
+
+  it("any other refusing gate keeps it closed (blocked, raw)", () => {
+    for (const other of [{ blocked: true }, { raw: true }] as const) {
+      const r = rig();
+      coldGesture(r);
+      r.gates = { ...OK, ...other };
+      r.trigger.resume();
+      expect(r.opened).toBe(0);
+    }
+  });
+
+  it("a refusal for another gate is never deferred", () => {
+    const r = rig();
+    r.gates = { ...OK, ineligible: true, blocked: true };
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    r.gates = { ...OK };
+    r.trigger.resume();
+    expect(r.opened).toBe(0);
+  });
+
+  it("noteClosed clears the deferral", () => {
+    const r = rig();
+    coldGesture(r);
+    r.trigger.noteClosed();
+    r.gates = { ...OK };
+    r.trigger.resume();
+    expect(r.opened).toBe(0);
+  });
+
+  it("an onOpen that declines (false) releases the latch", () => {
+    const r = rig();
+    let calls = 0;
+    r.trigger.dispose();
+    r.trigger = attachConvViewTrigger({
+      termRef: { current: r.term },
+      scopeEl: r.shell,
+      enabled: true,
+      now: () => r.clock.t,
+      gates: () => r.gates,
+      onOpen: () => {
+        calls += 1;
+        return false;
+      },
+    });
+    coldGesture(r);
+    r.gates = { ...OK };
+    r.trigger.resume();
+    expect(calls).toBe(1);
+    r.trigger.resume();
+    expect(calls).toBe(1); // consumed, not retried
+  });
+});
