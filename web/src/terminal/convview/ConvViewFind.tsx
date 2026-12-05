@@ -71,7 +71,8 @@ function FindBody(props: ConvViewFindProps): ReactElement {
   const [notes, setNotes] = useState<Readonly<Record<string, string>>>({});
   const rootRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const abortRef = useRef<AbortController | null>(null); // the group 1 gap load
+  const allRef = useRef<AbortController | null>(null); // the turns=all load (survives typing)
 
   const normQ = normalizeFindQuery(query);
   const asked = normQ.length >= FIND_MIN_CHARS;
@@ -89,7 +90,10 @@ function FindBody(props: ConvViewFindProps): ReactElement {
   // Group 2: a debounced scan over an index built once per held value and opt-in.
   const [scanQ, setScanQ] = useState("");
   useEffect(() => {
-    if (!asked) return;
+    if (!asked) {
+      setScanQ("");
+      return;
+    }
     const t = window.setTimeout(() => setScanQ(normQ), SCAN_DEBOUNCE_MS);
     return () => window.clearTimeout(t);
   }, [normQ, asked]);
@@ -107,7 +111,7 @@ function FindBody(props: ConvViewFindProps): ReactElement {
     setSel(null);
     setActiveKey(null);
     setNotes({});
-    setLoad({ kind: "idle" });
+    setLoad((l) => (l.kind === "all" ? l : { kind: "idle" }));
     setLoadError(null);
   }, [normQ]);
 
@@ -127,6 +131,7 @@ function FindBody(props: ConvViewFindProps): ReactElement {
   useEffect(
     () => () => {
       abortRef.current?.abort();
+      allRef.current?.abort();
       latest.current.props.onHighlight(NO_HIGHLIGHT);
     },
     [],
@@ -211,15 +216,15 @@ function FindBody(props: ConvViewFindProps): ReactElement {
   );
 
   const searchTools = useCallback(async (): Promise<void> => {
-    abortRef.current?.abort();
+    allRef.current?.abort();
     const ac = new AbortController();
-    abortRef.current = ac;
+    allRef.current = ac;
     setLoadError(null);
     setLoad({ kind: "all" });
     try {
       await latest.current.turns.loadAll({ signal: ac.signal });
     } catch (e) {
-      if (abortRef.current === ac) setLoad({ kind: "idle" });
+      if (allRef.current === ac) setLoad({ kind: "idle" });
       if (!ac.signal.aborted && !isAbort(e)) setLoadError("Could not load every turn");
       return;
     }
@@ -230,12 +235,15 @@ function FindBody(props: ConvViewFindProps): ReactElement {
 
   const cancel = (): void => {
     abortRef.current?.abort();
+    allRef.current?.abort();
     setLoad({ kind: "idle" });
   };
 
   const clear = (): void => {
     abortRef.current?.abort();
+    allRef.current?.abort();
     setQuery("");
+    setScanQ("");
     setPanelOpen(false);
     setToolsOn(false);
     setSel(null);
@@ -245,7 +253,12 @@ function FindBody(props: ConvViewFindProps): ReactElement {
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
     if (e.key === "Escape") {
-      if (query === "") return; // nothing to close: the view closes
+      if (query === "") {
+        // ConvView ignores keys from inputs, so hand the keyboard to the terminal; the NEXT Esc closes the view.
+        e.currentTarget.blur();
+        focusTerminal(rootRef.current);
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       clear();

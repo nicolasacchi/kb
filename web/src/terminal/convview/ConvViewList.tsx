@@ -88,21 +88,41 @@ function copy(text: string): void {
 
 /** The raw result with every occurrence of the find query marked; the text itself when there is nothing to mark. */
 function markRaw(text: string, query: string, activeFirst: boolean): ReactNode {
-  const needle = query.trim().toLowerCase();
+  const needle = query.trim().toLowerCase().replace(/\s+/g, " ");
   if (needle.length < 2 || text === "") return text;
-  const lower = text.toLowerCase();
+  // A whitespace-folded copy (as the find scan folds), each folded char keeping its original span.
+  let folded = "";
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let k = 0; k < text.length; ) {
+    let j = k + 1;
+    if (/\s/.test(text[k])) {
+      while (j < text.length && /\s/.test(text[j])) j += 1;
+      folded += " ";
+    } else {
+      folded += text[k].toLowerCase();
+    }
+    starts.push(k);
+    ends.push(j);
+    k = j;
+  }
+  if (folded.length !== starts.length) return text; // a case map changed the length: do not guess
   const out: ReactNode[] = [];
   let at = 0;
   let n = 0;
-  for (let i = lower.indexOf(needle); i !== -1; i = lower.indexOf(needle, at)) {
-    if (i > at) out.push(text.slice(at, i));
+  let fi = 0;
+  for (let i = folded.indexOf(needle); i !== -1; i = folded.indexOf(needle, fi)) {
+    const from = starts[i];
+    const to = ends[i + needle.length - 1];
+    if (from > at) out.push(text.slice(at, from));
     out.push(
       <mark key={`m${n}`} className="kb-convview__mark" data-active={activeFirst && n === 0 ? "true" : undefined}>
-        {text.slice(i, i + needle.length)}
+        {text.slice(from, to)}
       </mark>,
     );
     n += 1;
-    at = i + needle.length;
+    at = to;
+    fi = i + needle.length;
   }
   if (n === 0) return text;
   if (at < text.length) out.push(text.slice(at));

@@ -211,4 +211,14 @@ test.describe("CVFIND desktop 1280x720", () => {
     await page.keyboard.type("hello");
     await expect.poll(() => typed(stats)).toContain("hello");
   });
+
+  test("Esc on an empty find hands focus to the terminal, the next Esc closes the view", async ({ page }) => {
+    await open(page);
+    await page.locator(INPUT).click();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+    await expect(page.locator(VIEW)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(VIEW)).toHaveCount(0);
+  });
 });

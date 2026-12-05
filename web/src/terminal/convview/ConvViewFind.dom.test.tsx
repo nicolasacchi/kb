@@ -233,6 +233,18 @@ describe("ConvViewFind", () => {
     expect(h.qc.getQueryData<ConvTurnsValue>(convTurnsKey(SID))?.windows).toHaveLength(1);
   });
 
+  it("typing another character does not cancel the all-turns load", async () => {
+    const rig = install(session());
+    rig.hold.all = true;
+    const h = mount();
+    type(h, "quokka");
+    fireEvent.click(await screen.findByTestId("convview-find-tools", {}, { timeout: 3000 }));
+    await screen.findByTestId("convview-find-cancel");
+    type(h, "quokkas");
+    await new Promise((r) => window.setTimeout(r, 400));
+    expect(screen.queryByTestId("convview-find-progress")).not.toBeNull();
+  });
+
   it("Enter and Shift+Enter step through group 1 with wrap and hand the active key to onHighlight", async () => {
     const rig = install(session());
     rig.finds.set("quokka", [match(70), match(90)]);
@@ -280,12 +292,12 @@ describe("ConvViewFind", () => {
     await waitFor(() => expect(lastHl(h)).toEqual(NO_HIGHLIGHT));
   });
 
-  it("Esc with nothing to close bubbles so the view can close", () => {
+  it("Esc on an empty query blurs the input and hands the keyboard to the terminal, unstopped", () => {
     install(session());
     const h = mount();
     act(() => h.input().focus());
     fireEvent.keyDown(h.input(), { key: "Escape" });
-    expect(h.outerKey).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(screen.getByTestId("xterm"));
   });
 
   it("unmounting sends NO_HIGHLIGHT", async () => {

@@ -1,7 +1,8 @@
 /* CVFIND - the find input and its two result groups. Tokens only. The panel hangs
  * under the view's toolbar (positioned against `.kb-convview__bar`) and owns its wheel. */
 
-.kb-convview__bar {
+/* Scoped to a bar that holds find, so it never overrides the view's own bar rule. */
+.kb-convview__bar:has(.kb-convfind-slot) {
   position: relative;
 }
 

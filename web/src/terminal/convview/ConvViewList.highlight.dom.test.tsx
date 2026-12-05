@@ -71,6 +71,35 @@ describe("ConvViewList with a find highlight", () => {
     expect(active?.closest('[data-testid="convview-item"]')?.textContent).toContain("quokka build");
   });
 
+  it("marks a multi-word query that matches across a newline in the raw result", () => {
+    const t: Turn = mkTurn(2, {
+      role: "assistant",
+      items: [tool("split build", "ok", "alpha\n  beta gamma")],
+    });
+    const g = groupTurns([human, t]);
+    const { container } = render(
+      <ConvHighlightContext.Provider value={{ query: "alpha beta", activeKey: `${t.id}:0:raw` }}>
+        <ConvViewList
+          blocks={g.blocks}
+          hiddenSubagent={0}
+          visibleCount={2}
+          total={2}
+          canLoadOlder={false}
+          loadingOlder={false}
+          onLoadOlder={() => undefined}
+          states={DEFAULT_KIND_STATES}
+          linkCtx={EMPTY_CTX}
+          presumed={false}
+          place={null}
+          onPlace={() => undefined}
+          onAtEnd={() => undefined}
+        />
+      </ConvHighlightContext.Provider>,
+    );
+    const mark = container.querySelector('[data-testid="convview-raw"] mark[data-active="true"]');
+    expect(mark?.textContent).toBe("alpha\n  beta");
+  });
+
   it("a :raw key opens the raw result and marks the query in it", () => {
     const { container } = render(list({ query: "quokka", activeKey: `${KEY0}:raw` }));
     const raw = container.querySelector('[data-testid="convview-raw"]');
