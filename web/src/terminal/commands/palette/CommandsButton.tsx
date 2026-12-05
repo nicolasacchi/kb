@@ -42,7 +42,7 @@ export function CommandsButton({ termId, harness }: { termId: string; harness: s
   // Focus moves only AFTER the modal dialog is gone (a modal dialog makes the rest inert).
   // A layout effect: it runs in the same synchronous commit that removes the
   // dialog, so no frame (and no observer callback) ever sees focus on <body>.
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (open || restore.current === null) return;
     const to = restore.current;
     restore.current = null;
