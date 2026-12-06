@@ -208,6 +208,10 @@ test.describe("CONVRESEND phone 390x844 coarse", () => {
       expect(box.height).toBeGreaterThanOrEqual(44);
       expect(box.width).toBeGreaterThanOrEqual(44);
     }
+    // The terminal panel's modal Sheet takes focus when it mounts (ui/Sheet, focus on open). On a
+    // fast run it mounted AFTER the tap and took focus from the stand-in (focus log of a failed
+    // main run: paste refocus at 504 ms, `.kb-sheet` focus at 516 ms). Wait for it first.
+    await expect(page.locator("[data-kb-sheet]")).toHaveCount(1);
     // A stand-in for the phone input proxy (none is mounted with direct typing off): a tap must
     // leave focus on it, whether or not the paste refocuses it.
     await page.evaluate(() => {
