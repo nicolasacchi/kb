@@ -132,6 +132,16 @@ describe("KeyBar", () => {
     expect(onCaption).toHaveBeenLastCalledWith(CAPTION.enterRefused("output never went quiet"));
   });
 
+  it("CVTYPE: a REST Enter reports submit (it closes the Conversation view), a REST Tab does not", async () => {
+    const { onTyped } = bar(mkDrive());
+    press(byId(m!.host, "kb-drive-key-Enter"));
+    await settle();
+    expect(onTyped).toHaveBeenLastCalledWith(true);
+    press(byId(m!.host, "kb-drive-key-Tab"));
+    await settle();
+    expect(onTyped).toHaveBeenLastCalledWith();
+  });
+
   it("a failed key is a toast, never a silent catch", async () => {
     const err = vi.spyOn(toast, "err");
     rig.reply(503, { type: "urn:kb:errors:terminal-runner-unavailable", detail: "terminal runner unavailable" });
