@@ -109,3 +109,61 @@
   color: var(--ink-mute);
   font-size: var(--fs-xs);
 }
+
+/* CVLOOK2: on a narrow bar Find is an icon until it is used. The unengaged input is a transparent
+ * hit target (44 px on a coarse pointer) over a drawn magnifier; focusing it engages the engine and
+ * the slot opens over the whole row while focus stays inside it. The icon turns accent while a query
+ * is held. */
+@media (max-width: 640px) {
+  .kb-convfind-slot:not(:focus-within) .kb-convfind {
+    position: relative;
+  }
+
+  .kb-convfind-slot:not(:focus-within) .kb-convfind__input {
+    flex: 0 0 auto;
+    width: var(--kbcv-hit, 32px);
+    height: var(--kbcv-hit, 32px);
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    color: transparent;
+    caret-color: transparent;
+    cursor: pointer;
+  }
+
+  .kb-convfind-slot:not(:focus-within) .kb-convfind__input::placeholder {
+    color: transparent;
+  }
+
+  .kb-convfind-slot:not(:focus-within) .kb-convfind::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 16px;
+    height: 16px;
+    margin: -8px 0 0 -8px;
+    pointer-events: none;
+    background: var(--kbcv-dim, var(--ink-mute));
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='7' cy='7' r='4.5' fill='none' stroke='black' stroke-width='1.6'/%3E%3Cpath d='M10.5 10.5L14 14' stroke='black' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='7' cy='7' r='4.5' fill='none' stroke='black' stroke-width='1.6'/%3E%3Cpath d='M10.5 10.5L14 14' stroke='black' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+
+  .kb-convfind-slot:not(:focus-within) .kb-convfind:has(.kb-convfind__input:not(:placeholder-shown))::before {
+    background: var(--kbcv-accent, var(--accent));
+  }
+
+  .kb-convfind-slot:not(:focus-within) :is(.kb-convfind__count, .kb-convfind__status, .kb-convfind__panel) {
+    display: none;
+  }
+
+  .kb-convfind-slot:focus-within {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-float);
+    display: flex;
+    align-items: center;
+    padding: 0 var(--pad-2);
+    background: var(--kbcv-bg, var(--bg-panel));
+  }
+}

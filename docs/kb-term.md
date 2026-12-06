@@ -899,16 +899,25 @@ is never part of the answer; the two copy icons show on hover or keyboard focus
 (always, as 44 px targets, on a touch screen).
 
 **How it looks.** The view is the readable twin of the terminal under it: the
-terminal's own font at its size (a phone's pinch-set size included) and the
-terminal theme's colours, light or dark. Your prompts are a tinted band with a `>`;
-Claude's answers start with a dot and are rendered as Markdown (headings, lists,
-tables, code blocks with a Copy button that scroll sideways inside themselves),
-never as HTML; a tool call is one line with a dot coloured by its outcome, and a
-diff result is coloured line by line. Up to 20,000 characters of one answer are
-rendered as Markdown, the rest shows as plain text.
+terminal's own font at its size (a phone's pinch-set size included) and the colours
+the terminal itself is drawn in (a profile palette included), light or dark. Your
+prompts are a tinted band with a `>`; Claude's answers start with a dot in the same
+column as the tool dots and the `>`, and are rendered as Markdown (headings, lists,
+tables whose columns are left aligned unless the Markdown says otherwise, code
+blocks with a Copy icon that scroll sideways inside themselves; a block that does
+not scroll is not a keyboard stop), never as HTML. A tool call is one line with a
+dot coloured by its outcome, its result summary and a **Show full result**
+disclosure under it; a diff result is coloured line by line. Up to 20,000
+characters of one answer are rendered as Markdown, the rest shows as plain text.
+The toolbar is one row: the kind chips are a strip of small pills that scrolls
+sideways, and on a narrow screen Find and Raw scrollback are icons (Find opens over
+the row when tapped or when you press `/`) while **Back to live** stays labelled.
+**Latest** sits in its own row under the list while it is scrolled up, so it never
+covers text.
 
 **Links.** Only what the session itself touched becomes a link. URLs open in a new
-tab. A file the session read or edited shows as a chip that **copies its path**; if
+tab; hovering one shows the real address, and a Markdown link whose label is not
+its address shows the host after the label. A file the session read or edited shows as a chip that **copies its path**; if
 that file is an indexed artifact it is a link to the artifact instead. A commit the
 session made shows as a chip that **copies its hash**. Nothing is scanned for
 artifact titles or ids.

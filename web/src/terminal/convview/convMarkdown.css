@@ -15,6 +15,10 @@
   max-width: 100ch;
 }
 
+.kb-cvmd > :first-child {
+  margin-top: 0;
+}
+
 .kb-cvmd__p {
   margin: 0;
 }
@@ -145,13 +149,26 @@
   letter-spacing: 0.02em;
 }
 
+.kb-cvmd__copywrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+}
+
+.kb-cvmd__copied {
+  color: var(--kbcv-dim);
+}
+
 .kb-cvmd__copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: transparent;
   color: var(--kbcv-dim);
   border: 0;
   border-radius: var(--radius-sm);
   font: inherit;
-  padding: 0.2em 0.5em;
+  padding: 0.25em 0.45em;
   cursor: pointer;
 }
 
@@ -192,18 +209,22 @@
   line-height: 1.4;
 }
 
+/* Header: heavier, tinted and set off by a stronger rule; body rows: a hairline and a zebra tint
+ * on the even rows. Columns are left aligned unless the Markdown alignment row says otherwise
+ * (the renderer sets that as an inline style). */
 .kb-cvmd__th {
-  padding: 0.35em 1.2ch;
+  padding: 0.4em 1.2ch;
   text-align: left;
   font-weight: 700;
   color: var(--kbcv-ansi-4);
-  background: var(--kbcv-tint);
-  border-bottom: 1px solid var(--kbcv-hair);
+  background: var(--kbcv-tint-2);
+  border-bottom: 2px solid var(--kbcv-faint);
   white-space: nowrap;
 }
 
 .kb-cvmd__td {
   padding: 0.3em 1.2ch;
+  text-align: left;
   vertical-align: top;
   border-top: 1px solid var(--kbcv-hair);
   overflow-wrap: normal;
@@ -212,6 +233,10 @@
 
 .kb-cvmd__table tbody tr:first-child .kb-cvmd__td {
   border-top: 0;
+}
+
+.kb-cvmd__table tbody tr:nth-child(even) {
+  background: var(--kbcv-zebra);
 }
 
 .kb-cvmd__capnote {

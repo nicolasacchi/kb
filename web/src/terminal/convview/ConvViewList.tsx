@@ -466,7 +466,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
             {props.loadingOlder ? "Loading..." : "Load earlier"}
           </button>
         ) : null}
-        <p className="kb-convview__note" data-testid="convview-caption">
+        <p className="kb-convview__note kb-convview__caption" data-testid="convview-caption">
           {`Showing the last ${props.visibleCount} of ${props.total} turns`}
           {props.hiddenSubagent > 0 ? ` · ${plural(props.hiddenSubagent, "subagent turn")} not shown` : ""}
         </p>

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 const nodeFs = (globalThis as unknown as { process: { getBuiltinModule(n: string): { readFileSync(p: string, e: "utf8"): string } } }).process.getBuiltinModule("node:fs");
 const dir = decodeURIComponent(new URL("./", import.meta.url).pathname);
 const read = (f: string): string => nodeFs.readFileSync(dir + f, "utf8");
-const CSS = ["convview.css", "convMarkdown.css"].map((f) => [f, read(f)] as const);
+const CSS = ["convview.css", "convMarkdown.css", "convFind.css"].map((f) => [f, read(f)] as const);
 const all = CSS.map(([, s]) => s).join("\n");
 
 describe("convview stylesheets", () => {
@@ -42,5 +42,29 @@ describe("convview stylesheets", () => {
       }
       expect(/\.xterm|kb-term__view/.test(code), f).toBe(false);
     }
+  });
+
+  it("the kind chips are one strip that scrolls sideways, with a narrow-width rule", () => {
+    const css = read("convview.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    const strip = /\.kb-convview__chips\s*\{([^}]*)\}/.exec(css);
+    expect(strip).not.toBeNull();
+    expect(strip![1]).toMatch(/overflow-x:\s*auto/);
+    expect(css).toMatch(/@media \(max-width: \d+px\)/);
+    // The bar never wraps to a second row.
+    expect(/\.kb-convview__bar\s*\{[^}]*flex-wrap:\s*nowrap/.test(css)).toBe(true);
+  });
+
+  it("the Latest pill is in flow (never absolutely positioned over the list)", () => {
+    const css = read("convview.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    const latest = /\.kb-convview__latest\s*\{([^}]*)\}/.exec(css);
+    expect(latest).not.toBeNull();
+    expect(latest![1]).not.toMatch(/position:\s*absolute/);
+    expect(css).toMatch(/\.kb-convview__tail\s*\{[^}]*min-height:\s*var\(--kbcv-latest-clear\)/);
+  });
+
+  it("the three role markers share one column and size", () => {
+    const css = read("convview.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(css).toMatch(/\[data-kb-kind="claude"\]::before\s*\{[^}]*left:\s*var\(--kbcv-dot-left\)[^}]*width:\s*var\(--kbcv-dot\)/);
+    expect(css).toMatch(/\.kb-cvtool__dot\s*\{[^}]*var\(--kbcv-dot-left\)[^}]*width:\s*var\(--kbcv-dot\)/);
   });
 });

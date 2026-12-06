@@ -21,17 +21,22 @@ import {
   createContext,
   memo,
   useContext,
+  useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
+  useState,
   type ComponentPropsWithoutRef,
   type CSSProperties,
   type ElementType,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ConvDiff } from "./ConvDiff";
-import { ConvHighlightContext, ConvMarked, ConvText, copyText, keepFocus, LINK_TOOLTIP, safeHref } from "./ConvText";
+import { ConvHighlightContext, ConvMarked, ConvText, copyTextOk, keepFocus, LinkHost, linkTitle, safeHref } from "./ConvText";
 import { looksLikeDiff } from "./convDiff";
 import type { LinkCtx } from "./convLinks";
 import "./convMarkdown.css";
@@ -172,37 +177,109 @@ function CodeBody({ node }: { node?: HNode }): ReactElement {
   );
 }
 
+/**
+ * CVLOOK2: a block is a keyboard stop only while it really scrolls sideways (it is a Tab stop per
+ * block otherwise, which a long answer multiplies). Measured on mount and whenever the box or the
+ * fonts change; the value is tabIndex only, so a re-measure never moves layout.
+ */
+function useOverflowTab<T extends HTMLElement>(): { ref: RefObject<T | null>; tabIndex: 0 | undefined } {
+  const ref = useRef<T | null>(null);
+  const [over, setOver] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const check = (): void => setOver(el.scrollWidth > el.clientWidth);
+    check();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(check);
+      ro.observe(el);
+    }
+    let live = true;
+    void document.fonts?.ready?.then(() => {
+      if (live) check();
+    });
+    return () => {
+      live = false;
+      ro?.disconnect();
+    };
+  }, []);
+  return { ref, tabIndex: over ? 0 : undefined };
+}
+
+const COPIED_MS = 1500;
+
+function CopyIcon({ done }: { done: boolean }): ReactElement {
+  return done ? (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" className="kb-cvmd__copyicon">
+      <path d="M3 8.5l3.2 3.2L13 4.8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" className="kb-cvmd__copyicon">
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+    </svg>
+  );
+}
+
 function CodePanel({ node, children }: { node?: HNode; children?: ReactNode }): ReactElement {
   const code = textOf(node);
   const lang = String(node?.properties?.dataLang ?? "");
+  const pre = useOverflowTab<HTMLPreElement>();
+  const [copied, setCopied] = useState(false);
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const onCopy = (): void => {
+    void copyTextOk(code).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setCopied(false), COPIED_MS);
+    });
+  };
   return (
     <div className="kb-cvmd__codebox" data-testid="convmd-codebox">
       <div className="kb-cvmd__codehead">
         <span className="kb-cvmd__lang">{lang || "text"}</span>
-        <button
-          type="button"
-          className="kb-cvmd__copy"
-          data-testid="convmd-copy"
-          aria-label="Copy code"
-          title="Copy code"
-          onMouseDown={keepFocus}
-          onClick={() => copyText(code)}
-        >
-          Copy
-        </button>
+        <span className="kb-cvmd__copywrap">
+          <span className="kb-cvmd__copied" role="status" aria-live="polite" data-testid="convmd-copied">
+            {copied ? "Copied" : ""}
+          </span>
+          <button
+            type="button"
+            className="kb-cvmd__copy"
+            data-testid="convmd-copy"
+            aria-label="Copy code"
+            title="Copy code"
+            onMouseDown={keepFocus}
+            onClick={onCopy}
+          >
+            <CopyIcon done={copied} />
+          </button>
+        </span>
       </div>
-      <pre className="kb-cvmd__pre" tabIndex={0}>
+      <pre className="kb-cvmd__pre" ref={pre.ref} tabIndex={pre.tabIndex}>
         {children}
       </pre>
     </div>
   );
 }
 
+function TableWrap({ children }: { children?: ReactNode }): ReactElement {
+  const wrap = useOverflowTab<HTMLDivElement>();
+  return (
+    <div className="kb-cvmd__tablewrap" ref={wrap.ref} tabIndex={wrap.tabIndex}>
+      <table className="kb-cvmd__table">{children}</table>
+    </div>
+  );
+}
+
 type NodeProps<T extends ElementType> = ComponentPropsWithoutRef<T> & { node?: unknown };
 
-function cellStyle(style: CSSProperties | undefined, align: string | undefined): CSSProperties | undefined {
+/** The column's alignment from the Markdown alignment row; an unaligned column is explicitly left, never inherited. */
+function cellStyle(style: CSSProperties | undefined, align: string | undefined): CSSProperties {
   if (style) return style;
-  return align === "left" || align === "right" || align === "center" ? { textAlign: align } : undefined;
+  return align === "right" || align === "center" ? { textAlign: align } : { textAlign: "left" };
 }
 
 function heading(level: 1 | 2 | 3 | 4 | 5 | 6) {
@@ -241,7 +318,7 @@ const COMPONENTS = {
   // Inline code only: a fenced block's code is replaced by `conv-code` above.
   code: ({ children }: NodeProps<"code">) => <code className="kb-cvmd__icode">{children}</code>,
   img: ({ alt }: NodeProps<"img">) => <span className="kb-cvmd__img">{alt ? `[image: ${alt}]` : "[image]"}</span>,
-  a: ({ href, children }: NodeProps<"a">) => {
+  a: ({ href, children, node }: NodeProps<"a">) => {
     const safe = safeHref(href);
     if (!safe) return <span>{children}</span>;
     return (
@@ -250,18 +327,15 @@ const COMPONENTS = {
         href={safe}
         target="_blank"
         rel="noopener noreferrer"
-        title={LINK_TOOLTIP}
+        title={linkTitle(safe)}
         onMouseDown={keepFocus}
       >
         <PlainContext.Provider value>{children}</PlainContext.Provider>
+        <LinkHost href={safe} label={textOf(node as HNode | undefined)} />
       </a>
     );
   },
-  table: ({ children }: NodeProps<"table">) => (
-    <div className="kb-cvmd__tablewrap" tabIndex={0}>
-      <table className="kb-cvmd__table">{children}</table>
-    </div>
-  ),
+  table: ({ children }: NodeProps<"table">) => <TableWrap>{children}</TableWrap>,
   th: ({ children, style, align }: NodeProps<"th">) => (
     <th className="kb-cvmd__th" style={cellStyle(style, align)}>
       {children}
