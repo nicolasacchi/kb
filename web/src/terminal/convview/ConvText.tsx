@@ -27,6 +27,42 @@ export function safeHref(href: string | undefined): string | null {
   return /^https?:\/\//i.test(href) || /^\/(?!\/)/.test(href) ? href : null;
 }
 
+/** The host of an absolute http(s) href, else null (a site-relative link has no host to show). */
+export function hrefHost(href: string): string | null {
+  if (!/^https?:\/\//i.test(href)) return null;
+  try {
+    return new URL(href).host || null;
+  } catch {
+    return null;
+  }
+}
+
+const bare = (s: string): string => s.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "").toLowerCase();
+
+/**
+ * CVLOOK2: where a link really goes, shown when its label does not say so. The host of an
+ * absolute http(s) href, or null when the label already is the URL or its host (or the href has
+ * no host), so text echoed from a web page cannot disguise its target.
+ */
+export function linkHostSuffix(href: string, label: string): string | null {
+  const host = hrefHost(href);
+  if (!host) return null;
+  const l = bare(label);
+  if (l === bare(href) || l === host.toLowerCase()) return null;
+  return host;
+}
+
+/** The dim ` (host)` after a link label; nothing when the label already names the target. */
+export function LinkHost({ href, label }: { href: string; label: string }): ReactElement | null {
+  const host = linkHostSuffix(href, label);
+  return host ? <span className="kb-convview__linkhost">{` (${host})`}</span> : null;
+}
+
+/** An anchor's title: the real href; a session-file link keeps its hint and the tooltip sentence and adds the href. */
+export function linkTitle(href: string, hint?: string): string {
+  return hint ? `${hint} - ${LINK_TOOLTIP} (${href})` : href;
+}
+
 function highlight(
   text: string,
   hl: ConvHighlight,
@@ -109,10 +145,11 @@ export function ConvText({
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            title={seg.hint ? `${seg.hint} - ${LINK_TOOLTIP}` : LINK_TOOLTIP}
+            title={linkTitle(href, seg.hint)}
             onMouseDown={keepFocus}
           >
             {highlight(seg.text, hl, hitKey, key, activeLead)}
+            <LinkHost href={href} label={seg.text} />
           </a>
         );
       })}
@@ -134,9 +171,15 @@ export function ConvMarked({
   return <>{highlight(text, hl, hitKey, hitKey ?? "t", activeLead)}</>;
 }
 
+/** Copy text and say so when the clipboard refuses; resolves true when it was copied. */
+export function copyTextOk(text: string): Promise<boolean> {
+  return tryWriteClipboardText(text).then((ok) => {
+    if (!ok) toast.err("Could not copy to the clipboard");
+    return ok;
+  });
+}
+
 /** Copy text and say so when the clipboard refuses. */
 export function copyText(text: string): void {
-  void tryWriteClipboardText(text).then((ok) => {
-    if (!ok) toast.err("Could not copy to the clipboard");
-  });
+  void copyTextOk(text);
 }

@@ -2,7 +2,7 @@
 
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ConvHighlightContext, ConvText, LINK_TOOLTIP, safeHref } from "./ConvText";
+import { ConvHighlightContext, ConvText, hrefHost, LINK_TOOLTIP, linkHostSuffix, linkTitle, safeHref } from "./ConvText";
 import { EMPTY_CTX } from "./convLinks";
 
 describe("safeHref", () => {
@@ -14,11 +14,18 @@ describe("safeHref", () => {
 });
 
 describe("ConvText", () => {
-  it("renders a url as a real anchor with rel and the link tooltip", () => {
+  it("renders a url as a real anchor with rel, and its title is the real href", () => {
     const html = renderToString(<ConvText text="see https://example.org/x now" ctx={EMPTY_CTX} />);
     expect(html).toContain('href="https://example.org/x"');
     expect(html).toContain('rel="noopener noreferrer"');
-    expect(html).toContain(LINK_TOOLTIP);
+    expect(html).toContain('title="https://example.org/x"');
+    // The label IS the url: nothing to disclose after it.
+    expect(html).not.toContain("kb-convview__linkhost");
+  });
+
+  it("a session-file link keeps its hint and the tooltip sentence and adds the href", () => {
+    expect(linkTitle("/a/kb/x.html", "Doc title")).toBe(`Doc title - ${LINK_TOOLTIP} (/a/kb/x.html)`);
+    expect(linkTitle("https://example.org/p")).toBe("https://example.org/p");
   });
 
   it("escapes text: markup in a transcript is never HTML", () => {
@@ -44,5 +51,21 @@ describe("ConvText", () => {
       </ConvHighlightContext.Provider>,
     );
     expect(html).not.toContain("<mark");
+  });
+});
+
+describe("link destination", () => {
+  it("names the host when the label does not", () => {
+    expect(hrefHost("https://docs.example.org:8080/a?b#c")).toBe("docs.example.org:8080");
+    expect(hrefHost("/site/relative")).toBeNull();
+    expect(linkHostSuffix("https://example.org/path", "docs")).toBe("example.org");
+    expect(linkHostSuffix("https://example.org/path", "Safe-looking bank.com")).toBe("example.org");
+  });
+
+  it("stays quiet when the label already is the url or its host, or the link has no host", () => {
+    expect(linkHostSuffix("https://example.org/path", "https://example.org/path")).toBeNull();
+    expect(linkHostSuffix("https://example.org/path", "example.org/path/")).toBeNull();
+    expect(linkHostSuffix("https://example.org/path", "Example.org")).toBeNull();
+    expect(linkHostSuffix("/a/kb/x.html", "x")).toBeNull();
   });
 });

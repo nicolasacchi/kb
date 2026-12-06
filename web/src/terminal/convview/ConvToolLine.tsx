@@ -99,13 +99,16 @@ export function RawResult({ raw, hitKey, isError }: { raw: string; hitKey: strin
     <div className="kb-convview__rawwrap">
       <button
         type="button"
-        className="kb-convview__btn kb-convview__btn--quiet"
+        className="kb-convview__disc"
         data-testid="convview-show-full"
         aria-expanded={open}
         onMouseDown={keepFocus}
         onClick={() => setOpen((o) => !o)}
       >
-        {open ? "Hide full result" : "Show full result"}
+        <svg className="kb-convview__disc-chev" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+          <path d="M6 3.5L10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <span className="kb-convview__disc-label">{open ? "Hide full result" : "Show full result"}</span>
       </button>
       {capped ? (
         <>
@@ -121,8 +124,9 @@ export function RawResult({ raw, hitKey, isError }: { raw: string; hitKey: strin
 
 export function ConvToolLine({ item, ctx, hitKey }: { item: ToolItem; ctx: LinkCtx; hitKey: string }): ReactElement {
   const status = toolStatus(item);
+  // One unit: the line, its `└ summary` and the disclosure with its panel indented beneath.
   return (
-    <>
+    <div className="kb-cvtool-unit" data-testid="convview-toolunit">
       <span className={`kb-cvtool kb-cvtool--${status}`} data-status={status} data-testid="convview-toolline">
         <span className="kb-cvtool__dot" role="img" aria-label={STATUS_LABEL[status]} />
         <span className="kb-cvtool__name">{item.name}</span>
@@ -140,6 +144,6 @@ export function ConvToolLine({ item, ctx, hitKey }: { item: ToolItem; ctx: LinkC
           {item.result.raw ? <RawResult raw={item.result.raw} hitKey={hitKey} isError={item.result.is_error} /> : null}
         </>
       ) : null}
-    </>
+    </div>
   );
 }
