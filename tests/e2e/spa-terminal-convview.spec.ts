@@ -78,6 +78,16 @@ const RICH_ANSWER = [
   "| :--- | :---: | ---: |",
   "| retry.ts | reset on success | done |",
   "| retry.test.ts | new case | todo |",
+  "",
+  // CVLOOK2: a table with NO alignment row (its columns must read left aligned) and a link whose
+  // label is not its host.
+  "| step | notes |",
+  "| - | - |",
+  "| reset | the counter returns to zero |",
+  "| cap | never above thirty seconds |",
+  "| test | covers the first retry after a success |",
+  "",
+  "See [the retry docs](https://example.org/path) for the backoff rules.",
 ].join("\n");
 
 const DIFF = [
@@ -441,7 +451,74 @@ test.describe("CVVIEW desktop 1280x720", () => {
     await expect(view.locator("h2.kb-cvmd__h")).toHaveText("Plan");
     await expect(view.locator("ul.kb-cvmd__list li")).toHaveCount(3);
     await expect(view.locator('[data-testid="convmd-codebox"] .kb-cvmd__lang')).toHaveText("ts");
-    await expect(view.locator(".kb-cvmd__table th")).toHaveCount(3);
+    await expect(view.locator(".kb-cvmd__table").first().locator("th")).toHaveCount(3);
+    await expect(view.locator(".kb-cvmd__table")).toHaveCount(2);
+    // Tables: an unaligned column is left aligned, an aligned one keeps its alignment; the header is
+    // set off and the even body rows carry the zebra tint.
+    const aligns = await view.evaluate((root) => {
+      const tables = root.querySelectorAll(".kb-cvmd__table");
+      const cell = (t: Element, sel: string) => getComputedStyle(t.querySelector(sel)!).textAlign;
+      const rowBg = (t: Element, n: number) => getComputedStyle(t.querySelectorAll("tbody tr")[n]).backgroundColor;
+      return {
+        alignedMid: getComputedStyle(tables[0].querySelectorAll("th")[1]).textAlign,
+        alignedRight: getComputedStyle(tables[0].querySelectorAll("th")[2]).textAlign,
+        plainHead: cell(tables[1], "th"),
+        plainCell: cell(tables[1], "td"),
+        plainCell2: getComputedStyle(tables[1].querySelectorAll("td")[3]).textAlign,
+        headRule: getComputedStyle(tables[1].querySelector("th")!).borderBottomWidth,
+        odd: rowBg(tables[1], 0),
+        even: rowBg(tables[1], 1),
+      };
+    });
+    expect(aligns.alignedMid).toBe("center");
+    expect(aligns.alignedRight).toBe("right");
+    expect(aligns.plainHead).toBe("left");
+    expect(aligns.plainCell).toBe("left");
+    expect(aligns.plainCell2).toBe("left");
+    expect(aligns.headRule).toBe("2px");
+    expect(aligns.even).not.toBe(aligns.odd);
+    // A link says where it goes: the title is the real href and the host follows a label that is not it.
+    const link = view.locator('a[href="https://example.org/path"]');
+    await expect(link).toHaveAttribute("title", "https://example.org/path");
+    await expect(link).toHaveText("the retry docs (example.org)");
+    // Only a block that really scrolls sideways is a keyboard stop.
+    const stops = await view.evaluate((root) =>
+      [...root.querySelectorAll<HTMLElement>(".kb-cvmd__pre, .kb-cvmd__tablewrap")].map((e) => ({ over: e.scrollWidth > e.clientWidth, tab: e.getAttribute("tabindex") })),
+    );
+    expect(stops.length).toBe(3);
+    for (const x of stops) expect(x.tab).toBe(x.over ? "0" : null);
+    // The role markers share one column: the assistant dot, the tool dot and the operator's ">".
+    const cols = await view.evaluate((root) => {
+      const ch = (el: Element): number => {
+        const m = document.createElement("span");
+        m.style.cssText = "position:absolute;visibility:hidden;width:1ch;height:1px";
+        el.appendChild(m);
+        const w = m.getBoundingClientRect().width;
+        m.remove();
+        return w;
+      };
+      const mine = root.querySelector('.kb-convview__item[data-kb-kind="mine"]')!;
+      const claude = root.querySelector('.kb-convview__item[data-kb-kind="claude"]')!;
+      const before = getComputedStyle(claude, "::before");
+      const tool = root.querySelector(".kb-cvtool__dot")!.getBoundingClientRect();
+      const toolPx = parseFloat(getComputedStyle(root.querySelector(".kb-cvtool__dot")!).width);
+      return {
+        mine: mine.getBoundingClientRect().left + ch(mine) / 2,
+        claude: claude.getBoundingClientRect().left + parseFloat(before.left) + parseFloat(before.width) / 2,
+        tool: tool.left + tool.width / 2,
+        claudeDot: parseFloat(before.width),
+        toolDot: toolPx,
+      };
+    });
+    expect(Math.abs(cols.claude - cols.tool)).toBeLessThanOrEqual(1);
+    expect(Math.abs(cols.mine - cols.tool)).toBeLessThanOrEqual(1);
+    expect(Math.abs(cols.claudeDot - cols.toolDot)).toBeLessThanOrEqual(0.5);
+    // The view wears the xterm's own theme.
+    const theme = await page.evaluate(() => {
+      const t = (document.querySelector("[data-kb-term]") as unknown as { __kbTerm: { options: { theme: { background: string } } } }).__kbTerm;
+      return { xterm: t.options.theme.background, view: (document.querySelector("[data-kb-convview]") as HTMLElement).style.getPropertyValue("--kbcv-bg") };
+    });
+    expect(theme.view).toBe(theme.xterm);
     // Code scrolls inside its own box; the list itself never scrolls sideways.
     expect(await view.locator(".kb-cvmd__pre").first().evaluate((e) => getComputedStyle(e).overflowX)).toBe("auto");
     expect(await page.locator(SCROLL).evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
@@ -455,6 +532,17 @@ test.describe("CVVIEW desktop 1280x720", () => {
     await expect(view.locator(".kb-cvdiff__l--add").first()).toBeVisible();
     // No #n ordinals in the flow.
     expect(await view.evaluate((e) => /#\d/.test((e as HTMLElement).innerText))).toBe(false);
+    // Latest sits in its own row under the list: scrolled up, it covers no text.
+    await page.locator(SCROLL).evaluate((e) => {
+      e.scrollTop = 0;
+    });
+    await expect(page.locator('[data-testid="convview-latest"]')).toBeVisible();
+    const gap = await page.evaluate(() => {
+      const l = document.querySelector('[data-testid="convview-latest"]')!.getBoundingClientRect();
+      const sc = document.querySelector('[data-testid="convview-scroll"]')!.getBoundingClientRect();
+      return { latestTop: l.top, scrollBottom: sc.bottom };
+    });
+    expect(gap.latestTop).toBeGreaterThanOrEqual(gap.scrollBottom - 0.5);
     // Copy shows on hover and is reachable by keyboard.
     const turnEl = view.locator('[data-testid="convview-turn"]').first();
     const head = turnEl.locator(".kb-convview__turnhead");
@@ -564,7 +652,42 @@ test.describe("CVLOOK phone 390x844", () => {
     expect(await pre.evaluate((e) => getComputedStyle(e).touchAction)).toBe("pan-x pan-y");
     expect(await page.locator(".kb-cvmd__tablewrap").first().evaluate((e) => getComputedStyle(e).overflowX)).toBe("auto");
 
+    // CVLOOK2: one compact toolbar row. Chips scroll sideways, Find and Raw scrollback are icons,
+    // Back to live is a visible labelled button; every control sits in the same band.
+    const bar = await page.evaluate(() => {
+      const r = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
+      const bar = r('[data-testid="convview-bar"]');
+      const parts = ['[data-testid="convview-kind-claude"]', '[data-testid="convview-find-input"]', '[data-testid="convview-raw-scrollback"]', '[data-testid="convview-back"]'].map((s) => {
+        const b = r(s);
+        return { sel: s, mid: b.top + b.height / 2, w: b.width, h: b.height, right: b.right };
+      });
+      const chips = document.querySelector(".kb-convview__chips") as HTMLElement;
+      return { height: bar.height, mid: bar.top + bar.height / 2, parts, chipsScroll: chips.scrollWidth > chips.clientWidth, chipsOverflowX: getComputedStyle(chips).overflowX };
+    });
+    expect(bar.height).toBeLessThanOrEqual(56);
+    for (const p of bar.parts) expect(Math.abs(p.mid - bar.mid), p.sel).toBeLessThanOrEqual(4);
+    expect(bar.chipsOverflowX).toBe("auto");
+    const find = bar.parts[1];
+    expect(find.w).toBeGreaterThanOrEqual(43.5);
+    expect(find.h).toBeGreaterThanOrEqual(43.5);
+    const back = bar.parts[3];
+    expect(back.right).toBeLessThanOrEqual(390);
+    await expect(page.locator('[data-testid="convview-back"]')).toBeVisible();
+    await expect(page.locator('[data-testid="convview-raw-scrollback"]')).toHaveAttribute("aria-label", "Raw scrollback");
+    // Both blocks that scroll sideways are keyboard stops here.
+    expect(await page.locator(".kb-cvmd__pre").first().getAttribute("tabindex")).toBe("0");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+
     await expect(page.locator("[data-kb-convview]")).toHaveScreenshot("convview-phone-390x844.png", {
+      maxDiffPixelRatio: 0.02,
+      mask: [page.locator('[data-testid="convview-footer"]'), page.locator('[data-testid="convview-banner"]')],
+    });
+
+    // The same view scrolled to the tool lines and the diff, with Latest showing.
+    await page.locator('[data-testid="convview-toolunit"]').first().evaluate((e) => e.scrollIntoView({ block: "start" }));
+    await page.waitForTimeout(400);
+    await expect(page.locator('[data-testid="convview-latest"]')).toBeVisible();
+    await expect(page.locator("[data-kb-convview]")).toHaveScreenshot("convview-phone-390x844-tools.png", {
       maxDiffPixelRatio: 0.02,
       mask: [page.locator('[data-testid="convview-footer"]'), page.locator('[data-testid="convview-banner"]')],
     });

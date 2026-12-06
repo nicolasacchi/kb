@@ -84,3 +84,25 @@ describe("ConvToolLine", () => {
     expect(c.querySelector(".kb-cvdiff__l")).toBeNull();
   });
 });
+
+describe("the disclosure", () => {
+  it("is one unit with the tool line and its summary, and toggles aria-expanded and its label", () => {
+    const c = line(call());
+    const unit = c.querySelector('[data-testid="convview-toolunit"]')!;
+    const btn = unit.querySelector<HTMLElement>('[data-testid="convview-show-full"]')!;
+    expect(unit.querySelector('[data-testid="convview-toolline"]')).not.toBeNull();
+    expect(unit.querySelector(".kb-cvtool__result")?.textContent).toBe("3 files");
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
+    expect(btn.textContent).toBe("Show full result");
+    expect(btn.querySelector("svg.kb-convview__disc-chev")).not.toBeNull();
+    fireEvent.click(btn);
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+    expect(btn.textContent).toBe("Hide full result");
+    // The panel sits in the same wrapper, under the disclosure.
+    const panel = unit.querySelector('[data-testid="convview-raw"]')!;
+    expect(panel.closest(".kb-convview__rawwrap")).toBe(btn.closest(".kb-convview__rawwrap"));
+    fireEvent.click(btn);
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
+    expect(unit.querySelector('[data-testid="convview-raw"]')).toBeNull();
+  });
+});

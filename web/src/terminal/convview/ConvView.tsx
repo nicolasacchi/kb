@@ -108,7 +108,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
 
   // CVLOOK: the view wears the terminal's colours and its font size (the xterm underneath).
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const themeVars = useConvTheme();
+  const themeVars = useConvTheme(rootRef);
   const [fontPx, setFontPx] = useState<number | null>(null);
   useLayoutEffect(() => {
     setFontPx(readTermFontPx(rootRef.current));
@@ -279,13 +279,18 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
           </div>
           <button
             type="button"
-            className="kb-convview__btn"
+            className="kb-convview__btn kb-convview__btn--raw"
             data-testid="convview-raw-scrollback"
+            aria-label="Raw scrollback"
             title="Close the view and scroll the terminal's own history"
             onMouseDown={keepFocus}
             onClick={props.onRawScrollback}
           >
-            Raw scrollback
+            <svg className="kb-convview__ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+              <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+              <path d="M5 6l2 2-2 2M8.5 10.5H11" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span className="kb-convview__lbl">Raw scrollback</span>
           </button>
           <button
             type="button"
@@ -346,21 +351,29 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
           onPlace={onPlace}
           onAtEnd={setAtEnd}
         />
-        {!atEnd ? (
-          <button
-            type="button"
-            className="kb-convview__btn kb-convview__latest"
-            data-testid="convview-latest"
-            onMouseDown={keepFocus}
-            onClick={() => listRef.current?.scrollToEnd()}
-          >
-            Latest
-          </button>
-        ) : (
-          <p className="kb-convview__hint" data-testid="convview-hint" aria-hidden="true">
-            keep scrolling to return to live
-          </p>
-        )}
+        {/* CVLOOK2: one in-flow row under the list, the same height in both states: the Latest pill
+            while the list is not at its end, the return hint at its end. It never overlays the
+            scroller, so it cannot cover a row (the row IS the reserved clearance). */}
+        <div className="kb-convview__tail" data-testid="convview-tail">
+          {!atEnd ? (
+            <button
+              type="button"
+              className="kb-convview__latest"
+              data-testid="convview-latest"
+              onMouseDown={keepFocus}
+              onClick={() => listRef.current?.scrollToEnd()}
+            >
+              <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+                <path d="M3.5 6L8 10.5 12.5 6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              Latest
+            </button>
+          ) : (
+            <p className="kb-convview__hint kb-convview__caption" data-testid="convview-hint" aria-hidden="true">
+              keep scrolling to return to live
+            </p>
+          )}
+        </div>
         <p
           className={`kb-convview__footer${kind === "stale" ? " kb-convview__footer--stale" : ""}`}
           data-testid="convview-footer"

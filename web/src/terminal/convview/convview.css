@@ -33,12 +33,23 @@
   --kbcv-ansi-14: var(--info);
   --kbcv-ansi-15: var(--ink);
   --kbcv-font-size: var(--fs-sm);
-  --kbcv-dim: color-mix(in srgb, var(--kbcv-fg) 66%, var(--kbcv-bg));
+  --kbcv-dim: color-mix(in srgb, var(--kbcv-fg) 72%, var(--kbcv-bg));
   --kbcv-faint: color-mix(in srgb, var(--kbcv-fg) 42%, var(--kbcv-bg));
   --kbcv-tint: color-mix(in srgb, var(--kbcv-fg) 7%, var(--kbcv-bg));
   --kbcv-band: color-mix(in srgb, var(--kbcv-accent) 13%, var(--kbcv-bg));
   --kbcv-hair: color-mix(in srgb, var(--kbcv-fg) 16%, var(--kbcv-bg));
   --kbcv-gutter: 2.4ch;
+  /* CVLOOK2: ONE role marker size and column. The assistant dot, the tool dots and the operator's
+   * ">" all centre on 0.5ch from the item's left edge; the dots centre on the first line box
+   * (line-height 1.5, so 0.75em; Markdown's own 1.55 overrides it below). */
+  --kbcv-dot: 0.62em;
+  --kbcv-dot-left: calc(0.5ch - var(--kbcv-dot) / 2);
+  --kbcv-dot-top: calc(0.75em - var(--kbcv-dot) / 2);
+  --kbcv-tint-2: color-mix(in srgb, var(--kbcv-fg) 10%, var(--kbcv-bg));
+  --kbcv-zebra: color-mix(in srgb, var(--kbcv-fg) 4%, var(--kbcv-bg));
+  /* The row under the list: the Latest pill or the return hint. It is the clearance the pill needs. */
+  --kbcv-latest-clear: 2.25rem;
+  --kbcv-hit: 32px;
   position: absolute;
   top: 0;
   left: 0;
@@ -78,7 +89,7 @@
 
 .kb-convview__bar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--pad-2);
   padding: var(--pad-1) var(--pad-2);
@@ -89,14 +100,26 @@
   line-height: var(--lh-tight);
 }
 
+/* CVLOOK2: the kind chips are one quiet strip of small pills that scrolls sideways instead of wrapping. */
 .kb-convview__chips {
   display: flex;
+  align-items: center;
   gap: var(--pad-1);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.kb-convview__chips::-webkit-scrollbar {
+  display: none;
 }
 
 .kb-convview__findslot {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 8ch;
   align-items: center;
   gap: var(--pad-1);
   min-width: 0;
@@ -141,10 +164,39 @@
   color: var(--kbcv-dim);
 }
 
+.kb-convview__chip--kind {
+  position: relative;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  border-radius: 999px;
+  padding: 0.1em 0.7em;
+}
+
+/* The pill is small; its tap area is not (the strip is 44 px tall on a coarse pointer). */
+.kb-convview__chip--kind::after {
+  content: "";
+  position: absolute;
+  inset: -8px -2px;
+}
+
 .kb-convview__chip--kind[aria-pressed="true"] {
-  border-color: var(--kbcv-accent);
+  border-color: var(--kbcv-faint);
   color: var(--kbcv-fg);
   background: var(--kbcv-tint);
+}
+
+.kb-convview__ico {
+  display: none;
+}
+
+.kb-convview__btn--raw {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.kb-convview__btn--primary {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .kb-convview__count {
@@ -274,14 +326,23 @@
   color: var(--kbcv-accent);
 }
 
-/* Claude's answer starts with a filled dot (Claude Code's own marker). */
+/* Claude's answer starts with a filled dot: the size of the tool dots, in the same column as them
+ * and the ">" glyph, centred on the first line. */
 .kb-convview__item[data-kb-kind="claude"]::before {
-  content: "\25CF";
+  content: "";
   position: absolute;
-  left: 0.3ch;
-  font-size: 0.7em;
-  line-height: 2.1;
-  color: var(--kbcv-accent);
+  left: var(--kbcv-dot-left);
+  top: var(--kbcv-dot-top);
+  width: var(--kbcv-dot);
+  height: var(--kbcv-dot);
+  border-radius: 50%;
+  background: var(--kbcv-accent);
+}
+
+/* Markdown sets its own line-height (1.55) and its first block has no top margin, so the
+ * first line box starts at the item's top for a paragraph and a heading alike. */
+.kb-convview__item--md[data-kb-kind="claude"]::before {
+  top: calc(0.775em - var(--kbcv-dot) / 2);
 }
 
 /* Copy actions: hover or keyboard focus on a pointer device (never display:none, so Tab
@@ -385,6 +446,11 @@
 }
 
 /* A tool call is one line: outcome dot, bold name, dim headline. */
+.kb-cvtool-unit {
+  display: block;
+  min-width: 0;
+}
+
 .kb-cvtool {
   position: relative;
   display: block;
@@ -393,10 +459,10 @@
 
 .kb-cvtool__dot {
   position: absolute;
-  left: calc(var(--kbcv-gutter) * -1 + 0.4ch);
-  top: 0.55em;
-  width: 0.62em;
-  height: 0.62em;
+  left: calc(var(--kbcv-gutter) * -1 + var(--kbcv-dot-left));
+  top: var(--kbcv-dot-top);
+  width: var(--kbcv-dot);
+  height: var(--kbcv-dot);
   border-radius: 50%;
   background: var(--kbcv-faint);
 }
@@ -523,8 +589,57 @@
   font-weight: 700;
 }
 
+/* CVLOOK2: the disclosure belongs to the tool line above it: indented under the "└ summary" it
+ * extends, a chevron plus a dim label, the panel beneath in the same column. */
 .kb-convview__rawwrap {
-  margin-top: 0.2em;
+  margin: 0;
+  padding-left: 2.2ch;
+}
+
+.kb-convview__disc {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  padding: 0.1em 0;
+  background: none;
+  border: 0;
+  color: var(--kbcv-dim);
+  font-family: var(--font-sans, inherit);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  cursor: pointer;
+}
+
+/* 44 px tap area around a 20 px line. */
+.kb-convview__disc::after {
+  content: "";
+  position: absolute;
+  inset: -12px -8px;
+}
+
+.kb-convview__disc:hover {
+  color: var(--kbcv-fg);
+}
+
+.kb-convview__disc:focus-visible {
+  outline: 2px solid var(--kbcv-accent);
+  outline-offset: 2px;
+}
+
+.kb-convview__disc-chev {
+  flex: 0 0 auto;
+  transition: transform 120ms ease-out;
+}
+
+.kb-convview__disc[aria-expanded="true"] .kb-convview__disc-chev {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-convview__disc-chev {
+    transition: none;
+  }
 }
 
 .kb-convview__link {
@@ -553,20 +668,66 @@
   outline: 2px solid var(--kbcv-ansi-3);
 }
 
-.kb-convview__latest {
-  position: absolute;
-  right: var(--pad-3);
-  bottom: calc(var(--pad-4) * 2);
+.kb-convview__tail {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--kbcv-latest-clear);
+  padding: 0 var(--pad-2);
 }
 
-.kb-convview__hint {
+/* The terminal's own "Jump to latest" look (card, rule, xs text), as a slim pill. */
+.kb-convview__latest {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  border-radius: 999px;
+  font-family: var(--font-sans, inherit);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  padding: 0.25em 0.9em;
+  cursor: pointer;
+}
+
+.kb-convview__latest::after {
+  content: "";
+  position: absolute;
+  inset: -8px -6px;
+}
+
+.kb-convview__latest:hover {
+  border-color: var(--accent);
+}
+
+.kb-convview__latest:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* One caption style: the "Showing the last N of M turns" note and the return hint. */
+.kb-convview__caption {
   margin: 0;
-  padding: 0 var(--pad-2);
   font-family: var(--font-sans, inherit);
   font-size: var(--fs-xs);
   color: var(--kbcv-dim);
+}
+
+.kb-convview__hint {
   text-align: center;
-  flex: 0 0 auto;
+}
+
+/* Where a link goes, after a label that does not say so. inline-block so the parent's underline
+ * does not run under it; pre keeps its leading space. */
+.kb-convview__linkhost {
+  display: inline-block;
+  white-space: pre;
+  color: var(--kbcv-dim);
+  text-decoration: none;
 }
 
 .kb-convview__footer {
@@ -617,4 +778,58 @@
 .kb-convview-menuitem__hint {
   font-size: var(--fs-xs);
   color: var(--ink-mute);
+}
+
+/* CVLOOK2: a phone (or any narrow window) gets ONE compact toolbar row: the pill strip scrolls,
+ * Find and Raw scrollback are icons, and Back to live stays a labelled button. */
+@media (hover: none), (pointer: coarse) {
+  .kb-convview {
+    --kbcv-hit: 44px;
+  }
+
+  .kb-convview__chip--kind {
+    min-height: 0;
+  }
+
+  .kb-convview__chips {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 640px) {
+  .kb-convview__bar {
+    gap: var(--pad-1);
+    padding: 2px var(--pad-2);
+  }
+
+  .kb-convview__chips {
+    flex: 1 1 0;
+  }
+
+  .kb-convview__findslot {
+    flex: 0 0 auto;
+  }
+
+  .kb-convview__btn--raw {
+    min-width: var(--kbcv-hit);
+    min-height: var(--kbcv-hit);
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-color: transparent;
+  }
+
+  .kb-convview__btn--raw .kb-convview__ico {
+    display: block;
+  }
+
+  .kb-convview__btn--raw .kb-convview__lbl {
+    display: none;
+  }
+
+  .kb-convview__btn--primary {
+    min-height: var(--kbcv-hit);
+    padding-inline: var(--pad-2);
+  }
 }

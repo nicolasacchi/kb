@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type { ReactElement } from "react";
 import type { SessionFileOut } from "../../api/generated/SessionFileOut";
-import { ConvHighlightContext, LINK_TOOLTIP, type ConvHighlight } from "./ConvText";
+import { ConvHighlightContext, type ConvHighlight } from "./ConvText";
 import { __convMarkdownParses, __resetConvMarkdownCache, ConvMarkdown, MD_CAP_CHARS, splitForCap } from "./ConvMarkdown";
 import { EMPTY_CTX, type LinkCtx } from "./convLinks";
 
@@ -71,6 +71,43 @@ describe("ConvMarkdown constructs", () => {
     expect(box.querySelector('[data-testid="convmd-copy"]')).not.toBeNull();
   });
 
+  it("the Copy control is an icon button with a label that confirms with a brief Copied state", async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const { container } = render(md("```sh\necho one\n```"));
+    const btn = container.querySelector<HTMLElement>('[data-testid="convmd-copy"]')!;
+    expect(btn.getAttribute("aria-label")).toBe("Copy code");
+    expect(btn.textContent).toBe("");
+    expect(btn.querySelector("svg")).not.toBeNull();
+    const status = container.querySelector('[data-testid="convmd-copied"]')!;
+    expect(status.getAttribute("role")).toBe("status");
+    expect(status.textContent).toBe("");
+    await act(async () => {
+      fireEvent.click(btn);
+      for (let i = 0; i < 12; i += 1) await Promise.resolve();
+    });
+    expect(status.textContent).toBe("Copied");
+    await act(async () => {
+      vi.advanceTimersByTime(1600);
+    });
+    expect(status.textContent).toBe("");
+    vi.useRealTimers();
+  });
+
+  it("a refused clipboard shows no Copied", async () => {
+    const writeText = vi.fn(async () => {
+      throw new Error("denied");
+    });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const { container } = render(md("```sh\necho one\n```"));
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-testid="convmd-copy"]')!);
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(container.querySelector('[data-testid="convmd-copied"]')?.textContent).toBe("");
+  });
+
   it("the fenced block's Copy button copies the raw code", async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
@@ -89,6 +126,15 @@ describe("ConvMarkdown constructs", () => {
     expect(wrap.querySelectorAll("td").length).toBe(4);
     const right = wrap.querySelectorAll<HTMLElement>("th")[1];
     expect(right.style.textAlign).toBe("right");
+  });
+
+  it("an unaligned column is explicitly left aligned; an aligned one keeps its alignment", () => {
+    const plain = render(md("| a | b |\n| - | - |\n| 1 | 2 |"));
+    for (const c of plain.container.querySelectorAll<HTMLElement>("th, td")) expect(c.style.textAlign).toBe("left");
+    plain.unmount();
+    const mixed = render(md("| a | b | c |\n| - | :-: | --: |\n| 1 | 2 | 3 |"));
+    const cells = [...mixed.container.querySelectorAll<HTMLElement>("td")].map((c) => c.style.textAlign);
+    expect(cells).toEqual(["left", "center", "right"]);
   });
 
   it("colours a diff fence with +/-/@@ lines", () => {
@@ -137,15 +183,39 @@ describe("ConvMarkdown safety", () => {
 });
 
 describe("ConvMarkdown links", () => {
-  it("keeps the anchor rules: safe href, rel, tooltip; an unsafe href is plain text", () => {
+  it("keeps the anchor rules: safe href, rel, the real href as title; an unsafe href is plain text", () => {
     const { container } = render(md("see [the docs](https://example.org/d) and [bad](javascript:alert(1))"));
     const a = container.querySelector("a")!;
     expect(a.getAttribute("href")).toBe("https://example.org/d");
     expect(a.getAttribute("rel")).toBe("noopener noreferrer");
-    expect(a.getAttribute("title")).toBe(LINK_TOOLTIP);
-    expect(a.textContent).toBe("the docs");
+    expect(a.getAttribute("title")).toBe("https://example.org/d");
     expect(container.querySelectorAll("a").length).toBe(1);
     expect(container.textContent).toContain("bad");
+    expect(container.textContent).not.toContain("javascript");
+  });
+
+  it("shows the host after a label that is not the url, and nothing when it is", () => {
+    const { container } = render(md("[docs](https://example.org/path) and https://other.example/x and [https://third.example/y](https://third.example/y)"));
+    const anchors = container.querySelectorAll("a");
+    expect(anchors.length).toBe(3);
+    expect(anchors[0].textContent).toBe("docs (example.org)");
+    expect(anchors[0].querySelector(".kb-convview__linkhost")?.textContent).toBe(" (example.org)");
+    expect(anchors[1].querySelector(".kb-convview__linkhost")).toBeNull();
+    expect(anchors[2].querySelector(".kb-convview__linkhost")).toBeNull();
+  });
+
+  it("a label that names another site cannot hide the real target", () => {
+    const { container } = render(md("[bank.example.com](https://evil.example/login)"));
+    const a = container.querySelector("a")!;
+    expect(a.getAttribute("title")).toBe("https://evil.example/login");
+    expect(a.querySelector(".kb-convview__linkhost")?.textContent).toBe(" (evil.example)");
+  });
+
+  it("the host suffix is not a find leaf: marks and the lead mark are unchanged", () => {
+    const { container } = render(md("[docs example](https://example.org/path)", { query: "example", activeKey: KEY }));
+    const marks = container.querySelectorAll("a mark");
+    expect(marks.length).toBe(1);
+    expect(container.querySelectorAll('mark[data-active="true"]').length).toBe(1);
   });
 
   it("an autolinked url is an anchor, and a link label is never linkified again", () => {
@@ -225,5 +295,74 @@ describe("ConvMarkdown performance", () => {
   it("a short answer has no cap note", () => {
     const { container } = render(md("short"));
     expect(container.querySelector('[data-testid="convmd-capnote"]')).toBeNull();
+  });
+});
+
+describe("ConvMarkdown keyboard stops", () => {
+  const observers: Array<() => void> = [];
+  let overflowing = false;
+
+  beforeEach(() => {
+    overflowing = false;
+    observers.length = 0;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: () => void) {
+          observers.push(cb);
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
+    );
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", { configurable: true, get: () => (overflowing ? 900 : 100) });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 300 });
+  });
+
+  afterEach(() => {
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+  });
+
+  const TEXT = "```sh\necho one\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |";
+
+  it("a block that does not overflow is no Tab stop", () => {
+    const { container } = render(md(TEXT));
+    expect(container.querySelector(".kb-cvmd__pre")?.hasAttribute("tabindex")).toBe(false);
+    expect(container.querySelector(".kb-cvmd__tablewrap")?.hasAttribute("tabindex")).toBe(false);
+  });
+
+  it("a block that overflows sideways is a Tab stop, and it follows a later resize", () => {
+    const { container } = render(md(TEXT));
+    overflowing = true;
+    act(() => observers.forEach((cb) => cb()));
+    expect(container.querySelector(".kb-cvmd__pre")?.getAttribute("tabindex")).toBe("0");
+    expect(container.querySelector(".kb-cvmd__tablewrap")?.getAttribute("tabindex")).toBe("0");
+    overflowing = false;
+    act(() => observers.forEach((cb) => cb()));
+    expect(container.querySelector(".kb-cvmd__pre")?.hasAttribute("tabindex")).toBe(false);
+  });
+
+  it("a block that overflows at mount is a Tab stop at once", () => {
+    overflowing = true;
+    const { container } = render(md(TEXT));
+    expect(container.querySelector(".kb-cvmd__pre")?.getAttribute("tabindex")).toBe("0");
+  });
+
+  it("keys from a focused scrolling block reach the view root (Escape closes, / engages find)", () => {
+    overflowing = true;
+    const seen: string[] = [];
+    const { container } = render(
+      <div data-kb-convview="" onKeyDown={(e) => seen.push(e.key)}>
+        {md(TEXT)}
+      </div>,
+    );
+    const pre = container.querySelector<HTMLElement>(".kb-cvmd__pre")!;
+    pre.focus();
+    expect(document.activeElement).toBe(pre);
+    fireEvent.keyDown(pre, { key: "/" });
+    fireEvent.keyDown(pre, { key: "Escape" });
+    expect(seen).toEqual(["/", "Escape"]);
+    expect((pre as HTMLElement).tagName).toBe("PRE");
   });
 });
