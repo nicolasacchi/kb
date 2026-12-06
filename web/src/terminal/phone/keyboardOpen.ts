@@ -40,7 +40,7 @@ export function sampleKeyboardBaseline(w: Window = window): void {
 function editableFocused(w: Window): boolean {
   const el = w.document.activeElement;
   if (!(el instanceof HTMLElement)) return false;
-  return el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable;
+  return el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable === true;
 }
 
 export function keyboardOpen(w: Window = window): boolean {

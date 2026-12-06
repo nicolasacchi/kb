@@ -166,6 +166,7 @@ async function diag(page: Page, label: string): Promise<void> {
       rows,
       cell: screen && rows ? screen.height / rows : null,
       conv: !!document.querySelector(sel.conv),
+      convH: document.querySelector(sel.conv)?.getBoundingClientRect().height ?? null,
       toasts: [...document.querySelectorAll("[role=status],[role=alert],.toast")].map((e) => e.textContent),
     };
   }, { vp: VP, conv: CONV, watch: WATCH });
@@ -208,9 +209,8 @@ test.describe("CVTYPE phone 390x844", () => {
     await page.locator(PROXY).focus();
     await diag(page, "keyboard-down");
     // 480 = a tall phone (about 790 px of browser viewport) minus a ~300 px soft keyboard. Measured on CI
-    // at 390x844: header above the watch 153 px, dock 105 px with the keyboard up, 40 rows of 16 px, a
-    // one-line prompt box floor of 7 rows = 112 px. At 480 the watch is ~222 px, so ~110 px is left for the
-    // view: below the normal 120 px minimum (which would close it) and above the reduced 72 px one.
+    // at 390x844: header above the watch 153 px, dock 105 px with the keyboard up (153 px down), 40 rows of
+    // 16 px. At 480 the watch is 222 px; the view gets what the prompt box strip leaves.
     await keyboard(page, 480);
     await page.waitForTimeout(500);
     await diag(page, "keyboard-480");
@@ -231,12 +231,13 @@ test.describe("CVTYPE phone 390x844", () => {
     await page.waitForTimeout(300);
     await expect(page.locator(CONV)).toBeVisible();
     expect(Math.abs((await sc.evaluate((e) => e.scrollTop)) - before)).toBeLessThanOrEqual(2);
-    // The view never covers the typing row: it ends above the screen's last rows.
+    // The view never covers the prompt box: it ends above its top rule. The synthetic box is 5 rows (rule,
+    // typed line, rule, two status rows); the strip is the 6-row minimum.
     const clear = await page.evaluate((sel) => {
       const c = document.querySelector(sel.conv)!.getBoundingClientRect();
       const s = document.querySelector(".xterm-screen")!.getBoundingClientRect();
       const rows = Number(document.querySelector(sel.vp)!.getAttribute("data-kb-term-rows"));
-      return s.bottom - 7 * (s.height / rows) - c.bottom;
+      return s.bottom - 5 * (s.height / rows) - c.bottom;
     }, { vp: VP, conv: CONV });
     expect(clear).toBeGreaterThanOrEqual(-2);
 
