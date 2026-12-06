@@ -31,6 +31,7 @@ import { DEFAULT_VARIANT, inputDebugEnabled, readVariant, writeVariant, type Pro
 import { createFollowGate } from "./cursorFollow";
 import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { DirectInputContext, type DirectInput } from "./directInput";
+import { isSubmit } from "./convSend";
 import { createDirectLine } from "./directLine";
 import { createStickyMods } from "./stickyMods";
 import { usePhoneDirectPref } from "./phoneDirectPref";
@@ -162,16 +163,19 @@ function setAttr(el: HTMLElement, name: string, value: string | number | undefin
 }
 
 /**
- * CVPHONE: the dock's REST sends (composer, key bar over REST) report through its `onTyped`; a send closes
- * the Conversation view. The dock is built by the panel, so the seam is the element's own `onTyped` prop.
+ * CVTYPE: the dock reports through its `onTyped(submit?)`. It fires on typing, quick replies, Fit to phone and
+ * real sends alike, so only the call sites that SUBMIT a line (composer Send with Enter, a REST Enter, a choice
+ * pick) pass `true`; the Conversation view stays open for everything else. The dock is built by the panel, so
+ * the seam is the element's own `onTyped` prop.
  */
 function withConvClose(node: ReactNode, close: (why: PhoneConvCloseWhy) => void): ReactNode {
-  if (!isValidElement<{ onTyped?: () => void }>(node)) return node;
+  if (!isValidElement<{ onTyped?: (submit?: boolean) => void }>(node)) return node;
   const orig = node.props.onTyped;
   return cloneElement(node, {
-    onTyped: () => {
-      orig?.();
-      close("send");
+    onTyped: (submit?: boolean) => {
+      if (submit === true) orig?.(true);
+      else orig?.();
+      if (submit === true) close("send");
     },
   });
 }
@@ -213,13 +217,14 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   line.configure(harness || "", confirm);
   const sendRef = useRef(sendInput);
   sendRef.current = sendInput;
-  // CVPHONE: anything the operator sends (composer, key bar, proxy) brings the live terminal back.
+  // CVPHONE: a SEND (an Enter outside a paste, see convSend.ts) brings the live terminal back; CVTYPE: typed
+  // characters, Backspace, arrows and pastes keep the Conversation view open.
   const convCloseRef = useRef<(why: PhoneConvCloseWhy) => void>(() => {});
   const send = useCallback(
     (d: string): boolean => {
       const ok = sendRef.current?.(d) ?? false;
       if (!ok) mods.release();
-      else convCloseRef.current("send");
+      else if (isSubmit(d)) convCloseRef.current("send");
       return ok;
     },
     [mods],
