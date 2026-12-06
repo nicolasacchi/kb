@@ -42,6 +42,19 @@ The persistent chrome is ONE 44px bar, the **Spine** (`@kb/ui/Spine`, shared
 with kb-code), plus a per-view control row. It replaced the old 52px header,
 34px context line and 28px status bar (114px of chrome, now 44px).
 
+- **Newer-version notice.** A tab left open across a deploy (a phone terminal
+  page, an installed PWA, a tab restored from the back-forward cache) keeps
+  running the old bundle. When the daemon that served the page reports a build
+  stamp different from the bundle's own, a quiet "A newer version is deployed"
+  strip offers **Reload** and **Dismiss** (dismissal lasts for that build only,
+  per tab session). There is no polling and no extra stream: the page's own
+  `/api/identity` is re-read after the daemon connection comes back, on a
+  back-forward-cache restore, and when the tab becomes visible again (at most
+  once a minute), and the notice shows only when two reads 2 s apart agree. It
+  never shows when either stamp is missing or a dev build, never reloads by
+  itself, and never takes focus. Reloading does not end open terminals; the
+  runner holds them. On the terminal page it sits in the shell's strip under
+  the header.
 - **Spine.** Left: the kb selector (and the view toggle). Centre: the search
   button, which opens the Cmd+K palette (it is absent on `/search`, which has
   its own search box; Cmd+K still works there). Right: identity, the inbox, waiting,

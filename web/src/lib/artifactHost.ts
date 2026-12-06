@@ -191,7 +191,6 @@ export function verifyAgainstIdentity(
   // the old Dockerfile default (`KB_GIT_SHA=unknown`), which made drift
   // undetectable. It gets its own banner, distinct from the mismatch text.
   // A real match — including `<sha>` vs `<sha>-dirty` — still pushes nothing.
-  const baseSha = (s: string) => s.replace(/-dirty$/, "");
   const bundleSha =
     typeof __KB_BUILD_SHA__ === "string" ? __KB_BUILD_SHA__ : "unknown";
   const daemonBase =
@@ -240,3 +239,6 @@ export function verifyAgainstIdentity(
   }
   return warnings;
 }
+
+/// Strip the `-dirty` suffix a working-tree build stamp may carry. Shared with `buildDrift`.
+export const baseSha = (s: string): string => s.replace(/-dirty$/, "");
