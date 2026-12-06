@@ -119,8 +119,10 @@ describe("CVVIEW conversation view css contract", () => {
   it("uses tokens only: no hex or rgb colour, no px font size, no z-index literal", () => {
     expect(view).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(view).not.toMatch(/rgba?\(/);
-    expect(view).not.toMatch(/font-size:\s*[0-9.]+(px|rem|em)/);
-    for (const m of view.matchAll(/font-size:\s*([^;]+);/g)) expect(m[1]).toMatch(/^var\(--fs-/);
+    // CVLOOK: the view's text is the terminal's face at the terminal's size (`--kbcv-font-size`,
+    // set from the live xterm) and sizes inside it are relative (em); a fixed px/rem size is never allowed.
+    expect(view).not.toMatch(/font-size:\s*[0-9.]+(px|rem)/);
+    for (const m of view.matchAll(/font-size:\s*([^;]+);/g)) expect(m[1]).toMatch(/^(var\(--fs-|var\(--kbcv-font-size\)|[0-9.]+em$)/);
     for (const m of view.matchAll(/z-index:\s*([^;]+);/g)) expect(m[1]).toMatch(/^var\(--z-/);
   });
 

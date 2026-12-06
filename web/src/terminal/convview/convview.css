@@ -5,7 +5,40 @@
  * wheel (`data-kb-wheel-own`). The panel sets `height` from the xterm screen
  * rect so the bottom edge lies on a row boundary; the host box is never touched. */
 
+/* CVLOOK - the view is the readable twin of the terminal it covers: the terminal's own
+ * face (set inline from TERM_FONT_FAMILY) and size (--kbcv-font-size, the xterm's real
+ * size) on the terminal's own colours. `--kbcv-*` is the palette: convTheme.ts overrides
+ * the defaults below inline with `readTheme(null)` (the same function the panel hands
+ * xterm) and re-reads on a theme change, so light and dark both follow. Everything else
+ * derives from those. Chrome (bar, chips, buttons, captions) keeps the app's UI face. */
 .kb-convview {
+  --kbcv-bg: var(--bg-panel-2);
+  --kbcv-fg: var(--ink);
+  --kbcv-accent: var(--accent);
+  --kbcv-sel: var(--accent-bor);
+  --kbcv-ansi-0: var(--ink-mute);
+  --kbcv-ansi-1: var(--err);
+  --kbcv-ansi-2: var(--ok);
+  --kbcv-ansi-3: var(--warn);
+  --kbcv-ansi-4: var(--accent);
+  --kbcv-ansi-5: var(--accent);
+  --kbcv-ansi-6: var(--info);
+  --kbcv-ansi-7: var(--ink);
+  --kbcv-ansi-8: var(--ink-mute);
+  --kbcv-ansi-9: var(--err);
+  --kbcv-ansi-10: var(--ok);
+  --kbcv-ansi-11: var(--warn);
+  --kbcv-ansi-12: var(--accent);
+  --kbcv-ansi-13: var(--accent);
+  --kbcv-ansi-14: var(--info);
+  --kbcv-ansi-15: var(--ink);
+  --kbcv-font-size: var(--fs-sm);
+  --kbcv-dim: color-mix(in srgb, var(--kbcv-fg) 66%, var(--kbcv-bg));
+  --kbcv-faint: color-mix(in srgb, var(--kbcv-fg) 42%, var(--kbcv-bg));
+  --kbcv-tint: color-mix(in srgb, var(--kbcv-fg) 7%, var(--kbcv-bg));
+  --kbcv-band: color-mix(in srgb, var(--kbcv-accent) 13%, var(--kbcv-bg));
+  --kbcv-hair: color-mix(in srgb, var(--kbcv-fg) 16%, var(--kbcv-bg));
+  --kbcv-gutter: 2.4ch;
   position: absolute;
   top: 0;
   left: 0;
@@ -16,9 +49,11 @@
   min-width: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: var(--bg-panel);
-  color: var(--ink);
-  border-bottom: 1px solid var(--rule-hi);
+  background: var(--kbcv-bg);
+  color: var(--kbcv-fg);
+  font-size: var(--kbcv-font-size);
+  line-height: 1.5;
+  border-bottom: 1px solid var(--kbcv-hair);
   animation: kb-convview-in 120ms ease-out;
 }
 
@@ -37,14 +72,21 @@
   }
 }
 
+.kb-convview ::selection {
+  background: var(--kbcv-sel);
+}
+
 .kb-convview__bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--pad-2);
   padding: var(--pad-1) var(--pad-2);
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px solid var(--kbcv-hair);
   flex: 0 0 auto;
+  font-family: var(--font-sans, inherit);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
 }
 
 .kb-convview__chips {
@@ -62,18 +104,21 @@
 
 .kb-convview__btn,
 .kb-convview__chip {
-  background: var(--bg-card);
-  color: var(--ink);
-  border: 1px solid var(--rule-hi);
+  background: transparent;
+  color: var(--kbcv-dim);
+  border: 1px solid var(--kbcv-hair);
   border-radius: var(--radius-sm);
+  font-family: var(--font-sans, inherit);
   font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
   padding: var(--pad-1) var(--pad-2);
   cursor: pointer;
 }
 
 .kb-convview__btn:hover,
 .kb-convview__chip:hover {
-  border-color: var(--accent);
+  border-color: var(--kbcv-accent);
+  color: var(--kbcv-fg);
 }
 
 .kb-convview__btn:focus-visible,
@@ -86,31 +131,33 @@
 }
 
 .kb-convview__btn--primary {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--kbcv-accent);
+  color: var(--kbcv-accent);
 }
 
 .kb-convview__btn--quiet {
   border-color: transparent;
   background: transparent;
-  color: var(--ink-mute);
+  color: var(--kbcv-dim);
 }
 
 .kb-convview__chip--kind[aria-pressed="true"] {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--kbcv-accent);
+  color: var(--kbcv-fg);
+  background: var(--kbcv-tint);
 }
 
 .kb-convview__count {
-  color: var(--ink-mute);
+  color: var(--kbcv-dim);
 }
 
 .kb-convview__banner {
   margin: 0;
   padding: var(--pad-1) var(--pad-2);
+  font-family: var(--font-sans, inherit);
   font-size: var(--fs-sm);
-  color: var(--warn);
-  border-bottom: 1px solid var(--rule);
+  color: var(--kbcv-ansi-3);
+  border-bottom: 1px solid var(--kbcv-hair);
   flex: 0 0 auto;
 }
 
@@ -118,7 +165,7 @@
   background: none;
   border: 0;
   padding: 0;
-  color: var(--accent);
+  color: var(--kbcv-accent);
   font: inherit;
   text-decoration: underline;
   cursor: pointer;
@@ -130,8 +177,9 @@
   gap: var(--pad-2);
   margin: var(--pad-2);
   padding: var(--pad-2);
-  border: 1px solid var(--warn);
+  border: 1px solid var(--kbcv-ansi-3);
   border-radius: var(--radius-sm);
+  font-family: var(--font-sans, inherit);
   font-size: var(--fs-sm);
 }
 
@@ -140,8 +188,9 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: var(--pad-2);
+  padding: var(--pad-2) var(--pad-3) var(--pad-3);
 }
 
 .kb-convview__older {
@@ -154,8 +203,9 @@
 
 .kb-convview__note {
   margin: 0;
+  font-family: var(--font-sans, inherit);
   font-size: var(--fs-xs);
-  color: var(--ink-mute);
+  color: var(--kbcv-dim);
 }
 
 .kb-convview__empty {
@@ -179,71 +229,247 @@
 }
 
 .kb-convview__block {
-  padding-bottom: var(--pad-3);
-  border-bottom: 1px solid var(--rule);
-  margin-bottom: var(--pad-3);
+  padding-bottom: 0.6em;
+  margin-bottom: 1.4em;
+  border-bottom: 1px solid var(--kbcv-hair);
 }
 
 .kb-convview__turn {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--pad-1);
-  margin-bottom: var(--pad-2);
-  font-size: var(--fs-sm);
+  gap: 0.4em;
+  margin-bottom: 0.7em;
 }
 
+/* The operator's prompt: a full-width tinted band, a ">" in the accent colour, the text bright. */
 .kb-convview__turn--human {
-  border-left: 3px solid var(--accent);
-  padding-left: var(--pad-2);
+  background: var(--kbcv-band);
+  margin-inline: calc(var(--pad-3) * -1);
+  padding: 0.55em var(--pad-3);
 }
 
-.kb-convview__turnhead {
-  display: flex;
-  align-items: center;
-  gap: var(--pad-2);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
+.kb-convview__turn--human .kb-convview__item {
+  color: var(--kbcv-ansi-15);
 }
 
 .kb-convview__item {
+  position: relative;
+  padding-left: var(--kbcv-gutter);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  line-height: var(--lh-tight);
+  min-width: 0;
 }
 
-.kb-convview__tool {
-  font-family: var(--font-mono);
+.kb-convview__item--md,
+.kb-convview__item--tool {
+  white-space: normal;
+}
+
+.kb-convview__item[data-kb-kind="mine"]::before {
+  content: ">";
+  position: absolute;
+  left: 0;
+  font-weight: 700;
+  color: var(--kbcv-accent);
+}
+
+/* Claude's answer starts with a filled dot (Claude Code's own marker). */
+.kb-convview__item[data-kb-kind="claude"]::before {
+  content: "\25CF";
+  position: absolute;
+  left: 0.3ch;
+  font-size: 0.7em;
+  line-height: 2.1;
+  color: var(--kbcv-accent);
+}
+
+/* Copy actions: hover or keyboard focus on a pointer device (never display:none, so Tab
+ * reaches them), always visible with a 44 px target on a coarse pointer. */
+.kb-convview__turnhead {
+  position: absolute;
+  top: 0.15em;
+  right: var(--pad-2);
+  z-index: var(--z-float);
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+  font-family: var(--font-sans, inherit);
   font-size: var(--fs-xs);
-  color: var(--ink-mute);
+  color: var(--kbcv-dim);
+  opacity: 0;
+  transition: opacity 120ms ease-out;
 }
 
-.kb-convview__toolname {
-  color: var(--ink);
+.kb-convview__turn:hover .kb-convview__turnhead,
+.kb-convview__turn:focus-within .kb-convview__turnhead {
+  opacity: 1;
 }
 
-.kb-convview__preview {
+.kb-convview__time {
+  color: var(--kbcv-dim);
+}
+
+.kb-convview__copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.9em;
+  min-height: 1.9em;
+  padding: 0;
+  background: var(--kbcv-bg);
+  color: var(--kbcv-dim);
+  border: 1px solid var(--kbcv-hair);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.kb-convview__copy:hover {
+  color: var(--kbcv-fg);
+  border-color: var(--kbcv-accent);
+}
+
+.kb-convview__copy:focus-visible,
+.kb-cvmd__copy:focus-visible,
+.kb-cvmd__pre:focus-visible,
+.kb-cvmd__tablewrap:focus-visible,
+.kb-convview__raw:focus-visible {
+  outline: 2px solid var(--kbcv-accent);
+  outline-offset: 2px;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .kb-convview__turnhead {
+    opacity: 1;
+    top: 0;
+    right: 0;
+  }
+
+  .kb-convview__copy {
+    min-width: 44px;
+    min-height: 44px;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .kb-convview__turn {
+    min-height: 44px;
+    padding-right: 44px;
+  }
+
+  .kb-convview__turn--human {
+    padding-right: calc(var(--pad-3) + 44px);
+  }
+
+  .kb-convview__time {
+    display: none;
+  }
+
+  .kb-cvmd__copy {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  .kb-convview__btn,
+  .kb-convview__chip,
+  .kb-convview__fold {
+    min-height: 44px;
+  }
+}
+
+.kb-convview__gap {
+  padding-left: var(--kbcv-gutter);
+  font-family: var(--font-sans, inherit);
+  font-size: var(--fs-xs);
+  color: var(--kbcv-dim);
+}
+
+/* A tool call is one line: outcome dot, bold name, dim headline. */
+.kb-cvtool {
+  position: relative;
   display: block;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
+  overflow-wrap: anywhere;
 }
 
-.kb-convview__preview--err {
-  color: var(--warn);
+.kb-cvtool__dot {
+  position: absolute;
+  left: calc(var(--kbcv-gutter) * -1 + 0.4ch);
+  top: 0.55em;
+  width: 0.62em;
+  height: 0.62em;
+  border-radius: 50%;
+  background: var(--kbcv-faint);
+}
+
+.kb-cvtool--ok .kb-cvtool__dot {
+  background: var(--kbcv-ansi-2);
+}
+
+.kb-cvtool--err .kb-cvtool__dot {
+  background: var(--kbcv-ansi-1);
+}
+
+.kb-cvtool__name {
+  font-weight: 700;
+  color: var(--kbcv-fg);
+}
+
+.kb-cvtool--err .kb-cvtool__name {
+  color: var(--kbcv-ansi-1);
+}
+
+.kb-cvtool__args {
+  color: var(--kbcv-dim);
+}
+
+.kb-cvtool__args::before {
+  content: "(";
+}
+
+.kb-cvtool__args::after {
+  content: ")";
+}
+
+.kb-cvtool__result {
+  position: relative;
+  display: block;
+  padding-left: 2.2ch;
+  color: var(--kbcv-dim);
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+
+.kb-cvtool__result::before {
+  content: "\2514";
+  position: absolute;
+  left: 0;
+  color: var(--kbcv-faint);
+}
+
+.kb-cvtool__result--err {
+  color: var(--kbcv-ansi-1);
 }
 
 .kb-convview__fold {
   display: flex;
   justify-content: space-between;
   gap: var(--pad-2);
-  width: 100%;
+  width: calc(100% - var(--kbcv-gutter));
+  margin-left: var(--kbcv-gutter);
   text-align: left;
-  background: var(--bg-panel-2);
-  color: var(--ink-mute);
-  border: 1px solid var(--rule);
+  background: transparent;
+  color: var(--kbcv-dim);
+  border: 1px dashed var(--kbcv-hair);
   border-radius: var(--radius-sm);
-  font-size: var(--fs-xs);
-  padding: var(--pad-1) var(--pad-2);
+  font-family: inherit;
+  font-size: 0.88em;
+  padding: 0.1em var(--pad-2);
   cursor: pointer;
+}
+
+.kb-convview__fold:hover {
+  color: var(--kbcv-fg);
+  border-color: var(--kbcv-faint);
 }
 
 .kb-convview__fold-text {
@@ -257,32 +483,74 @@
   flex: 0 0 auto;
 }
 
+/* Shell and tool output: whitespace kept, scrolls sideways instead of wrapping, a failure in red. */
 .kb-convview__raw {
-  margin: var(--pad-1) 0 0;
+  margin: 0.4em 0 0;
   max-height: 24rem;
   overflow: auto;
-  padding: var(--pad-2);
-  background: var(--bg-panel-2);
-  border: 1px solid var(--rule);
+  padding: 0.5em 0.8em;
+  background: var(--kbcv-tint);
+  border: 1px solid var(--kbcv-hair);
   border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 0.92em;
+  line-height: 1.45;
+  white-space: pre;
+  tab-size: 4;
+  touch-action: pan-x pan-y;
+}
+
+.kb-convview__raw--err {
+  color: var(--kbcv-ansi-1);
+}
+
+.kb-cvdiff__l--add {
+  color: var(--kbcv-ansi-2);
+  background: color-mix(in srgb, var(--kbcv-ansi-2) 12%, transparent);
+}
+
+.kb-cvdiff__l--del {
+  color: var(--kbcv-ansi-1);
+  background: color-mix(in srgb, var(--kbcv-ansi-1) 12%, transparent);
+}
+
+.kb-cvdiff__l--hunk {
+  color: var(--kbcv-ansi-6);
+}
+
+.kb-cvdiff__l--meta {
+  color: var(--kbcv-dim);
+  font-weight: 700;
+}
+
+.kb-convview__rawwrap {
+  margin-top: 0.2em;
 }
 
 .kb-convview__link {
-  color: var(--accent);
+  color: var(--kbcv-ansi-4);
+  text-underline-offset: 0.15em;
+}
+
+/* A file or commit chip inside the text: a quiet tinted word, not a button. */
+.kb-convview__item .kb-convview__chip {
+  font: inherit;
+  padding: 0 0.35em;
+  background: var(--kbcv-tint);
+  color: var(--kbcv-ansi-6);
+  border-color: var(--kbcv-hair);
+  border-radius: 0.3em;
+  min-height: 0;
 }
 
 .kb-convview__mark {
-  background: var(--accent);
-  color: var(--bg-panel);
+  background: var(--kbcv-accent);
+  color: var(--kbcv-bg);
   border-radius: var(--radius-sm);
 }
 
 .kb-convview__mark[data-active="true"] {
-  outline: 2px solid var(--warn);
+  outline: 2px solid var(--kbcv-ansi-3);
 }
 
 .kb-convview__latest {
@@ -294,8 +562,9 @@
 .kb-convview__hint {
   margin: 0;
   padding: 0 var(--pad-2);
+  font-family: var(--font-sans, inherit);
   font-size: var(--fs-xs);
-  color: var(--ink-mute);
+  color: var(--kbcv-dim);
   text-align: center;
   flex: 0 0 auto;
 }
@@ -303,14 +572,15 @@
 .kb-convview__footer {
   margin: 0;
   padding: var(--pad-1) var(--pad-2);
+  font-family: var(--font-sans, inherit);
   font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  border-top: 1px solid var(--rule);
+  color: var(--kbcv-dim);
+  border-top: 1px solid var(--kbcv-hair);
   flex: 0 0 auto;
 }
 
 .kb-convview__footer--stale {
-  color: var(--warn);
+  color: var(--kbcv-ansi-3);
 }
 
 .kb-convview__divider {

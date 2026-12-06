@@ -27,7 +27,13 @@ export function safeHref(href: string | undefined): string | null {
   return /^https?:\/\//i.test(href) || /^\/(?!\/)/.test(href) ? href : null;
 }
 
-function highlight(text: string, hl: ConvHighlight, hitKey: string | undefined, base: string): ReactNode {
+function highlight(
+  text: string,
+  hl: ConvHighlight,
+  hitKey: string | undefined,
+  base: string,
+  lead: boolean,
+): ReactNode {
   const q = hl.query.trim();
   if (q.length < 2 || text === "") return text;
   const lower = text.toLowerCase();
@@ -37,7 +43,7 @@ function highlight(text: string, hl: ConvHighlight, hitKey: string | undefined, 
   let n = 0;
   for (let i = lower.indexOf(needle); i !== -1; i = lower.indexOf(needle, at)) {
     if (i > at) out.push(text.slice(at, i));
-    const active = hl.activeKey !== null && hl.activeKey === hitKey && n === 0;
+    const active = lead && hl.activeKey !== null && hl.activeKey === hitKey && n === 0;
     out.push(
       <mark key={`${base}-m${n}`} className="kb-convview__mark" data-active={active ? "true" : undefined}>
         {text.slice(i, i + needle.length)}
@@ -72,18 +78,29 @@ function copyChip(seg: Segment, label: string, key: string): ReactElement {
 }
 
 /** One run of text with its links and highlights. `hitKey` names the run for the find context. */
-export function ConvText({ text, ctx, hitKey }: { text: string; ctx: LinkCtx; hitKey?: string }): ReactElement {
+export function ConvText({
+  text,
+  ctx,
+  hitKey,
+  activeLead = true,
+}: {
+  text: string;
+  ctx: LinkCtx;
+  hitKey?: string;
+  /** CVLOOK: false when an earlier leaf of the same item already carries the active mark. */
+  activeLead?: boolean;
+}): ReactElement {
   const hl = useContext(ConvHighlightContext);
   const segs = linkify(text, ctx);
   return (
     <>
       {segs.map((seg, i) => {
         const key = `${hitKey ?? "t"}-${i}`;
-        if (seg.t === "text") return <span key={key}>{highlight(seg.text, hl, hitKey, key)}</span>;
+        if (seg.t === "text") return <span key={key}>{highlight(seg.text, hl, hitKey, key, activeLead)}</span>;
         if (seg.t === "file") return copyChip(seg, "Copy path", key);
         if (seg.t === "commit") return copyChip(seg, "Copy commit", key);
         const href = safeHref(seg.href);
-        if (!href) return <span key={key}>{highlight(seg.text, hl, hitKey, key)}</span>;
+        if (!href) return <span key={key}>{highlight(seg.text, hl, hitKey, key, activeLead)}</span>;
         return (
           <a
             key={key}
@@ -95,10 +112,31 @@ export function ConvText({ text, ctx, hitKey }: { text: string; ctx: LinkCtx; hi
             title={seg.hint ? `${seg.hint} - ${LINK_TOOLTIP}` : LINK_TOOLTIP}
             onMouseDown={keepFocus}
           >
-            {highlight(seg.text, hl, hitKey, key)}
+            {highlight(seg.text, hl, hitKey, key, activeLead)}
           </a>
         );
       })}
     </>
   );
+}
+
+/** CVLOOK: highlight-only text (no link chips): inside a link label and inside code blocks. */
+export function ConvMarked({
+  text,
+  hitKey,
+  activeLead = true,
+}: {
+  text: string;
+  hitKey?: string;
+  activeLead?: boolean;
+}): ReactElement {
+  const hl = useContext(ConvHighlightContext);
+  return <>{highlight(text, hl, hitKey, hitKey ?? "t", activeLead)}</>;
+}
+
+/** Copy text and say so when the clipboard refuses. */
+export function copyText(text: string): void {
+  void tryWriteClipboardText(text).then((ok) => {
+    if (!ok) toast.err("Could not copy to the clipboard");
+  });
 }
