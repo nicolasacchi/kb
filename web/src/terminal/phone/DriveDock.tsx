@@ -42,8 +42,12 @@ export interface DriveDockProps {
   compact?: boolean;
   /** Measure the visible Watch area and one cell; null when not measurable yet. */
   measure: () => PhoneMeasure | null;
-  /** The operator typed (the client half of the OSC 52 typing clock). */
-  onTyped?: () => void;
+  /**
+   * The operator typed (the client half of the OSC 52 typing clock). CVTYPE: `submit` is true only when
+   * the call SENT a line (composer Send with Enter, a REST Enter, a choice pick); typing and Fit to phone
+   * leave it absent, and only a submit closes the Conversation view.
+   */
+  onTyped?: (submit?: boolean) => void;
   /**
    * The owner the runner last named in a take/release answer, when it is newer than
    * the list row (`{owner: null}` = released). Absent: the row's `grid_owner` rules.
@@ -191,7 +195,7 @@ export function DriveDock(props: DriveDockProps) {
   );
 
   // The ONE Composer element: inline with direct typing off (or not effective), the Long message sheet's body otherwise.
-  const composer = (host: HTMLElement | null, typed: (() => void) | undefined, sent?: () => void) => (
+  const composer = (host: HTMLElement | null, typed: ((submit?: boolean) => void) | undefined, sent?: () => void) => (
     <Composer
       drive={drive}
       bracketPaste={row?.bracket_paste_flag ?? null}

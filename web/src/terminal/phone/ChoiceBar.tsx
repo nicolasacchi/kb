@@ -15,7 +15,8 @@ import { CHOICE_ACTIONS, CHOICE_DIGITS_MORE, CHOICE_DIGITS_PRIMARY, type KeyName
 
 export interface ChoiceBarProps {
   drive: Drive;
-  onTyped?: () => void;
+  /** A choice pick answers the prompt: it reports `submit` (CVTYPE). */
+  onTyped?: (submit?: boolean) => void;
 }
 
 export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
@@ -27,7 +28,7 @@ export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
   const send = (key: KeyName): void => {
     sendKey(drive, key).then(
       (r) => {
-        if (r.kind === "sent") onTyped?.();
+        if (r.kind === "sent") onTyped?.(true);
       },
       (e: unknown) => toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal"),
     );

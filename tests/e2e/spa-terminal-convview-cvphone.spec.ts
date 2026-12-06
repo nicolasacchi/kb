@@ -219,11 +219,12 @@ test.describe("CVPHONE phone 390x844", () => {
     await expect.poll(() => liveWatchers(page)).toBe(sheetOnly - 1);
   });
 
-  test("sending a key closes the view", async ({ page }) => {
+  // CVTYPE: typing keeps the view open (a Tab does not close it, see spa-terminal-convview-type); a SEND closes it.
+  test("sending Enter closes the view", async ({ page }) => {
     const stats = await openPhone(page);
     await dragTerminal(page);
     await expect(page.locator(CONV)).toBeVisible();
-    await page.locator('[data-testid="kb-drive-key-Tab"]').click();
+    await page.locator('[data-testid="kb-drive-key-Enter"]').click();
     await expect(page.locator(CONV)).toHaveCount(0);
     await expect.poll(() => stats.inputs.length).toBeGreaterThan(0);
   });

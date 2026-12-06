@@ -874,18 +874,26 @@ the keyboard and receives every key as before; a divider above it can be dragged
   hand. It stays off while the terminal's Raw switch is on, while the session is
   waiting for you, and while the capture is stale.
 - On a phone it opens by itself when you drag the terminal down past the same
-  distance in Watch (there is no menu entry). There is no room for it on a short
-  landscape phone; there the drag keeps scrolling the terminal's own history.
+  distance in Watch (there is no menu entry); on a cold terminal the first drag opens
+  it when the answer lands, with no second drag. With the soft keyboard up the view
+  may shrink to about three lines so you can read above while you type below, and
+  the prompt box's top rule always stays visible. When even that does not fit (or on
+  a short landscape phone) the drag keeps scrolling the terminal's own history and
+  a one-line hint says there is no room, once per terminal per page load.
 
 **Closing it.** **Back to live**; Esc (the key still reaches the agent, so Claude's
 "esc to interrupt" keeps working); a bare Enter; wheeling down past the end of the
 list (the inertia of the gesture that got you there does not count, and a
 wheel-down right after an automatic open undoes it); starting terminal Find; the
 session entering a needs-you state ("Claude is waiting for you in the terminal");
-or the view losing its room (including the layout switching to the phone one). On a phone it also closes on Android Back (the
-platform close request, before the sheet's own), on sending a message, and on
-switching to Read mode. Esc inside the view's own find box belongs to the find
-box.
+or the view losing its room (including the layout switching to the phone one). Typing
+never closes it: characters, Backspace, arrows and a multi-line paste reach the
+agent and the view stays open, so you can write in the prompt while you read above.
+On a phone it also closes on Android Back (the platform close request, before the
+sheet's own), on sending a line (Enter in the prompt, the composer's Send, the key
+bar's Enter, a choice pick; Fit to phone, a Tab and the soft keyboard opening do not
+send), and on switching to Read mode. Esc inside the view's own find box belongs to
+the find box.
 
 **What it shows.** The newest 40 turns first, with **Load earlier** paging
 backwards and a "Showing the last N of M turns" line. Items are grouped by kind
