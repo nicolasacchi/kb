@@ -1,0 +1,41 @@
+/* NEWBUILD — "a newer version is deployed" notice. Quiet strip; never over the terminal input. */
+.kb-newbuild {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: var(--fs-sm);
+  color: var(--ink);
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--rule);
+}
+.kb-newbuild[data-slot="app"] {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--topbar-h);
+  z-index: var(--z-bar);
+}
+.kb-newbuild__sub {
+  opacity: 0.75;
+}
+.kb-newbuild__btn {
+  font: inherit;
+  padding: 2px 10px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.kb-newbuild__btn--primary {
+  font-weight: 600;
+}
+@media (pointer: coarse) {
+  .kb-newbuild__btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
