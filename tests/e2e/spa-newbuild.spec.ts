@@ -82,7 +82,8 @@ test.describe("NEWBUILD notice on the terminal page", () => {
       const reads = page.waitForResponse((r) => r.url().includes("/api/identity"));
       await restore(page);
       await reads;
-      await page.waitForResponse((r) => r.url().includes("/api/identity")); // settle read #2
+      // An empty stamp ends the check at the first read (nothing to settle); the others take a second one.
+      if (sha !== "") await page.waitForResponse((r) => r.url().includes("/api/identity")); // settle read #2
       await expect(page.locator('[data-testid="new-build-notice"]')).toHaveCount(0);
     }
   });
