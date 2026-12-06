@@ -903,7 +903,17 @@ with its character count (click the line to open that one). A chip folds or open
 every item of its kind. A tool result can be shown whole with **Show full result**,
 bounded at 200,000 characters ("truncated in view" says so). **Copy prompt** (your
 turns) and **Copy answer** (Claude's turns) copy the written text only; tool output
-is never part of the answer.
+is never part of the answer; the two copy icons show on hover or keyboard focus
+(always, as 44 px targets, on a touch screen).
+
+**How it looks.** The view is the readable twin of the terminal under it: the
+terminal's own font at its size (a phone's pinch-set size included) and the
+terminal theme's colours, light or dark. Your prompts are a tinted band with a `>`;
+Claude's answers start with a dot and are rendered as Markdown (headings, lists,
+tables, code blocks with a Copy button that scroll sideways inside themselves),
+never as HTML; a tool call is one line with a dot coloured by its outcome, and a
+diff result is coloured line by line. Up to 20,000 characters of one answer are
+rendered as Markdown, the rest shows as plain text.
 
 **Links.** Only what the session itself touched becomes a link. URLs open in a new
 tab. A file the session read or edited shows as a chip that **copies its path**; if
