@@ -108,11 +108,33 @@ describe("useLongPressLabel", () => {
     expect(status()).toBeNull();
   });
 
-  it("suppresses the context menu only after a label was shown", () => {
+  it("suppresses the context menu for the whole touch press on an eligible control, never after the lift or on others", () => {
+    // Android raises its own menu at about 500 ms, maybe just before the timer.
     fire($("icon"), "pointerdown");
-    expect(fire($("icon"), "contextmenu").defaultPrevented).toBe(false);
+    expect(fire($("icon"), "contextmenu").defaultPrevented).toBe(true);
     tick(500);
     expect(fire($("icon"), "contextmenu").defaultPrevented).toBe(true);
+    fire($("icon"), "pointerup");
+    expect(fire($("icon"), "contextmenu").defaultPrevented).toBe(true); // label still shown
+    tick(1500);
+    expect(fire($("icon"), "contextmenu").defaultPrevented).toBe(false);
+
+    fire($("text"), "pointerdown");
+    expect(fire($("text"), "contextmenu").defaultPrevented).toBe(false);
+    fire($("text"), "pointerup");
+    fire($("icon"), "pointerdown", { pointerType: "mouse" });
+    expect(fire($("icon"), "contextmenu").defaultPrevented).toBe(false);
+  });
+
+  it("a scroll while the finger is still down hides a shown label instead of leaving it adrift", () => {
+    fire($("icon"), "pointerdown");
+    tick(500);
+    expect(status()).not.toBeNull();
+    act(() => void window.dispatchEvent(new Event("scroll")));
+    expect(status()).toBeNull();
+    fire($("icon"), "pointerup");
+    tick(1500);
+    expect(status()).toBeNull();
   });
 
   it("an injected ms is honoured", () => {

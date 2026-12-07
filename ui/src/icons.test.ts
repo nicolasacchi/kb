@@ -172,14 +172,58 @@ describe("ui/icons", () => {
       }
     });
 
-    it("each new glyph keeps every coordinate inside the 16 grid", () => {
+    it("each new glyph keeps every coordinate inside 0..16", () => {
+      const ARGS: Record<string, number> = { m: 2, l: 2, h: 1, v: 1, a: 7, c: 6, s: 4, q: 4, t: 2, z: 0 };
+      const inside = (v: number, what: string) => expect(v >= 0 && v <= 16, what).toBe(true);
       for (const name of NEW) {
         const out = html((Icon as Record<string, ComponentType>)[name]);
-        const nums: string[] = [];
-        for (const m of out.matchAll(/ d="([^"]*)"/g)) nums.push(...(m[1].match(/-?\d*\.?\d+/g) ?? []));
-        for (const m of out.matchAll(/ (?:cx|cy|r|x|y|width|height)="([^"]*)"/g)) nums.push(m[1]);
-        expect(nums.length, name).toBeGreaterThan(0);
-        for (const n of nums) expect(Math.abs(Number(n)), `${name} ${n}`).toBeLessThanOrEqual(16);
+        let checked = 0;
+        // Paths: walk the commands tracking the absolute pen position.
+        for (const m of out.matchAll(/ d="([^"]*)"/g)) {
+          let x = 0, y = 0, sx = 0, sy = 0;
+          for (const seg of m[1].matchAll(/([a-zA-Z])([^a-zA-Z]*)/g)) {
+            const cmd = seg[1], low = cmd.toLowerCase(), rel = cmd === low;
+            const nums = (seg[2].match(/-?\d*\.?\d+/g) ?? []).map(Number);
+            const n = ARGS[low];
+            if (n === 0) { x = sx; y = sy; continue; }
+            for (let i = 0; i + n <= nums.length; i += n) {
+              const a = nums.slice(i, i + n);
+              if (low === "h") x = rel ? x + a[0] : a[0];
+              else if (low === "v") y = rel ? y + a[0] : a[0];
+              else {
+                const ex = a[n - 2], ey = a[n - 1];
+                // control points of c/s/q are absolute or relative to the pen too
+                for (let k = 0; low !== "a" && k < n; k += 2) {
+                  inside(rel ? x + a[k] : a[k], `${name} ${m[1]} x`);
+                  inside(rel ? y + a[k + 1] : a[k + 1], `${name} ${m[1]} y`);
+                }
+                x = rel ? x + ex : ex;
+                y = rel ? y + ey : ey;
+              }
+              inside(x, `${name} ${m[1]} x`);
+              inside(y, `${name} ${m[1]} y`);
+              if (low === "m") { sx = x; sy = y; }
+              checked++;
+            }
+          }
+        }
+        for (const m of out.matchAll(/<rect ([^>]*)>/g)) {
+          const g = (k: string) => Number(new RegExp(`(?:^|\\s)${k}="([^"]*)"`).exec(m[1])?.[1] ?? 0);
+          inside(g("x"), `${name} rect x`);
+          inside(g("y"), `${name} rect y`);
+          inside(g("x") + g("width"), `${name} rect x+width`);
+          inside(g("y") + g("height"), `${name} rect y+height`);
+          checked++;
+        }
+        for (const m of out.matchAll(/<circle ([^>]*)>/g)) {
+          const g = (k: string) => Number(new RegExp(`(?:^|\\s)${k}="([^"]*)"`).exec(m[1])?.[1] ?? 0);
+          inside(g("cx") - g("r"), `${name} circle left`);
+          inside(g("cx") + g("r"), `${name} circle right`);
+          inside(g("cy") - g("r"), `${name} circle top`);
+          inside(g("cy") + g("r"), `${name} circle bottom`);
+          checked++;
+        }
+        expect(checked, name).toBeGreaterThan(0);
       }
     });
 

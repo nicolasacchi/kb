@@ -48,11 +48,20 @@ export function useLongPressLabel(opts: { ms?: number } = {}): { bind: LongPress
   const start = useRef<{ x: number; y: number } | null>(null);
   const shown = useRef(false);
   const stopScroll = useRef<(() => void) | null>(null);
+  /** True from an eligible touch press until the finger lifts or the press is
+   *  cancelled. Android Chrome raises its own contextmenu at about the same
+   *  moment as our 500 ms timer, so the menu is swallowed for the whole press,
+   *  not only after the label shows. */
+  const pressing = useRef(false);
 
   const cancel = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     start.current = null;
+  }, []);
+
+  const release = useCallback(() => {
+    pressing.current = false;
     stopScroll.current?.();
     stopScroll.current = null;
   }, []);
@@ -60,14 +69,16 @@ export function useLongPressLabel(opts: { ms?: number } = {}): { bind: LongPress
   useEffect(
     () => () => {
       cancel();
+      release();
       if (hide.current) clearTimeout(hide.current);
     },
-    [cancel],
+    [cancel, release],
   );
 
   const onPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLElement>) => {
       cancel();
+      release();
       shown.current = false;
       if (hide.current) clearTimeout(hide.current);
       setLabel(null);
@@ -75,7 +86,16 @@ export function useLongPressLabel(opts: { ms?: number } = {}): { bind: LongPress
       const el = e.currentTarget;
       if (!eligible(el)) return;
       start.current = { x: e.clientX, y: e.clientY };
-      const onScroll = () => cancel();
+      pressing.current = true;
+      // The label is fixed-positioned, so a scroll while the finger is down
+      // would leave it adrift: scrolling cancels the press and hides the label.
+      const onScroll = () => {
+        cancel();
+        if (shown.current) {
+          shown.current = false;
+          setLabel(null);
+        }
+      };
       window.addEventListener("scroll", onScroll, true);
       stopScroll.current = () => window.removeEventListener("scroll", onScroll, true);
       timer.current = setTimeout(() => {
@@ -85,11 +105,9 @@ export function useLongPressLabel(opts: { ms?: number } = {}): { bind: LongPress
         const r = el.getBoundingClientRect();
         shown.current = true;
         setLabel({ text, x: r.left + r.width / 2, y: r.top });
-        stopScroll.current?.();
-        stopScroll.current = null;
       }, ms);
     },
-    [cancel, ms],
+    [cancel, release, ms],
   );
 
   const onPointerMove = useCallback(
@@ -103,21 +121,23 @@ export function useLongPressLabel(opts: { ms?: number } = {}): { bind: LongPress
 
   const lift = useCallback(() => {
     cancel();
+    release();
     if (shown.current) {
       if (hide.current) clearTimeout(hide.current);
       hide.current = setTimeout(() => setLabel(null), LABEL_LINGER_MS);
     }
-  }, [cancel]);
+  }, [cancel, release]);
 
   const onPointerCancel = useCallback(() => {
     cancel();
+    release();
     if (hide.current) clearTimeout(hide.current);
     shown.current = false;
     setLabel(null);
-  }, [cancel]);
+  }, [cancel, release]);
 
   const onContextMenu = useCallback((e: ReactMouseEvent<HTMLElement>) => {
-    if (shown.current) e.preventDefault();
+    if (shown.current || pressing.current) e.preventDefault();
   }, []);
 
   return {
