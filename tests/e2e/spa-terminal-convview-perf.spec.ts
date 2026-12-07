@@ -27,7 +27,7 @@ const BOX = [
 
 const ANSWER = Array.from(
   { length: 6 },
-  (_, k) => `Paragraph ${k + 1} of a synthetic answer with enough words to take a line or two of height in the view.`,
+  (_, k) => `Paragraph ${k + 1} of a synthetic answer. ${"filler text for height ".repeat(14)}`,
 ).join("\n\n");
 
 function turn(i: number): unknown {
@@ -167,9 +167,16 @@ test.describe("CVPERF desktop 1280x720", () => {
 
     // Scrolling toward the top loads the next window and keeps the block being read in view.
     const rangesBefore = turnSpecs(seen).filter((s) => /^\d+\.\.\d+$/.test(s)).length;
-    // Jump to the very top and name the block shown there in the same task, before any load can land.
-    const reading = await page.locator(SCROLL).evaluate((el) => {
-      el.scrollTop = 0;
+    const scroll = page.locator(SCROLL);
+    // Park the list a little below the load threshold, with no input on it: nothing may load.
+    const parked = await scroll.evaluate((el) => {
+      el.scrollTop = Math.round(el.clientHeight * 1.5) + 100;
+      return { top: el.scrollTop, room: el.scrollHeight - el.clientHeight, client: el.clientHeight };
+    });
+    expect(parked.room).toBeGreaterThan(parked.client * 1.5 + 100);
+    await page.waitForTimeout(600);
+    expect(turnSpecs(seen).filter((s) => /^\d+\.\.\d+$/.test(s)).length).toBe(rangesBefore);
+    const reading = await scroll.evaluate((el) => {
       const top = el.getBoundingClientRect().top;
       for (const n of Array.from(el.querySelectorAll<HTMLElement>("[data-block]"))) {
         if (n.getBoundingClientRect().bottom > top) return n.dataset.block ?? "";
@@ -177,6 +184,10 @@ test.describe("CVPERF desktop 1280x720", () => {
       return "";
     });
     expect(reading).not.toBe("");
+    // The operator wheels up across the threshold.
+    const box = (await scroll.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, -150);
     await expect.poll(() => page.locator(TURN).count(), { timeout: 10_000 }).toBeGreaterThan(turnsAtOpen);
     expect(turnSpecs(seen).filter((s) => /^\d+\.\.\d+$/.test(s)).length).toBeGreaterThan(rangesBefore);
     // Only the next window came, never the whole session.
@@ -188,11 +199,11 @@ test.describe("CVPERF desktop 1280x720", () => {
       const n = el.querySelector<HTMLElement>(`[data-block="${key}"]`);
       if (!n) return null;
       const r = n.getBoundingClientRect();
-      return { top: r.top - s.top, height: s.height };
+      return { top: r.top - s.top, bottom: r.bottom - s.top, height: s.height };
     }, reading);
     expect(place).not.toBeNull();
     // The block that was at the top is still on screen (the prepend did not throw the reader away).
-    expect(place!.top).toBeGreaterThanOrEqual(-5);
+    expect(place!.bottom).toBeGreaterThan(0);
     expect(place!.top).toBeLessThan(place!.height);
   });
 });

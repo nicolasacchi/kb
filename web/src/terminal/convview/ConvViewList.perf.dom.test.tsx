@@ -134,8 +134,10 @@ function list(o: Over): ReactElement {
 }
 
 const scroller = (c: HTMLElement): HTMLElement => c.querySelector('[data-testid="convview-scroll"]') as HTMLElement;
-function scrollTo(c: HTMLElement, y: number): void {
+/** A scroll the operator made: a wheel on the list, then the scroll event. */
+function scrollTo(c: HTMLElement, y: number, byOperator = true): void {
   const el = scroller(c);
+  if (byOperator) fireEvent.wheel(el);
   scrollTops.set(el, y);
   fireEvent.scroll(el);
 }
@@ -156,6 +158,16 @@ describe("older turns load from a scroll near the top", () => {
     expect(onLoadOlder).toHaveBeenCalledTimes(1);
     scrollTo(container, 90);
     scrollTo(container, 80);
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it("a scroll the list made itself (no input on it) never loads, even near the top", () => {
+    const onLoadOlder = vi.fn();
+    const { container } = render(list({ turns: pairs(100, 6), onLoadOlder }));
+    scrollTo(container, 10, false);
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    // The same scroll right after a wheel on the list does.
+    scrollTo(container, 10);
     expect(onLoadOlder).toHaveBeenCalledTimes(1);
   });
 
@@ -188,6 +200,7 @@ describe("older turns load from a scroll near the top", () => {
     host = render(list({ turns: first, onLoadOlder }));
     const c = host.container;
     scrollTops.set(scroller(c), 100);
+    fireEvent.wheel(scroller(c));
     const readingKey = "t-000000000100";
     const rel = (): number => {
       const b = c.querySelector(`[data-block="${readingKey}"]`) as HTMLElement;

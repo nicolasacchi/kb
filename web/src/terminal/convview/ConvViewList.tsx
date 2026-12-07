@@ -38,6 +38,12 @@ const AT_END_SLOP_PX = 4;
 export const NEAR_TOP_SCREENS = 1.5;
 /** CVPERF: a list shorter than this many client heights asks for older turns by itself... */
 const FILL_SCREENS = 2;
+/**
+ * A scroll event loads older turns only within this long after the operator's own input on the
+ * list (wheel, touch, pointer): the scroll the list makes itself (opening at the newest turn, a
+ * restored place, a jump) never fires a load. Long enough for a touch fling to finish.
+ */
+const INTENT_MS = 2500;
 /** ...at most this many times per mount (a window that adds nothing visible must not loop). */
 const MAX_AUTO_FILLS = 2;
 
@@ -324,6 +330,7 @@ const BlockView = memo(function BlockView(props: RowProps & { block: TurnBlock }
 export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewList(props, ref): ReactElement {
   const { blocks, states, linkCtx, place, onPlace, onAtEnd } = props;
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const lastIntent = useRef(Number.NEGATIVE_INFINITY);
   const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const onExpand = useCallback((key: string): void => setExpandedKeys((s) => new Set(s).add(key)), []);
   const windowed = blocks.length > WINDOW_BLOCKS;
@@ -380,6 +387,8 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       jumpTo,
       scrollToEnd,
       scrollByPx: (dy) => {
+        // The strip forwards the operator's wheel here: that is their input on the list.
+        lastIntent.current = Date.now();
         if (scrollerRef.current) scrollerRef.current.scrollTop += dy;
       },
       isAtEnd: atEndNow,
@@ -471,11 +480,15 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   liveProps.current = props;
   const loadEarlierRef = useRef<(keepEnd?: boolean) => void>(() => undefined);
   const autoPending = useRef(false);
+  const noteIntent = useCallback((): void => {
+    lastIntent.current = Date.now();
+  }, []);
   const onScroll = useCallback((): void => {
     if (frame.current === null) frame.current = window.requestAnimationFrame(report);
     const el = scrollerRef.current;
     const lp = liveProps.current;
     if (!el || el.clientHeight <= 0 || autoPending.current || !lp.canLoadOlder || lp.loadingOlder) return;
+    if (Date.now() - lastIntent.current > INTENT_MS) return;
     if (el.scrollTop <= NEAR_TOP_SCREENS * el.clientHeight) {
       autoPending.current = true;
       loadEarlierRef.current(false);
@@ -537,7 +550,13 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   );
 
   return (
-    <div className="kb-convview__scroll" ref={scrollerRef} onScroll={onScroll} data-testid="convview-scroll">
+    <div className="kb-convview__scroll" ref={scrollerRef}
+      onScroll={onScroll}
+      onWheel={noteIntent}
+      onTouchStart={noteIntent}
+      onPointerDown={noteIntent}
+      data-testid="convview-scroll"
+    >
       {props.presumed ? (
         <div className="kb-convview__presumed" data-testid="convview-presumed">
           <PresumedCaption className="kb-convview__note" />
