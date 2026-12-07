@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TermRow } from "../../api/terms";
-import { DriveDock } from "./DriveDock";
+import { DriveDock, GUARD_LINE_MS } from "./DriveDock";
 import { effectiveBody } from "../commands/settings/commandsFake.testkit";
 import { EMPTY_OVERLAY } from "../commands/settings/overlayOps";
 import { TERM_COMMANDS_KEY } from "../commands/settings/useTermCommands";
@@ -14,6 +14,7 @@ import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPr
 import { DirectInputContext, type DirectInput } from "./directInput";
 import { createDirectLine } from "./directLine";
 import { createStickyMods } from "./stickyMods";
+import { MoreActionsContext, createMoreActions, type MoreActionsStore } from "./moreActions";
 import type { ConfirmFn } from "./driveApi";
 import type { PhoneMeasure } from "./fitPhone";
 import { byId, click, maybeById, mount, press, rigFetch, settle, typeInto, type FetchRig, type Mounted } from "./driveTestkit";
@@ -24,8 +25,11 @@ vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: 
 
 let m: Mounted | null = null;
 let rig: FetchRig;
+// PHUI-TERM: the dock has no head row. Fit and Release are rows of the More sheet, reached through this registry.
+let more: MoreActionsStore;
 
 beforeEach(() => {
+  more = createMoreActions();
   rig = rigFetch();
   confirmMock.mockReset();
   confirmMock.mockResolvedValue(true);
@@ -63,7 +67,6 @@ function dock(
     ownerHint?: { owner: string | null } | null;
     onOwner?: (o: string | null) => void;
     grid?: { cols: number; rows: number } | null;
-    compact?: boolean;
     ownerKnown?: boolean;
     /** PHIN3: the direct-typing context the panel provides while the proxy is effective. */
     direct?: DirectInput | null;
@@ -73,17 +76,24 @@ function dock(
   const { direct = null, ...props } = extra;
   m = mount(
     <QueryClientProvider client={qc}>
-      <DirectInputContext.Provider value={direct}>
-        <DriveDock termId="abcd1234" harness="omp" viewer="ws-abc1234567" row={r} measure={measure} {...props} />
-      </DirectInputContext.Provider>
+      <MoreActionsContext.Provider value={more}>
+        <DirectInputContext.Provider value={direct}>
+          <DriveDock termId="abcd1234" harness="omp" viewer="ws-abc1234567" row={r} measure={measure} {...props} />
+        </DirectInputContext.Provider>
+      </MoreActionsContext.Provider>
     </QueryClientProvider>,
   );
 }
 
+/** The More sheet's "Fit to phone" row: the dock's registered handler. */
 const fit = async (): Promise<void> => {
-  click(byId(m!.host, "kb-drive-fit"));
+  const g = more.get().grid;
+  if (!g) throw new Error("no grid actions registered");
+  act(() => g.fit());
   await settle(10);
 };
+/** The More sheet's "Release grid" row (null when it is not offered). */
+const releaseAction = (): (() => void) | null => more.get().grid?.release ?? null;
 
 describe("DriveDock: Fit to phone", () => {
   it("sends exactly one take-size with the measured cols and rows and the viewer", async () => {
@@ -114,9 +124,8 @@ describe("DriveDock: Fit to phone", () => {
     expect(byId(m!.host, "kb-drive-caption").textContent).toBe("grid is owned by desk-1");
   });
 
-  it("does not ask when the web already owns the grid, and the chip names the REAL grid and owner", async () => {
+  it("does not ask when the web already owns the grid", async () => {
     dock(row({ grid_owner: "kb-term", cols: 120, rows: 40 }), () => MEASURE, { grid: { cols: 120, rows: 40 } });
-    expect(byId(m!.host, "kb-drive-grid-chip").textContent).toBe("120x40 · web");
     await fit();
     expect(confirmMock).not.toHaveBeenCalled();
     expect(rig.calls).toHaveLength(1);
@@ -133,12 +142,14 @@ describe("DriveDock: Fit to phone", () => {
     );
   });
 
-  it("Release is shown only for owner kb-term, next to Fit, and posts release-size with an empty body", async () => {
+  it("Release is offered only for owner kb-term, and posts release-size with an empty body", async () => {
     dock(row({ grid_owner: "local:9" }));
-    expect(maybeById(m!.host, "kb-drive-release")).toBeNull();
+    expect(releaseAction()).toBeNull();
     m!.unmount();
     dock(row({ grid_owner: "kb-term" }));
-    click(byId(m!.host, "kb-drive-release"));
+    const release = releaseAction();
+    expect(release).not.toBeNull();
+    act(() => release!());
     await settle(10);
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/release-size"]);
     expect(rig.calls[0].json).toEqual({});
@@ -146,9 +157,9 @@ describe("DriveDock: Fit to phone", () => {
     expect(confirmMock).not.toHaveBeenCalled();
   });
 
-  it("the runner's named owner outranks a list that cannot say (no row): Release shows, and a take reports it", async () => {
+  it("the runner's named owner outranks a list that cannot say (no row): Release is offered, and a take reports it", async () => {
     dock(undefined, () => MEASURE, { ownerHint: { owner: "kb-term" } });
-    expect(maybeById(m!.host, "kb-drive-release")).not.toBeNull();
+    expect(releaseAction()).not.toBeNull();
     m!.unmount();
     const seen: Array<string | null> = [];
     rig.reply(200, { cols: 54, rows: 23, owner: "kb-term" });
@@ -157,51 +168,45 @@ describe("DriveDock: Fit to phone", () => {
     expect(seen).toEqual(["kb-term"]);
   });
 
-  it("W6b: the chip is the desktop chip's words (one helper): free, a local attach, and no suffix while the row is behind the live grid", () => {
-    dock(row({ cols: 120, rows: 40 }), () => MEASURE, { grid: { cols: 120, rows: 40 } });
-    expect(byId(m!.host, "kb-drive-grid-chip").textContent).toBe("120x40 · free");
-    m!.unmount();
-    dock(row({ grid_owner: "local:9", cols: 120, rows: 40 }), () => MEASURE, { grid: { cols: 120, rows: 40 } });
-    expect(byId(m!.host, "kb-drive-grid-chip").textContent).toBe("120x40 · local attach");
-    m!.unmount();
-    // Another viewer took 54x23; the list row still describes 120x40.
-    dock(row({ grid_owner: null, cols: 120, rows: 40 }), () => MEASURE, { grid: { cols: 54, rows: 23 } });
-    expect(byId(m!.host, "kb-drive-grid-chip").textContent).toBe("54x23 · checking");
-  });
-
-  it("FUMINPHONE: while the owner is unknown the chip says so and Release stays hidden until the row is vouched", () => {
+  it("FUMINPHONE: while the owner is unknown Release is not offered until the row is vouched", () => {
     // The row still describes 120x40 and says the web owns it; the live grid is 54x23.
     dock(row({ grid_owner: "kb-term", cols: 120, rows: 40 }), () => MEASURE, { grid: { cols: 54, rows: 23 } });
-    const chip = byId(m!.host, "kb-drive-grid-chip");
-    expect(chip.textContent).toBe("54x23 · checking");
-    expect(chip.getAttribute("data-owner")).toBe("checking");
-    expect(maybeById(m!.host, "kb-drive-release")).toBeNull();
+    expect(releaseAction()).toBeNull();
     m!.unmount();
     // No row at all (the list has not loaded): unknown as well.
     dock(undefined, () => MEASURE, { grid: { cols: 54, rows: 23 } });
-    expect(byId(m!.host, "kb-drive-grid-chip").textContent).toBe("54x23 · checking");
-    expect(maybeById(m!.host, "kb-drive-release")).toBeNull();
+    expect(releaseAction()).toBeNull();
     m!.unmount();
-    // Vouched: the row matches the live grid, the chip names the owner and Release shows.
+    // Vouched: the row matches the live grid and Release is offered.
     dock(row({ grid_owner: "kb-term", cols: 54, rows: 23 }), () => MEASURE, { grid: { cols: 54, rows: 23 } });
-    expect(byId(m!.host, "kb-drive-grid-chip").textContent).toBe("54x23 · web");
-    expect(maybeById(m!.host, "kb-drive-release")).not.toBeNull();
+    expect(releaseAction()).not.toBeNull();
   });
 
-  it("no chip before the live grid is known", () => {
-    dock(row());
-    expect(maybeById(m!.host, "kb-drive-grid-chip")).toBeNull();
-  });
-
-  it("W6f: in full screen the grid-controls row folds away; keys and composer stay", () => {
-    dock(row({ grid_owner: "kb-term", cols: 120, rows: 40 }), () => MEASURE, { grid: { cols: 120, rows: 40 }, compact: true });
-    expect(maybeById(m!.host, "kb-drive-fit")).toBeNull();
-    expect(maybeById(m!.host, "kb-drive-release")).toBeNull();
-    expect(maybeById(m!.host, "kb-drive-grid-chip")).toBeNull();
+  it("PHUI-TERM: the dock has no head row: no Fit, Release, grid chip or switch row in the flow (they moved to More)", () => {
+    dock(row({ grid_owner: "kb-term", cols: 120, rows: 40 }), () => MEASURE, { grid: { cols: 120, rows: 40 } });
+    for (const id of ["kb-drive-fit", "kb-drive-release", "kb-drive-grid-chip"]) expect(maybeById(m!.host, id), id).toBeNull();
+    expect(m!.host.querySelector(".kb-drive__head, .kb-drive__direct")).toBeNull();
     expect(maybeById(m!.host, "kb-drive-keybar")).not.toBeNull();
-    m!.unmount();
-    dock(row(), () => MEASURE, { compact: false });
-    expect(maybeById(m!.host, "kb-drive-fit")).not.toBeNull();
+    // ...and the registry offers both verbs (the More sheet's rows).
+    expect(more.get().grid).toBeDefined();
+    expect(releaseAction()).not.toBeNull();
+  });
+
+  it("the row order, top to bottom: guard line, quick replies, keys, composer (Type directly is a key, not a row)", () => {
+    dock(row({ session_id: null }));
+    const dockEl = byId(m!.host, "kb-drive");
+    const kids = [...dockEl.children].map((e) => e.className.split(" ")[0]);
+    const iGuard = kids.indexOf("kb-drive__guard-slot");
+    const iReplies = kids.indexOf("kb-drive__replies-slot");
+    const iKeys = kids.indexOf("kb-drive__keybar-wrap");
+    const iComposer = kids.indexOf("kb-drive__composer");
+    expect(iGuard).toBeGreaterThanOrEqual(0);
+    expect(iGuard).toBeLessThan(iReplies);
+    expect(iReplies).toBeLessThan(iKeys);
+    expect(iKeys).toBeLessThan(iComposer);
+    // The unbound guard text lands in the guard slot, the replies in theirs.
+    expect(dockEl.querySelector(".kb-drive__guard-slot")!.textContent).toBe("No session bound: Enter is disabled");
+    expect(dockEl.querySelector(".kb-drive__replies-slot [data-testid='kb-drive-replies']")).not.toBeNull();
   });
 
   it("sends nothing when the screen cannot be measured", async () => {
@@ -247,21 +252,18 @@ describe("DriveDock: composition", () => {
 });
 
 // BPHONE (e): while the stream is not live nobody can vouch for an owner.
-describe("DriveDock: the owner chip while not live", () => {
+describe("DriveDock: the owner while not live", () => {
   const GRID = { cols: 120, rows: 40 };
 
-  it("ownerKnown=false: the chip says the size only, marked unknown, and Release is not offered", () => {
+  it("ownerKnown=false: Release is not offered", () => {
     dock(row({ grid_owner: "kb-term", cols: 120, rows: 40 } as Partial<TermRow>), () => MEASURE, { grid: GRID, ownerKnown: false });
-    const chip = byId(m!.host, "kb-drive-grid-chip");
-    expect(chip.textContent).toBe("120x40");
-    expect(chip.getAttribute("data-owner")).toBe("unknown");
-    expect(maybeById(m!.host, "kb-drive-release")).toBeNull();
+    expect(releaseAction()).toBeNull();
+    expect(more.get().grid).toBeDefined();
   });
 
-  it("ownerKnown defaults to true: a web-owned grid still offers Release and names its owner", () => {
+  it("ownerKnown defaults to true: a web-owned grid still offers Release", () => {
     dock(row({ grid_owner: "kb-term", cols: 120, rows: 40 } as Partial<TermRow>), () => MEASURE, { grid: GRID });
-    expect(byId(m!.host, "kb-drive-grid-chip").getAttribute("data-owner")).toBe("web");
-    expect(maybeById(m!.host, "kb-drive-release")).not.toBeNull();
+    expect(releaseAction()).not.toBeNull();
   });
 });
 
@@ -281,62 +283,52 @@ describe("DriveDock PHIN3: the direct-typing opt-out", () => {
   });
   const toggle = (): HTMLElement => byId(m!.host, "kb-drive-direct-toggle");
 
-  it("default on: says Use composer, flips off on pointerdown (stored 0) and back, never moves focus", () => {
+  it("default on: Type directly is pressed, flips off on pointerdown (stored 0) and back, never moves focus", () => {
     dock(row(), () => MEASURE, { direct: mkDirect() });
     const ta = document.createElement("textarea");
     document.body.appendChild(ta);
     ta.focus();
-    expect(toggle().textContent).toBe("Use composer");
-    expect(toggle().getAttribute("aria-label")).toBe("Use the message composer");
+    expect(toggle().getAttribute("aria-label")).toBe("Type directly in the terminal");
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
     const ev = press(toggle());
     expect(ev.defaultPrevented).toBe(true);
-    expect(toggle().textContent).toBe("Type directly");
     expect(toggle().getAttribute("aria-label")).toBe("Type directly in the terminal");
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
     expect(window.localStorage.getItem("kb.term.phoneDirect")).toBe("0");
     expect(document.activeElement).toBe(ta);
     press(toggle());
-    expect(toggle().textContent).toBe("Use composer");
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
     expect(window.localStorage.getItem("kb.term.phoneDirect")).toBeNull();
     ta.remove();
   });
 
-  it("PHONEMIN2: three honest labels - on and effective, off, and on but direct typing not available", () => {
+  it("PHONEMIN2: three honest states - on and effective, off, and on but direct typing not available", () => {
     dock(row(), () => MEASURE, { direct: mkDirect() });
-    expect(toggle().textContent).toBe("Use composer");
+    expect(toggle().getAttribute("data-direct")).toBe("on");
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
     m!.unmount();
     setPhoneDirectPref(false);
     dock(row(), () => MEASURE, { direct: mkDirect() });
-    expect(toggle().textContent).toBe("Type directly");
+    expect(toggle().getAttribute("data-direct")).toBe("off");
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
     m!.unmount();
     setPhoneDirectPref(true);
     // pref on, no DirectInputContext (no sendInput, or not Watch): the inline composer is what shows
     dock(row());
-    expect(toggle().textContent).toBe("Direct paused");
+    expect(toggle().getAttribute("data-direct")).toBe("paused");
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
-    expect(toggle().getAttribute("aria-label")).toBe("Direct typing is on but not available now. Tap to use the composer");
     expect(maybeById(m!.host, "kb-drive-composer")).not.toBeNull();
     // a tap still opts out
     press(toggle());
-    expect(toggle().textContent).toBe("Type directly");
+    expect(toggle().getAttribute("data-direct")).toBe("off");
     expect(window.localStorage.getItem("kb.term.phoneDirect")).toBe("0");
   });
 
-  it("sits inline in the head row (a child of the row that holds Fit), never a row of its own", () => {
+  it("is a key of the key bar, pinned left (never a row of the dock)", () => {
     dock(row(), () => MEASURE, { grid: { cols: 120, rows: 40 } });
-    const head = byId(m!.host, "kb-drive-fit").parentElement!;
-    expect(head.classList.contains("kb-drive__head")).toBe(true);
-    expect(toggle().parentElement).toBe(head);
-    expect(m!.host.querySelector(".kb-drive__direct")).toBeNull();
-  });
-
-  it("is also shown in compact (full screen) mode", () => {
-    dock(row(), () => MEASURE, { compact: true });
-    expect(maybeById(m!.host, "kb-drive-fit")).toBeNull();
-    expect(maybeById(m!.host, "kb-drive-direct-toggle")).not.toBeNull();
+    const bar = byId(m!.host, "kb-drive-keybar");
+    expect(bar.firstElementChild).toBe(toggle());
+    expect(m!.host.querySelector(".kb-drive__direct, .kb-drive__head")).toBeNull();
   });
 
   it("pref on but the proxy not effective (no context): the inline composer stays, no Long key", () => {
@@ -467,5 +459,40 @@ describe("DriveDock PHIN3: the Long message sheet", () => {
     // and it does not pop back open when the proxy returns
     act(() => m!.root.render(tree(direct)));
     expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
+  });
+});
+
+// PHUI-TERM: with direct typing there is no composer to hold a key's answer: the dock's guard line shows it.
+describe("DriveDock PHUI-TERM: the guard line in direct typing", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetPhoneDirectPrefForTest();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    window.localStorage.clear();
+    resetPhoneDirectPrefForTest();
+  });
+
+  it("a tapped Ctrl-C says to hold it, above the keys, as a status; it clears by itself", () => {
+    vi.useFakeTimers();
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    expect(maybeById(m!.host, "kb-drive-caption")).toBeNull();
+    press(byId(m!.host, "kb-drive-key-C-c"), "pointerdown");
+    press(byId(m!.host, "kb-drive-key-C-c"), "pointerup");
+    const g = byId(m!.host, "kb-drive-caption");
+    expect(g.textContent).toBe("Hold to send Ctrl-C");
+    expect(g.getAttribute("role")).toBe("status");
+    expect(g.getAttribute("title")).toBeNull();
+    // Above the key bar, in the dock's own flow order.
+    expect(g.compareDocumentPosition(byId(m!.host, "kb-drive-keybar")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(GUARD_LINE_MS - 1);
+    });
+    expect(maybeById(m!.host, "kb-drive-caption")).not.toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(maybeById(m!.host, "kb-drive-caption")).toBeNull();
   });
 });

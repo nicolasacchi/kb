@@ -1,0 +1,255 @@
+// @vitest-environment jsdom
+// PHUI-TERM - the More sheet: every verb that left the title rows and the dock head is reachable here, in order,
+// each row runs the owner's own handler, and nothing takes focus from the proxy or the composer.
+
+import { act } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MoreSheet, restoreFocusAfterMore, type MoreSheetProps } from "./MoreSheet";
+import { createMoreActions, type MoreActionsStore } from "./moreActions";
+import { ICON_GUIDE } from "./iconGuide";
+import { mount, press, type Mounted } from "./driveTestkit";
+
+let m: Mounted | null = null;
+let store: MoreActionsStore;
+
+beforeEach(() => {
+  store = createMoreActions();
+});
+afterEach(() => {
+  m?.unmount();
+  m = null;
+  document.body.innerHTML = "";
+});
+
+const q = (id: string): HTMLElement | null => m!.host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+const must = (id: string): HTMLElement => {
+  const el = q(id);
+  if (!el) throw new Error(`missing ${id}`);
+  return el;
+};
+const click = (id: string): void =>
+  act(() => {
+    must(id).click();
+  });
+
+function props(over: Partial<MoreSheetProps> = {}): MoreSheetProps {
+  return {
+    onClose: vi.fn(),
+    store,
+    grid: { cols: 120, rows: 40 },
+    cropped: false,
+    font: { size: 14, canDown: true, canUp: true, down: vi.fn(), up: vi.fn() },
+    fullscreen: { available: true, on: false, toggle: vi.fn() },
+    onRequestEnd: vi.fn(),
+    ...over,
+  };
+}
+
+function show(p: MoreSheetProps): MoreSheetProps {
+  m = mount(<MoreSheet {...p} />);
+  return p;
+}
+
+const register = (): { fit: ReturnType<typeof vi.fn>; release: ReturnType<typeof vi.fn>; commands: ReturnType<typeof vi.fn>; replies: ReturnType<typeof vi.fn> } => {
+  const r = { fit: vi.fn(), release: vi.fn(), commands: vi.fn(), replies: vi.fn() };
+  store.set("grid", { fit: r.fit, release: r.release, busy: false });
+  store.set("commands", r.commands);
+  store.set("replies", r.replies);
+  return r;
+};
+
+describe("MoreSheet rows", () => {
+  it("lists the verbs in order: Fit, Release, Font size, Edit quick replies, Commands, host rows, Full screen, Icon guide, then End after a rule", () => {
+    register();
+    show(props({ menuItems: [{ id: "x", label: "Host row", icon: "Info", onSelect: vi.fn() }] }));
+    const rows = [...m!.host.querySelectorAll<HTMLElement>(".kb-term-more__list > *")].map((e) => e.dataset.testid ?? e.tagName.toLowerCase());
+    expect(rows).toEqual([
+      "kb-term-more-fit",
+      "kb-term-more-release",
+      "div",
+      "kb-term-more-replies",
+      "kb-term-more-commands",
+      "kb-term-more-item-x",
+      "kb-term-phone-fullscreen",
+      "kb-term-more-guide",
+      "hr",
+      "kb-term-end",
+    ]);
+    expect(must("kb-term-end").className).toContain("kb-term-more__row--warn");
+    expect(must("kb-term-end").textContent).toBe("End terminal");
+  });
+
+  it("omits what has no owner: no dock means no Fit or Release, no key bar means no Commands, no host means no End; no Suggestions row yet", () => {
+    show(props({ onRequestEnd: undefined, fullscreen: { available: false, on: false, toggle: vi.fn() } }));
+    for (const id of ["kb-term-more-fit", "kb-term-more-release", "kb-term-more-replies", "kb-term-more-commands", "kb-term-end", "kb-term-phone-fullscreen"]) expect(q(id), id).toBeNull();
+    expect(q("kb-term-more-guide")).not.toBeNull();
+    expect(m!.host.textContent).not.toMatch(/Suggestions/);
+  });
+
+  it("Fit says the grid and whether it is cropped; Release shows only while the dock offers it", () => {
+    store.set("grid", { fit: vi.fn(), release: null, busy: false });
+    show(props({ cropped: true }));
+    expect(must("kb-term-more-fit").querySelector(".kb-term-more__sub")!.textContent).toBe("120x40, cropped");
+    expect(q("kb-term-more-release")).toBeNull();
+    m!.unmount();
+    store.set("grid", { fit: vi.fn(), release: vi.fn(), busy: false });
+    show(props({ cropped: false }));
+    expect(must("kb-term-more-fit").querySelector(".kb-term-more__sub")!.textContent).toBe("120x40, free");
+    expect(q("kb-term-more-release")).not.toBeNull();
+  });
+
+  it("a Fit or Release tap closes the sheet first, then runs the dock's own handler once", () => {
+    const r = register();
+    const p = show(props());
+    const order: string[] = [];
+    (p.onClose as ReturnType<typeof vi.fn>).mockImplementation(() => order.push("close"));
+    r.fit.mockImplementation(() => order.push("fit"));
+    r.release.mockImplementation(() => order.push("release"));
+    click("kb-term-more-fit");
+    click("kb-term-more-release");
+    expect(order).toEqual(["close", "fit", "close", "release"]);
+  });
+
+  it("Fit and Release are disabled while a take or release is in flight", () => {
+    store.set("grid", { fit: vi.fn(), release: vi.fn(), busy: true });
+    show(props());
+    expect((must("kb-term-more-fit") as HTMLButtonElement).disabled).toBe(true);
+    expect((must("kb-term-more-release") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("the font stepper keeps the sheet open, shows the size, and disables an end of the scale", () => {
+    const p = props({ font: { size: 12, canDown: false, canUp: true, down: vi.fn(), up: vi.fn() } });
+    show(p);
+    expect(must("kb-term-phone-font-size").textContent).toBe("12");
+    expect((must("kb-term-phone-font-down") as HTMLButtonElement).disabled).toBe(true);
+    click("kb-term-phone-font-up");
+    click("kb-term-phone-font-up");
+    expect(p.font.up).toHaveBeenCalledTimes(2);
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(must("kb-term-phone-font-down").getAttribute("aria-label")).toBe("Smaller font");
+    expect(must("kb-term-phone-font-up").getAttribute("title")).toBe("Larger font");
+  });
+
+  it("Edit quick replies, Commands, Full screen and a host row each close the sheet and run their one handler", () => {
+    const r = register();
+    const hostRow = vi.fn();
+    const p = show(props({ menuItems: [{ id: "x", label: "Host row", icon: "Info", onSelect: hostRow }] }));
+    click("kb-term-more-replies");
+    click("kb-term-more-commands");
+    click("kb-term-phone-fullscreen");
+    click("kb-term-more-item-x");
+    expect(r.replies).toHaveBeenCalledTimes(1);
+    expect(r.commands).toHaveBeenCalledTimes(1);
+    expect(p.fullscreen.toggle).toHaveBeenCalledTimes(1);
+    expect(hostRow).toHaveBeenCalledTimes(1);
+    expect(p.onClose).toHaveBeenCalledTimes(4);
+  });
+
+  it("Full screen names its state: Exit full screen and aria-pressed while on", () => {
+    show(props({ fullscreen: { available: true, on: true, toggle: vi.fn() } }));
+    const row = must("kb-term-phone-fullscreen");
+    expect(row.textContent).toBe("Exit full screen");
+    expect(row.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("End terminal asks the host (which owns the confirm) after closing, and nothing else", () => {
+    const p = show(props());
+    click("kb-term-end");
+    expect(p.onRequestEnd).toHaveBeenCalledTimes(1);
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("the Icon guide lists every icon-only control by name, and Back returns to the menu", () => {
+    show(props());
+    click("kb-term-more-guide");
+    const guide = must("kb-term-icon-guide");
+    const names = [...guide.querySelectorAll(".kb-term-more__guide-row .kb-term-more__label")].map((e) => e.textContent);
+    expect(names).toEqual(ICON_GUIDE.map((g) => g.name));
+    expect(names).toEqual(expect.arrayContaining(["Terminals", "Read mode", "More", "Hide panel", "Send", "Enter"]));
+    expect(guide.querySelectorAll(".kb-term-more__guide-row svg")).toHaveLength(ICON_GUIDE.length);
+    click("kb-term-icon-guide-back");
+    expect(q("kb-term-icon-guide")).toBeNull();
+    expect(q("kb-term-more-guide")).not.toBeNull();
+  });
+
+  it("an owner that registers later (or unregisters) updates the rows live", () => {
+    show(props());
+    expect(q("kb-term-more-commands")).toBeNull();
+    act(() => store.set("commands", vi.fn()));
+    expect(q("kb-term-more-commands")).not.toBeNull();
+    act(() => store.set("commands", undefined));
+    expect(q("kb-term-more-commands")).toBeNull();
+  });
+});
+
+describe("MoreSheet is not a shared Sheet: it never steals focus", () => {
+  it("every row cancels pointerdown and mousedown, so a tap cannot move focus off the proxy", () => {
+    register();
+    show(props());
+    for (const row of m!.host.querySelectorAll<HTMLElement>(".kb-term-more button")) {
+      expect(press(row, "pointerdown").defaultPrevented, row.dataset.testid).toBe(true);
+      expect(press(row, "mousedown").defaultPrevented, row.dataset.testid).toBe(true);
+    }
+  });
+
+  it("with an editable element focused (the proxy, a composer) opening the sheet leaves it focused", () => {
+    const ta = document.createElement("textarea");
+    document.body.appendChild(ta);
+    ta.focus();
+    show(props());
+    expect(document.activeElement).toBe(ta);
+  });
+
+  it("with nothing editable focused the panel itself takes focus (keyboard and screen-reader users land in it)", () => {
+    show(props());
+    expect(document.activeElement).toBe(must("kb-term-more-sheet"));
+  });
+
+  it("the panel is a dialog, not modal, labelled More, with a polite live region for the cropped state", () => {
+    show(props({ cropped: true }));
+    const panel = must("kb-term-more-sheet");
+    expect(panel.getAttribute("role")).toBe("dialog");
+    expect(panel.getAttribute("aria-modal")).toBe("false");
+    expect(panel.getAttribute("aria-label")).toBe("More");
+    const live = must("kb-term-more-live");
+    expect(live.getAttribute("aria-live")).toBe("polite");
+    expect(live.textContent).toBe("Terminal is cropped");
+  });
+
+  it("Escape and the scrim close it", () => {
+    const p = show(props());
+    act(() => {
+      must("kb-term-more-sheet").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+    click("kb-term-more-scrim");
+    expect(p.onClose).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("restoreFocusAfterMore", () => {
+  it("hands focus back to the proxy while direct typing is on", () => {
+    const proxy = document.createElement("textarea");
+    proxy.setAttribute("data-kb-term-input", "");
+    const btn = document.createElement("button");
+    document.body.append(proxy, btn);
+    btn.focus();
+    restoreFocusAfterMore(btn);
+    expect(document.activeElement).toBe(proxy);
+  });
+
+  it("returns focus to the More button when focus was inside the sheet (or nowhere), and leaves an outside owner alone", () => {
+    const btn = document.createElement("button");
+    const panel = document.createElement("div");
+    panel.className = "kb-term-more";
+    panel.tabIndex = -1;
+    const other = document.createElement("textarea");
+    document.body.append(btn, panel, other);
+    panel.focus();
+    restoreFocusAfterMore(btn);
+    expect(document.activeElement).toBe(btn);
+    other.focus();
+    restoreFocusAfterMore(btn);
+    expect(document.activeElement).toBe(other);
+  });
+});

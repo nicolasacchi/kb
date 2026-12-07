@@ -110,12 +110,13 @@ describe("BPHONE drive.css", () => {
     }
     expect(rule(FILES.drive, ".kb-drive__chip")).toContain("font-size: var(--drv-fs-sub)");
     expect(rule(FILES.phone, ".kb-term-phone__btn")).toContain("border-radius: var(--drv-radius)");
-    expect(rule(FILES.phone, ".kb-term-phone__sub")).toContain("font-size: var(--drv-fs-sub)");
+    expect(rule(FILES.phone, ".kb-term-phone__statusline")).toContain("font-size: var(--fs-xs)");
+    expect(rule(FILES.phone, ".kb-term-phone__ib")).toContain("border-radius: var(--radius-md)");
     expect(rule(FILES.phone, ".kb-term-phone__bar,\n.kb-term-read__bar")).toContain("font-size: var(--drv-fs)");
   });
 
   it("the dock's bottom padding clears the home indicator, and the sheet releases its own inset while the dock shows", () => {
-    expect(rule(FILES.drive, ".kb-drive")).toMatch(/padding:[^;]*max\(var\(--pad-2\), env\(safe-area-inset-bottom, 0px\)\)/);
+    expect(rule(FILES.drive, ".kb-drive")).toMatch(/padding:[^;]*max\(calc\(var\(--pad-1\) \/ 2\), env\(safe-area-inset-bottom, 0px\)\)/);
     expect(FILES.phone).toMatch(/\.kb-sheet:has\(\[data-kb-term-root\] > div:not\(\[hidden\]\) > \.kb-drive\) \{\s*padding-bottom: 0;/);
   });
 
@@ -151,19 +152,25 @@ describe("BPHONE sessions-page terminals list padding (.kb-ses__terms)", () => {
   });
 });
 
-describe("PHINPREF drive.css: the switch is inline and the hint is height-gated", () => {
-  const plain = FILES.drive.replace(/\/\*[\s\S]*?\*\//g, "");
+describe("PHINPREF drive.css: the switch is a key and the hint is a toast", () => {
+  const plainOf = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const plain = plainOf(FILES.drive);
 
-  it("the head row never wraps, Fit and the switch never shrink, the chip ellipsizes", () => {
-    expect(rule(FILES.drive, ".kb-drive__head > .kb-drive__key")).toContain("flex: none");
-    expect(rule(FILES.drive, ".kb-drive__head > .kb-drive__chip")).toContain("text-overflow: ellipsis");
-    expect(plain).toMatch(/\.kb-drive__head \{\s*flex-wrap: nowrap;/);
-    expect(rule(FILES.drive, ".kb-drive__direct-toggle")).toContain("min-height: var(--touch-min)");
+  it("PHUI-TERM: there is no head row, no grid chip and no switch row any more; the switch is a key of the bar", () => {
+    for (const gone of [".kb-drive__head", ".kb-drive__direct {", ".kb-drive__chip-grid"]) expect(plain, gone).not.toContain(gone);
+    expect(plain).not.toMatch(/@media \(max-width: 379px\)/);
+    expect(rule(FILES.drive, ".kb-drive__direct-toggle")).toContain("flex: none");
+    expect(rule(FILES.drive, ".kb-drive__key,\n.kb-drive__send")).toContain("min-height: var(--touch-min)");
+    expect(plainOf(FILES.phone)).not.toMatch(/\.kb-drive \.kb-drive__head/);
   });
 
-  it("the hint is hidden by default and shown only at >= 700 px tall (a landscape phone is under 600)", () => {
-    expect(rule(FILES.drive, ".kb-drive__hint")).toContain("display: none");
-    expect(plain).toMatch(/@media \(min-height: 700px\) \{\s*\.kb-drive__hint \{\s*display: flex;/);
+  it("the one-time hint is a toast: out of flow, above the key bar, never takes a tap, and hidden on a landscape phone", () => {
+    const hint = rule(FILES.drive, ".kb-drive__hint");
+    expect(hint).toContain("position: absolute");
+    expect(hint).toContain("bottom: 100%");
+    expect(hint).toContain("pointer-events: none");
+    expect(hint).not.toContain("display: none");
+    expect(plain).toMatch(/@media \(pointer: coarse\) and \(orientation: landscape\) and \(max-height: 599px\) \{\s*\.kb-drive \{\s*position: relative;\s*\}\s*\.kb-drive__hint \{\s*display: none;/);
     // No landscape rule can show it again.
     expect(plain.slice(plain.lastIndexOf("@media (pointer: coarse) and (orientation: landscape)"))).not.toContain(".kb-drive__hint");
   });
@@ -190,24 +197,12 @@ describe("PHONEMIN stylesheets", () => {
     expect(body).toMatch(/max-height:\s*min\(40dvh, calc\(100dvh - var\(--kb-needs-top, 0px\)/);
   });
 
-  it("the chip hides below 380 px, ABOVE the landscape blocks; Fit and the switch never hide", () => {
-    const at = drive.indexOf("@media (max-width: 379px)");
-    expect(at).toBeGreaterThan(0);
-    expect(at).toBeLessThan(drive.lastIndexOf("@media (pointer: coarse) and (orientation: landscape)"));
-    const block = drive.slice(at, drive.indexOf("}\n}", at) + 3);
-    expect(block).toContain(".kb-drive__head > .kb-drive__chip");
-    expect(block).toMatch(/display:\s*none/);
-    expect(block).not.toContain("kb-drive__direct-toggle");
-    expect(block).not.toContain("kb-drive-fit");
-  });
-
   it("the landscape Fit is hidden by default and shown (floating, inside the pane corner) only in the LAST landscape block", () => {
     expect(rule(FILES.drive, ".kb-drive__fit-land")).toContain("display: none");
     const last = drive.slice(drive.lastIndexOf("@media"));
     expect(last.startsWith("@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {")).toBe(true);
     expect(last).toMatch(/\.kb-drive__fit-land \{\s*display: block;\s*position: absolute;\s*left: var\(--pad-2\);\s*bottom: 100%;/);
-    // The head row is still folded away there (the reason Fit needs its own control).
-    expect(plainOf(FILES.phone)).toMatch(/\.kb-drive \.kb-drive__head \{\s*display: none;/);
+    // The dock has no Fit row at all (it is a More row), so a landscape phone gets its own floating control.
   });
 
   it("the sheet and header touch rules raise buttons, links and summaries to the touch minimum", () => {
@@ -254,5 +249,89 @@ describe("PHONEMIN2 stylesheet contract", () => {
   it("the Read find row wraps instead of clipping on a narrow phone", () => {
     expect(rule(FILES.phone, ".kb-term-read__find")).toContain("flex-wrap: wrap");
     expect(FILES.phone.replace(/\/\*[\s\S]*?\*\//g, "")).toMatch(/\.kb-term-read__bar \{\s*flex-wrap: wrap;/);
+  });
+});
+
+// PHUI-TERM - the numbers the layout probe measures, pinned as source (jsdom has no layout).
+describe("PHUI-TERM stylesheet contract", () => {
+  const plainOf = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const phone = plainOf(FILES.phone);
+  const drive = plainOf(FILES.drive);
+  const touch = plainOf(read("./sheetTouch.css"));
+
+  it("the title bar is one 45 px row (44 plus the hairline) and the icon buttons are 44x44", () => {
+    expect(rule(FILES.phone, ".kb-term-phone__bar.kb-term-phone__tb")).toContain("height: calc(var(--touch-min) + 1px)");
+    const ib = rule(FILES.phone, ".kb-term-phone__ib");
+    expect(ib).toContain("width: var(--touch-min)");
+    expect(ib).toContain("height: var(--touch-min)");
+    // A pressed or open icon button has a fill AND an underline.
+    const on = rule(FILES.phone, '.kb-term-phone__ib[aria-pressed="true"],\n.kb-term-phone__ib[aria-expanded="true"]');
+    expect(on).toContain("color-mix");
+    expect(on).toContain("box-shadow: inset 0 -2px 0 var(--accent)");
+    expect(read("../terminal.css")).toMatch(/@media \(pointer: coarse\) \{\s*\.kb-term-phone__ib \{\s*min-height: var\(--touch-min\);/);
+    // The tablet's 40 px rule is untouched and does not include the new class.
+    expect(rule(read("../terminal.css"), ".kb-term__btn,\n  .kb-term-phone__btn,\n  .kb-term__more > summary")).toContain("min-height: 40px");
+  });
+
+  it("the name block is itself the one touch target (sheetTouch raises role=button controls in the bar to 44 px, and it already is)", () => {
+    expect(touch).toContain('[role="button"]');
+    expect(rule(FILES.phone, ".kb-term-phone__nameblock")).toContain("align-self: stretch");
+    expect(phone).not.toContain("kb-term-phone__namebtn");
+  });
+
+  it("the name block gets the room: it flexes and ellipsizes; the context bar is 3 px and turns warn", () => {
+    expect(rule(FILES.phone, ".kb-term-phone__nameblock")).toContain("flex: 1 1 0");
+    expect(rule(FILES.phone, ".kb-term-phone__nameblock")).toContain("min-width: 0");
+    expect(rule(FILES.phone, ".kb-term-phone__title")).toContain("text-overflow: ellipsis");
+    expect(rule(FILES.phone, ".kb-term-phone__title")).toContain("font-weight: 600");
+    expect(rule(FILES.phone, ".kb-term-phone__line")).toContain("font-family: var(--font-mono)");
+    expect(rule(FILES.phone, ".kb-term-phone__ctx")).toContain("height: 3px");
+    expect(rule(FILES.phone, '.kb-term-phone__ctx[data-warn="1"] .kb-term-phone__ctx-fill')).toContain("var(--warn)");
+  });
+
+  it("the switcher cell is one 44 px column, and its text trigger is clipped to it until it is icon-only", () => {
+    expect(rule(FILES.phone, ".kb-term-phone__tb-switch")).toContain("width: var(--touch-min)");
+    expect(rule(FILES.phone, ".kb-term-phone__tb-switch .kb-term-switcher__btn")).toContain("max-width: var(--touch-min)");
+  });
+
+  it("the More sheet is a bottom panel over the terminal: at most 75% of the visual viewport, 48 px rows, never in flow", () => {
+    const panel = rule(FILES.phone, ".kb-term-more");
+    expect(panel).toContain("position: absolute");
+    expect(panel).toContain("bottom: 0");
+    expect(panel).toContain("max-height: calc(var(--kb-term-vvh, 100%) * 0.75)");
+    expect(rule(FILES.phone, ".kb-term-more__row")).toContain("min-height: 48px");
+    expect(rule(FILES.phone, ".kb-term-more__step")).toContain("width: var(--touch-min)");
+    expect(rule(FILES.phone, ".kb-term-more__scrim")).toContain("position: absolute");
+    // The terminal root is the box it is positioned in.
+    expect(rule(FILES.phone, "[data-kb-term-root]")).toContain("position: relative");
+    // Motion is off under reduced motion: the slide is only declared inside no-preference.
+    expect(phone).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*\.kb-term-more \{\s*animation:/);
+    expect(rule(FILES.phone, ".kb-term-more")).not.toContain("animation");
+  });
+
+  it("the dock rows: replies 44 (a 32 px pill), keys 48, choice bar 52, composer line 48 with a 44 px field", () => {
+    expect(rule(FILES.drive, ".kb-drive__replies")).toContain("min-height: var(--touch-min)");
+    expect(rule(FILES.drive, ".kb-drive__reply")).toContain("min-height: 32px");
+    expect(rule(FILES.drive, ".kb-drive__reply")).toContain("border-radius: var(--radius-pill)");
+    expect(rule(FILES.drive, ".kb-drive__keybar")).toContain("min-height: 48px");
+    expect(rule(FILES.drive, ".kb-drive__choice")).toContain("min-height: 52px");
+    expect(rule(FILES.drive, ".kb-drive__composer-line")).toContain("min-height: 48px");
+    expect(rule(FILES.drive, ".kb-drive__input")).toContain("min-height: var(--touch-min)");
+    expect(rule(FILES.drive, ".kb-drive__input")).toContain("max-height: 120px");
+    expect(rule(FILES.drive, ".kb-drive__caption")).toContain("min-height: 20px");
+    // No row-to-row gap and no top padding in the dock: each row is its own cell.
+    expect(rule(FILES.drive, ".kb-drive")).toContain("gap: 0");
+    expect(rule(FILES.drive, ".kb-drive__keysep")).toContain("width: var(--drv-bw)");
+  });
+
+  it("Enter is the accent key only through data-primary, and the pressed Type directly key has a fill and an underline", () => {
+    expect(drive).toMatch(/\.kb-drive__keybar \.kb-drive__key\[data-primary="1"\] \{\s*background: var\(--accent\);/);
+    const t = rule(FILES.drive, '.kb-drive__keybar .kb-drive__direct-toggle[aria-pressed="true"]');
+    expect(t).toContain("color-mix");
+    expect(t).toContain("box-shadow");
+  });
+
+  it("an empty replies or guard slot takes no room", () => {
+    expect(rule(FILES.drive, ".kb-drive__guard-slot:empty,\n.kb-drive__replies-slot:empty")).toContain("display: none");
   });
 });
