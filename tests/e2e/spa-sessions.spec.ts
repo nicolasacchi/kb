@@ -398,11 +398,52 @@ test.describe("W3.E/S5 — ?turn=end deep link", () => {
     });
     const rel = await waitForSourceRelative(page, base, sid);
 
+    // TURNEND diagnostic (attached only on failure): parent-side kb:*
+    // messages with timestamps, iframe navigations (remount count) and
+    // /api/identity timings. No page content, no private data.
+    const t0 = Date.now();
+    const diag: string[] = [];
+    const stamp = () => `${Date.now() - t0}ms`;
+    await page.addInitScript(() => {
+      const w = window as unknown as { __kbMsgs: string[] };
+      w.__kbMsgs = [];
+      const start = performance.now();
+      window.addEventListener("message", (e) => {
+        const d = (e.data ?? {}) as { kind?: string; check?: string; ok?: boolean };
+        if (typeof d.kind === "string" && d.kind.startsWith("kb"))
+          w.__kbMsgs.push(
+            `${Math.round(performance.now() - start)}ms ${d.kind} ${d.check ?? ""} ${d.ok ?? ""} from ${e.origin}`,
+          );
+      });
+    });
+    page.on("framenavigated", (f) => {
+      if (f.parentFrame()) diag.push(`${stamp()} iframe navigated ${f.url()}`);
+    });
+    page.on("requestfinished", (r) => {
+      if (r.url().includes("/api/identity")) diag.push(`${stamp()} identity fetched`);
+    });
+
     await page.goto(`${base}/a/mem/${rel}?turn=end`);
     const frame = page.frameLocator(".detail__frame");
-    await expect(frame.locator("#ses-outcome")).toBeInViewport({
-      timeout: 10_000,
-    });
+    try {
+      await expect(frame.locator("#ses-outcome")).toBeInViewport({
+        timeout: 10_000,
+      });
+    } catch (err) {
+      const msgs = await page
+        .evaluate(() => (window as unknown as { __kbMsgs?: string[] }).__kbMsgs ?? [])
+        .catch(() => ["(evaluate failed)"]);
+      const scrollY = await page
+        .frames()
+        .find((f) => f.parentFrame())
+        ?.evaluate(() => window.scrollY)
+        .catch(() => "n/a");
+      await test.info().attach("turnend-diagnostic", {
+        body: [...diag, "-- parent messages --", ...msgs, `iframe scrollY=${scrollY}`].join("\n"),
+        contentType: "text/plain",
+      });
+      throw err;
+    }
   });
 
   test("the context card's ↧ outcome button also lands on #ses-outcome", async ({

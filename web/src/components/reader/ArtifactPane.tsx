@@ -301,6 +301,26 @@ export type ArtifactPaneProps = {
   onAsOfToday?: () => void;
 };
 
+/// TURNEND - "has this `?turn=` deep link already landed in the CURRENT
+/// iframe instance?". Re-armed when `turn` changes (a fresh intent) and
+/// implicitly when the instance key changes (the iframe remounted at scrollY
+/// 0, so the earlier jump is gone). Exported for its test.
+export function useTurnConsumed(
+  turn: string | null | undefined,
+  instanceRef: { current: string },
+) {
+  const consumedFor = useRef<string | null>(null);
+  useEffect(() => {
+    consumedFor.current = null;
+  }, [turn]);
+  return {
+    isConsumed: () => consumedFor.current === instanceRef.current,
+    mark: () => {
+      consumedFor.current = instanceRef.current;
+    },
+  };
+}
+
 /// The per-visit history lifecycle for ONE artifact: the `POST /history/open`
 /// row (`visit_id` + the resume scroll + the reading seed), the beacon
 /// pending/in-flight guards the message pump flushes through, and the
@@ -822,10 +842,14 @@ export default function ArtifactPane({
   // `turnOutline`, which can still be reflowing (async outline fetch) while
   // the SAME turn value settles; resetting on that would spuriously re-arm
   // (and re-flash) a jump that already landed.
-  const turnConsumedRef = useRef(false);
-  useEffect(() => {
-    turnConsumedRef.current = false;
-  }, [turn]);
+  //
+  // TURNEND — consumption is per IFRAME INSTANCE, not per mount of the pane:
+  // an `artifact.indexed` reload bumps `reloadNonce`, which remounts the
+  // iframe at scrollY 0, and a jump posted to the replaced frame proves
+  // nothing about the new one. `turnInstanceRef` carries the current
+  // iframe key (set where `artifactUrl` is known, below).
+  const turnInstanceRef = useRef("");
+  const turnConsumed = useTurnConsumed(turn, turnInstanceRef);
   useEffect(() => {
     if (!turn || !isSessionDoc) return;
     const targetId = turnTargetRef.current;
@@ -1406,14 +1430,14 @@ export default function ArtifactPane({
         // below, so only the intended cross-origin iframe receives it
         // (invariant #7). null when the doc/id hasn't resolved — skip posting.
         const targetOrigin = id ? artifactOrigin(id, kb, hostSuffix) : null;
-        if (curTurn && !turnConsumedRef.current) {
+        if (curTurn && !turnConsumed.isConsumed()) {
           if (frame && targetOrigin) {
             try {
               frame.postMessage(
                 { kind: "kb:scroll-to-id", id: curTurn, flash: true },
                 targetOrigin,
               );
-              turnConsumedRef.current = true;
+              turnConsumed.mark();
             } catch (err) {
               console.warn("[turn] scroll-to-id post failed", err);
             }
@@ -1717,6 +1741,7 @@ export default function ArtifactPane({
     : reviewActive
       ? `${baseUrl}?cm=on`
       : baseUrl;
+  turnInstanceRef.current = `${artifactUrl}#${reloadNonce}`;
 
   const filename = relPath.includes("/")
     ? relPath.slice(relPath.lastIndexOf("/") + 1)
