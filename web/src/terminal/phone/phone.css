@@ -10,6 +10,8 @@
 }
 
 [data-kb-term-root] {
+  /* PHUI-TERM: the box the More sheet (a bottom panel) is positioned in. */
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   /* No pull-to-refresh or rubber banding from a terminal gesture. */
@@ -199,53 +201,209 @@
   height: 100%;
 }
 
+.kb-term-phone__btn {
+  white-space: nowrap;
+}
+
+/* PHUI-TERM - the title bar. ONE 45 px row (44 plus the hairline): the state mark, the name block (name, a
+ * "harness · model" line, a 3 px context bar) and four 44 px icon buttons. The state caption, chips and crop
+ * hint that had rows of their own are the visually hidden caption and the tap-for-status line. */
+.kb-term-phone__bar.kb-term-phone__tb {
+  position: relative;
+  box-sizing: border-box;
+  height: calc(var(--touch-min) + 1px);
+  gap: 0;
+  padding: 0 var(--pad-2);
+}
+
+.kb-term-phone__mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+}
+
+.kb-term-phone__nameblock {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-block: var(--pad-1);
+  cursor: pointer;
+}
+
 .kb-term-phone__title {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-md);
   font-weight: 600;
+  line-height: var(--lh-tight);
   color: var(--ink);
 }
 
-/* FUTERMPOLISH — the title row is the harness name and the buttons; the state
- * caption and the crop hint get a line of their own, so neither is squeezed to
- * an ellipsis by the buttons. */
-.kb-term-phone__title {
+.kb-term-phone__line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--pad-1);
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  color: var(--ink-mute);
+}
+
+.kb-term-phone__linetext {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.kb-term-phone__spacer {
-  flex: 1 1 0;
+.kb-term-phone__line .kb-term-binding {
+  flex: 0 1 auto;
   min-width: 0;
-}
-
-.kb-term-phone__btn {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* FUTERMLIST — the End button and the terminal switcher: their own row, so the
- * title bar keeps its width on a 360 px phone. */
-.kb-term-phone__extra {
-  display: flex;
+/* The 3 px context bar under the name block: accent, warn from 80%. */
+.kb-term-phone__ctx {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--rule);
+}
+
+.kb-term-phone__ctx-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.kb-term-phone__ctx[data-warn="1"] .kb-term-phone__ctx-fill {
+  background: var(--warn);
+}
+
+/* Ghost icon buttons: 44x44, the pressed state is a fill AND an underline (never a tint alone). */
+.kb-term-phone__ib {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  display: inline-flex;
   align-items: center;
-  gap: var(--pad-2);
-  padding: var(--pad-1) var(--pad-2);
-  min-width: 0;
-  border-bottom: var(--drv-bw) solid var(--rule);
+  justify-content: center;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  padding: 0;
+  background: transparent;
+  color: var(--ink);
+  border: 0;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
-.kb-term-phone__sub {
+.kb-term-phone__ib svg {
+  width: 20px;
+  height: 20px;
+}
+
+.kb-term-phone__ib:active:not(:disabled) {
+  background: var(--bg-card-hi);
+}
+
+.kb-term-phone__ib[aria-pressed="true"],
+.kb-term-phone__ib[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.kb-term-phone__ib:focus-visible {
+  outline: calc(var(--drv-bw) * 2) solid var(--accent);
+  outline-offset: calc(var(--drv-bw) * -2);
+}
+
+/* More shows a dot while the grid is wider than the screen. */
+.kb-term-phone__more[data-cropped="1"]::after {
+  content: "";
+  position: absolute;
+  top: var(--pad-2);
+  right: var(--pad-2);
+  width: var(--pad-2);
+  height: var(--pad-2);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+
+/* Hide panel sits apart from More: an 8 px gap with a hairline in it. */
+.kb-term-phone__tb-rule {
+  flex: none;
+  width: var(--drv-bw);
+  height: var(--pad-3);
+  margin: 0 var(--pad-1);
+  background: var(--rule-hi);
+}
+
+/* The host's switcher: one 44 px cell. Until its trigger is icon-only the text button is clipped to the cell
+ * (its popover is a sibling of the button, so it is not clipped), and the list anchors to the bar. */
+.kb-term-phone__tb-switch {
+  flex: none;
+  display: inline-flex;
+  width: var(--touch-min);
+}
+
+.kb-term-phone__tb-switch .kb-term-switcher {
+  position: static;
+}
+
+.kb-term-phone__tb-switch .kb-term-switcher__btn {
+  max-width: var(--touch-min);
+  overflow: hidden;
+}
+
+.kb-term-phone__tb .kb-term-switcher__pop {
+  left: var(--pad-2);
+  right: var(--pad-2);
+  min-width: 0;
+  max-width: none;
+  box-sizing: border-box;
+}
+
+/* The tap-for-status line (4 s): over the top of the terminal, never in flow. */
+.kb-term-phone__statusline {
+  position: absolute;
+  left: var(--pad-2);
+  right: var(--pad-2);
+  top: 100%;
+  z-index: var(--z-hint);
   display: flex;
-  align-items: baseline;
-  gap: var(--pad-2);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1) var(--pad-2);
+  margin-top: var(--pad-1);
   padding: var(--pad-1) var(--pad-2);
-  font-size: var(--drv-fs-sub);
-  color: var(--ink-mute);
-  min-width: 0;
-}
-
-.kb-term-phone__sub .kb-term-phone__caption {
-  font-size: var(--drv-fs-sub);
+  background: var(--bg-card-hi);
+  border: var(--drv-bw) solid var(--rule-hi);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  font-size: var(--fs-xs);
+  color: var(--ink);
 }
 
 .kb-term-phone__crop {
@@ -254,20 +412,194 @@
   white-space: nowrap;
 }
 
-/* A phone held in landscape (FUPHONEMODE): the dock keeps the key bar and the
- * composer; the grid-controls row folds away so the grid keeps its height. */
-@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
-  .kb-drive .kb-drive__head {
-    display: none;
+/* A transient notice (full screen refused) over the top of the Watch pane, never in flow. */
+.kb-term-phone__note {
+  position: absolute;
+  left: var(--pad-2);
+  right: var(--pad-2);
+  top: var(--pad-1);
+  z-index: var(--z-popover);
+  padding: var(--pad-1) var(--pad-2);
+  background: var(--bg-card-hi);
+  border-radius: var(--radius-md);
+  white-space: normal;
+}
+
+/* Visually hidden, still announced and still in the tree (the guard line's hint, the More live region). */
+.kb-drive__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* PHUI-TERM - the More sheet: a bottom panel over the terminal (never in flow, never a transform on the grid),
+ * at most 75% of the visual viewport, rows 48 px. */
+.kb-term-more__scrim {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-scrim);
+  background: color-mix(in srgb, var(--bg) 40%, transparent);
+}
+
+.kb-term-more {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-drawer);
+  box-sizing: border-box;
+  max-height: calc(var(--kb-term-vvh, 100%) * 0.75);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  background: var(--bg-card-hi);
+  color: var(--ink);
+  border-top: var(--drv-bw) solid var(--rule-hi);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  box-shadow: var(--shadow-md);
+  outline: none;
+  touch-action: pan-y;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .kb-term-more {
+    animation: kb-term-more-in 180ms ease-out;
   }
 }
 
-/* POLISH2 — landscape: the state caption row costs a line the grid needs. */
-@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
-  .kb-term-phone__sub {
-    padding-top: 0;
-    padding-bottom: 0;
+@keyframes kb-term-more-in {
+  from {
+    transform: translateY(100%);
   }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.kb-term-more__list {
+  display: flex;
+  flex-direction: column;
+}
+
+.kb-term-more__row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2h);
+  width: 100%;
+  min-height: 48px;
+  padding: 0 var(--pad-3);
+  background: none;
+  border: 0;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-md);
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+}
+
+.kb-term-more__row:active:not(:disabled) {
+  background: var(--bg-card);
+}
+
+.kb-term-more__row:disabled {
+  opacity: 0.4;
+}
+
+.kb-term-more__row[aria-pressed="true"] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.kb-term-more__row:focus-visible,
+.kb-term-more__step:focus-visible {
+  outline: calc(var(--drv-bw) * 2) solid var(--accent);
+  outline-offset: calc(var(--drv-bw) * -2);
+}
+
+.kb-term-more__row--warn {
+  color: var(--warn);
+}
+
+.kb-term-more__ico {
+  flex: none;
+  display: inline-flex;
+  width: var(--pad-3);
+  height: var(--pad-3);
+}
+
+.kb-term-more__ico svg {
+  width: var(--pad-3);
+  height: var(--pad-3);
+}
+
+.kb-term-more__txt {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.kb-term-more__sub {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+
+.kb-term-more__row--font {
+  cursor: default;
+}
+
+.kb-term-more__step {
+  flex: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  padding: 0;
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 0;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.kb-term-more__step:disabled {
+  opacity: 0.4;
+}
+
+.kb-term-more__size {
+  flex: none;
+  min-width: calc(var(--pad-4) + var(--pad-2));
+  text-align: center;
+  font-family: var(--font-mono);
+}
+
+.kb-term-more__rule {
+  margin: var(--pad-1) var(--pad-3);
+  border: 0;
+  border-top: var(--drv-bw) solid var(--rule);
+}
+
+.kb-term-more__guide {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kb-term-more__guide-row {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2h);
+  min-height: 48px;
+  padding: 0 var(--pad-3);
 }
 
 /* PHONEMIN - the find bar above the dock: field, note, Prev, Next, Close; every control 44 px.
@@ -334,8 +666,7 @@
 /* SCROLLPIN - the chrome rows own no vertical gesture: a drag on them never
  * pans or rubber-bands the page (sideways scrolling rows keep pan-x). The
  * viewport's own scroller is unchanged (touch-action none above). */
-.kb-term-phone__bar,
-.kb-term-phone__sub {
+.kb-term-phone__bar {
   touch-action: pan-x;
 }
 

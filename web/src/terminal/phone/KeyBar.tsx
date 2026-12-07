@@ -4,20 +4,39 @@
 // composer): every button acts on `pointerdown` and calls `preventDefault()`
 // on both `pointerdown` and `mousedown`, and carries `tabIndex={-1}`. Keys are
 // sent as NAMES only (`keys.ts`). Ctrl-C and Ctrl-D must be HELD (600 ms) so a stray tap
-// cannot interrupt the harness. CMDSHEET: the Cmds key and a held `/` both open the
+// cannot interrupt the harness. CMDSHEET: a held `/` and the More sheet's Commands row open the
 // command sheet (the effective catalogue, `CommandSheet`), whose entries ride the
 // palette's own send paths; a tapped `/` still sends the literal key.
+//
+// PHUI-TERM layout: Type directly is pinned left, the keys scroll in the middle (Esc, Ctrl-C and the
+// arrows first, so interrupt is always visible), Enter is pinned right behind a hairline, apart from Backspace.
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { Icon } from "@kb/ui/icons";
 import { toast } from "../../lib/toast";
 import { CAPTION } from "./planSend";
 import { DriveError, pressEnter, sendKey, type Drive } from "./driveApi";
 import { CommandSheet } from "./CommandSheet";
+import { DirectHint } from "./DirectHint";
+import { IconBtn } from "./IconBtn";
+import { useRegisterMoreAction } from "./moreActions";
+import { usePhoneDirectPref } from "./phoneDirectPref";
 import { KEYBAR_KEYS, NAV_KEY_NAMES, SHIFT_ENTER, ctrlArrowBytes, keyBytes, navKeyBytes, type KeyName, type NavKeyName } from "./keys";
 import { useDirectInput } from "./directInput";
 import { needsConfirm } from "./guards";
 import type { StickyMods } from "./stickyMods";
 import { useHoldConfirm } from "./useHoldConfirm";
+
+const KEY_ICONS = {
+  ArrowUp: Icon.ArrowUp,
+  ArrowDown: Icon.ArrowDown,
+  ArrowLeft: Icon.ArrowLeft,
+  Arrow: Icon.Arrow,
+  Backspace: Icon.Backspace,
+  Tab: Icon.Tab,
+  Enter: Icon.Enter,
+  Minus: Icon.Minus,
+} as const;
 
 export const CTRL_C_HOLD_MS = 600;
 export const SLASH_HOLD_MS = 450;
@@ -45,29 +64,76 @@ function failed(e: unknown): void {
   toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
 }
 
-/** A button that never moves focus; `act` runs on pointerdown. */
+/** A button that never moves focus; `act` runs on pointerdown. An icon key is icon-only: it names itself on a long press. */
 function NoFocusButton(props: {
   label: string;
   aria: string;
   testId: string;
   act: () => void;
   wide?: boolean;
+  icon?: keyof typeof KEY_ICONS;
+  primary?: boolean;
 }) {
+  const press = {
+    onPointerDown: (e: { preventDefault(): void }) => {
+      e.preventDefault();
+      props.act();
+    },
+    onMouseDown: (e: { preventDefault(): void }) => e.preventDefault(),
+  };
+  const cls = `kb-drive__key${props.wide ? " kb-drive__key--wide" : ""}`;
+  if (props.icon) {
+    const G = KEY_ICONS[props.icon];
+    return (
+      <IconBtn
+        tabIndex={-1}
+        className={cls}
+        testId={props.testId}
+        label={props.aria}
+        icon={<G aria-hidden="true" />}
+        {...(props.primary ? { "data-primary": "1" } : {})}
+        {...press}
+      />
+    );
+  }
   return (
     <button
       type="button"
       tabIndex={-1}
-      className={`kb-drive__key${props.wide ? " kb-drive__key--wide" : ""}`}
+      className={cls}
       data-testid={props.testId}
       aria-label={props.aria}
-      onPointerDown={(e) => {
-        e.preventDefault();
-        props.act();
-      }}
-      onMouseDown={(e) => e.preventDefault()}
+      {...press}
     >
       {props.label}
     </button>
+  );
+}
+
+/**
+ * PHUI-TERM - Type directly, pinned at the left of the bar (it used to be a row of the dock head). Same
+ * three honest states as before (PHONEMIN2): pref on but not effective (no live sendInput, or not Watch) is
+ * `data-direct="paused"`. The name is stable; `aria-pressed` carries the state.
+ */
+function DirectToggle({ effective }: { effective: boolean }) {
+  const [directOn, setDirectOn] = usePhoneDirectPref();
+  const paused = directOn && !effective;
+  return (
+    <IconBtn
+      tabIndex={-1}
+      className="kb-drive__key kb-drive__direct-toggle"
+      testId="kb-drive-direct-toggle"
+      label="Type directly in the terminal"
+      icon={<Icon.Keyboard aria-hidden="true" />}
+      aria-pressed={directOn && effective}
+      data-direct={paused ? "paused" : directOn ? "on" : "off"}
+      onPointerDown={(e) => {
+        // Never steals focus: the soft keyboard and the proxy keep theirs.
+        e.preventDefault();
+        setDirectOn(!directOn);
+      }}
+      onMouseDown={(e) => e.preventDefault()}
+    />
   );
 }
 
@@ -102,6 +168,8 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
   // PHIN2: non-null = direct typing is on, so keys ride the proxy's WS input path (REST otherwise).
   const direct = useDirectInput();
   const [menuOpen, setMenuOpen] = useState(false);
+  // PHUI-TERM: the More sheet's Commands row opens this same sheet (the Slash hold is the gesture).
+  useRegisterMoreAction("commands", () => setMenuOpen(true));
   // The row scrolls (11 keys do not fit a phone): say so with a fade on the
   // side that has more, instead of a key cut in half with no hint.
   const [keysEl, setKeysEl] = useState<HTMLDivElement | null>(null);
@@ -220,12 +288,17 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
     onTap: () => send("Slash"),
   });
 
+  const enterKey = KEYBAR_KEYS.find((k) => k.name === "Enter");
+  const middle = KEYBAR_KEYS.filter((k) => k.name !== "Enter");
+
   return (
     // BPHONE: the sheet is a sibling of the toolbar (a dialog is not a toolbar item); the wrap is
-    // the positioning box the sheet floats above.
+    // the positioning box the sheet and the first-run hint float above.
     <div className="kb-drive__keybar-wrap">
       {menuOpen ? <CommandSheet drive={drive} onClose={() => setMenuOpen(false)} onTyped={onTyped} /> : null}
+      <DirectHint />
       <div className="kb-drive__keybar" data-testid="kb-drive-keybar" role="toolbar" aria-label="Terminal keys">
+        <DirectToggle effective={direct !== null} />
         <div
           className="kb-drive__keys"
           data-testid="kb-drive-keys"
@@ -234,23 +307,7 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
           onScroll={measureMore}
         >
           {direct ? <StickyCtrl mods={direct.mods} /> : null}
-          <button
-            type="button"
-            tabIndex={-1}
-            className="kb-drive__key kb-drive__key--wide"
-            data-testid="kb-drive-key-cmds"
-            aria-label="Cmds, open commands"
-            aria-haspopup="dialog"
-            aria-expanded={menuOpen}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              setMenuOpen((o) => !o);
-            }}
-            onMouseDown={(e) => e.preventDefault()}
-          >
-            Cmds
-          </button>
-          {KEYBAR_KEYS.map((k) => {
+          {middle.map((k) => {
             if (k.name === "C-c" || k.name === "C-d") {
               return (
                 <button
@@ -287,7 +344,8 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
                 label={k.label}
                 aria={k.aria}
                 testId={`kb-drive-key-${k.name}`}
-                act={k.name === "Enter" ? enter : () => send(k.name)}
+                act={() => send(k.name)}
+                {...(k.icon ? { icon: k.icon } : {})}
               />
             );
           })}
@@ -312,23 +370,32 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
             </>
           ) : null}
           {direct && onLong ? (
-            <button
-              type="button"
+            <IconBtn
               tabIndex={-1}
-              className="kb-drive__key kb-drive__key--wide"
-              data-testid="kb-drive-key-long"
-              aria-label="Write a long message"
+              className="kb-drive__key"
+              testId="kb-drive-key-long"
+              label="Write a long message"
+              icon={<Icon.Pen aria-hidden="true" />}
               onPointerDown={(e) => {
                 e.preventDefault();
                 onLong();
               }}
               onMouseDown={(e) => e.preventDefault()}
-            >
-              Long
-            </button>
+            />
           ) : null}
           <span className="kb-drive__replies-host" ref={repliesRef} />
         </div>
+        <span className="kb-drive__keysep" aria-hidden="true" />
+        {enterKey ? (
+          <NoFocusButton
+            label={enterKey.label}
+            aria={enterKey.aria}
+            testId="kb-drive-key-Enter"
+            act={enter}
+            {...(enterKey.icon ? { icon: enterKey.icon } : {})}
+            primary={direct !== null}
+          />
+        ) : null}
       </div>
     </div>
   );
