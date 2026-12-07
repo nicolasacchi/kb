@@ -116,3 +116,83 @@ export function resetPhoneDirectPrefForTest(): void {
   value = null;
   memoryOnly = false;
 }
+
+// KBDSUGG - "Keyboard suggestions": a second, separate live pref. A stored "off" means the
+// operator asked the phone's direct-typing proxy to suppress the keyboard's suggestion strip
+// (applied on Android only, see `effectiveVariant`); absent or anything else means On. The
+// stored value is only that choice, never typed text.
+
+export const PHONE_SUGGEST_KEY = "kb.term.phoneSuggest";
+
+let suggestOff: boolean | null = null;
+let suggestMemoryOnly = false;
+const suggestSubs = new Set<() => void>();
+let suggestListening = false;
+
+function readSuggest(): boolean {
+  if (suggestOff === null) {
+    try {
+      suggestOff = storage()?.getItem(PHONE_SUGGEST_KEY) === "off";
+    } catch {
+      suggestOff = false;
+    }
+  }
+  return suggestOff;
+}
+
+function onSuggestStorage(e: StorageEvent): void {
+  if (e.key !== null && e.key !== PHONE_SUGGEST_KEY) return;
+  const next = e.key === null ? false : e.newValue === "off";
+  if (next === suggestOff) return;
+  suggestOff = next;
+  for (const s of [...suggestSubs]) s();
+}
+
+/** True when keyboard suggestions are turned Off (non-reactive). */
+export function getPhoneSuggestOff(): boolean {
+  return readSuggest();
+}
+
+/** Turn the suggestion strip suppression on (`off` true) or back to the default; live either way. */
+export function setPhoneSuggestOff(off: boolean): void {
+  readSuggest();
+  suggestOff = off;
+  const s = storage();
+  try {
+    if (off) s?.setItem(PHONE_SUGGEST_KEY, "off");
+    else s?.removeItem(PHONE_SUGGEST_KEY);
+    suggestMemoryOnly = s === null;
+  } catch {
+    suggestMemoryOnly = true;
+  }
+  for (const f of [...suggestSubs]) f();
+}
+
+function subscribeSuggest(cb: () => void): () => void {
+  suggestSubs.add(cb);
+  if (!suggestListening && typeof window !== "undefined") {
+    window.addEventListener("storage", onSuggestStorage);
+    suggestListening = true;
+  }
+  return () => {
+    suggestSubs.delete(cb);
+    if (suggestSubs.size === 0 && suggestListening && typeof window !== "undefined") {
+      window.removeEventListener("storage", onSuggestStorage);
+      suggestListening = false;
+    }
+    if (suggestSubs.size === 0 && !suggestMemoryOnly) suggestOff = null;
+  };
+}
+
+/** `[off, set]`: reactive over the store. */
+export function usePhoneSuggestOff(): [boolean, (off: boolean) => void] {
+  const off = useSyncExternalStore(subscribeSuggest, readSuggest, () => false);
+  const set = useCallback((v: boolean) => setPhoneSuggestOff(v), []);
+  return [off, set];
+}
+
+/** Test seam: forget the cached value so the next read re-seeds from storage. */
+export function resetPhoneSuggestForTest(): void {
+  suggestOff = null;
+  suggestMemoryOnly = false;
+}

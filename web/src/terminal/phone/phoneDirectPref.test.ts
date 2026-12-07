@@ -5,7 +5,17 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PHONE_DIRECT_KEY } from "./inputProxy";
-import { getPhoneDirectPref, resetPhoneDirectPrefForTest, setPhoneDirectPref, usePhoneDirectPref } from "./phoneDirectPref";
+import {
+  PHONE_SUGGEST_KEY,
+  getPhoneDirectPref,
+  getPhoneSuggestOff,
+  resetPhoneDirectPrefForTest,
+  resetPhoneSuggestForTest,
+  setPhoneDirectPref,
+  setPhoneSuggestOff,
+  usePhoneDirectPref,
+  usePhoneSuggestOff,
+} from "./phoneDirectPref";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -133,6 +143,75 @@ describe("usePhoneDirectPref (default on, opt-out)", () => {
       window.dispatchEvent(new StorageEvent("storage", { key: "other", newValue: "0" }));
     });
     expect(p.seen.at(-1)).toBe(true);
+    p.unmount();
+  });
+});
+
+describe("KBDSUGG: usePhoneSuggestOff (default On)", () => {
+  beforeEach(() => resetPhoneSuggestForTest());
+
+  function sprobe() {
+    const seen: boolean[] = [];
+    let set: (off: boolean) => void = () => undefined;
+    function P() {
+      const [off, s] = usePhoneSuggestOff();
+      seen.push(off);
+      set = s;
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    act(() => root.render(createElement(P)));
+    return { seen, set: (off: boolean) => act(() => set(off)), unmount: () => act(() => root.unmount()) };
+  }
+
+  it("defaults to On, persists off, clears on On", () => {
+    expect(PHONE_SUGGEST_KEY).toBe("kb.term.phoneSuggest");
+    const p = sprobe();
+    expect(p.seen.at(-1)).toBe(false);
+    p.set(true);
+    expect(p.seen.at(-1)).toBe(true);
+    expect(window.localStorage.getItem(PHONE_SUGGEST_KEY)).toBe("off");
+    p.set(false);
+    expect(window.localStorage.getItem(PHONE_SUGGEST_KEY)).toBeNull();
+    p.unmount();
+  });
+
+  it("anything but a stored off reads as On", () => {
+    window.localStorage.setItem(PHONE_SUGGEST_KEY, "1");
+    expect(getPhoneSuggestOff()).toBe(false);
+    resetPhoneSuggestForTest();
+    window.localStorage.setItem(PHONE_SUGGEST_KEY, "off");
+    expect(getPhoneSuggestOff()).toBe(true);
+  });
+
+  it("a throwing storage never throws and keeps the in-memory choice", () => {
+    const boom = (): never => {
+      throw new Error("denied");
+    };
+    vi.stubGlobal("localStorage", { getItem: boom, setItem: boom, removeItem: boom });
+    const p = sprobe();
+    expect(p.seen.at(-1)).toBe(false);
+    expect(() => p.set(true)).not.toThrow();
+    expect(p.seen.at(-1)).toBe(true);
+    p.unmount();
+    expect(getPhoneSuggestOff()).toBe(true);
+    expect(() => setPhoneSuggestOff(false)).not.toThrow();
+  });
+
+  it("a storage event from another tab syncs it", () => {
+    const p = sprobe();
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: PHONE_SUGGEST_KEY, newValue: "off" }));
+    });
+    expect(p.seen.at(-1)).toBe(true);
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: PHONE_SUGGEST_KEY, newValue: null }));
+    });
+    expect(p.seen.at(-1)).toBe(false);
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "other", newValue: "off" }));
+    });
+    expect(p.seen.at(-1)).toBe(false);
     p.unmount();
   });
 });

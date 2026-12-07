@@ -22,6 +22,12 @@
   -webkit-user-select: text;
 }
 
+/* KBDSUGG: the password variant must never draw a reveal eye or an autofill badge. */
+.kb-term-input::-ms-reveal,
+.kb-term-input::-webkit-credentials-auto-fill-button {
+  display: none !important;
+}
+
 .kb-term-input-debug {
   flex: none;
   display: flex;

@@ -256,3 +256,14 @@ describe("PHONEMIN2 stylesheet contract", () => {
     expect(FILES.phone.replace(/\/\*[\s\S]*?\*\//g, "")).toMatch(/\.kb-term-read__bar \{\s*flex-wrap: wrap;/);
   });
 });
+
+describe("KBDSUGG: the password proxy draws no reveal eye or autofill badge", () => {
+  it("inputProxy.css hides both pseudo-elements", () => {
+    const css = read("./inputProxy.css");
+    const body = rule(
+      css,
+      ".kb-term-input::-ms-reveal,\n.kb-term-input::-webkit-credentials-auto-fill-button",
+    );
+    expect(body).toMatch(/display:\s*none\s*!important/);
+  });
+});

@@ -5,11 +5,15 @@
 import type { ReactElement } from "react";
 import NotifyToggle from "../notify/NotifyToggle";
 import { PALETTE_CHORDS, isPaletteChord, paletteChordLabel, usePaletteChordPref } from "../commands/palette/paletteChord";
-import { usePhoneDirectPref } from "./phoneDirectPref";
+import { usePhoneDirectPref, usePhoneSuggestOff } from "./phoneDirectPref";
+import { kbdPlatform } from "./inputProxy";
 
 export default function TerminalPrefsSection(): ReactElement {
   const [on, setOn] = usePhoneDirectPref();
   const [chord, setChord] = usePaletteChordPref();
+  const [suggestOff, setSuggestOff] = usePhoneSuggestOff();
+  const platform = kbdPlatform(typeof navigator === "undefined" ? {} : navigator);
+  const ios = platform === "ios";
   return (
     <section aria-label="Terminal preferences" data-testid="settings-terminal-prefs">
       <label>
@@ -23,6 +27,26 @@ export default function TerminalPrefsSection(): ReactElement {
       </label>
       <p className="muted" data-testid="settings-phone-direct-caption">
         On by default. Browser-local. If typing misbehaves on your keyboard, untick this to use the message composer instead.
+      </p>
+      <p>
+        <label>
+          Keyboard suggestions{" "}
+          <select
+            data-testid="settings-phone-suggest"
+            value={ios || !suggestOff ? "on" : "off"}
+            disabled={ios}
+            onChange={(e) => setSuggestOff(e.target.value === "off")}
+          >
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+      </p>
+      <p className="muted" data-testid="settings-phone-suggest-caption">
+        {ios
+          ? "Not available on iPhone: it would show the password AutoFill bar. The keyboard hints already sent are used."
+          : "Off hides the suggestion bar and stops autocorrect in the terminal, but you lose swipe typing and voice typing there. The message composer keeps both."}
+        {!ios && platform === "other" ? " Android only." : ""}
       </p>
       <p>
         <label>
