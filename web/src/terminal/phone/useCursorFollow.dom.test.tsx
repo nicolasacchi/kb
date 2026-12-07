@@ -403,3 +403,58 @@ describe("PHIN1 useCursorFollow: lifecycle", () => {
     expect(f.scrollLeftWrites).toHaveLength(1);
   });
 });
+
+describe("CVPHONE2 useCursorFollow: reading history is never snapped away", () => {
+  it("default (no shouldSnap): a raw-scrolled viewport snaps to the bottom as before", () => {
+    installVV();
+    const f = fake();
+    f.buf.viewportY = 40;
+    mount(f);
+    flushFrame();
+    expect(f.scrollToBottom).toHaveBeenCalledTimes(1);
+  });
+
+  it("shouldSnap false: no snap, and the frame does not touch the wrapper either", () => {
+    installVV();
+    const f = fake();
+    f.buf.viewportY = 40;
+    f.buf.cursorX = 60;
+    mount(f, { shouldSnap: () => false });
+    flushFrame();
+    expect(f.scrollToBottom).not.toHaveBeenCalled();
+    expect(f.buf.viewportY).toBe(40);
+    expect(f.scrollLeftWrites).toEqual([]);
+  });
+
+  it("shouldSnap true: it snaps, through runSnap when given", () => {
+    installVV();
+    const f = fake();
+    f.buf.viewportY = 40;
+    const wrapped: string[] = [];
+    mount(f, {
+      shouldSnap: () => true,
+      runSnap: (fn) => {
+        wrapped.push("in");
+        fn();
+        wrapped.push("out");
+      },
+    });
+    flushFrame();
+    expect(f.scrollToBottom).toHaveBeenCalledTimes(1);
+    expect(wrapped).toEqual(["in", "out"]);
+  });
+
+  it("shouldSnap is read live (a keystroke flips it between frames)", () => {
+    installVV();
+    const f = fake();
+    f.buf.viewportY = 40;
+    let reading = true;
+    mount(f, { shouldSnap: () => !reading });
+    flushFrame();
+    expect(f.scrollToBottom).not.toHaveBeenCalled();
+    reading = false;
+    for (const cb of f.cursorMove) cb();
+    flushFrame();
+    expect(f.scrollToBottom).toHaveBeenCalledTimes(1);
+  });
+});

@@ -12,43 +12,67 @@
 // Server reads (the conversation, the live row) start only after the first
 // scroll gesture, inside `PhoneConvData`, which is mounted lazily.
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { useConversation } from "../../hooks/useConversation";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import type { ConvGates, ConvTerm } from "../convview/convTerm";
-import { isStaleCapture } from "../convview/convState";
+import { CONV_COMPACT_MIN_PX, isStaleCapture } from "../convview/convState";
 import { ConvView } from "../convview/ConvView";
-import { prefs as convPrefs, useConvViewPrefs } from "../convview/convViewPrefs";
+import { useConvViewPrefs } from "../convview/convViewPrefs";
 import { overlayBox } from "../convview/overlayBox";
 import { findRuleRow, MIN_VIEW_ROWS, stripRowsFor } from "../convview/stripRows";
+import type { ConvBuffer } from "../convview/convTerm";
 import { useConvViewPin } from "../convview/useConvViewPin";
-import { useConvViewTrigger } from "../convview/useConvViewTrigger";
+import { useConvViewTrigger, type ConvRefuseWhy } from "../convview/useConvViewTrigger";
 import { CONV_MIN_VIEW_PX, type ConvCloseWhy } from "../convview/useConvViewPanel";
 import { toast } from "../../lib/toast";
 import { keyboardOpen, sampleKeyboardBaseline } from "./keyboardOpen";
 
 /**
- * CVTYPE: with the soft keyboard up the watch is short, so the view may be smaller than the 120 px it keeps
- * otherwise. 72 px is about three text lines at the phone's default font (12 px, cell ~15 px, ConvView line
- * ~20 px): enough to read the last answer's tail above the prompt, still below what a reader can scan.
- * UNVERIFIED on hardware.
+ * CVPHONE2: with the soft keyboard up the view may be as small as its COMPACT chrome (one 32 px toolbar row, no
+ * Latest row, no footer) plus two list lines (`CONV_COMPACT_MIN_PX`, convState.ts, the one home of those
+ * numbers). Keyboard down keeps the desktop's 120 px. UNVERIFIED on hardware.
  */
-export const PHONE_CONV_KB_MIN_PX = 72;
+export const PHONE_CONV_KB_MIN_PX = CONV_COMPACT_MIN_PX;
 export const PHONE_CONV_NO_ROOM_TEXT = "No room for the conversation view above the prompt. Close the keyboard or rotate to portrait.";
 export const PHONE_CONV_KB_NO_ROOM_TEXT = "No room for the conversation view above the prompt while the keyboard is open.";
+export const PHONE_CONV_BLOCKED_TEXT = "Claude is waiting for you in the terminal.";
+export const PHONE_CONV_NO_CAPTURE_TEXT = "No conversation has been captured for this session yet.";
+export const PHONE_CONV_READ_FAILED_TEXT = "Could not read the conversation. Try again.";
+/** A reason is said again after this long even when it did not change (ms). */
+export const PHONE_CONV_HINT_COOLDOWN_MS = 30_000;
+/** A gesture re-reads a failed or empty conversation at most this often (ms). */
+export const PHONE_CONV_REFETCH_COOLDOWN_MS = 5_000;
+/** An ineligible drag waits this long (ms) for the read to answer before its reason is no longer said. */
+const PENDING_REFUSE_MS = 10_000;
 
-// One hint per terminal per page load, the two texts keyed independently.
-const hinted = { kb: new Set<string>(), plain: new Set<string>() };
-export function __resetPhoneConvHints(): void {
-  hinted.kb.clear();
-  hinted.plain.clear();
+type HintReason = "no-room" | "no-room-kb" | "blocked" | "no-capture" | "read-failed";
+const HINT_TEXT: Record<HintReason, string> = {
+  "no-room": PHONE_CONV_NO_ROOM_TEXT,
+  "no-room-kb": PHONE_CONV_KB_NO_ROOM_TEXT,
+  blocked: PHONE_CONV_BLOCKED_TEXT,
+  "no-capture": PHONE_CONV_NO_CAPTURE_TEXT,
+  "read-failed": PHONE_CONV_READ_FAILED_TEXT,
+};
+
+let clock: () => number = () => Date.now();
+/** Test seam: the clock the hint and refetch cooldowns read. */
+export function __setPhoneConvClock(fn: () => number): void {
+  clock = fn;
 }
-function hintNoRoom(termId: string, kb: boolean): void {
-  const set = kb ? hinted.kb : hinted.plain;
-  if (set.has(termId)) return;
-  set.add(termId);
-  toast.info(kb ? PHONE_CONV_KB_NO_ROOM_TEXT : PHONE_CONV_NO_ROOM_TEXT);
+// One toast per reason per terminal: said again only when the reason CHANGES or after the cooldown, never once per swipe.
+const hinted = new Map<string, { reason: HintReason; at: number }>();
+export function __resetPhoneConvHints(): void {
+  hinted.clear();
+  clock = () => Date.now();
+}
+function hint(termId: string, reason: HintReason): void {
+  const t = clock();
+  const last = hinted.get(termId);
+  if (last && last.reason === reason && t - last.at < PHONE_CONV_HINT_COOLDOWN_MS) return;
+  hinted.set(termId, { reason, at: t });
+  toast.info(HINT_TEXT[reason]);
 }
 
 export type PhoneConvCloseWhy = ConvCloseWhy | "send" | "read";
@@ -83,24 +107,31 @@ interface ConvData {
   eligible: boolean;
   blocked: boolean;
   stale: boolean;
+  /** The eligibility read: pending (not answered), ok, none (no capture yet) or error. */
+  status: "ok" | "none" | "error" | "pending";
+  fetching: boolean;
 }
 
-const NO_DATA: ConvData = { eligible: false, blocked: false, stale: false };
+const NO_DATA: ConvData = { eligible: false, blocked: false, stale: false, status: "pending", fetching: false };
 
 /** Renders nothing: reads the conversation and the live row, reports what the gates need. */
-function PhoneConvData(p: { sid: string; onData: (d: ConvData) => void }): null {
+function PhoneConvData(p: { sid: string; onData: (d: ConvData) => void; refetchRef: MutableRefObject<(() => void) | null> }): null {
   const q = useConversation(p.sid);
   const { rows } = useLiveSessions();
   const res = q.data;
   const eligible = res?.kind === "ok";
+  const status: ConvData["status"] = res?.kind === "ok" ? "ok" : res?.kind === "none" ? "none" : q.isError ? "error" : "pending";
+  const fetching = q.isFetching;
+  const { refetch } = q;
+  p.refetchRef.current = (): void => void refetch();
   const gen = res?.kind === "ok" ? res.conversation.capture_gen : undefined;
   const row = rows.find((r) => r.session_id === p.sid);
   const blocked = !!row?.blocked;
   const stale = isStaleCapture(row, gen);
   const { onData } = p;
   useEffect(() => {
-    onData({ eligible, blocked, stale });
-  }, [eligible, blocked, stale, onData]);
+    onData({ eligible, blocked, stale, status, fetching });
+  }, [eligible, blocked, stale, status, fetching, onData]);
   return null;
 }
 
@@ -116,6 +147,8 @@ export function phoneConvBox(i: {
   floorRows: number;
   /** Smallest view that is worth showing (default `CONV_MIN_VIEW_PX`; CVTYPE lowers it with the keyboard up). */
   minViewPx?: number;
+  /** CVPHONE2: start at the watch top (0) and end at the strip, even when the screen starts lower. */
+  fromWatchTop?: boolean;
 }): { top: number; height: number } | null {
   const minViewPx = i.minViewPx ?? CONV_MIN_VIEW_PX;
   const box = overlayBox({
@@ -130,10 +163,36 @@ export function phoneConvBox(i: {
   // The grid can be taller than the watch (its top rows are clipped: the screen
   // top is negative) or shorter (it sits at the watch bottom): the view spans
   // the intersection, from the screen top (never above the watch top) down to the strip.
+  if (i.fromWatchTop) {
+    const h = Math.min(box.height, i.watch.height);
+    return h >= minViewPx ? { top: 0, height: h } : null;
+  }
   const top = Math.max(0, i.screen.top - i.watch.top);
   const height = Math.min(box.height, i.watch.height) - top;
   if (!(height >= minViewPx)) return null;
   return { top, height };
+}
+
+/**
+ * The screen row of the prompt box's top rule. `findRuleRow` scans up from the cursor row; while Claude works
+ * the cursor can be parked elsewhere (a spinner line above the box) and that scan finds nothing, so a second
+ * look takes the box from the bottom: the last rule on the screen is the box's bottom rule, the nearest one
+ * above it is the top. CVPHONE2.
+ */
+function promptRuleRow(buf: ConvBuffer, rows: number): number | null {
+  const direct = findRuleRow(buf, rows);
+  if (direct !== null) return direct;
+  const from = (cursorY: number): ConvBuffer => ({
+    type: buf.type,
+    viewportY: buf.viewportY,
+    baseY: buf.baseY,
+    length: buf.length,
+    getLine: (y) => buf.getLine(y),
+    cursorY,
+  });
+  const bottom = findRuleRow(from(rows - 1), rows);
+  if (bottom === null || bottom < 1) return null;
+  return findRuleRow(from(bottom - 1), rows);
 }
 
 export function usePhoneConvView(o: PhoneConvOpts): {
@@ -143,12 +202,16 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   arm: () => void;
   close: (why: PhoneConvCloseWhy) => void;
   open: boolean;
+  /** Run a scroll of the xterm that must not read as the operator's (cursor follow's snap). */
+  noteProgrammatic: (fn: () => void) => void;
+  /** False while the operator is reading history: the cursor follow must not snap to the bottom. */
+  shouldSnap: () => boolean;
+  /** The operator typed or sent: reading history is over, the follow may snap again. */
+  noteKey: () => void;
 } {
   const { term, watch, mode, harness, termId, sid, presumed } = o;
   const saved = useConvViewPrefs();
   const rawOn = saved.raw.has(termId);
-  const stripRef = useRef<number | null>(null);
-  stripRef.current = saved.strip;
   const termRef = useRef<PhoneConvTerm | null>(null);
   // A partial fake (a test, a half-built Terminal) never reaches the trigger.
   termRef.current =
@@ -164,12 +227,24 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     setProbe(true);
   }, []);
   const [data, setData] = useState<ConvData>(NO_DATA);
+  const dataRef = useRef<ConvData>(NO_DATA);
+  dataRef.current = data;
+  const refetchRef = useRef<(() => void) | null>(null);
   const onData = useCallback(
-    (d: ConvData): void => setData((p) => (p.eligible === d.eligible && p.blocked === d.blocked && p.stale === d.stale ? p : d)),
+    (d: ConvData): void =>
+      setData((p) =>
+        p.eligible === d.eligible && p.blocked === d.blocked && p.stale === d.stale && p.status === d.status && p.fetching === d.fetching ? p : d,
+      ),
     [],
   );
   const gatesRef = useRef<ConvGates>({ raw: false, ineligible: true, blocked: false, stale: false, harnessOk: false });
   gatesRef.current = { raw: rawOn, ineligible: !data.eligible, blocked: data.blocked, stale: data.stale, harnessOk: harness === "claude" };
+  // The operator is reading history (a manual drag, until a key or send, or the view closing): the cursor
+  // follow must not snap the xterm to the bottom under them.
+  const readingRef = useRef(false);
+  // A drag past K was refused while the eligibility read had not answered: the reason is said when it does.
+  const refusedPendingAt = useRef<number | null>(null);
+  const lastRefetchAt = useRef(-Infinity);
 
   const openRef = useRef(false);
   const [open, setOpen] = useState(false);
@@ -190,11 +265,14 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     const buf = t.buffer.active;
     if (buf.type !== "normal") return null;
     const rows = t.rows;
-    const ruleRow = findRuleRow(buf, rows);
-    // CVTYPE: keyboard up = the strip is the prompt box's floor alone (no +3 margin, the remembered drag
-    // ignored): the rule row stays visible and the typing row is never covered.
-    const dragged = kb && ruleRow !== null ? rows - ruleRow : stripRef.current;
-    const strip = stripRowsFor({ rows, cursorY: buf.cursorY, ruleRow, dragged, floorOn: ruleRow !== null });
+    const ruleRow = promptRuleRow(buf, rows);
+    // CVPHONE2: the strip is exactly the prompt box floor (no +3 margin, the remembered desktop drag
+    // ignored), with the keyboard up AND down: the view runs from the watch top down to the box. Without a
+    // rule the cursor formula decides.
+    let strip: number | null;
+    // A floor leaving fewer than MIN_VIEW_ROWS rows for the view closes it (raw scrolling).
+    if (ruleRow !== null) strip = ruleRow >= MIN_VIEW_ROWS ? rows - ruleRow : null;
+    else strip = stripRowsFor({ rows, cursorY: buf.cursorY, ruleRow: null, dragged: null, floorOn: false });
     if (strip === null) return null;
     const sr = screen.getBoundingClientRect();
     const wr = w.getBoundingClientRect();
@@ -205,6 +283,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
       stripRows: strip,
       floorRows: ruleRow !== null ? rows - ruleRow : 0,
       minViewPx: kb ? PHONE_CONV_KB_MIN_PX : CONV_MIN_VIEW_PX,
+      fromWatchTop: true,
     });
     if (!box) return null;
     const half = Math.floor(rows / 2);
@@ -223,6 +302,8 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     setOpen(false);
     setGeo(null);
     trigger.noteClosed();
+    // The Raw peek (reading history on purpose) keeps the follow from snapping; any other close leaves the xterm at the bottom.
+    if (why !== "peek") readingRef.current = false;
     // The Raw peek holds auto-open off until the operator scrolls to the bottom themselves; every
     // other close is satisfied at once (the pin left the xterm at the bottom).
     if (why !== "peek") {
@@ -240,9 +321,9 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     const kb = keyboardOpen();
     const g = measure(kb);
     if (!g) {
-      // A geometry decline (the screen is measurable, the buffer is the normal one) is said once, never a
-      // silent raw scroll; no screen / alternate buffer is not a geometry problem.
-      if (canMeasure()) hintNoRoom(termId, kb);
+      // A geometry decline (the screen is measurable, the buffer is the normal one) is said (once per reason,
+      // re-said after the cooldown), never a silent raw scroll; no screen / alternate buffer is not a geometry problem.
+      if (canMeasure()) hint(termId, kb ? "no-room-kb" : "no-room");
       return false;
     }
     openRef.current = true;
@@ -261,16 +342,61 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     gates: () => {
       // A gesture that would otherwise open it starts the eligibility read (claude only).
       if (harness === "claude" && !rawOn && sid) startProbe();
-      return gatesRef.current;
+      // CVPHONE2: a stale capture does not refuse a deliberate drag on the phone: the view opens and its
+      // footer says "stale" (the real value still reaches the view through the live row).
+      return { ...gatesRef.current, stale: false };
+    },
+    // CVPHONE2: a slow read must not eat the window: a hard cap from the intent, not 3 s.
+    deferFrom: "answer",
+    onRefuse: (why: ConvRefuseWhy): void => {
+      if (!sid || harness !== "claude") return;
+      if (why === "blocked") hint(termId, "blocked");
+      else if (why === "ineligible") {
+        const st = dataRef.current.status;
+        if (st === "none") hint(termId, "no-capture");
+        else if (st === "error") hint(termId, "read-failed");
+        else refusedPendingAt.current = clock();
+      }
     },
     bindKey: term,
   });
   useConvViewPin(termRef, open, trigger.noteProgrammatic, term);
 
   const arm = useCallback((): void => {
-    if (harness === "claude" && sid && !rawOn) startProbe();
+    // Only a Claude terminal with a session has a Conversation view to read; codex or session-less phones keep PHIN1's follow.
+    if (harness === "claude" && sid) readingRef.current = true;
+    if (harness === "claude" && sid && !rawOn) {
+      startProbe();
+      // A failed or empty read is not final: a new gesture asks again (once per cooldown, never while a
+      // request is in flight). The gesture itself still falls to raw scrolling; the answer resumes it.
+      const d = dataRef.current;
+      const t = clock();
+      if (probeRef.current && (d.status === "error" || d.status === "none") && !d.fetching && t - lastRefetchAt.current >= PHONE_CONV_REFETCH_COOLDOWN_MS) {
+        lastRefetchAt.current = t;
+        refetchRef.current?.();
+      }
+    }
     trigger.arm();
   }, [harness, sid, rawOn, startProbe, trigger]);
+  const shouldSnap = useCallback((): boolean => !readingRef.current, []);
+  const noteKey = useCallback((): void => {
+    readingRef.current = false;
+  }, []);
+
+  // CVPHONE2: warm the eligibility read as soon as a Claude terminal with a session is on screen in Watch,
+  // not at the first drag: one fetch per session (staleTime Infinity, SSE invalidates).
+  useEffect(() => {
+    if (harness === "claude" && sid && !rawOn && mode === "watch") startProbe();
+  }, [harness, sid, rawOn, mode, startProbe]);
+  // A drag that was refused while the read was still pending says why once the read answers none or failed.
+  useEffect(() => {
+    const at = refusedPendingAt.current;
+    if (at === null || data.status === "pending") return;
+    refusedPendingAt.current = null;
+    if (clock() - at > PENDING_REFUSE_MS) return;
+    if (data.status === "none") hint(termId, "no-capture");
+    else if (data.status === "error") hint(termId, "read-failed");
+  }, [data.status, termId]);
 
   // CVTYPE: the lazy eligibility read answered after a short first drag deferred the open: resume it
   // (the desktop panel does the same). The trigger keeps every cancel rule (3 s, a new touch, the bottom).
@@ -294,8 +420,10 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   }, [mode]);
   const prevBlocked = useRef(false);
   useEffect(() => {
+    if (data.blocked && !prevBlocked.current && openRef.current) hint(termId, "blocked");
     if (data.blocked && !prevBlocked.current) closeRef.current("blocked");
     prevBlocked.current = data.blocked;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data.blocked]);
   // Android Back: registered when the view opens, i.e. AFTER the Sheet's watcher, so it closes first.
   useCloseRequest(open, () => closeRef.current("back"));
@@ -314,7 +442,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
       const g = measure(kb);
       if (!g) {
         closeRef.current("geometry");
-        if (kb) hintNoRoom(termId, true);
+        hint(termId, kb ? "no-room-kb" : "no-room");
         return;
       }
       setGeo((p) =>
@@ -338,6 +466,8 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     // CVTYPE: the phone scroller / cursor follow pan the wrap while typing: re-place, never close.
     const wrapEl = watch?.querySelector<HTMLElement>(".kb-term-phone__wrap") ?? null;
     wrapEl?.addEventListener("scroll", schedule, { passive: true });
+    // CVPHONE2: the phone panel's fullscreen command resizes the sheet without a window resize.
+    document.addEventListener("fullscreenchange", schedule);
     const cursor = t.onCursorMove?.(schedule);
     const resize = t.onResize?.(schedule);
     schedule();
@@ -345,6 +475,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
       ro?.disconnect();
       vv?.removeEventListener("resize", schedule);
       wrapEl?.removeEventListener("scroll", schedule);
+      document.removeEventListener("fullscreenchange", schedule);
       cursor?.dispose();
       resize?.dispose();
       if (raf > 0) window.cancelAnimationFrame(raf);
@@ -352,18 +483,10 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     // `measure` reads refs only; `term` re-binds after a re-created Terminal.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, watch, term]);
-  useEffect(() => {
-    if (!openRef.current) return;
-    const g = measure();
-    if (!g) closeRef.current("geometry");
-    else setGeo(g);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [saved.strip]);
-
   const view: ReactNode =
     probe && sid ? (
       <>
-        <PhoneConvData sid={sid} onData={onData} />
+        <PhoneConvData sid={sid} onData={onData} refetchRef={refetchRef} />
         {open && geo ? (
           <div className="kb-term-phone__conv" data-testid="kb-term-phone-conv" style={{ top: geo.top, height: geo.height }}>
             <ConvView
@@ -373,7 +496,9 @@ export function usePhoneConvView(o: PhoneConvOpts): {
               termId={termId}
               rows={term?.rows ?? 0}
               stripRows={geo.stripRows}
-              onStripRows={(n: number): void => convPrefs.setStrip(n)}
+              // CVPHONE2: the phone's strip is the prompt box floor; the divider is not rendered.
+              onStripRows={(): void => undefined}
+              phone
               onClose={(): void => closeRef.current("back")}
               height={geo.height}
               cellPx={geo.cellPx}
@@ -387,5 +512,5 @@ export function usePhoneConvView(o: PhoneConvOpts): {
       </>
     ) : null;
 
-  return { view, arm, close, open };
+  return { view, arm, close, open, noteProgrammatic: trigger.noteProgrammatic, shouldSnap, noteKey };
 }
