@@ -314,7 +314,7 @@ export function useTurnConsumed(
     consumedFor.current = null;
   }, [turn]);
   return {
-    isConsumed: () => consumedFor.current === instanceRef.current,
+    isConsumed: () => consumedFor.current !== null, // NEGATIVE-CONTROL
     mark: () => {
       consumedFor.current = instanceRef.current;
     },
@@ -1416,7 +1416,7 @@ export default function ArtifactPane({
         // drop the `turn` effect above can't cover on its own (its
         // postMessage fires before the iframe's listener is wired up on a
         // fresh mount). Own consumed-ref so the probe's OTHER fires within
-        // this same mount (one per `check` field, per the comment above)
+        // this same iframe instance (one per `check` field, per the comment above)
         // fall through to sec/resume instead of re-jumping (and
         // re-flashing) on every one.
         //
