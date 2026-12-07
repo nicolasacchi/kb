@@ -872,14 +872,25 @@ the keyboard and receives every key as before; a divider above it can be dragged
   for the conversation view".
 - Automatic opening is for the `claude` harness only; other harnesses open it by
   hand. It stays off while the terminal's Raw switch is on, while the session is
-  waiting for you, and while the capture is stale.
+  waiting for you, and while the capture is stale (on a phone a stale capture does not
+  stop it, see below).
 - On a phone it opens by itself when you drag the terminal down past the same
-  distance in Watch (there is no menu entry); on a cold terminal the first drag opens
-  it when the answer lands, with no second drag. With the soft keyboard up the view
-  may shrink to about three lines so you can read above while you type below, and
-  the prompt box's top rule always stays visible. When even that does not fit (or on
-  a short landscape phone) the drag keeps scrolling the terminal's own history and
-  a one-line hint says there is no room, once per terminal per page load.
+  distance in Watch (there is no menu entry), every time, also while Claude is
+  writing its answer: the terminal is not pulled back to the bottom under your
+  finger while you read, only a key you type or send does that. The conversation is
+  read as soon as the terminal is on screen, so the first drag does not wait for it;
+  if the read is still out when you lift your finger, the view opens when it lands
+  (up to 10 seconds later), unless you touch the terminal or type first. A read that
+  failed or found nothing is asked again by the next drag (at most every 5 seconds).
+  A stale capture does not stop it: the view opens and its footer says the capture
+  is old. The view runs from the top of the terminal area down to the prompt box,
+  with the keyboard up or down, and has no strip divider. With the soft keyboard up
+  it shrinks to a compact form (one slim toolbar row, no footer, at least two lines
+  of text) and a tap on plain text in it keeps the keyboard open. When a drag cannot
+  open it, a short message says why (no room, Claude is waiting for you in the
+  terminal, no conversation captured yet, the read failed), once per reason and
+  again after 30 seconds; in those cases the drag keeps scrolling the terminal's own
+  history.
 
 **Closing it.** **Back to live**; Esc (the key still reaches the agent, so Claude's
 "esc to interrupt" keeps working); a bare Enter; wheeling down past the end of the
