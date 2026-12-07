@@ -124,7 +124,10 @@ export function useLongPressLabel(opts: { ms?: number } = {}): { bind: LongPress
     release();
     if (shown.current) {
       if (hide.current) clearTimeout(hide.current);
-      hide.current = setTimeout(() => setLabel(null), LABEL_LINGER_MS);
+      hide.current = setTimeout(() => {
+        shown.current = false;
+        setLabel(null);
+      }, LABEL_LINGER_MS);
     }
   }, [cancel, release]);
 
