@@ -1195,6 +1195,18 @@ describe("CVPHONE2: output while the operator reads history never snaps the term
     });
     frame();
   }
+  /**
+   * The scroller's coasting frames are still queued after the drag and re-arm the follow's quiet period when
+   * they run. A first flush a long while later lets the momentum die (one huge dt), a second one 2.1 s after
+   * that finds the quiet period over. Returns the clock to read at the end.
+   */
+  async function afterQuietPeriod(frame: () => void): Promise<void> {
+    const t0 = performance.now();
+    const now = vi.spyOn(performance, "now");
+    now.mockReturnValue(t0 + 2500);
+    await followFrame(frame);
+    now.mockReturnValue(t0 + 4700);
+  }
   async function readingWithFollow(): Promise<() => void> {
     setPhoneDirectPref(true);
     conv.data = undefined; // the read is still out: the drag is deferred
@@ -1216,8 +1228,7 @@ describe("CVPHONE2: output while the operator reads history never snaps the term
   it("a cursor move / output after the follow's quiet period leaves the viewport and the deferral alone, so the view opens when the read lands", async () => {
     const frame = await readingWithFollow();
     const snaps = term.scrollToBottomCalls;
-    const t0 = performance.now();
-    vi.spyOn(performance, "now").mockReturnValue(t0 + 3000); // past SUSPEND_MS
+    await afterQuietPeriod(frame); // past SUSPEND_MS
     act(() => term.fireCursor());
     await followFrame(frame);
     expect(term.scrollToBottomCalls).toBe(snaps);
@@ -1231,8 +1242,7 @@ describe("CVPHONE2: output while the operator reads history never snaps the term
   it("negative control: a keystroke ends the reading, and the next cursor move snaps to the bottom", async () => {
     const frame = await readingWithFollow();
     const snaps = term.scrollToBottomCalls;
-    const t0 = performance.now();
-    vi.spyOn(performance, "now").mockReturnValue(t0 + 3000);
+    await afterQuietPeriod(frame);
     act(() => q('[data-testid="key"]').click());
     act(() => term.fireCursor());
     await followFrame(frame);

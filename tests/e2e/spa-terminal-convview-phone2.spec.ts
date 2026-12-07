@@ -253,12 +253,18 @@ test.describe("CVPHONE2 phone 390x844", () => {
     await expect.poll(() => sc.evaluate((e) => e.scrollTop)).not.toBe(before);
     await diag(page, "after-list-drag");
 
-    // A tap on plain text leaves focus on the typing proxy (the keyboard stays up).
-    const turn = page.locator('[data-testid="convview-turn"]').last();
-    const tb = (await turn.boundingBox())!;
-    await page.touchscreen.tap(Math.round(tb.x + 40), Math.round(tb.y + Math.min(tb.height / 2, 20)));
+    // A tap on plain text leaves focus on the typing proxy (the keyboard stays up). Tap a turn that is
+    // inside the visible part of the list.
+    const pt = await page.evaluate((sel) => {
+      const list = document.querySelector(sel.scroll)!.getBoundingClientRect();
+      const turns = [...document.querySelectorAll('[data-testid="convview-turn"]')].map((e) => e.getBoundingClientRect());
+      const t = turns.find((r) => r.top >= list.top && r.bottom <= list.bottom) ?? turns.find((r) => r.bottom > list.top + 10 && r.top < list.bottom - 10)!;
+      const y = Math.max(t.top, list.top) + Math.min(Math.min(t.bottom, list.bottom) - Math.max(t.top, list.top), 40) / 2;
+      return [Math.round(list.left + 30), Math.round(y)] as [number, number];
+    }, { scroll: SCROLL });
+    await page.touchscreen.tap(pt[0], pt[1]);
     await page.waitForTimeout(300);
-    await diag(page, "after-tap", [Math.round(tb.x + 40), Math.round(tb.y + Math.min(tb.height / 2, 20))]);
+    await diag(page, "after-tap", pt);
     expect(await page.evaluate(() => document.activeElement?.hasAttribute("data-kb-term-input"))).toBe(true);
     await expect(page.locator(CONV)).toBeVisible();
   });
