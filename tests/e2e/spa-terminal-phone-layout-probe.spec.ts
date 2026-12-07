@@ -162,6 +162,30 @@ function termRow(id: string, o: Record<string, unknown> = {}) {
   };
 }
 
+/** PHUIHUB: the hub budget. The first row starts at or above y 156 (Spine 44, header 44, filters 44, gaps), the page
+ *  pads at least 88 px at the bottom (the 56 px New session button plus two 16 px gaps), and the last row's More
+ *  cell is never under that button. Taken keyboard closed, before `record` shrinks the viewport. */
+async function hubBudget(page: Page, size: { width: number; height: number }): Promise<void> {
+  const sz = `${size.width}x${size.height}`;
+  const first = (await page.locator('[data-testid="hub-row"]').first().boundingBox())!;
+  expect(first.y, `hub ${sz}: first row y`).toBeLessThanOrEqual(156);
+  const pad = await page.locator(".kb-hub").evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom));
+  expect(pad, `hub ${sz}: bottom padding`).toBeGreaterThanOrEqual(88);
+  // Scrolled to the end, whatever scrolls: the last row's More must be clear of the button.
+  await page.evaluate(() => {
+    const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub, main")];
+    for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
+  });
+  const more = (await page.locator('[data-testid="hub-live"] [data-testid="hub-actions-menu"]').last().boundingBox())!;
+  const fab = (await page.locator('[data-testid="hub-new"]').boundingBox())!;
+  const hit = more.x < fab.x + fab.width && fab.x < more.x + more.width && more.y < fab.y + fab.height && fab.y < more.y + more.height;
+  expect(hit, `hub ${sz}: last row More ${JSON.stringify(more)} under New session ${JSON.stringify(fab)}`).toBe(false);
+  await page.evaluate(() => {
+    const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub, main")];
+    for (const el of els) if (el) (el as HTMLElement).scrollTop = 0;
+  });
+}
+
 test.describe.configure({ mode: "serial" });
 
 test.describe("PHUI0 phone layout probe", () => {
@@ -205,6 +229,7 @@ test.describe("PHUI0 phone layout probe", () => {
       });
       await page.goto(`${BASE}/terminals`);
       await expect(page.locator('[data-testid="hub-row"]').first()).toBeVisible({ timeout: 20_000 });
+      await hubBudget(page, size);
       await record(page, info, "hub", size, HUB_REGIONS);
     });
   }
