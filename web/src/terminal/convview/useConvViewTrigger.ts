@@ -30,6 +30,15 @@ export const INTENT_WINDOW_MS = 400;
 export const UNDO_WINDOW_MS = 1500;
 /** A refusal caused ONLY by the lazy eligibility read is resumable for this long (ms). */
 export const CONV_DEFER_MS = 3000;
+/**
+ * CVPHONE2: with `deferFrom: "answer"` the bound is a hard cap from the intent's start instead. The answer
+ * lands at `resume()` (the caller resumes the moment the read answers), so "3 s after the answer" is the
+ * immediate resume and the only thing left to bound is how stale the gesture may be.
+ */
+export const CONV_DEFER_CAP_MS = 10_000;
+
+/** Why an otherwise-complete (deliberate, past K) drag was refused. */
+export type ConvRefuseWhy = "ineligible" | "blocked" | "stale" | "raw";
 
 export function openThreshold(rows: number): number {
   return Math.max(8, Math.ceil(rows / 4));
@@ -48,6 +57,15 @@ export interface ConvTriggerOptions {
   now?: () => number;
   /** Read at decision time. */
   gates?: ConvGates | (() => ConvGates);
+  /**
+   * What `resume()` counts the deferral from. "intent" (default, the desktop) = CONV_DEFER_MS from the
+   * intent's start; "answer" = a hard cap (`deferCapMs`, default CONV_DEFER_CAP_MS) so a slow read does not
+   * eat the window. Every cancel rule is the same in both.
+   */
+  deferFrom?: "intent" | "answer" | undefined;
+  deferCapMs?: number | undefined;
+  /** A drag that passed K was refused by this gate (not called for a non-claude harness). Default: none. */
+  onRefuse?: (why: ConvRefuseWhy) => void;
 }
 
 export interface ConvViewTrigger {
@@ -132,6 +150,7 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     if (intentY === null || b.viewportY >= intentY) return;
     const g = gates();
     if (!gatesAllowAutoOpen(g)) {
+      if (g.harnessOk) o.onRefuse?.(g.raw ? "raw" : g.ineligible ? "ineligible" : g.blocked ? "blocked" : "stale");
       deferredAt = g.ineligible && !g.raw && !g.blocked && !g.stale && g.harnessOk && intentWheels !== 1 ? intentStartedAt : null;
       return;
     }
@@ -144,7 +163,8 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     deferredAt = null;
     const term = boundTerm;
     if (at === null || !term || disposed || isOpen || needBottom || !o.enabled) return;
-    if (now() - at > CONV_DEFER_MS) return;
+    const bound = o.deferFrom === "answer" ? (o.deferCapMs ?? CONV_DEFER_CAP_MS) : CONV_DEFER_MS;
+    if (now() - at > bound) return;
     const b = term.buffer.active;
     const k = openThreshold(term.rows);
     if (b.type !== "normal" || b.baseY < k || b.viewportY > b.baseY - k) return;
@@ -365,6 +385,13 @@ export function useConvViewTrigger(
       now: () => (latest.current.now ?? (() => performance.now()))(),
       onOpen: () => latest.current.onOpen(),
       onUndo: () => latest.current.onUndo?.(),
+      get deferFrom() {
+        return latest.current.deferFrom;
+      },
+      get deferCapMs() {
+        return latest.current.deferCapMs;
+      },
+      onRefuse: (why) => latest.current.onRefuse?.(why),
       gates: () => {
         const g = latest.current.gates;
         return typeof g === "function" ? g() : (g ?? OK_GATES);
