@@ -55,6 +55,19 @@
   background: var(--ink-mute);
 }
 
+/* Opt-in slim handle (phone terminal): a 12px strip, the hit zone is the strip. */
+.kb-sheet--slim .kb-sheet__handle {
+  height: 12px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+}
+
+.kb-sheet--slim .kb-sheet__handle::before {
+  flex: none;
+  margin: 0 auto;
+}
+
 .kb-sheet__title {
   flex: none;
   margin: 0;

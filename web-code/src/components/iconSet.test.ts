@@ -1,0 +1,33 @@
+import { createElement, type ComponentType } from "react";
+import { renderToString } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { Icon as Shared } from "@kb/ui/icons";
+import { Icon } from "./iconSet";
+
+const NEW = [
+  "ArrowUp", "ArrowDown", "Backspace", "Enter", "Tab", "Send", "Keyboard", "Frame",
+  "Minus", "Stop", "Upload", "User", "Wrench", "Info", "Scrollback",
+];
+
+const size = (G: ComponentType) =>
+  /width="(\d+)"/.exec(renderToString(createElement(G)))?.[1];
+
+describe("web-code iconSet", () => {
+  it("builds and carries every shared name, including the PHUI0 glyphs", () => {
+    expect(Object.keys(Icon).sort()).toEqual(Object.keys(Shared).sort());
+    for (const n of NEW) expect(Object.keys(Icon), n).toContain(n);
+  });
+
+  it("keeps its size overrides: Search 16, Folder 16, X 12", () => {
+    expect(size(Icon.Search)).toBe("16");
+    expect(size(Icon.Folder)).toBe("16");
+    expect(size(Icon.X)).toBe("12");
+  });
+
+  it("new glyphs keep the shared default size", () => {
+    for (const n of NEW) {
+      const G = (Icon as Record<string, ComponentType>)[n];
+      expect(size(G), n).toBe("14");
+    }
+  });
+});

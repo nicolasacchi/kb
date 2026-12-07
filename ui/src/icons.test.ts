@@ -6,8 +6,11 @@ import { DEFAULT_ICON_SIZES, Icon, createIconSet } from "./icons";
 const EXPECTED_NAMES = [
   "Anchor",
   "Arrow",
+  "ArrowDown",
   "ArrowLeft",
+  "ArrowUp",
   "Atlas",
+  "Backspace",
   "BookOpen",
   "Bookmark",
   "Brain",
@@ -28,6 +31,7 @@ const EXPECTED_NAMES = [
   "Doc",
   "Dot",
   "Download",
+  "Enter",
   "Entity",
   "Expand",
   "External",
@@ -37,15 +41,19 @@ const EXPECTED_NAMES = [
   "Flame",
   "Folder",
   "Fork",
+  "Frame",
   "Graph",
   "Grid",
   "History",
   "ImageFrame",
   "Inbox",
+  "Info",
+  "Keyboard",
   "Layers",
   "Link",
   "List",
   "Mark",
+  "Minus",
   "Moon",
   "More",
   "Note",
@@ -62,15 +70,19 @@ const EXPECTED_NAMES = [
   "PullRequest",
   "Record",
   "Refresh",
+  "Scrollback",
   "Search",
+  "Send",
   "Settings",
   "Share",
   "Slate",
   "Spark",
   "SplitView",
   "Star",
+  "Stop",
   "Sun",
   "Swap",
+  "Tab",
   "Table",
   "Tasks",
   "Terminal",
@@ -81,7 +93,10 @@ const EXPECTED_NAMES = [
   "Type",
   "UnifiedView",
   "Unlink",
+  "Upload",
+  "User",
   "Warn",
+  "Wrench",
   "X",
 ];
 
@@ -144,5 +159,81 @@ describe("ui/icons", () => {
     expect(size(Icon.X)).toBe("14");
     expect(size(set.X)).toBe("12");
     expect(size(set.Grid)).toBe(size(Icon.Grid));
+  });
+
+  describe("PHUI0 glyphs", () => {
+    const NEW = ["ArrowUp", "ArrowDown", "Backspace", "Enter", "Tab", "Send", "Keyboard", "Frame", "Minus", "Stop", "Upload", "User", "Wrench", "Info", "Scrollback"];
+    const html = (G: ComponentType) => renderToString(createElement(G));
+
+    it("each new name renders an svg and has a size entry", () => {
+      for (const name of NEW) {
+        expect(html((Icon as Record<string, ComponentType>)[name]).startsWith("<svg"), name).toBe(true);
+        expect(Object.keys(DEFAULT_ICON_SIZES), name).toContain(name);
+      }
+    });
+
+    it("each new glyph keeps every coordinate inside 0..16", () => {
+      const ARGS: Record<string, number> = { m: 2, l: 2, h: 1, v: 1, a: 7, c: 6, s: 4, q: 4, t: 2, z: 0 };
+      const inside = (v: number, what: string) => expect(v >= 0 && v <= 16, what).toBe(true);
+      for (const name of NEW) {
+        const out = html((Icon as Record<string, ComponentType>)[name]);
+        let checked = 0;
+        // Paths: walk the commands tracking the absolute pen position.
+        for (const m of out.matchAll(/ d="([^"]*)"/g)) {
+          let x = 0, y = 0, sx = 0, sy = 0;
+          for (const seg of m[1].matchAll(/([a-zA-Z])([^a-zA-Z]*)/g)) {
+            const cmd = seg[1], low = cmd.toLowerCase(), rel = cmd === low;
+            const nums = (seg[2].match(/-?\d*\.?\d+/g) ?? []).map(Number);
+            const n = ARGS[low];
+            if (n === 0) { x = sx; y = sy; continue; }
+            for (let i = 0; i + n <= nums.length; i += n) {
+              const a = nums.slice(i, i + n);
+              if (low === "h") x = rel ? x + a[0] : a[0];
+              else if (low === "v") y = rel ? y + a[0] : a[0];
+              else {
+                const ex = a[n - 2], ey = a[n - 1];
+                // control points of c/s/q are absolute or relative to the pen too
+                for (let k = 0; low !== "a" && k < n; k += 2) {
+                  inside(rel ? x + a[k] : a[k], `${name} ${m[1]} x`);
+                  inside(rel ? y + a[k + 1] : a[k + 1], `${name} ${m[1]} y`);
+                }
+                x = rel ? x + ex : ex;
+                y = rel ? y + ey : ey;
+              }
+              inside(x, `${name} ${m[1]} x`);
+              inside(y, `${name} ${m[1]} y`);
+              if (low === "m") { sx = x; sy = y; }
+              checked++;
+            }
+          }
+        }
+        for (const m of out.matchAll(/<rect ([^>]*)>/g)) {
+          const g = (k: string) => Number(new RegExp(`(?:^|\\s)${k}="([^"]*)"`).exec(m[1])?.[1] ?? 0);
+          inside(g("x"), `${name} rect x`);
+          inside(g("y"), `${name} rect y`);
+          inside(g("x") + g("width"), `${name} rect x+width`);
+          inside(g("y") + g("height"), `${name} rect y+height`);
+          checked++;
+        }
+        for (const m of out.matchAll(/<circle ([^>]*)>/g)) {
+          const g = (k: string) => Number(new RegExp(`(?:^|\\s)${k}="([^"]*)"`).exec(m[1])?.[1] ?? 0);
+          inside(g("cx") - g("r"), `${name} circle left`);
+          inside(g("cx") + g("r"), `${name} circle right`);
+          inside(g("cy") - g("r"), `${name} circle top`);
+          inside(g("cy") + g("r"), `${name} circle bottom`);
+          checked++;
+        }
+        expect(checked, name).toBeGreaterThan(0);
+      }
+    });
+
+    it("each new glyph renders a distinct drawing from every other icon", () => {
+      const all = Object.entries(Icon).map(([name, G]) => [name, html(G)] as const);
+      for (const name of NEW) {
+        const mine = all.find(([n]) => n === name)![1];
+        const twin = all.find(([n, out]) => n !== name && out === mine);
+        expect(twin?.[0], `${name} duplicates ${twin?.[0]}`).toBeUndefined();
+      }
+    });
   });
 });

@@ -29,8 +29,12 @@
    * its own tokens.css; that is deliberate and not unified here. */
   --pad-1: 4px;
   --pad-2: 8px;
+  --pad-2h: 12px; /* between --pad-2 and --pad-3 */
   --pad-3: 16px;
   --pad-4: 24px;
+
+  /* Minimum touch target (OL L6): every control on the phone surfaces. */
+  --touch-min: 44px;
 
   /* Spine bar height; an app may override it on the element that wraps the Spine. */
   --spine-h: 44px;
