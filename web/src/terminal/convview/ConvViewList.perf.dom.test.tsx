@@ -171,6 +171,35 @@ describe("older turns load from a scroll near the top", () => {
     expect(onLoadOlder).toHaveBeenCalledTimes(1);
   });
 
+  it("a scroll key or a touch move counts as operator intent", () => {
+    const onLoadOlder = vi.fn();
+    const { container } = render(list({ turns: pairs(100, 6), onLoadOlder }));
+    const el = scroller(container);
+    fireEvent.keyDown(el, { key: "a" });
+    scrollTops.set(el, 10);
+    fireEvent.scroll(el);
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    fireEvent.keyDown(el, { key: "PageUp" });
+    scrollTops.set(el, 11);
+    fireEvent.scroll(el);
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it("an auto load that never renders loadingOlder does not latch the trigger", () => {
+    vi.useFakeTimers();
+    try {
+      const onLoadOlder = vi.fn();
+      const { container } = render(list({ turns: pairs(100, 6), onLoadOlder }));
+      scrollTo(container, 100);
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1100);
+      scrollTo(container, 90);
+      expect(onLoadOlder).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a scroll in the middle of the list does not load", () => {
     const onLoadOlder = vi.fn();
     const { container } = render(list({ turns: pairs(100, 6), onLoadOlder }));

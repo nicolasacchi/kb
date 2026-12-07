@@ -112,11 +112,12 @@ export function normalizeWindows(windows: TurnWindow[]): TurnWindow[] {
   return out;
 }
 
-/** True when `prev`'s turns and `incoming` agree wherever they overlap, and they overlap at least once. */
+/** True when `incoming` continues the held transcript (same ids wherever they overlap, at least one overlap). */
 export function continuesHeld(prev: ConvTurnsValue, incoming: Turn[]): boolean {
   return sameTranscript(prev.windows, incoming);
 }
 
+/** True when `prev`'s turns and `incoming` agree wherever they overlap, and they overlap at least once. */
 function sameTranscript(prev: TurnWindow[], incoming: Turn[]): boolean {
   const ids = new Map<number, string>();
   for (const t of incoming) ids.set(t.ordinal, t.id);

@@ -44,6 +44,8 @@ const FILL_SCREENS = 2;
  * restored place, a jump) never fires a load. Long enough for a touch fling to finish.
  */
 const INTENT_MS = 2500;
+const SETTLE_MS = 1000;
+const SCROLL_KEYS = new Set(["Home", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "End", " "]);
 /** ...at most this many times per mount (a window that adds nothing visible must not loop). */
 const MAX_AUTO_FILLS = 2;
 
@@ -421,7 +423,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const stickEnd = useRef(false);
   useLayoutEffect(() => {
     if (prevFirst.current !== undefined && firstKey !== prevFirst.current && stickEnd.current) {
-      stickEnd.current = false;
+      // Stays set until loadingOlder settles, so every window of a chained load re-pins to the end.
       scrollToEnd();
     }
     if (prevFirst.current !== undefined && firstKey !== prevFirst.current && anchor.current) {
@@ -480,6 +482,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   liveProps.current = props;
   const loadEarlierRef = useRef<(keepEnd?: boolean) => void>(() => undefined);
   const autoPending = useRef(false);
+  const settleTimer = useRef<number | null>(null);
   const noteIntent = useCallback((): void => {
     lastIntent.current = Date.now();
   }, []);
@@ -497,6 +500,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   useEffect(
     () => () => {
       if (frame.current !== null) window.cancelAnimationFrame(frame.current);
+      if (settleTimer.current !== null) window.clearTimeout(settleTimer.current);
     },
     [],
   );
@@ -520,6 +524,12 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       }
     }
     props.onLoadOlder();
+    // A load that settles without ever rendering loadingOlder (an early return) must not latch the auto trigger.
+    if (settleTimer.current !== null) window.clearTimeout(settleTimer.current);
+    settleTimer.current = window.setTimeout(() => {
+      settleTimer.current = null;
+      if (!liveProps.current.loadingOlder) autoPending.current = false;
+    }, SETTLE_MS);
   };
   loadEarlierRef.current = loadEarlier;
 
@@ -554,6 +564,10 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       onScroll={onScroll}
       onWheel={noteIntent}
       onTouchStart={noteIntent}
+      onTouchMove={noteIntent}
+      onKeyDown={(e) => {
+        if (SCROLL_KEYS.has(e.key)) noteIntent();
+      }}
       onPointerDown={noteIntent}
       data-testid="convview-scroll"
     >
