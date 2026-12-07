@@ -1257,6 +1257,19 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
   localStorage as `kb.term.phoneDirectHint`) saying typing goes straight into the
   terminal and naming **Use composer**; its **Got it** button acts on `click`, so
   a finger that lands on it while scrolling changes nothing.
+- **Keyboard suggestions** (Settings > Terminal, browser-local, stored as
+  `kb.term.phoneSuggest`, default **On**) is a second choice for direct typing.
+  Android keyboards show a suggestion bar and autocorrect while you type, which
+  makes no sense for a terminal, and a page cannot hide that bar with the usual
+  hints. **Off** turns the hidden typing element into a nameless password-type
+  input, the web counterpart of the no-suggestions input type native terminal
+  apps use, so the bar and autocorrect are not offered. The price: no swipe
+  typing and no voice typing in the terminal (the message composer keeps both).
+  It applies on **Android only**: on an iPhone or iPad the select is disabled,
+  because a password field is expected to show the password AutoFill bar there
+  (not verified on hardware), and a stored Off is ignored everywhere but Android,
+  including an Android browser in desktop-site mode, which reports no Android. Whether a given keyboard really
+  hides the bar is checked by hand on a phone. Typed text is still never stored.
 - **Long message sheet.** While direct typing is effective (on, with a live
   input path, in Watch) the inline composer is not mounted; the key bar's **Long**
   button opens the same composer in an overlay above the dock instead, keeping the
