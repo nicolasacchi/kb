@@ -1,0 +1,19 @@
+/* Label shown above an icon-only control after a long press (touch). */
+.kb-longlabel {
+  position: fixed;
+  transform: translate(-50%, calc(-100% - var(--pad-2)));
+  max-width: 80vw;
+  padding: var(--pad-1) var(--pad-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-card-hi);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  box-shadow: var(--shadow);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  z-index: var(--z-hint);
+}

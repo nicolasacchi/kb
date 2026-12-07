@@ -1,0 +1,217 @@
+import { test, expect, type Page, type TestInfo } from "@playwright/test";
+import { BASE, installCloseWatcherStub } from "./helpers";
+import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { touchDrag } from "./fixtures/touch-drag";
+import { BOX, mockView } from "./fixtures/conv-view-mock";
+
+// PHUI0 - the phone layout PROBE. It documents today's chrome numbers and asserts
+// nothing about sizes: every region is measured with getBoundingClientRect at three
+// phone sizes, keyboard closed and with the layout and visual viewport shrunk to 480
+// and 440 px (CDP Emulation.setDeviceMetricsOverride, the CVTYPE keyboard model; real
+// Android keyboards are only approximated). The only failure is a region that must
+// always exist being missing. Output: one JSON attachment per case, the aggregate
+// `phone-layout.json`, and one aligned `PHUI0-PROBE` table in the log.
+// CHROMIUM only; this spec name does not match PHONE_SPEC, so it runs on default chromium.
+
+type Box = { x: number; y: number; w: number; h: number };
+type Region = { sel: string; all?: boolean; parent?: boolean; must?: boolean };
+type Row = { surface: string; size: string; keyboard: string; region: string; box: Box | null; boxes?: Box[] };
+
+const SIZES = [
+  { width: 390, height: 760 },
+  { width: 360, height: 640 },
+  { width: 412, height: 915 },
+];
+const KEYBOARDS = [480, 440];
+const WATCH = ".kb-term-phone__watch";
+
+const TERM_REGIONS: Record<string, Region> = {
+  "sheet handle": { sel: ".kb-sheet__handle" },
+  "header bar": { sel: ".kb-term-phone__bar" },
+  "header extra row": { sel: ".kb-term-phone__extra" },
+  "status row": { sel: ".kb-term-phone__sub" },
+  watch: { sel: WATCH, must: true },
+  "guard row": { sel: ".kb-drive__caption" },
+  dock: { sel: ".kb-drive", must: true },
+  "dock head": { sel: ".kb-drive__head" },
+  keybar: { sel: ".kb-drive__keybar", must: true },
+  "quick replies": { sel: ".kb-drive__replies" },
+  composer: { sel: ".kb-drive__composer" },
+  "composer rows": { sel: ".kb-drive__composer-row", all: true },
+};
+const CONV_REGIONS: Record<string, Region> = {
+  ...TERM_REGIONS,
+  "conv view": { sel: "[data-kb-convview]", must: true },
+  "conv toolbar": { sel: '[data-testid="convview-bar"]', must: true },
+  "conv chips": { sel: ".kb-convview__chips" },
+  "conv scroll": { sel: '[data-testid="convview-scroll"]', must: true },
+  "conv latest row": { sel: '[data-testid="convview-latest"]' },
+  "conv footer": { sel: '[data-testid="convview-footer"]' },
+};
+const HUB_REGIONS: Record<string, Region> = {
+  "hub header": { sel: ".kb-hub__head" },
+  "hub filter row": { sel: '[data-testid="hub-chip"]', parent: true },
+  "hub row": { sel: '[data-testid="hub-row"]', must: true },
+  launcher: { sel: '[data-testid="hub-new"]', must: true },
+};
+
+const all: Row[] = [];
+
+async function measure(page: Page, regions: Record<string, Region>): Promise<Record<string, { box: Box | null; boxes?: Box[] }>> {
+  return page.evaluate((regs) => {
+    const rect = (e: Element) => {
+      const r = e.getBoundingClientRect();
+      const q = (n: number) => Math.round(n * 10) / 10;
+      return { x: q(r.x), y: q(r.y), w: q(r.width), h: q(r.height) };
+    };
+    const out: Record<string, { box: Box | null; boxes?: Box[] }> = {};
+    for (const [name, r] of Object.entries(regs)) {
+      let els = [...document.querySelectorAll(r.sel)];
+      if (r.parent) els = els.slice(0, 1).map((e) => e.parentElement!).filter(Boolean);
+      const boxes = els.map(rect);
+      out[name] = r.all ? { box: boxes[0] ?? null, boxes } : { box: boxes[0] ?? null };
+    }
+    return out;
+  }, regions as never) as never;
+}
+
+/** The soft keyboard, modelled: layout and visual viewport shrink to `height`, the screen keeps its size. */
+async function keyboard(page: Page, w: number, screenH: number, height: number): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: w,
+    height,
+    deviceScaleFactor: 1,
+    mobile: true,
+    screenWidth: w,
+    screenHeight: screenH,
+  });
+  await expect.poll(() => page.evaluate(() => Math.round(window.visualViewport?.height ?? 0))).toBe(height);
+  await page.waitForTimeout(500);
+}
+
+async function record(
+  page: Page,
+  info: TestInfo,
+  surface: string,
+  size: { width: number; height: number },
+  regions: Record<string, Region>,
+): Promise<void> {
+  const sz = `${size.width}x${size.height}`;
+  const rows: Row[] = [];
+  const take = async (kbLabel: string): Promise<void> => {
+    const m = await measure(page, regions);
+    for (const [region, v] of Object.entries(m)) rows.push({ surface, size: sz, keyboard: kbLabel, region, box: v.box, ...(v.boxes ? { boxes: v.boxes } : {}) });
+    if (kbLabel === "closed") {
+      const missing = Object.entries(regions)
+        .filter(([name, r]) => r.must && m[name].box === null)
+        .map(([name]) => name);
+      expect(missing, `${surface} ${sz}: always-present regions missing`).toEqual([]);
+    }
+  };
+  await page.waitForTimeout(400);
+  await take("closed");
+  for (const h of KEYBOARDS) {
+    await keyboard(page, size.width, size.height, h);
+    await take(`vvh${h}`);
+  }
+  all.push(...rows);
+  await info.attach(`phone-layout-${surface}-${sz}.json`, { body: JSON.stringify(rows, null, 2), contentType: "application/json" });
+}
+
+function table(rows: Row[]): string {
+  const fmt = (b: Box | null) => (b ? `${b.x},${b.y} ${b.w}x${b.h}` : "null");
+  const head = ["surface", "size", "keyboard", "region", "x,y w x h"];
+  const body = rows.map((r) => [r.surface, r.size, r.keyboard, r.region, fmt(r.box) + (r.boxes && r.boxes.length > 1 ? `  (${r.boxes.length} rows: ${r.boxes.map((b) => b.h).join("/")})` : "")]);
+  const widths = head.map((_, i) => Math.max(head[i].length, ...body.map((l) => l[i].length)));
+  const line = (cells: string[]) => cells.map((c, i) => c.padEnd(widths[i])).join(" | ");
+  return [line(head), widths.map((w) => "-".repeat(w)).join("-+-"), ...body.map(line)].map((l) => `PHUI0-PROBE ${l}`).join("\n");
+}
+
+async function openTerm(page: Page, size: { width: number; height: number }): Promise<void> {
+  await page.setViewportSize(size);
+  await installCloseWatcherStub(page);
+  await installFakeTerminal(page, { total: 300, seedLines: 300, harness: "claude", tailText: BOX, drive: true, viewer: "ws-e2eviewer01" });
+  await mockView(page, 24);
+  await page.goto(`${BASE}/term/${TERM_ID}`);
+  await expect(page.locator("[data-kb-term-viewport]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  await expect(page.locator(".kb-drive")).toBeVisible();
+}
+
+function termRow(id: string, o: Record<string, unknown> = {}) {
+  return {
+    id,
+    harness: "omp",
+    cwd: "/synthetic",
+    started_unix: 1760000000,
+    resume_sid: null,
+    pane_pid: 1,
+    cols: 120,
+    rows: 40,
+    bracket_paste_flag: false,
+    pane_dead: false,
+    exit_code: null,
+    grid_owner: null,
+    conf_version: 1,
+    anchor_pid: null,
+    stale: false,
+    session_id: null,
+    state: "working",
+    blocked: false,
+    ...o,
+  };
+}
+
+test.describe.configure({ mode: "serial" });
+
+test.describe("PHUI0 phone layout probe", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 760 } });
+  test.beforeAll(() => {
+    all.length = 0;
+  });
+
+  for (const size of SIZES) {
+    const sz = `${size.width}x${size.height}`;
+
+    test(`phone terminal ${sz}`, async ({ page }, info) => {
+      await openTerm(page, size);
+      await record(page, info, "terminal", size, TERM_REGIONS);
+    });
+
+    test(`conversation view ${sz}`, async ({ page }, info) => {
+      await openTerm(page, size);
+      const w = (await page.locator(WATCH).boundingBox())!;
+      await touchDrag(page, Math.round(w.x + 40), Math.round(w.y + 20), Math.round(w.y + 320));
+      await expect(page.locator("[data-kb-convview]")).toBeVisible();
+      await record(page, info, "conversation", size, CONV_REGIONS);
+    });
+
+    test(`terminals hub ${sz}`, async ({ page }, info) => {
+      await page.setViewportSize(size);
+      await installFakeTerminal(page, { total: 300, seedLines: 100 });
+      await page.route("**/api/terms", (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            terms: [
+              termRow(TERM_ID),
+              termRow("t-e2e-blocked", { harness: "claude", cwd: "/synthetic/project-with-a-long-name", blocked: true }),
+              termRow("t-e2e-ended", { harness: "codex", cwd: "/synthetic/another-long-project-name", pane_dead: true }),
+            ],
+          }),
+        });
+      });
+      await page.goto(`${BASE}/terminals`);
+      await expect(page.locator('[data-testid="hub-row"]').first()).toBeVisible({ timeout: 20_000 });
+      await record(page, info, "hub", size, HUB_REGIONS);
+    });
+  }
+
+  test("report: the measured table", async ({}, info) => {
+    expect(all.length).toBeGreaterThan(0);
+    await info.attach("phone-layout.json", { body: JSON.stringify(all, null, 2), contentType: "application/json" });
+    console.log(table(all));
+  });
+});

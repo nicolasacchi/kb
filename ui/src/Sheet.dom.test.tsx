@@ -253,3 +253,43 @@ describe("Sheet", () => {
     expect(document.querySelector("[data-kb-sheet] h2")!.className).not.toContain("--sr");
   });
 });
+
+// PHUI0: the default Sheet markup is frozen. The generated id is normalised
+// because useId differs between React majors.
+// Boolean data attributes serialise as "" or "true" depending on the React major.
+const norm = (html: string) =>
+  html.replace(/kb-sheet-title-[^"]*/g, "kb-sheet-title-ID").replace(/(data-kb-\w+)="true"/g, '$1=""');
+const baseProps = {
+  open: true,
+  detent: "peek" as const,
+  onDetentChange: () => {},
+  onClose: () => {},
+  title: "S",
+  children: "x",
+};
+
+describe("Sheet default markup is frozen (PHUI0)", () => {
+  it("matches today's markup exactly", () => {
+    expect(norm(renderToString(createElement(Sheet, baseProps)))).toBe(
+      '<div data-kb-scrim="" class="kb-sheet-scrim"></div>' +
+        '<div role="dialog" aria-modal="true" aria-labelledby="kb-sheet-title-ID" data-kb-sheet="" data-detent="peek" class="kb-sheet" tabindex="-1" style="--sheet-h:40vh">' +
+        '<button type="button" class="kb-sheet__handle" aria-label="Resize"></button>' +
+        '<h2 id="kb-sheet-title-ID" class="kb-sheet__title">S</h2>' +
+        '<div class="kb-sheet__body">x</div></div>',
+    );
+  });
+
+  it("slim absent equals slim={false} and carries no slim class", () => {
+    const a = renderToString(createElement(Sheet, baseProps));
+    const b = renderToString(createElement(Sheet, { ...baseProps, slim: false }));
+    expect(b).toBe(a);
+    expect(a).not.toContain("kb-sheet--slim");
+  });
+
+  it("slim adds only the modifier class", () => {
+    const a = norm(renderToString(createElement(Sheet, baseProps)));
+    const b = norm(renderToString(createElement(Sheet, { ...baseProps, slim: true })));
+    expect(b).toContain('class="kb-sheet kb-sheet--slim"');
+    expect(b.replace(" kb-sheet--slim", "")).toBe(a);
+  });
+});

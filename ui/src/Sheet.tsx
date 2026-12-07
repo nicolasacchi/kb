@@ -35,6 +35,9 @@ export type SheetProps = {
   /** Keep the title as the dialog's accessible name but do not paint it (the
    *  content carries its own header). */
   titleHidden?: boolean;
+  /** Opt-in slim handle: a 12 px strip whose hit zone is the strip itself
+   *  (adds `kb-sheet--slim`). Default false: markup is unchanged. */
+  slim?: boolean;
 };
 
 function toPx(v: string): number {
@@ -63,6 +66,7 @@ export function Sheet({
   id,
   ignoreEscape,
   titleHidden = false,
+  slim = false,
 }: SheetProps) {
   const rid = useId();
   const titleId = `${id ?? "kb-sheet"}-title-${rid}`;
@@ -186,7 +190,7 @@ export function Sheet({
         data-kb-sheet
         data-detent={detent}
         data-dragging={dragOffset === null ? undefined : ""}
-        className="kb-sheet"
+        className={slim ? "kb-sheet kb-sheet--slim" : "kb-sheet"}
         tabIndex={-1}
         style={{ ["--sheet-h" as string]: sheetH }}
         onKeyDown={onKeyDown}

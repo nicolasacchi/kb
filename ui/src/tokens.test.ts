@@ -73,6 +73,7 @@ describe("ui/src/tokens.css", () => {
     expect(["bar", "popover", "popover-hi", "float", "scrim", "drawer", "hint", "modal", "top"].map((s) => g(`--z-${s}`))).toEqual(
       ["5", "20", "30", "35", "40", "41", "50", "100", "1000"],
     );
+    expect([g("--pad-2h"), g("--touch-min")]).toEqual(["12px", "44px"]);
     expect([g("--dur-fast"), g("--dur-base")]).toEqual(["100ms", "160ms"]);
   });
 
@@ -84,7 +85,7 @@ describe("ui/src/tokens.css", () => {
   it("is declared nowhere else in web, except the density-scaled --pad-* steps", () => {
     // kb multiplies the spacing steps by --density; that is deliberate and is
     // not unified here. Everything else must come from ui/.
-    const allowed = new Set(["--pad-1", "--pad-2", "--pad-3", "--pad-4"]);
+    const allowed = new Set(["--pad-1", "--pad-2", "--pad-2h", "--pad-3", "--pad-4"]);
     const dup = [...props(ui)].filter((p) => props(web).has(p) && !allowed.has(p));
     expect(dup).toEqual([]);
   });
@@ -93,7 +94,7 @@ describe("ui/src/tokens.css", () => {
     for (const other of [web, code]) {
       for (const [k, val] of ui) {
         const p = k.split("|")[1];
-        if (other.has(k) && !["--pad-1", "--pad-2", "--pad-3", "--pad-4"].includes(p)) expect(other.get(k)).toBe(val);
+        if (other.has(k) && !["--pad-1", "--pad-2", "--pad-2h", "--pad-3", "--pad-4"].includes(p)) expect(other.get(k)).toBe(val);
       }
     }
   });
