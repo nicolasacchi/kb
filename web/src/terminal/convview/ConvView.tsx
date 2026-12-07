@@ -18,6 +18,7 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -32,7 +33,7 @@ import { ConvViewList, type ConvListHandle, type ConvPlace } from "./ConvViewLis
 import { countByKind, groupTurns, KIND_CHIPS, KIND_LABELS, type ChipKind } from "./convKinds";
 import { EMPTY_CTX, type LinkCtx } from "./convLinks";
 import { STALLED_LABEL, STALLED_TITLE } from "../../lib/liveSessionLanes";
-import { BLOCKED_FOOTER, footerKind, statesFromPrefs, STALE_CAPTURE_SECS, WORKING_BANNER, wheelDeltaPx } from "./convState";
+import { BLOCKED_FOOTER, CONV_COMPACT_BELOW_PX, footerKind, statesFromPrefs, STALE_CAPTURE_SECS, WORKING_BANNER, wheelDeltaPx } from "./convState";
 import { prefs, useConvViewPrefs } from "./convViewPrefs";
 import { TERM_FONT_FAMILY } from "../fonts";
 import { readTermFontPx, useConvTheme } from "./convTheme";
@@ -72,6 +73,12 @@ export interface ConvViewProps {
   onRawScrollback(): void;
   /** Give the keyboard back to the terminal (after a click that selected nothing). */
   onFocusTerm(): void;
+  /**
+   * CVPHONE2: the phone's view. Adds the compact mode below CONV_COMPACT_BELOW_PX, the no-blur mousedown guard
+   * and hides the strip divider (the phone's strip is always the prompt box floor). Absent = the desktop view,
+   * unchanged.
+   */
+  phone?: boolean;
 }
 
 // The remembered place per terminal: a turn id plus an offset, in memory only,
@@ -221,6 +228,17 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
     onClose();
   };
 
+  // CVPHONE2: a tap on plain text must not move focus off the typing proxy (the soft keyboard would drop and
+  // the box re-measure). Inputs, buttons and links keep their default; a long press still selects (touch
+  // selection is not a mousedown default).
+  const onMouseDown = props.phone
+    ? (e: MouseEvent<HTMLDivElement>): void => {
+        const t = e.target;
+        if (t instanceof Element && t.closest("input, textarea, [contenteditable], button, a")) return;
+        e.preventDefault();
+      }
+    : undefined;
+
   const onMouseUp = (): void => {
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
@@ -248,11 +266,14 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
         data-kb-wheel-own=""
         data-testid="convview"
         data-harness={props.harness}
+        {...(props.phone ? { "data-phone": "" } : {})}
+        {...(props.phone && props.height < CONV_COMPACT_BELOW_PX ? { "data-compact": "" } : {})}
         role="region"
         aria-label="Conversation"
         ref={rootRef}
         style={rootStyle}
         onKeyDown={onKeyDown}
+        onMouseDown={onMouseDown}
         onMouseUp={onMouseUp}
       >
         <div className="kb-convview__bar" data-testid="convview-bar">
@@ -383,12 +404,14 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
           {footerText}
           {kind === "idle" || kind === "stale" ? <span className="kb-convview__hintcap"> {LIVE_CAPTURE_HINT}</span> : null}
         </p>
-        <ConvViewDivider
-          stripRows={props.stripRows}
-          cellPx={props.cellPx}
-          max={props.maxStripRows}
-          onChange={props.onStripRows}
-        />
+        {props.phone ? null : (
+          <ConvViewDivider
+            stripRows={props.stripRows}
+            cellPx={props.cellPx}
+            max={props.maxStripRows}
+            onChange={props.onStripRows}
+          />
+        )}
       </div>
     </ConvHighlightContext.Provider>
   );

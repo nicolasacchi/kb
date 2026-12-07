@@ -11,7 +11,7 @@
 // (positive lifts it, negative lowers it), with no CSS transform (xterm issue
 // 6023) and never a grid resize.
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { planFollow, visibleBand, type FollowGate, type Rect, type VV } from "./cursorFollow";
 
 /** The slice of xterm the follow reads (a fake in tests). */
@@ -35,10 +35,20 @@ export interface CursorFollowArgs {
   watch: HTMLElement | null;
   enabled: boolean;
   gate: FollowGate;
+  /**
+   * CVPHONE2: false while the operator is reading history (a manual drag above the bottom, a deferred
+   * Conversation view open, Raw scrollback): the follow then never snaps the viewport to the bottom, it only
+   * keeps the cursor cell visible. Absent = always snap (the pre-CVPHONE2 behaviour).
+   */
+  shouldSnap?: (() => boolean) | undefined;
+  /** CVPHONE2: wraps the snap so the Conversation view's trigger does not read it as the operator's scroll. */
+  runSnap?: ((fn: () => void) => void) | undefined;
 }
 
 export function useCursorFollow(args: CursorFollowArgs): void {
   const { term, wrap, watch, enabled, gate } = args;
+  const snapRef = useRef({ shouldSnap: args.shouldSnap, runSnap: args.runSnap });
+  snapRef.current = { shouldSnap: args.shouldSnap, runSnap: args.runSnap };
 
   useEffect(() => {
     if (!enabled || !term || !wrap || !watch) return;
@@ -61,7 +71,13 @@ export function useCursorFollow(args: CursorFollowArgs): void {
         return;
       }
       const b = term.buffer.active;
-      if (b.viewportY < b.baseY) term.scrollToBottom();
+      if (b.viewportY < b.baseY) {
+        // The operator is reading history: leave the viewport where it is (the cursor is not on screen).
+        if (!(snapRef.current.shouldSnap?.() ?? true)) return;
+        const { runSnap } = snapRef.current;
+        if (runSnap) runSnap(() => term.scrollToBottom());
+        else term.scrollToBottom();
+      }
 
       // Reads.
       const screen = term.element?.querySelector(".xterm-screen");

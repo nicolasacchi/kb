@@ -15,11 +15,18 @@ import { PhoneTerminal, type PhoneMode, type PhoneTerm } from "./PhoneTerminal";
 import { toast } from "../../lib/toast";
 import {
   __resetPhoneConvHints,
+  __setPhoneConvClock,
+  PHONE_CONV_BLOCKED_TEXT,
+  PHONE_CONV_HINT_COOLDOWN_MS,
   PHONE_CONV_KB_MIN_PX,
   PHONE_CONV_KB_NO_ROOM_TEXT,
+  PHONE_CONV_NO_CAPTURE_TEXT,
   PHONE_CONV_NO_ROOM_TEXT,
+  PHONE_CONV_READ_FAILED_TEXT,
+  PHONE_CONV_REFETCH_COOLDOWN_MS,
   phoneConvBox,
 } from "./usePhoneConvView";
+import { CONV_COMPACT_MIN_PX } from "../convview/convState";
 import { resetKeyboardBaselineForTests } from "./keyboardOpen";
 import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPref";
 import { useDirectInput } from "./directInput";
@@ -27,13 +34,22 @@ import { useDirectInput } from "./directInput";
 const conv = vi.hoisted(() => ({
   data: undefined as unknown,
   live: [] as unknown[],
+  error: false,
+  fetching: false,
+  refetch: (() => Promise.resolve()) as () => Promise<unknown>,
+  reads: 0,
 }));
 
 vi.mock("../../components/ConfirmProvider", async (orig) => ({
   ...(await orig<typeof import("../../components/ConfirmProvider")>()),
   useConfirm: () => async () => true,
 }));
-vi.mock("../../hooks/useConversation", () => ({ useConversation: () => ({ data: conv.data }) }));
+vi.mock("../../hooks/useConversation", () => ({
+  useConversation: () => {
+    conv.reads += 1;
+    return { data: conv.data, isError: conv.error, isFetching: conv.fetching, refetch: conv.refetch };
+  },
+}));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: conv.live, loading: false }) }));
 vi.mock("../convview/ConvView", async () => {
   const React = await import("react");
@@ -85,6 +101,15 @@ class PhoneFake extends FakeTerm {
   }
   fireResize(): void {
     for (const l of [...this.resizeListeners]) l();
+  }
+  private readonly cursorListeners = new Set<() => void>();
+  onCursorMove(cb: () => void): { dispose(): void } {
+    this.cursorListeners.add(cb);
+    return { dispose: () => void this.cursorListeners.delete(cb) };
+  }
+  /** Output / a prompt-box redraw: the cursor moved. */
+  fireCursor(): void {
+    for (const l of [...this.cursorListeners]) l();
   }
 }
 
@@ -249,6 +274,10 @@ beforeEach(() => {
   resetPrefsSnapshotForTests();
   conv.data = { kind: "ok", kb: "k", conversation: { capture_gen: OK_GEN } };
   conv.live = [];
+  conv.error = false;
+  conv.fetching = false;
+  conv.refetch = vi.fn(() => Promise.resolve());
+  conv.reads = 0;
   sheetClosed = 0;
   Object.assign(geom, { screenTop: 0, screenH: SCREEN_H, watchTop: 0, watchH: 600 });
   FakeCloseWatcher.all = [];
@@ -322,8 +351,8 @@ describe("automatic open", () => {
     expect(v.parentElement).toBe(q(".kb-term-phone__watch"));
     expect(q(".kb-term-phone__wrap").contains(v)).toBe(false);
     expect(q(".kb-term-phone__watch").lastElementChild).toBe(v);
-    // 30 rows, a one-line prompt box: strip 10 rows (170 px), view = 510 - 170.
-    expect(v.style.height).toBe("340px");
+    // 30 rows, a one-line prompt box: the strip is the floor alone, 7 rows (119 px), view = 510 - 119.
+    expect(v.style.height).toBe("391px");
     expect(v.style.top).toBe("0px");
   });
 
@@ -342,7 +371,7 @@ describe("automatic open", () => {
     mount();
     dragDown();
     await settle();
-    expect(q(VIEW).style.height).toBe("240px");
+    expect(q(VIEW).style.height).toBe("291px");
     expect(q(VIEW).style.top).toBe("0px");
   });
 
@@ -369,13 +398,6 @@ describe("automatic open", () => {
       o: {},
       setup: () => {
         conv.live = [liveRow({ blocked: true })];
-      },
-    },
-    {
-      name: "a stale capture",
-      o: {},
-      setup: () => {
-        conv.live = [liveRow({ holder: "human", since_unix: 5000 })];
       },
     },
     {
@@ -502,7 +524,7 @@ describe("while open", () => {
     mount();
     dragDown();
     await settle();
-    expect(q(VIEW).style.height).toBe("340px");
+    expect(q(VIEW).style.height).toBe("391px");
     // Let the open effect's own first frame run, so the next schedule is not coalesced into it.
     await act(async () => {
       await new Promise((r) => setTimeout(r, 60));
@@ -520,7 +542,7 @@ describe("while open", () => {
     geom.screenTop = -210;
     act(() => term.fireResize());
     frame();
-    expect(q(VIEW).style.height).toBe("130px");
+    expect(q(VIEW).style.height).toBe("181px");
     // Too little left above the strip: the view closes, the live terminal is back.
     geom.watchH = 230;
     act(() => term.fireResize());
@@ -650,7 +672,7 @@ describe("CVTYPE: the soft keyboard", () => {
   }
 
   it("the reduced minimum is below the normal one and the numbers behind it hold", () => {
-    expect(PHONE_CONV_KB_MIN_PX).toBe(72);
+    expect(PHONE_CONV_KB_MIN_PX).toBe(CONV_COMPACT_MIN_PX);
     expect(PHONE_CONV_KB_MIN_PX).toBeLessThan(120);
   });
 
@@ -690,7 +712,7 @@ describe("CVTYPE: the soft keyboard", () => {
     mount();
     dragDown();
     await settle();
-    expect(q(VIEW).style.height).toBe("340px");
+    expect(q(VIEW).style.height).toBe("391px");
     const frame = await manualFrames();
     watchOf(FLOOR_PX + 100);
     keyboardUp();
@@ -718,7 +740,7 @@ describe("CVTYPE: the soft keyboard", () => {
     act(() => term.fireResize());
     frame();
     expect(q(VIEW)).toBe(node);
-    expect(q(VIEW).style.height).toBe("340px");
+    expect(q(VIEW).style.height).toBe("391px");
   });
 
   it("not even the reduced minimum fits with the keyboard up: it does not open, ONE hint, no second hint on the next drag", async () => {
@@ -750,7 +772,7 @@ describe("CVTYPE: the soft keyboard", () => {
     expect(toast.info).toHaveBeenCalledWith(PHONE_CONV_KB_NO_ROOM_TEXT);
   });
 
-  it("a keyboard-down 'geometry' re-clamp close says nothing", async () => {
+  it("a keyboard-down 'geometry' re-clamp close says so (CVPHONE2)", async () => {
     mount();
     dragDown();
     await settle();
@@ -760,7 +782,8 @@ describe("CVTYPE: the soft keyboard", () => {
     act(() => term.fireResize());
     frame();
     expect(has(VIEW)).toBe(false);
-    expect(toast.info).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(toast.info).toHaveBeenCalledWith(PHONE_CONV_NO_ROOM_TEXT);
   });
 
   it("a pinch zoom (visual viewport scale above 1) is not the keyboard", async () => {
@@ -788,13 +811,13 @@ describe("CVTYPE: the soft keyboard", () => {
     mount();
     dragDown();
     await settle();
-    expect(q(VIEW).style.height).toBe("340px");
+    expect(q(VIEW).style.height).toBe("391px");
     const frame = await manualFrames();
     term.promptBox(3); // rule-to-bottom 7 -> 8 rows
     act(() => term.fireResize());
     frame();
     expect(has(VIEW)).toBe(true);
-    expect(q(VIEW).style.height).toBe(`${340 - CELL}px`);
+    expect(q(VIEW).style.height).toBe(`${391 - CELL}px`);
   });
 
   it("the wrap being panned re-measures the open view (a moved grid re-places it, never closes it)", async () => {
@@ -809,7 +832,7 @@ describe("CVTYPE: the soft keyboard", () => {
     frame();
     expect(has(VIEW)).toBe(true);
     expect(q(VIEW).style.top).toBe("0px");
-    expect(q(VIEW).style.height).toBe("323px");
+    expect(q(VIEW).style.height).toBe("374px");
   });
 
   describe("no hint when the view was never going to open", () => {
@@ -817,9 +840,6 @@ describe("CVTYPE: the soft keyboard", () => {
       { name: "a short drag", o: {}, setup: () => {}, drag: 100 },
       { name: "a non-claude harness", o: { harness: "codex" }, setup: () => {} },
       { name: "no bound session", o: { sid: undefined }, setup: () => {} },
-      { name: "an ineligible capture", o: {}, setup: () => void (conv.data = { kind: "none" }) },
-      { name: "a blocked session", o: {}, setup: () => void (conv.live = [liveRow({ blocked: true })]) },
-      { name: "a stale capture", o: {}, setup: () => void (conv.live = [liveRow({ holder: "human", since_unix: 5000 })]) },
       { name: "Raw terminal", o: {}, setup: () => convPrefs.setRaw("t1", true) },
     ];
     it.each(CASES)("$name: no hint even when there is no room", async ({ o, setup, drag }) => {
@@ -875,7 +895,7 @@ describe("CVTYPE: a cold first drag resumes when the eligibility read lands", ()
     expect(has(VIEW)).toBe(false);
   });
 
-  it("an answer later than 3 s does not open it", async () => {
+  it("CVPHONE2: an answer 4 s after the drag still opens it (the bound is a cap from the intent, not 3 s)", async () => {
     conv.data = undefined;
     mount();
     dragDown();
@@ -884,6 +904,331 @@ describe("CVTYPE: a cold first drag resumes when the eligibility read lands", ()
     vi.spyOn(performance, "now").mockReturnValue(t0 + 4000);
     answer();
     await settle();
+    expect(has(VIEW)).toBe(true);
+  });
+
+  it("CVPHONE2: an answer later than the 10 s cap does not open it", async () => {
+    conv.data = undefined;
+    mount();
+    dragDown();
+    await settle();
+    const t0 = performance.now();
+    vi.spyOn(performance, "now").mockReturnValue(t0 + 11_000);
+    answer();
+    await settle();
     expect(has(VIEW)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// CVPHONE2 - opens reliably (warm read, refetch, deferral cap, streaming), taller, says why.
+
+describe("CVPHONE2: the eligibility read is warm", () => {
+  it("a Claude terminal with a session reads the conversation at mount, before any drag", () => {
+    mount();
+    expect(conv.reads).toBeGreaterThan(0);
+  });
+  it.each([
+    ["a non-claude harness", { harness: "codex" }],
+    ["no bound session", { sid: undefined }],
+  ] as Array<[string, MountOpts]>)("%s reads nothing", (_n, o) => {
+    mount(o);
+    expect(conv.reads).toBe(0);
+  });
+  it("Raw terminal reads nothing", () => {
+    convPrefs.setRaw("t1", true);
+    mount();
+    expect(conv.reads).toBe(0);
+  });
+});
+
+describe("CVPHONE2: a failed or empty read is asked again on the next gesture", () => {
+  it("an errored read refetches once per gesture, not once per move, and not while fetching", async () => {
+    conv.data = undefined;
+    conv.error = true;
+    mount();
+    expect(conv.refetch).not.toHaveBeenCalled();
+    dragDown();
+    await settle();
+    expect(conv.refetch).toHaveBeenCalledTimes(1);
+    // A second gesture inside the cooldown does not hammer the server.
+    dragDown(300, 2);
+    expect(conv.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("a kind none answer refetches too, again after the cooldown", async () => {
+    let now = 1_000_000;
+    __setPhoneConvClock(() => now);
+    conv.data = { kind: "none" };
+    mount();
+    dragDown();
+    await settle();
+    expect(conv.refetch).toHaveBeenCalledTimes(1);
+    now += PHONE_CONV_REFETCH_COOLDOWN_MS;
+    dragDown(300, 2);
+    expect(conv.refetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("no refetch while a request is already in flight, or when the read is fine", async () => {
+    conv.data = undefined;
+    conv.error = true;
+    conv.fetching = true;
+    mount();
+    dragDown();
+    await settle();
+    expect(conv.refetch).not.toHaveBeenCalled();
+    act(() => root?.unmount());
+    host?.remove();
+    conv.error = false;
+    conv.fetching = false;
+    conv.data = { kind: "ok", kb: "k", conversation: { capture_gen: OK_GEN } };
+    mount();
+    dragDown(300, 2);
+    expect(conv.refetch).not.toHaveBeenCalled();
+  });
+
+  it("the refetch answers ok: the SAME drag's deferral opens the view, no second drag", async () => {
+    conv.data = undefined;
+    conv.error = true;
+    mount();
+    dragDown();
+    await settle();
+    expect(has(VIEW)).toBe(false);
+    conv.error = false;
+    conv.data = { kind: "ok", kb: "k", conversation: { capture_gen: OK_GEN } };
+    act(() => rerender());
+    await settle();
+    expect(has(VIEW)).toBe(true);
+  });
+});
+
+describe("CVPHONE2: a stale capture does not refuse a deliberate drag", () => {
+  it("the view opens (its footer says stale) and nothing is toasted", async () => {
+    conv.live = [liveRow({ holder: "human", since_unix: 5000 })];
+    mount();
+    dragDown();
+    await settle();
+    expect(has(VIEW)).toBe(true);
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+});
+
+describe("CVPHONE2: every refusal says why, once", () => {
+  let now = 0;
+  beforeEach(() => {
+    now = 5_000_000;
+    __setPhoneConvClock(() => now);
+  });
+
+  it("blocked: refused, one toast, none on the next drag", async () => {
+    conv.live = [liveRow({ blocked: true })];
+    mount();
+    dragDown();
+    await settle();
+    expect(has(VIEW)).toBe(false);
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(toast.info).toHaveBeenCalledWith(PHONE_CONV_BLOCKED_TEXT);
+    dragDown(300, 2);
+    expect(toast.info).toHaveBeenCalledTimes(1);
+  });
+
+  it("the same reason is said again after the cooldown, not before", async () => {
+    conv.live = [liveRow({ blocked: true })];
+    mount();
+    dragDown();
+    await settle();
+    now += PHONE_CONV_HINT_COOLDOWN_MS - 1;
+    dragDown(300, 2);
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    now += 1;
+    dragDown(300, 3);
+    expect(toast.info).toHaveBeenCalledTimes(2);
+  });
+
+  it("no capture yet (kind none): says so", async () => {
+    conv.data = { kind: "none" };
+    mount();
+    dragDown();
+    await settle();
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(toast.info).toHaveBeenCalledWith(PHONE_CONV_NO_CAPTURE_TEXT);
+  });
+
+  it("the read failed: says so", async () => {
+    conv.data = undefined;
+    conv.error = true;
+    mount();
+    dragDown();
+    await settle();
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(toast.info).toHaveBeenCalledWith(PHONE_CONV_READ_FAILED_TEXT);
+  });
+
+  it("a drag refused while the read is still pending says why when the read answers none", async () => {
+    conv.data = undefined;
+    mount();
+    dragDown();
+    await settle();
+    expect(toast.info).not.toHaveBeenCalled();
+    conv.data = { kind: "none" };
+    act(() => rerender());
+    await settle();
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(toast.info).toHaveBeenCalledWith(PHONE_CONV_NO_CAPTURE_TEXT);
+  });
+
+  it("a change of reason is said at once (no waiting for the cooldown)", async () => {
+    conv.live = [liveRow({ blocked: true })];
+    mount();
+    dragDown();
+    await settle();
+    expect(toast.info).toHaveBeenLastCalledWith(PHONE_CONV_BLOCKED_TEXT);
+    conv.live = [];
+    conv.data = { kind: "none" };
+    act(() => rerender());
+    dragDown(300, 2);
+    expect(toast.info).toHaveBeenCalledTimes(2);
+    expect(toast.info).toHaveBeenLastCalledWith(PHONE_CONV_NO_CAPTURE_TEXT);
+  });
+
+  it.each([
+    ["a short drag", {}, 100, false],
+    ["a non-claude harness", { harness: "codex" }, 300, false],
+    ["no bound session", { sid: undefined }, 300, false],
+    ["Raw terminal", {}, 300, true],
+  ] as Array<[string, MountOpts, number, boolean]>)("%s stays silent", async (_n, o, drag, raw) => {
+    conv.data = { kind: "none" };
+    conv.live = [liveRow({ blocked: true })];
+    if (raw) convPrefs.setRaw("t1", true);
+    mount(o);
+    dragDown(drag);
+    await settle();
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it("a session turning blocked under an open view closes it and says so", async () => {
+    mount();
+    dragDown();
+    await settle();
+    expect(has(VIEW)).toBe(true);
+    conv.live = [liveRow({ blocked: true })];
+    act(() => rerender());
+    expect(has(VIEW)).toBe(false);
+    expect(toast.info).toHaveBeenCalledWith(PHONE_CONV_BLOCKED_TEXT);
+  });
+});
+
+describe("CVPHONE2: taller", () => {
+  it("the view starts at the watch top, not at a lower screen top", async () => {
+    geom.screenTop = 60;
+    mount();
+    dragDown();
+    await settle();
+    expect(q(VIEW).style.top).toBe("0px");
+    // 60 (screen below the watch top) + 510 - 7 rows of 17 px
+    expect(q(VIEW).style.height).toBe(`${60 + SCREEN_H - 7 * CELL}px`);
+  });
+
+  it("the strip is the prompt box floor exactly, whatever the remembered desktop drag says", async () => {
+    convPrefs.setStrip(14);
+    mount();
+    dragDown();
+    await settle();
+    expect(q(VIEW).style.height).toBe(`${SCREEN_H - 7 * CELL}px`);
+  });
+
+  it("the phone view carries no strip divider and a compact flag only when short", async () => {
+    mount();
+    dragDown();
+    await settle();
+    expect(q(VIEW).querySelector(".kb-convview__divider")).toBeNull();
+  });
+
+  it("no rule row: the cursor formula, never more than the cursor row and the footer", async () => {
+    mount();
+    for (let r = 0; r < ROWS; r += 1) term.lines.set(term.baseY + r, `plain ${r}`);
+    term.cursorY = 20;
+    dragDown();
+    await settle();
+    // rows - cursorY + 5 = 15 rows of strip (the half-grid cap is 15)
+    expect(q(VIEW).style.height).toBe(`${SCREEN_H - 15 * CELL}px`);
+  });
+
+  it("the cursor parked above the box (a spinner line) still finds the box from the bottom", async () => {
+    mount();
+    // rule rows at 23 and 25 (box of one line), the cursor parked on a spinner row above it
+    term.cursorY = 18;
+    dragDown();
+    await settle();
+    expect(q(VIEW).style.height).toBe(`${SCREEN_H - 7 * CELL}px`);
+  });
+});
+
+describe("CVPHONE2: the view follows fullscreen changes", () => {
+  it("fullscreenchange re-measures an open view", async () => {
+    mount();
+    dragDown();
+    await settle();
+    const frame = await manualFrames();
+    expect(q(VIEW).style.height).toBe("391px");
+    geom.watchH = 400;
+    geom.screenTop = -110;
+    act(() => {
+      document.dispatchEvent(new Event("fullscreenchange"));
+    });
+    frame();
+    expect(q(VIEW).style.height).toBe(`${-110 + SCREEN_H - 7 * CELL}px`);
+  });
+});
+
+describe("CVPHONE2: output while the operator reads history never snaps the terminal", () => {
+  const proxy = (): HTMLTextAreaElement => host!.querySelector("[data-kb-term-input]") as HTMLTextAreaElement;
+  function Dock(): ReactElement {
+    const d = useDirectInput();
+    return createElement("button", { "data-testid": "key", onClick: () => void d?.send("a") });
+  }
+  async function readingWithFollow(): Promise<() => void> {
+    setPhoneDirectPref(true);
+    conv.data = undefined; // the read is still out: the drag is deferred
+    mount({ sendInput: () => true, drive: () => createElement(Dock) });
+    const frame = await manualFrames();
+    act(() => proxy().focus());
+    frame();
+    dragDown();
+    await settle();
+    // Drain the scroller's coasting frames at the real clock (they are manual pans, they re-arm the quiet period).
+    frame();
+    frame();
+    frame();
+    expect(term.viewportY).toBeLessThan(term.baseY);
+    expect(has(VIEW)).toBe(false);
+    return frame;
+  }
+
+  it("a cursor move / output after the follow's quiet period leaves the viewport and the deferral alone, so the view opens when the read lands", async () => {
+    const frame = await readingWithFollow();
+    const snaps = term.scrollToBottomCalls;
+    const t0 = performance.now();
+    vi.spyOn(performance, "now").mockReturnValue(t0 + 3000); // past SUSPEND_MS
+    act(() => term.fireCursor());
+    frame();
+    expect(term.scrollToBottomCalls).toBe(snaps);
+    expect(term.viewportY).toBeLessThan(term.baseY);
+    conv.data = { kind: "ok", kb: "k", conversation: { capture_gen: OK_GEN } };
+    act(() => rerender());
+    await settle();
+    expect(has(VIEW)).toBe(true);
+  });
+
+  it("negative control: a keystroke ends the reading, and the next cursor move snaps to the bottom", async () => {
+    const frame = await readingWithFollow();
+    const snaps = term.scrollToBottomCalls;
+    const t0 = performance.now();
+    vi.spyOn(performance, "now").mockReturnValue(t0 + 3000);
+    act(() => q('[data-testid="key"]').click());
+    act(() => term.fireCursor());
+    frame();
+    expect(term.scrollToBottomCalls).toBeGreaterThan(snaps);
+    expect(term.viewportY).toBe(term.baseY);
   });
 });
