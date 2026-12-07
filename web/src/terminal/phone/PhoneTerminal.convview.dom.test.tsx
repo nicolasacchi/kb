@@ -1352,3 +1352,42 @@ describe("CVPHONE2: output while the operator reads history never snaps the term
     expect(term.viewportY).toBe(term.baseY);
   });
 });
+
+// SCRATCH (DEFERFLAKE): reverted before the final diff.
+describe("SCRATCH negative control: the ORIGINAL body, real rAF, the coast lands after the return to the bottom", () => {
+  it.each(Array.from({ length: 20 }, (_, i) => i))("original body #%i expects no open", async () => {
+    conv.data = undefined;
+    mount();
+    dragDown();
+    await settle();
+    act(() => term.scrollToBottom());
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40)); // the real coasting frame lands here
+    });
+    conv.data = { kind: "ok", kb: "k", conversation: { capture_gen: OK_GEN } };
+    act(() => rerender());
+    await settle();
+    expect(has(VIEW)).toBe(false);
+  });
+});
+describe("SCRATCH loop: the fixed cases, 150 times", () => {
+  const answer = (): void => {
+    conv.data = { kind: "ok", kb: "k", conversation: { capture_gen: OK_GEN } };
+    act(() => rerender());
+  };
+  it.each(Array.from({ length: 150 }, (_, i) => i))("held #%i", async () => {
+    conv.data = undefined;
+    mount();
+    const queued: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => queued.push(cb));
+    dragDown();
+    await settle();
+    act(() => term.scrollToBottom());
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    answer();
+    await settle();
+    expect(has(VIEW)).toBe(false);
+  });
+});
