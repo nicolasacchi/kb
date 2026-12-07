@@ -314,7 +314,7 @@ export function useTurnConsumed(
     consumedFor.current = null;
   }, [turn]);
   return {
-    isConsumed: () => consumedFor.current !== null, // NEGATIVE-CONTROL
+    isConsumed: () => consumedFor.current === instanceRef.current,
     mark: () => {
       consumedFor.current = instanceRef.current;
     },
