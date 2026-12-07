@@ -11,6 +11,8 @@ import {
   attrsFor,
   createProxyCore,
   diffValue,
+  effectiveVariant,
+  kbdPlatform,
   encodeDiff,
   escapeCtl,
   phoneDirectEnabled,
@@ -708,5 +710,85 @@ describe("PHIN2 core: the typed /bg guard", () => {
     d.resolve(false);
     await flushP();
     expect(r.line.text()).toBe("/bg");
+  });
+});
+
+describe("KBDSUGG: the password attribute set and the platform split", () => {
+  const PW: ProxyVariant = { send: "every", sentinel: "none", attrs: "input-password" };
+
+  it("attrsFor(input-password): a nameless password input with the manager opt-outs", () => {
+    const a = attrsFor("input-password");
+    expect(a.tag).toBe("input");
+    expect(a.attrs).toMatchObject({
+      type: "password",
+      autocomplete: "new-password",
+      autocapitalize: "off",
+      autocorrect: "off",
+      spellcheck: "false",
+      "data-lpignore": "true",
+      "data-1p-ignore": "true",
+      "data-bwignore": "true",
+      "data-form-type": "other",
+    });
+    expect(a.attrs.name).toBeUndefined();
+    expect(a.attrs.id).toBeUndefined();
+  });
+
+  it("the new value round-trips through the stored variant; unknown values still fall back", () => {
+    const f = fakeStorage();
+    writeVariant(f.s, PW);
+    expect(readVariant(f.s)).toEqual(PW);
+    f.m.set(PHONE_VARIANT_KEY, JSON.stringify({ send: "every", sentinel: "none", attrs: "input-secret" }));
+    expect(readVariant(f.s)).toEqual(DEFAULT_VARIANT);
+  });
+
+  it("kbdPlatform", () => {
+    expect(kbdPlatform({ userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 7) Chrome/120" })).toBe("android");
+    expect(kbdPlatform({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)" })).toBe("ios");
+    expect(kbdPlatform({ userAgent: "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)" })).toBe("ios");
+    expect(kbdPlatform({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)", platform: "MacIntel", maxTouchPoints: 5 })).toBe("ios");
+    expect(kbdPlatform({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)", platform: "MacIntel", maxTouchPoints: 0 })).toBe("other");
+    expect(kbdPlatform({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)" })).toBe("other");
+    expect(kbdPlatform({})).toBe("other");
+  });
+
+  it("effectiveVariant: password only for Off on Android, otherwise the same object", () => {
+    const v = DEFAULT_VARIANT;
+    expect(effectiveVariant(v, true, "android")).toEqual({ ...v, attrs: "input-password" });
+    expect(effectiveVariant(v, true, "android")).not.toBe(v);
+    expect(effectiveVariant(v, false, "android")).toBe(v);
+    expect(effectiveVariant(v, true, "ios")).toBe(v);
+    expect(effectiveVariant(v, true, "other")).toBe(v);
+    expect(effectiveVariant(v, false, "other")).toBe(v);
+  });
+
+  it("core on a single-line input: insertText, empty Backspace, Enter dedupe, paste, sentinel", () => {
+    const r = rig(PW);
+    r.input("a");
+    r.input("b");
+    expect(r.sent).toEqual(["a", "b"]);
+    // the field goes back to rest after every flushed input
+    expect(r.sets).toEqual(["", ""]);
+    // Backspace on an empty field: no input event follows, the byte is the core's
+    expect(r.core.onBeforeInput({ inputType: "deleteContentBackward", data: null, isComposing: false })).toBe(true);
+    expect(r.sent.at(-1)).toBe("\x7f");
+    // Enter as keydown, then the duplicate beforeinput
+    expect(r.key("Enter")).toBe(true);
+    expect(r.core.onBeforeInput({ inputType: "insertLineBreak", data: null, isComposing: false })).toBe(true);
+    expect(r.sent.filter((d) => d === "\r")).toHaveLength(1);
+    // paste is flattened without bracketed paste
+    expect(r.core.onPaste("one\ntwo\n", false)).toBe(true);
+    expect(r.sent.at(-1)).toBe("one two");
+  });
+
+  it("core on a single-line input with the zwsp sentinel: restored and never typed", () => {
+    const r = rig({ ...PW, sentinel: "zwsp" });
+    expect(r.core.initialValue).toBe(SENTINEL);
+    r.input(SENTINEL.slice(1), "deleteContentBackward");
+    expect(r.sent).toEqual(["\x7f"]);
+    expect(r.sets).toEqual([SENTINEL]);
+    r.input(`${SENTINEL}x`);
+    expect(r.sent).toEqual(["\x7f", "x"]);
+    expect(r.sets).toEqual([SENTINEL, SENTINEL]);
   });
 });
