@@ -885,9 +885,28 @@ describe("CVTYPE: a cold first drag resumes when the eligibility read lands", ()
     act(() => rerender());
   };
 
+  /**
+   * `dragDown()` lifts the finger in the same millisecond as its last move, so the release is a FLING and the
+   * scroller schedules a coasting frame on the REAL `requestAnimationFrame` (usePhoneScroller startMomentum). Left
+   * real, that frame lands whenever the runner next yields a macrotask: if it falls after `scrollToBottom` it
+   * scrolls the terminal back UP, which is a new scroll and legitimately opens the view, so a "returned to the
+   * bottom" case failed once in a while. These cases hold the frames instead and run them only when the test
+   * says so, so the interleaving is chosen, never raced. Install AFTER `mount()` (mount's own frames stay real).
+   */
+  function holdFrames(): () => void {
+    const queued: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => queued.push(cb));
+    return () => {
+      act(() => {
+        for (const cb of queued.splice(0)) cb(0);
+      });
+    };
+  }
+
   it("the drag ends before the answer, the answer lands within 3 s: the view opens with no second drag", async () => {
     conv.data = undefined;
     mount();
+    holdFrames();
     dragDown();
     await settle();
     expect(has(VIEW)).toBe(false);
@@ -899,6 +918,7 @@ describe("CVTYPE: a cold first drag resumes when the eligibility read lands", ()
   it("a new touch inside the terminal before the answer cancels the deferral", async () => {
     conv.data = undefined;
     mount();
+    holdFrames();
     dragDown();
     await settle();
     // A real touch lands on the xterm's own element: the trigger's document listener sees it as other interaction.
@@ -912,6 +932,7 @@ describe("CVTYPE: a cold first drag resumes when the eligibility read lands", ()
   it("returning to the bottom before the answer cancels the deferral", async () => {
     conv.data = undefined;
     mount();
+    holdFrames();
     dragDown();
     await settle();
     act(() => term.scrollToBottom());
@@ -920,9 +941,68 @@ describe("CVTYPE: a cold first drag resumes when the eligibility read lands", ()
     expect(has(VIEW)).toBe(false);
   });
 
+  describe("a fling that was still coasting (the frame is the discriminator, not the clock)", () => {
+    /** A fast drag on a controlled clock: 5 px/ms, released the instant the last move lands. */
+    function flingDown(clock: { t: number }): void {
+      ptr("pointerdown", 1, 100, 100);
+      ptr("pointermove", 1, 100, 110);
+      for (let y = 120; y <= 400; y += 10) {
+        clock.t += 2;
+        ptr("pointermove", 1, 100, y);
+      }
+      ptr("pointerup", 1, 100, 400);
+    }
+    async function flung(): Promise<{ clock: { t: number }; frame: () => void }> {
+      conv.data = undefined;
+      mount();
+      const clock = { t: 5000 };
+      vi.spyOn(performance, "now").mockImplementation(() => clock.t);
+      const frame = holdFrames();
+      flingDown(clock);
+      await settle();
+      expect(has(VIEW)).toBe(false);
+      return { clock, frame };
+    }
+    const K = 8; // openThreshold(30 rows)
+
+    it("the coasting frame after the return to the bottom scrolls up again: that is a new scroll, so the view opens when the answer lands", async () => {
+      const { clock, frame } = await flung();
+      act(() => term.scrollToBottom());
+      clock.t += 100;
+      frame(); // the coast resumes from the bottom
+      expect(term.viewportY).toBeLessThanOrEqual(term.baseY - K);
+      answer();
+      await settle();
+      expect(has(VIEW)).toBe(true);
+    });
+
+    it("the coasting frame after the answer opens it too (the eligibility is already known)", async () => {
+      const { clock, frame } = await flung();
+      act(() => term.scrollToBottom());
+      answer();
+      await settle();
+      expect(has(VIEW)).toBe(false);
+      clock.t += 100;
+      frame();
+      expect(term.viewportY).toBeLessThanOrEqual(term.baseY - K);
+      expect(has(VIEW)).toBe(true);
+    });
+
+    it("with the coast never delivered, the return to the bottom cancels the deferral", async () => {
+      await flung();
+      act(() => term.scrollToBottom());
+      answer();
+      await settle();
+      expect(has(VIEW)).toBe(false);
+      // Nothing scrolled it back up: the held frame is the only thing that could have.
+      expect(term.viewportY).toBe(term.baseY);
+    });
+  });
+
   it("CVPHONE2: an answer 4 s after the drag still opens it (the bound is a cap from the intent, not 3 s)", async () => {
     conv.data = undefined;
     mount();
+    holdFrames();
     dragDown();
     await settle();
     const t0 = performance.now();
@@ -935,6 +1015,7 @@ describe("CVTYPE: a cold first drag resumes when the eligibility read lands", ()
   it("CVPHONE2: an answer later than the 10 s cap does not open it", async () => {
     conv.data = undefined;
     mount();
+    holdFrames();
     dragDown();
     await settle();
     const t0 = performance.now();
