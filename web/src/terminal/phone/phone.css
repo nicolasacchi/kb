@@ -588,6 +588,15 @@
   border-top: var(--drv-bw) solid var(--rule);
 }
 
+/* A landscape phone leaves about 300 px for the More sheet: its rows drop from 48 px to the 44 px touch minimum
+ * so the whole menu fits. (Restates LANDSCAPE_PHONE_QUERY, see landscapeQuery.test.ts.) */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
+  .kb-term-more__row,
+  .kb-term-more__guide-row {
+    min-height: var(--touch-min);
+  }
+}
+
 .kb-term-more__guide {
   margin: 0;
   padding: 0;

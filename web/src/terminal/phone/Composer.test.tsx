@@ -844,7 +844,10 @@ describe("PHUI-TERM composer", () => {
   });
 
   it("an empty Send stays enabled and sends nothing (the old behaviour, unchanged by the icon button)", async () => {
+    // A draft an earlier test left in storage would not be empty.
+    localStorage.clear();
     m = mount(<Host drive={mkDrive()} />);
+    expect(input().value).toBe("");
     expect((byId(m.host, "kb-drive-send") as HTMLButtonElement).disabled).toBe(false);
     await send();
     expect(rig.calls).toHaveLength(0);

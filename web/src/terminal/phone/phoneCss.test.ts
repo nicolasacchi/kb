@@ -300,6 +300,8 @@ describe("PHUI-TERM stylesheet contract", () => {
     expect(panel).toContain("bottom: 0");
     expect(panel).toContain("max-height: calc(var(--kb-term-vvh, 100%) * 0.75)");
     expect(rule(FILES.phone, ".kb-term-more__row")).toContain("min-height: 48px");
+    // A landscape phone has ~300 px for the sheet: rows drop to the 44 px touch minimum there.
+    expect(phone).toMatch(/@media \(pointer: coarse\) and \(orientation: landscape\) and \(max-height: 599px\) \{\s*\.kb-term-more__row,\s*\.kb-term-more__guide-row \{\s*min-height: var\(--touch-min\);/);
     expect(rule(FILES.phone, ".kb-term-more__step")).toContain("width: var(--touch-min)");
     expect(rule(FILES.phone, ".kb-term-more__scrim")).toContain("position: absolute");
     // The terminal root is the box it is positioned in.
