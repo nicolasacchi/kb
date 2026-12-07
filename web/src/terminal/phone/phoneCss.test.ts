@@ -335,3 +335,14 @@ describe("PHUI-TERM stylesheet contract", () => {
     expect(rule(FILES.drive, ".kb-drive__guard-slot:empty,\n.kb-drive__replies-slot:empty")).toContain("display: none");
   });
 });
+
+describe("KBDSUGG: the password proxy draws no reveal eye or autofill badge", () => {
+  it("inputProxy.css hides both pseudo-elements", () => {
+    const css = read("./inputProxy.css");
+    const body = rule(
+      css,
+      ".kb-term-input::-ms-reveal,\n.kb-term-input::-webkit-credentials-auto-fill-button",
+    );
+    expect(body).toMatch(/display:\s*none\s*!important/);
+  });
+});

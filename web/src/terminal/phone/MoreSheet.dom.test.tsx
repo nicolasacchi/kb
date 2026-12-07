@@ -8,17 +8,24 @@ import { MoreSheet, restoreFocusAfterMore, type MoreSheetProps } from "./MoreShe
 import { createMoreActions, type MoreActionsStore } from "./moreActions";
 import { ICON_GUIDE } from "./iconGuide";
 import { mount, press, type Mounted } from "./driveTestkit";
+import { PHONE_SUGGEST_KEY, resetPhoneDirectPrefForTest, resetPhoneSuggestForTest, setPhoneDirectPref } from "./phoneDirectPref";
 
 let m: Mounted | null = null;
 let store: MoreActionsStore;
 
 beforeEach(() => {
   store = createMoreActions();
+  window.localStorage.clear();
+  resetPhoneDirectPrefForTest();
+  resetPhoneSuggestForTest();
 });
 afterEach(() => {
   m?.unmount();
   m = null;
   document.body.innerHTML = "";
+  window.localStorage.clear();
+  resetPhoneDirectPrefForTest();
+  resetPhoneSuggestForTest();
 });
 
 const q = (id: string): HTMLElement | null => m!.host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -69,6 +76,7 @@ describe("MoreSheet rows", () => {
       "div",
       "kb-term-more-replies",
       "kb-term-more-commands",
+      "kb-term-more-suggest",
       "kb-term-more-item-x",
       "kb-term-phone-fullscreen",
       "kb-term-more-guide",
@@ -79,11 +87,43 @@ describe("MoreSheet rows", () => {
     expect(must("kb-term-end").textContent).toBe("End terminal");
   });
 
-  it("omits what has no owner: no dock means no Fit or Release, no key bar means no Commands, no host means no End; no Suggestions row yet", () => {
+  it("omits what has no owner: no dock means no Fit or Release, no key bar means no Commands, no host means no End", () => {
     show(props({ onRequestEnd: undefined, fullscreen: { available: false, on: false, toggle: vi.fn() } }));
     for (const id of ["kb-term-more-fit", "kb-term-more-release", "kb-term-more-replies", "kb-term-more-commands", "kb-term-end", "kb-term-phone-fullscreen"]) expect(q(id), id).toBeNull();
     expect(q("kb-term-more-guide")).not.toBeNull();
-    expect(m!.host.textContent).not.toMatch(/Suggestions/);
+  });
+
+  // KBDSUGG: the preference is a row of More now (a switch), shown only while direct typing is on and never on iOS.
+  it("Suggestions is a switch row: On by default, flips the stored preference live, and the sheet stays open", () => {
+    const p = show(props());
+    const row = must("kb-term-more-suggest");
+    expect(row.getAttribute("role")).toBe("switch");
+    expect(row.getAttribute("aria-checked")).toBe("true");
+    expect(row.textContent).toContain("Suggestions");
+    click("kb-term-more-suggest");
+    expect(window.localStorage.getItem(PHONE_SUGGEST_KEY)).toBe("off");
+    expect(must("kb-term-more-suggest").getAttribute("aria-checked")).toBe("false");
+    click("kb-term-more-suggest");
+    expect(window.localStorage.getItem(PHONE_SUGGEST_KEY)).toBeNull();
+    expect(must("kb-term-more-suggest").getAttribute("aria-checked")).toBe("true");
+    expect(p.onClose).not.toHaveBeenCalled();
+  });
+
+  it("Suggestions is absent while direct typing is off, and on an iPhone", () => {
+    setPhoneDirectPref(false);
+    show(props());
+    expect(q("kb-term-more-suggest")).toBeNull();
+    m!.unmount();
+    setPhoneDirectPref(true);
+    const ua = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
+    Object.defineProperty(window.navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15" });
+    try {
+      show(props());
+      expect(q("kb-term-more-suggest")).toBeNull();
+    } finally {
+      if (ua) Object.defineProperty(window.navigator, "userAgent", ua);
+      else delete (window.navigator as unknown as Record<string, unknown>).userAgent;
+    }
   });
 
   it("Fit says the grid and whether it is cropped; Release shows only while the dock offers it", () => {

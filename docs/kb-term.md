@@ -1240,6 +1240,19 @@ The Drive dock (key bar, Commands sheet, choice bar, composer) is the same as in
   localStorage as `kb.term.phoneDirectHint`) saying typing goes straight into the
   terminal and naming the keyboard key. It is a toast above the key bar, not a row:
   it takes no room and no tap, and goes after four seconds or on the first key or tap.
+- **Keyboard suggestions** (Settings > Terminal, browser-local, stored as
+  `kb.term.phoneSuggest`, default **On**) is a second choice for direct typing.
+  Android keyboards show a suggestion bar and autocorrect while you type, which
+  makes no sense for a terminal, and a page cannot hide that bar with the usual
+  hints. **Off** turns the hidden typing element into a nameless password-type
+  input, the web counterpart of the no-suggestions input type native terminal
+  apps use, so the bar and autocorrect are not offered. The price: no swipe
+  typing and no voice typing in the terminal (the message composer keeps both).
+  It applies on **Android only**: on an iPhone or iPad the select is disabled,
+  because a password field is expected to show the password AutoFill bar there
+  (not verified on hardware), and a stored Off is ignored everywhere but Android,
+  including an Android browser in desktop-site mode, which reports no Android. Whether a given keyboard really
+  hides the bar is checked by hand on a phone. Typed text is still never stored.
 - **Long message sheet.** While direct typing is effective (on, with a live
   input path, in Watch) the inline composer is not mounted; the key bar's **Long**
   button opens the same composer in an overlay above the dock instead, keeping the
@@ -1524,8 +1537,9 @@ composer stay and Fit to phone floats over the pane.
     typing proxy or the composer: Fit to phone (with the grid size and "cropped" or
     "free"), Release grid, a Font size stepper (the sheet stays open while you step),
     Edit quick replies, Commands, Full screen, an Icon guide, and **End terminal**
-    (the host's own confirm). Suggestions joins this list with the keyboard
-    suggestions preference.
+    (the host's own confirm). With direct typing on (and not on an iPhone or iPad)
+    there is also a **Suggestions** switch, the same preference as Settings > Terminal
+    (see below), which stays open while you flip it.
   - **Fit to phone** and **Release grid** are More rows. They share the desktop's take
     rule (see [Desktop panel](#desktop-panel)): no confirmation for a free, web or
     local-attach owner, a confirmation for any other owner class. Release shows while

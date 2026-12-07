@@ -2,9 +2,9 @@
 // PHINPREF - Settings > Terminal.
 
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TerminalPrefsSection from "./TerminalPrefsSection";
-import { getPhoneDirectPref, resetPhoneDirectPrefForTest } from "./phoneDirectPref";
+import { getPhoneDirectPref, getPhoneSuggestOff, resetPhoneDirectPrefForTest, resetPhoneSuggestForTest } from "./phoneDirectPref";
 import { PALETTE_CHORDS, resetPaletteChordForTest } from "../commands/palette/paletteChord";
 import { byId, maybeById, mount, type Mounted } from "./driveTestkit";
 
@@ -13,8 +13,10 @@ beforeEach(() => {
   window.localStorage.clear();
   resetPhoneDirectPrefForTest();
   resetPaletteChordForTest();
+  resetPhoneSuggestForTest();
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   m?.unmount();
   m = null;
   window.localStorage.clear();
@@ -62,5 +64,49 @@ describe("CMDKEYS: the palette chord select", () => {
     expect(window.localStorage.getItem("kb.term.paletteChord")).toBe("alt+j");
     expect(sel.value).toBe("alt+j");
     expect(byId(m.host, "settings-palette-chord-caption").textContent).toContain("choose Off");
+  });
+});
+
+describe("KBDSUGG: the keyboard suggestions select", () => {
+  const CAPTION =
+    "Off hides the suggestion bar and stops autocorrect in the terminal, but you lose swipe typing and voice typing there. The message composer keeps both.";
+  const choose = (sel: HTMLSelectElement, v: string) =>
+    act(() => {
+      sel.value = v;
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+  it("defaults to On; Off writes kb.term.phoneSuggest=off and On clears it", () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 7)" });
+    m = mount(<TerminalPrefsSection />);
+    const sel = byId(m.host, "settings-phone-suggest") as HTMLSelectElement;
+    expect(sel.value).toBe("on");
+    expect(sel.disabled).toBe(false);
+    expect([...sel.options].map((o) => o.value)).toEqual(["on", "off"]);
+    choose(sel, "off");
+    expect(window.localStorage.getItem("kb.term.phoneSuggest")).toBe("off");
+    expect(sel.value).toBe("off");
+    expect(byId(m.host, "settings-phone-suggest-caption").textContent).toBe(CAPTION);
+    choose(sel, "on");
+    expect(window.localStorage.getItem("kb.term.phoneSuggest")).toBeNull();
+  });
+
+  it("on an iPhone the select is disabled, forced to On, and says why; nothing is stored", () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)" });
+    window.localStorage.setItem("kb.term.phoneSuggest", "off");
+    m = mount(<TerminalPrefsSection />);
+    const sel = byId(m.host, "settings-phone-suggest") as HTMLSelectElement;
+    expect(sel.disabled).toBe(true);
+    expect(sel.value).toBe("on");
+    expect(byId(m.host, "settings-phone-suggest-caption").textContent).toBe(
+      "Not available on iPhone: it would show the password AutoFill bar. The keyboard hints already sent are used.",
+    );
+    expect(getPhoneSuggestOff()).toBe(true);
+  });
+
+  it("on another platform the caption adds Android only", () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+    m = mount(<TerminalPrefsSection />);
+    expect(byId(m.host, "settings-phone-suggest-caption").textContent).toBe(`${CAPTION} Android only.`);
   });
 });

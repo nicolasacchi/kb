@@ -13,14 +13,17 @@
 //
 // The verbs live elsewhere: Fit/Release (dock), Commands (key bar) and Edit quick replies (replies) arrive
 // through the phone-local action registry (`moreActions.ts`); font size and full screen are the panel's own
-// and arrive as props; End and any host rows arrive as `onRequestEnd` / `menuItems`.
+// and arrive as props; End and any host rows arrive as `onRequestEnd` / `menuItems`. Suggestions (the keyboard
+// suggestions preference of KBDSUGG) is that preference's own store, read here directly.
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Icon } from "@kb/ui/icons";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { refocusTermInput } from "../commands/palette/CommandList";
 import { ICON_GUIDE } from "./iconGuide";
+import { kbdPlatform } from "./inputProxy";
 import { useMoreActionsState, type MoreActionsStore } from "./moreActions";
+import { usePhoneDirectPref, usePhoneSuggestOff } from "./phoneDirectPref";
 import type { MoreItem } from "./moreItem";
 
 export interface MoreSheetProps {
@@ -47,18 +50,20 @@ interface RowProps {
   sub?: string | undefined;
   tone?: "warn" | undefined;
   pressed?: boolean | undefined;
+  /** A switch row: `role="switch"` with this state (the sheet stays open when it is flipped). */
+  checked?: boolean | undefined;
   disabled?: boolean | undefined;
   onSelect: () => void;
 }
 
-function Row({ testId, icon, label, sub, tone, pressed, disabled, onSelect }: RowProps) {
+function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, onSelect }: RowProps) {
   return (
     <button
       type="button"
       tabIndex={-1}
       className={`kb-term-more__row${tone === "warn" ? " kb-term-more__row--warn" : ""}`}
       data-testid={testId}
-      aria-pressed={pressed}
+      {...(checked !== undefined ? { role: "switch" as const, "aria-checked": checked } : { "aria-pressed": pressed })}
       disabled={disabled}
       {...keep}
       onClick={onSelect}
@@ -77,6 +82,10 @@ function Row({ testId, icon, label, sub, tone, pressed, disabled, onSelect }: Ro
 export function MoreSheet(props: MoreSheetProps) {
   const { onClose, store, grid, cropped, font, fullscreen, onRequestEnd, menuItems } = props;
   const state = useMoreActionsState(store);
+  // Keyboard suggestions only matter while direct typing is on, and only act on Android (KBDSUGG).
+  const [directOn] = usePhoneDirectPref();
+  const [suggestOff, setSuggestOff] = usePhoneSuggestOff();
+  const suggestShown = directOn && kbdPlatform(typeof navigator === "undefined" ? {} : navigator) !== "ios";
   const [view, setView] = useState<"menu" | "guide">("menu");
   const panel = useRef<HTMLDivElement | null>(null);
   useCloseRequest(true, onClose);
@@ -194,6 +203,16 @@ export function MoreSheet(props: MoreSheetProps) {
             ) : null}
             {state.commands ? (
               <Row testId="kb-term-more-commands" icon={<Icon.Cmd />} label="Commands" onSelect={finish(state.commands)} />
+            ) : null}
+            {suggestShown ? (
+              <Row
+                testId="kb-term-more-suggest"
+                icon={<Icon.Keyboard />}
+                label="Suggestions"
+                sub={suggestOff ? "Off: no suggestion bar or autocorrect" : "On"}
+                checked={!suggestOff}
+                onSelect={() => setSuggestOff(!suggestOff)}
+              />
             ) : null}
             {(menuItems ?? []).map((m) => {
               const G = Icon[m.icon];
