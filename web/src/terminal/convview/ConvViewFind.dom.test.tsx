@@ -9,7 +9,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Turn } from "../../api/generated/Turn";
 import type { ConvMatch } from "../../api/generated/ConvMatch";
-import { convTurnsKey } from "../../hooks/useConvTurns";
+import { convTurnsKey, OPEN_TURNS } from "../../hooks/useConvTurns";
 import { NO_HIGHLIGHT } from "./ConvText";
 import { ConvViewFind } from "./ConvViewFind";
 import { makeServer, mkTurn, stubView, type FakeServer } from "./convTurnsFixture.testutil";
@@ -174,13 +174,13 @@ describe("ConvViewFind", () => {
     });
     type(h, "quokka");
     const hit = await screen.findByTestId("convview-find-g1-hit", {}, { timeout: 3000 });
-    // The view holds the tail window only.
-    await waitFor(() => expect(h.qc.getQueryData<ConvTurnsValue>(convTurnsKey(SID))?.windows[0]?.from).toBe(60));
+    // The view holds the small open window only.
+    await waitFor(() => expect(h.qc.getQueryData<ConvTurnsValue>(convTurnsKey(SID))?.windows[0]?.from).toBe(100 - OPEN_TURNS));
     fireEvent.click(hit);
     await waitFor(() => expect(h.jumpTo).toHaveBeenCalledWith(idOf(3)), { timeout: 4000 });
     const ranges = callsAtJump[0].filter((c) => /^\d+\.\.\d+$/.test(spec(c) ?? ""));
     expect(ranges.length).toBeGreaterThan(0);
-    expect(rangeCalls(rig).map((c) => spec(c))).toContain("0..19");
+    expect(rangeCalls(rig).map((c) => spec(c))).toContain("0..7");
     const v = h.qc.getQueryData<ConvTurnsValue>(convTurnsKey(SID));
     expect(v?.windows[0].from).toBe(0);
     expect(v?.windows.flatMap((w) => w.turns).some((t) => t.ordinal === 3)).toBe(true);

@@ -1254,7 +1254,7 @@ export async function fetchSessionTurns(
  */
 export async function fetchTurnsWithGen(
   sessionId: string,
-  n: number,
+  n: number | string,
   signal?: AbortSignal,
 ): Promise<TurnsWithGen | null> {
   const params = new URLSearchParams({ fields: "turns,conversation", conv_limit: "1", turns: String(n) });

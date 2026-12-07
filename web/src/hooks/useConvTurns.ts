@@ -12,10 +12,11 @@
 
 import { useCallback, useMemo, useRef } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { fetchSessionTurns, fetchTurnsWithGen, probeConversationGen } from "../api/sessions";
+import { fetchSessionTurns, fetchTurnsWithGen, probeConversationGen, type TurnsWithGen } from "../api/sessions";
 import { conversationKey } from "./useConversation";
 import {
   addWindow,
+  continuesHeld,
   heldCount,
   loadedFrom as loadedFromOf,
   mergeTurns,
@@ -26,6 +27,15 @@ import type { Turn } from "../api/generated/Turn";
 
 /** Tail window size. S1 estimate (fixture-derived) stays well under ~2 MB, so 40. */
 export const WINDOW_TURNS = 40;
+/**
+ * CVPERF: the FIRST tail fetch (no held value) asks for this many turns only, about two
+ * screens, so the first paint never waits for a full window. Older turns load on demand.
+ */
+export const OPEN_TURNS = 12;
+/** Turns kept as the overlap anchor of a ranged refetch (the held tail's newest few). */
+const REFETCH_OVERLAP = 3;
+/** The server's highest ordinal (`u32`): an open-ended `A..` range is `A..MAX_ORDINAL`. */
+const MAX_ORDINAL = 4294967295;
 /**
  * `loadOlder` stops once this many NEW non-sidechain turns were added by THIS call
  * (a delta relative to the call start, not an absolute visible total: ruling kept so
@@ -83,7 +93,21 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
         const probe = await probeConversationGen(sid as string, held.captureGen, signal);
         if (probe.unchanged) return qc.getQueryData<ConvTurnsValue>(key) ?? held;
       }
-      const tail = await fetchTurnsWithGen(sid as string, WINDOW_TURNS, signal);
+      let tail: TurnsWithGen | null = null;
+      const newest = held && held.captureGen ? held.windows[held.windows.length - 1] : undefined;
+      if (held && newest) {
+        // CVPERF: a refetch asks only for the held tail's last few turns and everything after
+        // them (an open-ended ordinal range), so a capture ships the new turns, not 40.
+        const a = Math.max(newest.from, newest.to - (REFETCH_OVERLAP - 1));
+        const ranged = await fetchTurnsWithGen(sid as string, `${a}..${MAX_ORDINAL}`, signal);
+        // A rewind or a replaced capture (nothing back, a smaller total, ids that disagree)
+        // cannot be merged from a sliver: fall through to the plain tail window.
+        if (ranged && ranged.turns.length > 0 && ranged.turnsTotal >= held.total && continuesHeld(held, ranged.turns)) {
+          tail = ranged;
+        }
+      }
+      // The first open asks for the small window; any fallback asks for the full tail window.
+      if (!tail) tail = await fetchTurnsWithGen(sid as string, held && held.captureGen ? WINDOW_TURNS : OPEN_TURNS, signal);
       // Re-read after the await: a loadOlder chain may have committed windows meanwhile.
       const heldNow = qc.getQueryData<ConvTurnsValue>(key);
       if (!tail) return heldNow ?? emptyValue();

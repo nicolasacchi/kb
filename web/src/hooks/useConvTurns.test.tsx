@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { OLDER_MAX_REQUESTS, WINDOW_TURNS, convTurnsKey, useConvTurns } from "./useConvTurns";
+import { OLDER_MAX_REQUESTS, OPEN_TURNS, WINDOW_TURNS, convTurnsKey, useConvTurns } from "./useConvTurns";
 import { conversationKey } from "./useConversation";
 import { makeServer, mkTurn, stubView } from "../terminal/convview/convTurnsFixture.testutil";
 import type { ConvTurnsValue } from "../terminal/convview/mergeTurns";
@@ -44,7 +44,7 @@ describe("useConvTurns", () => {
     expect(f).not.toHaveBeenCalled();
   });
 
-  it("first load: one request for the tail with its own capture_gen", async () => {
+  it("first load: one request for the SMALL open window with its own capture_gen", async () => {
     const srv = makeServer(run(100), "g1");
     stubView(srv);
     const { qc, wrapper } = setup();
@@ -55,9 +55,11 @@ describe("useConvTurns", () => {
     expect(u.pathname).toBe(`/api/sessions/${SID}/view`);
     expect(u.searchParams.get("fields")).toBe("turns,conversation");
     expect(u.searchParams.get("conv_limit")).toBe("1");
-    expect(u.searchParams.get("turns")).toBe(String(WINDOW_TURNS));
+    expect(u.searchParams.get("turns")).toBe(String(OPEN_TURNS));
+    expect(OPEN_TURNS).toBeLessThan(WINDOW_TURNS);
     expect(result.current.total).toBe(100);
-    expect(result.current.loadedFrom).toBe(60);
+    expect(result.current.loadedFrom).toBe(100 - OPEN_TURNS);
+    expect(result.current.turnsByOrdinal.size).toBe(OPEN_TURNS);
     expect(result.current.turnsByOrdinal.get(99)?.ordinal).toBe(99);
     expect(val(qc)?.windows).toHaveLength(1);
   });
@@ -105,7 +107,7 @@ describe("useConvTurns", () => {
     expect(result.current.total).toBe(51);
     expect(val(qc)?.captureGen).toBe("g2");
     // Older ordinals from the first load are still there (same ids, total grew).
-    expect(result.current.turnsByOrdinal.has(10)).toBe(true);
+    expect(result.current.turnsByOrdinal.has(50 - OPEN_TURNS)).toBe(true);
   });
 
   it("a held-gen probe that answers changed falls through to the tail fetch", async () => {
@@ -119,9 +121,50 @@ describe("useConvTurns", () => {
     await act(async () => {
       await qc.invalidateQueries({ queryKey: convTurnsKey(SID) });
     });
-    const tail = srv.calls.filter((c) => spec(c) === String(WINDOW_TURNS));
-    expect(tail).toHaveLength(2);
+    // The first open asked for the small window; the refetch asked only for the held tail's
+    // newest few turns and everything after them (an open-ended ordinal range).
+    expect(srv.calls.filter((c) => spec(c) === String(OPEN_TURNS))).toHaveLength(1);
+    expect(srv.calls.filter((c) => spec(c) === String(WINDOW_TURNS))).toHaveLength(0);
+    expect(rangeCalls(srv.calls).map(spec)).toEqual(["47..4294967295"]);
     await waitFor(() => expect(result.current.total).toBe(52));
+  });
+
+  it("a rewind (the ranged refetch finds nothing or other ids) falls back to the full tail window", async () => {
+    const srv = makeServer(run(50), "g1");
+    stubView(srv);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.total).toBe(50));
+    // The transcript was cut back to 30 turns: 47..max is empty, so the tail window is asked for.
+    srv.turns = run(30);
+    srv.gen = "g2";
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: convTurnsKey(SID) });
+    });
+    await waitFor(() => expect(result.current.total).toBe(30));
+    expect(rangeCalls(srv.calls).map(spec)).toEqual(["47..4294967295"]);
+    expect(srv.calls.filter((c) => spec(c) === String(WINDOW_TURNS))).toHaveLength(1);
+    expect(val(qc)?.captureGen).toBe("g2");
+    expect(result.current.loadedFrom).toBe(0);
+    expect(result.current.turnsByOrdinal.has(49)).toBe(false);
+  });
+
+  it("a refetch keeps the identity of the turns that did not change", async () => {
+    const srv = makeServer(run(50), "g1");
+    stubView(srv);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.total).toBe(50));
+    const t40 = result.current.turnsByOrdinal.get(40);
+    const t49 = result.current.turnsByOrdinal.get(49);
+    srv.turns = [...run(49), mkTurn(49, { items: [{ item: "Prose", text: "grown" }] }), mkTurn(50)];
+    srv.gen = "g2";
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: convTurnsKey(SID) });
+    });
+    await waitFor(() => expect(result.current.turnsByOrdinal.has(50)).toBe(true));
+    expect(result.current.turnsByOrdinal.get(40)).toBe(t40);
+    expect(result.current.turnsByOrdinal.get(49)).not.toBe(t49);
   });
 
   it("a 404 on first load yields an empty value, not an error", async () => {
@@ -164,9 +207,9 @@ describe("useConvTurns", () => {
       await result.current.loadThrough(0, { onProgress });
     });
     const ranges = rangeCalls(srv.calls).map(spec);
-    expect(ranges.sort()).toEqual(["0..39", "120..159", "40..79", "80..119"].sort());
+    expect(ranges.sort()).toEqual(["0..27", "108..147", "148..187", "28..67", "68..107"].sort());
     expect(srv.maxInFlight).toBe(2);
-    expect(onProgress).toHaveBeenLastCalledWith(4, 4);
+    expect(onProgress).toHaveBeenLastCalledWith(5, 5);
     await waitFor(() => expect(result.current.loadedFrom).toBe(0));
     expect(result.current.turnsByOrdinal.size).toBe(200);
   });
@@ -186,7 +229,7 @@ describe("useConvTurns", () => {
         .catch((e) => (err = e));
     });
     expect((err as Error)?.name).toBe("AbortError");
-    // 360 turns of gap = 9 windows; abort after the first completes leaves most unissued.
+    // 388 turns of gap = 10 windows; abort after the first completes leaves most unissued.
     expect(rangeCalls(srv.calls).length).toBeLessThanOrEqual(3);
   });
 
@@ -197,7 +240,7 @@ describe("useConvTurns", () => {
     const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
     await waitFor(() => expect(result.current.value).toBeDefined());
     await act(async () => {
-      await result.current.loadThrough(70);
+      await result.current.loadThrough(95);
     });
     expect(srv.calls).toHaveLength(1);
   });
@@ -212,15 +255,15 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
     const { wrapper } = setup();
     const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
     await waitFor(() => expect(result.current.value).toBeDefined());
-    expect(result.current.visibleCount).toBe(4);
+    expect(result.current.visibleCount).toBe(1);
     await act(async () => {
       await result.current.loadOlder();
     });
-    expect(rangeCalls(srv.calls).map(spec)).toEqual(["320..359", "280..319", "240..279", "200..239", "160..199"]);
+    expect(rangeCalls(srv.calls).map(spec)).toEqual(["348..387", "308..347", "268..307", "228..267", "188..227"]);
     expect(rangeCalls(srv.calls)).toHaveLength(OLDER_MAX_REQUESTS);
-    // 5 windows x 4 visible each = exactly the 20 gained.
-    await waitFor(() => expect(result.current.visibleCount).toBe(24));
-    expect(result.current.loadedFrom).toBe(160);
+    // 5 windows x 4 visible each = exactly the 20 gained (on top of the 1 visible at open).
+    await waitFor(() => expect(result.current.visibleCount).toBe(21));
+    expect(result.current.loadedFrom).toBe(188);
     // Contiguous: a single window.
     expect(result.current.value?.windows).toHaveLength(1);
   });
@@ -235,7 +278,7 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
       await result.current.loadOlder();
     });
     expect(rangeCalls(srv.calls)).toHaveLength(1);
-    await waitFor(() => expect(result.current.loadedFrom).toBe(320));
+    await waitFor(() => expect(result.current.loadedFrom).toBe(348));
   });
 
   it("stops at the start of the session without exceeding what exists", async () => {
@@ -247,12 +290,12 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
     await act(async () => {
       await result.current.loadOlder();
     });
-    expect(rangeCalls(srv.calls).map(spec)).toEqual(["20..59", "0..19"]);
+    expect(rangeCalls(srv.calls).map(spec)).toEqual(["48..87", "8..47", "0..7"]);
     await waitFor(() => expect(result.current.loadedFrom).toBe(0));
     await act(async () => {
       await result.current.loadOlder();
     });
-    expect(rangeCalls(srv.calls)).toHaveLength(2); // nothing left to ask
+    expect(rangeCalls(srv.calls)).toHaveLength(3); // nothing left to ask
   });
 
   it("follows the lowest ordinal held when ordinals are sparse", async () => {
@@ -263,12 +306,12 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
     const { wrapper } = setup();
     const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
     await waitFor(() => expect(result.current.value).toBeDefined());
-    expect(result.current.loadedFrom).toBe(120); // 40th from the end
+    expect(result.current.loadedFrom).toBe(176); // OPEN_TURNS-th from the end
     await act(async () => {
       await result.current.loadOlder();
     });
-    expect(rangeCalls(srv.calls).map(spec)[0]).toBe("80..119");
-    await waitFor(() => expect(result.current.loadedFrom).toBeLessThanOrEqual(80));
+    expect(rangeCalls(srv.calls).map(spec)[0]).toBe("136..175");
+    await waitFor(() => expect(result.current.loadedFrom).toBeLessThanOrEqual(136));
   });
 
   it("an in-flight refetch does not drop windows a chain committed", async () => {
@@ -287,7 +330,7 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
     });
     await waitFor(() => expect(val(qc)?.captureGen).toBe("g2"));
     await waitFor(() => expect(result.current.turnsByOrdinal.has(300)).toBe(true));
-    await waitFor(() => expect(result.current.loadedFrom).toBeLessThanOrEqual(220));
+    await waitFor(() => expect(result.current.loadedFrom).toBeLessThanOrEqual(248));
   });
 
   it("a page that lands after the capture moved on is not committed", async () => {
@@ -304,7 +347,7 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
       await older;
     });
     expect(val(qc)?.windows).toHaveLength(1);
-    expect(result.current.loadedFrom).toBe(260);
+    expect(result.current.loadedFrom).toBe(288);
   });
 
   it("a 404 mid-chain aborts instead of recording an empty loaded range", async () => {
@@ -319,7 +362,7 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
     });
     expect(rangeCalls(srv.calls)).toHaveLength(1);
     expect(val(qc)?.windows).toHaveLength(1);
-    expect(result.current.loadedFrom).toBe(260);
+    expect(result.current.loadedFrom).toBe(288);
   });
 
   it("concurrent loadOlder calls share one chain", async () => {

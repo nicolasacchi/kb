@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkTurn } from "./convTurnsFixture.testutil";
 import {
   addWindow,
+  continuesHeld,
   heldCount,
   loadedFrom,
   mergeTurns,
@@ -111,5 +112,60 @@ describe("window helpers", () => {
     expect(heldCount(v)).toBe(4);
     expect(visibleTurnCount(undefined)).toBe(0);
     expect(loadedFrom(undefined)).toBeUndefined();
+  });
+});
+
+describe("mergeTurns object reuse (CVPERF)", () => {
+  const heldValue = (): ConvTurnsValue => held(0, 9, 10);
+
+  it("an unchanged fetched turn is the HELD object; a changed one is the new object", () => {
+    const prev = heldValue();
+    const byOrd = new Map(prev.windows[0].turns.map((t) => [t.ordinal, t]));
+    const grown = mkTurn(9, { items: [{ item: "Prose", text: "turn 9, longer now" }] });
+    const fresh = [...range(6, 8), grown, mkTurn(10)];
+    const v = mergeTurns(prev, { total: 11, captureGen: "g2", turns: fresh });
+    const out = new Map(v.windows[0].turns.map((t) => [t.ordinal, t]));
+    for (const o of [6, 7, 8]) expect(out.get(o)).toBe(byOrd.get(o));
+    expect(out.get(9)).toBe(grown);
+    expect(out.get(9)).not.toBe(byOrd.get(9));
+    expect(out.get(10)?.ordinal).toBe(10);
+    // Older held turns outside the fetched window keep their identity too.
+    expect(out.get(0)).toBe(byOrd.get(0));
+  });
+
+  it("a turn whose raw_lines or one nested field differ is replaced, an equal deep copy is not", () => {
+    const tool = (raw: string) => ({
+      item: "ToolCall",
+      name: "Bash",
+      kind: "shell",
+      headline: "ls",
+      input_view: { kind: "Small", pretty: "" },
+      result: { preview: "ok", is_error: false, raw },
+      unpaired: false,
+      path_for_link: null,
+    });
+    const a = mkTurn(5, { role: "assistant", items: [tool("one") as never] });
+    const prev: ConvTurnsValue = { total: 6, captureGen: "g1", windows: [windowOf([a])] };
+    const copy = mkTurn(5, { role: "assistant", items: [tool("one") as never] });
+    expect(mergeTurns(prev, { total: 6, captureGen: "g2", turns: [copy] }).windows[0].turns[0]).toBe(a);
+    const nested = mkTurn(5, { role: "assistant", items: [tool("two") as never] });
+    expect(mergeTurns(prev, { total: 6, captureGen: "g2", turns: [nested] }).windows[0].turns[0]).toBe(nested);
+    const lines = mkTurn(5, { role: "assistant", items: [tool("one") as never], raw_lines: [5, 6] });
+    expect(mergeTurns(prev, { total: 6, captureGen: "g2", turns: [lines] }).windows[0].turns[0]).toBe(lines);
+  });
+
+  it("addWindow (an older page, load-all) also keeps held identities", () => {
+    const prev = heldValue();
+    const again = range(5, 9);
+    const v = addWindow(prev, again, { from: 5 });
+    const held9 = prev.windows[0].turns.find((t) => t.ordinal === 9);
+    expect(v.windows[0].turns.find((t) => t.ordinal === 9)).toBe(held9);
+  });
+
+  it("continuesHeld: ids that agree on an overlap continue it; no overlap or a differing id does not", () => {
+    const prev = heldValue();
+    expect(continuesHeld(prev, range(8, 11))).toBe(true);
+    expect(continuesHeld(prev, range(10, 12))).toBe(false);
+    expect(continuesHeld(prev, [mkTurn(9, { id: "t-other" })])).toBe(false);
   });
 });
