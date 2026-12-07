@@ -1238,8 +1238,9 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
   apps use, so the bar and autocorrect are not offered. The price: no swipe
   typing and no voice typing in the terminal (the message composer keeps both).
   It applies on **Android only**: on an iPhone or iPad the select is disabled,
-  because a password field would show the password AutoFill bar there, and a
-  stored Off is ignored everywhere but Android. Whether a given keyboard really
+  because a password field is expected to show the password AutoFill bar there
+  (not verified on hardware), and a stored Off is ignored everywhere but Android,
+  including an Android browser in desktop-site mode, which reports no Android. Whether a given keyboard really
   hides the bar is checked by hand on a phone. Typed text is still never stored.
 - **Long message sheet.** While direct typing is effective (on, with a live
   input path, in Watch) the inline composer is not mounted; the key bar's **Long**

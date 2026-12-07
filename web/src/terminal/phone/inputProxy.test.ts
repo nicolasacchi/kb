@@ -762,7 +762,7 @@ describe("KBDSUGG: the password attribute set and the platform split", () => {
     expect(effectiveVariant(v, false, "other")).toBe(v);
   });
 
-  it("core on a single-line input: insertText, empty Backspace, Enter dedupe, paste, sentinel", () => {
+  it("core behaviour that is independent of the attribute set (a single-line stream): insertText, empty Backspace, Enter dedupe, paste, sentinel", () => {
     const r = rig(PW);
     r.input("a");
     r.input("b");
@@ -781,7 +781,7 @@ describe("KBDSUGG: the password attribute set and the platform split", () => {
     expect(r.sent.at(-1)).toBe("one two");
   });
 
-  it("core on a single-line input with the zwsp sentinel: restored and never typed", () => {
+  it("core behaviour independent of the attribute set, zwsp sentinel: restored and never typed", () => {
     const r = rig({ ...PW, sentinel: "zwsp" });
     expect(r.core.initialValue).toBe(SENTINEL);
     r.input(SENTINEL.slice(1), "deleteContentBackward");
