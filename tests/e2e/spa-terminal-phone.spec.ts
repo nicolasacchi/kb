@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 import { fixtureCard, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { MORE_ROW, closeMore, openMore, tapMoreRow } from "./fixtures/phone-more";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
@@ -465,8 +466,10 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
 
   test("Fit to phone with a local-attach owner shows no confirm and says it took the grid", async ({ page }) => {
     const stats = (await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: "local:9" })) as DriveStats;
-    await expect(page.locator('[data-testid="kb-drive-release"]')).toHaveCount(0);
-    await page.locator('[data-testid="kb-drive-fit"]').click();
+    // PHUI-TERM: Fit to phone and Release grid are rows of the More sheet.
+    await openMore(page);
+    await expect(page.locator(MORE_ROW.release)).toHaveCount(0);
+    await page.locator(MORE_ROW.fit).click();
     await expect.poll(() => ops(stats)).toEqual(["take-size"]);
     await expect(page.locator('[data-testid="kb-drive-caption"]')).toContainText("Took the grid from the local attach");
     // No confirm was ever raised.
@@ -475,7 +478,8 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
 
   test("Release grid is visible while the web owns the grid, and posts release-size", async ({ page }) => {
     const stats = (await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: "kb-term" })) as DriveStats;
-    const release = page.locator('[data-testid="kb-drive-release"]');
+    await openMore(page);
+    const release = page.locator(MORE_ROW.release);
     await expect(release).toBeVisible();
     await release.click();
     await expect.poll(() => ops(stats)).toEqual(["release-size"]);
@@ -508,17 +512,23 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
     expect(Math.abs(m.top)).toBeLessThanOrEqual(2);
     expect(m.sheetTitleW).toBeLessThanOrEqual(1);
     expect(m.sheetTitleH).toBeLessThanOrEqual(1);
-    // FUTERMPOLISH: the title row names the harness (the fake relay's is omp).
-    expect(m.barTitle).toBe("omp");
+    // PHUI-TERM: the title names the terminal by its folder (the fake relay's is "synthetic"; without a row
+    // the harness, omp, which is the second line's job otherwise).
+    expect(["synthetic", "omp"]).toContain(m.barTitle);
     expect(m.barTitleW).toBeGreaterThan(8);
-    await expect(page.locator('[data-testid="kb-term-phone-fullscreen"]')).toHaveCount(m.fsAvailable ? 1 : 0);
-    // the bar still works: Read and back, a font step
+    await openMore(page);
+    await expect(page.locator(MORE_ROW.fullscreen)).toHaveCount(m.fsAvailable ? 1 : 0);
+    await closeMore(page);
+    // the bar still works: Read and back, a font step (a More row; the sheet stays open while stepping)
     await page.locator('[data-testid="kb-term-phone-mode"]').click();
     await expect(page.locator('[data-testid="kb-term-read-text"]')).toBeVisible();
     await page.locator('[data-testid="kb-term-read-watch"]').click();
     const before = await num(page, "font");
-    await page.locator('[data-testid="kb-term-phone-font-up"]').click();
+    await openMore(page);
+    await page.locator(MORE_ROW.fontUp).click();
     await expect.poll(() => num(page, "font")).toBeGreaterThan(before);
+    await expect(page.locator('[data-testid="kb-term-more-sheet"]')).toBeVisible();
+    await closeMore(page);
   });
 
   test("the page has no horizontal overflow with the sheet open, and the dock does not overflow its sheet", async ({ page }) => {
@@ -537,10 +547,10 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
   });
 });
 
-// FUTERMPOLISH — the phone sheet reads cleanly: title, grid chip, button row, key
-// row, crop hint and full screen.
+// FUTERMPOLISH — the phone sheet reads cleanly: title, grid size, button row, key
+// row, crop hint and full screen (PHUI-TERM: the title bar, the More sheet and the key bar).
 test.describe("FUTERMPOLISH phone sheet @phone", () => {
-  test("W6a: the title row shows the harness name and the state caption, neither truncated", async ({ page }) => {
+  test("W6a: the title bar shows the terminal's name untruncated, and the state caption is a hidden status", async ({ page }) => {
     await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: "kb-term" });
     const m = await page.evaluate(() => {
       const t = document.querySelector('[data-testid="kb-term-phone-title"]') as HTMLElement;
@@ -549,22 +559,24 @@ test.describe("FUTERMPOLISH phone sheet @phone", () => {
         title: t.textContent,
         titleCut: t.scrollWidth > t.clientWidth + 1,
         caption: c.textContent,
-        captionCut: c.scrollWidth > c.clientWidth + 1,
+        captionHidden: c.className.includes("kb-term__sr"),
       };
     });
-    expect(m.title).toBe("omp");
+    expect(["synthetic", "omp"]).toContain(m.title);
     expect(m.titleCut).toBe(false);
     expect(m.caption).toBe("live");
-    expect(m.captionCut).toBe(false);
+    expect(m.captionHidden).toBe(true);
   });
 
-  test("W6b: the grid chip names the real grid and its owner, with the desktop chip's words", async ({ page }) => {
+  test("W6b: the More sheet's Fit row names the real grid and whether it is cropped; the grid chip row is gone", async ({ page }) => {
     await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: "kb-term" });
-    await expect(page.locator('[data-testid="kb-drive-grid-chip"]')).toHaveText("120x40 · web");
-    await expect(page.locator('[data-testid="kb-drive-grid-chip"]')).not.toContainText("phone");
+    await expect(page.locator('[data-testid="kb-drive-grid-chip"]')).toHaveCount(0);
+    await openMore(page);
+    await expect(page.locator(MORE_ROW.fit)).toContainText(/120x40, (cropped|free)/);
+    await expect(page.locator(MORE_ROW.release)).toBeVisible();
   });
 
-  test("W6c: every button of the title bar is one line, the same height", async ({ page }) => {
+  test("W6c: every button of the title bar is one line, the same 44 px height", async ({ page }) => {
     await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: "kb-term" });
     const heights = await page.evaluate(() =>
       [...document.querySelectorAll(".kb-term-phone__bar button")].map((b) => ({
@@ -572,9 +584,9 @@ test.describe("FUTERMPOLISH phone sheet @phone", () => {
         h: Math.round(b.getBoundingClientRect().height),
       })),
     );
-    expect(heights.length).toBeGreaterThanOrEqual(4);
-    const min = Math.min(...heights.map((x) => x.h));
-    for (const x of heights) expect(x.h, `${x.id}: ${JSON.stringify(heights)}`).toBeLessThanOrEqual(min + 1);
+    // Read, More and Hide panel on the session page (the terminal page adds the switcher).
+    expect(heights.length).toBeGreaterThanOrEqual(3);
+    for (const x of heights) expect(x.h, `${x.id}: ${JSON.stringify(heights)}`).toBe(44);
   });
 
   test("W6d: the key row says it scrolls, and its last key is reachable whole", async ({ page }) => {
@@ -595,21 +607,26 @@ test.describe("FUTERMPOLISH phone sheet @phone", () => {
     expect(cut).toBeLessThanOrEqual(1);
   });
 
-  test("W6e: in Watch, a grid wider than the screen carries the Cropped hint with the way out", async ({ page }) => {
+  test("W6e: in Watch, a grid wider than the screen puts a dot on More and says cropped in the status line", async ({ page }) => {
     await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: "kb-term" });
+    await expect(page.locator('[data-testid="kb-term-phone-more"]')).toHaveAttribute("data-cropped", "1");
+    await page.locator('[data-testid="kb-term-phone-name"]').click();
     const hint = page.locator('[data-testid="kb-term-phone-cropped"]');
     await expect(hint).toBeVisible();
-    await expect(hint).toContainText("Cropped");
-    await expect(hint).toContainText("Fit to phone");
+    await expect(hint).toHaveText("cropped");
+    // The More sheet announces it politely and offers the way out.
+    await page.locator('[data-testid="kb-term-phone-name"]').click();
+    await openMore(page);
+    await expect(page.locator('[data-testid="kb-term-more-live"]')).toHaveText("Terminal is cropped");
+    await expect(page.locator(MORE_ROW.fit)).toBeVisible();
   });
 
-  test("W6f: full screen folds the grid-controls row away; the keys and the composer stay (where the browser has full screen)", async ({ page }) => {
+  test("W6f: full screen keeps the keys and the composer (where the browser has full screen)", async ({ page }) => {
     await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: "kb-term" });
-    const btn = page.locator('[data-testid="kb-term-phone-fullscreen"]');
+    await openMore(page);
+    const btn = page.locator(MORE_ROW.fullscreen);
     test.skip((await btn.count()) === 0, "this browser has no element full screen (iPhone Safari)");
-    await expect(page.locator('[data-testid="kb-drive-fit"]')).toBeVisible();
     await btn.click();
-    await expect(page.locator('[data-testid="kb-drive-fit"]')).toHaveCount(0, { timeout: 10_000 });
     await expect(page.locator('[data-testid="kb-drive-keybar"]')).toBeVisible();
     await expect(page.locator('[data-testid="kb-drive-composer"], [data-testid="kb-drive-input"]').first()).toBeVisible();
   });
@@ -769,8 +786,9 @@ test.describe("FUPHONEMODE landscape phone and iOS Back @phone", () => {
     await expect(page.locator('[data-testid="kb-drive"]')).toBeVisible();
     await expect(page.locator('[data-testid="kb-drive-keybar"]')).toBeVisible();
     await expect(page.locator('[data-testid="kb-drive-composer"]')).toBeVisible();
-    // The dock keeps the key bar and the composer; the head row is folded.
-    await expect(page.locator('[data-testid="kb-drive-fit"]')).toBeHidden();
+    // The dock keeps the key bar and the composer; it has no Fit row (the landscape Fit floats over the pane).
+    await expect(page.locator('[data-testid="kb-drive-fit"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="kb-drive-fit-land"]')).toBeVisible();
     await expect(page.locator(VP)).toBeVisible({ timeout: 15_000 });
   });
 
@@ -883,13 +901,13 @@ test.describe("FUTERMLIST terminals list @phone", () => {
     const kills = await admitWithUnboundRow(page);
     await page.goto(`${BASE}/sessions?term=${TERM_ID}`);
     await expect(page.locator(VP)).toBeVisible({ timeout: 30_000 });
-    const end = page.locator('[data-testid="kb-term-phone-extra"] [data-testid="kb-term-end"]');
-    await expect(end).toBeVisible();
-    await end.click();
+    // PHUI-TERM: End is the More sheet's last row (no End button in the title bar); the host keeps the confirm.
+    await expect(page.locator('[data-testid="kb-term-phone-bar"] [data-testid="kb-term-end"]')).toHaveCount(0);
+    await tapMoreRow(page, "end");
     await page.locator(".confirm__cancel").click();
     await page.waitForTimeout(300);
     expect(kills).toEqual([]);
-    await end.click();
+    await tapMoreRow(page, "end");
     await page.locator(".confirm__go").click();
     await expect.poll(() => kills.length).toBe(1);
     expect(kills[0]).toBe(`POST /api/terms/${TERM_ID}/kill terminal`);
@@ -962,19 +980,24 @@ test.describe("FUMINPHONE full screen button @phone", () => {
   test("a real tap on Full enters full screen on the terminal root; Exit leaves it", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "chromium-pixel7", "only Android Chrome has element full screen on the phone view");
     await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: "kb-term" });
-    const btn = page.locator('[data-testid="kb-term-phone-fullscreen"]');
-    await expect(btn).toHaveAttribute("aria-label", "Full screen");
+    // PHUI-TERM: Full screen is a More row; it closes the sheet and toggles. The label follows the state.
+    await openMore(page);
+    const btn = page.locator(MORE_ROW.fullscreen);
+    await expect(btn).toHaveText("Full screen");
     await btn.tap();
     await expect
       .poll(() => page.evaluate(() => document.fullscreenElement?.hasAttribute("data-kb-term-root") ?? false), { timeout: 10_000 })
       .toBe(true);
-    await expect(btn).toHaveAttribute("aria-label", "Exit full screen");
-    // The grid-controls row folds away in full screen (W6f) and nothing was sent to the pty.
+    await openMore(page);
+    await expect(btn).toHaveText("Exit full screen");
+    await expect(btn).toHaveAttribute("aria-pressed", "true");
+    // The dock has no Fit row at any time, and nothing was sent to the pty.
     await expect(page.locator('[data-testid="kb-drive-fit"]')).toHaveCount(0);
     await btn.tap();
     await expect.poll(() => page.evaluate(() => document.fullscreenElement === null), { timeout: 10_000 }).toBe(true);
-    await expect(btn).toHaveAttribute("aria-label", "Full screen");
-    await expect(page.locator('[data-testid="kb-drive-fit"]')).toBeVisible();
+    await openMore(page);
+    await expect(btn).toHaveText("Full screen");
+    await closeMore(page);
   });
 });
 
@@ -1109,7 +1132,8 @@ test.describe("POLISH2 landscape phone dock @phone", () => {
       const b = await box(page, sel);
       await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
     };
-    await tap('[data-testid="kb-drive-key-cmds"]');
+    // PHUI-TERM: no Cmds key; the More sheet's Commands row opens the sheet.
+    await tapMoreRow(page, "commands");
     const sheet = page.locator('[data-testid="kb-drive-cmdsheet"]');
     await expect(sheet).toBeVisible();
     await expect(page.locator('[data-testid="kb-cmdp-row"]').first()).toContainText("/bp-alpha");
@@ -1205,11 +1229,12 @@ test.describe("FUMINLIST two-terminal switcher @phone", () => {
     const at = () => new URL(page.url()).pathname;
     await expect.poll(at).toBe(`/terminals/${TERM_ID}`);
 
-    const sw = page.locator('[data-testid="kb-term-switch"]');
+    // PHUI-TERM: the title bar's Terminals button (the old <select> is gone) opens the switcher list.
+    const sw = page.locator('[data-testid="kb-term-phone-bar"] [data-testid="kb-term-switcher-btn"]');
     await expect(sw).toBeVisible({ timeout: 15_000 });
-    // The switcher offers only the OTHER live terminal.
-    await expect(sw.locator("option")).toHaveCount(2);
-    await sw.selectOption(OTHER_ID);
+    await sw.click();
+    await expect(page.locator('[data-testid="kb-term-switcher-row"]')).toHaveCount(2);
+    await page.locator(`[data-testid="kb-term-switcher-row"][data-term="${OTHER_ID}"]`).click();
     await expect.poll(at).toBe(`/terminals/${OTHER_ID}`);
     await expect(page.locator("[data-kb-sheet]")).toBeAttached();
     await expect(page.locator('[data-testid="term-shell"]')).toHaveAttribute("data-term", OTHER_ID);
@@ -1550,7 +1575,12 @@ test.describe("CMDSHEET phone commands @phone", () => {
     await expect(page.locator(PROXY)).toBeFocused();
     const before = await page.locator(WATCH).boundingBox();
 
-    await tapCentre(page, '[data-testid="kb-drive-key-cmds"]');
+    // More with the soft keyboard up: the proxy keeps focus and nothing resizes (the panel is an overlay).
+    await tapCentre(page, '[data-testid="kb-term-phone-more"]');
+    await expect(page.locator('[data-testid="kb-term-more-sheet"]')).toBeVisible();
+    expect(await focusedIsProxy(page)).toBe(true);
+    expect(await page.locator(WATCH).boundingBox()).toEqual(before);
+    await tapCentre(page, '[data-testid="kb-term-more-commands"]');
     await expect(page.locator('[data-testid="kb-drive-cmdsheet"]')).toBeVisible();
     expect(await focusedIsProxy(page)).toBe(true);
     // An overlay: the Watch pane did not move or resize.
@@ -1576,7 +1606,7 @@ test.describe("CMDSHEET phone commands @phone", () => {
       return watch.height / sheet.height;
     };
     expect(await share()).toBeGreaterThanOrEqual(0.5);
-    await tapCentre(page, '[data-testid="kb-drive-key-cmds"]');
+    await tapMoreRow(page, "commands");
     const open = page.locator('[data-testid="kb-drive-cmdsheet"]');
     await expect(open).toBeVisible();
     expect(await share()).toBeGreaterThanOrEqual(0.5);

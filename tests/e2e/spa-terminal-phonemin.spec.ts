@@ -1,6 +1,7 @@
 import { test, expect, devices, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { tapMoreRow } from "./fixtures/phone-more";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
@@ -297,7 +298,7 @@ for (const vp of [
   test.describe(`PHONEMIN needs strip ${vp.w}x${vp.h}`, () => {
     test.use({ viewport: { width: vp.w, height: vp.h }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
 
-    test("collapsed under the header; Close and End stay clickable; Show expands inside the screen; Dismiss is per ask", async ({ page }) => {
+    test("collapsed under the header; Close and More stay clickable; Show expands inside the screen; Dismiss is per ask", async ({ page }) => {
       await openPhone(page, { blocked: true });
       await refetchLive(page);
       const strip = page.locator(id("needs-you"));
@@ -319,9 +320,10 @@ for (const vp of [
       }
       expect(b.y, "strip starts at or below the header").toBeGreaterThanOrEqual(lowest - 0.5);
 
-      // Close and End are reachable (a trial click checks the hit target) while it is shown.
+      // Close (Hide panel) and More are reachable (a trial click checks the hit target) while it is shown.
+      // PHUI-TERM: End is a row of the More sheet now, not a title-bar button.
       await page.locator(id("kb-term-close")).click({ trial: true });
-      await page.locator(id("kb-term-end")).click({ trial: true });
+      await page.locator(id("kb-term-phone-more")).click({ trial: true });
 
       // 44 px targets on the strip's own controls.
       for (const t of ["needs-you-toggle", "needs-you-dismiss"]) {
@@ -332,7 +334,7 @@ for (const vp of [
 
       // The strip is an overlay: the Watch pane keeps its size, and the strip itself stays one slim row.
       const watch = await box(page, ".kb-term-phone__watch");
-      // (This page has the header's extra row, so the pane is 142 px at 360x640 before any strip.)
+      // (PHUI-TERM: the header is one 45 px bar, so the pane is far taller than the 142 px the old three rows left.)
       expect(watch.height, `watch ${JSON.stringify(watch)}`).toBeGreaterThanOrEqual(130);
       expect(b.height, "collapsed strip is one slim row").toBeLessThanOrEqual(64);
       const uncovered = watch.y + watch.height - Math.max(watch.y, b.y + b.height);
@@ -371,7 +373,8 @@ test.describe("PHONEMIN find on the phone", () => {
   test("opens from the Commands sheet above the dock, steps through matches, closes on Escape, sends nothing", async ({ page }) => {
     const stats = await openPhone(page);
     const dockBefore = await box(page, id("kb-drive"));
-    await page.locator(id("kb-drive-key-cmds")).click();
+    // PHUI-TERM: the Commands sheet opens from the More sheet (or a held /), no Cmds key.
+    await tapMoreRow(page, "commands");
     await page.locator(id("kb-term-phone-find")).click();
     const bar = page.locator(id("kb-term-phone-findbar"));
     await expect(bar).toBeVisible();
@@ -409,7 +412,7 @@ test.describe("PHONEMIN landscape Fit", () => {
     const stats = await openPhone(page);
     const fit = page.locator(id("kb-drive-fit-land"));
     await expect(fit).toBeVisible();
-    await expect(page.locator(id("kb-drive-fit"))).toBeHidden();
+    await expect(page.locator(id("kb-drive-fit"))).toHaveCount(0);
     const f = await box(page, id("kb-drive-fit-land"));
     expect(f.width).toBeGreaterThanOrEqual(43.5);
     expect(f.height).toBeGreaterThanOrEqual(43.5);
@@ -519,7 +522,7 @@ test.describe("PHONEMIN 44 px touch targets (360x640)", () => {
   }
 });
 
-// (f) The Type-directly switch clears the sheet grip.
+// (f) The rail sheet's grip (a fixed handle on the right edge, at mid-height) never covers a title-bar or dock control.
 for (const vp of [
   { w: 360, h: 640 },
   { w: 390, h: 844 },
@@ -527,15 +530,16 @@ for (const vp of [
   test.describe(`PHONEMIN grip clearance ${vp.w}x${vp.h}`, () => {
     test.use({ viewport: { width: vp.w, height: vp.h }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
 
-    test("the switch ends at least 8 px left of the grip; Fit and the switch both stay", async ({ page }) => {
+    test("the grip shares no pixel with the title bar, the key bar or the composer; the pinned keys stay", async ({ page }) => {
       await openPhone(page);
       await expect(page.locator(id("term-sheet-handle"))).toHaveAttribute("aria-expanded", "false");
-      await expect(page.locator(id("kb-drive-fit"))).toBeVisible();
       await expect(page.locator(id("kb-drive-direct-toggle"))).toBeVisible();
-      const toggle = await box(page, id("kb-drive-direct-toggle"));
+      await expect(page.locator(id("kb-drive-key-Enter"))).toBeVisible();
       const grip = await box(page, id("term-sheet-handle"));
-      expect(grip.x - (toggle.x + toggle.width), `toggle ${JSON.stringify(toggle)} grip ${JSON.stringify(grip)}`).toBeGreaterThanOrEqual(8);
-      if (vp.w < 380) await expect(page.locator(id("kb-drive-grid-chip"))).toBeHidden();
+      for (const sel of [".kb-term-phone__bar", id("kb-drive-keybar"), id("kb-drive-key-Enter")]) {
+        const b = await box(page, sel);
+        expect(overlap(grip, b), `grip ${JSON.stringify(grip)} covers ${sel} ${JSON.stringify(b)}`).toBe(false);
+      }
     });
   });
 }

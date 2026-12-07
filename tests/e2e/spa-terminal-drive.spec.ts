@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { tapMoreRow } from "./fixtures/phone-more";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
@@ -190,7 +191,8 @@ test.describe("T18 phone Drive: Fit to phone", () => {
         rows: Math.floor(watch.clientHeight / (box.height / rows)),
       };
     });
-    await page.locator(id("kb-drive-fit")).click();
+    // PHUI-TERM: "Fit to phone" is a row of the More sheet (the dock has no head row any more).
+    await tapMoreRow(page, "fit");
     await expect.poll(() => ops(stats)).toEqual(["take-size"]);
     expect(stats.drive[0].json).toEqual({ ...want, viewer: VIEWER });
     await page.waitForTimeout(400);

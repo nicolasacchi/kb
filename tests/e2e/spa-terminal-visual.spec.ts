@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { openMore } from "./fixtures/phone-more";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
@@ -550,6 +551,45 @@ for (const vp of [
       }
       await shot(page, `${tag}-shell.png`);
     });
+
+    // PHUI-TERM: the new surfaces. 390x844 only (the 360x640 chrome budget is pinned by the layout probe).
+    if (vp.w === 390) {
+      test("More sheet", async ({ page }) => {
+        await openTerminal(page, "phone");
+        await expect(page.locator(id("kb-drive"))).toBeVisible({ timeout: 15_000 });
+        await openMore(page);
+        await expect(page.locator(id("kb-term-more-fit"))).toBeVisible();
+        await shot(page, `${tag}-more-sheet.png`);
+      });
+
+      /** The soft keyboard, modelled the way the layout probe does: the layout and visual viewport shrink, the screen keeps its size. */
+      const keyboardUp = async (page: Page, height: number): Promise<void> => {
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: vp.w, height, deviceScaleFactor: 1, mobile: true, screenWidth: vp.w, screenHeight: vp.h });
+        await expect.poll(() => page.evaluate(() => Math.round(window.visualViewport?.height ?? 0))).toBe(height);
+      };
+
+      test("keyboard open, typing directly", async ({ page }) => {
+        await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "1"));
+        await openTerminal(page, "phone");
+        await expect(page.locator(id("kb-drive-keybar"))).toBeVisible({ timeout: 15_000 });
+        const watch = (await page.locator(".kb-term-phone__watch").boundingBox())!;
+        await page.touchscreen.tap(watch.x + 60, watch.y + 60);
+        await expect(page.locator("[data-kb-term-input]")).toBeFocused();
+        await keyboardUp(page, 480);
+        await expect(page.locator(id("kb-drive-composer"))).toHaveCount(0);
+        await shot(page, `${tag}-keyboard-direct.png`);
+      });
+
+      test("keyboard open, composer", async ({ page }) => {
+        await openTerminal(page, "phone");
+        await page.locator(id("kb-drive-input")).focus();
+        await keyboardUp(page, 480);
+        // Nothing is waiting on the operator: the quick replies give way to the keyboard.
+        await expect(page.locator(id("kb-drive-replies"))).toHaveCount(0);
+        await shot(page, `${tag}-keyboard-composer.png`);
+      });
+    }
 
     test("sheet open on the Conversation tab", async ({ page }) => {
       await openTerminal(page, "phone", { tab: "conversation" });

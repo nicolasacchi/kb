@@ -48,7 +48,9 @@ const catalogue = {
 };
 
 const SHEET = '[data-testid="kb-drive-cmdsheet"]';
-const CMDS = '[data-testid="kb-drive-key-cmds"]';
+// PHUI-TERM: there is no Cmds key. The More sheet's Commands row opens the same sheet (a held / does too).
+const MORE = '[data-testid="kb-term-phone-more"]';
+const COMMANDS_ROW = '[data-testid="kb-term-more-commands"]';
 const VP = "[data-kb-term-viewport]";
 
 async function openPhone(page: Page, harness: string): Promise<Stats> {
@@ -67,8 +69,14 @@ async function openPhone(page: Page, harness: string): Promise<Stats> {
   await page.locator('[data-testid="kb-term-open"]').click();
   await expect(page.locator(VP)).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
-  await expect(page.locator(CMDS)).toBeVisible();
+  await expect(page.locator(MORE)).toBeVisible();
   return stats;
+}
+
+async function openCommands(page: Page): Promise<void> {
+  await tapCentre(page, MORE);
+  await expect(page.locator(COMMANDS_ROW)).toBeVisible();
+  await tapCentre(page, COMMANDS_ROW);
 }
 
 async function tapCentre(page: Page, sel: string): Promise<void> {
@@ -79,12 +87,12 @@ async function tapCentre(page: Page, sel: string): Promise<void> {
 const labels = (page: Page) => page.locator(`${SHEET} [data-testid="kb-cmdp-row"] .kb-cmdp__label`);
 
 test.describe("PALE2E phone commands sheet", () => {
-  test("no header Commands button; the Cmds key opens the claude rows and a tap pastes once, no Enter", async ({ page }) => {
+  test("no header Commands button; the More sheet's Commands row opens the claude rows and a tap pastes once, no Enter", async ({ page }) => {
     const stats = await openPhone(page, "claude");
     await expect(page.locator('[data-testid="kb-term-commands-btn"]')).toHaveCount(0);
     await expect(page.locator(SHEET)).toHaveCount(0);
 
-    await tapCentre(page, CMDS);
+    await openCommands(page);
     await expect(page.locator(SHEET)).toBeVisible();
     await expect(labels(page)).toHaveText(["/pp-compact", "/pp-clear"]);
     await expect(page.locator(`${SHEET} [data-testid="kb-cmdp-row"]`, { hasText: "/pp-omp-only" })).toHaveCount(0);
@@ -97,14 +105,14 @@ test.describe("PALE2E phone commands sheet", () => {
 
   test("on an omp terminal only the omp rows render", async ({ page }) => {
     await openPhone(page, "omp");
-    await tapCentre(page, CMDS);
+    await openCommands(page);
     await expect(page.locator(SHEET)).toBeVisible();
     await expect(labels(page)).toHaveText(["/pp-omp-only"]);
   });
 
   test("the Close button dismisses the sheet without sending anything", async ({ page }) => {
     const stats = await openPhone(page, "claude");
-    await tapCentre(page, CMDS);
+    await openCommands(page);
     await expect(page.locator(SHEET)).toBeVisible();
     await tapCentre(page, '[data-testid="kb-drive-cmdsheet-close"]');
     await expect(page.locator(SHEET)).toHaveCount(0);
@@ -114,7 +122,7 @@ test.describe("PALE2E phone commands sheet", () => {
 
   test("Escape inside the sheet closes it, and a reopen starts with an empty query", async ({ page }) => {
     const stats = await openPhone(page, "claude");
-    await tapCentre(page, CMDS);
+    await openCommands(page);
     await expect(page.locator(SHEET)).toBeVisible();
     const search = page.getByRole("combobox", { name: "Search commands" });
     await tapCentre(page, `${SHEET} input[type="search"]`);
@@ -125,7 +133,7 @@ test.describe("PALE2E phone commands sheet", () => {
     await page.keyboard.press("Escape");
     await expect(page.locator(SHEET)).toHaveCount(0);
 
-    await tapCentre(page, CMDS);
+    await openCommands(page);
     await expect(page.locator(SHEET)).toBeVisible();
     await expect(search).toHaveValue("");
     await expect(labels(page)).toHaveCount(2);
