@@ -44,7 +44,7 @@ function card(phone: boolean, row: ConvRow, resend = resendApi(phone)) {
       matches={new Set()}
       current={null}
       bookmarks={{ has: () => false, cursor: null, toggle: vi.fn() }}
-      notes={{ get: () => undefined, save: () => "ok", remove: () => undefined }}
+      notes={{ get: () => undefined, save: () => "saved", remove: () => undefined }}
       copyAnswer={async () => ({ kind: "none" })}
     />,
   );
