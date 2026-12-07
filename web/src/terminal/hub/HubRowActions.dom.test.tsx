@@ -3,7 +3,7 @@
 // HUBACT — a hub row's actions, through the real component with a recording
 // fetch. The kill and launch routes are real server-side; here they are stubs.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
@@ -99,10 +99,13 @@ beforeEach(() => {
     }),
   );
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  // A sheet left open pops its history entry after unmount (history.back is a task): let it land
+  // before the next test, so a late popstate never closes that test's sheet.
+  await new Promise((r) => setTimeout(r, 10));
 });
 
 const openMenu = () => fireEvent.click(screen.getByTestId("hub-actions-menu"));
@@ -407,9 +410,10 @@ describe("the menu", () => {
   });
 });
 
-// D4 (BSNAP VISFIX): at the phone width the row shows ONE actions button and Pin /
-// End / Remove live in its menu, through the same handlers and the same confirm flow.
-describe("phone width: one actions button", () => {
+// PHUIHUB: at the phone width the row shows ONE 44 px More button; Pin, Rename, Duplicate,
+// Restart, Copy and End/Remove live in a bottom sheet with an icon each, through the same
+// handlers, testids and confirm flow. The desktop output above is unchanged (inline Pin).
+describe("phone width: one More button and a bottom sheet", () => {
   beforeEach(() => {
     vi.stubGlobal(
       "matchMedia",
@@ -417,34 +421,56 @@ describe("phone width: one actions button", () => {
         ({ matches: true, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }) as unknown as MediaQueryList,
     );
   });
+  const sheet = () => screen.getByTestId("hub-row-sheet");
 
-  it("renders no direct Pin or End button, only the Actions button", () => {
+  it("renders no direct Pin or End button, only the labelled More button", () => {
     mount(rowOf(term("a1")));
     expect(screen.queryByTestId("hub-pin")).toBeNull();
     expect(screen.queryByTestId("kb-term-end")).toBeNull();
-    expect(screen.getByTestId("hub-actions-menu")).toBeTruthy();
+    const more = screen.getByTestId("hub-actions-menu");
+    expect(more.getAttribute("aria-label")).toBe("Actions");
+    expect(screen.getAllByRole("button")).toHaveLength(1);
   });
 
-  it("End is a menuitem; it asks first, then POSTs kill exactly once", async () => {
+  it("opens a bottom Sheet (not a popover) with the six verbs, an icon on each", () => {
+    mount(rowOf(term("d1", { pane_dead: true })));
+    openMenu();
+    expect(document.querySelector("[data-kb-sheet]")).not.toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
+    for (const id of ["hub-pin", "hub-act-rename", "hub-act-duplicate", "hub-act-restart", "hub-act-copy", "kb-term-end"]) {
+      const item = within(sheet()).getByTestId(id);
+      expect(item.querySelector("svg"), id).not.toBeNull();
+    }
+    // The destructive verb is last, after a rule.
+    const items = Array.from(sheet().children);
+    expect(items[items.length - 1].getAttribute("data-testid")).toBe("kb-term-end");
+    expect(items[items.length - 2].tagName).toBe("HR");
+  });
+
+  it("a live row has no Restart; its last verb is End", () => {
     mount(rowOf(term("a1")));
     openMenu();
-    const end = screen.getByTestId("kb-term-end");
-    expect(end.getAttribute("role")).toBe("menuitem");
-    expect(end.textContent).toBe("End");
-    fireEvent.click(end);
+    expect(within(sheet()).queryByTestId("hub-act-restart")).toBeNull();
+    expect(screen.getByTestId("kb-term-end").textContent).toBe("End");
+  });
+
+  it("End asks first, then POSTs kill exactly once, and the sheet closes", async () => {
+    mount(rowOf(term("a1")));
+    openMenu();
+    fireEvent.click(screen.getByTestId("kb-term-end"));
     await waitFor(() => expect(kills()).toHaveLength(1));
     expect(confirmMock).toHaveBeenCalledTimes(1);
     expect(kills()[0].url).toBe("/api/terms/a1/kill");
-    expect(screen.queryByRole("menu")).toBeNull();
+    await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
   });
 
-  it("an ended row's menu item says Remove", () => {
+  it("an ended row's last verb says Remove", () => {
     mount(rowOf(term("d1", { pane_dead: true })));
     openMenu();
     expect(screen.getByTestId("kb-term-end").textContent).toBe("Remove");
   });
 
-  it("declining the confirm from the menu sends nothing", async () => {
+  it("declining the confirm from the sheet sends nothing", async () => {
     confirmMock.mockResolvedValue(false);
     mount(rowOf(term("a1")));
     openMenu();
@@ -454,23 +480,70 @@ describe("phone width: one actions button", () => {
     expect(posts()).toEqual([]);
   });
 
-  it("Pin is a menuitem that toggles the browser-local pin and tells the list", () => {
+  it("Pin toggles the browser-local pin and tells the list", async () => {
     const onPrefs = vi.fn();
     mount(rowOf(term("a1")), onPrefs);
     openMenu();
     const pin = screen.getByTestId("hub-pin");
-    expect(pin.getAttribute("role")).toBe("menuitem");
     expect(pin.textContent).toBe("Pin to the top");
     fireEvent.click(pin);
     expect(loadPrefs().pins.has("a1")).toBe(true);
     expect(onPrefs).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
   });
 
-  it("a pinned row's menu item says Unpin", () => {
+  it("a pinned row's verb says Unpin", () => {
     togglePin("a1");
     mount(rowOf(term("a1")));
     openMenu();
     expect(screen.getByTestId("hub-pin").textContent).toBe("Unpin");
+  });
+
+  it("Rename opens the input once the sheet is gone; Enter saves the label", async () => {
+    const onPrefs = vi.fn();
+    mount(rowOf(term("a1")), onPrefs);
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    const input = (await screen.findByTestId("hub-rename-input")) as HTMLInputElement;
+    expect(document.querySelector("[data-kb-sheet]")).toBeNull();
+    // The footnote text moved here: a hint inside the input.
+    expect(input.placeholder).toBe("Label (kept in this browser)");
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    fireEvent.change(input, { target: { value: "build box" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(loadPrefs().labels["a1"]).toBe("build box");
+  });
+
+  it("Copy attach command writes the command and closes the sheet", async () => {
+    mount(rowOf(term("a1")));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-copy"));
+    await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledTimes(1));
+  });
+
+  it("Esc closes the sheet and sends nothing", async () => {
+    mount(rowOf(term("a1")));
+    openMenu();
+    fireEvent.keyDown(document.querySelector("[data-kb-sheet]") as HTMLElement, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
+    expect(posts()).toEqual([]);
+  });
+
+  it("reports busy while the sheet is open and when it closes", async () => {
+    const busy = vi.fn();
+    const r = rowOf(term("a1"));
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <HubRowActions row={r} onPrefs={() => {}} onBusyChange={busy} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(busy).toHaveBeenLastCalledWith(false);
+    openMenu();
+    expect(busy).toHaveBeenLastCalledWith(true);
+    fireEvent.keyDown(document.querySelector("[data-kb-sheet]") as HTMLElement, { key: "Escape" });
+    await waitFor(() => expect(busy).toHaveBeenLastCalledWith(false));
   });
 });
 

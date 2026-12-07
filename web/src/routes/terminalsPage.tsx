@@ -18,10 +18,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
+import { Icon } from "@kb/ui/icons";
+import { StateMark } from "@kb/ui/StateMark";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useNowTick } from "../hooks/useNowTick";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { relativeAge } from "../lib/time";
 import { toast } from "../lib/toast";
 import { killTerm } from "../api/terms";
@@ -34,6 +37,7 @@ import { HubRowActions } from "../terminal/hub/HubRowActions";
 import { EndAllLive } from "../terminal/hub/EndAllLive";
 import { isEndedRow } from "../terminal/hub/hubActions";
 import { AttentionMarks } from "../terminal/hub/AttentionMarks";
+import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
 import {
   buildHubUrl,
   FROM_HUB_STATE,
@@ -56,10 +60,67 @@ const TIER_LABEL: Record<HubTier, string> = {
   ended: "ended",
 };
 
-function HubItem({ row, now, onPrefs }: { row: HubRow; now: number; onPrefs: () => void }): ReactElement {
+/** States the row spells out in words on a phone; the rest rely on the mark's shape. */
+const PHONE_WORD: ReadonlySet<HubTier> = new Set<HubTier>(["needs", "ended"]);
+
+function HubItem({
+  row,
+  now,
+  onPrefs,
+  phone,
+  onBusy,
+}: {
+  row: HubRow;
+  now: number;
+  onPrefs: () => void;
+  phone: boolean;
+  onBusy: (id: string, busy: boolean) => void;
+}): ReactElement {
   const { term, live, tier } = row;
   const since = tier === "needs" ? row.needsSince : term.started_unix;
   const age = relativeAge(since, now);
+  const last = live?.last_line ? ` · ${live.last_line}` : "";
+  if (phone) {
+    return (
+      <li className="kb-hub__item kb-hub__item--phone" data-testid="hub-item" data-term={term.id} data-tier={tier}>
+        <Link
+          className="kb-hub__row"
+          to={buildHubUrl({ id: term.id })}
+          state={FROM_HUB_STATE}
+          data-testid="hub-row"
+          data-tier={tier}
+          data-term={term.id}
+          aria-label={`${TIER_LABEL[tier]}, ${row.title}, ${term.harness}, ${row.project}, ${age}`}
+        >
+          <span className="kb-hub__lead" aria-hidden="true">
+            <StateMark state={tier} />
+          </span>
+          <span className="kb-hub__main">
+            <span className="kb-hub__nameline">
+              <span className="kb-hub__name">{row.title}</span>
+              {row.pinned ? <Icon.Pin className="kb-hub__pinmark" width={12} height={12} aria-hidden="true" /> : null}
+            </span>
+            <span className="kb-hub__line2">
+              {PHONE_WORD.has(tier) ? (
+                <span className="kb-hub__state" data-tier={tier}>
+                  {TIER_LABEL[tier]}
+                </span>
+              ) : null}
+              <AttentionMarks termId={term.id} />
+              <span className="kb-hub__meta">
+                {row.project} · {term.harness}
+                {last}
+              </span>
+            </span>
+          </span>
+          <span className="kb-hub__age">{age}</span>
+        </Link>
+        <div className="kb-hub__actions" data-slot="hub-row-actions">
+          <HubRowActions row={row} onPrefs={onPrefs} onBusyChange={(b) => onBusy(term.id, b)} />
+        </div>
+      </li>
+    );
+  }
   return (
     <li className="kb-hub__item" data-testid="hub-item" data-term={term.id}>
       <Link
@@ -99,6 +160,21 @@ function HubList(): ReactElement {
   const navigate = useNavigate();
   const loc = useLocation();
   const now = useNowTick();
+  // PHUIHUB: the phone hub is a different layout over the same data and handlers. The gate is the
+  // one the row actions use (and the CSS breakpoint), so row, header and styling agree.
+  const phone = useIsMobile();
+  const [menuOpen, setMenuOpen] = useState(false);
+  // Terminals whose rename input or row sheet is open: the New session button steps aside.
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const markBusy = useCallback((id: string, busy: boolean) => {
+    setBusyIds((prev) => {
+      if (prev.has(id) === busy) return prev;
+      const next = new Set(prev);
+      if (busy) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
   // Labels and pins live in this browser (termPrefs); `prefsRev` re-reads them
   // after an action here or a change from another tab.
   const [prefsRev, setPrefsRev] = useState(0);
@@ -197,6 +273,12 @@ function HubList(): ReactElement {
     state = (
       <div data-testid="hub-empty">
         <StateCard kind="empty" title="No terminals yet" reason="Running terminals will be listed here." />
+        {phone ? (
+          <button type="button" className="kb-hub__emptynew" data-testid="hub-empty-new" onClick={openLaunch}>
+            <Icon.Plus aria-hidden="true" />
+            <span>New session</span>
+          </button>
+        ) : null}
       </div>
     );
   }
@@ -231,7 +313,7 @@ function HubList(): ReactElement {
       setClearing(false);
     }
   };
-  const chip = (label: string, to: string, on: boolean, extra = ""): ReactElement => (
+  const chip = (label: string, to: string, on: boolean, extra = "", icon: ReactElement | null = null): ReactElement => (
     <Link
       key={label + to}
       to={to}
@@ -239,39 +321,91 @@ function HubList(): ReactElement {
       aria-current={on ? "true" : undefined}
       data-testid="hub-chip"
     >
+      {icon}
       {label}
     </Link>
   );
+  const itemProps = { now, onPrefs: bumpPrefs, phone, onBusy: markBusy };
+  const fabHidden = launchOpen || menuOpen || busyIds.size > 0;
+  const shortList = rows.length <= 3;
+
+  const needsPill = (
+    <button
+      key="needs"
+      type="button"
+      className={`kb-hub__chip kb-hub__chip--needs kb-hub__chip--pill${filter.needs ? " is-on" : ""}`}
+      data-testid="hub-needs-filter"
+      aria-pressed={filter.needs}
+      aria-label={`Needs you, ${needsCount}`}
+      title="Needs you"
+      onClick={() => navigate(buildHubUrl({ filter: { ...filter, needs: !filter.needs } }))}
+    >
+      <Icon.Warn aria-hidden="true" width={14} height={14} />
+      <span aria-hidden="true">{needsCount}</span>
+    </button>
+  );
 
   return (
-    <section className="kb-hub" data-testid="hub-page" aria-label="Terminals">
-      <header className="kb-hub__head">
+    <section className={`kb-hub${phone ? " kb-hub--phone" : ""}`} data-testid="hub-page" aria-label="Terminals">
+      <header className={`kb-hub__head${phone ? " kb-hub__head--phone" : ""}`}>
         <h1 className="kb-hub__title">Terminals</h1>
-        {state === null && (
-          <span className={`kb-hub__count${needsCount > 0 ? " is-needs" : ""}`} data-testid="hub-needs-count">
-            {needsCount} need you
-          </span>
+        {phone ? (
+          <>
+            <UploadEntry variant="icon" />
+            <button
+              type="button"
+              className="kb-hub__iconbtn"
+              data-testid="hub-menu"
+              aria-label="More"
+              title="More"
+              aria-haspopup="dialog"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen(true)}
+            >
+              <Icon.More aria-hidden="true" />
+            </button>
+          </>
+        ) : (
+          <>
+            {state === null && (
+              <span className={`kb-hub__count${needsCount > 0 ? " is-needs" : ""}`} data-testid="hub-needs-count">
+                {needsCount} need you
+              </span>
+            )}
+            <TermLimitNote variant="hub" />
+            <UploadEntry variant="compact" />
+            <button
+              ref={newBtn}
+              type="button"
+              className="kb-hub__new"
+              data-testid="hub-new"
+              onClick={openLaunch}
+            >
+              New session
+            </button>
+          </>
         )}
-        <TermLimitNote variant="hub" />
-        <UploadEntry variant="compact" />
-        <button
-          ref={newBtn}
-          type="button"
-          className="kb-hub__new"
-          data-testid="hub-new"
-          onClick={openLaunch}
-        >
-          New session
-        </button>
       </header>
       {state}
       {state === null && (
       <>
       <nav className="kb-hub__filters" aria-label="Filter terminals">
-        {chip("Needs you", buildHubUrl({ filter: { ...filter, needs: !filter.needs } }), filter.needs, " kb-hub__chip--needs")}
+        {phone
+          ? needsPill
+          : chip("Needs you", buildHubUrl({ filter: { ...filter, needs: !filter.needs } }), filter.needs, " kb-hub__chip--needs")}
+        {phone && options.projects.length > 0 ? <span className="kb-hub__sep" aria-hidden="true" /> : null}
         {options.projects.map((p) =>
-          chip(p, buildHubUrl({ filter: { ...filter, project: filter.project === p ? null : p } }), filter.project === p),
+          chip(
+            p,
+            buildHubUrl({ filter: { ...filter, project: filter.project === p ? null : p } }),
+            filter.project === p,
+            "",
+            phone ? <Icon.Folder aria-hidden="true" width={14} height={14} /> : null,
+          ),
         )}
+        {phone && options.harnesses.filter(isLaunchHarness).length > 0 ? (
+          <span className="kb-hub__sep" aria-hidden="true" />
+        ) : null}
         {options.harnesses.filter(isLaunchHarness).map((h) =>
           chip(h, buildHubUrl({ filter: { ...filter, harness: filter.harness === h ? null : h } }), filter.harness === h),
         )}
@@ -289,17 +423,20 @@ function HubList(): ReactElement {
         <>
           <ul className="kb-hub__list" data-testid="hub-live">
             {liveRows.map((r) => (
-              <HubItem key={r.term.id} row={r} now={now} onPrefs={bumpPrefs} />
+              <HubItem key={r.term.id} row={r} {...itemProps} />
             ))}
           </ul>
-          <EndAllLive rows={rows} admitted filtered={filtered} onDone={refresh} />
+          {phone ? null : <EndAllLive rows={rows} admitted filtered={filtered} onDone={refresh} />}
           {endedRows.length > 0 && (
             <div className="kb-hub__ended-wrap">
               <details className="kb-hub__ended" data-testid="hub-ended">
-                <summary>Ended ({endedRows.length})</summary>
+                <summary>
+                  {phone ? <Icon.Chevron className="kb-hub__chev" aria-hidden="true" width={14} height={14} /> : null}
+                  Ended ({endedRows.length})
+                </summary>
                 <ul className="kb-hub__list">
                   {endedRows.map((r) => (
-                    <HubItem key={r.term.id} row={r} now={now} onPrefs={bumpPrefs} />
+                    <HubItem key={r.term.id} row={r} {...itemProps} />
                   ))}
                 </ul>
               </details>
@@ -308,19 +445,28 @@ function HubList(): ReactElement {
                 className="kb-hub__clear"
                 data-testid="hub-clear-ended"
                 disabled={clearing}
+                {...(phone ? { "aria-label": "Clear ended", title: "Clear ended" } : {})}
                 onClick={() => void clearEnded()}
               >
-                Clear ended
+                {phone ? <Icon.Trash aria-hidden="true" /> : "Clear ended"}
               </button>
             </div>
           )}
-          <p className="kb-hub__note" data-testid="hub-prefs-note">
-            Labels and pins stay in this browser.
-          </p>
+          {phone ? null : (
+            <p className="kb-hub__note" data-testid="hub-prefs-note">
+              Labels and pins stay in this browser.
+            </p>
+          )}
         </>
       )}
       </>
       )}
+      {phone ? (
+        <HubFab innerRef={newBtn} extended={state !== null || shortList} hidden={fabHidden} onClick={openLaunch} />
+      ) : null}
+      {phone && menuOpen ? (
+        <HubMenuSheet rows={rows} filtered={filtered} onDone={refresh} onClose={() => setMenuOpen(false)} />
+      ) : null}
       <LaunchDialog
         open={launchOpen}
         admitted

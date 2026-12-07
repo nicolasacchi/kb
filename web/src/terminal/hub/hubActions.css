@@ -127,38 +127,105 @@
     min-height: 44px;
   }
 }
-/* On a phone "Clear ended" is a quiet text button at the right end of the
-   summary row. It is a sibling of the details sharing its first grid row.
-   The summary is a flex row whose disclosure marker is drawn from tokens, so
-   the row keeps an expand affordance. Still a 44 px target. */
+/* PHUIHUB: on a phone the Ended summary draws a rotating chevron icon (no CSS
+ * triangle) and "Clear ended" is a 44 px trash icon button at the right end of the
+ * summary row, a sibling of the details sharing its first grid row. */
 @media (max-width: 860px) {
+  .kb-hub__ended-wrap {
+    grid-template-columns: minmax(0, 1fr) var(--touch-min);
+    align-items: center;
+  }
   .kb-hub__ended > summary {
     display: flex;
     align-items: center;
     justify-content: flex-start;
-    gap: var(--pad-2);
+    gap: var(--pad-1);
+    padding: 0;
     list-style: none;
   }
   .kb-hub__ended > summary::-webkit-details-marker {
     display: none;
   }
-  .kb-hub__ended > summary::before {
-    content: "";
+  .kb-hub__chev {
     flex: none;
-    width: 0;
-    height: 0;
-    border-block: 0.3em solid transparent;
-    border-left: 0.45em solid currentColor;
   }
-  .kb-hub__ended[open] > summary::before {
+  .kb-hub__ended[open] .kb-hub__chev {
     transform: rotate(90deg);
   }
   .kb-hub__ended-wrap > .kb-hub__clear {
-    margin-left: auto;
-    padding: 0 var(--pad-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    margin: 0;
+    padding: 0;
     border: 0;
     background: transparent;
     color: var(--ink-mute);
-    text-decoration: underline;
   }
+}
+@media (max-width: 860px) and (prefers-reduced-motion: no-preference) {
+  .kb-hub__chev {
+    transition: transform 120ms ease;
+  }
+}
+
+/* PHUIHUB: the phone bottom sheets (row actions, hub menu). 48 px rows with an icon;
+ * the sheet is as tall as its content. Only the phone branch renders these classes. */
+.kb-hubsheet {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.kb-hubsheet__item {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-3);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 var(--pad-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-md);
+  text-align: left;
+  cursor: pointer;
+}
+.kb-hubsheet__item svg {
+  flex: none;
+}
+.kb-hubsheet__item:hover:not(:disabled),
+.kb-hubsheet__item:focus-visible {
+  background: var(--bg-card-hi);
+}
+.kb-hubsheet__item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.kb-hubsheet__item--warn {
+  color: var(--warn);
+}
+.kb-hubsheet__rule {
+  height: 0;
+  margin: var(--pad-1) 0;
+  border: 0;
+  border-top: 1px solid var(--rule);
+}
+.kb-hubsheet__head {
+  margin: 0;
+  padding: var(--pad-1) var(--pad-2) var(--pad-2);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-hubsheet__head.is-warn {
+  color: var(--warn);
+}
+#kb-hub-row-sheet.kb-sheet,
+#kb-hub-menu-sheet.kb-sheet {
+  height: auto;
+  max-height: min(70vh, 70dvh);
 }
