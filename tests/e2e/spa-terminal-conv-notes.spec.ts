@@ -185,6 +185,8 @@ test.describe("CONV3 notes phone 360x640", () => {
     await expect(page.locator('[data-testid="term-sheet-handle"]')).toHaveAttribute("aria-expanded", "true");
     await expect(page.locator(ROW).first()).toBeVisible({ timeout: 20_000 });
 
+    // PHUICONV: the note control sits behind the row's More button on the phone.
+    await page.locator('[data-testid="conv-more"]').first().click();
     const toggle = await box(page, '[data-testid="conv-note-toggle"]');
     expect(toggle.height).toBeGreaterThanOrEqual(43.5);
     expect(toggle.width).toBeGreaterThanOrEqual(43.5);
