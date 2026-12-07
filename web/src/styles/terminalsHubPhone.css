@@ -17,6 +17,9 @@
     box-sizing: border-box;
     min-width: 0;
     max-width: 100%;
+    /* The page never scrolls sideways: the filter strip scrolls inside itself, and WebKit
+     * otherwise lets its negative-margin chips widen the document by a few px. */
+    overflow-x: clip;
     gap: var(--pad-2);
     padding: var(--pad-1) var(--pad-3) calc(var(--tabbar-h) + 56px + var(--pad-3) * 2 + env(safe-area-inset-bottom, 0px));
   }
