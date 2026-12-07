@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
 import { __resetMarks, setMarks } from "../notify/attention";
@@ -51,10 +51,10 @@ function Where() {
   return <div data-testid="where">{useLocation().pathname}</div>;
 }
 
-function mount(currentId = "a") {
+function mount(currentId = "a", props: { iconOnly?: boolean; sheet?: boolean } = {}) {
   return render(
     <MemoryRouter initialEntries={[`/terminals/${currentId}`]}>
-      <TermSwitcher currentId={currentId} />
+      <TermSwitcher currentId={currentId} {...props} />
       <textarea data-testid="pane" />
       <Routes>
         <Route path="*" element={<Where />} />
@@ -81,9 +81,11 @@ beforeEach(() => {
     term("x", { cwd: "/work/p", pane_dead: true }),
   ];
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   __resetMarks();
+  // A sheet left open pops its history entry after unmount; let it land before the next test.
+  await new Promise((r) => setTimeout(r, 10));
 });
 
 describe("TermSwitcher button", () => {
@@ -330,5 +332,135 @@ describe("TermSwitcher Alt chords", () => {
     mount("a");
     expect(add.mock.calls.some((c) => c[0] === "keydown")).toBe(false);
     add.mockRestore();
+  });
+});
+
+// PHUIHUB: the opt-in phone props. Defaults are the desktop switcher, byte for byte.
+describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
+  it("default props: the text trigger, a popover, no modifier classes", () => {
+    const { container } = mount();
+    const root = screen.getByTestId("kb-term-switcher");
+    expect(root.className).toBe("kb-term-switcher");
+    expect(btn().className).toBe("kb-term__btn kb-term-switcher__btn");
+    expect(btn().textContent).toBe("Terminals 3");
+    expect(btn().getAttribute("aria-label")).toBeNull();
+    fireEvent.click(btn());
+    expect(document.querySelector("[data-kb-sheet]")).toBeNull();
+    expect(screen.getByTestId("kb-term-switcher-pop").className).toBe("kb-term-switcher__pop");
+    expect(container.querySelector(".kb-term-switcher__lead")).toBeNull();
+  });
+
+  it("explicit false props equal the defaults", () => {
+    const a = mount("a");
+    const plain = a.container.innerHTML;
+    a.unmount();
+    const b = mount("a", { iconOnly: false, sheet: false });
+    expect(b.container.innerHTML).toBe(plain);
+  });
+
+  it("iconOnly: a labelled 44 px icon button with the count badge and the same test ids", () => {
+    m.terms = [...m.terms, term("z", { blocked: true, cwd: "/work/q" })];
+    mount("a", { iconOnly: true });
+    expect(btn().getAttribute("aria-label")).toBe("Terminals");
+    expect(btn().classList.contains("kb-term-switcher__btn--icon")).toBe(true);
+    expect(btn().querySelector("svg")).not.toBeNull();
+    expect(btn().textContent).not.toContain("Terminals");
+    const count = screen.getByTestId("kb-term-switcher-count");
+    expect(count.textContent).toBe("4");
+    // The warn variant when any terminal needs you; the needs element keeps its id and label.
+    expect(count.classList.contains("is-needs")).toBe(true);
+    expect(screen.getByTestId("kb-term-switcher-needs").getAttribute("aria-label")).toBe("1 need you");
+  });
+
+  it("iconOnly without needs: a plain count badge and no needs element", () => {
+    mount("a", { iconOnly: true });
+    expect(screen.getByTestId("kb-term-switcher-count").classList.contains("is-needs")).toBe(false);
+    expect(screen.queryByTestId("kb-term-switcher-needs")).toBeNull();
+  });
+
+  it("sheet: the list opens in a bottom Sheet, not a popover, with the phone class", () => {
+    mount("a", { sheet: true });
+    expect(screen.getByTestId("kb-term-switcher").className).toContain("kb-term-switcher--sheet");
+    expect(document.querySelector("[data-kb-sheet]")).toBeNull();
+    fireEvent.click(btn());
+    const panel = document.querySelector("[data-kb-sheet]") as HTMLElement;
+    expect(panel).not.toBeNull();
+    expect(panel.id).toBe("kb-term-switcher-sheet");
+    expect(document.querySelector(".kb-term-switcher__pop")).toBeNull();
+    expect(panel.contains(screen.getByRole("listbox"))).toBe(true);
+    expect(btn().getAttribute("aria-haspopup")).toBe("dialog");
+  });
+
+  it("sheet: rows carry a leading StateMark, the harness line and the current row a check", () => {
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    const rows = screen.getAllByRole("option");
+    expect(rows.length).toBe(3);
+    for (const r of rows) expect(r.querySelector(".kb-term-switcher__lead .kb-statemark")).not.toBeNull();
+    const cur = rows.find((r) => r.getAttribute("data-term") === "a")!;
+    expect(cur.querySelector(".kb-term-switcher__check")).not.toBeNull();
+    expect(rows.find((r) => r.getAttribute("data-term") === "b")!.querySelector(".kb-term-switcher__check")).toBeNull();
+    expect(cur.querySelector(".kb-term-switcher__meta")!.textContent).toContain("claude");
+  });
+
+  it("sheet: a Needs you group comes first and uses AttentionMark, not the desktop text mark", () => {
+    m.terms = m.terms.map((t) => ((t as TermRow).id === "c" ? term("c", { cwd: "/work/q", started_unix: 30, blocked: true }) : t));
+    act(() => setMarks({ c: { asks: true, finishedUnseen: false } }));
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    const groups = screen.getAllByRole("group");
+    expect(groups[0].textContent?.startsWith("Needs you")).toBe(true);
+    expect(screen.getAllByRole("option").map((o) => o.getAttribute("data-term"))).toEqual(["c", "b", "a"]);
+    const c = screen.getAllByRole("option")[0];
+    expect(c.querySelector(".kb-attmark--asks")).not.toBeNull();
+    expect(c.querySelector(".kb-term-switcher__shape")).toBeNull();
+    // No other group repeats it.
+    expect(screen.getAllByRole("option").length).toBe(3);
+  });
+
+  it("sheet: the listbox keys still walk the list and Enter navigates after the sheet closes", async () => {
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    const list = screen.getByRole("listbox");
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    fireEvent.keyDown(list, { key: "Enter" });
+    await waitFor(() => expect(where()).toBe("/terminals/c"));
+    await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
+  });
+
+  it("sheet: clicking a row navigates and closes the sheet", async () => {
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    fireEvent.click(screen.getAllByRole("option").find((o) => o.getAttribute("data-term") === "b")!);
+    await waitFor(() => expect(where()).toBe("/terminals/b"));
+    await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
+  });
+
+  it("sheet: Escape closes it", async () => {
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+    await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
+    expect(where()).toBe("/terminals/a");
+  });
+
+  it("sheet: it owns one history entry while open (Back closes it) and gives it up on close", async () => {
+    const before = window.history.length;
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    expect(window.history.length).toBe(before + 1);
+    expect((window.history.state as Record<string, unknown> | null)?.kbSheet).toBeTruthy();
+    act(() => window.history.back());
+    await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
+  });
+
+  it("sheet: the Alt chords still navigate, also while the sheet is open", async () => {
+    mount("a", { sheet: true });
+    chord("ArrowDown");
+    await waitFor(() => expect(where()).toBe("/terminals/c"));
+    fireEvent.click(btn());
+    chord("ArrowUp");
+    await waitFor(() => expect(where()).toBe("/terminals/b"));
+    await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
   });
 });
