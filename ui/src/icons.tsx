@@ -97,6 +97,21 @@ export const DEFAULT_ICON_SIZES = {
   Record: 14,
   Fork: 14,
   Bridge: 14,
+  ArrowUp: 14,
+  ArrowDown: 14,
+  Backspace: 14,
+  Enter: 14,
+  Tab: 14,
+  Send: 14,
+  Keyboard: 14,
+  Frame: 14,
+  Minus: 14,
+  Stop: 14,
+  Upload: 14,
+  User: 14,
+  Wrench: 14,
+  Info: 14,
+  Scrollback: 14,
 } as const;
 
 export type IconSizeOverrides = Partial<Record<keyof typeof DEFAULT_ICON_SIZES, number>>;
@@ -685,6 +700,90 @@ export function createIconSet(overrides: IconSizeOverrides = {}) {
         <path d="M1.5 6.5h13" />
         <path d="M3 6.5v6M13 6.5v6" />
         <path d="M3 12.5a5 5 0 0 1 10 0" />
+      </svg>
+    ),
+    // PHUI0 — phone UI foundations: key-bar, composer and More-sheet glyphs.
+    // Same grammar as the set above: 16 grid, 1.4 stroke, round caps.
+    ArrowUp: (p: P) => (
+      <svg {...base(sz("ArrowUp"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="m4 7 4-4 4 4M8 3v10" />
+      </svg>
+    ),
+    ArrowDown: (p: P) => (
+      <svg {...base(sz("ArrowDown"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="m4 9 4 4 4-4M8 13V3" />
+      </svg>
+    ),
+    Backspace: (p: P) => (
+      <svg {...base(sz("Backspace"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M6 3h7a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6L2 8z" />
+        <path d="m8.5 6 3 4M11.5 6l-3 4" />
+      </svg>
+    ),
+    Enter: (p: P) => (
+      <svg {...base(sz("Enter"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M13 3v5H4M7 5 4 8l3 3" />
+      </svg>
+    ),
+    Tab: (p: P) => (
+      <svg {...base(sz("Tab"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 8h7M8 5l3 3-3 3M14 3v10M2 6v4" />
+      </svg>
+    ),
+    Send: (p: P) => (
+      <svg {...base(sz("Send"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M14 2 2 7.2l4.6 2.2L8.8 14zM14 2 6.6 9.4" />
+      </svg>
+    ),
+    Keyboard: (p: P) => (
+      <svg {...base(sz("Keyboard"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <rect x="1.5" y="3.5" width="13" height="9" rx="1.5" />
+        <path d="M4.5 6.2h.01M8 6.2h.01M11.5 6.2h.01M4.5 8.4h.01M8 8.4h.01M11.5 8.4h.01M5 10.6h6" />
+      </svg>
+    ),
+    Frame: (p: P) => (
+      <svg {...base(sz("Frame"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 5.5V3.5A1.5 1.5 0 0 1 3.5 2h2M10.5 2h2A1.5 1.5 0 0 1 14 3.5v2M14 10.5v2a1.5 1.5 0 0 1-1.5 1.5h-2M5.5 14h-2A1.5 1.5 0 0 1 2 12.5v-2" />
+      </svg>
+    ),
+    Minus: (p: P) => (
+      <svg {...base(sz("Minus"))} {...p} strokeLinecap="round">
+        <path d="M3 8h10" />
+      </svg>
+    ),
+    Stop: (p: P) => (
+      <svg {...base(sz("Stop"))} {...p} strokeLinejoin="round">
+        <rect x="2" y="2" width="12" height="12" rx="2.5" />
+        <rect x="5.5" y="5.5" width="5" height="5" rx="0.6" fill="currentColor" stroke="none" />
+      </svg>
+    ),
+    Upload: (p: P) => (
+      <svg {...base(sz("Upload"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M8 10V2M5 5l3-3 3 3" />
+        <path d="M3 13h10" />
+      </svg>
+    ),
+    User: (p: P) => (
+      <svg {...base(sz("User"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="8" cy="5" r="2.6" />
+        <path d="M2.8 14c0-2.9 2.3-4.8 5.2-4.8s5.2 1.9 5.2 4.8" />
+      </svg>
+    ),
+    Wrench: (p: P) => (
+      <svg {...base(sz("Wrench"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M10.2 2.2a3.4 3.4 0 0 0-3.1 4.6L2.4 11.5a1.4 1.4 0 0 0 2 2l4.7-4.7a3.4 3.4 0 0 0 4.6-3.1l-2 2-2-.6-.6-2z" />
+      </svg>
+    ),
+    Info: (p: P) => (
+      <svg {...base(sz("Info"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="8" cy="8" r="6" />
+        <path d="M8 7.2v3.6M8 5h.01" />
+      </svg>
+    ),
+    Scrollback: (p: P) => (
+      <svg {...base(sz("Scrollback"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 3h12M2 6h12M2 9h6" />
+        <path d="M12 9v5M10 12l2 2 2-2" />
       </svg>
     ),
   };

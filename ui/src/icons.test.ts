@@ -6,8 +6,11 @@ import { DEFAULT_ICON_SIZES, Icon, createIconSet } from "./icons";
 const EXPECTED_NAMES = [
   "Anchor",
   "Arrow",
+  "ArrowDown",
   "ArrowLeft",
+  "ArrowUp",
   "Atlas",
+  "Backspace",
   "BookOpen",
   "Bookmark",
   "Brain",
@@ -28,6 +31,7 @@ const EXPECTED_NAMES = [
   "Doc",
   "Dot",
   "Download",
+  "Enter",
   "Entity",
   "Expand",
   "External",
@@ -37,15 +41,19 @@ const EXPECTED_NAMES = [
   "Flame",
   "Folder",
   "Fork",
+  "Frame",
   "Graph",
   "Grid",
   "History",
   "ImageFrame",
   "Inbox",
+  "Info",
+  "Keyboard",
   "Layers",
   "Link",
   "List",
   "Mark",
+  "Minus",
   "Moon",
   "More",
   "Note",
@@ -62,15 +70,19 @@ const EXPECTED_NAMES = [
   "PullRequest",
   "Record",
   "Refresh",
+  "Scrollback",
   "Search",
+  "Send",
   "Settings",
   "Share",
   "Slate",
   "Spark",
   "SplitView",
   "Star",
+  "Stop",
   "Sun",
   "Swap",
+  "Tab",
   "Table",
   "Tasks",
   "Terminal",
@@ -81,7 +93,10 @@ const EXPECTED_NAMES = [
   "Type",
   "UnifiedView",
   "Unlink",
+  "Upload",
+  "User",
   "Warn",
+  "Wrench",
   "X",
 ];
 
@@ -144,5 +159,37 @@ describe("ui/icons", () => {
     expect(size(Icon.X)).toBe("14");
     expect(size(set.X)).toBe("12");
     expect(size(set.Grid)).toBe(size(Icon.Grid));
+  });
+
+  describe("PHUI0 glyphs", () => {
+    const NEW = ["ArrowUp", "ArrowDown", "Backspace", "Enter", "Tab", "Send", "Keyboard", "Frame", "Minus", "Stop", "Upload", "User", "Wrench", "Info", "Scrollback"];
+    const html = (G: ComponentType) => renderToString(createElement(G));
+
+    it("each new name renders an svg and has a size entry", () => {
+      for (const name of NEW) {
+        expect(html((Icon as Record<string, ComponentType>)[name]).startsWith("<svg"), name).toBe(true);
+        expect(Object.keys(DEFAULT_ICON_SIZES), name).toContain(name);
+      }
+    });
+
+    it("each new glyph keeps every coordinate inside the 16 grid", () => {
+      for (const name of NEW) {
+        const out = html((Icon as Record<string, ComponentType>)[name]);
+        const nums: string[] = [];
+        for (const m of out.matchAll(/ d="([^"]*)"/g)) nums.push(...(m[1].match(/-?\d*\.?\d+/g) ?? []));
+        for (const m of out.matchAll(/ (?:cx|cy|r|x|y|width|height)="([^"]*)"/g)) nums.push(m[1]);
+        expect(nums.length, name).toBeGreaterThan(0);
+        for (const n of nums) expect(Math.abs(Number(n)), `${name} ${n}`).toBeLessThanOrEqual(16);
+      }
+    });
+
+    it("each new glyph renders a distinct drawing from every other icon", () => {
+      const all = Object.entries(Icon).map(([name, G]) => [name, html(G)] as const);
+      for (const name of NEW) {
+        const mine = all.find(([n]) => n === name)![1];
+        const twin = all.find(([n, out]) => n !== name && out === mine);
+        expect(twin?.[0], `${name} duplicates ${twin?.[0]}`).toBeUndefined();
+      }
+    });
   });
 });
