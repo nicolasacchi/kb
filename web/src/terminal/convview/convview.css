@@ -833,3 +833,48 @@
     padding-inline: var(--pad-2);
   }
 }
+
+/* CVPHONE2: touch cannot feed the wheel-only over-scroll gate (overscrollGate.ts), so the "keep
+ * scrolling to return to live" hint would promise a gesture that does not exist. The row keeps its
+ * height (the Latest pill uses it); only the sentence goes. */
+@media (pointer: coarse) {
+  .kb-convview__hint {
+    visibility: hidden;
+  }
+}
+
+/* CVPHONE2: a PHONE view under CONV_COMPACT_BELOW_PX (the soft keyboard up) is compact: one 32 px toolbar
+ * row, no Latest row, no working banner, no footer, so the list keeps at least two lines. The sizes are
+ * CONV_COMPACT_BAR_PX / CONV_COMPACT_LIST_PAD_PX in convState.ts. */
+.kb-convview[data-compact] {
+  --kbcv-hit: 28px;
+  overflow: hidden;
+}
+
+.kb-convview[data-compact] .kb-convview__bar {
+  box-sizing: border-box;
+  height: 32px;
+  padding-block: 0;
+  overflow: hidden;
+}
+
+.kb-convview[data-compact] .kb-convview__chips {
+  min-height: 0;
+}
+
+.kb-convview[data-compact] .kb-convview__btn,
+.kb-convview[data-compact] .kb-convview__btn--raw,
+.kb-convview[data-compact] .kb-convview__btn--primary {
+  min-height: 0;
+  max-height: 28px;
+}
+
+.kb-convview[data-compact] .kb-convview__tail,
+.kb-convview[data-compact] .kb-convview__footer,
+.kb-convview[data-compact] .kb-convview__banner {
+  display: none;
+}
+
+.kb-convview[data-compact] .kb-convview__scroll {
+  padding-block: 4px;
+}

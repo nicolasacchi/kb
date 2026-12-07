@@ -262,7 +262,8 @@ test.describe("CVTYPE phone 390x844", () => {
   });
 
   test("a cold short drag opens the view when the eligibility answer lands, with no second drag", async ({ page }) => {
-    await openPhone(page, 900);
+    // CVPHONE2: the read is warmed at mount now, so it is the read itself that is slow (3 s), not the first drag.
+    await openPhone(page, 3000);
     await dragTerminal(page, 220);
     // The answer has not landed when the finger lifts: raw scrolling, no view yet.
     await expect(page.locator(CONV)).toHaveCount(0);

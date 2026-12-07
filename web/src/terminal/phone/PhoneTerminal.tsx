@@ -168,11 +168,12 @@ function setAttr(el: HTMLElement, name: string, value: string | number | undefin
  * pick) pass `true`; the Conversation view stays open for everything else. The dock is built by the panel, so
  * the seam is the element's own `onTyped` prop.
  */
-function withConvClose(node: ReactNode, close: (why: PhoneConvCloseWhy) => void): ReactNode {
+function withConvClose(node: ReactNode, close: (why: PhoneConvCloseWhy) => void, noteKey?: () => void): ReactNode {
   if (!isValidElement<{ onTyped?: (submit?: boolean) => void }>(node)) return node;
   const orig = node.props.onTyped;
   return cloneElement(node, {
     onTyped: (submit?: boolean) => {
+      noteKey?.();
       if (submit === true) orig?.(true);
       else orig?.();
       if (submit === true) close("send");
@@ -220,11 +221,16 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // CVPHONE: a SEND (an Enter outside a paste, see convSend.ts) brings the live terminal back; CVTYPE: typed
   // characters, Backspace, arrows and pastes keep the Conversation view open.
   const convCloseRef = useRef<(why: PhoneConvCloseWhy) => void>(() => {});
+  const convKeyRef = useRef<() => void>(() => {});
   const send = useCallback(
     (d: string): boolean => {
       const ok = sendRef.current?.(d) ?? false;
       if (!ok) mods.release();
-      else if (isSubmit(d)) convCloseRef.current("send");
+      else {
+        // CVPHONE2: a real keystroke ends "reading history": the cursor follow may snap to the bottom again.
+        convKeyRef.current();
+        if (isSubmit(d)) convCloseRef.current("send");
+      }
       return ok;
     },
     [mods],
@@ -292,6 +298,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     presumed: !!rail.presumed,
   });
   convCloseRef.current = conv.close;
+  convKeyRef.current = conv.noteKey;
   const canFullscreen = typeof document !== "undefined" && phoneFullscreenAvailable(document);
   // A refused requestFullscreen (no user activation, a policy) leaves no state change at all:
   // say so after a short grace instead of failing silently.
@@ -403,7 +410,9 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   });
 
   // PHIN1: with direct typing on and the proxy focused, the cursor cell stays visible above the keyboard.
-  useCursorFollow({ term, wrap, watch, enabled: proxyOn && proxyFocused, gate: followGate });
+  // CVPHONE2: it never snaps the viewport to the bottom while the operator reads history (a drag, a deferred
+  // Conversation view, Raw scrollback); a keystroke or send lets it snap, through the trigger's own flag.
+  useCursorFollow({ term, wrap, watch, enabled: proxyOn && proxyFocused, gate: followGate, shouldSnap: conv.shouldSnap, runSnap: conv.noteProgrammatic });
 
   // Apply the chosen font to the grid (Watch only: a hidden xterm cannot
   // measure its cells) and re-measure the wrapper height.
@@ -606,7 +615,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
       {renderDrive ? (
         <div hidden={mode === "read"}>
           <PhoneFindContext.Provider value={mode === "watch" && term ? find : null}>
-            <DirectInputContext.Provider value={direct}>{withConvClose(renderDrive({ measure, fullscreen: fs.on }), conv.close)}</DirectInputContext.Provider>
+            <DirectInputContext.Provider value={direct}>{withConvClose(renderDrive({ measure, fullscreen: fs.on }), conv.close, conv.noteKey)}</DirectInputContext.Provider>
           </PhoneFindContext.Provider>
         </div>
       ) : null}

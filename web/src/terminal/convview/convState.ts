@@ -9,6 +9,21 @@ import { DEFAULT_KIND_STATES, KIND_CHIPS, type KindStates } from "./convKinds";
 
 /** A human-held row whose newest capture is older than this (seconds) is "stale". */
 export const STALE_CAPTURE_SECS = 120;
+/**
+ * CVPHONE2: a PHONE view shorter than this (px) is "compact": the Latest row, the footer and the working
+ * banner are hidden and the toolbar is one 32 px row, so a short view (the soft keyboard up) keeps room to
+ * scroll. One home for the CSS (`convview.css`, `[data-compact]`), `ConvView` and the phone's geometry gate.
+ */
+export const CONV_COMPACT_BELOW_PX = 200;
+/** The compact toolbar row, border included (px). */
+export const CONV_COMPACT_BAR_PX = 32;
+/** The compact list's top and bottom padding together (px). */
+export const CONV_COMPACT_LIST_PAD_PX = 8;
+/** One list line in px at the phone's default 12 px font (line-height 1.5, rounded up for the rows' gaps). */
+export const CONV_LINE_PX = 20;
+/** The smallest compact view that still scrolls: the bar, the list padding and two list lines. */
+export const CONV_COMPACT_MIN_PX = CONV_COMPACT_BAR_PX + CONV_COMPACT_LIST_PAD_PX + 2 * CONV_LINE_PX;
+
 /** "Show full result" never mounts more than this many characters. */
 export const RAW_CAP_CHARS = 200_000;
 

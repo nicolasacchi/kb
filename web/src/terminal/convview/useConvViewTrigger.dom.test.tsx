@@ -10,7 +10,14 @@ import { registerWheelPanel } from "../termWheel";
 import type { ConvGates } from "./convTerm";
 import { FakeTerm } from "./fakeTerm.testkit";
 import { attachConvViewPin } from "./useConvViewPin";
-import { attachConvViewTrigger, openThreshold, useConvViewTrigger, type ConvViewTrigger } from "./useConvViewTrigger";
+import {
+  attachConvViewTrigger,
+  openThreshold,
+  useConvViewTrigger,
+  type ConvRefuseWhy,
+  type ConvTriggerOptions,
+  type ConvViewTrigger,
+} from "./useConvViewTrigger";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -31,7 +38,7 @@ interface Rig {
 const OK: ConvGates = { raw: false, ineligible: false, blocked: false, stale: false, harnessOk: true };
 let rigs: Rig[] = [];
 
-function rig(o: { rows?: number; baseY?: number } = {}): Rig {
+function rig(o: { rows?: number; baseY?: number; opts?: Partial<ConvTriggerOptions> } = {}): Rig {
   const shell = document.createElement("section");
   shell.className = "kb-termshell";
   shell.innerHTML = `<div class="kb-term"><div class="kb-term__bar"></div><div class="xterm"><textarea></textarea></div></div>`;
@@ -60,6 +67,7 @@ function rig(o: { rows?: number; baseY?: number } = {}): Rig {
     gates: () => r.gates,
     onOpen: () => void (r.opened += 1),
     onUndo: () => void (r.undone += 1),
+    ...o.opts,
   });
   rigs.push(r);
   return r;
@@ -854,5 +862,108 @@ describe("CVMIN resume after the lazy eligibility answer", () => {
     r.gates = { ...OK };
     r.trigger.resume();
     expect(r.opened).toBe(0);
+  });
+});
+
+describe("CVPHONE2 deferral bound counted for a slow read", () => {
+  function cold(r: Rig): void {
+    r.gates = { ...OK, ineligible: true };
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    wheel(r.chrome, -100);
+    expect(r.opened).toBe(0);
+  }
+
+  it("deferFrom answer: an answer 4 s after the intent opens, 11 s does not (cap 10 s), the default stays 3 s", () => {
+    const slow = rig({ opts: { deferFrom: "answer" } });
+    cold(slow);
+    slow.clock.t = 4000;
+    slow.gates = { ...OK };
+    slow.trigger.resume();
+    expect(slow.opened).toBe(1);
+
+    const late = rig({ opts: { deferFrom: "answer" } });
+    cold(late);
+    late.clock.t = 11_000;
+    late.gates = { ...OK };
+    late.trigger.resume();
+    expect(late.opened).toBe(0);
+
+    const desktop = rig();
+    cold(desktop);
+    desktop.clock.t = 4000;
+    desktop.gates = { ...OK };
+    desktop.trigger.resume();
+    expect(desktop.opened).toBe(0);
+  });
+
+  it("the cap is configurable and inclusive", () => {
+    const a = rig({ opts: { deferFrom: "answer", deferCapMs: 6000 } });
+    cold(a);
+    a.clock.t = 6000;
+    a.gates = { ...OK };
+    a.trigger.resume();
+    expect(a.opened).toBe(1);
+    const b = rig({ opts: { deferFrom: "answer", deferCapMs: 6000 } });
+    cold(b);
+    b.clock.t = 6001;
+    b.gates = { ...OK };
+    b.trigger.resume();
+    expect(b.opened).toBe(0);
+  });
+
+  it("every cancel rule still holds in answer mode (a key, a new pointerdown, back at the bottom)", () => {
+    const k = rig({ opts: { deferFrom: "answer" } });
+    cold(k);
+    key(k.textarea, "a");
+    k.gates = { ...OK };
+    k.trigger.resume();
+    expect(k.opened).toBe(0);
+
+    const p = rig({ opts: { deferFrom: "answer" } });
+    cold(p);
+    pointerDown(p.xterm);
+    pointerUp(p.xterm);
+    p.gates = { ...OK };
+    p.trigger.resume();
+    expect(p.opened).toBe(0);
+
+    const b = rig({ opts: { deferFrom: "answer" } });
+    cold(b);
+    b.term.scrollLines(12);
+    b.gates = { ...OK };
+    b.trigger.resume();
+    expect(b.opened).toBe(0);
+  });
+});
+
+describe("CVPHONE2 onRefuse", () => {
+  function drag(r: Rig): void {
+    wheel(r.chrome, -100);
+    r.term.scrollLines(-12);
+    wheel(r.chrome, -100);
+  }
+  function refusals(g: Partial<ConvGates>, short = false): ConvRefuseWhy[] {
+    const seen: ConvRefuseWhy[] = [];
+    const r = rig({ opts: { onRefuse: (w) => void seen.push(w) } });
+    r.gates = { ...OK, ...g };
+    if (short) {
+      wheel(r.chrome, -100);
+      r.term.scrollLines(-2);
+      wheel(r.chrome, -100);
+    } else drag(r);
+    return seen;
+  }
+
+  it("names the refusing gate of a drag that passed K", () => {
+    expect(refusals({ blocked: true })).toContain("blocked");
+    expect(refusals({ ineligible: true })).toContain("ineligible");
+    expect(refusals({ stale: true })).toContain("stale");
+    expect(refusals({ raw: true })).toContain("raw");
+  });
+  it("is silent for a drag shorter than K, a non-claude harness and an allowed drag", () => {
+    expect(refusals({ blocked: true }, true)).toEqual([]);
+    expect(refusals({ harnessOk: false, blocked: true })).toEqual([]);
+    expect(refusals({})).toEqual([]);
   });
 });
