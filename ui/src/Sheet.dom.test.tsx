@@ -253,3 +253,27 @@ describe("Sheet", () => {
     expect(document.querySelector("[data-kb-sheet] h2")!.className).not.toContain("--sr");
   });
 });
+
+// PHUI0: the default Sheet markup is frozen. The generated id is normalised
+// because useId differs between React majors.
+const norm = (html: string) => html.replace(/kb-sheet-title-[^"]*/g, "kb-sheet-title-ID");
+const baseProps = {
+  open: true,
+  detent: "peek" as const,
+  onDetentChange: () => {},
+  onClose: () => {},
+  title: "S",
+  children: "x",
+};
+
+describe("Sheet default markup is frozen (PHUI0)", () => {
+  it("matches today's markup exactly", () => {
+    expect(norm(renderToString(createElement(Sheet, baseProps)))).toBe(
+      '<div data-kb-scrim="" class="kb-sheet-scrim"></div>' +
+        '<div role="dialog" aria-modal="true" aria-labelledby="kb-sheet-title-ID" data-kb-sheet="" data-detent="peek" class="kb-sheet" tabindex="-1" style="--sheet-h:40vh">' +
+        '<button type="button" class="kb-sheet__handle" aria-label="Resize"></button>' +
+        '<h2 id="kb-sheet-title-ID" class="kb-sheet__title">S</h2>' +
+        '<div class="kb-sheet__body">x</div></div>',
+    );
+  });
+});
