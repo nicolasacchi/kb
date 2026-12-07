@@ -301,6 +301,35 @@ export type ArtifactPaneProps = {
   onAsOfToday?: () => void;
 };
 
+/// TURNEND - "has this `?turn=` deep link already landed in the CURRENT
+/// iframe instance?". Re-armed when `turn` changes (a fresh intent) and
+/// implicitly when the instance key changes (the iframe remounted at scrollY
+/// 0, so the earlier jump is gone). Exported for its test.
+export function useTurnConsumed(
+  turn: string | null | undefined,
+  instanceRef: { current: string },
+) {
+  const consumedFor = useRef<string | null>(null);
+  const settled = useRef(false);
+  useEffect(() => {
+    consumedFor.current = null;
+    settled.current = false;
+  }, [turn]);
+  return {
+    isConsumed: () => settled.current || consumedFor.current === instanceRef.current,
+    mark: () => {
+      consumedFor.current = instanceRef.current;
+    },
+    /// A scroll beacon after a posted jump: from here the saved offset IS the
+    /// reader's place (first the turn, then wherever they scroll), so a later
+    /// remount resumes there instead of pulling them back to the turn (the
+    /// `?sec=` rule). No-op before a jump was posted.
+    settle: () => {
+      if (consumedFor.current !== null) settled.current = true;
+    },
+  };
+}
+
 /// The per-visit history lifecycle for ONE artifact: the `POST /history/open`
 /// row (`visit_id` + the resume scroll + the reading seed), the beacon
 /// pending/in-flight guards the message pump flushes through, and the
@@ -822,10 +851,14 @@ export default function ArtifactPane({
   // `turnOutline`, which can still be reflowing (async outline fetch) while
   // the SAME turn value settles; resetting on that would spuriously re-arm
   // (and re-flash) a jump that already landed.
-  const turnConsumedRef = useRef(false);
-  useEffect(() => {
-    turnConsumedRef.current = false;
-  }, [turn]);
+  //
+  // TURNEND — consumption is per IFRAME INSTANCE, not per mount of the pane:
+  // an `artifact.indexed` reload bumps `reloadNonce`, which remounts the
+  // iframe at scrollY 0, and a jump posted to the replaced frame proves
+  // nothing about the new one. `turnInstanceRef` carries the current
+  // iframe key (set where `artifactUrl` is known, below).
+  const turnInstanceRef = useRef("");
+  const turnConsumed = useTurnConsumed(turn, turnInstanceRef);
   useEffect(() => {
     if (!turn || !isSessionDoc) return;
     const targetId = turnTargetRef.current;
@@ -1392,7 +1425,7 @@ export default function ArtifactPane({
         // drop the `turn` effect above can't cover on its own (its
         // postMessage fires before the iframe's listener is wired up on a
         // fresh mount). Own consumed-ref so the probe's OTHER fires within
-        // this same mount (one per `check` field, per the comment above)
+        // this same iframe instance (one per `check` field, per the comment above)
         // fall through to sec/resume instead of re-jumping (and
         // re-flashing) on every one.
         //
@@ -1406,14 +1439,14 @@ export default function ArtifactPane({
         // below, so only the intended cross-origin iframe receives it
         // (invariant #7). null when the doc/id hasn't resolved — skip posting.
         const targetOrigin = id ? artifactOrigin(id, kb, hostSuffix) : null;
-        if (curTurn && !turnConsumedRef.current) {
+        if (curTurn && !turnConsumed.isConsumed()) {
           if (frame && targetOrigin) {
             try {
               frame.postMessage(
                 { kind: "kb:scroll-to-id", id: curTurn, flash: true },
                 targetOrigin,
               );
-              turnConsumedRef.current = true;
+              turnConsumed.mark();
             } catch (err) {
               console.warn("[turn] scroll-to-id post failed", err);
             }
@@ -1541,6 +1574,7 @@ export default function ArtifactPane({
         // RLs1 — any scroll (incl. the one our own section jump emits)
         // consumes the ?sec= assert; later remounts resume normally.
         secConsumedRef.current = true;
+        turnConsumed.settle();
         scrollPending.current = { y, max };
         visitRef.current.pendingScrollY = y;
         // link-flow — publish the LIVE offset for the route's flow capture
@@ -1717,6 +1751,7 @@ export default function ArtifactPane({
     : reviewActive
       ? `${baseUrl}?cm=on`
       : baseUrl;
+  turnInstanceRef.current = `${artifactUrl}#${reloadNonce}`;
 
   const filename = relPath.includes("/")
     ? relPath.slice(relPath.lastIndexOf("/") + 1)

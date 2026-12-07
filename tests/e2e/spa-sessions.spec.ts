@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { writeFileSync, unlinkSync } from "node:fs";
+import { appendFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import {
   PORT,
@@ -388,6 +388,71 @@ test.describe("W3.E/S3 — SessionContextCard on a capture", () => {
   });
 });
 
+// TURNEND diagnostic (attached only on failure): ONE clock (Date.now(), ms
+// since install) for parent-side kb:* messages, iframe attach/navigate/detach
+// (the remount count) and /api/identity start/finish. No page content.
+async function installTurnDiag(page: import("@playwright/test").Page) {
+  const t0 = Date.now();
+  const lines: string[] = [];
+  const stamp = () => `${Date.now() - t0}ms`;
+  let attached = 0;
+  await page.addInitScript(() => {
+    const w = window as unknown as { __kbMsgs: { t: number; s: string }[] };
+    w.__kbMsgs = [];
+    window.addEventListener("message", (e) => {
+      const d = (e.data ?? {}) as { kind?: string; check?: string; ok?: boolean };
+      if (typeof d.kind === "string" && d.kind.startsWith("kb"))
+        w.__kbMsgs.push({
+          t: Date.now(),
+          s: `${d.kind} ${d.check ?? ""} ${d.ok ?? ""} from ${e.origin}`,
+        });
+    });
+  });
+  page.on("frameattached", (f) => {
+    if (f.parentFrame()) {
+      attached += 1;
+      lines.push(`${stamp()} iframe attached (#${attached})`);
+    }
+  });
+  page.on("framedetached", (f) => {
+    if (f.parentFrame()) lines.push(`${stamp()} iframe detached`);
+  });
+  page.on("framenavigated", (f) => {
+    if (f.parentFrame()) lines.push(`${stamp()} iframe navigated ${f.url()}`);
+  });
+  page.on("request", (r) => {
+    if (r.url().includes("/api/identity")) lines.push(`${stamp()} identity request start`);
+  });
+  page.on("requestfinished", (r) => {
+    if (r.url().includes("/api/identity")) lines.push(`${stamp()} identity request finished`);
+  });
+  return {
+    attachedCount: () => attached,
+    async attach(err: unknown) {
+      const msgs = await page
+        .evaluate(
+          () => (window as unknown as { __kbMsgs?: { t: number; s: string }[] }).__kbMsgs ?? [],
+        )
+        .catch(() => [] as { t: number; s: string }[]);
+      const scrollY = await page
+        .frames()
+        .find((f) => f.parentFrame())
+        ?.evaluate(() => window.scrollY)
+        .catch(() => "n/a");
+      await test.info().attach("turnend-diagnostic", {
+        body: [
+          ...lines,
+          "-- parent messages --",
+          ...msgs.map((m) => `${m.t - t0}ms ${m.s}`),
+          `iframe scrollY=${scrollY}`,
+          `error=${String(err).slice(0, 300)}`,
+        ].join("\n"),
+        contentType: "text/plain",
+      });
+    },
+  };
+}
+
 test.describe("W3.E/S5 — ?turn=end deep link", () => {
   test("jumps the iframe to the #ses-outcome anchor", async ({ page }) => {
     const base = `http://127.0.0.1:${PORT}`;
@@ -398,11 +463,70 @@ test.describe("W3.E/S5 — ?turn=end deep link", () => {
     });
     const rel = await waitForSourceRelative(page, base, sid);
 
+    const diag = await installTurnDiag(page);
     await page.goto(`${base}/a/mem/${rel}?turn=end`);
     const frame = page.frameLocator(".detail__frame");
-    await expect(frame.locator("#ses-outcome")).toBeInViewport({
-      timeout: 10_000,
+    try {
+      await expect(frame.locator("#ses-outcome")).toBeInViewport({
+        timeout: 10_000,
+      });
+    } catch (err) {
+      await diag.attach(err);
+      throw err;
+    }
+  });
+
+  // TURNEND - the mechanism, forced. `artifact.indexed` for the open artifact
+  // bumps the pane's reloadNonce and remounts the iframe at scrollY 0. The
+  // jump already landed in the REPLACED frame, so the new frame needs its own
+  // (unconsumed-per-instance). The parent's kb:scroll beacons are dropped
+  // here so the resume offset stays 0 and cannot mask a missing re-jump.
+  test("the jump is re-posted when the iframe remounts (artifact.indexed)", async ({
+    page,
+  }) => {
+    const base = `http://127.0.0.1:${PORT}`;
+    const sid = "spec-turnend-002";
+    await seedClosedSession(page, base, sid, {
+      prompt: "remount the turn=end deep link",
+      closing: "Shipped - the outcome anchor survives a reload.",
     });
+    const rel = await waitForSourceRelative(page, base, sid);
+    const memCorpus = process.env.KB_E2E_MEM_CORPUS;
+    expect(memCorpus, "KB_E2E_MEM_CORPUS must be set").toBeTruthy();
+
+    await page.addInitScript(() => {
+      window.addEventListener(
+        "message",
+        (e) => {
+          const d = (e.data ?? {}) as { kind?: string };
+          if (d.kind === "kb:scroll") e.stopImmediatePropagation();
+        },
+        true,
+      );
+    });
+    const diag = await installTurnDiag(page);
+    await page.goto(`${base}/a/mem/${rel}?turn=end`);
+    const frame = page.frameLocator(".detail__frame");
+    try {
+      await expect(frame.locator("#ses-outcome")).toBeInViewport({
+        timeout: 10_000,
+      });
+      const attachedBefore = diag.attachedCount();
+      // A same-id re-index: the watcher emits artifact.indexed for this id.
+      appendFileSync(join(memCorpus as string, rel), "\n<!-- turnend touch -->\n", "utf-8");
+      await expect
+        .poll(() => diag.attachedCount(), {
+          message: "artifact.indexed must remount the iframe",
+          timeout: 15_000,
+        })
+        .toBeGreaterThan(attachedBefore);
+      await expect(frame.locator("#ses-outcome")).toBeInViewport({
+        timeout: 10_000,
+      });
+    } catch (err) {
+      await diag.attach(err);
+      throw err;
+    }
   });
 
   test("the context card's ↧ outcome button also lands on #ses-outcome", async ({
