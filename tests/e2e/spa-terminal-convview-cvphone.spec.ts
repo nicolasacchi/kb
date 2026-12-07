@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { touchDrag } from "./fixtures/touch-drag";
+import { BOX, mockView } from "./fixtures/convview-phone";
 
 // CVPHONE - the Conversation view on the phone (390x844, touch): a one-finger drag down the
 // terminal opens it over the upper part of the watch box; the strip, the prompt box and the Drive
@@ -17,73 +18,6 @@ const VP = "[data-kb-term-viewport]";
 const CONV = ".kb-term-phone__conv";
 const WATCH = ".kb-term-phone__watch";
 const SCROLL = '[data-testid="convview-scroll"]';
-
-const BOX = [
-  "\r\n",
-  "─".repeat(100),
-  "\r\n> \r\n",
-  "─".repeat(100),
-  "\r\n  status line\r\n  mode line",
-  "\u001b[3A\u001b[3G",
-].join("");
-
-function turn(ordinal: number): unknown {
-  const human = ordinal % 2 === 0;
-  return {
-    id: `t-${String(ordinal).padStart(12, "0")}`,
-    ordinal,
-    role: human ? "human" : "assistant",
-    ts: null,
-    sidechain: false,
-    agent_id: null,
-    items: [{ item: "Prose", text: human ? `synthetic operator prompt number ${ordinal}` : `synthetic answer ${ordinal}. ${"filler text for height ".repeat(14)}` }],
-    raw_lines: [ordinal],
-  };
-}
-
-async function mockView(page: Page, total: number): Promise<void> {
-  const turns = Array.from({ length: total }, (_, i) => turn(i));
-  const gen = `${Math.floor(Date.now() / 1000) - 30}-${total}`;
-  await page.route(`**/api/sessions/${SID}/view*`, async (route) => {
-    const u = new URL(route.request().url());
-    const fields = (u.searchParams.get("fields") ?? "").split(",");
-    const spec = u.searchParams.get("turns") ?? "40";
-    let picked = turns as Array<{ ordinal: number }>;
-    if (/^\d+$/.test(spec)) picked = picked.slice(Math.max(0, picked.length - Number(spec)));
-    else if (spec.includes("..")) {
-      const [a, b] = spec.split("..").map(Number);
-      picked = picked.filter((t) => t.ordinal >= a && t.ordinal <= b);
-    }
-    const body: Record<string, unknown> = {
-      grammar: "session-view/1",
-      session_id: SID,
-      kb: "mem",
-      artifact_id: "synthetic",
-      turns_total: turns.length,
-      turns_returned: picked.length,
-    };
-    if (fields.includes("turns")) body.turns = picked;
-    if (fields.includes("conversation")) {
-      body.conversation = {
-        schema: "conversation/1",
-        total: 0,
-        from: null,
-        next_cursor: null,
-        capture_gen: gen,
-        unchanged: u.searchParams.get("conv_gen") === gen,
-        rows: [],
-      };
-    }
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
-  });
-  await page.route(new RegExp(`/api/sessions/${SID}$`), (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ session_id: SID, kb: "mem", source_relative: "sessions/synthetic-convview.html" }),
-    }),
-  );
-}
 
 async function openPhone(page: Page): Promise<Stats> {
   await installCloseWatcherStub(page);
@@ -171,8 +105,8 @@ test.describe("CVPHONE phone 390x844", () => {
     );
     expect(m.convInWrap).toBe(false);
     expect(m.lastRowInsideConv).toBe(false);
-    // At least the six-row minimum strip stays under the view, and the view never reaches the dock.
-    expect(m.convBottom).toBeLessThanOrEqual(m.screenBottom - 6 * m.cell + 2);
+    // CVPHONE2: the prompt box (5 rows in this synthetic box) stays under the view, and the view never reaches the dock.
+    expect(m.convBottom).toBeLessThanOrEqual(m.screenBottom - 5 * m.cell + 2);
     expect(m.convBottom).toBeLessThanOrEqual(m.dockTop + 1);
     expect(m.convBottom).toBeLessThanOrEqual(m.watchBottom + 1);
     expect(m.convTop).toBeGreaterThanOrEqual(m.watchTop - 1);
