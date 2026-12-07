@@ -363,7 +363,8 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   useConvViewPin(termRef, open, trigger.noteProgrammatic, term);
 
   const arm = useCallback((): void => {
-    readingRef.current = true;
+    // Only a Claude terminal with a session has a Conversation view to read; codex or session-less phones keep PHIN1's follow.
+    if (harness === "claude" && sid) readingRef.current = true;
     if (harness === "claude" && sid && !rawOn) {
       startProbe();
       // A failed or empty read is not final: a new gesture asks again (once per cooldown, never while a

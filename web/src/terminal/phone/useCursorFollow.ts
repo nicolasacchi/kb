@@ -37,8 +37,8 @@ export interface CursorFollowArgs {
   gate: FollowGate;
   /**
    * CVPHONE2: false while the operator is reading history (a manual drag above the bottom, a deferred
-   * Conversation view open, Raw scrollback): the follow then never snaps the viewport to the bottom, it only
-   * keeps the cursor cell visible. Absent = always snap (the pre-CVPHONE2 behaviour).
+   * Conversation view open, Raw scrollback): the follow then skips the frame entirely (no snap, no cursor
+   * correction). Absent = always snap (the pre-CVPHONE2 behaviour).
    */
   shouldSnap?: (() => boolean) | undefined;
   /** CVPHONE2: wraps the snap so the Conversation view's trigger does not read it as the operator's scroll. */

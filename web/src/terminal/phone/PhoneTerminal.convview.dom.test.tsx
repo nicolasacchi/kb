@@ -51,6 +51,17 @@ vi.mock("../../hooks/useConversation", () => ({
   },
 }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: conv.live, loading: false }) }));
+const follow = vi.hoisted(() => ({ shouldSnap: undefined as undefined | (() => boolean) }));
+vi.mock("./useCursorFollow", async (orig) => {
+  const m = await orig<typeof import("./useCursorFollow")>();
+  return {
+    ...m,
+    useCursorFollow: (o: Parameters<typeof m.useCursorFollow>[0]) => {
+      follow.shouldSnap = o.shouldSnap;
+      return m.useCursorFollow(o);
+    },
+  };
+});
 vi.mock("../convview/ConvView", async () => {
   const React = await import("react");
   return {
@@ -325,6 +336,20 @@ describe("automatic open", () => {
     await settle();
     expect(has(VIEW)).toBe(true);
     expect(q('[data-testid="convview"]')).not.toBeNull();
+  });
+
+  it("a manual drag stops the cursor follow snapping on a Claude terminal only (codex keeps PHIN1's follow)", async () => {
+    mount({ harness: "codex" });
+    dragDown();
+    await settle();
+    expect(follow.shouldSnap?.()).toBe(true);
+    act(() => root!.unmount());
+    host!.remove();
+    mount();
+    expect(follow.shouldSnap?.()).toBe(true);
+    dragDown();
+    await settle();
+    expect(follow.shouldSnap?.()).toBe(false);
   });
 
   it("a short drag (< K lines) does not open", async () => {
