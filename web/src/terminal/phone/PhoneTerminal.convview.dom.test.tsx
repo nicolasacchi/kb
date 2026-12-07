@@ -1187,6 +1187,14 @@ describe("CVPHONE2: output while the operator reads history never snaps the term
     const d = useDirectInput();
     return createElement("button", { "data-testid": "key", onClick: () => void d?.send("a") });
   }
+  /** The follow's frame: a manual queue when `window.requestAnimationFrame` is the one it calls, the real one otherwise. */
+  async function followFrame(frame: () => void): Promise<void> {
+    frame();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 60));
+    });
+    frame();
+  }
   async function readingWithFollow(): Promise<() => void> {
     setPhoneDirectPref(true);
     conv.data = undefined; // the read is still out: the drag is deferred
@@ -1211,7 +1219,7 @@ describe("CVPHONE2: output while the operator reads history never snaps the term
     const t0 = performance.now();
     vi.spyOn(performance, "now").mockReturnValue(t0 + 3000); // past SUSPEND_MS
     act(() => term.fireCursor());
-    frame();
+    await followFrame(frame);
     expect(term.scrollToBottomCalls).toBe(snaps);
     expect(term.viewportY).toBeLessThan(term.baseY);
     conv.data = { kind: "ok", kb: "k", conversation: { capture_gen: OK_GEN } };
@@ -1227,7 +1235,7 @@ describe("CVPHONE2: output while the operator reads history never snaps the term
     vi.spyOn(performance, "now").mockReturnValue(t0 + 3000);
     act(() => q('[data-testid="key"]').click());
     act(() => term.fireCursor());
-    frame();
+    await followFrame(frame);
     expect(term.scrollToBottomCalls).toBeGreaterThan(snaps);
     expect(term.viewportY).toBe(term.baseY);
   });

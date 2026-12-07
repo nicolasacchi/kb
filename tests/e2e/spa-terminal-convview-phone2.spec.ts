@@ -86,6 +86,20 @@ async function keyboard(page: Page, height: number): Promise<void> {
   await expect.poll(() => page.evaluate(() => Math.round(window.visualViewport?.height ?? 0))).toBe(height);
 }
 
+/** The focus owner (and the tapped element) at a step, printed to the CI log. */
+async function diag(page: Page, label: string, at?: [number, number]): Promise<void> {
+  const d = await page.evaluate((pt) => {
+    const a = document.activeElement;
+    const hit = pt ? document.elementFromPoint(pt[0], pt[1]) : null;
+    return {
+      active: a ? `${a.tagName}${a.hasAttribute("data-kb-term-input") ? "[proxy]" : ""}` : null,
+      hit: hit ? `${hit.tagName}.${String((hit as HTMLElement).className).slice(0, 40)}` : null,
+      vv: Math.round(window.visualViewport?.height ?? 0),
+    };
+  }, at ?? null);
+  console.log(`CVPHONE2-DIAG ${label} ${JSON.stringify(d)}`);
+}
+
 async function geometry(page: Page): Promise<{
   watchTop: number;
   watchH: number;
@@ -225,6 +239,7 @@ test.describe("CVPHONE2 phone 390x844", () => {
     await page.waitForTimeout(500);
     await dragTerminal(page, 300, 5);
     await expect(page.locator(CONV)).toBeVisible({ timeout: 8_000 });
+    await diag(page, "opened");
     const g = await geometry(page);
     test.info().annotations.push({ type: "geometry-keyboard-open", description: JSON.stringify(g) });
     // A short view is the compact one: it keeps at least two list lines and the list really scrolls.
@@ -236,12 +251,14 @@ test.describe("CVPHONE2 phone 390x844", () => {
     const before = await sc.evaluate((e) => e.scrollTop);
     await touchDrag(page, Math.round(b.x + b.width / 2), Math.round(b.y + 10), Math.round(b.y + b.height - 10));
     await expect.poll(() => sc.evaluate((e) => e.scrollTop)).not.toBe(before);
+    await diag(page, "after-list-drag");
 
     // A tap on plain text leaves focus on the typing proxy (the keyboard stays up).
     const turn = page.locator('[data-testid="convview-turn"]').last();
     const tb = (await turn.boundingBox())!;
     await page.touchscreen.tap(Math.round(tb.x + 40), Math.round(tb.y + Math.min(tb.height / 2, 20)));
     await page.waitForTimeout(300);
+    await diag(page, "after-tap", [Math.round(tb.x + 40), Math.round(tb.y + Math.min(tb.height / 2, 20))]);
     expect(await page.evaluate(() => document.activeElement?.hasAttribute("data-kb-term-input"))).toBe(true);
     await expect(page.locator(CONV)).toBeVisible();
   });
