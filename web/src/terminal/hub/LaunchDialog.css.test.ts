@@ -16,3 +16,26 @@ describe("phone Sheet height (HUBHOST)", () => {
     expect(rule).toMatch(/max-height:\s*100dvh/);
   });
 });
+
+describe("phone launch sheet rules (PHUIHUB)", () => {
+  const rule = (sel: string): string => {
+    const esc = sel.replace(/[.*+?^${}()|[\]\\#]/g, "\\$&");
+    return new RegExp(`(?:^|[},\\s])${esc}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+  };
+  it("the header X is a 44 x 44 control, scoped to the sheet", () => {
+    const x = rule("#kb-launch-sheet .kb-launch__x");
+    expect(x).toMatch(/width:\s*var\(--touch-min\)/);
+    expect(x).toMatch(/height:\s*var\(--touch-min\)/);
+    // The desktop dialog's own X rule is untouched.
+    expect(rule(".kb-launch__x")).toMatch(/min-width:\s*32px/);
+  });
+  it("harness tiles are a two-column grid of 44 px tiles", () => {
+    expect(rule("#kb-launch-sheet .kb-launch__chips")).toMatch(/grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/);
+    expect(rule("#kb-launch-sheet .kb-launch__chip")).toMatch(/min-height:\s*var\(--touch-min\)/);
+  });
+  it("the primary fills the footer and desktop dialog rules are not scoped to the sheet", () => {
+    expect(rule("#kb-launch-sheet .kb-launch__btn--go")).toMatch(/flex:\s*1 1 auto/);
+    expect(rule(".kb-launch__chips")).toMatch(/display:\s*flex/);
+    expect(rule(".kb-launch__modal")).toMatch(/width:\s*min\(560px, 92vw\)/);
+  });
+});
