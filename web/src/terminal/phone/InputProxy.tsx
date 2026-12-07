@@ -5,11 +5,13 @@
 // xterm stays output-only here; nothing typed is stored (only the variant
 // choice is, by the caller).
 
-import { createElement, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { createElement, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import {
   VARIANT_OPTIONS,
   attrsFor,
   createProxyCore,
+  effectiveVariant,
+  kbdPlatform,
   type DebugEvent,
   type ProxyCore,
   type ProxyVariant,
@@ -19,6 +21,7 @@ import { tryWriteClipboardText } from "../clipboard";
 import type { ConfirmFn } from "./driveApi";
 import type { DirectLine } from "./directLine";
 import type { StickyMods } from "./stickyMods";
+import { usePhoneSuggestOff } from "./phoneDirectPref";
 import "./inputProxy.css";
 
 /** The ring the strip shows: the last 20 events and the bytes sent, in memory only. */
@@ -91,7 +94,12 @@ export interface InputProxyProps {
 }
 
 export function InputProxy(props: InputProxyProps) {
-  const { term, viewport, variant, handleRef } = props;
+  const { term, viewport, handleRef } = props;
+  // KBDSUGG: the "Keyboard suggestions: Off" pref swaps the attribute set (Android only); the
+  // debug strip keeps editing the stored variant, this is what the element and core use.
+  const [suggestOff] = usePhoneSuggestOff();
+  const platform = useMemo(() => kbdPlatform(typeof navigator === "undefined" ? {} : navigator), []);
+  const variant = useMemo(() => effectiveVariant(props.variant, suggestOff, platform), [props.variant, suggestOff, platform]);
   const elRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
   const sendRef = useRef(props.send);
   sendRef.current = props.send;

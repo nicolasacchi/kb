@@ -21,7 +21,7 @@ export interface ProxyVariant {
   send: "every" | "deferred";
   /** `zwsp`: the value holds two zero-width spaces so Backspace on an empty field is an event. */
   sentinel: "none" | "zwsp";
-  attrs: "textarea" | "input-text" | "input-url" | "textarea-nofill";
+  attrs: "textarea" | "input-text" | "input-url" | "textarea-nofill" | "input-password";
 }
 
 export const DEFAULT_VARIANT: ProxyVariant = { send: "every", sentinel: "none", attrs: "textarea" };
@@ -29,7 +29,7 @@ export const DEFAULT_VARIANT: ProxyVariant = { send: "every", sentinel: "none", 
 export const VARIANT_OPTIONS = {
   send: ["every", "deferred"],
   sentinel: ["none", "zwsp"],
-  attrs: ["textarea", "input-text", "input-url", "textarea-nofill"],
+  attrs: ["textarea", "input-text", "input-url", "textarea-nofill", "input-password"],
 } as const;
 
 export { PHONE_DIRECT_KEY };
@@ -132,7 +132,46 @@ export function attrsFor(kind: ProxyVariant["attrs"]): { tag: "textarea" | "inpu
   if (kind === "textarea-nofill") {
     return { tag: "textarea", attrs: { ...base, name: "kb-term-proxy", "data-lpignore": "true", "data-1p-ignore": "true" } };
   }
+  if (kind === "input-password") {
+    // The web twin of Android's visible-password / no-suggestions input type: Gboard shows no
+    // suggestion strip and does no autocorrect for it. No name or id, so nothing looks like a
+    // credential field; the data-* hints ask the common password managers to stay out.
+    return {
+      tag: "input",
+      attrs: {
+        ...base,
+        type: "password",
+        autocomplete: "new-password",
+        "data-lpignore": "true",
+        "data-1p-ignore": "true",
+        "data-bwignore": "true",
+        "data-form-type": "other",
+      },
+    };
+  }
   return { tag: "textarea", attrs: base };
+}
+
+export type KbdPlatform = "android" | "ios" | "other";
+
+/** Which soft keyboard family the browser is on (pure: the navigator is passed in). */
+export function kbdPlatform(nav: { userAgent?: string; platform?: string; maxTouchPoints?: number }): KbdPlatform {
+  const ua = nav.userAgent ?? "";
+  if (/Android/.test(ua)) return "android";
+  if (/iPhone|iPad|iPod/.test(ua)) return "ios";
+  // iPadOS reports a desktop Mac user agent; only touch points tell it apart.
+  if (nav.platform === "MacIntel" && (nav.maxTouchPoints ?? 0) > 1) return "ios";
+  return "other";
+}
+
+/**
+ * The variant the element actually uses: the stored one, unless the operator turned keyboard
+ * suggestions off AND this is Android (the only platform where the password input type helps
+ * and costs nothing visible). Anywhere else the stored variant comes back as the same object.
+ */
+export function effectiveVariant(v: ProxyVariant, suggestionsOff: boolean, p: KbdPlatform): ProxyVariant {
+  if (suggestionsOff && p === "android") return { ...v, attrs: "input-password" };
+  return v;
 }
 
 /**
