@@ -93,8 +93,11 @@ function useNow(everyMs: number): number {
 export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvView(props, ref): ReactElement {
   const { sid, termId, onClose } = props;
   const turns = useConvTurns(sid, { enabled: true });
-  const files = useSessionFiles(sid, true);
-  const commits = useSessionCommits(sid, true);
+  // CVPERF: the link lists decorate text only; they start once the first window is in hand so the
+  // turns request has the connection to itself (a phone on mobile data).
+  const refsOn = turns.value !== undefined;
+  const files = useSessionFiles(sid, refsOn);
+  const commits = useSessionCommits(sid, refsOn);
   const { rows: liveRows } = useLiveSessions();
   const live = liveRows.find((r) => r.session_id === sid);
   const stored = useConvViewPrefs();
