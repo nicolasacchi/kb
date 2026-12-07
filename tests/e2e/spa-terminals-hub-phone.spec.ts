@@ -85,6 +85,22 @@ function resumeRows(): unknown[] {
   }));
 }
 
+/** Names every element that reaches past the viewport's right edge (so a failing "no sideways scroll" says who). */
+async function pastRight(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const w = window.innerWidth;
+    const out: string[] = [];
+    for (const e of Array.from(document.querySelectorAll("body *"))) {
+      const r = e.getBoundingClientRect();
+      if (r.width > 0 && r.right > w + 0.5) {
+        const el = e as HTMLElement;
+        out.push(`${e.tagName.toLowerCase()}.${String(el.className).slice(0, 60)}[${el.dataset.testid ?? ""}] right=${Math.round(r.right)} pos=${getComputedStyle(el).position}`);
+      }
+    }
+    return out.slice(0, 12).join(" | ");
+  });
+}
+
 async function inViewport(page: Page, testid: string): Promise<void> {
   const loc = page.locator(`[data-testid="${testid}"]`);
   await expect(loc).toBeVisible();
@@ -113,7 +129,7 @@ test.describe("HUBPHONE hub list on a phone", () => {
     await expect(rows.first().locator(".kb-hub__state")).toHaveText("needs you");
     await expect(rows.first()).toHaveAttribute("aria-label", /^needs you, .*, claude, project-with-a-long-name, /);
     const fit = await page.evaluate(() => ({ inner: window.innerWidth, doc: document.documentElement.scrollWidth }));
-    expect(fit.doc, "document scrollWidth").toBeLessThanOrEqual(fit.inner);
+    expect(fit.doc, `document scrollWidth; past the right edge: ${await pastRight(page)}`).toBeLessThanOrEqual(fit.inner);
     // The row's only button on a phone is the one More button (Pin and End live in its sheet).
     for (const sel of ['[data-testid="hub-live"] [data-testid="hub-row"]', '[data-testid="hub-live"] [data-testid="hub-actions-menu"]', ".kb-hub__chip"]) {
       const boxes = await page.locator(sel).evaluateAll((els) =>
@@ -246,7 +262,7 @@ test.describe("HUBPHONE hub list on a phone", () => {
     });
     expect(await strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
     const fit = await page.evaluate(() => ({ inner: window.innerWidth, doc: document.documentElement.scrollWidth }));
-    expect(fit.doc).toBeLessThanOrEqual(fit.inner);
+    expect(fit.doc, `document scrollWidth; past the right edge: ${await pastRight(page)}`).toBeLessThanOrEqual(fit.inner);
     // The Needs pill is the strip's first control: a toggle with a count and no second Needs chip.
     const needs = page.locator(".kb-hub__filters > :first-child");
     await expect(needs).toHaveAttribute("data-testid", "hub-needs-filter");
