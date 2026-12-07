@@ -178,14 +178,20 @@ describe("the phone toolbar", () => {
   it("Find is an icon button that opens the same field (same ids), with a close button", async () => {
     const r = mount();
     await loaded(r);
-    expect(r.queryByTestId("convview-find-input")).toBeNull();
+    // Closed: the bare field is still the one input of the bar, but out of sight.
+    const idle = r.getByTestId("convview-find-input") as HTMLInputElement;
+    expect(idle.readOnly).toBe(true);
+    expect(idle.closest<HTMLElement>(".kb-convfind")?.style.display).toBe("none");
+    expect(r.container.querySelectorAll('[data-testid="convview-find-input"]')).toHaveLength(1);
     fireEvent.click(r.getByTestId("convview-find-open"));
     const input = r.getByTestId("convview-find-input") as HTMLInputElement;
     expect(input.getAttribute("aria-label")).toBe("Find in conversation");
+    expect(input.readOnly).toBe(false);
+    expect(r.container.querySelectorAll('[data-testid="convview-find-input"]')).toHaveLength(1);
     expect(r.queryByTestId("convview-find-open")).toBeNull();
     expect(r.getByTestId("convview-find-close").getAttribute("aria-label")).toBe("Close find");
     fireEvent.click(r.getByTestId("convview-find-close"));
-    expect(r.queryByTestId("convview-find-input")).toBeNull();
+    expect((r.getByTestId("convview-find-input") as HTMLInputElement).readOnly).toBe(true);
     expect(r.getByTestId("convview-find-open")).not.toBeNull();
   });
 

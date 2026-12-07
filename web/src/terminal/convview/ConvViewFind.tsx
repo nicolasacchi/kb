@@ -452,18 +452,36 @@ export function ConvViewFind(props: ConvViewFindProps): ReactElement {
             </button>
           </>
         ) : (
-          <button
-            type="button"
-            className="kb-convview__btn kb-convview__btn--icon"
-            data-testid="convview-find-open"
-            aria-label="Find in conversation"
-            title="Find in conversation"
-            onMouseDown={keepFocus}
-            onClick={() => setEngaged(true)}
-            {...lp.bind}
-          >
-            <Icon.Search width={20} height={20} aria-hidden="true" focusable={false} />
-          </button>
+          <>
+            {/* The bare field stays in the tree, out of sight and out of the accessibility tree, so the
+                view's input contract (one find input, same ids) does not depend on the button. */}
+            <div className="kb-convfind" style={{ display: "none" }}>
+              <input
+                type="text"
+                className="kb-convfind__input"
+                data-testid="convview-find-input"
+                aria-label="Find in conversation"
+                placeholder="Find (/)"
+                autoComplete="off"
+                spellCheck={false}
+                value=""
+                readOnly
+                tabIndex={-1}
+              />
+            </div>
+            <button
+              type="button"
+              className="kb-convview__btn kb-convview__btn--icon"
+              data-testid="convview-find-open"
+              aria-label="Find in conversation"
+              title="Find in conversation"
+              onMouseDown={keepFocus}
+              onClick={() => setEngaged(true)}
+              {...lp.bind}
+            >
+              <Icon.Search width={20} height={20} aria-hidden="true" focusable={false} />
+            </button>
+          </>
         )}
         <LongPressLabelView label={lp.label} />
       </div>
