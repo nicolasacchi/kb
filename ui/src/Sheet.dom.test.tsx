@@ -276,4 +276,18 @@ describe("Sheet default markup is frozen (PHUI0)", () => {
         '<div class="kb-sheet__body">x</div></div>',
     );
   });
+
+  it("slim absent equals slim={false} and carries no slim class", () => {
+    const a = renderToString(createElement(Sheet, baseProps));
+    const b = renderToString(createElement(Sheet, { ...baseProps, slim: false }));
+    expect(b).toBe(a);
+    expect(a).not.toContain("kb-sheet--slim");
+  });
+
+  it("slim adds only the modifier class", () => {
+    const a = norm(renderToString(createElement(Sheet, baseProps)));
+    const b = norm(renderToString(createElement(Sheet, { ...baseProps, slim: true })));
+    expect(b).toContain('class="kb-sheet kb-sheet--slim"');
+    expect(b.replace(" kb-sheet--slim", "")).toBe(a);
+  });
 });

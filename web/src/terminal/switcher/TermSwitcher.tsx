@@ -15,12 +15,13 @@ import { buildHubUrl, switchNavOptions } from "../hub/termHub";
 import { useTermAttention } from "../notify/attention";
 import { buildSwitcher, type SwitcherRow } from "./switcherModel";
 import { chordOf, nextId, nextNeedsId } from "./switcherKeys";
+import type { TermSwitcherProps } from "./switcherProps";
 import "./switcher.css";
 
 const markOf = (r: SwitcherRow): "asks" | "finished" | null => (r.asks ? "asks" : r.finished ? "finished" : null);
 const MARK_TEXT = { asks: "needs you", finished: "finished" } as const;
 
-export default function TermSwitcher({ currentId }: { currentId: string }): ReactElement | null {
+export default function TermSwitcher({ currentId }: TermSwitcherProps): ReactElement | null {
   const identity = useIdentity();
   if (identity?.terminal_admitted !== true) return null;
   return <Switcher currentId={currentId} />;
