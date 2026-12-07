@@ -256,7 +256,9 @@ describe("Sheet", () => {
 
 // PHUI0: the default Sheet markup is frozen. The generated id is normalised
 // because useId differs between React majors.
-const norm = (html: string) => html.replace(/kb-sheet-title-[^"]*/g, "kb-sheet-title-ID");
+// Boolean data attributes serialise as "" or "true" depending on the React major.
+const norm = (html: string) =>
+  html.replace(/kb-sheet-title-[^"]*/g, "kb-sheet-title-ID").replace(/(data-kb-\w+)="true"/g, '$1=""');
 const baseProps = {
   open: true,
   detent: "peek" as const,
