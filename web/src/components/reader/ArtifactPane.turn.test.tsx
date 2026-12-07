@@ -178,6 +178,28 @@ describe("ArtifactPane ?turn= deep link (TURNEND)", () => {
     expect(second.jumps()[0][0]).toMatchObject({ id: "ses-outcome" });
   });
 
+  it("after a scroll beacon a remount resumes instead of jumping back to the turn", () => {
+    const { container, rerender } = render(tree(props({ reloadNonce: 0 })));
+    const first = spyFrame(container);
+    probe();
+    expect(first.jumps()).toHaveLength(1);
+    // The runtime's debounced beacon (the jump's own, or the reader's later scroll).
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { kind: "kb:scroll", y: 900, max: 1200 },
+          origin: artifactOrigin(ID, KB, SUFFIX),
+        }),
+      );
+    });
+    rerender(tree(props({ reloadNonce: 1 })));
+    const second = spyFrame(container);
+    expect(second.iframe).not.toBe(first.iframe);
+    probe();
+    probe();
+    expect(second.jumps()).toHaveLength(0);
+  });
+
   it("never jumps without ?turn=, remount or not", () => {
     const { container, rerender } = render(
       tree(props({ turn: null, reloadNonce: 0 })),

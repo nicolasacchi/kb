@@ -310,13 +310,22 @@ export function useTurnConsumed(
   instanceRef: { current: string },
 ) {
   const consumedFor = useRef<string | null>(null);
+  const settled = useRef(false);
   useEffect(() => {
     consumedFor.current = null;
+    settled.current = false;
   }, [turn]);
   return {
-    isConsumed: () => consumedFor.current === instanceRef.current,
+    isConsumed: () => settled.current || consumedFor.current === instanceRef.current,
     mark: () => {
       consumedFor.current = instanceRef.current;
+    },
+    /// A scroll beacon after a posted jump: from here the saved offset IS the
+    /// reader's place (first the turn, then wherever they scroll), so a later
+    /// remount resumes there instead of pulling them back to the turn (the
+    /// `?sec=` rule). No-op before a jump was posted.
+    settle: () => {
+      if (consumedFor.current !== null) settled.current = true;
     },
   };
 }
@@ -1565,6 +1574,7 @@ export default function ArtifactPane({
         // RLs1 — any scroll (incl. the one our own section jump emits)
         // consumes the ?sec= assert; later remounts resume normally.
         secConsumedRef.current = true;
+        turnConsumed.settle();
         scrollPending.current = { y, max };
         visitRef.current.pendingScrollY = y;
         // link-flow — publish the LIVE offset for the route's flow capture
