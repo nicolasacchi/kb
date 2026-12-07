@@ -1195,17 +1195,10 @@ describe("CVPHONE2: output while the operator reads history never snaps the term
     });
     frame();
   }
-  /**
-   * The scroller's coasting frames are still queued after the drag and re-arm the follow's quiet period when
-   * they run. A first flush a long while later lets the momentum die (one huge dt), a second one 2.1 s after
-   * that finds the quiet period over. Returns the clock to read at the end.
-   */
-  async function afterQuietPeriod(frame: () => void): Promise<void> {
+  /** Both manual-pan quiet periods (the follow's 2 s) are over; the drag never flung, so nothing re-arms them. */
+  function afterQuietPeriod(): void {
     const t0 = performance.now();
-    const now = vi.spyOn(performance, "now");
-    now.mockReturnValue(t0 + 2500);
-    await followFrame(frame);
-    now.mockReturnValue(t0 + 4700);
+    vi.spyOn(performance, "now").mockReturnValue(t0 + 3000);
   }
   async function readingWithFollow(): Promise<() => void> {
     setPhoneDirectPref(true);
@@ -1214,12 +1207,15 @@ describe("CVPHONE2: output while the operator reads history never snaps the term
     const frame = await manualFrames();
     act(() => proxy().focus());
     frame();
-    dragDown();
+    // A drag that rests before the finger lifts never flings: no coasting frames re-arm the quiet period.
+    ptr("pointerdown", 1, 100, 100);
+    ptr("pointermove", 1, 100, 110);
+    for (let y = 120; y <= 400; y += 10) ptr("pointermove", 1, 100, y);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    ptr("pointerup", 1, 100, 400);
     await settle();
-    // Drain the scroller's coasting frames at the real clock (they are manual pans, they re-arm the quiet period).
-    frame();
-    frame();
-    frame();
     expect(term.viewportY).toBeLessThan(term.baseY);
     expect(has(VIEW)).toBe(false);
     return frame;
@@ -1228,7 +1224,7 @@ describe("CVPHONE2: output while the operator reads history never snaps the term
   it("a cursor move / output after the follow's quiet period leaves the viewport and the deferral alone, so the view opens when the read lands", async () => {
     const frame = await readingWithFollow();
     const snaps = term.scrollToBottomCalls;
-    await afterQuietPeriod(frame); // past SUSPEND_MS
+    afterQuietPeriod(); // past SUSPEND_MS
     act(() => term.fireCursor());
     await followFrame(frame);
     expect(term.scrollToBottomCalls).toBe(snaps);
@@ -1242,7 +1238,7 @@ describe("CVPHONE2: output while the operator reads history never snaps the term
   it("negative control: a keystroke ends the reading, and the next cursor move snaps to the bottom", async () => {
     const frame = await readingWithFollow();
     const snaps = term.scrollToBottomCalls;
-    await afterQuietPeriod(frame);
+    afterQuietPeriod();
     act(() => q('[data-testid="key"]').click());
     act(() => term.fireCursor());
     await followFrame(frame);
