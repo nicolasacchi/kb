@@ -36,6 +36,7 @@ import {
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ConvDiff } from "./ConvDiff";
+import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvHighlightContext, ConvMarked, ConvText, copyTextOk, keepFocus, LinkHost, linkTitle, safeHref } from "./ConvText";
 import { looksLikeDiff } from "./convDiff";
 import type { LinkCtx } from "./convLinks";
@@ -210,16 +211,8 @@ function useOverflowTab<T extends HTMLElement>(): { ref: RefObject<T | null>; ta
 const COPIED_MS = 1500;
 
 function CopyIcon({ done }: { done: boolean }): ReactElement {
-  return done ? (
-    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" className="kb-cvmd__copyicon">
-      <path d="M3 8.5l3.2 3.2L13 4.8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  ) : (
-    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" className="kb-cvmd__copyicon">
-      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-      <path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-    </svg>
-  );
+  const phone = useContext(ConvPhoneContext);
+  return <ConvIcon name={done ? "codecopied" : "codecopy"} phone={phone} />;
 }
 
 function CodePanel({ node, children }: { node?: HNode; children?: ReactNode }): ReactElement {
