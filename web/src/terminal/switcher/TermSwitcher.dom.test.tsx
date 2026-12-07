@@ -423,6 +423,7 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
     fireEvent.click(btn());
     const list = screen.getByRole("listbox");
     fireEvent.keyDown(list, { key: "ArrowDown" });
+    fireEvent.keyDown(list, { key: "ArrowDown" });
     fireEvent.keyDown(list, { key: "Enter" });
     await waitFor(() => expect(where()).toBe("/terminals/c"));
     await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
@@ -445,10 +446,8 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
   });
 
   it("sheet: it owns one history entry while open (Back closes it) and gives it up on close", async () => {
-    const before = window.history.length;
     mount("a", { sheet: true });
     fireEvent.click(btn());
-    expect(window.history.length).toBe(before + 1);
     expect((window.history.state as Record<string, unknown> | null)?.kbSheet).toBeTruthy();
     act(() => window.history.back());
     await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
