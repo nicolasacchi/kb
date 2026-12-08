@@ -3,7 +3,8 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
-import { ConvToolLine, toolStatus, type ToolItem } from "./ConvToolLine";
+import { ConvPhoneContext } from "./ConvIcon";
+import { ConvToolLine, sizeBadge, toolStatus, type ToolItem } from "./ConvToolLine";
 import { EMPTY_CTX } from "./convLinks";
 
 const call = (over: Partial<ToolItem> = {}): ToolItem => ({
@@ -104,5 +105,70 @@ describe("the disclosure", () => {
     fireEvent.click(btn);
     expect(btn.getAttribute("aria-expanded")).toBe("false");
     expect(unit.querySelector('[data-testid="convview-raw"]')).toBeNull();
+  });
+});
+
+const phoneLine = (c: ToolItem) =>
+  render(
+    <ConvPhoneContext.Provider value>
+      <ConvToolLine item={c} ctx={EMPTY_CTX} hitKey="t-1:0" />
+    </ConvPhoneContext.Provider>,
+  ).container;
+
+describe("ConvToolLine on the phone", () => {
+  it("a known tool gets a leading 14 px icon in place of the dot, keeping its status label", () => {
+    for (const name of ["Read", "Edit", "Write", "Bash", "Grep", "Glob", "WebFetch", "WebSearch"]) {
+      const c = phoneLine(call({ name }));
+      const lead = c.querySelector(".kb-cvtool__dot")!;
+      expect(lead.classList.contains("kb-cvtool__dot--icon"), name).toBe(true);
+      expect(lead.querySelector("svg"), name).not.toBeNull();
+      expect(lead.querySelector("svg")?.getAttribute("width")).toBe("14");
+      expect(lead.getAttribute("aria-label")).toBe("succeeded");
+      cleanup();
+    }
+    const failed = phoneLine(call({ name: "Read", result: { preview: "x", is_error: true, raw: "" } }));
+    expect(failed.querySelector(".kb-cvtool__dot")?.getAttribute("aria-label")).toBe("failed");
+    expect(failed.querySelector('[data-testid="convview-toolline"]')?.className).toContain("kb-cvtool--err");
+  });
+
+  it("any other tool keeps the dot, and the desktop line never gets an icon", () => {
+    const other = phoneLine(call({ name: "TodoWrite" }));
+    expect(other.querySelector(".kb-cvtool__dot")?.classList.contains("kb-cvtool__dot--icon")).toBe(false);
+    expect(other.querySelector(".kb-cvtool__dot svg")).toBeNull();
+    cleanup();
+    const desktop = line(call({ name: "Read" }));
+    expect(desktop.querySelector(".kb-cvtool__dot--icon")).toBeNull();
+    expect(desktop.querySelector(".kb-cvtool__dot svg")).toBeNull();
+  });
+
+  it("the disclosure says Output with a size badge, rotates a Chevron and keeps its own state", () => {
+    const c = phoneLine(call({ result: { preview: "p", is_error: false, raw: "x".repeat(2500) } }));
+    const btn = c.querySelector<HTMLElement>('[data-testid="convview-show-full"]')!;
+    expect(btn.querySelector(".kb-convview__disc-label")?.textContent).toBe("Output");
+    expect(btn.querySelector(".kb-convview__disc-badge")?.textContent).toBe("2.5k chars");
+    expect(btn.querySelector("svg.kb-convview__disc-chev")).not.toBeNull();
+    expect(btn.getAttribute("aria-label")).toBe("Show full result, 2.5k chars");
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(btn);
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+    expect(btn.getAttribute("aria-label")).toBe("Hide full result, 2.5k chars");
+    expect(c.querySelector('[data-testid="convview-raw"]')).not.toBeNull();
+  });
+
+  it("the desktop disclosure keeps its words and its private chevron", () => {
+    const c = line(call());
+    const btn = c.querySelector<HTMLElement>('[data-testid="convview-show-full"]')!;
+    expect(btn.textContent).toBe("Show full result");
+    expect(btn.hasAttribute("aria-label")).toBe(false);
+    expect(btn.querySelector("svg.kb-convview__disc-chev path")?.getAttribute("d")).toBe("M6 3.5L10.5 8 6 12.5");
+  });
+});
+
+describe("sizeBadge", () => {
+  it("is plain under a thousand and scales above", () => {
+    expect(sizeBadge(12)).toBe("12 chars");
+    expect(sizeBadge(1200)).toBe("1.2k chars");
+    expect(sizeBadge(25_000)).toBe("25k chars");
+    expect(sizeBadge(2_500_000)).toBe("2.5M chars");
   });
 });

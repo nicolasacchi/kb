@@ -5,6 +5,7 @@ import { act, createElement, type MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEBUG_RING, InputDebugStrip, InputProxy, createDebugLog, type ProxyHandle, type ProxyTerm } from "./InputProxy";
+import { resetPhoneSuggestForTest, setPhoneSuggestOff } from "./phoneDirectPref";
 import { DEFAULT_VARIANT, SENTINEL, type DebugEvent, type ProxyVariant } from "./inputProxy";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -13,6 +14,9 @@ let root: Root | null = null;
 let host: HTMLElement | null = null;
 
 afterEach(() => {
+  vi.unstubAllGlobals();
+  window.localStorage.clear();
+  resetPhoneSuggestForTest();
   act(() => root?.unmount());
   host?.remove();
   root = host = null;
@@ -359,5 +363,53 @@ describe("PHONEMIN2: the handle's reset", () => {
     });
     act(() => handleRef.current!.reset());
     expect(el.value).toBe("");
+  });
+});
+
+describe("KBDSUGG: the keyboard suggestions pref", () => {
+  const ANDROID = { userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 7) Chrome/120", platform: "Linux armv81", maxTouchPoints: 5 };
+  const IPHONE = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", platform: "iPhone", maxTouchPoints: 5 };
+  const current = (): HTMLTextAreaElement | HTMLInputElement =>
+    document.querySelector("[data-kb-term-input]") as HTMLTextAreaElement | HTMLInputElement;
+
+  it("Off on Android: a nameless password input; typing sends bytes and the value rests", () => {
+    vi.stubGlobal("navigator", ANDROID);
+    window.localStorage.setItem("kb.term.phoneSuggest", "off");
+    const { el, send } = mount(DEFAULT_VARIANT);
+    expect(el.tagName).toBe("INPUT");
+    expect(el.getAttribute("type")).toBe("password");
+    expect(el.getAttribute("autocomplete")).toBe("new-password");
+    expect(el.getAttribute("name")).toBeNull();
+    expect(el.getAttribute("id")).toBeNull();
+    expect(el.getAttribute("data-testid")).toBe("kb-term-input");
+    typeValue(el, "x");
+    expect(send).toHaveBeenCalledWith("x");
+    expect(el.value).toBe("");
+  });
+
+  it("flipping the pref live swaps the element back to a textarea", () => {
+    vi.stubGlobal("navigator", ANDROID);
+    window.localStorage.setItem("kb.term.phoneSuggest", "off");
+    const { send } = mount(DEFAULT_VARIANT);
+    expect(current().tagName).toBe("INPUT");
+    act(() => setPhoneSuggestOff(false));
+    expect(current().tagName).toBe("TEXTAREA");
+    typeValue(current(), "y");
+    expect(send).toHaveBeenCalledWith("y");
+    act(() => setPhoneSuggestOff(true));
+    expect(current().tagName).toBe("INPUT");
+  });
+
+  it("an iPhone stays a textarea even with a stored off", () => {
+    vi.stubGlobal("navigator", IPHONE);
+    window.localStorage.setItem("kb.term.phoneSuggest", "off");
+    const { el } = mount(DEFAULT_VARIANT);
+    expect(el.tagName).toBe("TEXTAREA");
+  });
+
+  it("the default (no stored choice) on Android is the unchanged textarea", () => {
+    vi.stubGlobal("navigator", ANDROID);
+    const { el } = mount(DEFAULT_VARIANT);
+    expect(el.tagName).toBe("TEXTAREA");
   });
 });

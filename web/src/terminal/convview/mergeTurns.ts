@@ -31,6 +31,53 @@ export interface TurnsTail {
 
 const byOrdinal = (a: Turn, b: Turn) => a.ordinal - b.ordinal;
 
+/** Structural equality of plain JSON values (no allocation; stops at the first difference). */
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!jsonEqual(a[i], b[i])) return false;
+    return true;
+  }
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  for (const k of ka) {
+    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+    if (!jsonEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+  }
+  return true;
+}
+
+/** True when the fetched turn says exactly what the held one says (id, raw lines and items). */
+export function sameTurn(a: Turn, b: Turn): boolean {
+  return (
+    a.id === b.id &&
+    a.ordinal === b.ordinal &&
+    a.role === b.role &&
+    a.ts === b.ts &&
+    a.sidechain === b.sidechain &&
+    a.agent_id === b.agent_id &&
+    jsonEqual(a.raw_lines, b.raw_lines) &&
+    jsonEqual(a.items, b.items)
+  );
+}
+
+/**
+ * CVPERF: reuse the HELD `Turn` object for every fetched turn that is unchanged, so the
+ * rows above a new capture keep their identity and a memoised row does not re-render.
+ */
+export function reuseHeld(prev: readonly TurnWindow[] | undefined, fetched: Turn[]): Turn[] {
+  if (!prev || prev.length === 0) return fetched;
+  const held = new Map<number, Turn>();
+  for (const w of prev) for (const t of w.turns) held.set(t.ordinal, t);
+  return fetched.map((t) => {
+    const h = held.get(t.ordinal);
+    return h && sameTurn(h, t) ? h : t;
+  });
+}
+
 /** Build a window from fetched turns; `from`/`to` default to the extremes present. */
 export function windowOf(turns: Turn[], bounds?: { from?: number; to?: number }): TurnWindow {
   const sorted = [...turns].sort(byOrdinal);
@@ -65,6 +112,11 @@ export function normalizeWindows(windows: TurnWindow[]): TurnWindow[] {
   return out;
 }
 
+/** True when `incoming` continues the held transcript (same ids wherever they overlap, at least one overlap). */
+export function continuesHeld(prev: ConvTurnsValue, incoming: Turn[]): boolean {
+  return sameTranscript(prev.windows, incoming);
+}
+
 /** True when `prev`'s turns and `incoming` agree wherever they overlap, and they overlap at least once. */
 function sameTranscript(prev: TurnWindow[], incoming: Turn[]): boolean {
   const ids = new Map<number, string>();
@@ -87,8 +139,8 @@ function sameTranscript(prev: TurnWindow[], incoming: Turn[]): boolean {
  * is the tail window alone.
  */
 export function mergeTurns(prev: ConvTurnsValue | undefined, tail: TurnsTail): ConvTurnsValue {
-  const tailWindow = windowOf(tail.turns);
   const keep = !!prev && tail.total >= prev.total && sameTranscript(prev.windows, tail.turns);
+  const tailWindow = windowOf(keep && prev ? reuseHeld(prev.windows, tail.turns) : tail.turns);
   const windows = keep && prev ? normalizeWindows([...prev.windows, tailWindow]) : tail.turns.length ? [tailWindow] : [];
   return { total: tail.total, captureGen: tail.captureGen, windows };
 }
@@ -99,7 +151,10 @@ export function addWindow(
   turns: Turn[],
   bounds?: { from?: number; to?: number },
 ): ConvTurnsValue {
-  return { ...prev, windows: normalizeWindows([...prev.windows, windowOf(turns, bounds)]) };
+  return {
+    ...prev,
+    windows: normalizeWindows([...prev.windows, windowOf(reuseHeld(prev.windows, turns), bounds)]),
+  };
 }
 
 /** Non-sidechain turns across every window. */

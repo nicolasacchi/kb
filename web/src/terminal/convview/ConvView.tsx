@@ -22,24 +22,39 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { Icon } from "@kb/ui/icons";
+import { StateMark } from "@kb/ui/StateMark";
+import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
 import { useConvTurns } from "../../hooks/useConvTurns";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSessionCommits, useSessionFiles } from "../../hooks/useSessionRefs";
 import { freshnessText, LIVE_CAPTURE_HINT } from "../rail/conversationRows";
 import { ConvHighlightContext, keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
+import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvViewDivider } from "./ConvViewDivider";
 import { ConvViewFind } from "./ConvViewFind";
 import { ConvViewList, type ConvListHandle, type ConvPlace } from "./ConvViewList";
 import { countByKind, groupTurns, KIND_CHIPS, KIND_LABELS, type ChipKind } from "./convKinds";
 import { EMPTY_CTX, type LinkCtx } from "./convLinks";
 import { STALLED_LABEL, STALLED_TITLE } from "../../lib/liveSessionLanes";
-import { BLOCKED_FOOTER, CONV_COMPACT_BELOW_PX, footerKind, statesFromPrefs, STALE_CAPTURE_SECS, WORKING_BANNER, wheelDeltaPx } from "./convState";
+import {
+  BLOCKED_FOOTER,
+  chipCount,
+  CONV_COMPACT_BELOW_PX,
+  footerKind,
+  statesFromPrefs,
+  STALE_CAPTURE_SECS,
+  WORKING_BANNER,
+  WORKING_BANNER_PHONE,
+  wheelDeltaPx,
+} from "./convState";
 import { prefs, useConvViewPrefs } from "./convViewPrefs";
 import { TERM_FONT_FAMILY } from "../fonts";
 import { readTermFontPx, useConvTheme } from "./convTheme";
 import { createOverscrollGate } from "./overscrollGate";
 import { heldCount } from "./mergeTurns";
 import "./convview.css";
+import "./convphone.css";
 
 export { ConvHighlightContext, STALE_CAPTURE_SECS };
 export type { ConvHighlight };
@@ -88,6 +103,14 @@ export function clearConvPlaces(): void {
   places.clear();
 }
 
+/** The kind chips' phone glyphs: Mine, Claude, Shell, Tools (one icon per verb; Spark is Claude). */
+const KIND_ICON: Record<ChipKind, "User" | "Spark" | "Terminal" | "Wrench"> = {
+  mine: "User",
+  claude: "Spark",
+  shell: "Terminal",
+  tools: "Wrench",
+};
+
 function useNow(everyMs: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -99,9 +122,15 @@ function useNow(everyMs: number): number {
 
 export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvView(props, ref): ReactElement {
   const { sid, termId, onClose } = props;
+  const phone = props.phone === true;
+  const compact = phone && props.height < CONV_COMPACT_BELOW_PX;
+  const lp = useLongPressLabel();
   const turns = useConvTurns(sid, { enabled: true });
-  const files = useSessionFiles(sid, true);
-  const commits = useSessionCommits(sid, true);
+  // CVPERF: the link lists decorate text only; they start once the first window is in hand so the
+  // turns request has the connection to itself (a phone on mobile data).
+  const refsOn = turns.value !== undefined;
+  const files = useSessionFiles(sid, refsOn);
+  const commits = useSessionCommits(sid, refsOn);
   const { rows: liveRows } = useLiveSessions();
   const live = liveRows.find((r) => r.session_id === sid);
   const stored = useConvViewPrefs();
@@ -110,6 +139,8 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   const listRef = useRef<ConvListHandle | null>(null);
   const [atEnd, setAtEnd] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  // PHUICONV: how many exchanges lie below the reading place (the floating Latest's badge); phone only.
+  const [newer, setNewer] = useState(0);
   const [highlight, setHighlight] = useState<ConvHighlight>(NO_HIGHLIGHT);
   const gate = useMemo(() => createOverscrollGate(), []);
 
@@ -198,12 +229,19 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
     else gate.reset();
   }, [atEnd, gate]);
 
+  const blocksRef = useRef(grouped.blocks);
+  blocksRef.current = grouped.blocks;
   const onPlace = useCallback(
     (p: ConvPlace): void => {
       if (listRef.current?.isAtEnd()) places.delete(termId);
       else places.set(termId, { ...p, gen: captureGenRef.current });
+      if (phone) {
+        const bs = blocksRef.current;
+        const idx = bs.findIndex((b) => (b.human ?? b.assistants[0])?.id === p.turnId);
+        setNewer(idx < 0 ? 0 : bs.length - 1 - idx);
+      }
     },
-    [termId],
+    [termId, phone],
   );
   const saved = places.get(termId);
   const place = saved && saved.gen === captureGen ? { turnId: saved.turnId, offset: saved.offset } : null;
@@ -257,162 +295,263 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   else if (kind === "working") footerText = live?.last_line ? `In progress: ${live.last_line}` : "In progress";
   else if (kind === "stalled") footerText = `${STALLED_LABEL} ${live?.last_line ?? ""}`.trim();
   else footerText = freshnessText(captureGen, now);
+  // PHUICONV: the phone's footer is ONE line; the long wording (live capture may be off, the stalled
+  // explanation) moves to title and aria-label so nothing it said is lost.
+  const footerFull =
+    kind === "idle" || kind === "stale" ? `${footerText}. ${LIVE_CAPTURE_HINT}` : kind === "stalled" ? `${footerText}. ${STALLED_TITLE}` : footerText;
+
+  const chips = (
+    <div className="kb-convview__chips" role="group" aria-label="Show by kind" key="chips">
+      {KIND_CHIPS.map((k) => {
+        const open = states[k] === "open";
+        if (phone) {
+          const KindIcon = Icon[KIND_ICON[k]];
+          const label = `${KIND_LABELS[k]}, ${counts[k]}, ${open ? "shown" : "folded"}`;
+          return (
+            <button
+              key={k}
+              type="button"
+              className="kb-convview__chip kb-convview__chip--kind"
+              data-testid={`convview-kind-${k}`}
+              data-kb-chip={k}
+              aria-pressed={open}
+              aria-label={label}
+              title={label}
+              onMouseDown={keepFocus}
+              onClick={() => toggleKind(k)}
+              {...lp.bind}
+            >
+              <KindIcon width={18} height={18} aria-hidden="true" focusable={false} />
+              <span className="kb-convview__count" data-count={chipCount(counts[k])} aria-hidden="true" />
+            </button>
+          );
+        }
+        return (
+          <button
+            key={k}
+            type="button"
+            className="kb-convview__chip kb-convview__chip--kind"
+            data-testid={`convview-kind-${k}`}
+            data-kb-chip={k}
+            aria-pressed={open}
+            title={`${KIND_LABELS[k]}: ${open ? "open" : "folded"}. Click to ${open ? "fold" : "open"} them all.`}
+            onMouseDown={keepFocus}
+            onClick={() => toggleKind(k)}
+          >
+            {KIND_LABELS[k]} <span className="kb-convview__count">{counts[k]}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+  const findSlot = (
+    <div className="kb-convview__findslot" key="find">
+      <ConvViewFind
+        sid={sid}
+        onHighlight={setHighlight}
+        jumpTo={(id: string) => listRef.current?.jumpTo(id) ?? false}
+        {...(phone ? { phone: true } : {})}
+      />
+      {props.toolbarSlot}
+    </div>
+  );
+  const raw = (
+    <button
+      key="raw"
+      type="button"
+      className={`kb-convview__btn kb-convview__btn--raw${phone ? " kb-convview__btn--icon" : ""}`}
+      data-testid="convview-raw-scrollback"
+      aria-label="Raw scrollback"
+      title="Close the view and scroll the terminal's own history"
+      onMouseDown={keepFocus}
+      onClick={props.onRawScrollback}
+      {...(phone ? lp.bind : {})}
+    >
+      <ConvIcon name="raw" phone={phone} />
+      {phone ? null : <span className="kb-convview__lbl">Raw scrollback</span>}
+    </button>
+  );
+  const back = (
+    <button
+      key="back"
+      type="button"
+      className={`kb-convview__btn kb-convview__btn--primary${phone ? " kb-convview__btn--icon" : ""}`}
+      data-testid="convview-back"
+      onMouseDown={keepFocus}
+      onClick={onClose}
+      {...(phone ? { "aria-label": "Back to live", title: "Back to live", ...lp.bind } : {})}
+    >
+      {phone ? (
+        <>
+          <Icon.ArrowLeft width={20} height={20} aria-hidden="true" focusable={false} />
+          {atEnd ? null : <span className="kb-convview__behind" data-testid="convview-back-dot" aria-hidden="true" />}
+        </>
+      ) : (
+        "Back to live"
+      )}
+    </button>
+  );
 
   return (
-    <ConvHighlightContext.Provider value={highlight}>
-      <div
-        className="kb-convview"
-        data-kb-convview=""
-        data-kb-wheel-own=""
-        data-testid="convview"
-        data-harness={props.harness}
-        {...(props.phone ? { "data-phone": "" } : {})}
-        {...(props.phone && props.height < CONV_COMPACT_BELOW_PX ? { "data-compact": "" } : {})}
-        role="region"
-        aria-label="Conversation"
-        ref={rootRef}
-        style={rootStyle}
-        onKeyDown={onKeyDown}
-        onMouseDown={onMouseDown}
-        onMouseUp={onMouseUp}
-      >
-        <div className="kb-convview__bar" data-testid="convview-bar">
-          <div className="kb-convview__chips" role="group" aria-label="Show by kind">
-            {KIND_CHIPS.map((k) => (
+    <ConvPhoneContext.Provider value={phone}>
+      <ConvHighlightContext.Provider value={highlight}>
+        <div
+          className="kb-convview"
+          data-kb-convview=""
+          data-kb-wheel-own=""
+          data-testid="convview"
+          data-harness={props.harness}
+          {...(phone ? { "data-phone": "" } : {})}
+          {...(compact ? { "data-compact": "" } : {})}
+          role="region"
+          aria-label="Conversation"
+          ref={rootRef}
+          style={rootStyle}
+          onKeyDown={onKeyDown}
+          onMouseDown={onMouseDown}
+          onMouseUp={onMouseUp}
+        >
+          <div className="kb-convview__bar" data-testid="convview-bar">
+            {phone ? [back, chips, findSlot, raw] : [chips, findSlot, raw, back]}
+          </div>
+          {working ? (
+            phone ? (
+              <p className="kb-convview__banner" data-testid="convview-banner" role="status">
+                <StateMark state="working" />
+                <span>{WORKING_BANNER_PHONE}</span>
+              </p>
+            ) : (
+              <p className="kb-convview__banner" data-testid="convview-banner" role="status">
+                {WORKING_BANNER}{" "}
+                <button
+                  type="button"
+                  className="kb-convview__linkbtn"
+                  data-testid="convview-banner-raw"
+                  onMouseDown={keepFocus}
+                  onClick={props.onRawScrollback}
+                >
+                  Show raw scrollback.
+                </button>
+              </p>
+            )
+          ) : null}
+          {failed ? (
+            <div className="kb-convview__card" data-testid="convview-error">
+              <p>Could not load the conversation.</p>
               <button
-                key={k}
                 type="button"
-                className="kb-convview__chip kb-convview__chip--kind"
-                data-testid={`convview-kind-${k}`}
-                data-kb-chip={k}
-                aria-pressed={states[k] === "open"}
-                title={`${KIND_LABELS[k]}: ${states[k] === "open" ? "open" : "folded"}. Click to ${states[k] === "open" ? "fold" : "open"} them all.`}
+                className="kb-convview__btn"
+                data-testid="convview-retry"
                 onMouseDown={keepFocus}
-                onClick={() => toggleKind(k)}
+                onClick={() => void turns.query.refetch()}
               >
-                {KIND_LABELS[k]} <span className="kb-convview__count">{counts[k]}</span>
+                Retry
               </button>
-            ))}
-          </div>
-          <div className="kb-convview__findslot">
-            <ConvViewFind sid={sid} onHighlight={setHighlight} jumpTo={(id: string) => listRef.current?.jumpTo(id) ?? false} />
-            {props.toolbarSlot}
-          </div>
-          <button
-            type="button"
-            className="kb-convview__btn kb-convview__btn--raw"
-            data-testid="convview-raw-scrollback"
-            aria-label="Raw scrollback"
-            title="Close the view and scroll the terminal's own history"
-            onMouseDown={keepFocus}
-            onClick={props.onRawScrollback}
-          >
-            <svg className="kb-convview__ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-              <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-              <path d="M5 6l2 2-2 2M8.5 10.5H11" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            <span className="kb-convview__lbl">Raw scrollback</span>
-          </button>
-          <button
-            type="button"
-            className="kb-convview__btn kb-convview__btn--primary"
-            data-testid="convview-back"
-            onMouseDown={keepFocus}
-            onClick={onClose}
-          >
-            Back to live
-          </button>
-        </div>
-        {working ? (
-          <p className="kb-convview__banner" data-testid="convview-banner" role="status">
-            {WORKING_BANNER}{" "}
-            <button
-              type="button"
-              className="kb-convview__linkbtn"
-              data-testid="convview-banner-raw"
-              onMouseDown={keepFocus}
-              onClick={props.onRawScrollback}
-            >
-              Show raw scrollback.
-            </button>
-          </p>
-        ) : null}
-        {failed ? (
-          <div className="kb-convview__card" data-testid="convview-error">
-            <p>Could not load the conversation.</p>
-            <button
-              type="button"
-              className="kb-convview__btn"
-              data-testid="convview-retry"
-              onMouseDown={keepFocus}
-              onClick={() => void turns.query.refetch()}
-            >
-              Retry
-            </button>
-          </div>
-        ) : null}
-        {empty ? (
-          <p className="kb-convview__note kb-convview__empty" data-testid="convview-empty">
-            No turns captured yet.
-          </p>
-        ) : null}
-        <ConvViewList
-          ref={listRef}
-          blocks={grouped.blocks}
-          hiddenSubagent={grouped.hiddenSubagentTurns}
-          visibleCount={grouped.visibleTurns}
-          total={total}
-          canLoadOlder={canLoadOlder}
-          loadingOlder={loadingOlder}
-          onLoadOlder={onLoadOlder}
-          states={states}
-          linkCtx={linkCtx}
-          presumed={props.presumed}
-          place={place}
-          onPlace={onPlace}
-          onAtEnd={setAtEnd}
-        />
-        {/* CVLOOK2: one in-flow row under the list, the same height in both states: the Latest pill
-            while the list is not at its end, the return hint at its end. It never overlays the
-            scroller, so it cannot cover a row (the row IS the reserved clearance). */}
-        <div className="kb-convview__tail" data-testid="convview-tail">
-          {!atEnd ? (
-            <button
-              type="button"
-              className="kb-convview__latest"
-              data-testid="convview-latest"
-              onMouseDown={keepFocus}
-              onClick={() => listRef.current?.scrollToEnd()}
-            >
-              <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
-                <path d="M3.5 6L8 10.5 12.5 6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              Latest
-            </button>
+            </div>
+          ) : null}
+          {empty ? (
+            <p className="kb-convview__note kb-convview__empty" data-testid="convview-empty">
+              No turns captured yet.
+            </p>
+          ) : null}
+          <ConvViewList
+            ref={listRef}
+            blocks={grouped.blocks}
+            hiddenSubagent={grouped.hiddenSubagentTurns}
+            visibleCount={grouped.visibleTurns}
+            total={total}
+            canLoadOlder={canLoadOlder}
+            loadingOlder={loadingOlder}
+            onLoadOlder={onLoadOlder}
+            states={states}
+            linkCtx={linkCtx}
+            presumed={props.presumed}
+            place={place}
+            onPlace={onPlace}
+            onAtEnd={setAtEnd}
+          />
+          {phone ? (
+            // PHUICONV: no tail row and no return hint on the phone. Latest floats over the bottom centre
+            // of the list only while it is scrolled away from its end, and never in compact mode.
+            !atEnd && !compact ? (
+              <button
+                type="button"
+                className="kb-convview__latest kb-convview__latest--float"
+                data-testid="convview-latest"
+                aria-label={newer > 0 ? `Latest, ${newer} newer` : "Latest"}
+                title="Jump to the latest turn"
+                onMouseDown={keepFocus}
+                onClick={() => listRef.current?.scrollToEnd()}
+                {...lp.bind}
+              >
+                <ConvIcon name="latest" phone />
+                {newer > 0 ? <span className="kb-convview__latest-count" data-count={chipCount(newer)} aria-hidden="true" /> : null}
+              </button>
+            ) : null
           ) : (
-            <p className="kb-convview__hint kb-convview__caption" data-testid="convview-hint" aria-hidden="true">
-              keep scrolling to return to live
+            /* CVLOOK2: one in-flow row under the list, the same height in both states: the Latest pill
+               while the list is not at its end, the return hint at its end. It never overlays the
+               scroller, so it cannot cover a row (the row IS the reserved clearance). */
+            <div className="kb-convview__tail" data-testid="convview-tail">
+              {!atEnd ? (
+                <button
+                  type="button"
+                  className="kb-convview__latest"
+                  data-testid="convview-latest"
+                  onMouseDown={keepFocus}
+                  onClick={() => listRef.current?.scrollToEnd()}
+                >
+                  <ConvIcon name="latest" phone={false} />
+                  Latest
+                </button>
+              ) : (
+                <p className="kb-convview__hint kb-convview__caption" data-testid="convview-hint" aria-hidden="true">
+                  keep scrolling to return to live
+                </p>
+              )}
+            </div>
+          )}
+          {phone ? (
+            <p
+              className={`kb-convview__footer kb-convview__footer--phone${kind === "stale" ? " kb-convview__footer--stale" : ""}`}
+              data-testid="convview-footer"
+              data-state={kind}
+              title={footerFull}
+              aria-label={footerFull}
+            >
+              <span className="kb-convview__footmark" data-testid="convview-footmark">
+                {kind === "working" ? (
+                  <StateMark state="working" />
+                ) : kind === "stalled" || kind === "blocked" ? (
+                  <Icon.Warn width={14} height={14} aria-hidden="true" focusable={false} />
+                ) : (
+                  <Icon.Clock width={14} height={14} aria-hidden="true" focusable={false} />
+                )}
+              </span>
+              <span className="kb-convview__foottext">{footerText}</span>
+            </p>
+          ) : (
+            <p
+              className={`kb-convview__footer${kind === "stale" ? " kb-convview__footer--stale" : ""}`}
+              data-testid="convview-footer"
+              data-state={kind}
+              title={kind === "stalled" ? STALLED_TITLE : undefined}
+            >
+              {footerText}
+              {kind === "idle" || kind === "stale" ? <span className="kb-convview__hintcap"> {LIVE_CAPTURE_HINT}</span> : null}
             </p>
           )}
+          {phone ? null : (
+            <ConvViewDivider
+              stripRows={props.stripRows}
+              cellPx={props.cellPx}
+              max={props.maxStripRows}
+              onChange={props.onStripRows}
+            />
+          )}
+          <LongPressLabelView label={lp.label} />
         </div>
-        <p
-          className={`kb-convview__footer${kind === "stale" ? " kb-convview__footer--stale" : ""}`}
-          data-testid="convview-footer"
-          data-state={kind}
-          title={kind === "stalled" ? STALLED_TITLE : undefined}
-        >
-          {footerText}
-          {kind === "idle" || kind === "stale" ? <span className="kb-convview__hintcap"> {LIVE_CAPTURE_HINT}</span> : null}
-        </p>
-        {props.phone ? null : (
-          <ConvViewDivider
-            stripRows={props.stripRows}
-            cellPx={props.cellPx}
-            max={props.maxStripRows}
-            onChange={props.onStripRows}
-          />
-        )}
-      </div>
-    </ConvHighlightContext.Provider>
+      </ConvHighlightContext.Provider>
+    </ConvPhoneContext.Provider>
   );
 });

@@ -944,6 +944,23 @@ the row when tapped or when you press `/`) while **Back to live** stays labelled
 **Latest** sits in its own row under the list while it is scrolled up, so it never
 covers text.
 
+**On a phone** the view is quieter. The toolbar is one 44 px row of icons: Back to
+live (with a dot while the list is scrolled away from the end), the four kind chips
+(Mine, Claude, Shell, Tools, each with its count, capped at "99+"), Find and Raw
+scrollback. Press and hold an icon to see its name. Raw scrollback has that one
+home; the working line is a single short line ("Answer in progress") with no button.
+Latest is a round button over the bottom of the list, with a count of the exchanges
+below you; it shows only while you are scrolled away from the end. The footer is one
+line with a small mark and still says how old the capture is ("As of last capture,
+2 min ago"; the longer notes are in its tooltip). The list uses the full width, each
+turn has a persistent Copy button at its top right, a run of folded tool or shell
+lines is one row ("6 tool calls") that opens the whole run, and a code block has its
+Copy button and language tag laid over it instead of a header row. The rail's
+Conversation sheet uses icons for its filters and pager (First turn, Latest turn,
+Details), and each turn card is one row: open the turn, copy, bookmark, **Paste
+prompt**, and **More** (Paste excerpt, Save to queue, Copy answer, Note). On a
+desktop screen none of this changes.
+
 **Links.** Only what the session itself touched becomes a link. URLs open in a new
 tab; hovering one shows the real address, and a Markdown link whose label is not
 its address shows the host after the label. A file the session read or edited shows as a chip that **copies its path**; if
@@ -1255,6 +1272,19 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
   localStorage as `kb.term.phoneDirectHint`) saying typing goes straight into the
   terminal and naming **Use composer**; its **Got it** button acts on `click`, so
   a finger that lands on it while scrolling changes nothing.
+- **Keyboard suggestions** (Settings > Terminal, browser-local, stored as
+  `kb.term.phoneSuggest`, default **On**) is a second choice for direct typing.
+  Android keyboards show a suggestion bar and autocorrect while you type, which
+  makes no sense for a terminal, and a page cannot hide that bar with the usual
+  hints. **Off** turns the hidden typing element into a nameless password-type
+  input, the web counterpart of the no-suggestions input type native terminal
+  apps use, so the bar and autocorrect are not offered. The price: no swipe
+  typing and no voice typing in the terminal (the message composer keeps both).
+  It applies on **Android only**: on an iPhone or iPad the select is disabled,
+  because a password field is expected to show the password AutoFill bar there
+  (not verified on hardware), and a stored Off is ignored everywhere but Android,
+  including an Android browser in desktop-site mode, which reports no Android. Whether a given keyboard really
+  hides the bar is checked by hand on a phone. Typed text is still never stored.
 - **Long message sheet.** While direct typing is effective (on, with a live
   input path, in Watch) the inline composer is not mounted; the key bar's **Long**
   button opens the same composer in an overlay above the dock instead, keeping the

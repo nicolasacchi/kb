@@ -8,6 +8,7 @@
 
 import {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -21,7 +22,9 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Item } from "../../api/generated/Item";
 import type { Turn } from "../../api/generated/Turn";
+import { Icon } from "@kb/ui/icons";
 import { PresumedCaption } from "../BindingChip";
+import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvMarkdown } from "./ConvMarkdown";
 import { ConvToolLine } from "./ConvToolLine";
 import { ConvHighlightContext, ConvText, copyText, keepFocus } from "./ConvText";
@@ -33,6 +36,26 @@ export const WINDOW_BLOCKS = 40;
 const ESTIMATE_BLOCK_PX = 180;
 const OVERSCAN = 6;
 const AT_END_SLOP_PX = 4;
+/** CVPERF: a scroll that leaves the top within this many client heights loads the older window. */
+export const NEAR_TOP_SCREENS = 1.5;
+/** CVPERF: a list shorter than this many client heights asks for older turns by itself... */
+const FILL_SCREENS = 2;
+/**
+ * A scroll event loads older turns only within this long after the operator's own input on the
+ * list (wheel, touch, pointer): the scroll the list makes itself (opening at the newest turn, a
+ * restored place, a jump) never fires a load. Long enough for a touch fling to finish.
+ */
+const INTENT_MS = 2500;
+const SETTLE_MS = 1000;
+const SCROLL_KEYS = new Set(["Home", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "End", " "]);
+/** ...at most this many times per mount (a window that adds nothing visible must not loop). */
+const MAX_AUTO_FILLS = 2;
+
+/**
+ * Test seam: called with the turn id every time a `TurnView` body renders, so a test can
+ * count which rows a capture re-rendered. Null (a no-op) in production.
+ */
+export const convRenderProbe: { current: ((turnId: string) => void) | null } = { current: null };
 
 export interface ConvListHandle {
   /** Scroll the block holding this turn id to the top; false when it is not loaded. */
@@ -89,15 +112,6 @@ export function gapText(secs: number): string | null {
   const h = Math.round(m / 60);
   if (h < 48) return `${h} h later`;
   return `${Math.round(h / 24)} days later`;
-}
-
-function CopyIcon(): ReactElement {
-  return (
-    <svg className="kb-convview__icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
-      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
-      <path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
-    </svg>
-  );
 }
 
 interface ItemProps {
@@ -176,16 +190,203 @@ function ItemRow({ turn, item, index, kind, states, expanded, onExpand, linkCtx 
   );
 }
 
-function TurnView(props: {
+/** One folded item of a phone fold run. */
+interface RunMember {
+  key: string;
+  item: Item;
+  index: number;
+  kind: ItemKind;
+}
+
+const RUN_NOUN: Record<ItemKind, [string, string]> = {
+  tools: ["tool call", "tool calls"],
+  shell: ["shell command", "shell commands"],
+  mine: ["prompt", "prompts"],
+  claude: ["answer", "answers"],
+  system: ["item", "items"],
+};
+
+/** "6 tool calls" for a run of one kind, "6 items" for a mixed one. */
+export function runLabel(kinds: readonly ItemKind[]): string {
+  const n = kinds.length;
+  const first = kinds[0];
+  if (first === undefined || !kinds.every((k) => k === first)) return plural(n, "item");
+  return `${n} ${RUN_NOUN[first][n === 1 ? 0 : 1]}`;
+}
+
+interface RunProps {
   turn: Turn;
+  members: readonly RunMember[];
+  states: KindStates;
+  linkCtx: LinkCtx;
+  onExpand(key: string): void;
+}
+
+/**
+ * PHUICONV: the phone folds a RUN of consecutive folded items into ONE summary row (Layers, the
+ * count, a chevron) instead of a dashed row each. A tap opens every item of the run. The find's
+ * active hit still shows its own line open: it splits the run around itself.
+ */
+function PhoneRun({ turn, members, states, linkCtx, onExpand }: RunProps): ReactElement {
+  const hl = useContext(ConvHighlightContext);
+  const segments: Array<{ forced: RunMember } | { run: RunMember[] }> = [];
+  for (const m of members) {
+    const hitKey = `${turn.id}:${m.index}`;
+    const forced = hl.activeKey !== null && (hl.activeKey === hitKey || hl.activeKey.startsWith(`${hitKey}:`));
+    const last = segments[segments.length - 1];
+    if (forced) segments.push({ forced: m });
+    else if (last && "run" in last) last.run.push(m);
+    else segments.push({ run: [m] });
+  }
+  return (
+    <>
+      {segments.map((seg) => {
+        if ("forced" in seg) {
+          const m = seg.forced;
+          return (
+            <ItemRow
+              key={m.key}
+              turn={turn}
+              item={m.item}
+              index={m.index}
+              kind={m.kind}
+              states={states}
+              expanded={false}
+              onExpand={() => onExpand(m.key)}
+              linkCtx={linkCtx}
+            />
+          );
+        }
+        const kinds = seg.run.map((m) => m.kind);
+        const label = runLabel(kinds);
+        const only = kinds.every((k) => k === kinds[0]) ? kinds[0] : "mixed";
+        return (
+          <button
+            key={`${seg.run[0].key}:run`}
+            type="button"
+            className="kb-convview__fold kb-convview__fold--run"
+            data-kb-kind={only}
+            data-testid="convview-fold"
+            data-run={seg.run.length}
+            aria-label={`Show ${label}`}
+            title={`Show ${label}`}
+            onMouseDown={keepFocus}
+            onClick={() => {
+              for (const m of seg.run) onExpand(m.key);
+            }}
+          >
+            <Icon.Layers width={16} height={16} aria-hidden="true" focusable={false} />
+            <span className="kb-convview__fold-text">{label}</span>
+            <Icon.ChevDown width={16} height={16} aria-hidden="true" focusable={false} />
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
+interface RowProps {
   states: KindStates;
   linkCtx: LinkCtx;
   expandedKeys: ReadonlySet<string>;
   onExpand(key: string): void;
-}): ReactElement {
+}
+
+/** Whether the two expanded sets agree on every key that belongs to one of these turns. */
+function sameExpandedFor(ids: readonly string[], a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  const mine = (k: string): boolean => ids.some((id) => k.startsWith(`${id}:`));
+  let na = 0;
+  for (const k of a) {
+    if (!mine(k)) continue;
+    na += 1;
+    if (!b.has(k)) return false;
+  }
+  let nb = 0;
+  for (const k of b) if (mine(k)) nb += 1;
+  return na === nb;
+}
+
+const blockTurns = (b: TurnBlock): Turn[] => (b.human ? [b.human, ...b.assistants] : [...b.assistants]);
+
+function sameBlock(a: TurnBlock, b: TurnBlock): boolean {
+  if (a.human !== b.human || a.assistants.length !== b.assistants.length) return false;
+  return a.assistants.every((t, i) => t === b.assistants[i]);
+}
+
+const turnPropsEqual = (p: RowProps & { turn: Turn }, n: RowProps & { turn: Turn }): boolean =>
+  p.turn === n.turn &&
+  p.states === n.states &&
+  p.linkCtx === n.linkCtx &&
+  p.onExpand === n.onExpand &&
+  sameExpandedFor([p.turn.id], p.expandedKeys, n.expandedKeys);
+
+const blockPropsEqual = (p: RowProps & { block: TurnBlock }, n: RowProps & { block: TurnBlock }): boolean =>
+  sameBlock(p.block, n.block) &&
+  p.states === n.states &&
+  p.linkCtx === n.linkCtx &&
+  p.onExpand === n.onExpand &&
+  sameExpandedFor(blockTurns(n.block).map((t) => t.id), p.expandedKeys, n.expandedKeys);
+
+const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): ReactElement {
   const { turn, states, linkCtx, expandedKeys, onExpand } = props;
+  convRenderProbe.current?.(turn.id);
+  const phone = useContext(ConvPhoneContext);
   const human = turn.role === "human";
   const time = timeOf(turn.ts);
+  const rows: ReactElement[] = [];
+  // PHUICONV: on the phone, consecutive folded items collect here and flush as ONE summary row.
+  let run: RunMember[] = [];
+  const flushRun = (): void => {
+    if (run.length === 0) return;
+    rows.push(<PhoneRun key={`${run[0].key}:run`} turn={turn} members={run} states={states} linkCtx={linkCtx} onExpand={onExpand} />);
+    run = [];
+  };
+  turn.items.forEach((item, i) => {
+    if (item.item === "TimeGap") {
+      const g = gapText(item.secs);
+      if (g) {
+        flushRun();
+        rows.push(
+          <div key={`${turn.id}:${i}:gap`} className="kb-convview__gap" data-testid="convview-gap">
+            {g}
+          </div>,
+        );
+      }
+      return;
+    }
+    const faces: ItemKind[] = [];
+    if (item.item === "Decision") {
+      const f = decisionKinds(item);
+      faces.push(f.prompt);
+      if (f.answer) faces.push(f.answer);
+    } else {
+      faces.push(kindOf(turn, item));
+    }
+    for (const kind of faces) {
+      const key = `${turn.id}:${i}:${kind}`;
+      const expanded = expandedKeys.has(key);
+      if (phone && kind !== "system" && !isOpen(kind, states) && !expanded) {
+        run.push({ key, item, index: i, kind });
+        continue;
+      }
+      flushRun();
+      rows.push(
+        <ItemRow
+          key={key}
+          turn={turn}
+          item={item}
+          index={i}
+          kind={kind}
+          states={states}
+          expanded={expanded}
+          onExpand={() => onExpand(key)}
+          linkCtx={linkCtx}
+        />,
+      );
+    }
+  });
+  flushRun();
   return (
     <div
       className={`kb-convview__turn kb-convview__turn--${human ? "human" : "assistant"}`}
@@ -204,7 +405,7 @@ function TurnView(props: {
             onMouseDown={keepFocus}
             onClick={() => copy(promptText(turn))}
           >
-            <CopyIcon />
+            <ConvIcon name="copy" phone={phone} />
           </button>
         ) : (
           <button
@@ -216,55 +417,16 @@ function TurnView(props: {
             onMouseDown={keepFocus}
             onClick={() => copy(answerText(turn))}
           >
-            <CopyIcon />
+            <ConvIcon name="copy" phone={phone} />
           </button>
         )}
       </div>
-      {turn.items.map((item, i) => {
-        if (item.item === "TimeGap") {
-          const g = gapText(item.secs);
-          return g ? (
-            <div key={`${turn.id}:${i}:gap`} className="kb-convview__gap" data-testid="convview-gap">
-              {g}
-            </div>
-          ) : null;
-        }
-        const faces: ItemKind[] = [];
-        if (item.item === "Decision") {
-          const f = decisionKinds(item);
-          faces.push(f.prompt);
-          if (f.answer) faces.push(f.answer);
-        } else {
-          faces.push(kindOf(turn, item));
-        }
-        return faces.map((kind) => {
-          const key = `${turn.id}:${i}:${kind}`;
-          return (
-            <ItemRow
-              key={key}
-              turn={turn}
-              item={item}
-              index={i}
-              kind={kind}
-              states={states}
-              expanded={expandedKeys.has(key)}
-              onExpand={() => onExpand(key)}
-              linkCtx={linkCtx}
-            />
-          );
-        });
-      })}
+      {rows}
     </div>
   );
-}
+}, turnPropsEqual);
 
-function BlockView(props: {
-  block: TurnBlock;
-  states: KindStates;
-  linkCtx: LinkCtx;
-  expandedKeys: ReadonlySet<string>;
-  onExpand(key: string): void;
-}): ReactElement {
+const BlockView = memo(function BlockView(props: RowProps & { block: TurnBlock }): ReactElement {
   const { block, ...rest } = props;
   return (
     <section className="kb-convview__block" data-testid="convview-block" data-block={blockKey(block)}>
@@ -274,11 +436,12 @@ function BlockView(props: {
       ))}
     </section>
   );
-}
+}, blockPropsEqual);
 
 export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewList(props, ref): ReactElement {
   const { blocks, states, linkCtx, place, onPlace, onAtEnd } = props;
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const lastIntent = useRef(Number.NEGATIVE_INFINITY);
   const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const onExpand = useCallback((key: string): void => setExpandedKeys((s) => new Set(s).add(key)), []);
   const windowed = blocks.length > WINDOW_BLOCKS;
@@ -335,6 +498,8 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       jumpTo,
       scrollToEnd,
       scrollByPx: (dy) => {
+        // The strip forwards the operator's wheel here: that is their input on the list.
+        lastIntent.current = Date.now();
         if (scrollerRef.current) scrollerRef.current.scrollTop += dy;
       },
       isAtEnd: atEndNow,
@@ -364,7 +529,12 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const lastKey = keys[keys.length - 1];
   const firstKey = keys[0];
   const prevFirst = useRef<string | undefined>(firstKey);
+  const stickEnd = useRef(false);
   useLayoutEffect(() => {
+    if (prevFirst.current !== undefined && firstKey !== prevFirst.current && stickEnd.current) {
+      // Stays set until loadingOlder settles, so every window of a chained load re-pins to the end.
+      scrollToEnd();
+    }
     if (prevFirst.current !== undefined && firstKey !== prevFirst.current && anchor.current) {
       const a = anchor.current;
       const idx = keys.indexOf(a.key);
@@ -414,12 +584,32 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       }
     }
   }, []);
+  // CVPERF: a scroll that leaves the top within ~1.5 screens asks for the older window (the
+  // same path as the button, so the reading block keeps its place). Only a scroll event
+  // triggers it; mounting alone never does.
+  const liveProps = useRef(props);
+  liveProps.current = props;
+  const loadEarlierRef = useRef<(keepEnd?: boolean) => void>(() => undefined);
+  const autoPending = useRef(false);
+  const settleTimer = useRef<number | null>(null);
+  const noteIntent = useCallback((): void => {
+    lastIntent.current = Date.now();
+  }, []);
   const onScroll = useCallback((): void => {
     if (frame.current === null) frame.current = window.requestAnimationFrame(report);
+    const el = scrollerRef.current;
+    const lp = liveProps.current;
+    if (!el || el.clientHeight <= 0 || autoPending.current || !lp.canLoadOlder || lp.loadingOlder) return;
+    if (Date.now() - lastIntent.current > INTENT_MS) return;
+    if (el.scrollTop <= NEAR_TOP_SCREENS * el.clientHeight) {
+      autoPending.current = true;
+      loadEarlierRef.current(false);
+    }
   }, [report]);
   useEffect(
     () => () => {
       if (frame.current !== null) window.cancelAnimationFrame(frame.current);
+      if (settleTimer.current !== null) window.clearTimeout(settleTimer.current);
     },
     [],
   );
@@ -427,9 +617,12 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     report();
   }, [report, blocks.length]);
 
-  const loadEarlier = (): void => {
+  const loadEarlier = (keepEnd = false): void => {
     const el = scrollerRef.current;
-    if (el) {
+    // An auto-fill of a short list keeps the operator at the newest turn; anything else holds the reading block.
+    stickEnd.current = keepEnd;
+    if (keepEnd) anchor.current = null;
+    if (el && !keepEnd) {
       const top = el.getBoundingClientRect().top;
       for (const node of Array.from(el.querySelectorAll<HTMLElement>("[data-block]"))) {
         const r = node.getBoundingClientRect();
@@ -440,14 +633,53 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       }
     }
     props.onLoadOlder();
+    // A load that settles without ever rendering loadingOlder (an early return) must not latch the auto trigger.
+    if (settleTimer.current !== null) window.clearTimeout(settleTimer.current);
+    settleTimer.current = window.setTimeout(() => {
+      settleTimer.current = null;
+      if (!liveProps.current.loadingOlder) autoPending.current = false;
+    }, SETTLE_MS);
   };
+  loadEarlierRef.current = loadEarlier;
+
+  // The auto-trigger re-arms once the load settled (or the blocks changed).
+  const autoFills = useRef(0);
+  useEffect(() => {
+    if (!props.loadingOlder) {
+      autoPending.current = false;
+      stickEnd.current = false;
+    }
+  }, [props.loadingOlder, blocks.length]);
+
+  // A first window that does not fill about two screens (a sidechain-heavy tail) asks once or
+  // twice for older turns, since a list that cannot scroll never fires a scroll event.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el || !placedRef.current || el.clientHeight <= 0) return;
+    if (!props.canLoadOlder || props.loadingOlder || autoPending.current) return;
+    if (el.scrollHeight >= FILL_SCREENS * el.clientHeight || autoFills.current >= MAX_AUTO_FILLS) return;
+    autoFills.current += 1;
+    autoPending.current = true;
+    loadEarlier(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [blocks.length, props.canLoadOlder, props.loadingOlder]);
 
   const renderBlock = (b: TurnBlock): ReactElement => (
     <BlockView block={b} states={states} linkCtx={linkCtx} expandedKeys={expandedKeys} onExpand={onExpand} />
   );
 
   return (
-    <div className="kb-convview__scroll" ref={scrollerRef} onScroll={onScroll} data-testid="convview-scroll">
+    <div className="kb-convview__scroll" ref={scrollerRef}
+      onScroll={onScroll}
+      onWheel={noteIntent}
+      onTouchStart={noteIntent}
+      onTouchMove={noteIntent}
+      onKeyDown={(e) => {
+        if (SCROLL_KEYS.has(e.key)) noteIntent();
+      }}
+      onPointerDown={noteIntent}
+      data-testid="convview-scroll"
+    >
       {props.presumed ? (
         <div className="kb-convview__presumed" data-testid="convview-presumed">
           <PresumedCaption className="kb-convview__note" />
@@ -461,7 +693,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
             data-testid="convview-load-earlier"
             disabled={props.loadingOlder}
             onMouseDown={keepFocus}
-            onClick={loadEarlier}
+            onClick={() => loadEarlier()}
           >
             {props.loadingOlder ? "Loading..." : "Load earlier"}
           </button>

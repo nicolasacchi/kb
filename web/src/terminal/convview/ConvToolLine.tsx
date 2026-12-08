@@ -5,7 +5,9 @@
 // output keeps its whitespace and scrolls sideways instead of wrapping.
 
 import { useContext, useEffect, useState, type ReactElement, type ReactNode } from "react";
+import { Icon } from "@kb/ui/icons";
 import type { Item } from "../../api/generated/Item";
+import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvDiff } from "./ConvDiff";
 import { ConvHighlightContext, ConvText, keepFocus } from "./ConvText";
 import { looksLikeDiff } from "./convDiff";
@@ -18,6 +20,27 @@ export type ToolStatus = "ok" | "err" | "unk";
 export function toolStatus(item: ToolItem): ToolStatus {
   if (!item.result || item.unpaired) return "unk";
   return item.result.is_error ? "err" : "ok";
+}
+
+/** PHUICONV: the phone's leading glyph by tool name; any other tool keeps the status dot. */
+const TOOL_ICON: Record<string, "File" | "Pen" | "Terminal" | "Search" | "Link"> = {
+  Read: "File",
+  Edit: "Pen",
+  Write: "Pen",
+  MultiEdit: "Pen",
+  NotebookEdit: "Pen",
+  Bash: "Terminal",
+  Grep: "Search",
+  Glob: "Search",
+  WebFetch: "Link",
+  WebSearch: "Link",
+};
+
+/** "1.2 KB" style size of a raw result, for the phone's Output badge. */
+export function sizeBadge(chars: number): string {
+  if (chars < 1000) return `${chars} chars`;
+  if (chars < 1_000_000) return `${(chars / 1000).toFixed(chars < 10_000 ? 1 : 0)}k chars`;
+  return `${(chars / 1_000_000).toFixed(1)}M chars`;
 }
 
 const STATUS_LABEL: Record<ToolStatus, string> = { ok: "succeeded", err: "failed", unk: "no result yet" };
@@ -74,6 +97,7 @@ const DIFF_AUTO_OPEN_CHARS = 20_000;
 
 export function RawResult({ raw, hitKey, isError }: { raw: string; hitKey: string; isError: boolean }): ReactElement {
   const hl = useContext(ConvHighlightContext);
+  const phone = useContext(ConvPhoneContext);
   const rawActive = hl.activeKey === `${hitKey}:raw`;
   const isDiff = raw.length <= DIFF_AUTO_OPEN_CHARS && looksLikeDiff(raw);
   const [open, setOpen] = useState(isDiff);
@@ -102,13 +126,19 @@ export function RawResult({ raw, hitKey, isError }: { raw: string; hitKey: strin
         className="kb-convview__disc"
         data-testid="convview-show-full"
         aria-expanded={open}
+        {...(phone ? { "aria-label": `${open ? "Hide" : "Show"} full result, ${sizeBadge(raw.length)}` } : {})}
         onMouseDown={keepFocus}
         onClick={() => setOpen((o) => !o)}
       >
-        <svg className="kb-convview__disc-chev" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
-          <path d="M6 3.5L10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <span className="kb-convview__disc-label">{open ? "Hide full result" : "Show full result"}</span>
+        <ConvIcon name="chevron" phone={phone} />
+        {phone ? (
+          <>
+            <span className="kb-convview__disc-label">Output</span>
+            <span className="kb-convview__disc-badge">{sizeBadge(raw.length)}</span>
+          </>
+        ) : (
+          <span className="kb-convview__disc-label">{open ? "Hide full result" : "Show full result"}</span>
+        )}
       </button>
       {capped ? (
         <>
@@ -124,11 +154,20 @@ export function RawResult({ raw, hitKey, isError }: { raw: string; hitKey: strin
 
 export function ConvToolLine({ item, ctx, hitKey }: { item: ToolItem; ctx: LinkCtx; hitKey: string }): ReactElement {
   const status = toolStatus(item);
+  const phone = useContext(ConvPhoneContext);
+  const glyph = phone ? TOOL_ICON[item.name] : undefined;
+  const GlyphIcon = glyph ? Icon[glyph] : null;
   // One unit: the line, its `└ summary` and the disclosure with its panel indented beneath.
   return (
     <div className="kb-cvtool-unit" data-testid="convview-toolunit">
       <span className={`kb-cvtool kb-cvtool--${status}`} data-status={status} data-testid="convview-toolline">
-        <span className="kb-cvtool__dot" role="img" aria-label={STATUS_LABEL[status]} />
+        {GlyphIcon ? (
+          <span className="kb-cvtool__dot kb-cvtool__dot--icon" role="img" aria-label={STATUS_LABEL[status]}>
+            <GlyphIcon width={14} height={14} aria-hidden="true" focusable={false} />
+          </span>
+        ) : (
+          <span className="kb-cvtool__dot" role="img" aria-label={STATUS_LABEL[status]} />
+        )}
         <span className="kb-cvtool__name">{item.name}</span>
         {item.headline ? (
           <span className="kb-cvtool__args">
