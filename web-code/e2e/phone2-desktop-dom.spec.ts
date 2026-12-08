@@ -17,7 +17,8 @@ import { createReview } from "./phone2-probe";
 // nodes, `style`, `src`/`href`/`srcset`, every other attribute value, scripts, styles, links, meta,
 // templates, svg and canvas contents, anything inside an iframe, the focus class token `is-focused` (where
 // focus lands is timing), the lazily arriving breadcrumb symbol trail, and the children of the entity
-// card's co-change partner list (`.kbc-entity__partners`). Every run prints the normalised markup as
+// card's co-change partner list (`.kbc-entity__partners`) and of the branch rows (`.kbc-bviews__rows`, whose
+// chips follow the reviews earlier specs created). Every run prints the normalised markup as
 // `PHUI2-DOM-NORM-LINE` lines, so two runs can be diffed from their logs. A run of identical sibling subtrees
 // collapses to one, so the hash does not depend on how much data earlier specs left behind.
 // Each route loads twice in one test and the two hashes must agree before the compare, which catches a
@@ -116,7 +117,7 @@ async function normalised(page: Page): Promise<string> {
       }
       const open = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}>`;
       // The co-change partners list fills from a lazy lookup that may land after the settle window.
-      if (OPAQUE.has(tag) || (el.className && String(el.className).split(" ").includes("kbc-entity__partners"))) return `${open}</${tag}>`;
+      if (OPAQUE.has(tag) || el.matches(".kbc-bviews__rows") || (el.className && String(el.className).split(" ").includes("kbc-entity__partners"))) return `${open}</${tag}>`;
       const kids: string[] = [];
       for (const c of el.children) {
         if (skipEl(c)) continue;
