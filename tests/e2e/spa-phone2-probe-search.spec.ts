@@ -6,6 +6,7 @@ import { SIZES, answer, attachAggregate, boxOf, probeSurface, type Region } from
 // first result at 390. Measurement only.
 
 test.use({ hasTouch: true, isMobile: true, viewport: SIZES[0] });
+test.setTimeout(240_000); // many sizes x states per test; a slow seed must not cut a probe short
 
 const REGIONS: Record<string, Region> = {
   spine: { sel: ".kb-head" },
@@ -24,7 +25,7 @@ test("search: results page with the keyboard", async ({ page }, info) => {
   await probeSurface(page, info, {
     surface: "search",
     open: async (p) => {
-      await p.goto(`${BASE}/search?q=kitchen&kb=canon`);
+      await p.goto(`${BASE}/search?kb=canon&caps=code`);
       await p.locator(".kb-search-card").first().waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
     },
     regions: REGIONS,

@@ -115,14 +115,15 @@ async function seedSession(request: APIRequestContext, sid: string, o: { prompt:
   return j?.id ?? null;
 }
 
-/** Poll /api/sessions until `sid` is listed (capture indexing is asynchronous). */
-async function waitForSession(request: APIRequestContext, sid: string): Promise<boolean> {
+/** Poll /api/sessions until `sid` is listed with `children` subagent children (capture indexing is
+ * asynchronous, and the list collapses a child under its root, so the CHILD is never listed itself). */
+async function waitForSession(request: APIRequestContext, sid: string, children: number): Promise<boolean> {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
     const r = await request.get(`${BASE}/api/sessions`);
     if (r.ok()) {
-      const b = (await r.json()) as { sessions?: { session_id: string }[] };
-      if (b.sessions?.some((s) => s.session_id === sid)) return true;
+      const b = (await r.json()) as { sessions?: { session_id: string; child_count?: number }[] };
+      if (b.sessions?.some((s) => s.session_id === sid && (s.child_count ?? 0) >= children)) return true;
     }
     await new Promise((res) => setTimeout(res, 250));
   }
@@ -167,7 +168,7 @@ export async function seedPhone2(request: APIRequestContext): Promise<Phone2Seed
     const child = `phone2-child-${tag}`;
     const a = await seedSession(request, parent, { prompt: "phone2 parent session", closing: "Parent done." });
     const b = await seedSession(request, child, { prompt: "phone2 subagent session", closing: "Child done.", parent });
-    if (a && b && (await waitForSession(request, child))) {
+    if (a && b && (await waitForSession(request, parent, 1))) {
       seed.session = { parent, child, artifactIds: [a, b] };
     } else {
       seed.missing.push("subagent session");

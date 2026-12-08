@@ -70,8 +70,11 @@ const ROUTES: Route[] = [
     path: () => `/r/${REPO_NAME}`,
     ready: ".kbc-topbar",
     act: async (p) => {
-      await p.locator(".kbc-topbar__search").first().click();
-      await p.locator(".kbc-omnibox").waitFor({ state: "visible" });
+      // The click can land before the omnibox listener is mounted: retry until the dialog shows.
+      await expect(async () => {
+        await p.locator(".kbc-topbar__search").first().click();
+        await p.locator(".kbc-omnibox").waitFor({ state: "visible", timeout: 2_000 });
+      }).toPass({ timeout: 15_000 });
     },
   },
 ];
@@ -124,7 +127,16 @@ async function load(page: Page, path: string, r: Route): Promise<string> {
   await page.locator(r.ready).first().waitFor({ state: "visible", timeout: 20_000 });
   if (r.act) await r.act(page);
   await page.waitForTimeout(1200);
-  return normalised(page);
+  // Settle: late async decorations (gutters, highlight spans, counts) must not leak into the hash, so
+  // wait until two reads 400 ms apart agree (bounded; a render that never settles fails the two-load check).
+  let prev = await normalised(page);
+  for (let i = 0; i < 12; i++) {
+    await page.waitForTimeout(400);
+    const cur = await normalised(page);
+    if (cur === prev) return cur;
+    prev = cur;
+  }
+  return prev;
 }
 
 for (const r of ROUTES) {
@@ -136,6 +148,14 @@ for (const r of ROUTES) {
     const sha = (s: string) => createHash("sha256").update(s).digest("hex");
     if (a !== b) await info.attach(`${r.slug}.first.txt`, { body: a, contentType: "text/plain" });
     if (a !== b) await info.attach(`${r.slug}.second.txt`, { body: b, contentType: "text/plain" });
+    if (a !== b) {
+      // Say WHERE the two loads differ, in the log: the first differing tag and a little context.
+      const ta = a.split(/(?=<)/);
+      const tb = b.split(/(?=<)/);
+      let i = 0;
+      while (i < ta.length && ta[i] === tb[i]) i++;
+      console.log(`PHUI2-DOM-DIFF ${r.slug} at tag ${i}: first=${JSON.stringify(ta.slice(Math.max(0, i - 2), i + 3).join("")).slice(0, 400)} second=${JSON.stringify(tb.slice(Math.max(0, i - 2), i + 3).join("")).slice(0, 400)}`);
+    }
     expect(sha(a), `${r.slug}: two loads of the same route disagree (a nondeterministic render)`).toBe(sha(b));
 
     const line = `${sha(a)}  ${Buffer.byteLength(a)}\n`;

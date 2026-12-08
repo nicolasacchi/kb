@@ -8,6 +8,7 @@ import { cleanupPhone2, seedPhone2, type Phone2Seed } from "./fixtures/phone2-fi
 // seeded slate with several post kinds; a part that cannot be seeded gives null rows. Measurement only.
 
 test.use({ hasTouch: true, isMobile: true, viewport: SIZES[0] });
+test.setTimeout(240_000); // many sizes x states per test; a slow seed must not cut a probe short
 
 let seed: Phone2Seed | null = null;
 test.beforeAll(async ({ playwright }) => {

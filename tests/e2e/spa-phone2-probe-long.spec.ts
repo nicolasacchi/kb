@@ -9,6 +9,7 @@ import { SIZES, answer, attachAggregate, cornerSamples, cornerSummary, noHorizon
 // Measurement only.
 
 test.use({ hasTouch: true, isMobile: true, viewport: SIZES[0] });
+test.setTimeout(240_000); // many sizes x states per test; a slow seed must not cut a probe short
 
 const TABS = ["overview", "live", "slo", "errors", "quarantine", "excluded", "shares", "config", "users", "admin", "pipeline", "traffic", "preferences", "census", "terminal-commands", "terminal"];
 
