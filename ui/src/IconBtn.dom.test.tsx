@@ -4,6 +4,7 @@
 
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IconBtn } from "./IconBtn";
 import { resetLongPressHintForTests } from "./useLongPressLabel";
@@ -102,5 +103,22 @@ describe("ui IconBtn", () => {
     act(() => el.querySelector("button")!.click());
     expect(onPointerDown).toHaveBeenCalledTimes(1);
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ui IconBtn default markup is frozen (DK-U0a)", () => {
+  it("renders exactly today's string for the default props", () => {
+    expect(renderToString(<IconBtn label="Filter" icon={<i />} />)).toBe(
+      '<button type="button" aria-label="Filter" title="Filter"><i></i></button>',
+    );
+    expect(renderToString(<IconBtn label="Filter" icon={<i />} testId="f" />)).toBe(
+      '<button type="button" aria-label="Filter" title="Filter" data-testid="f"><i></i></button>',
+    );
+    expect(renderToString(<IconBtn label="Sort" titleText="Sort (s)" icon={<i />} aria-pressed={true} />)).toBe(
+      '<button type="button" aria-label="Sort" title="Sort (s)" aria-pressed="true"><i></i></button>',
+    );
+    expect(renderToString(<IconBtn label="Go" icon={<i />} className="kb-viewbar__btn" disabled />)).toBe(
+      '<button type="button" aria-label="Go" title="Go" class="kb-viewbar__btn" disabled=""><i></i></button>',
+    );
   });
 });
