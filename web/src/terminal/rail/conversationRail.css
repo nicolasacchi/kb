@@ -425,3 +425,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* PHUIPOL1: the phone Bookmarks tab draws its count from data-count so the tab has no text content and
+   the long-press label can attach (an element with text is refused). */
+.kb-convrail__bmcount[data-count]::after {
+  content: attr(data-count);
+}

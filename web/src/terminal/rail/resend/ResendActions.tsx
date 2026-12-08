@@ -7,8 +7,9 @@
 // with a leading Send glyph) and a More button; Paste excerpt and Save to queue (and whatever the row
 // hands in as `moreExtra`) live behind it. The guards, the gate and the outcome notes are the same.
 
-import { useState, type ReactElement, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Icon } from "@kb/ui/icons";
+import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
 import type { ConvRow } from "../../../api/generated/ConvRow";
 import { previewMayBeCut, type ResendApi } from "./useResend";
 import "./resend.css";
@@ -17,6 +18,34 @@ export function ResendActions({ row, resend, moreExtra }: { row: ConvRow; resend
   const { state, busy, project, phone, note } = resend;
   const [moreOpen, setMoreOpen] = useState(false);
   const off = busy || !state.ok;
+  const lp = useLongPressLabel();
+  const moreRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLSpanElement | null>(null);
+  // PHUIPOL1: while the menu is open, Escape and a press outside it close it. Escape is taken in the
+  // capture phase so it does not also close the sheet; focus returns to the trigger only when it was in the
+  // menu (a keyboard user), never after a touch (focus() would drop the soft keyboard).
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      const a = document.activeElement;
+      const had = a !== null && (a === moreRef.current || (menuRef.current?.contains(a) ?? false));
+      setMoreOpen(false);
+      if (had) moreRef.current?.focus();
+    };
+    const onDown = (e: PointerEvent): void => {
+      const t = e.target;
+      if (t instanceof Node && (moreRef.current?.contains(t) || menuRef.current?.contains(t))) return;
+      setMoreOpen(false);
+    };
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("pointerdown", onDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("pointerdown", onDown, true);
+    };
+  }, [moreOpen]);
   // The row shows a capped preview; the paste is the whole prompt, so say so when they can differ.
   const full = previewMayBeCut(row);
   const noFocus = phone
@@ -55,16 +84,31 @@ export function ResendActions({ row, resend, moreExtra }: { row: ConvRow; resend
             type="button"
             className="kb-convrail__btn kb-convrail__iconbtn"
             data-testid="conv-more"
+            ref={moreRef}
             aria-expanded={moreOpen}
             aria-label={`More actions for turn ${row.n}`}
             title="More actions"
             onClick={() => setMoreOpen((o) => !o)}
             {...noFocus}
+            {...lp.bind}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              lp.bind.onPointerDown(e);
+            }}
           >
             <Icon.More width={16} height={16} aria-hidden="true" focusable={false} />
           </button>
           {moreOpen ? (
-            <span className="kb-convrail__more" role="group" aria-label={`More actions for turn ${row.n}`} data-testid="conv-more-menu">
+            <span
+              className="kb-convrail__more"
+              role="group"
+              aria-label={`More actions for turn ${row.n}`}
+              data-testid="conv-more-menu"
+              ref={menuRef}
+              onClickCapture={(e) => {
+                if (e.target instanceof Element && e.target.closest("button")) setMoreOpen(false);
+              }}
+            >
               {row.answer !== null ? (
                 <button
                   type="button"
@@ -98,6 +142,7 @@ export function ResendActions({ row, resend, moreExtra }: { row: ConvRow; resend
               {moreExtra}
             </span>
           ) : null}
+          <LongPressLabelView label={lp.label} />
         </span>
         {noteLine}
       </>

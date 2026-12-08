@@ -5,7 +5,7 @@
 // ones (the resend object is the real shape; only the network and the terminal are absent).
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type { ConvRow } from "../../api/generated/ConvRow";
 
 const h = vi.hoisted(() => ({ phone: false }));
@@ -72,6 +72,8 @@ function filters(onFilter = vi.fn()) {
   );
 }
 
+const row = mkRow(1, 3);
+
 afterEach(() => {
   cleanup();
   h.phone = false;
@@ -126,9 +128,52 @@ describe("the filter tabs", () => {
   });
 });
 
-describe("the turn card", () => {
-  const row = mkRow(1, 3);
+describe("long-press labels (PHUIPOL1)", () => {
+  const press = (el: HTMLElement) => {
+    const ev = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+    Object.defineProperty(ev, "pointerType", { value: "touch" });
+    act(() => void el.dispatchEvent(ev));
+    act(() => void vi.advanceTimersByTime(500));
+  };
+  afterEach(() => vi.useRealTimers());
 
+  it("the phone Bookmarks tab has no text content, so a long press names it with its count", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    h.phone = true;
+    const r = render(
+      <ConvFilterRow
+        filters={["all", "bookmarks"]}
+        filter="all"
+        onFilter={vi.fn()}
+        bookmarkCount={3}
+        noted={false}
+        mine={false}
+        onMine={vi.fn()}
+        searchOpen={false}
+        onSearchToggle={vi.fn()}
+      />,
+    );
+    const tab = r.getByTestId("conv-filter-bookmarks");
+    expect(tab.textContent).toBe("");
+    expect(tab.querySelector(".kb-convrail__bmcount")?.getAttribute("data-count")).toBe("3");
+    press(tab);
+    expect(r.container.querySelector(".kb-longlabel")?.textContent).toBe("Bookmarks (3)");
+  });
+
+  it("the desktop Bookmarks tab keeps the digit as text", () => {
+    const r = filters();
+    expect(r.getByTestId("conv-filter-bookmarks").textContent).toBe("4");
+  });
+
+  it("the phone More button shows its name on a long press", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { getByTestId, container } = card(true, row);
+    press(getByTestId("conv-more"));
+    expect(container.querySelector(".kb-longlabel")?.textContent).toBe(`More actions for turn ${row.n}`);
+  });
+});
+
+describe("the turn card", () => {
   it("shows open, copy, star and a text Paste prompt with a Send glyph, then More, all in one actions row", () => {
     const { getByTestId, container } = card(true, row);
     const actions = getByTestId("conv-actions");
@@ -153,7 +198,7 @@ describe("the turn card", () => {
 
   it("More holds Paste excerpt, Save to queue (with a Plus), Copy answer and Note", () => {
     const resend = resendApi(true);
-    const { getByTestId } = card(true, row, resend);
+    const { getByTestId, queryByTestId } = card(true, row, resend);
     const more = getByTestId("conv-more");
     expect(more.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(more);
@@ -164,13 +209,16 @@ describe("the turn card", () => {
     expect(getByTestId("conv-save-queue").textContent).toBe("Save to queue");
     expect(getByTestId("conv-save-queue").querySelector("svg")).not.toBeNull();
     // The existing handlers are the ones that run.
+    // Each action closes the menu, so it is reopened between clicks.
     fireEvent.click(getByTestId("conv-paste-excerpt"));
+    expect(queryByTestId("conv-more-menu")).toBeNull();
+    fireEvent.click(getByTestId("conv-more"));
     fireEvent.click(getByTestId("conv-save-queue"));
+    expect(queryByTestId("conv-more-menu")).toBeNull();
     fireEvent.click(getByTestId("conv-paste-prompt"));
     expect(resend.pasteExcerpt).toHaveBeenCalledWith(row);
     expect(resend.saveToQueue).toHaveBeenCalledWith(row);
     expect(resend.pastePrompt).toHaveBeenCalledWith(row);
-    fireEvent.click(getByTestId("conv-more"));
     expect(getByTestId("conv-more").getAttribute("aria-expanded")).toBe("false");
   });
 

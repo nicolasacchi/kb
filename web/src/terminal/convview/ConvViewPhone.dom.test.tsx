@@ -72,7 +72,8 @@ function session(): Turn[] {
 
 function mount(over: { phone?: boolean; height?: number } = {}) {
   const gen = `${Math.floor(Date.now() / 1000) - 300}-16`;
-  stubView(makeServer(session(), gen));
+  const srv = makeServer(session(), gen);
+  stubView(srv);
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const r = render(
     <QueryClientProvider client={qc}>
@@ -94,7 +95,7 @@ function mount(over: { phone?: boolean; height?: number } = {}) {
       />
     </QueryClientProvider>,
   );
-  return r;
+  return Object.assign(r, { srv, qc });
 }
 
 const loaded = async (r: ReturnType<typeof mount>): Promise<void> => {
@@ -251,6 +252,36 @@ describe("the working banner, the tail row and Latest", () => {
     expect(r.queryByTestId("convview-latest")).toBeNull();
   });
 
+  it("the Latest count follows new turns arriving, without a new reading place", async () => {
+    const r = mount();
+    await loaded(r);
+    act(() => ctl.atEnd(false));
+    act(() => ctl.place({ turnId: "t-000000000008", offset: 0 }));
+    expect(r.getByTestId("convview-latest").getAttribute("aria-label")).toBe("Latest, 3 newer");
+    // Two more exchanges land on the server and the turns query refetches.
+    for (const i of [8, 9]) {
+      r.srv.turns.push(mkTurn(2 * i, { items: [{ item: "Prose", text: `prompt ${i}` }] }));
+      r.srv.turns.push(mkTurn(2 * i + 1, { role: "assistant", items: [{ item: "Prose", text: `answer ${i}` }] }));
+    }
+    r.srv.gen = `${Math.floor(Date.now() / 1000) - 10}-20`;
+    await act(async () => {
+      await r.qc.invalidateQueries({ queryKey: ["sessions", "conversation"] });
+    });
+    await waitFor(() => expect(r.getByTestId("convview-latest").getAttribute("aria-label")).toBe("Latest, 5 newer"));
+    expect(r.getByTestId("convview-latest").querySelector(".kb-convview__latest-count")?.getAttribute("data-count")).toBe("5");
+  });
+
+  it("a reading place whose turn is gone shows no count", async () => {
+    const r = mount();
+    await loaded(r);
+    act(() => ctl.atEnd(false));
+    act(() => ctl.place({ turnId: "t-000000000008", offset: 0 }));
+    expect(r.getByTestId("convview-latest").querySelector(".kb-convview__latest-count")).not.toBeNull();
+    act(() => ctl.place({ turnId: "t-gone", offset: 0 }));
+    expect(r.getByTestId("convview-latest").getAttribute("aria-label")).toBe("Latest");
+    expect(r.getByTestId("convview-latest").querySelector(".kb-convview__latest-count")).toBeNull();
+  });
+
   it("Latest is hidden in compact mode even when the list is away from its end", async () => {
     const r = mount({ height: CONV_COMPACT_BELOW_PX - 1 });
     await loaded(r);
@@ -271,6 +302,28 @@ describe("the phone footer", () => {
     expect(footer.querySelector(".kb-convview__hintcap")).toBeNull();
     for (const a of ["title", "aria-label"]) expect(footer.getAttribute(a), a).toContain("Live capture may be off");
     expect(footer.getAttribute("title")).toContain("As of last capture");
+  });
+
+  it("the long hint is reachable by a long press on an icon-only Info button", async () => {
+    const r = mount();
+    await loaded(r);
+    const footer = r.getByTestId("convview-footer");
+    const info = r.getByTestId("convview-footer-info");
+    expect(info.tagName).toBe("BUTTON");
+    expect(info.textContent).toBe("");
+    expect(info.querySelector("svg")).not.toBeNull();
+    expect(footer.contains(info)).toBe(true);
+    const hint = info.getAttribute("aria-label") ?? "";
+    expect(hint).toContain("Live capture may be off");
+    expect(hint).toBe(footer.getAttribute("aria-label"));
+    // The visible words still say the view is as of the last capture.
+    expect(footer.querySelector(".kb-convview__foottext")?.textContent).toMatch(/^As of last capture/);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const ev = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+    Object.defineProperty(ev, "pointerType", { value: "touch" });
+    act(() => void info.dispatchEvent(ev));
+    act(() => void vi.advanceTimersByTime(500));
+    expect(r.container.querySelector(".kb-longlabel")?.textContent).toBe(hint);
   });
 
   it("a working session shows the working mark and the progress line; blocked shows a warning mark", async () => {
@@ -325,5 +378,6 @@ describe("the desktop view is as it was", () => {
     await waitFor(() => expect(idle.getByTestId("convview-kind-tools").textContent).toContain("130"));
     expect(idle.getByTestId("convview-footer").querySelector(".kb-convview__hintcap")?.textContent).toContain("Live capture may be off");
     expect(idle.getByTestId("convview-hint").textContent).toBe("keep scrolling to return to live");
+    expect(idle.queryByTestId("convview-footer-info")).toBeNull();
   });
 });

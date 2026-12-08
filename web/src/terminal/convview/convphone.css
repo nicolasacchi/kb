@@ -458,3 +458,30 @@
   -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
   mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
 }
+
+/* PHUIPOL1: the footer's long hint is reachable by a long press on this icon-only control. The glyph is
+   14 px; the 44 px hit area is a pseudo-element so the footer stays one line (--kbcv-footer-h). */
+.kb-convview[data-phone] .kb-convview__footinfo {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: default;
+}
+
+.kb-convview[data-phone] .kb-convview__footinfo::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  transform: translate(-50%, -50%);
+}
