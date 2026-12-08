@@ -2348,6 +2348,11 @@ select:focus-visible,
   /* Width, centring and top padding come from `.kb-page` (D2: the capped
    * column used to be flush-left inside `.view`). */
 }
+@media (min-width: 1600px) {
+  .settings.kb-page {
+    max-width: 80rem;
+  }
+}
 .settings__header {
   display: flex;
   flex-direction: column;
@@ -3103,13 +3108,13 @@ select:focus-visible,
   align-items: center;
   gap: var(--pad-3);
 }
-.settings__group {
+.settings__fieldset {
   border: 0;
   margin: 0;
   padding: 0;
   min-width: 0;
 }
-.settings__group > legend {
+.settings__fieldset > legend {
   float: left;
   padding: 0;
 }
