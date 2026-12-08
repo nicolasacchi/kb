@@ -507,6 +507,13 @@ test.describe("BANSI — theme-derived ANSI palette", () => {
   test("the xterm theme carries a token-derived ANSI 16 and follows a theme switch", async ({ page }) => {
     await installFakeTerminal(page, { total: 50, seedLines: 50 });
     await openTerminal(page);
+    // `[data-kb-term]` is visible as soon as the panel mounts; `__kbTerm` is assigned by a later
+    // effect, once the lazily imported xterm chunk has created the terminal. Wait for that seam.
+    await page.waitForFunction(
+      () => !!(document.querySelector("[data-kb-term]") as unknown as { __kbTerm?: unknown } | null)?.__kbTerm,
+      undefined,
+      { timeout: 15_000 },
+    );
     type Snap = { mcr: unknown; theme: Record<string, string> };
     const snap = (): Promise<Snap> =>
       page.evaluate(() => {
