@@ -74,9 +74,10 @@ async function openPhone(page: Page, harness: string): Promise<Stats> {
 }
 
 async function openCommands(page: Page): Promise<void> {
-  await tapCentre(page, MORE);
+  // Locator taps wait for the slide-in of the More panel to settle before they press.
+  await page.locator(MORE).tap();
   await expect(page.locator(COMMANDS_ROW)).toBeVisible();
-  await tapCentre(page, COMMANDS_ROW);
+  await page.locator(COMMANDS_ROW).tap();
 }
 
 async function tapCentre(page: Page, sel: string): Promise<void> {

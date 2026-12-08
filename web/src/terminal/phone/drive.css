@@ -443,6 +443,14 @@
   body:has(.kb-drive__long) .pill-container {
     display: none;
   }
+
+  /* PHUI-TERM: Enter and Send are pinned to the bottom-right corner now, which is where the status pill sits.
+   * While a phone terminal panel is open the pill moves to the top-right, just under the title bar, so it
+   * never covers a key (it stays visible: it is ambient news, not something to hide). */
+  body:has([data-kb-term-root]) .pill-container {
+    top: calc(var(--pad-3) * 4);
+    bottom: auto;
+  }
 }
 
 /* PHONEMIN - the landscape-only Fit control; the BPHONE landscape block (last) shows it. */

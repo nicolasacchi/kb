@@ -1162,19 +1162,24 @@ test.describe("POLISH2 landscape phone dock @phone", () => {
     expect(await share()).toBeGreaterThanOrEqual(0.5);
   });
 
-  test("POLISH2 negative control: portrait 412x839 keeps the replies row above the textarea and Send below it", async ({ page }) => {
+  test("POLISH2 negative control: portrait 412x839 keeps the replies row above the key bar and the composer on ONE line (attach, field, Send)", async ({ page }) => {
     await openAt(page, { width: 412, height: 839 });
     await expect(page.locator(VP)).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-testid="kb-drive-input"]')).toBeVisible();
-    const key = await box(page, '[data-testid="kb-drive-key-Enter"]');
+    const keys = await box(page, '[data-testid="kb-drive-keybar"]');
     const reply = await box(page, '[data-testid="kb-drive-reply-0"]');
+    const attach = await box(page, '[data-testid="kb-drive-attach"]');
     const input = await box(page, '[data-testid="kb-drive-input"]');
     const send = await box(page, '[data-testid="kb-drive-send"]');
-    expect(reply.y).toBeGreaterThan(key.y + key.height - 1);
-    expect(input.y).toBeGreaterThan(reply.y + reply.height - 1);
-    expect(send.y).toBeGreaterThan(input.y + input.height - 1);
-    // Two lines of text, as on main (rows=2).
-    expect(input.height).toBeGreaterThan(50);
+    // PHUI-TERM: top to bottom the replies, the key bar, then the one-line composer.
+    expect(keys.y).toBeGreaterThan(reply.y + reply.height - 1);
+    expect(input.y).toBeGreaterThan(keys.y + keys.height - 1);
+    expect(Math.abs(send.y + send.height / 2 - (input.y + input.height / 2))).toBeLessThanOrEqual(2);
+    expect(Math.abs(attach.y + attach.height / 2 - (input.y + input.height / 2))).toBeLessThanOrEqual(2);
+    expect(attach.x + attach.width).toBeLessThanOrEqual(input.x + 1);
+    expect(send.x).toBeGreaterThanOrEqual(input.x + input.width - 1);
+    // One line of text to start (44 px), as the paper says.
+    expect(input.height).toBeLessThanOrEqual(60);
   });
 });
 
@@ -1576,11 +1581,11 @@ test.describe("CMDSHEET phone commands @phone", () => {
     const before = await page.locator(WATCH).boundingBox();
 
     // More with the soft keyboard up: the proxy keeps focus and nothing resizes (the panel is an overlay).
-    await tapCentre(page, '[data-testid="kb-term-phone-more"]');
+    await page.locator('[data-testid="kb-term-phone-more"]').tap();
     await expect(page.locator('[data-testid="kb-term-more-sheet"]')).toBeVisible();
     expect(await focusedIsProxy(page)).toBe(true);
     expect(await page.locator(WATCH).boundingBox()).toEqual(before);
-    await tapCentre(page, '[data-testid="kb-term-more-commands"]');
+    await page.locator('[data-testid="kb-term-more-commands"]').tap();
     await expect(page.locator('[data-testid="kb-drive-cmdsheet"]')).toBeVisible();
     expect(await focusedIsProxy(page)).toBe(true);
     // An overlay: the Watch pane did not move or resize.

@@ -93,8 +93,12 @@
 }
 
 /* The grid is the session grid, wider than the phone: pan it. */
+/* PHUI-TERM: the slim chrome leaves the pane taller than the 120x40 grid on a tall phone. The wrap grows to fill
+ * that room (never shrinks below the grid) and the viewport stretches with it, grid at the bottom, so a tap or a
+ * drag on the empty band above the grid still reaches the scroller (it binds to the viewport element). */
 .kb-term-phone__wrap {
-  flex: none;
+  flex: 1 0 auto;
+  display: flex;
   overflow-x: scroll;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -113,7 +117,10 @@
 }
 
 [data-kb-term-viewport] {
-  display: inline-block;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: flex-end;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;

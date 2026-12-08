@@ -242,6 +242,17 @@ describe("PHONEMIN2 stylesheet contract", () => {
     expect(rule(drive, ".kb-drive__long")).toContain("var(--kb-term-vvh");
   });
 
+  it("the status pill leaves the bottom-right corner (Enter and Send live there) while a phone panel is open", () => {
+    const at = drive.indexOf("body:has([data-kb-term-root]) .pill-container");
+    expect(at).toBeGreaterThan(0);
+    const body = drive.slice(at, drive.indexOf("}", at));
+    expect(body).toContain("top: calc(var(--pad-3) * 4)");
+    expect(body).toContain("bottom: auto");
+    // Still the phone-only media block, and the Long-sheet hide rule stays the first rule in it.
+    const open = drive.lastIndexOf("@media", at);
+    expect(drive.slice(open, at)).toMatch(/^@media \(max-width: 860px\), \(pointer: coarse\) \{\s*body:has\(\.kb-drive__long\) \.pill-container \{\s*display: none;\s*\}\s*$/);
+  });
+
   it("the Read Find button keeps a 44 px target above terminal.css's coarse 40 px rule", () => {
     expect(rule(FILES.phone, ".kb-term-read__bar .kb-term-read__findbtn")).toContain("min-height: var(--touch-min)");
   });
@@ -331,6 +342,16 @@ describe("PHUI-TERM stylesheet contract", () => {
     const t = rule(FILES.drive, '.kb-drive__keybar .kb-drive__direct-toggle[aria-pressed="true"]');
     expect(t).toContain("color-mix");
     expect(t).toContain("box-shadow");
+  });
+
+  it("the pane's empty band above a short grid still belongs to the viewport (taps and drags reach the scroller)", () => {
+    const wrap = rule(FILES.phone, ".kb-term-phone__wrap");
+    expect(wrap).toContain("flex: 1 0 auto");
+    expect(wrap).toContain("display: flex");
+    const vp = rule(FILES.phone, "[data-kb-term-viewport]");
+    expect(vp).toContain("display: flex");
+    expect(vp).toContain("justify-content: flex-end");
+    expect(vp).toContain("flex: none");
   });
 
   it("an empty replies or guard slot takes no room", () => {

@@ -75,8 +75,10 @@ for (const size of SIZES) {
             if (cs.visibility === "hidden" || cs.display === "none") continue;
             const r = el.getBoundingClientRect();
             if (r.width < 8 || r.height < 8) continue;
-            // A key scrolled out of the visible part of the key row is not under the finger.
+            // A key scrolled out of the visible part of the key row is not under the finger; neither is a quick
+            // reply that scrolled past the screen's edge.
             if (sr && scroller!.contains(el) && (r.left < sr.left - 0.5 || r.right > sr.right + 0.5)) continue;
+            if (r.right > window.innerWidth + 0.5 || r.left < -0.5) continue;
             // Hit testing follows the border radius: sample inside the corner arcs (a pill's is half its height).
             const inset = Math.max(2, Math.min(r.width, r.height) * 0.3);
             const pts: Array<[number, number]> = [
