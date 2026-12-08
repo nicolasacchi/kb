@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Sheet, type SheetProps } from "./Sheet";
+import { Sheet, toPx, type SheetProps } from "./Sheet";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -303,5 +303,84 @@ describe("Sheet non-sheet and closed markup is frozen (PH2-0A)", () => {
 
   it("a closed sheet renders nothing", () => {
     expect(renderToString(createElement(Sheet, { ...baseProps, open: false }))).toBe("");
+  });
+});
+
+describe("Sheet options (PH2-0A)", () => {
+  it("the new options at their defaults leave the markup byte-identical", () => {
+    const a = renderToString(createElement(Sheet, baseProps));
+    const b = renderToString(createElement(Sheet, { ...baseProps, initialFocus: "panel", noWrapper: false }));
+    expect(b).toBe(a);
+    expect(a).not.toContain("--sheet-max-h");
+  });
+
+  it('initialFocus "none" leaves focus on the caller\'s input and still restores it on close', () => {
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    input.focus();
+    mount({ initialFocus: "none" });
+    expect(document.activeElement).toBe(input);
+    act(() => root!.unmount());
+    expect(document.activeElement).toBe(input);
+    root = createRoot(host!);
+    input.remove();
+  });
+
+  it("initialFocus as a ref focuses that element", () => {
+    const ref = { current: null as HTMLInputElement | null };
+    mount({ initialFocus: ref, children: createElement("input", { id: "field", ref }) });
+    expect(document.activeElement).toBe(document.getElementById("field"));
+  });
+
+  it('initialFocus "panel" (default) still focuses the panel', () => {
+    mount();
+    expect(document.activeElement).toBe(document.querySelector("[data-kb-sheet]"));
+  });
+
+  it("toPx reads dvh from the visual viewport, falls back to innerHeight, and leaves px and vh alone", () => {
+    expect(toPx("120px")).toBe(120);
+    expect(toPx("50vh")).toBe(window.innerHeight / 2);
+    expect(toPx("50dvh")).toBe(window.innerHeight / 2);
+    Object.defineProperty(window, "visualViewport", { value: { height: 500 }, configurable: true });
+    try {
+      expect(toPx("50dvh")).toBe(250);
+      expect(toPx("50vh")).toBe(window.innerHeight / 2);
+    } finally {
+      Reflect.deleteProperty(window, "visualViewport");
+    }
+  });
+
+  it("a fit peek is content-sized and capped at full; a default sheet carries no cap property", () => {
+    mount({ peek: "fit", full: "80vh" });
+    const sheet = document.querySelector("[data-kb-sheet]") as HTMLElement;
+    expect(sheet.style.getPropertyValue("--sheet-h")).toBe("auto");
+    expect(sheet.style.getPropertyValue("--sheet-max-h")).toBe("80vh");
+    act(() => root!.unmount());
+    host!.remove();
+    mount({ detent: "full", peek: "fit" });
+    const full = document.querySelector("[data-kb-sheet]") as HTMLElement;
+    expect(full.style.getPropertyValue("--sheet-h")).toBe("92vh");
+    expect(full.style.getPropertyValue("--sheet-max-h")).toBe("");
+  });
+
+  it("a dvh peek is written to the sheet as given", () => {
+    mount({ peek: "60dvh" });
+    expect((document.querySelector("[data-kb-sheet]") as HTMLElement).style.getPropertyValue("--sheet-h")).toBe("60dvh");
+  });
+
+  it("asSheet=false with noWrapper renders the children with no wrapper and keeps them mounted", () => {
+    const html = (open: boolean) =>
+      renderToString(createElement(Sheet, { ...baseProps, asSheet: false, noWrapper: true, open }));
+    expect(html(true)).toBe("x");
+    expect(html(false)).toBe("x");
+    mount({ asSheet: false, noWrapper: true });
+    const inner = document.getElementById("inner");
+    expect(inner).not.toBeNull();
+    expect(inner!.parentElement).toBe(host);
+    act(() => root!.render(createElement(Sheet, {
+      open: false, detent: "peek", onDetentChange: () => {}, onClose: () => {}, title: "T", asSheet: false, noWrapper: true,
+      children: createElement("button", { id: "inner" }, "inner"),
+    })));
+    expect(document.getElementById("inner")).toBe(inner);
   });
 });
