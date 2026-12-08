@@ -15,6 +15,9 @@ const PH2_NEW = [
   "Callout", "Wrap", "Calendar", "Archive", "Question", "Contents", "Tools", "Density", "Format", "Flag",
 ];
 
+// DK-U0a: the six desktop glyphs.
+const DK_NEW = ["EyeOff", "Undo", "PanelLeft", "Route", "Target", "Camera"];
+
 const size = (G: ComponentType) =>
   /width="(\d+)"/.exec(renderToString(createElement(G)))?.[1];
 
@@ -38,7 +41,7 @@ describe("web-code iconSet", () => {
   });
 
   it("carries the PH2 glyphs at the shared default size", () => {
-    for (const n of PH2_NEW) {
+    for (const n of [...PH2_NEW, ...DK_NEW]) {
       expect(Object.keys(Icon), n).toContain(n);
       expect(size((Icon as Record<string, ComponentType>)[n]), n).toBe("14");
     }

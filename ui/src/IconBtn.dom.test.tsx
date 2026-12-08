@@ -4,8 +4,9 @@
 
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IconBtn } from "./IconBtn";
+import { IconBtn, iconBtnClass } from "./IconBtn";
 import { resetLongPressHintForTests } from "./useLongPressLabel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -102,5 +103,69 @@ describe("ui IconBtn", () => {
     act(() => el.querySelector("button")!.click());
     expect(onPointerDown).toHaveBeenCalledTimes(1);
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ui IconBtn default markup is frozen (DK-U0a)", () => {
+  it("renders exactly today's string for the default props", () => {
+    expect(renderToString(<IconBtn label="Filter" icon={<i />} />)).toBe(
+      '<button type="button" aria-label="Filter" title="Filter"><i></i></button>',
+    );
+    expect(renderToString(<IconBtn label="Filter" icon={<i />} testId="f" />)).toBe(
+      '<button type="button" aria-label="Filter" title="Filter" data-testid="f"><i></i></button>',
+    );
+    expect(renderToString(<IconBtn label="Sort" titleText="Sort (s)" icon={<i />} aria-pressed={true} />)).toBe(
+      '<button type="button" aria-label="Sort" title="Sort (s)" aria-pressed="true"><i></i></button>',
+    );
+    expect(renderToString(<IconBtn label="Go" icon={<i />} className="kb-viewbar__btn" disabled />)).toBe(
+      '<button type="button" aria-label="Go" title="Go" class="kb-viewbar__btn" disabled=""><i></i></button>',
+    );
+  });
+});
+
+describe("ui IconBtn desktop props (DK-U0a)", () => {
+  it("badge is aria-hidden and the accessible name stays the label", () => {
+    const el = mount(<IconBtn label="Inbox" icon={<i />} badge={3} />);
+    const b = el.querySelector("button")!;
+    expect(b.getAttribute("aria-label")).toBe("Inbox");
+    const badge = b.querySelector(".kb-ibtn__badge")!;
+    expect(badge.textContent).toBe("3");
+    expect(badge.getAttribute("aria-hidden")).toBe("true");
+    expect(b.className).toContain("kb-ibtn--badge");
+  });
+
+  it("tone and size add classes; default tone adds none", () => {
+    const warn = mount(<IconBtn label="W" icon={<i />} tone="warn" size="sm" />).querySelector("button")!;
+    expect(warn.className).toBe("kb-ibtn kb-ibtn--warn kb-ibtn--sm");
+    act(() => root!.render(<IconBtn label="D" icon={<i />} tone="default" size="md" />));
+    expect(host!.querySelector("button")!.hasAttribute("class")).toBe(false);
+  });
+
+  it("word is always in the DOM", () => {
+    const b = mount(<IconBtn label="Find" word="Find" icon={<i />} />).querySelector("button")!;
+    expect(b.querySelector(".kb-ibtn__word")!.textContent).toBe("Find");
+    expect(b.className).toContain("kb-ibtn--word");
+  });
+
+  it("keys extend the title only; titleText is the base when both are set", () => {
+    const a = mount(<IconBtn label="Search" keys="Ctrl+K" icon={<i />} />).querySelector("button")!;
+    expect(a.getAttribute("title")).toBe("Search (Ctrl+K)");
+    expect(a.getAttribute("aria-label")).toBe("Search");
+    act(() => root!.render(<IconBtn label="Search" titleText="Find" keys="/" icon={<i />} />));
+    expect(host!.querySelector("button")!.getAttribute("title")).toBe("Find (/)");
+  });
+
+  it("attrs spread as attributes and the caller's className is kept after the composed class", () => {
+    const b = mount(<IconBtn label="X" icon={<i />} attrs={{ "data-kb-x": "1" }} tone="accent" className="mine" />).querySelector("button")!;
+    expect(b.getAttribute("data-kb-x")).toBe("1");
+    expect(b.className).toBe("kb-ibtn kb-ibtn--accent mine");
+  });
+
+  it("iconBtnClass is empty for defaults and passes a bare className through", () => {
+    expect(iconBtnClass()).toBe("");
+    expect(iconBtnClass({ tone: "default", size: "md" })).toBe("");
+    expect(iconBtnClass({ className: "x" })).toBe("x");
+    expect(iconBtnClass({ look: true })).toBe("kb-ibtn");
+    expect(iconBtnClass({ tone: "warn", badge: 0 })).toBe("kb-ibtn kb-ibtn--warn kb-ibtn--badge");
   });
 });

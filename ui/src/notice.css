@@ -1,0 +1,44 @@
+/* DK-U0a - the Notice strip. Tones use --accent, --warn and --red over --bg-card (contrast pinned per theme
+ * by notice.contrast.test.ts). */
+.kb-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-height: var(--ctl-h);
+  padding: var(--pad-1) var(--pad-3);
+  font-size: var(--fs-sm);
+  color: var(--ink);
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--rule);
+  border-left: 3px solid var(--accent);
+}
+.kb-notice--warn {
+  border-left-color: var(--warn);
+}
+.kb-notice--danger {
+  border-left-color: var(--red);
+}
+.kb-notice__icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--accent);
+}
+.kb-notice--warn .kb-notice__icon {
+  color: var(--warn);
+}
+.kb-notice--danger .kb-notice__icon {
+  color: var(--red);
+}
+.kb-notice__msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-notice__actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--pad-2);
+}

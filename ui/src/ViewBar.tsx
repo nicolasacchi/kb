@@ -22,6 +22,12 @@ export type Control = {
   icon?: ReactNode;
   /** Extra `data-*` attributes spread onto the rendered control (e2e selectors). */
   attrs?: Record<string, string>;
+  /** DK-U0a: overrides the bar's `iconOnly` for this control. With an `icon`, only the icon is drawn and the
+   *  label stays as `aria-label`, `title` and a visually-hidden span (clip, never `display:none`). */
+  iconOnly?: boolean;
+  /** DK-U0a: a count drawn after the label (`aria-hidden`, so it adds nothing to the name). The label is then
+   *  always in the DOM: `label`, a space, then the badge, so the text reads `Drafts 0`. */
+  badge?: number | string;
 };
 
 export type Cluster = { label: string; controls: Control[] };
@@ -51,6 +57,8 @@ export type ViewBarProps = {
   triggers?: ViewBarTrigger[];
   /** Opt-in: keep each cluster's `<legend>` for assistive tech but do not paint it. */
   hideLegends?: boolean;
+  /** DK-U0a: extra content in the lead, after the title and the count. */
+  lead?: ReactNode;
 };
 
 function Keycap({ k }: { k?: string }) {
@@ -65,13 +73,26 @@ function BarControl({ c, uid, iconOnly }: { c: Control; uid: string; iconOnly?: 
   const described = [c.key ? descId : "", hasReason ? reasonId : ""].filter(Boolean).join(" ") || undefined;
   const title = [c.label, c.key ? `(${c.key})` : "", hasReason ? `- ${c.reason}` : ""].filter(Boolean).join(" ");
   const attrs = c.attrs ?? {};
-  const bare = !!iconOnly && c.icon !== undefined && c.icon !== null;
+  const bare = !!(c.iconOnly ?? iconOnly) && c.icon !== undefined && c.icon !== null;
+  const hasBadge = c.badge !== undefined && c.badge !== null && c.badge !== "";
+  // A hidden label span is emitted only where the label is otherwise absent from the DOM AND the caller asked
+  // for it (a per-control `iconOnly`, or a badge to read it with). Bar-level `iconOnly` alone stays span-free.
+  const hiddenLabel = bare && (c.iconOnly === true || hasBadge);
+  const badge = hasBadge ? (
+    <>
+      {" "}
+      <span className="kb-viewbar__badge" aria-hidden="true">
+        {c.badge}
+      </span>
+    </>
+  ) : null;
   let control: ReactNode;
   if (c.kind === "select") {
     control = (
       <label className="kb-viewbar__field">
         {c.icon}
         {bare ? null : <span className="kb-viewbar__field-label">{c.label}</span>}
+        {hiddenLabel ? <span className="kb-viewbar__sr">{c.label}</span> : null}
         <select
           className="kb-viewbar__select"
           data-kb-viewbar-control={c.id}
@@ -89,6 +110,7 @@ function BarControl({ c, uid, iconOnly }: { c: Control; uid: string; iconOnly?: 
             </option>
           ))}
         </select>
+        {badge}
       </label>
     );
   } else if (c.kind === "segment") {
@@ -129,7 +151,17 @@ function BarControl({ c, uid, iconOnly }: { c: Control; uid: string; iconOnly?: 
       <IconBtn
         label={c.label}
         titleText={title}
-        icon={c.icon}
+        icon={
+          hiddenLabel ? (
+            <>
+              {c.icon}
+              <span className="kb-viewbar__sr">{c.label}</span>
+              {badge}
+            </>
+          ) : (
+            c.icon
+          )
+        }
         className="kb-viewbar__btn kb-viewbar__btn--icon"
         data-kb-viewbar-control={c.id}
         {...attrs}
@@ -154,6 +186,7 @@ function BarControl({ c, uid, iconOnly }: { c: Control; uid: string; iconOnly?: 
       >
         {c.icon}
         <span>{c.label}</span>
+        {badge}
       </button>
     );
   }
@@ -332,6 +365,7 @@ export function ViewBar({
   overflow: overflowMode = "menu",
   triggers,
   hideLegends,
+  lead,
 }: ViewBarProps) {
   const uid = useId();
   const menuId = `${uid}-menu`;
@@ -387,6 +421,7 @@ export function ViewBar({
       <div className="kb-viewbar__lead">
         {title ? <span className="kb-viewbar__title">{title}</span> : null}
         {count !== undefined ? <span className="kb-viewbar__count">{count}</span> : null}
+        {lead}
       </div>
       <div className="kb-viewbar__clusters">
         {visible.map((cl) => (

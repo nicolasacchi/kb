@@ -78,6 +78,21 @@ describe("ui/src/tokens.css", () => {
     expect(ramp16).toEqual([":root|--fs-input"]);
   });
 
+  it("pins the DK-U0a desktop tokens, declared once at :root and by neither app", () => {
+    const want: [string, string][] = [
+      ["--ctl-h", "28px"],
+      ["--page-w-narrow", "760px"],
+      ["--page-w", "1100px"],
+      ["--page-w-wide", "1440px"],
+      ["--notices-h", "0px"],
+    ];
+    for (const [p, v] of want) {
+      expect(ui.get(`:root|${p}`), p).toBe(v);
+      expect([...ui.keys()].filter((k) => k.endsWith(`|${p}`)), p).toEqual([`:root|${p}`]);
+      expect(props(web).has(p) || props(code).has(p), p).toBe(false);
+    }
+  });
+
   it("pins spacing, radius, z-ladder and motion", () => {
     const g = (p: string) => ui.get(`:root|${p}`);
     expect([1, 2, 3, 4].map((n) => g(`--pad-${n}`))).toEqual(["4px", "8px", "16px", "24px"]);
