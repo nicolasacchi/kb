@@ -15,7 +15,8 @@ import { createReview } from "./phone2-probe";
 // WHAT IS HASHED. Element names, `class`, `role`, `id` (React useId values `:r..:` removed), the NAMES of
 // `aria-*` and `data-*` attributes, and the VALUES of `data-testid` and `data-kb-act`. Dropped: text
 // nodes, `style`, `src`/`href`/`srcset`, every other attribute value, scripts, styles, links, meta,
-// templates, svg and canvas contents, and anything inside an iframe. A run of identical sibling subtrees
+// templates, svg and canvas contents, anything inside an iframe, and the children of the entity card's
+// co-change partner list (`.kbc-entity__partners`, a lazy lookup that lands after the page settles). A run of identical sibling subtrees
 // collapses to one, so the hash does not depend on how much data earlier specs left behind.
 // Each route loads twice in one test and the two hashes must agree before the compare, which catches a
 // nondeterministic render. A mismatch fails and attaches the normalised markup (`<slug>.normalised.txt`).
@@ -70,10 +71,11 @@ const ROUTES: Route[] = [
     path: () => `/r/${REPO_NAME}`,
     ready: ".kbc-topbar",
     act: async (p) => {
-      // The click can land before the omnibox listener is mounted: retry until the dialog shows.
+      // Same opener the omnibox specs use (Ctrl+K), retried until the listener is mounted.
+      const dialog = p.getByRole("dialog", { name: "search" });
       await expect(async () => {
-        await p.locator(".kbc-topbar__search").first().click();
-        await p.locator(".kbc-omnibox").waitFor({ state: "visible", timeout: 2_000 });
+        if (!(await dialog.isVisible())) await p.keyboard.press("Control+k");
+        await expect(dialog).toBeVisible({ timeout: 2_000 });
       }).toPass({ timeout: 15_000 });
     },
   },
@@ -109,7 +111,8 @@ async function normalised(page: Page): Promise<string> {
         else if (a.name.startsWith("aria-") || a.name.startsWith("data-")) attrs.push(a.name);
       }
       const open = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}>`;
-      if (OPAQUE.has(tag)) return `${open}</${tag}>`;
+      // The co-change partners list fills from a lazy lookup that may land after the settle window.
+      if (OPAQUE.has(tag) || (el.className && String(el.className).split(" ").includes("kbc-entity__partners"))) return `${open}</${tag}>`;
       const kids: string[] = [];
       for (const c of el.children) {
         if (SKIP.has(c.tagName.toLowerCase())) continue;
