@@ -1,0 +1,65 @@
+/* DK-U0b - the door strip: icon + label, an inset underline on the active door, an attention pill. At tablet
+ * widths the label is clipped (never display:none), so it stays in the accessibility tree and in textContent. */
+.kb-doors {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  align-self: stretch;
+}
+.kb-door {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  color: var(--ink-mute);
+  text-decoration: none;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  border-radius: var(--radius-md);
+}
+.kb-door:hover {
+  color: var(--ink);
+}
+.kb-door.is-active,
+.kb-door[aria-current="page"] {
+  color: var(--ink);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.kb-door:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.kb-door__badge {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 0 var(--pad-1);
+  border-radius: var(--radius-pill);
+  background: color-mix(in oklab, var(--warn) 18%, transparent);
+  color: var(--warn);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  text-align: center;
+}
+.kb-door__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (min-width: 861px) and (max-width: 1200px) {
+  .kb-door {
+    padding: 0 var(--pad-1);
+  }
+  .kb-door__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

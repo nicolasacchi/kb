@@ -169,3 +169,12 @@ describe("ui IconBtn desktop props (DK-U0a)", () => {
     expect(iconBtnClass({ tone: "warn", badge: 0 })).toBe("kb-ibtn kb-ibtn--warn kb-ibtn--badge");
   });
 });
+
+describe("kb-ibtn--badge is styled (DK-U0b)", () => {
+  it("iconbtn.css has a rule for the badge modifier class", () => {
+    const fs = (globalThis as any).process.getBuiltinModule("node:fs") as { readFileSync(path: string, enc: "utf8"): string };
+    const path = decodeURIComponent(import.meta.url.replace(/^file:\/\//, "").replace(/[^/]*$/, "")) + "iconbtn.css";
+    const css = fs.readFileSync(path, "utf8");
+    expect(css).toMatch(/\.kb-ibtn--badge\s*\{[^}]*position:\s*relative/);
+  });
+});
