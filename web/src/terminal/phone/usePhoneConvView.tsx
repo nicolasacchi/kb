@@ -72,7 +72,7 @@ export function __resetPhoneConvHints(): void {
   hinted.clear();
   clock = () => Date.now();
 }
-function hint(termId: string, reason: HintReason, harness = "claude"): void {
+function hint(termId: string, reason: HintReason, harness: string): void {
   const t = clock();
   const last = hinted.get(termId);
   if (last && last.reason === reason && t - last.at < PHONE_CONV_HINT_COOLDOWN_MS) return;
@@ -328,7 +328,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     if (!g) {
       // A geometry decline (the screen is measurable, the buffer is the normal one) is said (once per reason,
       // re-said after the cooldown), never a silent raw scroll; no screen / alternate buffer is not a geometry problem.
-      if (canMeasure()) hint(termId, kb ? "no-room-kb" : "no-room");
+      if (canMeasure()) hint(termId, kb ? "no-room-kb" : "no-room", harness);
       return false;
     }
     openRef.current = true;
@@ -358,8 +358,8 @@ export function usePhoneConvView(o: PhoneConvOpts): {
       if (why === "blocked") hint(termId, "blocked", harness);
       else if (why === "ineligible") {
         const st = dataRef.current.status;
-        if (st === "none") hint(termId, "no-capture");
-        else if (st === "error") hint(termId, "read-failed");
+        if (st === "none") hint(termId, "no-capture", harness);
+        else if (st === "error") hint(termId, "read-failed", harness);
         else refusedPendingAt.current = clock();
       }
     },
@@ -368,7 +368,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   useConvViewPin(termRef, open, trigger.noteProgrammatic, term);
 
   const arm = useCallback((): void => {
-    // Only a Claude terminal with a session has a Conversation view to read; codex or session-less phones keep PHIN1's follow.
+    // Only a terminal whose harness has convAutoOpen (claude, omp) and a session has a Conversation view to read; other harnesses or session-less phones keep PHIN1's follow.
     if (harnessCaps(harness).convAutoOpen && sid) readingRef.current = true;
     if (harnessCaps(harness).convAutoOpen && sid && !rawOn) {
       startProbe();
@@ -388,7 +388,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     readingRef.current = false;
   }, []);
 
-  // CVPHONE2: warm the eligibility read as soon as a Claude terminal with a session is on screen in Watch,
+  // CVPHONE2: warm the eligibility read as soon as a terminal whose harness has convAutoOpen (claude, omp) and a session is on screen in Watch,
   // not at the first drag: one fetch per session (staleTime Infinity, SSE invalidates).
   useEffect(() => {
     if (harnessCaps(harness).convAutoOpen && sid && !rawOn && mode === "watch") startProbe();
@@ -399,8 +399,8 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     if (at === null || data.status === "pending") return;
     refusedPendingAt.current = null;
     if (clock() - at > PENDING_REFUSE_MS) return;
-    if (data.status === "none") hint(termId, "no-capture");
-    else if (data.status === "error") hint(termId, "read-failed");
+    if (data.status === "none") hint(termId, "no-capture", harness);
+    else if (data.status === "error") hint(termId, "read-failed", harness);
   }, [data.status, termId]);
 
   // CVTYPE: the lazy eligibility read answered after a short first drag deferred the open: resume it
@@ -447,7 +447,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
       const g = measure(kb);
       if (!g) {
         closeRef.current("geometry");
-        hint(termId, kb ? "no-room-kb" : "no-room");
+        hint(termId, kb ? "no-room-kb" : "no-room", harness);
         return;
       }
       setGeo((p) =>
