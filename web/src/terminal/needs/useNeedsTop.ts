@@ -9,7 +9,7 @@
 import { useEffect, type RefObject } from "react";
 
 export const NEEDS_TOP_VAR = "--kb-needs-top";
-const HEADER_SELECTOR = "[data-kb-term-root] .kb-term-phone__bar, [data-kb-term-root] .kb-term-phone__extra";
+const HEADER_SELECTOR = "[data-kb-term-root] .kb-term-phone__bar";
 /** Frames (about 1.5 s) to keep measuring while the header mounts and the Sheet settles. */
 const FIND_FRAMES = 90;
 

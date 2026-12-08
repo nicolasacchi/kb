@@ -1,5 +1,5 @@
 // PHUI-TERM - an icon-only phone control: a button that carries a stable `aria-label` AND `title`, and names
-// itself on a long press (touch has no hover). The label is drawn through a portal to <body> so a clipping or
+// itself on a long press (touch has no hover). The label is drawn through a portal to <body> (or the fullscreen element) so a clipping or
 // masked ancestor (the key bar's fade) can never cut it. Handlers a caller passes still run, after the hook's.
 
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
@@ -11,6 +11,12 @@ export interface IconBtnProps extends Omit<ButtonHTMLAttributes<HTMLButtonElemen
   label: string;
   icon: ReactNode;
   testId?: string;
+}
+
+/** Where the long-press label is drawn: the fullscreen element when one is active (the top layer hides <body>), else <body>. */
+function labelHost(): HTMLElement {
+  const fs = document.fullscreenElement;
+  return fs instanceof HTMLElement ? fs : document.body;
 }
 
 export const IconBtn = forwardRef<HTMLButtonElement, IconBtnProps>(function IconBtn(
@@ -50,7 +56,7 @@ export const IconBtn = forwardRef<HTMLButtonElement, IconBtnProps>(function Icon
       >
         {icon}
       </button>
-      {shown && typeof document !== "undefined" ? createPortal(<LongPressLabelView label={shown} />, document.body) : null}
+      {shown && typeof document !== "undefined" ? createPortal(<LongPressLabelView label={shown} />, labelHost()) : null}
     </>
   );
 });

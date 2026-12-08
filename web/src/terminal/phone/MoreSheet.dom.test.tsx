@@ -256,6 +256,27 @@ describe("MoreSheet is not a shared Sheet: it never steals focus", () => {
     expect(live.textContent).toBe("Terminal is cropped");
   });
 
+  it("PHUIPOL2: every row (and the font steppers) is in the tab order: none carries tabindex -1, each takes focus", () => {
+    register();
+    show(props({ menuItems: [{ id: "x", label: "Host row", icon: "Info", onSelect: vi.fn() }] }));
+    const btns = [...m!.host.querySelectorAll<HTMLButtonElement>(".kb-term-more button")].filter((b) => !b.disabled);
+    expect(btns.length).toBeGreaterThanOrEqual(8);
+    for (const b of btns) {
+      expect(b.getAttribute("tabindex"), b.dataset.testid).not.toBe("-1");
+      act(() => b.focus());
+      expect(document.activeElement, b.dataset.testid).toBe(b);
+    }
+  });
+
+  it("PHUIPOL2: the icon guide's back row is in the tab order too", () => {
+    show(props());
+    click("kb-term-more-guide");
+    const back = must("kb-term-icon-guide-back");
+    expect(back.getAttribute("tabindex")).not.toBe("-1");
+    act(() => back.focus());
+    expect(document.activeElement).toBe(back);
+  });
+
   it("Escape and the scrim close it", () => {
     const p = show(props());
     act(() => {

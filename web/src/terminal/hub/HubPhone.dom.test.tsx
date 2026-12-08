@@ -397,6 +397,45 @@ describe("New session (phone)", () => {
   });
 });
 
+// PHUIPOL2: the phone filter row's dividers. A project chip exists for every row (an empty cwd reads "/"), so
+// "harness chips without project chips" cannot be built from real rows; the page's two conditions are pinned
+// at their reachable corners instead.
+describe("filter row dividers (phone)", () => {
+  const seps = () => document.querySelectorAll(".kb-hub__sep").length;
+  const chipTexts = () => screen.getAllByTestId("hub-chip").map((c) => c.textContent);
+
+  it("projects and launch harnesses: a divider after Needs you and one between the groups; harness chips carry no icon", () => {
+    mount();
+    expect(seps()).toBe(2);
+    const harness = screen.getAllByTestId("hub-chip").find((c) => c.textContent === "omp")!;
+    expect(harness.querySelector("svg")).toBeNull();
+    const project = screen.getAllByTestId("hub-chip").find((c) => c.textContent === "alpha")!;
+    expect(project.querySelector("svg")).not.toBeNull();
+  });
+
+  it("an empty cwd still yields a project chip, so harness chips never stand without project chips", () => {
+    m.terms = { isLoading: false, isError: false, terms: [term("a1", { cwd: "" }), term("b2", { cwd: "", harness: "omp" })] };
+    mount();
+    expect(chipTexts()).toContain("/");
+    expect(chipTexts()).toContain("omp");
+    expect(seps()).toBe(2);
+  });
+
+  it("projects but no launch harness chip (an unlaunchable harness): exactly one divider, none between the groups", () => {
+    m.terms = { isLoading: false, isError: false, terms: [term("a1", { cwd: "/w/alpha", harness: "zsh-plain" })] };
+    mount();
+    expect(chipTexts()).toContain("alpha");
+    expect(chipTexts()).not.toContain("zsh-plain");
+    expect(seps()).toBe(1);
+  });
+
+  it("no terminals: only the Needs you pill, no divider at all", () => {
+    m.terms = { isLoading: false, isError: false, terms: [] };
+    mount();
+    expect(seps()).toBe(0);
+  });
+});
+
 describe("desktop is unchanged", () => {
   it("without a phone match: tier badge, needs text, in-flow End all, note, header New session", () => {
     phone(false);
