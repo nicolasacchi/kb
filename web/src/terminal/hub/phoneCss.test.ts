@@ -25,21 +25,36 @@ describe("hub phone rules (HUBPHONE)", () => {
     expect(phone.length).toBeGreaterThan(200);
   });
 
-  it("rows and the action slot are 44 px targets; the Actions button and its menu items are 44 px too", () => {
-    expect(rule(phone, ".kb-hub__row")).toMatch(/min-height:\s*var\(--touch-min\)/);
-    expect(rule(phone, ".kb-hub__actions")).toMatch(/min-height:\s*var\(--touch-min\)/);
-    // The row's only button on a phone is the Actions button (Pin and End live in its menu).
+  it("PHUIHUB: the row is ONE 52 px card; the link and the 44 px More cell are siblings with a 1 px divider", () => {
+    const card = rule(phone, ".kb-hub__item--phone");
+    expect(card).toMatch(/min-height:\s*52px/);
+    expect(card).toMatch(/border-radius:\s*var\(--radius-md\)/);
+    // The link is its own box inside the card, never under the More cell.
+    expect(rule(phone, ".kb-hub__item--phone > .kb-hub__row")).toMatch(/border:\s*0/);
+    const slot = rule(phone, ".kb-hub__item--phone > .kb-hub__actions");
+    expect(slot).toMatch(/border-left:\s*1px solid var\(--rule\)/);
+    expect(slot).toMatch(/margin:[^;]*var\(--pad-1\)/);
+    expect(rule(phone, ".kb-hub__item--phone .kb-hubact__btn")).toMatch(/width:\s*var\(--touch-min\)/);
+    expect(rule(phone, ".kb-hub__item--phone .kb-hubact__btn")).toMatch(/height:\s*var\(--touch-min\)/);
+    // The sheet items are 48 px, and 44 px floors stay in the coarse rule.
     const actions = read("./hubActions.css");
+    expect(rule(actions, ".kb-hubsheet__item")).toMatch(/min-height:\s*48px/);
     const coarse = actions.slice(actions.indexOf("@media (pointer: coarse), (max-width: 860px)"));
     expect(rule(coarse, ".kb-hubact__btn")).toMatch(/min-height:\s*44px/);
-    expect(rule(coarse, ".kb-hubact__item")).toMatch(/min-height:\s*44px/);
   });
 
-  it("the row link keeps the width: tight row gutters, and the menu never exceeds the screen", () => {
-    expect(rule(phone, ".kb-hub__row")).toMatch(/gap:\s*var\(--pad-1\)\s+var\(--pad-2\)/);
-    expect(rule(phone, ".kb-hub__row")).toMatch(/padding:\s*var\(--pad-2\)\s*;/);
+  it("PHUIHUB: the header is 44 px with a title at the ramp's xl step and 44 px icon buttons; blocks sit 8 px apart", () => {
+    expect(rule(phone, ".kb-hub__head--phone")).toMatch(/height:\s*var\(--touch-min\)/);
+    expect(rule(phone, ".kb-hub__head--phone .kb-hub__title")).toMatch(/font-size:\s*var\(--fs-xl\)/);
+    expect(rule(phone, ".kb-hub__iconbtn")).toMatch(/width:\s*var\(--touch-min\)/);
+    expect(rule(phone, ".kb-hub")).toMatch(/gap:\s*var\(--pad-2\)/);
+  });
+
+  it("the row link keeps the width: tight row gutters, and the sheet never exceeds the screen", () => {
+    expect(rule(phone, ".kb-hub__item--phone > .kb-hub__row")).toMatch(/gap:\s*0\s+var\(--pad-1\)/);
     const actions = read("./hubActions.css");
     expect(rule(actions, ".kb-hubact__menu")).toMatch(/max-width:\s*calc\(100vw - 2 \* var\(--pad-3\)\)/);
+    expect(rule(actions, "#kb-hub-row-sheet.kb-sheet")).toMatch(/max-height:\s*min\(70vh, 70dvh\)/);
   });
 
   it("the desktop Ended summary keeps its native disclosure triangle (no flex, no list-style none)", () => {
@@ -49,45 +64,55 @@ describe("hub phone rules (HUBPHONE)", () => {
     expect(r).not.toMatch(/list-style/);
   });
 
-  it("Clear ended is a quiet, borderless text button on the right of the summary row, as its sibling", () => {
+  it("PHUIHUB: Ended draws a rotating chevron (no CSS triangle) and Clear ended is a 44 px icon button as its sibling", () => {
     const actions = read("./hubActions.css");
     const block = actions.slice(actions.indexOf("@media (max-width: 860px)"));
     expect(rule(block, ".kb-hub__ended > summary")).toMatch(/display:\s*flex/);
+    expect(block).not.toMatch(/summary::before/);
+    expect(rule(block, ".kb-hub__ended[open] .kb-hub__chev")).toMatch(/rotate\(90deg\)/);
     const clear = rule(block, ".kb-hub__ended-wrap > .kb-hub__clear");
     expect(clear).toMatch(/border:\s*0/);
     expect(clear).toMatch(/background:\s*transparent/);
-    expect(clear).toMatch(/margin-left:\s*auto/);
-    // The 44 px target stays from the coarse/phone rule.
-    const coarse = actions.slice(actions.lastIndexOf("@media (pointer: coarse), (max-width: 860px)"));
-    expect(rule(coarse, ".kb-hub__clear")).toMatch(/min-height:\s*44px/);
+    expect(clear).toMatch(/width:\s*var\(--touch-min\)/);
+    expect(clear).toMatch(/height:\s*var\(--touch-min\)/);
   });
 
-  it("the filter strip is one line that scrolls sideways, chips are 44 px", () => {
+  it("PHUIHUB: the filter strip is one 44 px line that scrolls sideways, chips are 44 px cells with a 32 px pill", () => {
     const strip = rule(phone, ".kb-hub__filters");
     expect(strip).toMatch(/flex-wrap:\s*nowrap/);
     expect(strip).toMatch(/overflow-x:\s*auto/);
+    expect(strip).toMatch(/height:\s*var\(--touch-min\)/);
+    expect(strip).toMatch(/mask-image:\s*linear-gradient\(to right/);
     const chip = rule(phone, ".kb-hub__chip");
     expect(chip).toMatch(/min-height:\s*var\(--touch-min\)/);
+    expect(chip).toMatch(/border:\s*6px solid transparent/);
     expect(chip).toMatch(/white-space:\s*nowrap/);
     expect(chip).toMatch(/flex:\s*none/);
   });
 
-  it("New session is a fixed bottom bar with the safe-area inset, and the page pads for it", () => {
-    const bar = rule(phone, ".kb-hub__new");
-    expect(bar).toMatch(/position:\s*fixed/);
-    expect(bar).toMatch(/env\(safe-area-inset-bottom/);
+  it("PHUIHUB: New session is a 56 px floating button above the tab bar; the page pads for it (at least 88 px)", () => {
+    const fab = rule(phone, ".kb-hub__fab");
+    expect(fab).toMatch(/position:\s*fixed/);
+    expect(fab).toMatch(/right:\s*var\(--pad-3\)/);
+    expect(fab).toMatch(/height:\s*56px/);
+    expect(fab).toMatch(/env\(safe-area-inset-bottom/);
     // Sits ABOVE the fixed bottom tab bar, never over it.
-    expect(bar).toMatch(/bottom:\s*calc\(var\(--tabbar-h\)/);
-    expect(rule(phone, ".kb-hub")).toMatch(/padding-bottom:\s*calc\(var\(--tabbar-h\)/);
-    expect(bar).toMatch(/min-height:\s*var\(--touch-min\)/);
-    expect(rule(phone, ".kb-hub")).toMatch(/padding-bottom:\s*calc\([^;]*--touch-min[^;]*safe-area-inset-bottom/);
+    expect(fab).toMatch(/bottom:\s*calc\(var\(--tabbar-h\)/);
+    // 56 button + 2 x 16 gaps = 88, plus the tab bar and the inset.
+    expect(rule(phone, ".kb-hub")).toMatch(/padding:[^;]*calc\(var\(--tabbar-h\) \+ 56px \+ var\(--pad-3\) \* 2 \+ env\(safe-area-inset-bottom/);
+    expect(rule(phone, ".kb-hub__fab[hidden]")).toMatch(/display:\s*none/);
+    expect(css).toMatch(/prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.kb-hub__fab\s*\{[^}]*animation:\s*kb-hub-fab-in 120ms/);
   });
 
-  it("TITLEHUB: the compact Upload entry is an in-flow 44 px header control, never a second fixed bar", () => {
-    const entry = rule(phone, ".kb-hub__head .kb-sendfile-entry--compact");
+  it("TITLEHUB: the Upload entry is an in-flow 44 px header control, never a second fixed bar", () => {
+    const entry = rule(phone, ".kb-hub__head .kb-sendfile-entry--icon");
     expect(entry).not.toMatch(/position:\s*fixed/);
-    const btn = rule(phone, ".kb-hub__head .kb-sendfile-entry--compact .kb-sendfile-entry__btn");
+    // Its hidden file input must not widen the page (WebKit): the entry contains and clips it.
+    expect(entry).toMatch(/position:\s*relative/);
+    expect(entry).toMatch(/overflow:\s*hidden/);
+    const btn = rule(phone, ".kb-hub__head .kb-sendfile-entry--icon .kb-sendfile-entry__btn");
     expect(btn).toMatch(/min-height:\s*var\(--touch-min\)/);
+    expect(btn).toMatch(/width:\s*var\(--touch-min\)/);
     expect(css).not.toMatch(/kb-sendfile-entry[^{]*\{[^}]*position:\s*fixed/);
   });
 

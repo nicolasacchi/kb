@@ -4,13 +4,15 @@
 // labels and pins (termPrefs) change through `onPrefs`, which the hub list
 // uses to re-read them. The root is a plain flex box so the phone layout can
 // place it; nothing here assumes a position. At the phone width (the same
-// 860 px breakpoint the hub's phone CSS uses) the row shows ONE 44 px actions
-// button: Pin and End/Remove move into the menu (same handlers, same testids),
-// so the row link keeps the width the title needs.
+// 860 px breakpoint the hub's phone CSS uses) the row shows ONE 44 px More
+// button that opens a bottom sheet (PHUIHUB): Pin, Rename, Duplicate, Restart,
+// Copy attach command and End/Remove, an icon on each, through the same handlers
+// and testids, so the row link keeps the width the title needs.
 
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { HubSheet } from "./HubSheet";
 import { MAX_LABEL_CHARS } from "./termPrefs";
 import { isEndedRow, rowActions } from "./hubActions";
 import { useHubRowActions } from "./useHubActions";
@@ -23,7 +25,16 @@ import "./hubActions.css";
  */
 const PIN_PX = 18;
 
-export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => void }): ReactElement {
+export function HubRowActions({
+  row,
+  onPrefs,
+  onBusyChange,
+}: {
+  row: HubRow;
+  onPrefs: () => void;
+  /** PHUIHUB: true while a rename input or this row's sheet is open (the page hides its New session button). */
+  onBusyChange?: (busy: boolean) => void;
+}): ReactElement {
   const ctl = useHubRowActions(row, onPrefs);
   const acts = rowActions(row);
   const ended = isEndedRow(row);
@@ -36,13 +47,22 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
   const trigger = useRef<HTMLButtonElement | null>(null);
   const input = useRef<HTMLInputElement | null>(null);
 
+  const busy = phone && (open || renaming);
+  const busyRef = useRef(onBusyChange);
+  busyRef.current = onBusyChange;
+  useEffect(() => {
+    busyRef.current?.(busy);
+    return () => busyRef.current?.(false);
+  }, [busy]);
+
   const close = useCallback((refocus: boolean) => {
     setOpen(false);
     if (refocus) queueMicrotask(() => trigger.current?.focus());
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    // The phone's sheet has its own focus and dismissal; only the popover needs these.
+    if (!open || phone) return;
     const items = root.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])');
     items?.[0]?.focus();
     const onDown = (e: Event) => {
@@ -50,7 +70,7 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
     };
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
-  }, [open]);
+  }, [open, phone]);
 
   useEffect(() => {
     if (renaming) {
@@ -100,6 +120,7 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
           className="kb-hubact__input"
           data-testid="hub-rename-input"
           aria-label="Terminal label"
+          placeholder={phone ? "Label (kept in this browser)" : undefined}
           maxLength={MAX_LABEL_CHARS}
           defaultValue={row.label ?? ""}
           onKeyDown={(e) => {
@@ -148,9 +169,9 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
         className="kb-hubact__btn"
         data-testid="hub-actions-menu"
         aria-label="Actions"
-        aria-haspopup="menu"
+        aria-haspopup={phone ? "dialog" : "menu"}
         aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
+        aria-controls={open && !phone ? menuId : undefined}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={(e) => {
           if (e.key === "ArrowDown" && !open) {
@@ -161,32 +182,101 @@ export function HubRowActions({ row, onPrefs }: { row: HubRow; onPrefs: () => vo
       >
         <Icon.More aria-hidden="true" />
       </button>
-      {open ? (
+      {open && phone ? (
+        <HubSheet title={`${row.title} actions`} id="kb-hub-row-sheet" onClose={() => close(false)}>
+          {({ dismiss }) => (
+            <div className="kb-hubsheet" role="group" aria-label="Terminal actions" data-testid="hub-row-sheet">
+              <button
+                type="button"
+                className="kb-hubsheet__item"
+                data-testid="hub-pin"
+                data-pinned={row.pinned ? "1" : "0"}
+                onClick={() => {
+                  dismiss();
+                  ctl.pin();
+                }}
+              >
+                <Icon.Pin aria-hidden="true" />
+                <span>{row.pinned ? "Unpin" : "Pin to the top"}</span>
+              </button>
+              <button
+                type="button"
+                className="kb-hubsheet__item"
+                data-testid="hub-act-rename"
+                // After the sheet is gone: its focus restore must not blur the input it opens.
+                onClick={() => dismiss(() => setRenaming(true))}
+              >
+                <Icon.Pen aria-hidden="true" />
+                <span>Rename</span>
+              </button>
+              <button
+                type="button"
+                className="kb-hubsheet__item"
+                data-testid="hub-act-duplicate"
+                disabled={ctl.busy || !acts.duplicate}
+                onClick={() => {
+                  dismiss();
+                  void ctl.duplicate();
+                }}
+              >
+                <Icon.Fork aria-hidden="true" />
+                <span>Duplicate</span>
+              </button>
+              {ended ? (
+                <button
+                  type="button"
+                  className="kb-hubsheet__item"
+                  data-testid="hub-act-restart"
+                  disabled={ctl.busy || !acts.restart.ok}
+                  onClick={() => {
+                    dismiss();
+                    void ctl.restart();
+                  }}
+                >
+                  <Icon.Refresh aria-hidden="true" />
+                  <span>
+                    Restart
+                    {!acts.restart.ok ? <span className="kb-hubact__why"> ({acts.restart.why})</span> : null}
+                  </span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="kb-hubsheet__item"
+                data-testid="hub-act-copy"
+                disabled={acts.attachText === null}
+                onClick={() => {
+                  dismiss();
+                  void ctl.copyAttach();
+                }}
+              >
+                <Icon.Copy aria-hidden="true" />
+                <span>Copy attach command</span>
+              </button>
+              {canEnd ? (
+                <>
+                  <hr className="kb-hubsheet__rule" />
+                  <button
+                    type="button"
+                    className="kb-hubsheet__item kb-hubsheet__item--warn"
+                    data-testid="kb-term-end"
+                    disabled={ctl.busy}
+                    onClick={() => {
+                      dismiss();
+                      void ctl.end();
+                    }}
+                  >
+                    {ended ? <Icon.Trash aria-hidden="true" /> : <Icon.Stop aria-hidden="true" />}
+                    <span>{ended ? "Remove" : "End"}</span>
+                  </button>
+                </>
+              ) : null}
+            </div>
+          )}
+        </HubSheet>
+      ) : null}
+      {open && !phone ? (
         <div id={menuId} className="kb-hubact__menu" role="menu" aria-label="Terminal actions" onKeyDown={onMenuKey}>
-          {phone ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="kb-hubact__item"
-              data-testid="hub-pin"
-              data-pinned={row.pinned ? "1" : "0"}
-              onClick={pick(ctl.pin)}
-            >
-              {row.pinned ? "Unpin" : "Pin to the top"}
-            </button>
-          ) : null}
-          {phone && canEnd ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="kb-hubact__item kb-hubact__item--end"
-              data-testid="kb-term-end"
-              disabled={ctl.busy}
-              onClick={pick(ctl.end)}
-            >
-              {ended ? "Remove" : "End"}
-            </button>
-          ) : null}
           {ended ? (
             <button
               type="button"

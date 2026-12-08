@@ -179,3 +179,92 @@
 .kb-term__bar:has(.kb-term-switcher) .kb-term__more > summary {
   white-space: nowrap;
 }
+
+/* PHUIHUB: iconOnly trigger and bottom-sheet list. Everything below is scoped by a modifier
+ * class that only the opt-in props add, so the default switcher is unchanged. */
+.kb-term-switcher__btn--icon {
+  position: relative;
+  justify-content: center;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: 0;
+}
+.kb-term-switcher__count--badge {
+  position: absolute;
+  top: var(--pad-1);
+  right: var(--pad-1);
+  min-width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  padding: 0 var(--pad-1);
+  border-radius: var(--radius-pill);
+  background: var(--bg-card-hi);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  line-height: 16px;
+  text-align: center;
+}
+.kb-term-switcher__count--badge.is-needs {
+  background: var(--warn);
+  color: var(--bg);
+  font-weight: 600;
+}
+/* The needs count stays in the DOM (its own test id and label) but the badge above shows it. */
+.kb-term-switcher__badge--sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The sheet is as tall as its list, at most 70% of the visible viewport. */
+#kb-term-switcher-sheet.kb-sheet {
+  height: auto;
+  max-height: calc(var(--kb-term-vvh, 100dvh) * 0.7);
+}
+.kb-term-switcher--sheet .kb-term-switcher__sheetbody {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.kb-term-switcher--sheet .kb-term-switcher__group {
+  padding: var(--pad-2);
+}
+.kb-term-switcher--sheet .kb-term-switcher__row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "lead title mark check"
+    "lead meta mark check";
+  align-items: center;
+  column-gap: var(--pad-2);
+  row-gap: 0;
+  min-height: 48px;
+  padding: var(--pad-1) var(--pad-2);
+  font-size: var(--fs-md);
+}
+.kb-term-switcher--sheet .kb-term-switcher__lead {
+  grid-area: lead;
+  display: flex;
+  justify-content: center;
+}
+.kb-term-switcher--sheet .kb-term-switcher__title {
+  grid-area: title;
+}
+.kb-term-switcher--sheet .kb-term-switcher__meta {
+  grid-area: meta;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-term-switcher--sheet .kb-term-switcher__mark {
+  grid-area: mark;
+}
+.kb-term-switcher--sheet .kb-term-switcher__check {
+  grid-area: check;
+  color: var(--accent);
+}
