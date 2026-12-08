@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactElement } from "react";
+import { Icon } from "@kb/ui/icons";
 import { killTerm } from "../../api/terms";
 import { useConfirm } from "../../components/ConfirmProvider";
 import { toast } from "../../lib/toast";
@@ -21,10 +22,24 @@ export type EndAllLiveProps = {
   onDone: () => void;
   /** True when a filter is active (only changes the caption wording). */
   filtered?: boolean;
+  /**
+   * `bar` (default): the in-flow desktop button. `item` (PHUIHUB): a row of the phone hub
+   * menu sheet carrying the live count; `onActivate` runs first (the sheet closes), then
+   * the same typed-token confirm.
+   */
+  variant?: "bar" | "item";
+  onActivate?: () => void;
 };
 
 /** Hub bulk action: end every live terminal in the filtered view, one typed-token confirm. */
-export function EndAllLive({ rows, admitted, onDone, filtered = false }: EndAllLiveProps): ReactElement {
+export function EndAllLive({
+  rows,
+  admitted,
+  onDone,
+  filtered = false,
+  variant = "bar",
+  onActivate,
+}: EndAllLiveProps): ReactElement {
   const confirm = useConfirm();
   const [running, setRunning] = useState(false);
   const guard = useRef(false);
@@ -76,6 +91,32 @@ export function EndAllLive({ rows, admitted, onDone, filtered = false }: EndAllL
       setRunning(false);
     }
   };
+
+  if (variant === "item") {
+    return (
+      <div className="kb-hub__endall-item">
+        <button
+          type="button"
+          className="kb-hubsheet__item kb-hubsheet__item--warn"
+          data-testid="hub-end-all"
+          disabled={disabled}
+          aria-describedby={caption !== null ? "hub-end-all-caption" : undefined}
+          onClick={() => {
+            onActivate?.();
+            void run();
+          }}
+        >
+          <Icon.Stop aria-hidden="true" />
+          <span>End all live ({count})</span>
+        </button>
+        {caption !== null && (
+          <span id="hub-end-all-caption" className="kb-hub__endall-caption" data-testid="hub-end-all-caption">
+            {caption}
+          </span>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="kb-hub__endall-wrap">

@@ -106,15 +106,20 @@ test.describe("HUBEND End all live", () => {
     { width: 360, height: 640 },
     { width: 390, height: 844 },
   ]) {
-    test(`phone ${vp.width}x${vp.height}: 44 px target inside the viewport, no overflow`, async ({ page }) => {
+    // PHUIHUB: on a phone End all live is not an in-flow bar; it is the first row of the header's More sheet.
+    test(`phone ${vp.width}x${vp.height}: End all live is a 48 px sheet row inside the viewport, no overflow`, async ({ page }) => {
       await page.setViewportSize(vp);
       await setup(page);
       await page.goto(`${BASE}/terminals`);
+      await expect(page.locator(id("hub-row")).first()).toBeVisible({ timeout: 20_000 });
+      await expect(page.locator(id("hub-end-all"))).toHaveCount(0);
+      await page.locator(id("hub-menu")).click();
       const btn = page.locator(id("hub-end-all"));
       await expect(btn).toBeVisible({ timeout: 20_000 });
+      await expect(btn).toContainText(/^End all live \(\d+\)$/);
       const box = await btn.boundingBox();
       expect(box).not.toBeNull();
-      expect(box!.height).toBeGreaterThanOrEqual(43.5);
+      expect(box!.height).toBeGreaterThanOrEqual(47.5);
       expect(box!.width).toBeGreaterThanOrEqual(43.5);
       expect(box!.x).toBeGreaterThanOrEqual(0);
       expect(box!.x + box!.width).toBeLessThanOrEqual(vp.width + 0.5);

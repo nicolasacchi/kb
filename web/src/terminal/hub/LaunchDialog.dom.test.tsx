@@ -768,3 +768,82 @@ describe("MAXTERMS cap", () => {
     expect(screen.queryByTestId("launch-cap-note")).toBeNull();
   });
 });
+
+// ------------------------------------------------------------- PHUIHUB
+
+describe("phone launch sheet (PHUIHUB)", () => {
+  const phone = () =>
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+
+  it("one close control: the header X; no footer Cancel on any view", async () => {
+    phone();
+    const { onClose } = mount();
+    expect(screen.getAllByTestId("launch-close")).toHaveLength(1);
+    expect(screen.getByTestId("launch-close").classList.contains("kb-launch__x")).toBe(true);
+    expect(screen.queryByTestId("launch-cancel")).toBeNull();
+    fireEvent.click(screen.getByTestId("launch-tab-resume"));
+    expect(screen.queryByTestId("launch-cancel")).toBeNull();
+    expect(screen.getAllByTestId("launch-close")).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("launch-close"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("the form's one primary is Review launch, and Back/Launch stay on the confirm view", () => {
+    phone();
+    mount();
+    const form = screen.getByTestId("launch-new-form");
+    expect(form.querySelectorAll("button").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("launch-review").classList.contains("kb-launch__btn--go")).toBe(true);
+    type("/tmp/x");
+    review();
+    expect(screen.getByTestId("launch-back")).toBeTruthy();
+    expect(screen.getByTestId("launch-confirm")).toBeTruthy();
+  });
+
+  it("harness tiles keep their test ids; experimental is a labelled flame, not text", () => {
+    phone();
+    mount();
+    const radios = screen.getAllByRole("radio");
+    expect(radios.length).toBeGreaterThan(1);
+    for (const r of radios) expect(r.getAttribute("data-testid")).toMatch(/^launch-harness-/);
+    expect(screen.queryByText("(experimental)")).toBeNull();
+    const flames = document.querySelectorAll(".kb-launch__flame");
+    expect(flames.length).toBeGreaterThan(0);
+    for (const f of Array.from(flames)) {
+      expect(f.getAttribute("aria-label")).toBe("experimental");
+      expect(f.getAttribute("width")).toBe("12");
+    }
+  });
+
+  it("the directory field has a leading folder icon on a phone only", () => {
+    phone();
+    mount();
+    expect(document.querySelector(".kb-launch__inputwrap .kb-launch__fieldicon")).not.toBeNull();
+    cleanup();
+    vi.unstubAllGlobals();
+    mount();
+    expect(document.querySelector(".kb-launch__inputwrap")).toBeNull();
+  });
+
+  it("desktop keeps its dialog: header X, footer Cancel, text experimental label", () => {
+    mount();
+    expect(screen.getByTestId("launch-modal")).toBeTruthy();
+    expect(screen.getAllByTestId("launch-close")).toHaveLength(1);
+    expect(screen.getByTestId("launch-cancel")).toBeTruthy();
+    expect(document.querySelector(".kb-launch__flame")).toBeNull();
+  });
+
+  it("resume rows lead with a clock on a phone", async () => {
+    phone();
+    resumeRows = [srow({ session_id: "r1", resume: "" })];
+    mount();
+    fireEvent.click(screen.getByTestId("launch-tab-resume"));
+    const row = await screen.findByTestId("launch-resume-row");
+    expect(row.querySelector(".kb-launch__row-meta svg")).not.toBeNull();
+  });
+});

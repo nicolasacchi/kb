@@ -404,9 +404,11 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         </dl>
       )}
       <div className="kb-launch__actions">
-        <button type="button" className="kb-launch__btn" data-testid="launch-cancel" onClick={close}>
-          Cancel
-        </button>
+        {phone ? null : (
+          <button type="button" className="kb-launch__btn" data-testid="launch-cancel" onClick={close}>
+            Cancel
+          </button>
+        )}
         <button
           type="button"
           className="kb-launch__btn kb-launch__btn--go"
@@ -418,6 +420,22 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         </button>
       </div>
     </div>
+  );
+
+  const cwdInput = (
+    <input
+      type="text"
+      inputMode="url"
+      autoCapitalize="off"
+      autoCorrect="off"
+      spellCheck={false}
+      data-testid="launch-cwd"
+      placeholder="/absolute/path"
+      list={listId}
+      value={cwd}
+      onChange={(e) => setCwd(e.target.value)}
+      aria-invalid={touched && newInvalid !== null}
+    />
   );
 
   const newTab = (
@@ -434,19 +452,14 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     >
       <label className="kb-launch__field">
         <span>Directory</span>
-        <input
-          type="text"
-          inputMode="url"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          data-testid="launch-cwd"
-          placeholder="/absolute/path"
-          list={listId}
-          value={cwd}
-          onChange={(e) => setCwd(e.target.value)}
-          aria-invalid={touched && newInvalid !== null}
-        />
+        {phone ? (
+          <span className="kb-launch__inputwrap">
+            <Icon.Folder className="kb-launch__fieldicon" aria-hidden="true" />
+            {cwdInput}
+          </span>
+        ) : (
+          cwdInput
+        )}
         <datalist id={listId}>
           {suggestions.map((c) => (
             <option key={c} value={c} label={groupOf.get(c)} />
@@ -474,15 +487,22 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
               onClick={() => setHarness(h.id)}
             >
               {h.label}
-              {h.experimental && <span className="kb-launch__exp"> (experimental)</span>}
+              {h.experimental &&
+                (phone ? (
+                  <Icon.Flame className="kb-launch__flame" role="img" aria-label="experimental" width={12} height={12} />
+                ) : (
+                  <span className="kb-launch__exp"> (experimental)</span>
+                ))}
             </button>
           ))}
         </div>
       </div>
       <div className="kb-launch__actions">
-        <button type="button" className="kb-launch__btn" data-testid="launch-cancel" onClick={close}>
-          Cancel
-        </button>
+        {phone ? null : (
+          <button type="button" className="kb-launch__btn" data-testid="launch-cancel" onClick={close}>
+            Cancel
+          </button>
+        )}
         <button type="submit" className="kb-launch__btn kb-launch__btn--go" data-testid="launch-review">
           Review launch
         </button>
@@ -520,18 +540,20 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
             >
               <span className="kb-launch__row-title">{r.display_name}</span>
               <span className="kb-launch__row-meta">
-                <Icon.Terminal /> {harnessLabel(r.harness)} · {fmtDate(r.started_at)}
+                {phone ? <Icon.Clock aria-hidden="true" /> : <Icon.Terminal />} {harnessLabel(r.harness)} · {fmtDate(r.started_at)}
               </span>
               <code className="kb-launch__row-cwd">{r.cwd}</code>
             </button>
           </li>
         ))}
       </ul>
-      <div className="kb-launch__actions">
-        <button type="button" className="kb-launch__btn" data-testid="launch-cancel" onClick={close}>
-          Cancel
-        </button>
-      </div>
+      {phone ? null : (
+        <div className="kb-launch__actions">
+          <button type="button" className="kb-launch__btn" data-testid="launch-cancel" onClick={close}>
+            Cancel
+          </button>
+        </div>
+      )}
     </div>
   );
 
@@ -590,6 +612,10 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         title={title}
         id="kb-launch-sheet"
       >
+        {/* PHUIHUB: the one close control (the footer Cancel is not rendered on a phone). */}
+        <button type="button" className="kb-launch__x" aria-label="Close" data-testid="launch-close" onClick={close}>
+          <Icon.X />
+        </button>
         {body}
       </Sheet>
     );

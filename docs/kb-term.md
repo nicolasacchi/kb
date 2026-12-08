@@ -643,14 +643,16 @@ capture-scoped conversation view), and each section says how fresh it is.
   ordered by tier: **needs you** (oldest block first), **pinned**, **working**,
   **idle**, then a collapsed **Ended** group (newest first). Filters (project,
   harness, needs-you) live in the URL. A row opens `/terminals/:id`.
-- **Row actions** (the Actions menu; on a phone Pin and End/Remove sit inside it):
+- **Row actions** (the Actions menu; on a phone the row has one **More** button that
+  opens a bottom sheet with an icon on every verb, Pin and End/Remove included):
   pin, rename (a browser-local label), **End** (a confirmed kill) or **Remove**
   (the same kill, which clears an ended row), **Restart** (resume the bound
   session in the same directory; disabled with the reason when the row never
   bound a session), **Duplicate** (a fresh launch with the same harness and
   directory), and **Copy attach command** (the host-local `kb-term attach <id>`).
-  **Clear ended** (a button beside the Ended disclosure, not inside its summary)
-  removes every ended row after one confirm. **End all live** ends every running
+  **Clear ended** (a button beside the Ended disclosure, not inside its summary; a
+  trash icon on a phone) removes every ended row after one confirm. **End all live**
+  (on a phone, the first row of the header's More sheet, with the live count) ends every running
   terminal in the filtered view (never rows the filter hides) after one confirm
   that asks you to type `END`; it is disabled, with a caption, when nothing live
   is in view. The ended terminal's own page offers **Restart** next to Back to
@@ -678,8 +680,16 @@ capture-scoped conversation view), and each section says how fresh it is.
   Session pages and list rows carry **Continue in terminal** doors to it (shown
   only when the session is resumable and has no live terminal). `/sessions` keeps
   one link to the hub.
-- **On a phone** the hub is one column: a fixed **New session** bar over a
-  scrolling filter strip; Close on a terminal's panel goes back to the hub.
+- **On a phone** the hub is one column. The header holds the title and two icon
+  buttons, **Upload a file** and **More** (a sheet headed "N of M terminals", warn at the cap,
+  holding End all live). The filter strip is one scrolling line: the needs-you pill is the
+  Needs filter, and project chips lead with a folder icon. Rows are cards with a state
+  mark (shape, not colour alone), a state word only for needs you and ended, and a **More**
+  cell at the right; the "Labels and pins stay in this browser" note is a hint inside the
+  Rename field. **New session** is a floating button at the bottom right (it shows its
+  label while the list is short, and hides while a sheet, the launcher or a rename input is open). The launcher
+  sheet has one close control (the X at the top), a two-column grid of harness tiles and one
+  full-width **Review launch**. Close on a terminal's panel goes back to the hub.
 
 ### One page per terminal
 
@@ -1011,7 +1021,12 @@ strip height in rows, 4 to 200, written when the divider is moved) and
 - **Switcher.** Every terminal header carries a popover (count plus a needs-you
   badge) listing terminals grouped **This project** / **Everywhere**, needs-you
   first, with a mark that tells an ask from a finished turn. It reads the existing
-  terminals and live-status queries; there is no new stream.
+  terminals and live-status queries; there is no new stream. For the phone header
+  it has two opt-in options: an icon-only trigger with a count badge, and a bottom
+  sheet in place of the popover (a **Needs you** group first, 48 px rows with a
+  state mark, a check on the current terminal). The sheet overlays the page, so the
+  terminal is not resized and the keyboard state is untouched; the Alt chords and
+  the list keys work the same.
 - **Notifications.** When ANOTHER terminal asks a question or finishes a turn, one
   toast offers **Go to it** (a burst folds into one summary). It derives from the
   `live-status` rows joined to the terminals list; nothing comes from terminal

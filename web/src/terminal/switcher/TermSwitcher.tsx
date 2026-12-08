@@ -4,16 +4,27 @@
 // TERMNOTIFY marks store: no fetch, stream or query key of its own, and no
 // terminal bytes. The popover is NOT portalled (a phone panel is a full-bleed
 // Sheet; a body-level popover would sit behind it).
+//
+// PHUIHUB: two opt-in props for the phone panel (types in switcherProps.ts, both
+// default off and then the markup and CSS are exactly the desktop ones):
+// `iconOnly` draws the trigger as the TerminalHub icon with a count badge, and
+// `sheet` presents the same listbox in a bottom sheet over the page (an overlay:
+// the terminal is not resized and the keyboard state is untouched). The Alt
+// chords and the listbox keys work the same in both.
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { Icon } from "@kb/ui/icons";
+import { AttentionMark } from "@kb/ui/AttentionMark";
+import { StateMark } from "@kb/ui/StateMark";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useTerms } from "../useTerms";
 import { loadPrefs } from "../hub/termPrefs";
 import { buildHubUrl, switchNavOptions } from "../hub/termHub";
 import { useTermAttention } from "../notify/attention";
-import { buildSwitcher, type SwitcherRow } from "./switcherModel";
+import { HubSheet, type HubSheetApi } from "../hub/HubSheet";
+import { buildSwitcher, type SwitcherGroup, type SwitcherRow } from "./switcherModel";
 import { chordOf, nextId, nextNeedsId } from "./switcherKeys";
 import type { TermSwitcherProps } from "./switcherProps";
 import "./switcher.css";
@@ -21,13 +32,35 @@ import "./switcher.css";
 const markOf = (r: SwitcherRow): "asks" | "finished" | null => (r.asks ? "asks" : r.finished ? "finished" : null);
 const MARK_TEXT = { asks: "needs you", finished: "finished" } as const;
 
-export default function TermSwitcher({ currentId }: TermSwitcherProps): ReactElement | null {
-  const identity = useIdentity();
-  if (identity?.terminal_admitted !== true) return null;
-  return <Switcher currentId={currentId} />;
+/** The sheet's own grouping: terminals that need you come first, whichever project they are in. */
+type SheetGroup = Omit<SwitcherGroup, "key"> & { key: SwitcherGroup["key"] | "needs" };
+function sheetView(groups: readonly SwitcherGroup[]): { groups: SheetGroup[]; flat: SwitcherRow[] } {
+  const needs = groups.flatMap((g) => g.rows).filter((r) => r.asks && !r.current);
+  const skip = new Set(needs.map((r) => r.id));
+  const out: SheetGroup[] = [];
+  if (needs.length > 0) out.push({ key: "needs", label: "Needs you", rows: needs });
+  for (const g of groups) {
+    const rows = g.rows.filter((r) => !skip.has(r.id));
+    if (rows.length > 0) out.push({ ...g, rows });
+  }
+  return { groups: out, flat: out.flatMap((g) => g.rows) };
 }
 
-function Switcher({ currentId }: { currentId: string }): ReactElement {
+export default function TermSwitcher({ currentId, iconOnly = false, sheet = false }: TermSwitcherProps): ReactElement | null {
+  const identity = useIdentity();
+  if (identity?.terminal_admitted !== true) return null;
+  return <Switcher currentId={currentId} iconOnly={iconOnly} sheet={sheet} />;
+}
+
+function Switcher({
+  currentId,
+  iconOnly,
+  sheet,
+}: {
+  currentId: string;
+  iconOnly: boolean;
+  sheet: boolean;
+}): ReactElement {
   const navigate = useNavigate();
   const loc = useLocation();
   const { terms, isLoading, isError } = useTerms();
@@ -46,6 +79,9 @@ function Switcher({ currentId }: { currentId: string }): ReactElement {
   const uid = useId();
   const optId = (id: string): string => `${uid}-opt-${id}`;
 
+  // The open sheet's way out (set while it renders): a switch closes it first, so the navigation
+  // never lands on top of the sheet's own history entry.
+  const dismissRef = useRef<HubSheetApi["dismiss"] | null>(null);
   const latest = useRef<{ model: typeof model; currentId: string; go: (id: string) => void }>({
     model,
     currentId,
@@ -55,8 +91,13 @@ function Switcher({ currentId }: { currentId: string }): ReactElement {
     model,
     currentId,
     go: (id) => {
+      const nav = (): void => void navigate(buildHubUrl({ id }), switchNavOptions(loc.state));
+      if (sheet && open && dismissRef.current) {
+        dismissRef.current(nav);
+        return;
+      }
       setOpen(false);
-      void navigate(buildHubUrl({ id }), switchNavOptions(loc.state));
+      nav();
     },
   };
 
@@ -85,7 +126,8 @@ function Switcher({ currentId }: { currentId: string }): ReactElement {
   };
 
   useEffect(() => {
-    if (!open) return;
+    // The sheet has its own scrim; the outside-press rule is the popover's.
+    if (!open || sheet) return;
     // Outside pointerdown closes WITHOUT refocusing the button: the user just
     // pointed somewhere else (often the terminal) and focus must follow that.
     const onDown = (e: PointerEvent): void => {
@@ -93,13 +135,17 @@ function Switcher({ currentId }: { currentId: string }): ReactElement {
     };
     document.addEventListener("pointerdown", onDown, true);
     return () => document.removeEventListener("pointerdown", onDown, true);
-  }, [open]);
+  }, [open, sheet]);
 
   useEffect(() => {
     if (open) list.current?.focus();
   }, [open]);
 
-  const flat = model.flat;
+  const view = useMemo(
+    () => (sheet ? sheetView(model.groups) : { groups: model.groups as SheetGroup[], flat: model.flat }),
+    [sheet, model],
+  );
+  const flat = view.flat;
   // The active row is keyed by terminal id and its index derived per render, so a
   // live re-sort (beats, marks) can never move Enter onto another terminal.
   const activeRow: SwitcherRow | undefined = flat.find((r) => r.id === activeId) ?? flat[0];
@@ -156,26 +202,131 @@ function Switcher({ currentId }: { currentId: string }): ReactElement {
   const loadingCaption = isLoading && terms.length === 0;
   const errorCaption = isError && terms.length === 0;
 
+  const body = (
+    <>
+      {loadingCaption ? (
+        <p className="kb-term-switcher__cap" role="status">
+          Loading terminals…
+        </p>
+      ) : null}
+      {errorCaption ? (
+        <p className="kb-term-switcher__cap" role="status">
+          Cannot read the terminal list.
+        </p>
+      ) : null}
+      {!loadingCaption && !errorCaption && flat.length === 0 ? (
+        <p className="kb-term-switcher__cap" role="status">
+          No running terminals.
+        </p>
+      ) : null}
+      {flat.length > 0 ? (
+        <div
+          ref={list}
+          role="listbox"
+          tabIndex={-1}
+          aria-label="Terminals"
+          aria-activedescendant={activeRow ? optId(activeRow.id) : undefined}
+          className="kb-term-switcher__list"
+          data-testid="kb-term-switcher-list"
+          onKeyDown={onListKey}
+        >
+          {view.groups.map((g) => (
+            <div role="group" aria-labelledby={`${uid}-g-${g.key}`} key={g.key}>
+              <div id={`${uid}-g-${g.key}`} role="presentation" className="kb-term-switcher__group">
+                {g.label}
+              </div>
+              {g.rows.map((r) => (
+                <div
+                  key={r.id}
+                  id={optId(r.id)}
+                  role="option"
+                  aria-selected={r.current}
+                  aria-current={r.current ? "true" : undefined}
+                  className="kb-term-switcher__row"
+                  data-testid="kb-term-switcher-row"
+                  data-term={r.id}
+                  data-mark={markOf(r) ?? undefined}
+                  data-active={activeRow?.id === r.id ? "true" : undefined}
+                  onClick={() => latest.current.go(r.id)}
+                >
+                  {sheet ? (
+                    <span className="kb-term-switcher__lead" aria-hidden="true">
+                      <StateMark state={r.asks ? "needs" : r.tier} />
+                    </span>
+                  ) : null}
+                  <span className="kb-term-switcher__title">{r.title}</span>
+                  <span className="kb-term-switcher__meta">
+                    {r.harness}
+                    {g.key !== "project" ? ` · ${r.project}` : ""}
+                    {r.current ? " · this terminal" : ""}
+                  </span>
+                  {markOf(r) ? (
+                    sheet ? (
+                      <span className={`kb-term-switcher__mark kb-term-switcher__mark--${markOf(r)}`}>
+                        <AttentionMark kind={markOf(r)!} />
+                      </span>
+                    ) : (
+                      <span className={`kb-term-switcher__mark kb-term-switcher__mark--${markOf(r)}`}>
+                        <span className="kb-term-switcher__shape" aria-hidden="true" />
+                        {MARK_TEXT[markOf(r)!]}
+                      </span>
+                    )
+                  ) : null}
+                  {sheet && r.current ? <Icon.Check className="kb-term-switcher__check" aria-hidden="true" /> : null}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {flat.length === 1 && flat[0].current ? (
+        <p className="kb-term-switcher__cap" role="status">
+          No other terminals.
+        </p>
+      ) : null}
+    </>
+  );
+
   return (
-    <div className="kb-term-switcher" ref={root} data-testid="kb-term-switcher">
+    <div
+      className={`kb-term-switcher${sheet ? " kb-term-switcher--sheet" : ""}${iconOnly ? " kb-term-switcher--icon" : ""}`}
+      ref={root}
+      data-testid="kb-term-switcher"
+    >
       <button
         type="button"
         ref={button}
-        className="kb-term__btn kb-term-switcher__btn"
+        className={`kb-term__btn kb-term-switcher__btn${iconOnly ? " kb-term-switcher__btn--icon" : ""}`}
         data-testid="kb-term-switcher-btn"
-        aria-haspopup="listbox"
+        aria-haspopup={sheet ? "dialog" : "listbox"}
         aria-expanded={open}
         aria-keyshortcuts="Alt+ArrowDown Alt+ArrowUp Alt+N"
         title="Terminals (Alt+Up / Alt+Down switch, Alt+N next that needs you)"
+        {...(iconOnly ? { "aria-label": "Terminals" } : {})}
         onClick={toggle}
       >
-        <span>Terminals</span>{" "}
-        <span className="kb-term-switcher__count" data-testid="kb-term-switcher-count">
-          {model.count}
-        </span>
+        {iconOnly ? (
+          <>
+            <Icon.TerminalHub aria-hidden="true" />
+            <span
+              className={`kb-term-switcher__count kb-term-switcher__count--badge${model.needs > 0 ? " is-needs" : ""}`}
+              data-testid="kb-term-switcher-count"
+              aria-hidden="true"
+            >
+              {model.count}
+            </span>
+          </>
+        ) : (
+          <>
+            <span>Terminals</span>{" "}
+            <span className="kb-term-switcher__count" data-testid="kb-term-switcher-count">
+              {model.count}
+            </span>
+          </>
+        )}
         {model.needs > 0 ? (
           <span
-            className="kb-term-switcher__badge"
+            className={`kb-term-switcher__badge${iconOnly ? " kb-term-switcher__badge--sr" : ""}`}
             data-testid="kb-term-switcher-needs"
             aria-label={`${model.needs} need you`}
           >
@@ -183,76 +334,21 @@ function Switcher({ currentId }: { currentId: string }): ReactElement {
           </span>
         ) : null}
       </button>
-      {open ? (
+      {open && sheet ? (
+        <HubSheet title="Terminals" id="kb-term-switcher-sheet" onClose={() => setOpen(false)}>
+          {({ dismiss }) => {
+            dismissRef.current = dismiss;
+            return (
+              <div className="kb-term-switcher__sheetbody" data-testid="kb-term-switcher-pop">
+                {body}
+              </div>
+            );
+          }}
+        </HubSheet>
+      ) : null}
+      {open && !sheet ? (
         <div className="kb-term-switcher__pop" data-testid="kb-term-switcher-pop">
-          {loadingCaption ? (
-            <p className="kb-term-switcher__cap" role="status">
-              Loading terminals…
-            </p>
-          ) : null}
-          {errorCaption ? (
-            <p className="kb-term-switcher__cap" role="status">
-              Cannot read the terminal list.
-            </p>
-          ) : null}
-          {!loadingCaption && !errorCaption && flat.length === 0 ? (
-            <p className="kb-term-switcher__cap" role="status">
-              No running terminals.
-            </p>
-          ) : null}
-          {flat.length > 0 ? (
-            <div
-              ref={list}
-              role="listbox"
-              tabIndex={-1}
-              aria-label="Terminals"
-              aria-activedescendant={activeRow ? optId(activeRow.id) : undefined}
-              className="kb-term-switcher__list"
-              data-testid="kb-term-switcher-list"
-              onKeyDown={onListKey}
-            >
-              {model.groups.map((g) => (
-                <div role="group" aria-labelledby={`${uid}-g-${g.key}`} key={g.key}>
-                  <div id={`${uid}-g-${g.key}`} role="presentation" className="kb-term-switcher__group">
-                    {g.label}
-                  </div>
-                  {g.rows.map((r) => (
-                    <div
-                      key={r.id}
-                      id={optId(r.id)}
-                      role="option"
-                      aria-selected={r.current}
-                      aria-current={r.current ? "true" : undefined}
-                      className="kb-term-switcher__row"
-                      data-testid="kb-term-switcher-row"
-                      data-term={r.id}
-                      data-mark={markOf(r) ?? undefined}
-                      data-active={activeRow?.id === r.id ? "true" : undefined}
-                      onClick={() => latest.current.go(r.id)}
-                    >
-                      <span className="kb-term-switcher__title">{r.title}</span>
-                      <span className="kb-term-switcher__meta">
-                        {r.harness}
-                        {g.key === "everywhere" ? ` · ${r.project}` : ""}
-                        {r.current ? " · this terminal" : ""}
-                      </span>
-                      {markOf(r) ? (
-                        <span className={`kb-term-switcher__mark kb-term-switcher__mark--${markOf(r)}`}>
-                          <span className="kb-term-switcher__shape" aria-hidden="true" />
-                          {MARK_TEXT[markOf(r)!]}
-                        </span>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </div>
-          ) : null}
-          {flat.length === 1 && flat[0].current ? (
-            <p className="kb-term-switcher__cap" role="status">
-              No other terminals.
-            </p>
-          ) : null}
+          {body}
         </div>
       ) : null}
     </div>

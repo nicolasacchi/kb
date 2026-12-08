@@ -2,9 +2,9 @@ import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 
-// HUBPHONE - the Terminals hub on a phone: a single 44 px column with the
-// needs-you row first, a sideways-scrolling filter strip, a fixed New session
-// bar, one history entry per open/Back, and a launch sheet whose footer is
+// HUBPHONE - the Terminals hub on a phone: a single column of 52 px row cards with
+// the needs-you row first, a sideways-scrolling filter strip, a floating New session
+// button (PHUIHUB), one history entry per open/Back, and a launch sheet whose footer is
 // always inside the viewport. Phone projects only (see PHONE_SPEC); transport
 // is the fake tap.
 
@@ -85,6 +85,25 @@ function resumeRows(): unknown[] {
   }));
 }
 
+/** Names every element that reaches past the viewport's right edge (so a failing "no sideways scroll" says who). */
+async function pastRight(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const w = window.innerWidth;
+    const out: string[] = [];
+    for (const e of Array.from(document.querySelectorAll("body *"))) {
+      // Inside the filter strip the chips legitimately run past the edge (it scrolls); the strip's own box is reported.
+      if (e.parentElement?.closest(".kb-hub__filters")) continue;
+      const r = e.getBoundingClientRect();
+      if (r.width > 0 && r.right > w + 0.5) {
+        const el = e as HTMLElement;
+        out.push(`${e.tagName.toLowerCase()}.${String(el.className).slice(0, 60)}[${el.dataset.testid ?? ""}] right=${Math.round(r.right)} pos=${getComputedStyle(el).position}`);
+      }
+    }
+    const de = document.documentElement;
+    return `scrollWidth=${de.scrollWidth} clientWidth=${de.clientWidth} bodyScrollWidth=${document.body.scrollWidth} :: ${out.slice(0, 12).join(" | ")}`;
+  });
+}
+
 async function inViewport(page: Page, testid: string): Promise<void> {
   const loc = page.locator(`[data-testid="${testid}"]`);
   await expect(loc).toBeVisible();
@@ -99,7 +118,7 @@ async function inViewport(page: Page, testid: string): Promise<void> {
 }
 
 test.describe("HUBPHONE hub list on a phone", () => {
-  test("360x640: no sideways scroll, blocked row first with its tier, 44 px targets, New session in view", async ({ page }) => {
+  test("360x640: no sideways scroll, blocked row first with its state, 44 px targets, New session in view", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 });
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await threeTerms(page);
@@ -108,10 +127,13 @@ test.describe("HUBPHONE hub list on a phone", () => {
     await expect(rows.first()).toBeVisible({ timeout: 20_000 });
     await expect(rows.first()).toHaveAttribute("data-term", BLOCKED_ID);
     await expect(rows.first()).toHaveAttribute("data-tier", "needs");
-    await expect(rows.first().locator(".kb-hub__tier")).toHaveText("needs you");
+    // PHUIHUB: no tier badge; the state is a mark plus a word for needs you, and it is in the link's name.
+    await expect(rows.first().locator(".kb-hub__tier")).toHaveCount(0);
+    await expect(rows.first().locator(".kb-hub__state")).toHaveText("needs you");
+    await expect(rows.first()).toHaveAttribute("aria-label", /^needs you, .*, claude, project-with-a-long-name, /);
     const fit = await page.evaluate(() => ({ inner: window.innerWidth, doc: document.documentElement.scrollWidth }));
-    expect(fit.doc, "document scrollWidth").toBeLessThanOrEqual(fit.inner);
-    // BSNAP VISFIX D4: the row's only button on a phone is the one Actions button (Pin and End live in its menu).
+    expect(fit.doc, `document scrollWidth; past the right edge: ${await pastRight(page)}`).toBeLessThanOrEqual(fit.inner);
+    // The row's only button on a phone is the one More button (Pin and End live in its sheet).
     for (const sel of ['[data-testid="hub-live"] [data-testid="hub-row"]', '[data-testid="hub-live"] [data-testid="hub-actions-menu"]', ".kb-hub__chip"]) {
       const boxes = await page.locator(sel).evaluateAll((els) =>
         els.map((e) => {
@@ -133,7 +155,7 @@ test.describe("HUBPHONE hub list on a phone", () => {
   });
 
   // BSNAP VISFIX D4: ONE 44 px actions button per row; Pin and End/Remove are menu items.
-  test("360x640: one actions button per row, a legible title, an on-screen menu, End from the menu kills once", async ({ page }) => {
+  test("360x640: one More button per row, a legible title, an on-screen sheet, End from the sheet kills once", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 });
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     const TITLE_ID = "t-e2e-title";
@@ -172,26 +194,32 @@ test.describe("HUBPHONE hub list on a phone", () => {
     expect(name.text.length).toBeGreaterThanOrEqual(12);
     expect(name.sw, `title ${JSON.stringify(name)} is not truncated`).toBeLessThanOrEqual(name.cw);
 
-    // The menu opens inside the viewport and carries Pin and End as menu items.
+    // The row sheet opens over the page, inside the viewport, with the six icon verbs for a live row.
     await item.locator('[data-testid="hub-actions-menu"]').click();
-    const menu = item.locator(".kb-hubact__menu");
-    await expect(menu).toBeVisible();
-    const mb = (await menu.boundingBox())!;
-    expect(mb.x, "menu left").toBeGreaterThanOrEqual(0);
-    expect(mb.x + mb.width, "menu right").toBeLessThanOrEqual(360 + 0.5);
-    await expect(item.locator('[data-testid="hub-pin"]')).toHaveAttribute("role", "menuitem");
-    await expect(item.locator('[data-testid="kb-term-end"]')).toHaveText("End");
+    const sheet = page.locator("#kb-hub-row-sheet");
+    await expect(sheet).toBeVisible();
+    const mb = (await sheet.boundingBox())!;
+    expect(mb.x, "sheet left").toBeGreaterThanOrEqual(0);
+    expect(mb.x + mb.width, "sheet right").toBeLessThanOrEqual(360 + 0.5);
+    expect(mb.y + mb.height, "sheet bottom").toBeLessThanOrEqual(640 + 0.5);
+    for (const t of ["hub-pin", "hub-act-rename", "hub-act-duplicate", "hub-act-copy", "kb-term-end"]) {
+      const it = sheet.locator(`[data-testid="${t}"]`);
+      await expect(it).toBeVisible();
+      expect((await it.boundingBox())!.height, `${t} row height`).toBeGreaterThanOrEqual(47.5);
+      await expect(it.locator("svg")).toHaveCount(1);
+    }
+    await expect(sheet.locator('[data-testid="kb-term-end"]')).toHaveText("End");
 
-    // End from the menu: confirm first, then exactly one kill.
-    await item.locator('[data-testid="kb-term-end"]').click();
+    // End from the sheet: confirm first, then exactly one kill.
+    await sheet.locator('[data-testid="kb-term-end"]').click();
     await page.locator(".confirm__go").click({ timeout: 10_000 });
     await expect.poll(() => kills, { timeout: 10_000 }).toBe(1);
     await page.waitForTimeout(300);
     expect(kills).toBe(1);
   });
 
-  // BSNAP VISFIX D5: "Clear ended" is a quiet text button at the right of the summary row.
-  test("360x640: Clear ended is a borderless 44 px text button on the summary's right edge", async ({ page }) => {
+  // PHUIHUB: "Clear ended" is a trash icon button at the right of the summary row.
+  test("360x640: Clear ended is a borderless 44 px icon button on the summary's right edge", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 });
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await threeTerms(page);
@@ -201,13 +229,15 @@ test.describe("HUBPHONE hub list on a phone", () => {
     const cb = (await clear.boundingBox())!;
     const sb = (await page.locator('[data-testid="hub-ended"] > summary').boundingBox())!;
     expect(cb.height).toBeGreaterThanOrEqual(43.5);
+    expect(cb.width).toBeGreaterThanOrEqual(43.5);
+    await expect(clear).toHaveAttribute("aria-label", "Clear ended");
     expect(await clear.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("0px");
     const gap = sb.x + sb.width - (cb.x + cb.width);
     expect(gap, `right gap ${gap}`).toBeGreaterThanOrEqual(-0.5);
     expect(gap, `right gap ${gap}`).toBeLessThanOrEqual(24);
   });
 
-  test("the New session bar is also there while the list is empty", async ({ page }) => {
+  test("the New session button is also there while the list is empty, with an inline one in the card", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 });
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await page.route("**/api/terms", (route) => {
@@ -217,6 +247,7 @@ test.describe("HUBPHONE hub list on a phone", () => {
     await page.goto(`${BASE}/terminals`);
     await expect(page.locator('[data-testid="hub-empty"]')).toBeVisible({ timeout: 20_000 });
     await inViewport(page, "hub-new");
+    await expect(page.locator('[data-testid="hub-empty-new"]')).toBeVisible();
   });
 
   test("the filter strip scrolls sideways inside itself while the page does not", async ({ page }) => {
@@ -234,8 +265,12 @@ test.describe("HUBPHONE hub list on a phone", () => {
     });
     expect(await strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
     const fit = await page.evaluate(() => ({ inner: window.innerWidth, doc: document.documentElement.scrollWidth }));
-    expect(fit.doc).toBeLessThanOrEqual(fit.inner);
-    await expect(page.locator('[data-testid="hub-chip"]').first()).toHaveText("Needs you");
+    expect(fit.doc, `document scrollWidth; past the right edge: ${await pastRight(page)}`).toBeLessThanOrEqual(fit.inner);
+    // The Needs pill is the strip's first control: a toggle with a count and no second Needs chip.
+    const needs = page.locator(".kb-hub__filters > :first-child");
+    await expect(needs).toHaveAttribute("data-testid", "hub-needs-filter");
+    await expect(needs).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator('[data-testid="hub-chip"]', { hasText: "Needs you" })).toHaveCount(0);
   });
 
   test("a row opens /terminals/<id>; platform Back returns to the hub with one entry, a second Back leaves it", async ({ page }) => {
@@ -256,7 +291,7 @@ test.describe("HUBPHONE hub list on a phone", () => {
     await expect.poll(() => page.url()).not.toMatch(/\/terminals/);
   });
 
-  test("the New session bar sits above the bottom tab bar and the last row clears it", async ({ page }) => {
+  test("the New session button sits above the bottom tab bar, bottom right, and the last row clears it", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 });
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await threeTerms(page);
@@ -266,14 +301,16 @@ test.describe("HUBPHONE hub list on a phone", () => {
     await expect(tabbar).toBeVisible();
     const tb = (await tabbar.boundingBox())!;
     const nb = (await page.locator('[data-testid="hub-new"]').boundingBox())!;
-    expect(nb.y + nb.height, "bar bottom is above the tab bar top").toBeLessThanOrEqual(tb.y + 0.5);
-    // Scrolled to the end, the last row's bottom is above the New session bar's top.
+    expect(nb.y + nb.height, "button bottom is above the tab bar top").toBeLessThanOrEqual(tb.y + 0.5);
+    expect(nb.x + nb.width, "button is at the right edge, inside the gutter").toBeLessThanOrEqual(360 + 0.5);
+    expect(nb.x, "button is on the right half").toBeGreaterThan(180);
+    // Scrolled to the end, the last row's bottom is above the New session button's top.
     await page.evaluate(() => {
       const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub")];
       for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
     });
     const lastRow = (await page.locator('[data-testid="hub-live"] [data-testid="hub-row"]').last().boundingBox())!;
-    expect(lastRow.y + lastRow.height, "last row clears the New session bar").toBeLessThanOrEqual(nb.y + 0.5);
+    expect(lastRow.y + lastRow.height, "last row clears the New session button").toBeLessThanOrEqual(nb.y + 0.5);
   });
 
   test("hub -> terminal -> switch to another -> Close lands on the hub, not the first terminal", async ({ page }) => {
@@ -323,20 +360,36 @@ test.describe("HUBPHONE launch sheet stays inside the viewport", () => {
       await expect(page.locator('[data-testid="hub-row"]').first()).toBeVisible({ timeout: 20_000 });
       const before = await page.evaluate(() => history.length);
 
-      // Open and cancel: history is unchanged.
+      // Open and close with the X: history is unchanged. ONE close control: the footer has no Cancel.
       await page.locator('[data-testid="hub-new"]').click();
       await expect(page.locator('[data-testid="launch-dialog"]')).toBeVisible();
       await inViewport(page, "launch-review");
-      await inViewport(page, "launch-cancel");
-      await page.locator('[data-testid="launch-cancel"]').click();
+      await inViewport(page, "launch-close");
+      const x = (await page.locator('[data-testid="launch-close"]').boundingBox())!;
+      expect(x.width, "close width").toBeGreaterThanOrEqual(43.5);
+      expect(x.height, "close height").toBeGreaterThanOrEqual(43.5);
+      await expect(page.locator('[data-testid="launch-cancel"]')).toHaveCount(0);
+      // The harness picker is a two-column grid of 44 px tiles.
+      const tiles = await page.locator('[data-testid^="launch-harness-"]').evaluateAll((els) =>
+        els.map((e) => {
+          const r = e.getBoundingClientRect();
+          return { x: Math.round(r.x), y: Math.round(r.y), h: r.height };
+        }),
+      );
+      expect(tiles.length).toBeGreaterThanOrEqual(4);
+      for (const t of tiles) expect(t.h, "tile height").toBeGreaterThanOrEqual(43.5);
+      expect(tiles[1].y, "second tile shares the first row").toBe(tiles[0].y);
+      expect(tiles[1].x, "second tile is in the second column").toBeGreaterThan(tiles[0].x);
+      expect(tiles[2].x, "third tile starts the next row").toBe(tiles[0].x);
+      await page.locator('[data-testid="launch-close"]').click();
       await expect(page.locator('[data-testid="launch-dialog"]')).toHaveCount(0);
       expect(await page.evaluate(() => history.length)).toBe(before);
 
-      // Resume tab with 12 tall rows: Cancel is still on screen without scrolling the sheet.
+      // Resume tab with 12 tall rows: the close X is still on screen without scrolling the sheet.
       await page.locator('[data-testid="hub-new"]').click();
       await page.locator('[data-testid="launch-tab-resume"]').click();
       await expect(page.locator('[data-testid="launch-resume-row"]')).toHaveCount(12, { timeout: 15_000 });
-      await inViewport(page, "launch-cancel");
+      await inViewport(page, "launch-close");
 
       // Pick the 200-char cwd row: the confirm step's footer is in view.
       await page.locator('[data-testid="launch-resume-row"]').first().click();
@@ -353,7 +406,7 @@ test.describe("HUBPHONE launch sheet stays inside the viewport", () => {
       await expect(page.locator('[data-testid="launch-confirm-cwd"]')).toContainText("leaf");
       await inViewport(page, "launch-confirm");
       await page.locator('[data-testid="launch-back"]').click();
-      await page.locator('[data-testid="launch-cancel"]').click();
+      await page.locator('[data-testid="launch-close"]').click();
       await expect(page.locator('[data-testid="launch-dialog"]')).toHaveCount(0);
       expect(await page.evaluate(() => history.length)).toBe(before);
     });

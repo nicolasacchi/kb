@@ -2,106 +2,308 @@
  * routes/terminalsPage.tsx after terminalsHub.css, so these rules win on equal
  * specificity. Desktop markup and rules are untouched: everything list-shaped
  * lives in the phone media block; the launch-sheet footer rules are scoped to
- * #kb-launch-sheet, which only the phone branch renders. */
+ * #kb-launch-sheet, which only the phone branch renders.
+ *
+ * PHUIHUB layout at 390 px: Spine 44, a small gap, header 44, 8, filters 44, 8,
+ * then 52 px row cards; the New session button is a 56 px floating button at the
+ * bottom right, above the tab bar, and the page pads for it. */
 
 @media (max-width: 860px) {
-  /* One column; the page itself never scrolls sideways. The bottom padding
-   * keeps the last row clear of the fixed New session bar, which itself sits
-   * ABOVE the bottom tab bar (--tabbar-h + safe area) so the tabs stay tappable. */
+  /* One column; the page itself never scrolls sideways. 8 px (--pad-2) between blocks. The
+   * bottom padding keeps the last row clear of the fixed 56 px New session button, which
+   * itself sits ABOVE the bottom tab bar (--tabbar-h + safe area) so the tabs stay tappable:
+   * 56 button + 2 x 16 gaps + the tab bar + the home-indicator inset. */
   .kb-hub {
     box-sizing: border-box;
     min-width: 0;
     max-width: 100%;
-    padding-bottom: calc(var(--tabbar-h) + var(--touch-min) + var(--pad-3) * 2 + env(safe-area-inset-bottom, 0px));
+    /* The page never scrolls sideways: the filter strip scrolls inside itself, and WebKit
+     * otherwise lets its negative-margin chips widen the document by a few px. */
+    overflow-x: clip;
+    gap: var(--pad-2);
+    padding: var(--pad-1) var(--pad-3) calc(var(--tabbar-h) + 56px + var(--pad-3) * 2 + env(safe-area-inset-bottom, 0px));
   }
   .kb-hub__list,
   .kb-hub__item {
     min-width: 0;
   }
-  .kb-hub__row {
-    min-height: var(--touch-min);
-    min-width: 0;
-    box-sizing: border-box;
-    /* Tighter gutters give the title the width the single actions button freed. */
-    gap: var(--pad-1) var(--pad-2);
-    padding: var(--pad-2);
-  }
-  .kb-hub__tier {
-    min-width: 4.5em;
-  }
-  .kb-hub__meta {
-    max-width: 100%;
-  }
 
-  /* HUBACT seam: the row's action slot. On a phone it holds ONE 44 px actions
-   * button (Pin and End/Remove live in its menu); this rule gives it a 44 px
-   * target and nothing more. */
-  .kb-hub__actions {
-    display: flex;
-    flex: none;
-    align-items: stretch;
-    gap: var(--pad-2);
+  /* Header: a title and two 44 px icon buttons (Upload, More). */
+  .kb-hub__head--phone {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0;
+    height: var(--touch-min);
     min-height: var(--touch-min);
   }
-  .kb-hub__end {
+  .kb-hub__head--phone .kb-hub__title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: var(--fs-xl);
+  }
+  /* The entry is the containing block of its hidden file input: WebKit lays that input's inner
+   * "Choose files" button out wider than its 1 px box, which widened the whole document by 11 px. */
+  .kb-hub__head .kb-sendfile-entry--icon {
+    flex: none;
+    margin: 0;
+    position: relative;
+    overflow: hidden;
+  }
+  .kb-hub__head .kb-sendfile-entry--icon .kb-sendfile-entry__btn,
+  .kb-hub__iconbtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    height: var(--touch-min);
     min-width: var(--touch-min);
     min-height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .kb-hub__iconbtn:focus-visible,
+  .kb-hub__head .kb-sendfile-entry--icon .kb-sendfile-entry__btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
-  /* Filters: ONE single-line strip that scrolls sideways inside itself. */
+  /* Filters: ONE 44 px single-line strip that scrolls sideways inside itself, with a
+   * fade at the right edge. Chips are 32 px pills inside 44 px cells (a transparent
+   * 6 px border all round, the pill drawn on the padding box; the side overhang is
+   * cancelled by a negative margin so neighbouring cells touch, never overlap). */
   .kb-hub__filters {
+    flex: none;
     flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--pad-2);
+    box-sizing: border-box;
+    height: var(--touch-min);
+    min-width: 0;
+    margin: 0 calc(var(--pad-3) * -1);
+    padding: 0 var(--pad-3);
     overflow-x: auto;
     overflow-y: hidden;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
-    margin: 0 calc(var(--pad-3) * -1);
-    /* block padding leaves room for the chip focus outline the clip would cut */
-    padding: var(--pad-1) var(--pad-3);
-    min-width: 0;
+    -webkit-mask-image: linear-gradient(to right, var(--ink) calc(100% - var(--pad-4)), transparent);
+    mask-image: linear-gradient(to right, var(--ink) calc(100% - var(--pad-4)), transparent);
   }
   .kb-hub__filters::-webkit-scrollbar {
     display: none;
   }
   .kb-hub__chip {
     flex: none;
+    gap: var(--pad-1);
+    box-sizing: border-box;
     min-height: var(--touch-min);
-    padding: 0 var(--pad-3);
+    margin: 0 -6px;
+    padding: 0 var(--pad-2h);
+    border: 6px solid transparent;
+    background-color: transparent;
+    background-clip: padding-box;
+    box-shadow: inset 0 0 0 1px var(--rule-hi);
+    font-family: inherit;
+    line-height: 1;
     white-space: nowrap;
+    cursor: pointer;
+  }
+  .kb-hub__chip.is-on,
+  .kb-hub__chip--needs.is-on {
+    border-color: transparent;
+  }
+  .kb-hub__chip.is-on {
+    box-shadow: inset 0 0 0 1px var(--accent-bor);
+  }
+  .kb-hub__chip--needs.is-on {
+    box-shadow: inset 0 0 0 1px var(--warn);
+  }
+  .kb-hub__chip--needs:not(.is-on) svg {
+    color: var(--warn);
+  }
+  .kb-hub__sep {
+    flex: none;
+    width: 1px;
+    height: var(--pad-3);
+    background: var(--rule);
   }
 
-  /* Upload a file: an ordinary in-flow 44 px header control (the header may
-   * wrap to a second line on a phone). Never a second fixed bar. */
-  .kb-hub__head .kb-sendfile-entry--compact {
-    margin-left: 0;
-    position: static;
+  /* Row: ONE card (the item), 52 px, 68 when line 2 wraps. The link and the More cell are
+   * siblings: the link never extends under More. */
+  .kb-hub__item--phone {
+    align-items: stretch;
+    gap: 0;
+    min-height: 52px;
+    box-sizing: border-box;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
   }
-  .kb-hub__head .kb-sendfile-entry--compact .kb-sendfile-entry__btn {
+  .kb-hub__item--phone[data-tier="needs"] {
+    border-color: var(--warn);
+  }
+  .kb-hub__item--phone > .kb-hub__row {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 50px;
+    box-sizing: border-box;
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    gap: 0 var(--pad-1);
+    padding: var(--pad-1) var(--pad-2) var(--pad-1) var(--pad-1);
+    border: 0;
+    border-radius: var(--radius-md) 0 0 var(--radius-md);
+    background: transparent;
+  }
+  .kb-hub__item--phone > .kb-hub__row:hover {
+    background: var(--bg-card-hi);
+  }
+  .kb-hub__lead {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .kb-hub__nameline {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-1);
+    min-width: 0;
+  }
+  .kb-hub__nameline .kb-hub__name {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-size: var(--fs-md);
+    font-weight: 600;
+  }
+  .kb-hub__pinmark {
+    flex: none;
+    color: var(--accent);
+  }
+  .kb-hub__line2 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--pad-2);
+    min-width: 0;
+    color: var(--ink-mute);
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+  }
+  .kb-hub__state {
+    flex: none;
+    font-weight: 600;
+  }
+  .kb-hub__state[data-tier="needs"] {
+    color: var(--warn);
+  }
+  .kb-hub__line2 .kb-hub__meta {
+    flex: 1 1 8em;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .kb-hubmarks--phone {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  .kb-hubmarks--phone svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  /* HUBACT seam: the row's action slot holds ONE 44 px More cell, after 4 px of dead space
+   * and a 1 px divider. */
+  .kb-hub__item--phone > .kb-hub__actions {
+    flex: none;
+    align-items: center;
+    margin: var(--pad-1) 0 var(--pad-1) var(--pad-1);
+    border-left: 1px solid var(--rule);
     min-height: var(--touch-min);
   }
+  .kb-hub__item--phone .kb-hubact {
+    gap: 0;
+  }
+  .kb-hub__item--phone .kb-hubact__btn {
+    width: var(--touch-min);
+    height: var(--touch-min);
+    border: 0;
+    background: transparent;
+  }
+  .kb-hub__item--phone .kb-hubact__input {
+    width: min(12em, 45vw);
+    margin-right: var(--pad-1);
+  }
 
-  /* New session: a bar fixed to the bottom edge, present in every state of the
-   * page (it lives in the header, which every state renders). The Sheet's
-   * scrim and drawer sit above it, so the launch sheet covers the bar. */
-  .kb-hub__new {
+  /* New session: a 56 px floating button at the bottom right, above the tab bar, present
+   * in every state of the page. It scales in over 120 ms (not under reduced motion). The
+   * Sheet's scrim and drawer sit above it, and the page hides it while a sheet, dialog or
+   * rename input is open. */
+  .kb-hub__fab {
     position: fixed;
-    left: var(--pad-3);
     right: var(--pad-3);
-    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--pad-2));
+    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--pad-3));
     z-index: var(--z-float);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--pad-2);
     box-sizing: border-box;
     width: auto;
-    margin-left: 0;
-    min-height: var(--touch-min);
+    min-width: 56px;
+    height: 56px;
+    min-height: 56px;
+    margin: 0;
+    padding: 0;
+    border-radius: var(--radius-pill);
     box-shadow: var(--shadow);
+    font-weight: 600;
   }
-  /* The status pill floats on the same shelf (right end); lift the bar clear of it
+  .kb-hub__fab--extended {
+    padding: 0 var(--pad-3) 0 var(--pad-2h);
+  }
+  .kb-hub__fab[hidden] {
+    display: none;
+  }
+  /* The status pill floats on the same shelf (right end); lift the button clear of it
    * only while the pill is mounted, and pad the page to match. */
-  :root:has(.pill-container) .kb-hub__new {
-    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--pad-2) + var(--touch-min) * 0.75);
+  :root:has(.pill-container) .kb-hub__fab {
+    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--pad-3) + var(--touch-min) * 0.75);
   }
   :root:has(.pill-container) .kb-hub {
-    padding-bottom: calc(var(--tabbar-h) + var(--touch-min) * 1.75 + var(--pad-3) * 2 + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(var(--tabbar-h) + 56px + var(--touch-min) * 0.75 + var(--pad-3) * 2 + env(safe-area-inset-bottom, 0px));
+  }
+  .kb-hub__emptynew {
+    display: flex;
+    width: fit-content;
+    align-items: center;
+    justify-content: center;
+    gap: var(--pad-2);
+    min-height: var(--touch-min);
+    margin: 0 auto;
+    padding: 0 var(--pad-3);
+    border: 1px solid var(--accent-fill);
+    border-radius: var(--radius-md);
+    background: var(--accent-fill);
+    color: var(--accent-fill-fg);
+    font: inherit;
+    cursor: pointer;
+  }
+}
+@media (max-width: 860px) and (prefers-reduced-motion: no-preference) {
+  .kb-hub__fab {
+    animation: kb-hub-fab-in 120ms ease-out;
+  }
+}
+@keyframes kb-hub-fab-in {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 

@@ -257,3 +257,53 @@
   font-size: var(--fs-md);
   resize: none;
 }
+
+/* PHUIHUB: the phone launch sheet. Scoped to #kb-launch-sheet, which only the phone
+ * branch renders, so the desktop dialog rules above are untouched. */
+#kb-launch-sheet .kb-launch__x {
+  position: absolute;
+  top: var(--pad-1);
+  right: var(--pad-2);
+  z-index: var(--z-bar);
+  width: var(--touch-min);
+  height: var(--touch-min);
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+}
+/* Harness picker: a two-column grid of 44 px text tiles. */
+#kb-launch-sheet .kb-launch__chips {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--pad-2);
+}
+#kb-launch-sheet .kb-launch__chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-1);
+  min-height: var(--touch-min);
+  border-radius: var(--radius-md);
+}
+#kb-launch-sheet .kb-launch__flame {
+  flex: none;
+}
+/* The directory field carries a leading folder. */
+#kb-launch-sheet .kb-launch__inputwrap {
+  position: relative;
+  display: block;
+}
+#kb-launch-sheet .kb-launch__fieldicon {
+  position: absolute;
+  top: 50%;
+  left: var(--pad-2h);
+  transform: translateY(-50%);
+  color: var(--ink-mute);
+  pointer-events: none;
+}
+#kb-launch-sheet .kb-launch__inputwrap input {
+  padding-left: calc(var(--pad-2h) + 16px + var(--pad-2));
+}
+/* One primary: Review launch (and Launch on the confirm view) fills the footer. */
+#kb-launch-sheet .kb-launch__btn--go {
+  flex: 1 1 auto;
+}

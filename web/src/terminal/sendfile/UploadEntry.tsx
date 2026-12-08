@@ -8,6 +8,7 @@
 // it without a service worker (#24) would need a second, weaker upload door.
 
 import { useRef, type ReactElement } from "react";
+import { Icon } from "@kb/ui/icons";
 import { useNavigate } from "react-router-dom";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { setHandoff } from "./handoff";
@@ -22,7 +23,8 @@ export function UploadEntry({
 }: {
   /** Called just before navigating (the capture sheet closes itself here). */
   onNavigate?: () => void;
-  variant?: "row" | "compact";
+  /** `icon` (PHUIHUB, the phone hub header): the same button as an icon-only 44 px control. */
+  variant?: "row" | "compact" | "icon";
   /** Preselect this terminal on the confirm page. */
   term?: string;
 }): ReactElement | null {
@@ -53,9 +55,10 @@ export function UploadEntry({
         type="button"
         className="kb-sendfile-entry__btn"
         data-testid="upload-entry-btn"
+        {...(variant === "icon" ? { "aria-label": "Upload a file", title: "Upload a file" } : {})}
         onClick={() => input.current?.click()}
       >
-        Upload a file
+        {variant === "icon" ? <Icon.Upload aria-hidden="true" /> : "Upload a file"}
       </button>
       {variant === "row" ? (
         <p className="kb-sendfile-entry__hint">Any file, kept in kb through a terminal. You choose which terminal next.</p>
