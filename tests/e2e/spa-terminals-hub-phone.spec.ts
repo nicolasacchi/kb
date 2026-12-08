@@ -91,13 +91,16 @@ async function pastRight(page: Page): Promise<string> {
     const w = window.innerWidth;
     const out: string[] = [];
     for (const e of Array.from(document.querySelectorAll("body *"))) {
+      // Inside the filter strip the chips legitimately run past the edge (it scrolls); the strip's own box is reported.
+      if (e.parentElement?.closest(".kb-hub__filters")) continue;
       const r = e.getBoundingClientRect();
       if (r.width > 0 && r.right > w + 0.5) {
         const el = e as HTMLElement;
         out.push(`${e.tagName.toLowerCase()}.${String(el.className).slice(0, 60)}[${el.dataset.testid ?? ""}] right=${Math.round(r.right)} pos=${getComputedStyle(el).position}`);
       }
     }
-    return out.slice(0, 12).join(" | ");
+    const de = document.documentElement;
+    return `scrollWidth=${de.scrollWidth} clientWidth=${de.clientWidth} bodyScrollWidth=${document.body.scrollWidth} :: ${out.slice(0, 12).join(" | ")}`;
   });
 }
 
