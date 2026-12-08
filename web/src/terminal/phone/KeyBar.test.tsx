@@ -489,9 +489,9 @@ describe("KeyBar over the direct-typing WS path (PHIN2)", () => {
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys"]);
   });
 
-  it("Ctrl is first in the bar and aria-pressed goes false, true (armed), true (locked), false", () => {
+  it("Ctrl follows Ctrl-U in the scrolling keys (so Esc, Ctrl-C and the arrows lead) and aria-pressed goes false, true (armed), true (locked), false", () => {
     const { tick } = directBar();
-    expect(byId(m!.host, "kb-drive-keys").firstElementChild).toBe(ctrl());
+    expect(byId(m!.host, "kb-drive-key-C-u").nextElementSibling).toBe(ctrl());
     expect(ctrl().getAttribute("aria-pressed")).toBe("false");
     expect(ctrl().textContent).toBe("Ctrl");
     press(ctrl());

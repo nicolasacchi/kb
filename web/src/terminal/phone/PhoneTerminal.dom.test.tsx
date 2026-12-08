@@ -1101,8 +1101,8 @@ describe("PHUI-TERM More sheet in the panel", () => {
     expect(document.activeElement).toBe(el);
     const root = q("[data-kb-term-root]");
     const vvh = root.style.getPropertyValue("--kb-term-vvh");
-    // The press on the More button itself cannot take focus either.
-    expect(more().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(true);
+    // The press on the More button itself cannot take focus either (its mousedown is cancelled).
+    expect(more().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false);
     click('[data-testid="kb-term-phone-more"]');
     expect(sheet()).not.toBeNull();
     expect(more().getAttribute("aria-expanded")).toBe("true");

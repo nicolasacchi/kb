@@ -444,12 +444,12 @@
     display: none;
   }
 
-  /* PHUI-TERM: Enter and Send are pinned to the bottom-right corner now, which is where the status pill sits.
-   * While a phone terminal panel is open the pill moves to the top-right, just under the title bar, so it
-   * never covers a key (it stays visible: it is ambient news, not something to hide). */
+  /* PHUI-TERM: Enter and Send are pinned to the bottom-right corner now, and the Read and Conversation bars
+   * keep their verbs at the top-right: the fixed status pill would sit on one of them wherever it went. It is
+   * ambient news, the phone panel is a full-screen task surface, so it yields for as long as one is open (the
+   * same call PHONEMIN2 made for the Long sheet above). */
   body:has([data-kb-term-root]) .pill-container {
-    top: calc(var(--pad-3) * 4);
-    bottom: auto;
+    display: none;
   }
 }
 

@@ -242,12 +242,10 @@ describe("PHONEMIN2 stylesheet contract", () => {
     expect(rule(drive, ".kb-drive__long")).toContain("var(--kb-term-vvh");
   });
 
-  it("the status pill leaves the bottom-right corner (Enter and Send live there) while a phone panel is open", () => {
+  it("the status pill yields while a phone panel is open (Enter, Send and the Read and Conversation verbs live under its corners)", () => {
     const at = drive.indexOf("body:has([data-kb-term-root]) .pill-container");
     expect(at).toBeGreaterThan(0);
-    const body = drive.slice(at, drive.indexOf("}", at));
-    expect(body).toContain("top: calc(var(--pad-3) * 4)");
-    expect(body).toContain("bottom: auto");
+    expect(drive.slice(at, drive.indexOf("}", at))).toContain("display: none");
     // Still the phone-only media block, and the Long-sheet hide rule stays the first rule in it.
     const open = drive.lastIndexOf("@media", at);
     expect(drive.slice(open, at)).toMatch(/^@media \(max-width: 860px\), \(pointer: coarse\) \{\s*body:has\(\.kb-drive__long\) \.pill-container \{\s*display: none;\s*\}\s*$/);

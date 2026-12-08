@@ -306,7 +306,6 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
           ref={setKeysEl}
           onScroll={measureMore}
         >
-          {direct ? <StickyCtrl mods={direct.mods} /> : null}
           {middle.map((k) => {
             if (k.name === "C-c" || k.name === "C-d") {
               return (
@@ -351,6 +350,7 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
           })}
           {direct ? (
             <>
+              <StickyCtrl mods={direct.mods} />
               <NoFocusButton
                 label="S-Enter"
                 aria="New line without sending"

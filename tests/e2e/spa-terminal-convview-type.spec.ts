@@ -270,17 +270,20 @@ test.describe("CVTYPE phone 390x844", () => {
     await expect(page.locator(CONV)).toBeVisible({ timeout: 6_000 });
   });
 
-  test("with the keyboard up and no room for even the reduced view (a 400 px viewport leaves ~30 px): raw scroll, ONE hint", async ({ page }) => {
+  // PHUI-TERM: the phone chrome shrank by 148 px (258 to 110 with direct typing), so the viewport that leaves the
+  // old ~30 px of room is 148 px shorter than the 400 px this case used to raise.
+  const NO_ROOM_VVH = 252;
+  test(`with the keyboard up and no room for even the reduced view (a ${NO_ROOM_VVH} px viewport leaves ~30 px): raw scroll, ONE hint`, async ({ page }) => {
     await openPhone(page);
     // Prime the lazy eligibility read (a tiny drag below the threshold), then raise the keyboard.
     await dragTerminal(page, 30);
     await page.waitForTimeout(800);
     await page.locator(PROXY).focus();
-    await keyboard(page, 400);
-    await diag(page, "keyboard-400");
+    await keyboard(page, NO_ROOM_VVH);
+    await diag(page, "keyboard-no-room");
     const hint = page.getByText(KB_NO_ROOM);
     await dragTerminal(page, 200, 5);
-    await diag(page, "after-drag-400");
+    await diag(page, "after-drag-no-room");
     await expect(page.locator(CONV)).toHaveCount(0);
     await expect(hint).toHaveCount(1);
     // Raw scrolling went on: the live terminal left the bottom.

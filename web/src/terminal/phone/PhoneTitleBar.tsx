@@ -65,6 +65,12 @@ export function ctxBar(pct: number | null | undefined): { width: number; warn: b
   return { width, warn: width >= CTX_WARN_PCT };
 }
 
+/** A press on the bar must never move focus: with direct typing the proxy holds the soft keyboard. */
+const keepFocus = {
+  onPointerDown: (e: { preventDefault(): void }) => e.preventDefault(),
+  onMouseDown: (e: { preventDefault(): void }) => e.preventDefault(),
+};
+
 export function PhoneTitleBar(props: PhoneTitleBarProps) {
   const { harness, project, phase, chips, needsYou = false, working = false, contextPct = null, caption, grid = null, cropped = false } = props;
   const [status, setStatus] = useState(false);
@@ -107,6 +113,7 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
         role="button"
         tabIndex={0}
         aria-expanded={status}
+        {...keepFocus}
         onClick={toggleStatus}
         onKeyDown={(e) => {
           if (e.key !== "Enter" && e.key !== " ") return;
@@ -143,6 +150,7 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
         label="Read mode"
         icon={<Icon.BookOpen aria-hidden="true" />}
         aria-pressed={props.mode === "read"}
+        {...keepFocus}
         onClick={() => props.onMode(props.mode === "watch" ? "read" : "watch")}
       />
       <IconBtn
@@ -154,6 +162,7 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
         aria-haspopup="dialog"
         aria-expanded={props.moreOpen}
         data-cropped={cropped ? "1" : undefined}
+        {...keepFocus}
         onClick={props.onMore}
       />
       <span className="kb-term-phone__tb-rule" aria-hidden="true" />
