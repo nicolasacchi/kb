@@ -66,6 +66,18 @@ describe("ui/src/tokens.css", () => {
     expect(v(compact, "--fs-xs")).toBeUndefined();
   });
 
+  it("pins --fs-input at 16px, declared once, and not lowered by compact density", () => {
+    expect(ui.get(":root|--fs-input")).toBe("16px");
+    expect(ui.get(':root[data-density="compact"]|--fs-input')).toBeUndefined();
+    const declared = [...ui.keys()].filter((k) => k.endsWith("|--fs-input"));
+    expect(declared).toEqual([":root|--fs-input"]);
+    // not redeclared by either app (the existing no-duplicates cases cover the rest of the file)
+    expect([web, code].some((m) => props(m).has("--fs-input"))).toBe(false);
+    // and not part of the ramp: no other --fs-* declares 16px at :root
+    const ramp16 = [...ui].filter(([k, v]) => k.startsWith(":root|--fs-") && v === "16px").map(([k]) => k);
+    expect(ramp16).toEqual([":root|--fs-input"]);
+  });
+
   it("pins spacing, radius, z-ladder and motion", () => {
     const g = (p: string) => ui.get(`:root|${p}`);
     expect([1, 2, 3, 4].map((n) => g(`--pad-${n}`))).toEqual(["4px", "8px", "16px", "24px"]);

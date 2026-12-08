@@ -25,6 +25,10 @@
   --lh-body: 1.5;
   --lh-tight: 1.3;
 
+  /* Text-entry font size on a phone: 16px stops iOS from zooming a focused input. Deliberately OUTSIDE the
+   * ramp above, so the compact block never lowers it. */
+  --fs-input: 16px;
+
   /* Spacing steps (static). kb overrides these with a --density multiplier in
    * its own tokens.css; that is deliberate and not unified here. */
   --pad-1: 4px;

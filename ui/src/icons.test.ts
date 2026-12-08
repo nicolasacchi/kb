@@ -5,6 +5,7 @@ import { DEFAULT_ICON_SIZES, Icon, createIconSet } from "./icons";
 
 const EXPECTED_NAMES = [
   "Anchor",
+  "Archive",
   "Arrow",
   "ArrowDown",
   "ArrowLeft",
@@ -17,6 +18,8 @@ const EXPECTED_NAMES = [
   "Branch",
   "BranchPlus",
   "Bridge",
+  "Calendar",
+  "Callout",
   "Check",
   "ChevDown",
   "Chevron",
@@ -26,8 +29,10 @@ const EXPECTED_NAMES = [
   "Code",
   "Collapse",
   "Comment",
+  "Contents",
   "Contrast",
   "Copy",
+  "Density",
   "Doc",
   "Dot",
   "Download",
@@ -38,13 +43,17 @@ const EXPECTED_NAMES = [
   "Eye",
   "Facts",
   "File",
+  "Filter",
+  "Flag",
   "Flame",
   "Folder",
   "Fork",
+  "Format",
   "Frame",
   "Graph",
   "Grid",
   "History",
+  "Home",
   "ImageFrame",
   "Inbox",
   "Info",
@@ -52,6 +61,9 @@ const EXPECTED_NAMES = [
   "Layers",
   "Link",
   "List",
+  "ListBullet",
+  "ListOrdered",
+  "Lock",
   "Mark",
   "Minus",
   "Moon",
@@ -68,14 +80,18 @@ const EXPECTED_NAMES = [
   "Plus",
   "Press",
   "PullRequest",
+  "Question",
+  "Quote",
   "Record",
   "Refresh",
+  "Reply",
   "Scrollback",
   "Search",
   "Send",
   "Settings",
   "Share",
   "Slate",
+  "Sort",
   "Spark",
   "SplitView",
   "Star",
@@ -84,18 +100,22 @@ const EXPECTED_NAMES = [
   "Swap",
   "Tab",
   "Table",
+  "Tag",
   "Tasks",
   "Terminal",
   "TerminalHub",
   "ThumbDown",
   "ThumbUp",
+  "Tools",
   "Trash",
   "Type",
   "UnifiedView",
   "Unlink",
+  "Unlock",
   "Upload",
   "User",
   "Warn",
+  "Wrap",
   "Wrench",
   "X",
 ];
@@ -161,8 +181,14 @@ describe("ui/icons", () => {
     expect(size(set.Grid)).toBe(size(Icon.Grid));
   });
 
-  describe("PHUI0 glyphs", () => {
-    const NEW = ["ArrowUp", "ArrowDown", "Backspace", "Enter", "Tab", "Send", "Keyboard", "Frame", "Minus", "Stop", "Upload", "User", "Wrench", "Info", "Scrollback"];
+  describe("PHUI0 and PH2 glyphs", () => {
+    // PH2-0A: Bookmark already existed and was skipped; the other 20 are new.
+    const PH2_NEW = [
+      "Filter", "Sort", "Home", "Lock", "Unlock", "Tag", "Reply", "Quote", "ListBullet", "ListOrdered",
+      "Callout", "Wrap", "Calendar", "Archive", "Question", "Contents", "Tools", "Density", "Format", "Flag",
+    ];
+    const PHUI0_NEW = ["ArrowUp", "ArrowDown", "Backspace", "Enter", "Tab", "Send", "Keyboard", "Frame", "Minus", "Stop", "Upload", "User", "Wrench", "Info", "Scrollback"];
+    const NEW = [...PHUI0_NEW, ...PH2_NEW];
     const html = (G: ComponentType) => renderToString(createElement(G));
 
     it("each new name renders an svg and has a size entry", () => {
