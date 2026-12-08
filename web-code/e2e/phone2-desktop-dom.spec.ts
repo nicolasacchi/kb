@@ -15,8 +15,10 @@ import { createReview } from "./phone2-probe";
 // WHAT IS HASHED. Element names, `class`, `role`, `id` (React useId values `:r..:` removed), the NAMES of
 // `aria-*` and `data-*` attributes, and the VALUES of `data-testid` and `data-kb-act`. Dropped: text
 // nodes, `style`, `src`/`href`/`srcset`, every other attribute value, scripts, styles, links, meta,
-// templates, svg and canvas contents, anything inside an iframe, and the children of the entity card's
-// co-change partner list (`.kbc-entity__partners`, a lazy lookup that lands after the page settles). A run of identical sibling subtrees
+// templates, svg and canvas contents, anything inside an iframe, the focus class token `is-focused` (where
+// focus lands is timing), the lazily arriving breadcrumb symbol trail, and the children of the entity
+// card's co-change partner list (`.kbc-entity__partners`). Every run prints the normalised markup as
+// `PHUI2-DOM-NORM-LINE` lines, so two runs can be diffed from their logs. A run of identical sibling subtrees
 // collapses to one, so the hash does not depend on how much data earlier specs left behind.
 // Each route loads twice in one test and the two hashes must agree before the compare, which catches a
 // nondeterministic render. A mismatch fails and attaches the normalised markup (`<slug>.normalised.txt`).
@@ -104,7 +106,7 @@ async function normalised(page: Page): Promise<string> {
     const OPAQUE = new Set(["svg", "canvas", "iframe", "math"]);
     const KEEP_VALUE = new Set(["class", "role", "id", "data-testid", "data-kb-act"]);
     const clean = (name: string, v: string): string =>
-      name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.trim().replace(/\s+/g, " ") : v;
+      name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.split(/\s+/).filter((t) => t && t !== "is-focused").join(" ") : v;
     const walk = (el: Element): string => {
       const tag = el.tagName.toLowerCase();
       const attrs: string[] = [];

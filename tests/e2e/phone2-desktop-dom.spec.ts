@@ -17,6 +17,10 @@ import { ARTIFACT } from "./fixtures/phone2-fixtures";
 // links, meta, templates, svg and canvas contents, and anything inside an iframe (its body is never read).
 // A run of identical sibling subtrees collapses to one (a list of 12 cards and a list of 40 hash alike),
 // so the hash does not depend on how much data earlier specs left in the corpus.
+// Also dropped, because they follow scroll or reading state, not the page's structure: the class tokens
+// `is-on` and `kb-toc-spy__item--skim`. Browser storage is cleared before every load, and the read waits
+// until two reads 400 ms apart agree. Every run prints the normalised markup as `PHUI2-DOM-NORM-LINE`
+// lines, so two runs can be diffed from their logs to see WHY a hash moved.
 // Each route loads twice in one test and the two hashes must agree before the compare, which catches a
 // nondeterministic render. A mismatch fails and attaches the normalised markup (`<slug>.normalised.txt`).
 //
@@ -118,7 +122,7 @@ async function normalised(page: Page): Promise<string> {
     const OPAQUE = new Set(["svg", "canvas", "iframe", "math"]);
     const KEEP_VALUE = new Set(["class", "role", "id", "data-testid", "data-kb-act"]);
     const clean = (name: string, v: string): string =>
-      name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.trim().replace(/\s+/g, " ") : v;
+      name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.split(/\s+/).filter((t) => t && t !== "is-on" && t !== "kb-toc-spy__item--skim").join(" ") : v;
     const walk = (el: Element): string => {
       const tag = el.tagName.toLowerCase();
       const attrs: string[] = [];
