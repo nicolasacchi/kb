@@ -495,4 +495,19 @@ describe("DriveDock PHUI-TERM: the guard line in direct typing", () => {
     });
     expect(maybeById(m!.host, "kb-drive-caption")).toBeNull();
   });
+  it("PHUIPOL2: while the Long message sheet is open exactly one caption renders (the composer's), and one with it closed", () => {
+    vi.useFakeTimers();
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    press(byId(m!.host, "kb-drive-key-C-c"), "pointerdown");
+    press(byId(m!.host, "kb-drive-key-C-c"), "pointerup");
+    const all = (): HTMLElement[] => [...m!.host.querySelectorAll<HTMLElement>('[data-testid="kb-drive-caption"]')];
+    expect(all()).toHaveLength(1);
+    press(byId(m!.host, "kb-drive-key-long"));
+    expect(maybeById(m!.host, "kb-drive-long")).not.toBeNull();
+    expect(all()).toHaveLength(1);
+    expect(all()[0]!.textContent).toBe("Hold to send Ctrl-C");
+    press(byId(m!.host, "kb-drive-long-close"));
+    expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
+    expect(all()).toHaveLength(1);
+  });
 });
