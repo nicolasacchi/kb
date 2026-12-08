@@ -11,7 +11,7 @@
 # raising it is a one-line PR.
 #
 [e2e]
-executed = 894 # kbt2 FLOORS5: witness 900 executed, floor 6 under (was 858)
+executed = 944 # kbt2 RELNOTES058: witness 950 executed, floor 6 under (was 894)
 
 [code-e2e]
 executed = 315
@@ -20,10 +20,10 @@ executed = 315
 executed = 6254 # kbt2 FLOORS5: witness 6260 executed, floor 6 under (was 6241)
 
 [web-vitest]
-executed = 5587 # kbt2 FLOORS5: witness 5593 executed, floor 6 under (was 5277)
+executed = 5949 # kbt2 RELNOTES058: witness 5955 executed, floor 6 under (was 5587)
 
 [web-code-vitest]
-executed = 3575 # kbt2 FLOORS4: witness 3581 executed, floor 6 under (was 3570)
+executed = 3629 # kbt2 RELNOTES058: witness 3635 executed, floor 6 under (was 3575)
 
 # kb-code-server + kb-code-cli + kb-lip under nextest (the code-test lane).
 # Seeded from PR #228's first run: 3918 executed (3920 run, 2 then-missing

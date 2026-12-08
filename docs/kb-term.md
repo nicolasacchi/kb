@@ -916,8 +916,10 @@ bar's Enter, a choice pick; Fit to phone, a Tab and the soft keyboard opening do
 send), and on switching to Read mode. Esc inside the view's own find box belongs to
 the find box.
 
-**What it shows.** The newest 40 turns first, with **Load earlier** paging
-backwards and a "Showing the last N of M turns" line. Items are grouped by kind
+**What it shows.** The newest 12 turns first. Older turns load when you scroll
+toward the top (only after your own scroll or touch on the list), and **Load
+earlier** pages backwards as well; a "Showing the last N of M turns" line says
+how much is loaded. Items are grouped by kind
 with four chips: **Mine**, **Claude**, **Shell** and **Tools**, each with a count.
 Mine and Claude start open; Shell and Tools start folded to a one-line stand-in
 with its character count (click the line to open that one). A chip folds or opens
