@@ -100,7 +100,28 @@ async function pastRight(page: Page): Promise<string> {
       }
     }
     const de = document.documentElement;
-    return `scrollWidth=${de.scrollWidth} clientWidth=${de.clientWidth} bodyScrollWidth=${document.body.scrollWidth} :: ${out.slice(0, 12).join(" | ")}`;
+    // Bisect: neutralise one suspect at a time (each probe restored) and report the document's scrollWidth.
+    const probes: Record<string, string> = {
+      "no strip": ".kb-hub__filters{display:none !important}",
+      "no fab": ".kb-hub__fab{display:none !important}",
+      "no header": ".kb-hub__head{display:none !important}",
+      "no list": ".kb-hub__list{display:none !important}",
+      "no ended": ".kb-hub__ended-wrap{display:none !important}",
+      "no mask": ".kb-hub__filters{mask-image:none !important;-webkit-mask-image:none !important}",
+      "no chip margin": ".kb-hub__chip{margin:0 !important}",
+      "no clip": ".kb-hub{overflow-x:visible !important}",
+      "no ring anim": ".kb-statemark__ring,.kb-statemark__core{animation:none !important}",
+      "no shadow": "*{box-shadow:none !important}",
+    };
+    const bisect: string[] = [];
+    for (const [name, css] of Object.entries(probes)) {
+      const st = document.createElement("style");
+      st.textContent = css;
+      document.head.appendChild(st);
+      bisect.push(`${name}=${de.scrollWidth}`);
+      st.remove();
+    }
+    return `scrollWidth=${de.scrollWidth} clientWidth=${de.clientWidth} bodyScrollWidth=${document.body.scrollWidth} bisect[${bisect.join(" ")}] :: ${out.slice(0, 12).join(" | ")}`;
   });
 }
 
