@@ -1,0 +1,106 @@
+// @vitest-environment jsdom
+// PH2-0A - the hoisted icon-only control: one name as aria-label AND title (the fine-pointer tooltip), the
+// long-press label portalled out of any clipping ancestor, to the fullscreen element when one is active.
+
+import { act, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IconBtn } from "./IconBtn";
+import { resetLongPressHintForTests } from "./useLongPressLabel";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | null = null;
+let host: HTMLElement | null = null;
+beforeEach(() => {
+  vi.useFakeTimers();
+  resetLongPressHintForTests();
+});
+afterEach(() => {
+  act(() => root?.unmount());
+  host?.remove();
+  root = host = null;
+  vi.useRealTimers();
+  Reflect.deleteProperty(document, "fullscreenElement");
+});
+
+function mount(node: ReactElement) {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  act(() => root!.render(node));
+  return host;
+}
+
+const touch = (el: Element, type: string) =>
+  act(() => {
+    const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 10, clientY: 10 });
+    Object.defineProperty(ev, "pointerType", { value: "touch" });
+    el.dispatchEvent(ev);
+  });
+const hold = (el: Element) => {
+  touch(el, "pointerdown");
+  act(() => void vi.advanceTimersByTime(500));
+};
+
+describe("ui IconBtn", () => {
+  it("title equals aria-label, and carries the testid and the caller's props", () => {
+    const el = mount(<IconBtn label="Filter" testId="f" icon={<svg />} aria-pressed={true} />);
+    const b = el.querySelector("button")!;
+    expect(b.getAttribute("title")).toBe(b.getAttribute("aria-label"));
+    expect(b.getAttribute("aria-label")).toBe("Filter");
+    expect(b.getAttribute("data-testid")).toBe("f");
+    expect(b.getAttribute("type")).toBe("button");
+    expect(b.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("titleText overrides only the title", () => {
+    const el = mount(<IconBtn label="Sort" titleText="Sort (s)" icon={<svg />} />);
+    const b = el.querySelector("button")!;
+    expect(b.getAttribute("title")).toBe("Sort (s)");
+    expect(b.getAttribute("aria-label")).toBe("Sort");
+  });
+
+  it("onHint fires exactly once, on the first long press only", () => {
+    const onHint = vi.fn();
+    const el = mount(<IconBtn label="Hide panel" icon={<svg />} onHint={onHint} />);
+    const b = el.querySelector("button")!;
+    hold(b);
+    expect(onHint).toHaveBeenCalledTimes(1);
+    touch(b, "pointerup");
+    hold(b);
+    expect(onHint).toHaveBeenCalledTimes(1);
+  });
+
+  it("a long press shows the label portalled to body, outside a clipping ancestor", () => {
+    const el = mount(
+      <div style={{ overflow: "hidden" }}>
+        <IconBtn label="Hide panel" icon={<svg />} />
+      </div>,
+    );
+    hold(el.querySelector("button")!);
+    const label = document.querySelector(".kb-longlabel")!;
+    expect(label.textContent).toBe("Hide panel");
+    expect(label.parentElement).toBe(document.body);
+  });
+
+  it("the label goes to document.fullscreenElement when one is set", () => {
+    const fs = document.createElement("div");
+    document.body.appendChild(fs);
+    Object.defineProperty(document, "fullscreenElement", { value: fs, configurable: true });
+    const el = mount(<IconBtn label="Exit" icon={<svg />} />);
+    hold(el.querySelector("button")!);
+    expect(document.querySelector(".kb-longlabel")!.parentElement).toBe(fs);
+    fs.remove();
+  });
+
+  it("runs the caller's own handlers after the hook's", () => {
+    const onClick = vi.fn();
+    const onPointerDown = vi.fn();
+    const el = mount(<IconBtn label="Go" icon={<svg />} onClick={onClick} onPointerDown={onPointerDown} />);
+    touch(el.querySelector("button")!, "pointerdown");
+    act(() => el.querySelector("button")!.click());
+    expect(onPointerDown).toHaveBeenCalledTimes(1);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+});
