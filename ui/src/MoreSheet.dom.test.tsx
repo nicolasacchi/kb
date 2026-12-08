@@ -85,7 +85,7 @@ describe("MoreSheet", () => {
       createElement("a", { href, className, "data-routed": "" }, children),
     );
     mount([{ label: "Docs", href: "/docs" }], { renderLink });
-    expect(renderLink).toHaveBeenCalledWith("/docs", expect.anything(), "kb-more__row");
+    expect(renderLink).toHaveBeenCalledWith("/docs", expect.anything(), "kb-more__row", expect.any(Function));
     expect(q("[data-routed]").getAttribute("href")).toBe("/docs");
     act(() => root!.unmount());
     host!.remove();
