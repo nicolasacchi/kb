@@ -30,7 +30,7 @@ test("settings: every tab, Q9 panel overflow", async ({ page }, info) => {
   };
   for (const id of TABS) {
     await page.goto(`${BASE}/settings?probe=${id}#${id}`);
-    await page.locator('[role="tablist"]').first().waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
+    await page.locator('[role="tabpanel"]').first().waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
     await page.waitForTimeout(500);
     const m = await page.evaluate(() => {
       const p = document.querySelector<HTMLElement>('[role="tabpanel"]');

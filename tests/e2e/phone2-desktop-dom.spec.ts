@@ -11,7 +11,7 @@ import { ARTIFACT } from "./fixtures/phone2-fixtures";
 // file `__snapshots__/phone2-desktop-dom/<slug>.sha256` (one line: sha256 hex, two spaces, the normalised
 // byte length). One file per route, so two units rarely touch the same one.
 //
-// WHAT IS HASHED. Element names, `class`, `role`, `id` (React useId values `:r..:` removed), the NAMES of
+// WHAT IS HASHED. Element names, `class`, `role`, `id` (React useId values `:r..:` and `_r_.._` removed), the NAMES of
 // `aria-*` and `data-*` attributes, and the VALUES of `data-testid` and `data-kb-act` (the stable hooks).
 // Dropped: text nodes, `style`, `src`/`href`/`srcset`, every other attribute value, scripts, styles,
 // links, meta, templates, svg and canvas contents, and anything inside an iframe (its body is never read).
@@ -33,6 +33,19 @@ import { ARTIFACT } from "./fixtures/phone2-fixtures";
 // A new route is a new test title plus its new `.sha256` file, added the same way.
 
 test.use({ viewport: { width: 1280, height: 800 } });
+
+// Every load starts from empty browser storage: the SPA remembers the last kb (and other view state), so
+// without this the second load of an unscoped route renders a different scope pill than the first.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+    } catch {
+      /* storage unavailable */
+    }
+  });
+});
 
 const DIR = join(__dirname, "__snapshots__", "phone2-desktop-dom");
 
@@ -105,7 +118,7 @@ async function normalised(page: Page): Promise<string> {
     const OPAQUE = new Set(["svg", "canvas", "iframe", "math"]);
     const KEEP_VALUE = new Set(["class", "role", "id", "data-testid", "data-kb-act"]);
     const clean = (name: string, v: string): string =>
-      name === "id" ? v.replace(/:r[0-9a-z]+:/gi, ":r:") : name === "class" ? v.trim().replace(/\s+/g, " ") : v;
+      name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.trim().replace(/\s+/g, " ") : v;
     const walk = (el: Element): string => {
       const tag = el.tagName.toLowerCase();
       const attrs: string[] = [];
