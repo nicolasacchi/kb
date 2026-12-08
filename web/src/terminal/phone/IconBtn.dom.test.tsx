@@ -68,4 +68,20 @@ describe("IconBtn", () => {
     expect(down).toHaveBeenCalledTimes(1);
     expect(document.querySelector(".kb-longlabel")).toBeNull();
   });
+  it("PHUIPOL2: inside element fullscreen the label is drawn in the fullscreen element, else in <body>", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => host });
+    try {
+      m = mount(<IconBtn label="Hide panel" testId="x" icon={<svg />} />);
+      pointer(m.host.querySelector('[data-testid="x"]')!, "pointerdown");
+      act(() => {
+        vi.advanceTimersByTime(501);
+      });
+      expect(document.querySelector(".kb-longlabel")!.parentElement).toBe(host);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).fullscreenElement;
+      host.remove();
+    }
+  });
 });

@@ -220,7 +220,7 @@ export function DriveDock(props: DriveDockProps) {
       </button>
       <ChoiceBar drive={drive} onTyped={onTyped} />
       <div className="kb-drive__guard-slot" ref={setGuardSlot} />
-      {directEffective && caption !== null ? (
+      {directEffective && !longOpen && caption !== null ? (
         // Direct typing has no composer to show a key's answer ("hold Ctrl-C", a refused Enter): the dock does.
         <div className="kb-drive__caption" data-testid="kb-drive-caption" role="status">
           {caption}

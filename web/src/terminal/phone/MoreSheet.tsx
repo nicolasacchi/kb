@@ -60,7 +60,6 @@ function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, onSel
   return (
     <button
       type="button"
-      tabIndex={-1}
       className={`kb-term-more__row${tone === "warn" ? " kb-term-more__row--warn" : ""}`}
       data-testid={testId}
       {...(checked !== undefined ? { role: "switch" as const, "aria-checked": checked } : { "aria-pressed": pressed })}
@@ -170,7 +169,6 @@ export function MoreSheet(props: MoreSheetProps) {
               </span>
               <button
                 type="button"
-                tabIndex={-1}
                 className="kb-term-more__step"
                 data-testid="kb-term-phone-font-down"
                 aria-label="Smaller font"
@@ -186,7 +184,6 @@ export function MoreSheet(props: MoreSheetProps) {
               </span>
               <button
                 type="button"
-                tabIndex={-1}
                 className="kb-term-more__step"
                 data-testid="kb-term-phone-font-up"
                 aria-label="Larger font"

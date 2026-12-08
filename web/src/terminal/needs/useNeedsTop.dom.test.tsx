@@ -34,22 +34,19 @@ afterEach(() => {
 });
 
 describe("useNeedsTop", () => {
-  it("headerBottom is the lowest bottom edge of the bar and the extra row; null with no header", () => {
+  it("headerBottom is the bottom edge of the bar; null with no header; a retired extra row is ignored", () => {
     expect(headerBottom(document)).toBeNull();
     header([
-      ["kb-term-phone__bar", 52],
+      ["kb-term-phone__bar", 52.2],
       ["kb-term-phone__extra", 101.2],
     ]);
-    expect(headerBottom(document)).toBe(101.2);
+    expect(headerBottom(document)).toBe(52.2);
   });
 
   it("writes --kb-needs-top (rounded up) on the slot while enabled", () => {
-    header([
-      ["kb-term-phone__bar", 52],
-      ["kb-term-phone__extra", 101.2],
-    ]);
+    header([["kb-term-phone__bar", 52.2]]);
     const { getByTestId } = render(<Slot enabled />);
-    expect(getByTestId("slot").style.getPropertyValue("--kb-needs-top")).toBe("102px");
+    expect(getByTestId("slot").style.getPropertyValue("--kb-needs-top")).toBe("53px");
   });
 
   it("leaves the variable unset with no header, and never writes it when not a phone", () => {
