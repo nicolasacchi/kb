@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject
 import { useConversation } from "../../hooks/useConversation";
 import { toast } from "../../lib/toast";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import { harnessCaps } from "../harnessCaps";
 import { useTermRail } from "../rail/context";
 import type { ConvGates, ConvTerm } from "./convTerm";
 import { isStaleCapture } from "./convState";
@@ -96,7 +97,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     ineligible: !convEligible,
     blocked: convBlocked,
     stale: convStale,
-    harnessOk: o.harness === "claude",
+    harnessOk: harnessCaps(o.harness).convAutoOpen,
   };
   const convTermRef = termRef;
 
@@ -177,8 +178,8 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     onOpen: () => openConv(),
     onUndo: () => o.closeRef.current("undo"),
     gates: () => {
-      // A gesture that would otherwise open it starts the eligibility read (claude only).
-      if (o.harness === "claude" && !rawOn) probeConv();
+      // A gesture that would otherwise open it starts the eligibility read (harnesses with convAutoOpen).
+      if (harnessCaps(o.harness).convAutoOpen && !rawOn) probeConv();
       return convGatesRef.current;
     },
     bindKey: termInst,
@@ -194,7 +195,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
 
   // The first deliberate upward wheel over the panel starts the (lazy) eligibility read.
   useEffect(() => {
-    if (!panelEl || isMobile || rawOn || o.harness !== "claude") return;
+    if (!panelEl || isMobile || rawOn || !harnessCaps(o.harness).convAutoOpen) return;
     const onWheel = (e: WheelEvent): void => {
       if (e.deltaY >= 0 || e.ctrlKey) return;
       const t = e.target instanceof Node ? e.target : null;

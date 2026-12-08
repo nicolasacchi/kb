@@ -4,6 +4,7 @@
 
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { Turn } from "../../api/generated/Turn";
+import { agentName } from "../harnessCaps";
 import { captureMtime } from "../rail/conversationRows";
 import { DEFAULT_KIND_STATES, KIND_CHIPS, type KindStates } from "./convKinds";
 
@@ -53,7 +54,11 @@ export function footerKind(row: LiveLike | undefined, captureGen: string | undef
   return isStaleCapture(row, captureGen) ? "stale" : "idle";
 }
 
-export const BLOCKED_FOOTER = "Claude is waiting for you in the terminal";
+/** The footer line for a blocked session, naming the running agent. */
+export function blockedFooter(harness: string): string {
+  return `${agentName(harness)} is waiting for you in the terminal`;
+}
+export const BLOCKED_FOOTER = blockedFooter("claude");
 export const WORKING_BANNER = "The current answer is only in the terminal.";
 /** The phone's banner: one short line beside the working mark, no button. */
 export const WORKING_BANNER_PHONE = "Answer in progress";
