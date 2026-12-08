@@ -894,14 +894,41 @@ describe("CVTYPE: a cold first drag resumes when the eligibility read lands", ()
    * says so, so the interleaving is chosen, never raced. Install AFTER `mount()` (mount's own frames stay real).
    */
   function holdFrames(): () => void {
-    const queued: FrameRequestCallback[] = [];
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => queued.push(cb));
+    const queued = new Map<number, FrameRequestCallback>();
+    let nextId = 0;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      nextId += 1;
+      queued.set(nextId, cb);
+      return nextId;
+    });
+    // A cancelled frame never runs (PHUIPOL1): cancel deletes by the id the request returned.
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      queued.delete(id);
+    });
     return () => {
       act(() => {
-        for (const cb of queued.splice(0)) cb(0);
+        for (const id of [...queued.keys()]) {
+          const cb = queued.get(id);
+          if (!cb) continue;
+          queued.delete(id);
+          cb(0);
+        }
       });
     };
   }
+
+  it("holdFrames: a cancelled frame never runs and an uncancelled sibling still does", () => {
+    const flush = holdFrames();
+    const cancelled = vi.fn();
+    const kept = vi.fn();
+    const a = window.requestAnimationFrame(cancelled);
+    window.requestAnimationFrame(kept);
+    expect(a).not.toBe(0);
+    window.cancelAnimationFrame(a);
+    flush();
+    expect(cancelled).not.toHaveBeenCalled();
+    expect(kept).toHaveBeenCalledTimes(1);
+  });
 
   it("the drag ends before the answer, the answer lands within 3 s: the view opens with no second drag", async () => {
     conv.data = undefined;

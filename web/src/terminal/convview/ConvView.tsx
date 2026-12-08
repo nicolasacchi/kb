@@ -103,6 +103,14 @@ export function clearConvPlaces(): void {
   places.clear();
 }
 
+type ConvBlocks = ReturnType<typeof groupTurns>["blocks"];
+
+/** How many exchanges lie below the turn the reader is at (0 when that turn is no longer in the list). */
+function newerBelow(bs: ConvBlocks, turnId: string): number {
+  const idx = bs.findIndex((b) => (b.human ?? b.assistants[0])?.id === turnId);
+  return idx < 0 ? 0 : bs.length - 1 - idx;
+}
+
 /** The kind chips' phone glyphs: Mine, Claude, Shell, Tools (one icon per verb; Spark is Claude). */
 const KIND_ICON: Record<ChipKind, "User" | "Spark" | "Terminal" | "Wrench"> = {
   mine: "User",
@@ -125,6 +133,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   const phone = props.phone === true;
   const compact = phone && props.height < CONV_COMPACT_BELOW_PX;
   const lp = useLongPressLabel();
+  const footLp = useLongPressLabel();
   const turns = useConvTurns(sid, { enabled: true });
   // CVPERF: the link lists decorate text only; they start once the first window is in hand so the
   // turns request has the connection to itself (a phone on mobile data).
@@ -231,18 +240,23 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
 
   const blocksRef = useRef(grouped.blocks);
   blocksRef.current = grouped.blocks;
+  // The last reported reading place: new turns arriving must move the Latest badge without a scroll.
+  const lastPlaceRef = useRef<string | null>(null);
   const onPlace = useCallback(
     (p: ConvPlace): void => {
       if (listRef.current?.isAtEnd()) places.delete(termId);
       else places.set(termId, { ...p, gen: captureGenRef.current });
       if (phone) {
-        const bs = blocksRef.current;
-        const idx = bs.findIndex((b) => (b.human ?? b.assistants[0])?.id === p.turnId);
-        setNewer(idx < 0 ? 0 : bs.length - 1 - idx);
+        lastPlaceRef.current = p.turnId;
+        setNewer(newerBelow(blocksRef.current, p.turnId));
       }
     },
     [termId, phone],
   );
+  useEffect(() => {
+    if (!phone || lastPlaceRef.current === null) return;
+    setNewer(newerBelow(grouped.blocks, lastPlaceRef.current));
+  }, [phone, grouped.blocks]);
   const saved = places.get(termId);
   const place = saved && saved.gen === captureGen ? { turnId: saved.turnId, offset: saved.offset } : null;
 
@@ -529,6 +543,16 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
                 )}
               </span>
               <span className="kb-convview__foottext">{footerText}</span>
+              <button
+                type="button"
+                className="kb-convview__footinfo"
+                data-testid="convview-footer-info"
+                aria-label={footerFull}
+                onMouseDown={keepFocus}
+                {...footLp.bind}
+              >
+                <Icon.Info width={14} height={14} aria-hidden="true" focusable={false} />
+              </button>
             </p>
           ) : (
             <p
@@ -550,6 +574,11 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
             />
           )}
           <LongPressLabelView label={lp.label} />
+          {phone ? (
+            <div className="kb-convview__footlabel">
+              <LongPressLabelView label={footLp.label} />
+            </div>
+          ) : null}
         </div>
       </ConvHighlightContext.Provider>
     </ConvPhoneContext.Provider>
