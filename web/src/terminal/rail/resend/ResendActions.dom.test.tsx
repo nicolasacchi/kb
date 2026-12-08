@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 
 const h = vi.hoisted(() => ({
@@ -304,8 +304,15 @@ describe("phone", () => {
     // PHUICONV: Paste excerpt and Save to queue sit behind More on the phone.
     expect(screen.queryByTestId("conv-paste-excerpt")).toBeNull();
     expect(screen.queryByTestId("conv-save-queue")).toBeNull();
+    // A press on Paste prompt is outside the menu (it would close it), so it is checked before More opens.
+    for (const id of ["conv-paste-prompt", "conv-more"]) {
+      expect(screen.getByTestId(id).getAttribute("tabindex")).toBe("-1");
+      const d = new Event("pointerdown", { bubbles: true, cancelable: true });
+      screen.getByTestId(id).dispatchEvent(d);
+      expect(d.defaultPrevented).toBe(true);
+    }
     fireEvent.click(screen.getByTestId("conv-more"));
-    for (const id of ["conv-paste-prompt", "conv-more", "conv-paste-excerpt", "conv-save-queue"]) {
+    for (const id of ["conv-paste-excerpt", "conv-save-queue"]) {
       const b = screen.getByTestId(id);
       expect(b.getAttribute("tabindex")).toBe("-1");
       expect(b.getAttribute("type")).toBe("button");
@@ -326,5 +333,99 @@ describe("phone", () => {
   it("desktop buttons stay in the tab order", () => {
     render(<Harness rows={[row()]} />);
     expect(screen.getByTestId("conv-paste-prompt").hasAttribute("tabindex")).toBe(false);
+  });
+});
+
+describe("phone More menu closes (PHUIPOL1)", () => {
+  const open = () => {
+    h.phone.on = true;
+    render(<Harness rows={[row()]} />);
+    fireEvent.click(screen.getByTestId("conv-more"));
+    expect(screen.getByTestId("conv-more-menu")).toBeTruthy();
+  };
+  const expanded = () => screen.getByTestId("conv-more").getAttribute("aria-expanded");
+
+  it("closes after an action runs, and the action still runs once", async () => {
+    open();
+    click("conv-paste-excerpt");
+    expect(screen.queryByTestId("conv-more-menu")).toBeNull();
+    expect(expanded()).toBe("false");
+    await waitFor(() => expect(h.sendText).toHaveBeenCalledTimes(1));
+  });
+
+  it("closes on Escape and returns focus to the trigger when focus was in the menu", () => {
+    open();
+    const item = screen.getByTestId("conv-paste-excerpt");
+    item.focus();
+    expect(document.activeElement).toBe(item);
+    fireEvent.keyDown(item, { key: "Escape" });
+    expect(screen.queryByTestId("conv-more-menu")).toBeNull();
+    expect(expanded()).toBe("false");
+    expect(document.activeElement).toBe(screen.getByTestId("conv-more"));
+  });
+
+  it("Escape does not reach a bubble-phase listener (it must not also close the sheet)", () => {
+    open();
+    const seen = vi.fn();
+    window.addEventListener("keydown", seen);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    window.removeEventListener("keydown", seen);
+    expect(screen.queryByTestId("conv-more-menu")).toBeNull();
+    expect(seen).not.toHaveBeenCalled();
+  });
+
+  it("closes on a press outside, stays open on a press inside the menu or on the trigger", () => {
+    open();
+    fireEvent.pointerDown(screen.getByTestId("conv-more-menu"));
+    expect(screen.getByTestId("conv-more-menu")).toBeTruthy();
+    fireEvent.pointerDown(screen.getByTestId("conv-more"));
+    expect(screen.getByTestId("conv-more-menu")).toBeTruthy();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByTestId("conv-more-menu")).toBeNull();
+    expect(expanded()).toBe("false");
+  });
+
+  it("a touch close never focuses the trigger (the soft keyboard stays up)", () => {
+    open();
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    fireEvent.pointerDown(document.body);
+    click("conv-more");
+    click("conv-paste-excerpt");
+    expect(focus).not.toHaveBeenCalled();
+    focus.mockRestore();
+  });
+
+  it("removes its document listeners when it closes", () => {
+    open();
+    const rm = vi.spyOn(document, "removeEventListener");
+    fireEvent.pointerDown(document.body);
+    const removed = rm.mock.calls.map((c) => c[0]);
+    expect(removed).toContain("keydown");
+    expect(removed).toContain("pointerdown");
+    rm.mockRestore();
+  });
+
+  it("the desktop row has no More menu", () => {
+    h.phone.on = false;
+    render(<Harness rows={[row()]} />);
+    expect(screen.queryByTestId("conv-more")).toBeNull();
+  });
+});
+
+describe("phone More long-press label (PHUIPOL1)", () => {
+  it("names the control after 500 ms of a touch press", () => {
+    vi.useFakeTimers();
+    try {
+      h.phone.on = true;
+      render(<Harness rows={[row()]} />);
+      const more = screen.getByTestId("conv-more");
+      fireEvent.pointerDown(more, { pointerType: "touch", clientX: 5, clientY: 5 });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(screen.getByRole("status").textContent).toBe("More actions for turn 3");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

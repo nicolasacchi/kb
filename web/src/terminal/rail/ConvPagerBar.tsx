@@ -74,7 +74,9 @@ export function ConvFilterRow({
                   {...lp.bind}
                 >
                   <FilterIcon width={18} height={18} aria-hidden="true" focusable={false} />
-                  {f === "bookmarks" && bookmarkCount > 0 ? <span className="kb-convrail__bmcount">{bookmarkCount}</span> : null}
+                  {f === "bookmarks" && bookmarkCount > 0 ? (
+                    <span className="kb-convrail__bmcount" data-count={bookmarkCount} aria-hidden="true" />
+                  ) : null}
                 </button>
               );
             })

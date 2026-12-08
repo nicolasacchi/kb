@@ -81,7 +81,7 @@ describe("Conversation resend calls onPasted", () => {
     fireEvent.click(screen.getByTestId("conv-more"));
     fireEvent.click(screen.getByTestId("conv-paste-excerpt"));
     await waitFor(() => expect(h.sendText).toHaveBeenCalled());
-    await waitFor(() => expect(screen.getByTestId("conv-paste-excerpt").hasAttribute("disabled")).toBe(false));
+    await waitFor(() => expect(screen.getByTestId("conv-paste-prompt").hasAttribute("disabled")).toBe(false));
     expect(onPasted).not.toHaveBeenCalled();
   });
 
