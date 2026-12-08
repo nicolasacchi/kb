@@ -330,9 +330,24 @@ struct Round {
 /// fails, naming what it saw.
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(13 + 30);
 
+/// How long the next read may wait. Until a DATA frame (text or binary) has
+/// arrived the wait is what is left of the first-frame budget, so a control
+/// frame (the relay's keep-alive Ping fires every 25 s) never downgrades the
+/// wait for the first data frame to the 2 s end-of-data signal; once data is
+/// flowing it is the short `WS_DEADLINE`.
+fn next_wait(saw_data: bool, first_budget_left: Duration) -> Duration {
+    if saw_data {
+        WS_DEADLINE
+    } else {
+        first_budget_left.max(Duration::from_millis(1))
+    }
+}
+
 async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
     let mut round = Round::default();
-    for i in 0..(max_binary * 3 + 10) {
+    let started = std::time::Instant::now();
+    let mut saw_data = false;
+    for _ in 0..(max_binary * 3 + 10) {
         // The tap holds a join until its twin is quiescent (up to its
         // 3 s join wait) and answers `error{busy}` when the twin still
         // lags; the relay swallows that and re-opens (FXBUSY: 4 opens,
@@ -345,11 +360,7 @@ async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
         // runner). Later frames are flowing already, and the short
         // deadline there IS the end-of-data signal for a round that wants
         // more frames than the harness produced, so it stays 2 s.
-        let wait = if i == 0 {
-            FIRST_FRAME_WAIT
-        } else {
-            WS_DEADLINE
-        };
+        let wait = next_wait(saw_data, FIRST_FRAME_WAIT.saturating_sub(started.elapsed()));
         let msg = match tokio::time::timeout(wait, ws.next()).await {
             Err(_) => {
                 round.seen.push(format!("timeout after {wait:?}"));
@@ -367,6 +378,7 @@ async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
         };
         match msg {
             Message::Binary(b) => {
+                saw_data = true;
                 round.seen.push(format!("binary len {}", b.len()));
                 if b.len() >= 8 {
                     let mut hdr = [0u8; 8];
@@ -376,6 +388,7 @@ async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
                 }
             }
             Message::Text(t) => {
+                saw_data = true;
                 round.seen.push(format!(
                     "text {}",
                     t.as_str().chars().take(80).collect::<String>()
@@ -400,7 +413,12 @@ async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
                 round.closed = true;
                 break;
             }
-            _ => {}
+            // Ping / Pong / raw frames: recorded (a round that saw nothing
+            // else must say so) but they are not data.
+            other => {
+                let text = format!("control {other:?}");
+                round.seen.push(text.chars().take(60).collect());
+            }
         }
         if round.binary.len() >= max_binary {
             break;
@@ -793,4 +811,16 @@ fn a_text_that_merely_mentions_busy_is_not_a_busy_error() {
 #[test]
 fn a_round_with_no_surfaced_error_is_done() {
     assert_eq!(classify_first_round(&Round::default(), 3), FirstRound::Done);
+}
+
+// A keep-alive Ping that arrives before any data frame must not shrink the
+// wait for the first data frame to the 2 s end-of-data signal (the failure
+// that saw only `timeout after 2s` after a 25 s silent join).
+#[test]
+fn a_control_frame_does_not_shorten_the_first_data_wait() {
+    let left = Duration::from_secs(18);
+    assert_eq!(next_wait(false, left), left);
+    assert_eq!(next_wait(true, left), WS_DEADLINE);
+    // An exhausted budget still yields a positive timeout, never zero.
+    assert_eq!(next_wait(false, Duration::ZERO), Duration::from_millis(1));
 }
