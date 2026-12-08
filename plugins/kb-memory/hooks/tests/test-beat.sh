@@ -1253,6 +1253,67 @@ chmod 700 "$XDG_CACHE_HOME/kb" 2>/dev/null
 if [ "$(id -u)" -eq 0 ]; then ok "unwritable cache dir (skipped: root ignores chmod)"
 elif [ "$rc" -eq 0 ] && [ "$(jget "$o" '.event')" = start ]; then ok "unwritable cache dir fails open"; else bad "clear not fail-open rc=$rc: $o"; fi
 
+# ---- OMP-HOOK-A: omp last_line, blocked tool name, tool-start beat ----------
+echo
+echo "== OMP-HOOK-A: omp parity beats =="
+
+OMPD='{"session_id":"s-oa-1","cwd":"/work/demo","last_assistant_message":"Synthetic answer for the demo."}'
+o="$(beat_dryrun omp turn_end "$OMPD")"
+[ "$(jget "$o" '.last_line')" = "Synthetic answer for the demo." ] && ok "omp turn_end carries last_line" || bad "omp last_line (got: $o)"
+for h in grok codex opencode; do
+  o="$(beat_dryrun "$h" turn_end '{"session_id":"s-oa-2","cwd":"/work/demo","last_assistant_message":"Synthetic."}')"
+  [ "$(jget "$o" 'has("last_line")')" = "false" ] && ok "$h turn_end sends no last_line" || bad "$h last_line (got: $o)"
+done
+o="$(beat_dryrun omp turn_end "$OMPD" KB_BEAT_CONTENT=0)"
+[ "$(jget "$o" 'has("last_line")')" = "false" ] && ok "KB_BEAT_CONTENT=0 drops the omp last_line" || bad "omp content off (got: $o)"
+longomp="$(printf 'y%.0s' $(seq 1 400))"
+o="$(beat_dryrun omp turn_end "$(jq -nc --arg m "$longomp" '{session_id:"s-oa-3",cwd:"/work/demo",last_assistant_message:$m}')")"
+[ "$(jget "$o" '.last_line | length')" = "240" ] && ok "omp last_line is capped at 240" || bad "omp last_line cap (got: $o)"
+
+o="$(beat_dryrun omp blocked '{"session_id":"s-oa-4","cwd":"/work/demo","message":"bash: needs approval","tool_name":"bash"}')"
+if [ "$(jget "$o" '.detail.tool')" = "bash" ] && [ "$(jget "$o" '.detail.reason')" = "bash: needs approval" ]; then
+  ok "omp blocked: detail.tool from tool_name, omp's own reason kept"
+else
+  bad "omp blocked tool (got: $o)"
+fi
+o="$(beat_dryrun omp blocked '{"session_id":"s-oa-5","cwd":"/work/demo","message":"a b/c: needs approval","tool_name":"a b/c"}')"
+if [ "$(jget "$o" '.event')" = "blocked" ] && [ "$(jget "$o" '.detail | has("tool")')" = "false" ]; then
+  ok "omp blocked: an unvalidated tool_name gives no detail.tool, the beat is still produced"
+else
+  bad "omp blocked bad tool (got: $o)"
+fi
+o="$(beat_dryrun omp blocked '{"session_id":"s-oa-5b","cwd":"/work/demo","message":"bash: needs approval"}')"
+[ "$(jget "$o" '.event')" = "blocked" ] && [ "$(jget "$o" '.detail | has("tool")')" = "false" ] && ok "omp blocked without tool_name still beats" || bad "omp blocked no tool (got: $o)"
+
+ompt() { # ompt <payload> [env...]
+  local payload="$1"
+  shift
+  printf '%s' "$payload" | env KB_BEAT_DRYRUN=1 "$@" "$PRETOOL" omp 2>/dev/null
+}
+ompp() { jq -nc --arg sid "$1" --arg t "$2" '{session_id:$sid,cwd:"/work/demo",model:"m",tool_name:$t}'; }
+o="$(ompt "$(ompp s-oa-6 bash)")"
+if [ "$(jget "$o" '.harness')" = "omp" ] && [ "$(jget "$o" '.event')" = "tool" ] \
+   && [ "$(jget "$o" '.detail.tool')" = "bash" ] && [ "$(jget "$o" '.detail.phase')" = "start" ]; then
+  ok "omp pretool: first bash sends one tool-start beat"
+else
+  bad "omp pretool first (got: $o)"
+fi
+o="$(ompt "$(ompp s-oa-6 bash)")"
+[ -z "$o" ] && ok "omp pretool: a repeat bash inside the interval is silent" || bad "omp pretool repeat (got: $o)"
+o="$(ompt "$(ompp s-oa-6 read)")"
+[ "$(jget "$o" '.detail.tool')" = "read" ] && ok "omp pretool: a different tool sends" || bad "omp pretool change (got: $o)"
+o="$(ompt "$(ompp s-oa-7 bash)" KB_BEAT_TOOLS=0)"
+[ -z "$o" ] && ok "omp pretool: KB_BEAT_TOOLS=0 sends nothing" || bad "omp pretool off (got: $o)"
+
+# the lib is sourced fail-open: with it absent the claude last_line still works
+NOLIB="$TMPROOT/nolib-hooks"
+mkdir -p "$NOLIB"
+cp "$HOOKS_DIR/kb-beat.sh" "$NOLIB/kb-beat.sh"
+o="$(printf '%s' '{"session_id":"s-oa-8","cwd":"/work/demo","last_assistant_message":"Synthetic claude answer."}' | env KB_BEAT_DRYRUN=1 "$NOLIB/kb-beat.sh" claude turn_end 2>/dev/null)"
+[ "$(jget "$o" '.last_line')" = "Synthetic claude answer." ] && ok "claude last_line works with kb-hook-lib.sh missing" || bad "claude last_line without lib (got: $o)"
+o="$(printf '%s' "$OMPD" | env KB_BEAT_DRYRUN=1 "$NOLIB/kb-beat.sh" omp turn_end 2>/dev/null)"
+[ "$(jget "$o" '.event')" = "turn_end" ] && ok "omp turn_end still beats with kb-hook-lib.sh missing" || bad "omp turn_end without lib (got: $o)"
+
 echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

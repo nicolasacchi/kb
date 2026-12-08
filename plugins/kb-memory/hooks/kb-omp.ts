@@ -157,6 +157,30 @@ export function contextPct(raw: unknown): number | undefined {
   return Math.round(v);
 }
 
+/**
+ * The visible answer text of an omp AgentMessage: the `text` of every
+ * `type === "text"` content block, joined with "\n" and trimmed. Thinking,
+ * toolCall and unknown blocks are skipped; a bare string is returned trimmed;
+ * anything else is "". Never throws.
+ */
+export function assistantText(msg: unknown): string {
+  try {
+    if (typeof msg === "string") return msg.trim();
+    const content = msg && typeof msg === "object" ? (msg as any).content : undefined;
+    if (typeof content === "string") return content.trim();
+    if (!Array.isArray(content)) return "";
+    const parts: string[] = [];
+    for (const b of content) {
+      if (b && typeof b === "object" && b.type === "text" && typeof b.text === "string") {
+        parts.push(b.text);
+      }
+    }
+    return parts.join("\n").trim();
+  } catch {
+    return "";
+  }
+}
+
 /** EXACT customType — a downstream capture-phase reader is built against it. */
 const RECALL_LEDGER_TYPE = "kb.recall";
 
@@ -2249,6 +2273,14 @@ export default function kbMemoryOmp(pi: {
         },
         timeoutMs: 5_000,
       }).catch(() => {});
+      // Tool-START beat (the "last: bash" label): the NAME only, never
+      // tool_input or agent_id. Dedupe and kill switches live in the script.
+      if (toolName) {
+        void run(join(HOOKS, "kb-beat-pretool.sh"), ["omp"], {
+          input: { session_id: info.sid, cwd: info.cwd, model: info.model, tool_name: toolName },
+          timeoutMs: 5_000,
+        }).catch(() => {});
+      }
     } catch {}
   });
 
@@ -2259,10 +2291,14 @@ export default function kbMemoryOmp(pi: {
     try {
       if (!HOOKS || kbOff()) return;
       const info = await sessionInfo(ctx);
+      if (info.isSub) return;
       if (!info.sid) return;
       const tool = String(event?.toolName ?? "tool");
       const reason = String(event?.reason ?? "approval required");
-      beat("blocked", info, { message: `${tool}: ${reason}`.slice(0, 240) });
+      beat("blocked", info, {
+        message: `${tool}: ${reason}`.slice(0, 120),
+        ...(typeof event?.toolName === "string" && event.toolName ? { tool_name: event.toolName } : {}),
+      });
       liveCapture(info, true);
     } catch {}
   });
@@ -2271,6 +2307,7 @@ export default function kbMemoryOmp(pi: {
     try {
       if (!HOOKS || kbOff()) return;
       const info = await sessionInfo(ctx);
+      if (info.isSub) return;
       if (!info.sid) return;
       beat("unblocked", info);
     } catch {}
@@ -2283,7 +2320,15 @@ export default function kbMemoryOmp(pi: {
       if (event?.session_file && !info.file) info.file = String(event.session_file);
       if (!info.sid) return;
 
-      beat("turn_end", info);
+      // The start of the answer (text blocks only, never thinking/tool calls),
+      // sent only when non-empty and KB_BEAT_CONTENT is not 0.
+      let answer = "";
+      try {
+        if (process.env.KB_BEAT_CONTENT !== "0") {
+          answer = assistantText(event?.last_assistant_message).slice(0, 240);
+        }
+      } catch {}
+      beat("turn_end", info, answer ? { last_assistant_message: answer } : undefined);
       statusBeat(info, ctx, true);
 
       // Capture and the distill nudge run CONCURRENTLY. The nudge is two
