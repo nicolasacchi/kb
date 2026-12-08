@@ -52,6 +52,11 @@
   opacity: 0.55;
   cursor: not-allowed;
 }
+/* A button that carries a count: the pill sits beside the glyph, never over a neighbour. */
+.kb-ibtn--badge {
+  position: relative;
+  gap: var(--pad-1);
+}
 .kb-ibtn__badge {
   min-width: 1.4em;
   padding: 0 var(--pad-1);

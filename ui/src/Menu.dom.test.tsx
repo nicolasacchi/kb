@@ -180,3 +180,111 @@ describe("Menu trigger and surface options", () => {
     expect(surface.classList.contains("kb-menu__surface--fixed")).toBe(true);
   });
 });
+
+// DK-U0b - accessibility follow-up: a named surface, a described disabled item, focus-out closes.
+describe("Menu accessibility (DK-U0b)", () => {
+  const surfaceOf = (el: HTMLElement) => el.querySelector<HTMLElement>('[role="menu"],[role="listbox"]')!;
+  const focusOut = (from: Element, to: Element | null) =>
+    act(() => {
+      from.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: to }));
+    });
+
+  for (const variant of ["menu", "listbox"] as const) {
+    it(`the ${variant} surface is named by its IconBtn trigger`, () => {
+      const el = mount(<Menu variant={variant} items={items()} trigger={{ label: "More actions", icon: <i /> }} />);
+      act(() => el.querySelector("button")!.click());
+      const by = surfaceOf(el).getAttribute("aria-labelledby")!;
+      expect(by).toBeTruthy();
+      const t = document.getElementById(by)!;
+      expect(t).toBe(el.querySelector("button"));
+      expect(t.getAttribute("aria-label")).toBe("More actions");
+    });
+  }
+
+  it("a caller's trigger id wins over the generated one", () => {
+    const el = mount(<Menu items={items()} trigger={{ label: "More", icon: <i />, id: "mine" }} />);
+    act(() => el.querySelector("button")!.click());
+    expect(surfaceOf(el).getAttribute("aria-labelledby")).toBe("mine");
+    expect(el.querySelector("button")!.id).toBe("mine");
+  });
+
+  it("a render-prop trigger gets triggerId, and the surface points at it", () => {
+    const el = mount(
+      <Menu
+        items={items()}
+        trigger={({ toggle, ref, aria, triggerId }) => (
+          <button ref={ref} id={triggerId} aria-label="Custom" type="button" onClick={toggle} {...aria}>
+            T
+          </button>
+        )}
+      />,
+    );
+    act(() => el.querySelector("button")!.click());
+    const by = surfaceOf(el).getAttribute("aria-labelledby")!;
+    expect(document.getElementById(by)!.getAttribute("aria-label")).toBe("Custom");
+  });
+
+  it("surfaceLabel names the surface with aria-label when the trigger cannot be linked", () => {
+    const el = mount(
+      <Menu
+        items={items()}
+        surfaceLabel="Page actions"
+        trigger={({ toggle, ref, aria }) => (
+          <button ref={ref} type="button" onClick={toggle} {...aria}>
+            T
+          </button>
+        )}
+      />,
+    );
+    act(() => el.querySelector("button")!.click());
+    expect(surfaceOf(el).getAttribute("aria-label")).toBe("Page actions");
+    expect(surfaceOf(el).hasAttribute("aria-labelledby")).toBe(false);
+  });
+
+  it("a disabled item's reason is tied to the item with aria-describedby; no reason, no attribute", () => {
+    const el = mount(
+      <Menu
+        items={[
+          ...items(),
+          { id: "e", label: "Eps", onSelect: () => {}, disabled: true },
+          { id: "f", label: "Zeta", onSelect: () => {}, reason: "enabled so no caption" },
+        ]}
+        trigger={{ label: "More", icon: <i /> }}
+      />,
+    );
+    act(() => el.querySelector("button")!.click());
+    const beta = Array.from(el.querySelectorAll<HTMLElement>("[data-kb-menu-item]")).find((b) => b.textContent === "Beta")!;
+    const reason = document.getElementById(beta.getAttribute("aria-describedby")!)!;
+    expect(reason.textContent).toBe("Not now");
+    const byText = (t: string) => Array.from(el.querySelectorAll<HTMLElement>("[data-kb-menu-item]")).find((b) => b.textContent === t)!;
+    expect(byText("Alpha").hasAttribute("aria-describedby")).toBe(false);
+    expect(byText("Eps").hasAttribute("aria-describedby")).toBe(false);
+    expect(byText("Zeta").hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("focus leaving to an element outside closes it without refocusing the trigger", () => {
+    const outside = document.createElement("input");
+    document.body.appendChild(outside);
+    try {
+      const el = mount(<Menu items={items()} trigger={{ label: "More", icon: <i /> }} />);
+      act(() => el.querySelector("button")!.click());
+      focusOut(document.querySelector("[data-kb-menu-item]")!, outside);
+      expect(surfaceOf(el)).toBeNull();
+      expect(document.activeElement).not.toBe(el.querySelector("button"));
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("focus moving within the wrapper, or to nowhere (null), keeps it open", () => {
+    const el = mount(<Menu items={items()} trigger={{ label: "More", icon: <i /> }} />);
+    act(() => el.querySelector("button")!.click());
+    const first = document.querySelector("[data-kb-menu-item]")!;
+    focusOut(first, el.querySelector("button"));
+    expect(surfaceOf(el)).not.toBeNull();
+    focusOut(first, el.querySelectorAll("[data-kb-menu-item]")[2]);
+    expect(surfaceOf(el)).not.toBeNull();
+    focusOut(first, null);
+    expect(surfaceOf(el)).not.toBeNull();
+  });
+});
