@@ -184,3 +184,13 @@
     margin-left: 0;
   }
 }
+.kb-viewbar__badge {
+  min-width: 1.4em;
+  padding: 0 var(--pad-1);
+  font-size: var(--fs-xs);
+  text-align: center;
+  color: var(--ink-mute);
+  background: var(--bg-card-hi);
+  border-radius: var(--radius-pill);
+  font-variant-numeric: tabular-nums;
+}

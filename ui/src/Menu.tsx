@@ -1,0 +1,235 @@
+// DK-U0a - an anchored popover menu (variant "menu": role=menu / menuitem) or listbox (role=listbox / option).
+//
+// Keyboard contract (a web-code invariant): the Menu stops a key from propagating ONLY when `menuHandlesKey`
+// says it consumes it. Bare letters belong to the app's dispatcher, so type-ahead is opt-in and off by default
+// and web-code never turns it on. A closed Menu consumes nothing. Installs no document key listener.
+
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type Ref,
+} from "react";
+import { IconBtn, type IconBtnProps } from "./IconBtn";
+import { Keycap } from "./Keycap";
+import "./menu.css";
+
+export type MenuEntry = {
+  id: string;
+  label: string;
+  icon?: ReactNode;
+  keys?: string;
+  onSelect: () => void;
+  tone?: "danger";
+  disabled?: boolean;
+  /** Why the item is disabled; drawn as a visible caption. */
+  reason?: string;
+  attrs?: Record<string, string>;
+  className?: string;
+};
+export type MenuItem = MenuEntry | { rule: true } | { heading: string };
+
+export interface MenuTriggerCtx {
+  open: boolean;
+  toggle: () => void;
+  ref: Ref<HTMLButtonElement>;
+  /** `aria-haspopup`, `aria-expanded`, `aria-controls`: spread them on the trigger. */
+  aria: { "aria-haspopup": "menu" | "listbox"; "aria-expanded": boolean; "aria-controls": string | undefined };
+}
+
+export type MenuTrigger = Omit<IconBtnProps, "onClick" | "ref"> | ((ctx: MenuTriggerCtx) => ReactNode);
+
+export interface MenuProps {
+  trigger: MenuTrigger;
+  items: MenuItem[];
+  variant?: "menu" | "listbox";
+  /** Class on the popover surface (a `.kb-popover` hook can stay). */
+  className?: string;
+  /** Draw the surface `position: fixed` at the trigger's rect (escapes a clipping ancestor). */
+  fixed?: boolean;
+  /** Which edge of the trigger the surface aligns to. Default `start`. */
+  align?: "start" | "end";
+  /** Opt-in type-ahead. Off by default and never enabled in web-code. */
+  typeahead?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}
+
+/** What a Menu does with a keydown. Pure. True means the Menu consumes the key (stops propagation). */
+export function menuHandlesKey(
+  e: { key: string },
+  state: { open: boolean; itemFocused: boolean; typeahead?: boolean },
+): boolean {
+  if (!state.open) return false;
+  switch (e.key) {
+    case "Escape":
+    case "ArrowUp":
+    case "ArrowDown":
+    case "Home":
+    case "End":
+      return true;
+    case "Enter":
+    case " ":
+      return state.itemFocused;
+    default:
+      return !!state.typeahead && e.key.length === 1 && /\S/.test(e.key);
+  }
+}
+
+const isEntry = (i: MenuItem): i is MenuEntry => "id" in i;
+
+export function Menu({ trigger, items, variant = "menu", className, fixed, align = "start", typeahead, onOpenChange }: MenuProps) {
+  const [open, setOpenState] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left?: number; right?: number } | null>(null);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const surface = useRef<HTMLDivElement>(null);
+  const trig = useRef<HTMLButtonElement>(null);
+  const surfaceId = useId();
+  const itemRole = variant === "listbox" ? "option" : "menuitem";
+
+  const setOpen = useCallback(
+    (next: boolean) => {
+      setOpenState(next);
+      onOpenChange?.(next);
+    },
+    [onOpenChange],
+  );
+  const close = useCallback(
+    (refocus: boolean) => {
+      setOpen(false);
+      if (refocus) trig.current?.focus();
+    },
+    [setOpen],
+  );
+
+  const enabled = () =>
+    Array.from(surface.current?.querySelectorAll<HTMLElement>("[data-kb-menu-item]:not(:disabled)") ?? []);
+
+  // On open: place a fixed surface, then focus the first enabled item.
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    if (fixed && trig.current) {
+      const r = trig.current.getBoundingClientRect();
+      setPos(align === "end" ? { top: r.bottom + 4, right: window.innerWidth - r.right } : { top: r.bottom + 4, left: r.left });
+    }
+    enabled()[0]?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // An outside pointerdown closes without stealing focus from whatever was pressed.
+  useEffect(() => {
+    if (!open) return;
+    const away = (ev: Event) => {
+      if (wrap.current && ev.target instanceof Node && !wrap.current.contains(ev.target)) close(false);
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, [open, close]);
+
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    const list = enabled();
+    const at = list.indexOf(document.activeElement as HTMLElement);
+    if (!menuHandlesKey(e, { open, itemFocused: at >= 0, typeahead })) return;
+    e.stopPropagation();
+    switch (e.key) {
+      case "Escape":
+        e.preventDefault();
+        close(true);
+        break;
+      case "ArrowDown":
+        e.preventDefault();
+        list[at < 0 ? 0 : (at + 1) % list.length]?.focus();
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        list[at < 0 ? list.length - 1 : (at - 1 + list.length) % list.length]?.focus();
+        break;
+      case "Home":
+        e.preventDefault();
+        list[0]?.focus();
+        break;
+      case "End":
+        e.preventDefault();
+        list[list.length - 1]?.focus();
+        break;
+      case "Enter":
+      case " ":
+        // The focused item is a real button: its own click runs onSelect. Consumed, not re-implemented.
+        break;
+      default: {
+        // Opt-in type-ahead only (menuHandlesKey is false for a letter otherwise).
+        e.preventDefault();
+        const k = e.key.toLowerCase();
+        const from = at < 0 ? 0 : at + 1;
+        const ordered = [...list.slice(from), ...list.slice(0, from)];
+        ordered.find((el) => (el.textContent ?? "").trim().toLowerCase().startsWith(k))?.focus();
+      }
+    }
+  };
+
+  const toggle = () => setOpen(!open);
+  const aria = {
+    "aria-haspopup": variant === "listbox" ? ("listbox" as const) : ("menu" as const),
+    "aria-expanded": open,
+    "aria-controls": open ? surfaceId : undefined,
+  };
+
+  return (
+    <span className="kb-menu" ref={wrap} onKeyDown={onKeyDown}>
+      {typeof trigger === "function" ? (
+        trigger({ open, toggle, ref: trig, aria })
+      ) : (
+        <IconBtn ref={trig} {...trigger} {...aria} onClick={toggle} />
+      )}
+      {open ? (
+        <div
+          ref={surface}
+          id={surfaceId}
+          role={variant === "listbox" ? "listbox" : "menu"}
+          className={`kb-menu__surface${fixed ? " kb-menu__surface--fixed" : ""}${align === "end" ? " kb-menu__surface--end" : ""}${className ? ` ${className}` : ""}`}
+          style={fixed && pos ? pos : undefined}
+        >
+          {items.map((it, i) => {
+            if ("rule" in it) return <div key={`r${i}`} role="separator" className="kb-menu__rule" />;
+            if ("heading" in it)
+              return (
+                <div key={`h${i}`} role="presentation" className="kb-menu__heading">
+                  {it.heading}
+                </div>
+              );
+            if (!isEntry(it)) return null;
+            return (
+              <div key={it.id} role="none" className="kb-menu__row">
+                <button
+                  type="button"
+                  role={itemRole}
+                  tabIndex={-1}
+                  data-kb-menu-item=""
+                  className={`kb-menu__item${it.tone === "danger" ? " kb-menu__item--danger" : ""}${it.className ? ` ${it.className}` : ""}`}
+                  disabled={it.disabled}
+                  {...it.attrs}
+                  onClick={() => {
+                    close(true);
+                    it.onSelect();
+                  }}
+                >
+                  {it.icon ? <span className="kb-menu__icon">{it.icon}</span> : null}
+                  <span className="kb-menu__label">{it.label}</span>
+                  {it.keys ? <Keycap text={it.keys} /> : null}
+                </button>
+                {it.disabled && it.reason ? <span className="kb-menu__reason">{it.reason}</span> : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+    </span>
+  );
+}

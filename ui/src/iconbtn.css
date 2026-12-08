@@ -1,0 +1,77 @@
+/* DK-U0a - the desktop look of IconBtn. Only a button that sets a tone, size, word or badge (or a Link that
+ * wears `iconBtnClass`) carries `.kb-ibtn`; the default button is unstyled here, as it always was. */
+.kb-ibtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-1);
+  min-width: var(--ctl-h);
+  height: var(--ctl-h);
+  padding: 0 var(--pad-1);
+  color: var(--ink-mute);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  text-decoration: none;
+}
+.kb-ibtn--sm {
+  min-width: 24px;
+  height: 24px;
+}
+.kb-ibtn--accent {
+  color: var(--accent);
+}
+.kb-ibtn--warn {
+  color: var(--warn);
+}
+.kb-ibtn:hover:not(:disabled) {
+  background: var(--bg-card-hi);
+  color: var(--ink);
+}
+.kb-ibtn--accent:hover:not(:disabled) {
+  color: var(--accent);
+}
+.kb-ibtn--warn:hover:not(:disabled) {
+  color: var(--warn);
+}
+/* Pressed is never colour alone: a tint plus a 2px underline. */
+.kb-ibtn[aria-pressed="true"],
+.kb-ibtn[aria-current="page"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.kb-ibtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-ibtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.kb-ibtn__badge {
+  min-width: 1.4em;
+  padding: 0 var(--pad-1);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  text-align: center;
+  color: var(--ink);
+  background: var(--bg-card-hi);
+  border-radius: var(--radius-pill);
+  font-variant-numeric: tabular-nums;
+}
+/* The word is always in the DOM. Below 1500px it is clipped (never display:none) so the name stays readable
+ * to assistive tech and to a text locator. */
+@media (max-width: 1499px) {
+  .kb-ibtn__word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}

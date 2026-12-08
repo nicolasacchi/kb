@@ -132,6 +132,12 @@ export const DEFAULT_ICON_SIZES = {
   Density: 14,
   Format: 14,
   Flag: 14,
+  EyeOff: 14,
+  Undo: 14,
+  PanelLeft: 14,
+  Route: 14,
+  Target: 14,
+  Camera: 14,
 } as const;
 
 export type IconSizeOverrides = Partial<Record<keyof typeof DEFAULT_ICON_SIZES, number>>;
@@ -927,6 +933,45 @@ export function createIconSet(overrides: IconSizeOverrides = {}) {
       <svg {...base(sz("Flag"))} {...p} strokeLinecap="round" strokeLinejoin="round">
         <path d="M3.5 14V2.5" />
         <path d="M3.5 3h8l-1.8 3 1.8 3h-8" />
+      </svg>
+    ),
+    // DK-U0a - desktop glyphs.
+    EyeOff: (p: P) => (
+      <svg {...base(sz("EyeOff"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M1.8 8C3.6 4.8 5.6 3.2 8 3.2s4.4 1.6 6.2 4.8C12.4 11.2 10.4 12.8 8 12.8S3.6 11.2 1.8 8z" />
+        <path d="M3 2.5l10 11" />
+      </svg>
+    ),
+    Undo: (p: P) => (
+      <svg {...base(sz("Undo"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M5.5 3L2.5 6l3 3" />
+        <path d="M2.5 6h6.5a4 4 0 0 1 0 8H6" />
+      </svg>
+    ),
+    PanelLeft: (p: P) => (
+      <svg {...base(sz("PanelLeft"))} {...p}>
+        <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+        <path d="M6 2.5v11" />
+      </svg>
+    ),
+    Route: (p: P) => (
+      <svg {...base(sz("Route"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="3.5" cy="12.5" r="1.5" />
+        <circle cx="12" cy="2.5" r="1.5" />
+        <path d="M5 12.5h5a2.5 2.5 0 0 0 0-5H6a2.5 2.5 0 0 1 0-5h4.5" />
+      </svg>
+    ),
+    Target: (p: P) => (
+      <svg {...base(sz("Target"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="8" cy="8" r="6" />
+        <circle cx="8" cy="8" r="3" />
+        <circle cx="8" cy="8" r="0.8" fill="currentColor" />
+      </svg>
+    ),
+    Camera: (p: P) => (
+      <svg {...base(sz("Camera"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 5h2.5l1-1.8h5L11.5 5H14v8.5H2z" />
+        <circle cx="8" cy="9.2" r="2.4" />
       </svg>
     ),
   };

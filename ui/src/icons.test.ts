@@ -20,6 +20,7 @@ const EXPECTED_NAMES = [
   "Bridge",
   "Calendar",
   "Callout",
+  "Camera",
   "Check",
   "ChevDown",
   "Chevron",
@@ -41,6 +42,7 @@ const EXPECTED_NAMES = [
   "Expand",
   "External",
   "Eye",
+  "EyeOff",
   "Facts",
   "File",
   "Filter",
@@ -72,6 +74,7 @@ const EXPECTED_NAMES = [
   "OpenInReader",
   "Palette",
   "Panel",
+  "PanelLeft",
   "Paperclip",
   "Pause",
   "Pen",
@@ -85,6 +88,7 @@ const EXPECTED_NAMES = [
   "Record",
   "Refresh",
   "Reply",
+  "Route",
   "Scrollback",
   "Search",
   "Send",
@@ -101,6 +105,7 @@ const EXPECTED_NAMES = [
   "Tab",
   "Table",
   "Tag",
+  "Target",
   "Tasks",
   "Terminal",
   "TerminalHub",
@@ -109,6 +114,7 @@ const EXPECTED_NAMES = [
   "Tools",
   "Trash",
   "Type",
+  "Undo",
   "UnifiedView",
   "Unlink",
   "Unlock",
@@ -188,7 +194,8 @@ describe("ui/icons", () => {
       "Callout", "Wrap", "Calendar", "Archive", "Question", "Contents", "Tools", "Density", "Format", "Flag",
     ];
     const PHUI0_NEW = ["ArrowUp", "ArrowDown", "Backspace", "Enter", "Tab", "Send", "Keyboard", "Frame", "Minus", "Stop", "Upload", "User", "Wrench", "Info", "Scrollback"];
-    const NEW = [...PHUI0_NEW, ...PH2_NEW];
+    const DK_NEW = ["EyeOff", "Undo", "PanelLeft", "Route", "Target", "Camera"];
+    const NEW = [...PHUI0_NEW, ...PH2_NEW, ...DK_NEW];
     const html = (G: ComponentType) => renderToString(createElement(G));
 
     it("each new name renders an svg and has a size entry", () => {

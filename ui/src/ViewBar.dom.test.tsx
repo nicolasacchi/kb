@@ -304,3 +304,79 @@ describe("ViewBar opt-ins (PH2-0A)", () => {
     expect(onZoom).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("ViewBar desktop opt-ins (DK-U0a)", () => {
+  function mountWith(props: Partial<ViewBarProps> & Pick<ViewBarProps, "clusters">) {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => root!.render(<ViewBar {...props} />));
+    return host;
+  }
+  const ico = <svg data-ico="" />;
+  const sel = (el: HTMLElement, id: string) => el.querySelector<HTMLElement>(`[data-kb-viewbar-control=${id}]`)!;
+
+  it("a per-control iconOnly overrides the bar default in both directions", () => {
+    const el = mountWith({
+      clusters: [
+        {
+          label: "A",
+          controls: [
+            { id: "on", label: "On", kind: "button", icon: ico, iconOnly: true },
+            { id: "plain", label: "Plain", kind: "button", icon: ico },
+          ],
+        },
+      ],
+    });
+    // icon-only: the label is a visually-hidden span, never removed
+    expect(sel(el, "on").querySelector(".kb-viewbar__sr")?.textContent).toBe("On");
+    expect(sel(el, "on").getAttribute("aria-label")).toBe("On");
+    expect(sel(el, "plain").getAttribute("aria-label")).toBeNull();
+    expect(sel(el, "plain").textContent).toBe("Plain");
+
+    const el2 = mountWith({
+      iconOnly: true,
+      clusters: [{ label: "A", controls: [{ id: "txt", label: "Txt", kind: "button", icon: ico, iconOnly: false }] }],
+    });
+    expect(sel(el2, "txt").textContent).toBe("Txt");
+    expect(sel(el2, "txt").getAttribute("aria-label")).toBeNull();
+  });
+
+  it("an icon-only control with a badge reads 'Drafts 0': label, a space, an aria-hidden count", () => {
+    const el = mountWith({
+      iconOnly: true,
+      clusters: [{ label: "A", controls: [{ id: "d", label: "Drafts", kind: "button", icon: ico, badge: 0 }] }],
+    });
+    const b = sel(el, "d");
+    expect(b.textContent).toBe("Drafts 0");
+    expect(b.getAttribute("aria-label")).toBe("Drafts");
+    const badge = b.querySelector(".kb-viewbar__badge")!;
+    expect(badge.getAttribute("aria-hidden")).toBe("true");
+    expect(badge.textContent).toBe("0");
+  });
+
+  it("a text control with a badge shows the label then the badge", () => {
+    const el = mountWith({ clusters: [{ label: "A", controls: [{ id: "d", label: "Drafts", kind: "button", badge: 3 }] }] });
+    expect(sel(el, "d").textContent).toBe("Drafts 3");
+  });
+
+  it("bar-level iconOnly with no badge still draws no span (the 0a shape)", () => {
+    const el = mountWith({ iconOnly: true, clusters: [{ label: "A", controls: [{ id: "g", label: "Go", kind: "button", icon: ico }] }] });
+    expect(sel(el, "g").querySelector("span")).toBeNull();
+  });
+
+  it("lead renders inside the lead block after the title and the count", () => {
+    const el = mountWith({
+      title: "T",
+      count: 2,
+      lead: <em data-lead="">x</em>,
+      clusters: [{ label: "A", controls: [{ id: "g", label: "Go", kind: "button" }] }],
+    });
+    const lead = el.querySelector(".kb-viewbar__lead")!;
+    expect([...lead.children].map((c) => c.className || c.tagName.toLowerCase())).toEqual([
+      "kb-viewbar__title",
+      "kb-viewbar__count",
+      "em",
+    ]);
+  });
+});
