@@ -878,6 +878,56 @@ if [ "$(printf '%s\n' "$odd_body" | jq -c 'select(.type == "assistant") | .messa
 else
   bad "odd ask shapes wrong: $odd_body"
 fi
+# caps on the html/legend and result paths, case-insensitive toolName, entry-level details, boolean answers
+AK_CAP="$TMPROOT/ask-caps.jsonl"
+{
+  title='{"type":"title","v":1,"title":"caps"}'
+  pad_len=$((256 - ${#title} - 1))
+  printf '%s%*s\n' "$title" "$pad_len" ''
+  printf '%s\n' '{"type":"session","version":3,"id":"fx0a5c03-0000-0000-0000-000000000003","timestamp":"2026-12-01T10:00:00.000Z","cwd":"/work/demo","title":"caps"}'
+  jq -nc --arg long "$(printf 'L%.0s' $(seq 1 400))" '
+    ([range(2;11) | "<fieldset><legend>Legend \(.)</legend></fieldset>"] | join("")) as $rest |
+    {type:"message",id:"c1",parentId:null,timestamp:"2026-12-01T10:00:01.000Z",message:{role:"assistant",content:[
+      {type:"toolCall",id:"cap_1",name:"ask",arguments:{html:("<legend></legend><legend> </legend><fieldset><legend>" + $long + "</legend></fieldset>" + $rest)}},
+      {type:"toolCall",id:"cap_2",name:"ask",arguments:{questions:[{question:"q1"}]}},
+      {type:"toolCall",id:"cap_3",name:"ask",arguments:{questions:[{question:"q2"}]}},
+      {type:"toolCall",id:"cap_4",name:"ask",arguments:{questions:[{question:"flag"}]}}]}}'
+  jq -nc --arg long "$(printf 'A%.0s' $(seq 1 2500))" '
+    {type:"message",id:"c2",parentId:"c1",timestamp:"2026-12-01T10:00:02.000Z",message:{role:"toolResult",toolCallId:"cap_2",toolName:"Ask",content:[{type:"text",text:"ok"}],details:{answers:[{question:"q1",selectedOptions:["x"],customInput:$long}]}}}'
+  jq -nc '
+    {type:"message",id:"c3",parentId:"c2",timestamp:"2026-12-01T10:00:03.000Z",details:{question:"q2",answer:"yes"},message:{role:"toolResult",toolCallId:"cap_3",toolName:"ask",content:[{type:"text",text:"ok"}]}}'
+  jq -nc '
+    {type:"message",id:"c4",parentId:"c3",timestamp:"2026-12-01T10:00:04.000Z",message:{role:"toolResult",toolCallId:"cap_4",toolName:"ask",content:[{type:"text",text:"ok"}],details:{question:"flag",answer:false}}}'
+} >"$AK_CAP"
+rm -f "$KB_SESSIONS_DIR"/session-*.html
+"$CAPTURE" "$AK_CAP" >/dev/null 2>&1
+cap_out="$(find "$KB_SESSIONS_DIR" -name 'session-*-fx0a5c03-*.html' | head -1)"
+ak_body="$(sed -n '/<pre>/,/<\/pre>/p' "$cap_out" 2>/dev/null | sed '1d;$s|</pre>$||' | sed 's/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g')"
+if [ "$(aku cap_1 '.input.questions | length')" = "8" ] \
+  && [ "$(aku cap_1 '.input.questions[0].question | length')" = "300" ] \
+  && [ "$(aku cap_1 '.input.questions[1].question')" = "Legend 2" ] \
+  && [ "$(aku cap_1 '.input.questions[7].question')" = "Legend 8" ]; then
+  ok "html path: 400-char legend capped at 300, 8 legends max, empty legends do not use cap slots"
+else
+  bad "html legend caps wrong: $(ak_use cap_1 | cut -c1-300)"
+fi
+if [ "$(akr cap_2 '.toolUseResult.answers.q1 | length')" = "2" ] \
+  && [ "$(akr cap_2 '.toolUseResult.answers.q1[1] | length')" = "2000" ] \
+  && [ "$(akr cap_2 '.toolUseResult.answers.q1[0]')" = '"x"' ]; then
+  ok "result path: toolName Ask matches case-insensitively; 2500-char customInput capped at 2000, appended last"
+else
+  bad "result cap wrong: $(ak_res cap_2 | cut -c1-300)"
+fi
+if [ "$(akr cap_3 '.toolUseResult.answers')" = '{"q2":"yes"}' ]; then
+  ok "result path: entry-level details fallback yields toolUseResult"
+else
+  bad "entry-level details wrong: $(ak_res cap_3)"
+fi
+if [ "$(akr cap_4 '.toolUseResult.answers')" = '{"flag":"false"}' ]; then
+  ok "boolean false answer is stringified, not dropped"
+else
+  bad "false answer wrong: $(ak_res cap_4)"
+fi
 # a fixture without any ask never grows a toolUseResult (byte-identity of the older fixtures is a PR check)
 rm -f "$KB_SESSIONS_DIR"/session-*.html
 "$CAPTURE" "$SESSION" >/dev/null 2>&1

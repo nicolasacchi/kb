@@ -184,13 +184,13 @@ TRANSLATE='
        | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&quot;"; "\"")
        | gsub("&#39;"; "\u0027") | gsub("&amp;"; "&")
        | gsub("\\s+"; " ") | gsub("^ | $"; "")
-       | .[0:300])];
+       | .[0:300] | select(. != ""))];
   def askin:
     if type != "object" then {questions: []}
     elif ((.questions // null) | type) == "array"
     then {questions: ([.questions[] | objects | askq] | .[:8])}
     elif ((.html // null) | type) == "string"
-    then {questions: [.html | legends[] | select(. != "") | {question: .}]}
+    then {questions: [.html | legends[] | {question: .}]}
     else {questions: []} end;
   def astr($n): if type == "string" then .[0:$n] elif type == "number" or type == "boolean" then (tostring | .[0:$n]) else empty end;
   def askpair:
@@ -199,8 +199,8 @@ TRANSLATE='
     ((.customInput // null) | if type == "string" and . != "" then [.[0:2000]] else [] end) as $c |
     (if ((.selectedOptions // null) | type) == "array" or ($c | length) > 0
      then ([(.selectedOptions // [])[]? | astr(2000)] + $c)
-     elif ((.answer // null) | type) == "array" then [.answer[] | astr(2000)]
-     else ((.answer // null) | [astr(2000)] | .[0]) end) as $a |
+     elif (if has("answer") then .answer else null end | type) == "array" then [.answer[] | astr(2000)]
+     else ((if has("answer") then .answer else null end) | [astr(2000)] | .[0]) end) as $a |
     select($a != null and $a != [] and $a != "") |
     {q: $q, a: $a};
   def askresult($d):
