@@ -4,29 +4,20 @@
 //
 // Slots (typed extension points other units fill without editing the panel):
 //   `actions`  left of the pane verbs (command palette, terminal switcher);
-//   `extra`    phone only: the host's controls (End, switcher) in their own row;
-//   `children` the pane verbs (Find, Full screen, Close; Read/A-/A+ on a phone);
+//   `phone`    phone only (`compact`): the title bar's own props (PHUI-TERM: one 45 px bar, four icon
+//              buttons; every other verb is a row of the More sheet), see `phone/PhoneTitleBar`;
+//   `children` the pane verbs (Find, Full screen, Close);
 //   `more`     secondary readouts (grid, font, cropped, typing) in a disclosure.
 // The status chips (`StatusChips`) are the single home of the typed live status.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { StatusChip } from "./statusChips";
+import { StatusChips } from "./StatusChips";
+import { PhoneTitleBar, type PhoneTitleBarProps } from "./phone/PhoneTitleBar";
 
 export type HeaderPhase = string;
 
-/** The chips row. Renders nothing at all when there are no chips. */
-export function StatusChips({ chips }: { chips: StatusChip[] }) {
-  if (chips.length === 0) return null;
-  return (
-    <ul className="kb-term__chips" data-testid="kb-term-status-chips">
-      {chips.map((c) => (
-        <li key={c.id} className={`kb-term__schip kb-term__schip--${c.id}`} data-chip={c.id} title={c.title}>
-          {c.label}
-        </li>
-      ))}
-    </ul>
-  );
-}
+export { StatusChips };
 
 export interface TermHeaderProps {
   harness: string;
@@ -39,7 +30,8 @@ export interface TermHeaderProps {
   progTitle?: string;
   chips: StatusChip[];
   actions?: ReactNode;
-  extra?: ReactNode;
+  /** Phone (`compact`) only: everything the title bar needs beyond harness, project, phase and chips. */
+  phone?: Omit<PhoneTitleBarProps, "harness" | "project" | "phase" | "chips">;
   more?: ReactNode;
   /** CVVIEW: the Conversation entry and the Raw terminal switch, rendered inside the More menu after `more`. */
   conversation?: ReactNode;
@@ -114,7 +106,7 @@ function StateDot({ phase, compact }: { phase: HeaderPhase; compact: boolean }) 
 }
 
 export function TermHeader(props: TermHeaderProps) {
-  const { harness, project, phase, caption, progTitle, chips, actions, extra, more, conversation, foldable, compact, children } = props;
+  const { harness, project, phase, caption, progTitle, chips, actions, phone, more, conversation, foldable, compact, children } = props;
   const barRef = useRef<HTMLDivElement | null>(null);
   const moreRef = useRef<HTMLDetailsElement | null>(null);
   const verbsRef = useRef<HTMLSpanElement | null>(null);
@@ -162,31 +154,7 @@ export function TermHeader(props: TermHeaderProps) {
   ) : null;
 
   if (compact) {
-    return (
-      <>
-        <div className="kb-term-phone__bar">
-          <span className="kb-term__heading">
-            <span className="kb-term-phone__title" data-testid="kb-term-phone-title">
-              {harness}
-            </span>
-            {project ? (
-              <span className="kb-term__project" data-testid="kb-term-project">
-                {project}
-              </span>
-            ) : null}
-          </span>
-          <StateDot phase={phase} compact />
-          <span className="kb-term-phone__spacer" />
-          {children}
-        </div>
-        {actionsEl || extra ? (
-          <div className="kb-term-phone__extra" data-testid="kb-term-phone-extra">
-            {actionsEl}
-            {extra}
-          </div>
-        ) : null}
-      </>
-    );
+    return phone ? <PhoneTitleBar harness={harness} project={project} phase={phase} chips={chips} {...phone} /> : null;
   }
 
   return (

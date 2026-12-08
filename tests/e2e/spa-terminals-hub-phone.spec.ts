@@ -320,9 +320,11 @@ test.describe("HUBPHONE hub list on a phone", () => {
     await page.goto(`${BASE}/terminals`);
     await page.locator('[data-testid="hub-row"]').first().click();
     await expect(page).toHaveURL(new RegExp(`/terminals/${BLOCKED_ID}$`));
-    const sw = page.locator('[data-testid="kb-term-switch"]');
+    // PHUI-TERM: the old <select> is gone; the title bar's Terminals button opens the switcher list.
+    const sw = page.locator('[data-testid="kb-term-phone-bar"] [data-testid="kb-term-switcher-btn"]');
     await expect(sw).toBeVisible({ timeout: 20_000 });
-    await sw.selectOption(TERM_ID);
+    await sw.click();
+    await page.locator(`[data-testid="kb-term-switcher-row"][data-term="${TERM_ID}"]`).click();
     await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`));
     await page.locator('[data-testid="kb-term-close"]').click({ timeout: 20_000 });
     await expect(page).toHaveURL(/\/terminals$/);

@@ -204,6 +204,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const { rows: liveRows } = useLiveSessions();
   const liveStatus = props.sid ? liveRows.find((r) => r.session_id === props.sid)?.status : undefined;
   const chips = useMemo(() => statusChips(liveStatus), [liveStatus]);
+  // PHUI-TERM: the phone title bar's state mark and context bar read the same beat-derived row (never bytes).
+  const termLive = liveRows.find((r) => r.term === props.termId);
+  const ctxRaw = liveStatus?.context_pct;
+  const contextPct = typeof ctxRaw === "number" && Number.isFinite(ctxRaw) && ctxRaw >= 0 && ctxRaw <= 100 ? ctxRaw : null;
   // The row's owner as the list states it (null = free). It retires the hint
   // below whenever it changes.
   const listOwner: string | null | undefined = termRow ? (termRow.grid_owner ?? null) : undefined;
@@ -909,13 +913,19 @@ export function TerminalPanel(props: TerminalPanelProps) {
         full="100dvh"
         title="Terminal"
         titleHidden
+        slim
         onClose={closePanel}
         ignoreEscape={terminalOwnsEscape}
       >
         <PhoneTerminal
           harness={props.harness}
-          headerExtra={props.headerExtra}
-          headerActions={props.headerActions}
+          switcher={props.switcher}
+          binding={props.binding}
+          onRequestEnd={props.onRequestEnd}
+          menuItems={props.menuItems}
+          needsYou={termLive?.blocked === true}
+          working={termLive?.state === "working"}
+          contextPct={contextPct}
           project={project}
           chips={chips}
           term={termInst}
@@ -934,10 +944,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
             if (ok) lastTypedRef.current = Date.now();
             return ok;
           }}
-          renderDrive={({ measure, fullscreen }) => (
+          renderDrive={({ measure }) => (
             <DriveDock
               grid={grid}
-              compact={fullscreen}
               termId={props.termId}
               harness={props.harness}
               viewer={viewer}

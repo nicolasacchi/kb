@@ -3,7 +3,7 @@
 // BSHELL — /terminals/:id: admission, unknown id, list error, the found mount and
 // the close navigation.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
@@ -24,9 +24,23 @@ vi.mock("../terminal/TerminalPanel.lazy", async () => {
   const { TermStateOverlay } = await import("../terminal/TermStateOverlay");
   return {
   __esModule: true,
-  default: (p: { termId: string; sid: string; harness: string; onClose?: () => void; headerExtra?: React.ReactNode; headerActions?: React.ReactNode; initialInput?: string }) => (
+  default: (p: {
+    termId: string;
+    sid: string;
+    harness: string;
+    onClose?: () => void;
+    headerActions?: React.ReactNode;
+    switcher?: React.ReactNode;
+    binding?: React.ReactNode;
+    onRequestEnd?: () => void;
+    initialInput?: string;
+  }) => (
     <div data-testid="mock-panel" data-initial={p.initialInput ?? "<none>"} data-term={p.termId} data-sid={p.sid} data-harness={p.harness}>
-      <div data-testid="mock-panel-extra">{p.headerExtra}</div>
+      <div data-testid="mock-panel-switcher">{p.switcher}</div>
+      <div data-testid="mock-panel-binding">{p.binding}</div>
+      <button type="button" data-testid="mock-panel-request-end" disabled={p.onRequestEnd === undefined} onClick={() => p.onRequestEnd?.()}>
+        end
+      </button>
       <div data-testid="mock-panel-actions">{p.headerActions}</div>
       <button type="button" data-testid="mock-panel-close" onClick={() => p.onClose?.()}>
         Close
@@ -41,7 +55,12 @@ vi.mock("../terminal/TerminalPanel.lazy", async () => {
 
 // BINDFIX: the header actions render here so the presumed chip can be asserted; the two
 // neighbours are not under test and need their own providers.
-vi.mock("../terminal/switcher/TermSwitcher", () => ({ __esModule: true, default: () => null }));
+vi.mock("../terminal/switcher/TermSwitcher", () => ({
+  __esModule: true,
+  default: (p: { iconOnly?: boolean; sheet?: boolean }) => (
+    <i data-testid="mock-switcher" data-icon-only={String(p.iconOnly === true)} data-sheet={String(p.sheet === true)} />
+  ),
+}));
 vi.mock("../terminal/commands/palette/CommandsButton", () => ({ CommandsButton: () => null }));
 
 import TermPageRoute from "./termPage";
@@ -180,16 +199,19 @@ describe("/terminals/:id", () => {
     expect(document.title).toBe("(2) kb");
   });
 
-  it("desktop: exactly one End, in the shell header, none in the panel's headerExtra", async () => {
+  it("desktop: exactly one End, in the shell header; the panel gets no End control of its own", async () => {
     mountAt("/terminals/t1");
     await screen.findByTestId("mock-panel");
     const ends = screen.getAllByTestId("kb-term-end");
     expect(ends).toHaveLength(1);
     expect(ends[0].closest(".kb-termshell__head")).toBeTruthy();
-    expect(screen.getByTestId("mock-panel-extra").querySelector('[data-testid="kb-term-end"]')).toBeNull();
+    expect(screen.getByTestId("mock-panel").querySelector('[data-testid="kb-term-end"]')).toBeNull();
   });
 
-  it("phone: exactly one End, in the panel's headerExtra, none in the shell header", async () => {
+  // PHUI-TERM: the phone panel has no host row any more. It gets an icon-only switcher that opens a sheet and an
+  // `onRequestEnd` (the More sheet's last row); the host keeps the confirm and the kill, and no End button is
+  // rendered anywhere on the phone page.
+  it("phone: no End button anywhere, an icon-only sheet switcher, and onRequestEnd runs the host's confirm then the kill", async () => {
     vi.stubGlobal(
       "matchMedia",
       (q: string) =>
@@ -197,10 +219,16 @@ describe("/terminals/:id", () => {
     );
     mountAt("/terminals/t1");
     await screen.findByTestId("mock-panel");
-    const ends = screen.getAllByTestId("kb-term-end");
-    expect(ends).toHaveLength(1);
-    expect(screen.getByTestId("mock-panel-extra").contains(ends[0])).toBe(true);
-    expect(document.querySelector(".kb-termshell__head")?.querySelector('[data-testid="kb-term-end"]') ?? null).toBeNull();
+    expect(screen.queryAllByTestId("kb-term-end")).toHaveLength(0);
+    const sw = within(screen.getByTestId("mock-panel-switcher")).getByTestId("mock-switcher");
+    expect(sw.getAttribute("data-icon-only")).toBe("true");
+    expect(sw.getAttribute("data-sheet")).toBe("true");
+    const end = screen.getByTestId("mock-panel-request-end") as HTMLButtonElement;
+    expect(end.disabled).toBe(false);
+    fireEvent.click(end);
+    await waitFor(() =>
+      expect((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.some((c) => /\/api\/terms\/t1\/kill$/.test(String(c[0])))).toBe(true),
+    );
   });
 
   it("a launch hint is consumed: it mounts the panel once, then history.state is cleared", async () => {
@@ -256,7 +284,9 @@ describe("/terminals/:id presumed binding (BINDFIX)", () => {
     mountAt("/terminals/t1");
     const panel = await screen.findByTestId("mock-panel");
     expect(panel.getAttribute("data-sid")).toBe("s-guess");
-    expect(screen.getByTestId("binding-presumed").textContent).toBe("Session linked by folder");
+    // The desktop header slot and the phone title bar's name block each get the chip (PHUI-TERM).
+    expect(within(screen.getByTestId("mock-panel-actions")).getByTestId("binding-presumed").textContent).toBe("Session linked by folder");
+    expect(within(screen.getByTestId("mock-panel-binding")).getByTestId("binding-presumed").textContent).toBe("Session linked by folder");
     fireEvent.click(screen.getByTestId("mock-panel-close"));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/sessions"));
   });

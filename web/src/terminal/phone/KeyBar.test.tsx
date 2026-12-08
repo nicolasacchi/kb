@@ -14,6 +14,8 @@ import type { Drive } from "./driveApi";
 import { DirectInputContext, type DirectInput } from "./directInput";
 import { createDirectLine } from "./directLine";
 import { createStickyMods } from "./stickyMods";
+import { resetPhoneDirectPrefForTest } from "./phoneDirectPref";
+import { MoreActionsContext, createMoreActions, type MoreActionsStore } from "./moreActions";
 import { wrap } from "../commands/palette/paletteTestkit";
 
 // CMDSHEET: the sheet's list reads the identity gate; not admitted = the shipped catalogue, no fetch.
@@ -24,10 +26,21 @@ vi.mock("../../hooks/useArtifactHost", async (orig) => ({
 
 let m: Mounted | null = null;
 let rig: FetchRig;
+// PHUI-TERM: there is no Cmds key. The More sheet's Commands row runs the action the bar registers here.
+let more: MoreActionsStore;
 
 beforeEach(() => {
   rig = rigFetch();
+  more = createMoreActions();
 });
+
+const withMore = (ui: React.ReactElement): React.ReactElement => <MoreActionsContext.Provider value={more}>{ui}</MoreActionsContext.Provider>;
+/** Press the More sheet's "Commands" row. */
+const openCommands = (): void => {
+  const run = more.get().commands;
+  if (!run) throw new Error("no commands action registered");
+  act(() => run());
+};
 
 afterEach(() => {
   m?.unmount();
@@ -43,7 +56,7 @@ function bar(drive: Drive, onCaption = vi.fn(), onTyped = vi.fn()) {
 }
 
 function sheetBar(drive: Drive) {
-  m = mount(wrap(<KeyBar drive={drive} onCaption={vi.fn()} onTyped={vi.fn()} />));
+  m = mount(wrap(withMore(<KeyBar drive={drive} onCaption={vi.fn()} onTyped={vi.fn()} />)));
 }
 
 const keyBody = (i: number): unknown => rig.calls[i].json?.keys;
@@ -218,41 +231,24 @@ describe("KeyBar", () => {
 
   describe("(c) the command sheet", () => {
     const slash = (): HTMLElement => byId(m!.host, "kb-drive-key-Slash");
-    const cmds = (): HTMLElement => byId(m!.host, "kb-drive-key-cmds");
     const sheet = (): HTMLElement | null => maybeById(m!.host, "kb-drive-cmdsheet");
 
-    it("the Cmds key toggles the sheet on pointerdown, never takes focus, and keeps the proxy focused", () => {
+    it("there is no Cmds key: the sheet opens from the More row (the registered action) and never takes focus", () => {
       const ta = document.createElement("textarea");
       document.body.appendChild(ta);
       ta.focus();
       sheetBar(mkDrive({ harness: "omp" }));
-      expect(cmds().tabIndex).toBe(-1);
-      expect(cmds().getAttribute("aria-expanded")).toBe("false");
-      expect(press(cmds(), "mousedown").defaultPrevented).toBe(true);
+      expect(maybeById(m!.host, "kb-drive-key-cmds")).toBeNull();
       expect(sheet()).toBeNull();
-      expect(press(cmds(), "pointerdown").defaultPrevented).toBe(true);
+      openCommands();
       expect(sheet()).not.toBeNull();
-      expect(cmds().getAttribute("aria-expanded")).toBe("true");
-      expect(document.activeElement).toBe(ta);
-      press(cmds(), "pointerdown");
-      expect(sheet()).toBeNull();
       expect(document.activeElement).toBe(ta);
       ta.remove();
     });
 
-    // BPHONE (b): WCAG 2.5.3 - the accessible name carries the visible label; and a dialog is not a
-    // toolbar item.
-    it("the Cmds accessible name contains its visible text", () => {
-      sheetBar(mkDrive());
-      const name = cmds().getAttribute("aria-label") ?? "";
-      expect((cmds().textContent ?? "").length).toBeGreaterThan(0);
-      expect(name.toLowerCase()).toContain((cmds().textContent ?? "").trim().toLowerCase());
-      expect(name).toBe("Cmds, open commands");
-    });
-
     it("the open sheet is a sibling of the toolbar, never inside it", () => {
       sheetBar(mkDrive());
-      press(cmds());
+      openCommands();
       const dialog = sheet()!;
       expect(dialog.getAttribute("role")).toBe("dialog");
       expect(dialog.closest('[role="toolbar"]')).toBeNull();
@@ -268,7 +264,7 @@ describe("KeyBar", () => {
       document.body.appendChild(ta);
       ta.focus();
       sheetBar(mkDrive({ harness: "omp" }));
-      press(cmds());
+      openCommands();
       const rows = [...sheet()!.querySelectorAll('[data-testid="kb-cmdp-row"]')];
       expect(rows.map((r) => r.querySelector(".kb-cmdp__label")?.textContent)).toContain("/shake");
       expect(sheet()!.textContent).not.toContain("/help");
@@ -288,7 +284,7 @@ describe("KeyBar", () => {
       document.body.appendChild(ta);
       ta.focus();
       sheetBar(mkDrive());
-      press(cmds());
+      openCommands();
       const close = byId(m!.host, "kb-drive-cmdsheet-close");
       expect(press(close, "mousedown").defaultPrevented).toBe(true);
       expect(press(close).defaultPrevented).toBe(true);
@@ -327,7 +323,7 @@ describe("KeyBar", () => {
 
     it("the old hard-coded slash menu is gone", () => {
       sheetBar(mkDrive({ harness: "omp" }));
-      press(cmds());
+      openCommands();
       expect(maybeById(m!.host, "kb-drive-slashmenu")).toBeNull();
     });
   });
@@ -454,9 +450,11 @@ describe("KeyBar over the direct-typing WS path (PHIN2)", () => {
     const onTyped = vi.fn();
     m = mount(
       wrap(
-        <DirectInputContext.Provider value={direct}>
-          <KeyBar drive={drive} onCaption={vi.fn()} onTyped={onTyped} />
-        </DirectInputContext.Provider>,
+        withMore(
+          <DirectInputContext.Provider value={direct}>
+            <KeyBar drive={drive} onCaption={vi.fn()} onTyped={onTyped} />
+          </DirectInputContext.Provider>,
+        ),
       ),
     );
     return { direct, send, onTyped, tick: (ms: number) => (clock += ms) };
@@ -491,9 +489,9 @@ describe("KeyBar over the direct-typing WS path (PHIN2)", () => {
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys"]);
   });
 
-  it("Ctrl is first in the bar and aria-pressed goes false, true (armed), true (locked), false", () => {
+  it("Ctrl follows Ctrl-U in the scrolling keys (so Esc, Ctrl-C and the arrows lead) and aria-pressed goes false, true (armed), true (locked), false", () => {
     const { tick } = directBar();
-    expect(byId(m!.host, "kb-drive-keys").firstElementChild).toBe(ctrl());
+    expect(byId(m!.host, "kb-drive-key-C-u").nextElementSibling).toBe(ctrl());
     expect(ctrl().getAttribute("aria-pressed")).toBe("false");
     expect(ctrl().textContent).toBe("Ctrl");
     press(ctrl());
@@ -614,7 +612,7 @@ describe("KeyBar over the direct-typing WS path (PHIN2)", () => {
 
   it("direct typing: a sheet entry is still PASTED over REST, never entered", async () => {
     directBar();
-    press(byId(m!.host, "kb-drive-key-cmds"));
+    openCommands();
     const row = [...m!.host.querySelectorAll('[data-testid="kb-cmdp-row"]')].find(
       (r) => r.querySelector(".kb-cmdp__label")?.textContent === "/compact",
     ) as HTMLElement;
@@ -757,5 +755,109 @@ describe("KeyBar PHINPREF direct-only keys", () => {
     bar(mkDrive());
     expect(maybeById(m!.host, "kb-drive-key-shift-enter")).toBeNull();
     for (const n of ["Home", "End", "PgUp", "PgDn", "Delete"]) expect(maybeById(m!.host, `kb-drive-key-nav-${n}`)).toBeNull();
+  });
+});
+
+// PHUI-TERM - the layout of the bar: Type directly pinned left, the keys scrolling, Enter pinned right.
+describe("KeyBar PHUI-TERM layout", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetPhoneDirectPrefForTest();
+  });
+  afterEach(() => {
+    resetPhoneDirectPrefForTest();
+    window.localStorage.clear();
+  });
+
+  function directBar(withDirect: boolean) {
+    const direct: DirectInput = {
+      send: vi.fn(() => true),
+      mods: createStickyMods(() => 0),
+      appCursor: () => false,
+      harness: "omp",
+      confirm: null,
+      line: createDirectLine(),
+    };
+    m = mount(
+      wrap(
+        <DirectInputContext.Provider value={withDirect ? direct : null}>
+          <KeyBar drive={mkDrive()} onCaption={vi.fn()} onLong={vi.fn()} />
+        </DirectInputContext.Provider>,
+      ),
+    );
+  }
+  const bar = (): HTMLElement => byId(m!.host, "kb-drive-keybar");
+  const keys = (): HTMLElement => byId(m!.host, "kb-drive-keys");
+
+  it("Type directly is the first child of the bar, outside the scroller; Enter is the last, behind a hairline", () => {
+    directBar(false);
+    const kids = [...bar().children] as HTMLElement[];
+    expect(kids[0].dataset.testid).toBe("kb-drive-direct-toggle");
+    expect(kids[1]).toBe(keys());
+    expect(kids[2].className).toContain("kb-drive__keysep");
+    expect(kids[kids.length - 1].dataset.testid).toBe("kb-drive-key-Enter");
+    expect(keys().contains(byId(m!.host, "kb-drive-direct-toggle"))).toBe(false);
+    expect(keys().contains(byId(m!.host, "kb-drive-key-Enter"))).toBe(false);
+  });
+
+  it("the scrolling middle is Esc, Ctrl-C, the four arrows, Tab, S-Tab, Backspace, /, Ctrl-D, Ctrl-U in that order", () => {
+    directBar(false);
+    const ids = [...keys().querySelectorAll<HTMLElement>("button")].map((b) => b.dataset.testid);
+    expect(ids).toEqual([
+      "kb-drive-key-Esc",
+      "kb-drive-key-C-c",
+      "kb-drive-key-Left",
+      "kb-drive-key-Down",
+      "kb-drive-key-Up",
+      "kb-drive-key-Right",
+      "kb-drive-key-Tab",
+      "kb-drive-key-S-Tab",
+      "kb-drive-key-BSpace",
+      "kb-drive-key-Slash",
+      "kb-drive-key-C-d",
+      "kb-drive-key-C-u",
+    ]);
+  });
+
+  it("the arrows, Backspace, Enter, Type directly and Long are icon-only with a stable name AND title; no key label is a glyph", () => {
+    directBar(true);
+    for (const id of ["kb-drive-key-Left", "kb-drive-key-Down", "kb-drive-key-Up", "kb-drive-key-Right", "kb-drive-key-BSpace", "kb-drive-key-Enter", "kb-drive-direct-toggle", "kb-drive-key-long"]) {
+      const b = byId(m!.host, id);
+      expect(b.textContent, id).toBe("");
+      expect(b.querySelector("svg"), id).not.toBeNull();
+      expect(b.getAttribute("aria-label"), id).toBeTruthy();
+      expect(b.getAttribute("title"), id).toBe(b.getAttribute("aria-label"));
+    }
+    for (const b of m!.host.querySelectorAll("button")) expect(b.textContent ?? "", b.dataset.testid).toMatch(/^[\x20-\x7e]*$/);
+    // Word keys keep their words: that is a label, not an icon.
+    expect(byId(m!.host, "kb-drive-key-C-c").textContent).toBe("Ctrl-C");
+    expect(byId(m!.host, "kb-drive-key-Esc").textContent).toBe("Esc");
+  });
+
+  it("Type directly: one stable name, aria-pressed only while direct typing is EFFECTIVE, a paused state otherwise", () => {
+    directBar(false);
+    let t = byId(m!.host, "kb-drive-direct-toggle");
+    expect(t.getAttribute("aria-label")).toBe("Type directly in the terminal");
+    expect(t.getAttribute("aria-pressed")).toBe("false");
+    expect(t.getAttribute("data-direct")).toBe("paused");
+    m!.unmount();
+    directBar(true);
+    t = byId(m!.host, "kb-drive-direct-toggle");
+    expect(t.getAttribute("aria-label")).toBe("Type directly in the terminal");
+    expect(t.getAttribute("aria-pressed")).toBe("true");
+    expect(t.getAttribute("data-direct")).toBe("on");
+    // A tap flips the pref (on pointerdown, never taking focus) and the name does not change.
+    expect(press(t, "pointerdown").defaultPrevented).toBe(true);
+    t = byId(m!.host, "kb-drive-direct-toggle");
+    expect(t.getAttribute("data-direct")).toBe("off");
+    expect(t.getAttribute("aria-label")).toBe("Type directly in the terminal");
+  });
+
+  it("Enter is the accent key only while typing goes straight into the terminal", () => {
+    directBar(false);
+    expect(byId(m!.host, "kb-drive-key-Enter").getAttribute("data-primary")).toBeNull();
+    m!.unmount();
+    directBar(true);
+    expect(byId(m!.host, "kb-drive-key-Enter").getAttribute("data-primary")).toBe("1");
   });
 });
