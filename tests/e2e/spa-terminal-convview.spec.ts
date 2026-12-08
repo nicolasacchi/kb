@@ -260,7 +260,44 @@ async function openByWheel(page: Page): Promise<void> {
 test.describe("CVVIEW desktop 1280x720", () => {
   test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
 
+  test.afterEach(async ({ page }, info) => {
+    if (info.status === info.expectedStatus) return;
+    const log = await page.evaluate(() => (window as unknown as { __fitLog?: unknown[] }).__fitLog).catch(() => undefined);
+    if (log) await info.attach("fit-log.json", { body: JSON.stringify(log, null, 1), contentType: "application/json" });
+  });
+
   test("one notch does not open; a long wheel opens it, pins the xterm and leaves the host box alone", async ({ page }, info) => {
+    // Diagnostic only (FLAKEE2E3): intermittently `.xterm-screen` was bigger after the view opened
+    // while cols, rows and the host box were equal, i.e. the font moved. Sample the font, the chip,
+    // both boxes and the font-load state on every frame from page load; attached on failure only.
+    await page.addInitScript(() => {
+      type Sample = { t: number; font: unknown; chip: string; screen: string; host: string; fonts: string; phase: string };
+      const log: Sample[] = [];
+      (window as unknown as { __fitLog: Sample[] }).__fitLog = log;
+      const box = (sel: string): string => {
+        const e = document.querySelector<HTMLElement>(sel);
+        return e ? `${e.offsetWidth}x${e.offsetHeight}` : "-";
+      };
+      let last = "";
+      const tick = (): void => {
+        const h = document.querySelector("[data-kb-term]") as unknown as { __kbTerm?: { options: { fontSize?: number } } } | null;
+        const sample = {
+          font: h?.__kbTerm?.options.fontSize ?? null,
+          chip: document.querySelector('[data-testid="kb-term-font"]')?.textContent ?? "-",
+          screen: box(".xterm-screen"),
+          host: box(".kb-term__view"),
+          fonts: document.fonts.status,
+          phase: document.querySelector("[data-kb-term]")?.getAttribute("data-kb-term-phase") ?? "-",
+        };
+        const key = JSON.stringify(sample);
+        if (key !== last && log.length < 2000) {
+          last = key;
+          log.push({ t: Math.round(performance.now()), ...sample });
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
     const { st } = await openTerm(page);
     const before = await geo(page);
     await wheelOverTerm(page, -30);
