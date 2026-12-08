@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import { Icon } from "./icons";
+import { ICON_VERBS, SHARED_WITH_WORD, iconFor, type IconVerb } from "./iconVerbs";
+
+const entries = Object.entries(ICON_VERBS) as [IconVerb, string][];
+
+describe("ui/iconVerbs", () => {
+  it("every value is a real Icon key", () => {
+    for (const [verb, icon] of entries) expect(Object.keys(Icon), verb).toContain(icon);
+  });
+
+  it("no icon stands for two verbs unless the pair is on the sharedWithWord list", () => {
+    const byIcon = new Map<string, IconVerb[]>();
+    for (const [verb, icon] of entries) byIcon.set(icon, [...(byIcon.get(icon) ?? []), verb]);
+    for (const [icon, verbs] of byIcon) {
+      if (verbs.length < 2) continue;
+      const allowed = (SHARED_WITH_WORD as Record<string, readonly string[] | undefined>)[icon];
+      expect(allowed, `${icon} is shared by ${verbs.join(", ")} but is not on the list`).toBeDefined();
+      expect([...verbs].sort(), icon).toEqual([...allowed!].sort());
+    }
+  });
+
+  it("every sharedWithWord entry names real verbs that really use that icon", () => {
+    for (const [icon, verbs] of Object.entries(SHARED_WITH_WORD)) {
+      expect(Object.keys(Icon)).toContain(icon);
+      for (const v of verbs!) expect(ICON_VERBS[v], `${v} -> ${icon}`).toBe(icon);
+    }
+  });
+
+  it("gives each collision of the first draft its own glyph", () => {
+    expect(ICON_VERBS.readerTools).toBe("Tools");
+    expect(ICON_VERBS.libraryDensity).toBe("Density");
+    expect(ICON_VERBS.composerFormat).toBe("Format");
+    expect(ICON_VERBS.savedQueries).toBe("Bookmark");
+    expect(ICON_VERBS.slateMark).toBe("Flag");
+    expect(ICON_VERBS.openInTerminal).toBe("TerminalHub");
+    expect(ICON_VERBS.repoHome).toBe("Home");
+    expect(ICON_VERBS.readingMode).toBe("Type");
+  });
+
+  it("iconFor reads the registry", () => {
+    expect(iconFor("readerTools")).toBe("Tools");
+  });
+});
