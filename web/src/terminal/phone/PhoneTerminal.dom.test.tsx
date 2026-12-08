@@ -1123,6 +1123,33 @@ describe("PHUI-TERM More sheet in the panel", () => {
     expect(document.activeElement).toBe(more());
   });
 
+  it("PHUIPOL2: Escape on a focused row closes the sheet and returns focus to the More button (no proxy)", () => {
+    mount(fakeTerm(false).term);
+    click('[data-testid="kb-term-phone-more"]');
+    const row = host!.querySelector<HTMLElement>('[data-testid="kb-term-more-guide"]')!;
+    act(() => row.focus());
+    expect(document.activeElement).toBe(row);
+    act(() => {
+      row.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(sheet()).toBeNull();
+    expect(document.activeElement).toBe(more());
+  });
+
+  it("PHUIPOL2: Escape with direct typing on hands focus to the proxy", () => {
+    setSearch("?direct=1");
+    extraProps = { sendInput: vi.fn(() => true) };
+    mount(fakeTerm(false).term);
+    const el = proxy()!;
+    act(() => el.focus());
+    click('[data-testid="kb-term-phone-more"]');
+    act(() => {
+      sheet()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(sheet()).toBeNull();
+    expect(document.activeElement).toBe(el);
+  });
+
   it("the More button toggles the sheet", () => {
     mount(fakeTerm(false).term);
     click('[data-testid="kb-term-phone-more"]');
