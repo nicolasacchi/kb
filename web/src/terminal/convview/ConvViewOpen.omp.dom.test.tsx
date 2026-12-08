@@ -110,6 +110,11 @@ function scrollUp(): void {
 
 beforeEach(() => {
   conv.sids = [];
+  (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  };
   window.localStorage.clear();
   resetPrefsSnapshotForTests();
 });
