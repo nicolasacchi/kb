@@ -107,6 +107,9 @@ describe("hub phone rules (HUBPHONE)", () => {
   it("TITLEHUB: the Upload entry is an in-flow 44 px header control, never a second fixed bar", () => {
     const entry = rule(phone, ".kb-hub__head .kb-sendfile-entry--icon");
     expect(entry).not.toMatch(/position:\s*fixed/);
+    // Its hidden file input must not widen the page (WebKit): the entry contains and clips it.
+    expect(entry).toMatch(/position:\s*relative/);
+    expect(entry).toMatch(/overflow:\s*hidden/);
     const btn = rule(phone, ".kb-hub__head .kb-sendfile-entry--icon .kb-sendfile-entry__btn");
     expect(btn).toMatch(/min-height:\s*var\(--touch-min\)/);
     expect(btn).toMatch(/width:\s*var\(--touch-min\)/);

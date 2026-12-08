@@ -41,10 +41,13 @@
     min-width: 0;
     font-size: var(--fs-xl);
   }
+  /* The entry is the containing block of its hidden file input: WebKit lays that input's inner
+   * "Choose files" button out wider than its 1 px box, which widened the whole document by 11 px. */
   .kb-hub__head .kb-sendfile-entry--icon {
     flex: none;
     margin: 0;
-    position: static;
+    position: relative;
+    overflow: hidden;
   }
   .kb-hub__head .kb-sendfile-entry--icon .kb-sendfile-entry__btn,
   .kb-hub__iconbtn {
