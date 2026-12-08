@@ -57,12 +57,28 @@
 #     ttft_ms,completed_at,stop_reason,context{…}} rides beside the UNCHANGED
 #     usage (raw, cache not folded), once per responseId (first leaf-chain
 #     entry wins); present only when the message carries one of those fields.
+#     OMP-CAP-A: the omp `ask` tool becomes `AskUserQuestion` (the only extra
+#     canon entry). Call input: arguments.questions[] -> {questions:[{question,
+#     header,options:[{label,description}],multiSelect}]} (omp `multi` maps to
+#     multiSelect; caps 8 questions / 12 options / 300 chars); arguments.html
+#     (seen in sessions, not in the 18.13.3 package) -> one {question} per
+#     <legend> (tags stripped, entities decoded, cap 8, HTML never copied);
+#     any other shape -> {questions:[]}. arguments.i and other keys are never
+#     copied.
 #   message role=toolResult                 → user tool_result line
 #     (content texts joined, capped at 2000 chars like codex; isError →
 #     is_error). OK4: prefixed with a `[intent] <text>` line (cap 500 chars,
 #     applied AFTER the 2000-char result cap so the intent always survives)
 #     when a leaf-chain custom/tool_execution_start entry carries a matching
 #     data.toolCallId → data.intent.
+#     OMP-CAP-A: a non-error result whose message toolName is `ask` ALSO emits
+#     an event-level toolUseResult (sibling of message; details is read from
+#     the toolResult message, falling back to the entry): details.answers[]
+#     {name,question,answer} | details.results[] {question,selectedOptions[],
+#     customInput?} | single details {question,selectedOptions,customInput?} →
+#     {questions:[{question}],answers:{<question>:<answer>}}; a non-empty
+#     customInput is appended as the LAST element; note/timedOut/cancelled/
+#     navigation are never copied. No answers or isError → no toolUseResult.
 #   model_change                            → fallback .model for assistant
 #     lines whose message carries none
 #   compaction (leaf chain)                 → OK4: synthetic assistant
@@ -144,11 +160,56 @@ TRANSLATE='
   def ms2iso: if (. | type) == "number" then ((. / 1000) | todate) else null end;
   def canon:
     {bash:"Bash", read:"Read", write:"Write", edit:"Edit", grep:"Grep",
-     glob:"Glob", task:"Task", web_search:"WebSearch"}[ascii_downcase]
+     glob:"Glob", task:"Task", web_search:"WebSearch", ask:"AskUserQuestion"}[ascii_downcase]
     // ((.[0:1] | ascii_upcase) + .[1:]);
   # STATSX3 - numeric-only, non-negative coercion for harness_usage fields.
   def hnum: if type == "number" and . >= 0 then . else empty end;
   def hopt($k; $v): ([$v | hnum] | .[0]) as $x | if $x == null then {} else {($k): $x} end;
+  # OMP-CAP-A - omp ask -> Claude AskUserQuestion. Field NAMES only are read;
+  # every string is capped, non-string fields are dropped, nothing else is copied.
+  def ocap($n): if type == "string" then .[0:$n] else empty end;
+  def ostr($k; $n): ((.[$k] // null) | [ocap($n)] | .[0]) as $x | if $x == null then {} else {($k): $x} end;
+  def aopt: if type == "object" then (ostr("label"; 300) + ostr("description"; 300)) else empty end;
+  def askq:
+    ostr("question"; 300) + ostr("header"; 300)
+    + (if ((.options // null) | type) == "array"
+       then {options: ([.options[] | objects | aopt] | .[:12])} else {} end)
+    + (if (.multi | type) == "boolean" then {multiSelect: .multi}
+       elif (.multiSelect | type) == "boolean" then {multiSelect: .multiSelect}
+       else {} end);
+  def legends:
+    [limit(8; .[0:200000] | match("<legend(?:\\s[^>]*)?>([\\s\\S]{0,1000}?)</legend>"; "g")
+       | .captures[0].string
+       | gsub("<[^>]*>"; "")
+       | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&quot;"; "\"")
+       | gsub("&#39;"; "\u0027") | gsub("&amp;"; "&")
+       | gsub("\\s+"; " ") | gsub("^ | $"; "")
+       | .[0:300])];
+  def askin:
+    if type != "object" then {questions: []}
+    elif ((.questions // null) | type) == "array"
+    then {questions: ([.questions[] | objects | askq] | .[:8])}
+    elif ((.html // null) | type) == "string"
+    then {questions: [.html | legends[] | select(. != "") | {question: .}]}
+    else {questions: []} end;
+  def astr($n): if type == "string" then .[0:$n] elif type == "number" or type == "boolean" then (tostring | .[0:$n]) else empty end;
+  def askpair:
+    select(type == "object") |
+    ((.question // .name // null) | if type == "string" and . != "" then .[0:300] else empty end) as $q |
+    ((.customInput // null) | if type == "string" and . != "" then [.[0:2000]] else [] end) as $c |
+    (if ((.selectedOptions // null) | type) == "array" or ($c | length) > 0
+     then ([(.selectedOptions // [])[]? | astr(2000)] + $c)
+     elif ((.answer // null) | type) == "array" then [.answer[] | astr(2000)]
+     else ((.answer // null) | [astr(2000)] | .[0]) end) as $a |
+    select($a != null and $a != [] and $a != "") |
+    {q: $q, a: $a};
+  def askresult($d):
+    ([(if (($d.answers // null) | type) == "array" then $d.answers[]
+       elif (($d.results // null) | type) == "array" then $d.results[]
+       else $d end) | askpair] | .[:8]) as $ps |
+    if ($ps | length) == 0 then null
+    else {questions: ($ps | map({question: .q})),
+          answers: ($ps | map({key: .q, value: .a}) | from_entries)} end;
   def ju: (($ENV.KB_JOB_ULID // "") | if test("^[A-Za-z0-9_-]{1,64}$") then . else "" end);
   def blobsha: if type == "string" then (capture("^blob:sha256:(?<h>[0-9a-f]{64})$")? | .h) // null else null end;
   def imgblock:
@@ -228,7 +289,8 @@ TRANSLATE='
            ((.name // "tool") | if type == "string" then . else "tool" end | canon) as $tn |
            ((.arguments // {}) as $a0 |
             (if ($a0 | type) == "object" then $a0 else {arguments: $a0} end) as $a |
-            if (($tn | ascii_downcase) == "write"
+            if $tn == "AskUserQuestion" then ($a0 | askin)
+            elif (($tn | ascii_downcase) == "write"
                 or ($tn | ascii_downcase) == "edit") and (($a.path | type) == "string")
             then ($a + {file_path: $a.path})
             else $a end) as $args |
@@ -280,11 +342,18 @@ TRANSLATE='
        (([$m.content[]? | objects | (.text // "") | if type == "object" or type == "array" then tojson else . end] | join("\n")) | .[0:2000]) as $o |
        ($intents[$m.toolCallId // ""] // "") as $intent |
        (if $intent != "" then "[intent] " + ($intent[0:500]) + "\n" + $o else $o end) as $ofinal |
+       # OMP-CAP-A - an answered, non-error ask also rides an event-level
+       # toolUseResult (sibling of message), the place view.rs reads answers.
+       (if (($m.toolName // null) | type) == "string" and ($m.toolName | ascii_downcase) == "ask"
+           and $m.isError != true
+        then askresult((($m.details // .details // null) | if type == "object" then . else {} end))
+        else null end) as $tur |
        {sessionId: $sid, timestamp: $ts, cwd: $cwd, type: "user",
         message: {role: "user", content: [
           {type: "tool_result", tool_use_id: ($m.toolCallId // ""),
            is_error: ($m.isError // false),
            content: [{type: "text", text: $ofinal}] + ([$m.content[]? | imgblock])}]}}
+       + (if $tur != null then {toolUseResult: $tur} else {} end)
      else empty end
    elif .type == "compaction" then
      # OK4 — the agent already distilled this discarded history itself;

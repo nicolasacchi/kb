@@ -772,5 +772,122 @@ else
 fi
 
 echo
+echo "== OMP-CAP-A: ask -> AskUserQuestion =="
+
+rm -f "$KB_SESSIONS_DIR"/session-*.html
+AK_SESSION="$TMPROOT/ask.jsonl"
+{
+  title='{"type":"title","v":1,"title":"ask"}'
+  pad_len=$((256 - ${#title} - 1))
+  printf '%s%*s\n' "$title" "$pad_len" ''
+  cat "$SCRIPT_DIR/fixtures/omp-session-ask.jsonl"
+} >"$AK_SESSION"
+"$CAPTURE" "$AK_SESSION" >/dev/null 2>&1
+ak_out="$(find "$KB_SESSIONS_DIR" -name 'session-*-fx0a5c01-*.html' | head -1)"
+# the capture HTML-escapes the <pre> body; undo it (amp last) to read the JSONL
+ak_body="$(sed -n '/<pre>/,/<\/pre>/p' "$ak_out" 2>/dev/null | sed '1d;$s|</pre>$||' | sed 's/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g')"
+if [ -n "$ak_out" ]; then ok "ask fixture captured"; else bad "ask fixture produced no capture"; fi
+# the tool_use for a call id / the event carrying the result for a call id
+ak_use() { printf '%s\n' "$ak_body" | jq -c --arg id "$1" 'select(.type == "assistant") | .message.content[]? | select(.type == "tool_use" and .id == $id)' 2>/dev/null; }
+ak_res() { printf '%s\n' "$ak_body" | jq -c --arg id "$1" 'select(.type == "user" and ([.message.content[]? | select(.type == "tool_result" and .tool_use_id == $id)] | length) > 0)' 2>/dev/null; }
+aku() { ak_use "$1" | jq -r "$2" 2>/dev/null; }
+akr() { ak_res "$1" | jq -c "$2" 2>/dev/null; }
+
+if [ "$(aku ask_a '.name')" = "AskUserQuestion" ] \
+  && [ "$(aku ask_a '.input | tojson')" = '{"questions":[{"question":"Pick a store","header":"Store","options":[{"label":"sqlite","description":"file"},{"label":"redis","description":"memory"}],"multiSelect":false}]}' ]; then
+  ok "(a) questions-shape call becomes AskUserQuestion input; omp multi -> multiSelect; id and i not copied"
+else
+  bad "(a) call wrong: $(ak_use ask_a)"
+fi
+if [ "$(akr ask_a '.toolUseResult')" = '{"questions":[{"question":"Pick a store"}],"answers":{"Pick a store":["sqlite"]}}' ] \
+  && [ "$(akr ask_a '.message.content[0].type')" = '"tool_result"' ]; then
+  ok "(a) answered ask: event-level toolUseResult keyed by question, tool_result block kept"
+else
+  bad "(a) result wrong: $(ak_res ask_a)"
+fi
+if [ "$(akr ask_b '.toolUseResult.answers["Which cache"]')" = '["lru","use redis, typed by operator"]' ] \
+  && [ "$(aku ask_b '.input.questions[0].multiSelect')" = "true" ]; then
+  ok "(b) options + customInput: custom text appended LAST"
+else
+  bad "(b) wrong: $(ak_res ask_b)"
+fi
+if [ "$(akr ask_c '.toolUseResult.answers["Name the module"]')" = '["widgets"]' ]; then
+  ok "(c) customInput only (single details shape) kept as the answer"
+else
+  bad "(c) wrong: $(ak_res ask_c)"
+fi
+if [ "$(aku ask_d '.input | tojson')" = '{"questions":[{"question":"Pick a region & zone"},{"question":"Retention <days> \"max\" it'"'"'s"}]}' ]; then
+  ok "(d) html shape: one question per legend, tags stripped, entities decoded, newlines trimmed"
+else
+  bad "(d) html call wrong: $(ak_use ask_d)"
+fi
+if [ "$(akr ask_d '.toolUseResult.answers')" = '{"Pick a region & zone":"eu","days":"30"}' ] \
+  && ! ak_res ask_d | grep -q 'drop me'; then
+  ok "(d) details.answers keyed by question (name fallback, number stringified); note not copied"
+else
+  bad "(d) html result wrong: $(ak_res ask_d)"
+fi
+if [ "$(aku ask_e '.name')" = "AskUserQuestion" ] \
+  && [ "$(aku ask_e '.input | tojson')" = '{"questions":[{"question":"Choose a color"}]}' ] \
+  && [ -z "$(ak_res ask_e)" ]; then
+  ok "(e) unanswered html ask: tool_use only, no result event (pending ask)"
+else
+  bad "(e) wrong: $(ak_use ask_e) / $(ak_res ask_e)"
+fi
+if [ "$(akr ask_f '.message.content[0].is_error')" = "true" ] \
+  && [ "$(akr ask_f 'has("toolUseResult")')" = "false" ]; then
+  ok "(f) error ask result: no toolUseResult"
+else
+  bad "(f) error ask wrong: $(ak_res ask_f)"
+fi
+if [ "$(aku ask_g '.input | has("i")')" = "false" ] \
+  && [ "$(aku ask_g '.input.questions | length')" = "8" ] \
+  && [ "$(aku ask_g '.input.questions[0].options | length')" = "12" ] \
+  && [ "$(aku ask_g '.input.questions[0].question | length')" = "300" ] \
+  && [ "$(akr ask_g '.toolUseResult.questions[0].question | length')" = "300" ]; then
+  ok "(g) arguments.i dropped; caps 8 questions / 12 options / 300 chars hold"
+else
+  bad "(g) caps wrong: $(ak_use ask_g | cut -c1-300)"
+fi
+if [ "$(aku bash_1 '.name')" = "Bash" ] && [ "$(akr bash_1 'has("toolUseResult")')" = "false" ]; then
+  ok "non-ask tool whose details carry answers gets no toolUseResult"
+else
+  bad "non-ask tool got a toolUseResult: $(ak_res bash_1)"
+fi
+ak_inputs="$(printf '%s\n' "$ak_body" | jq -c 'select(.type == "assistant") | .message.content[]? | select(.name == "AskUserQuestion") | .input')"
+if ! printf '%s' "$ak_inputs" | grep -qE '<form|<fieldset|<input|"i":'; then
+  ok "no html and no intent key in any translated ask input"
+else
+  bad "ask input leaked html or intent: $ak_inputs"
+fi
+# a non-object arguments value and an html with no legend both degrade to no questions
+AK_ODD="$TMPROOT/ask-odd.jsonl"
+{
+  title='{"type":"title","v":1,"title":"odd"}'
+  pad_len=$((256 - ${#title} - 1))
+  printf '%s%*s\n' "$title" "$pad_len" ''
+  printf '%s\n' '{"type":"session","version":3,"id":"fx0a5c02-0000-0000-0000-000000000002","timestamp":"2026-12-01T10:00:00.000Z","cwd":"/work/demo","title":"odd"}'
+  printf '%s\n' '{"type":"message","id":"o1","parentId":null,"timestamp":"2026-12-01T10:00:01.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"odd_1","name":"ask","arguments":"just text"},{"type":"toolCall","id":"odd_2","name":"ask","arguments":{"html":"<p>no legend here</p>"}}]}}'
+} >"$AK_ODD"
+rm -f "$KB_SESSIONS_DIR"/session-*.html
+"$CAPTURE" "$AK_ODD" >/dev/null 2>&1
+odd_out="$(find "$KB_SESSIONS_DIR" -name 'session-*-fx0a5c02-*.html' | head -1)"
+odd_body="$(sed -n '/<pre>/,/<\/pre>/p' "$odd_out" 2>/dev/null | sed '1d;$s|</pre>$||')"
+if [ "$(printf '%s\n' "$odd_body" | jq -c 'select(.type == "assistant") | .message.content[] | .input' | tr '\n' ' ')" = '{"questions":[]} {"questions":[]} ' ]; then
+  ok "non-object arguments and a legend-less html both give an empty questions list"
+else
+  bad "odd ask shapes wrong: $odd_body"
+fi
+# a fixture without any ask never grows a toolUseResult (byte-identity of the older fixtures is a PR check)
+rm -f "$KB_SESSIONS_DIR"/session-*.html
+"$CAPTURE" "$SESSION" >/dev/null 2>&1
+plain_out="$(find "$KB_SESSIONS_DIR" -name "session-*-$SAFE_SID.html" | head -1)"
+if [ -n "$plain_out" ] && ! grep -q 'toolUseResult\|AskUserQuestion' "$plain_out"; then
+  ok "a session without ask carries no toolUseResult"
+else
+  bad "ask-free session gained ask output"
+fi
+
+echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]
