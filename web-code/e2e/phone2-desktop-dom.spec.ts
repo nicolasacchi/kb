@@ -99,6 +99,8 @@ test.afterAll(async ({ playwright }) => {
 async function normalised(page: Page): Promise<string> {
   return page.evaluate(() => {
     const SKIP = new Set(["script", "style", "link", "meta", "noscript", "template", "title", "head"]);
+    // Async breadcrumb symbol trail: it appears once the symbol lookup answers, so its PRESENCE varies.
+    const skipEl = (e: Element) => SKIP.has(e.tagName.toLowerCase()) || e.hasAttribute("data-kbc-breadcrumbs-symbols");
     const OPAQUE = new Set(["svg", "canvas", "iframe", "math"]);
     const KEEP_VALUE = new Set(["class", "role", "id", "data-testid", "data-kb-act"]);
     const clean = (name: string, v: string): string =>
@@ -115,7 +117,7 @@ async function normalised(page: Page): Promise<string> {
       if (OPAQUE.has(tag) || (el.className && String(el.className).split(" ").includes("kbc-entity__partners"))) return `${open}</${tag}>`;
       const kids: string[] = [];
       for (const c of el.children) {
-        if (SKIP.has(c.tagName.toLowerCase())) continue;
+        if (skipEl(c)) continue;
         const s = walk(c);
         if (kids.length === 0 || kids[kids.length - 1] !== s) kids.push(s);
       }
@@ -162,6 +164,8 @@ for (const r of ROUTES) {
     expect(sha(a), `${r.slug}: two loads of the same route disagree (a nondeterministic render)`).toBe(sha(b));
 
     const line = `${sha(a)}  ${Buffer.byteLength(a)}\n`;
+    // The full normalised markup, once per route, so a later run's log can be diffed against this one.
+    console.log(`PHUI2-DOM-NORM ${r.slug} ${a.replace(/></g, ">\n<")}`.replace(/\n/g, "\nPHUI2-DOM-NORM-LINE "));
     const file = join(DIR, `${r.slug}.sha256`);
     if (info.config.updateSnapshots === "all") {
       mkdirSync(DIR, { recursive: true });

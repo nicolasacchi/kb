@@ -175,6 +175,8 @@ for (const r of ROUTES) {
     expect(sha(a), `${r.slug}: two loads of the same route disagree (a nondeterministic render)`).toBe(sha(b));
 
     const line = `${sha(a)}  ${Buffer.byteLength(a)}\n`;
+    // The full normalised markup, once per route, so a later run's log can be diffed against this one.
+    console.log(`PHUI2-DOM-NORM ${r.slug} ${a.replace(/></g, ">\n<")}`.replace(/\n/g, "\nPHUI2-DOM-NORM-LINE "));
     const file = join(DIR, `${r.slug}.sha256`);
     if (info.config.updateSnapshots === "all") {
       mkdirSync(DIR, { recursive: true });
