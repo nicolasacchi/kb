@@ -1,16 +1,19 @@
-// PHUI-TERM - an icon-only phone control: a button that carries a stable `aria-label` AND `title`, and names
+// PHUI-TERM (hoisted to ui/ by PH2-0A) - an icon-only phone control: a button that carries a stable `aria-label` AND `title`, and names
 // itself on a long press (touch has no hover). The label is drawn through a portal to <body> (or the fullscreen element) so a clipping or
 // masked ancestor (the key bar's fade) can never cut it. Handlers a caller passes still run, after the hook's.
 
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
+import { LongPressLabelView, useLongPressLabel } from "./useLongPressLabel";
 
 export interface IconBtnProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "aria-label" | "title" | "children"> {
   /** The control's stable name: `aria-label`, `title` and the long-press label. */
   label: string;
   icon: ReactNode;
   testId?: string;
+  /** Override the native `title` (the fine-pointer tooltip). Default: the label. A caller whose title also
+   *  carries a shortcut or a reason passes it here; `aria-label` stays the label. */
+  titleText?: string;
 }
 
 /** Where the long-press label is drawn: the fullscreen element when one is active (the top layer hides <body>), else <body>. */
@@ -20,7 +23,7 @@ function labelHost(): HTMLElement {
 }
 
 export const IconBtn = forwardRef<HTMLButtonElement, IconBtnProps>(function IconBtn(
-  { label, icon, testId, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onContextMenu, ...rest },
+  { label, icon, testId, titleText, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onContextMenu, ...rest },
   ref,
 ) {
   const { bind, label: shown } = useLongPressLabel();
@@ -30,7 +33,7 @@ export const IconBtn = forwardRef<HTMLButtonElement, IconBtnProps>(function Icon
         ref={ref}
         type="button"
         aria-label={label}
-        title={label}
+        title={titleText ?? label}
         {...(testId ? { "data-testid": testId } : {})}
         {...rest}
         onPointerDown={(e) => {
