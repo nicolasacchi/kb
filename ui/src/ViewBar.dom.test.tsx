@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ViewBar } from "./ViewBar";
@@ -97,5 +98,66 @@ describe("ViewBar (jsdom)", () => {
       document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     });
     expect(el.querySelector("[role=menu]")).toBeNull();
+  });
+});
+
+// PH2-0A: the default desktop bar markup is frozen. Boolean data attributes serialise as "" or "true" by React major.
+const normData = (html: string) => html.replace(/(data-kb-[\w-]+)="true"/g, '$1=""');
+
+describe("ViewBar default markup is frozen (PH2-0A)", () => {
+  it("matches today's desktop markup exactly", () => {
+    const clusters: Cluster[] = [
+      {
+        label: "Sort",
+        controls: [
+          {
+            id: "sort",
+            label: "Sort",
+            kind: "select",
+            value: "a",
+            options: [
+              { value: "a", label: "A" },
+              { value: "b", label: "B" },
+            ],
+          },
+          {
+            id: "dir",
+            label: "Dir",
+            kind: "segment",
+            value: "asc",
+            options: [
+              { value: "asc", label: "Asc" },
+              { value: "desc", label: "Desc" },
+            ],
+          },
+        ],
+      },
+      {
+        label: "View",
+        controls: [
+          { id: "dense", label: "Dense", kind: "toggle", active: true },
+          { id: "go", label: "Go", kind: "button", icon: <i>+</i> },
+          { id: "extra", label: "Extra", kind: "button" },
+        ],
+      },
+    ];
+    const html = renderToString(<ViewBar title="Library" count={3} maxVisible={4} clusters={clusters} />);
+    expect(normData(html)).toBe(
+      '<div data-kb-viewbar="" role="toolbar" aria-label="Library" class="kb-viewbar">' +
+        '<div class="kb-viewbar__lead"><span class="kb-viewbar__title">Library</span><span class="kb-viewbar__count">3</span></div>' +
+        '<div class="kb-viewbar__clusters">' +
+        '<fieldset data-kb-viewbar-cluster="" class="kb-viewbar__cluster"><legend class="kb-viewbar__legend">Sort</legend>' +
+        '<span><span class="kb-viewbar__item"><label class="kb-viewbar__field"><span class="kb-viewbar__field-label">Sort</span>' +
+        '<select class="kb-viewbar__select" data-kb-viewbar-control="sort" title="Sort"><option value="a" selected="">A</option><option value="b">B</option></select></label></span></span>' +
+        '<span><span class="kb-viewbar__item"><div role="group" aria-label="Dir" class="kb-viewbar__segment" data-kb-viewbar-control="dir" title="Dir">' +
+        '<button type="button" class="kb-viewbar__btn" aria-pressed="true">Asc</button><button type="button" class="kb-viewbar__btn" aria-pressed="false">Desc</button></div></span></span>' +
+        "</fieldset>" +
+        '<fieldset data-kb-viewbar-cluster="" class="kb-viewbar__cluster"><legend class="kb-viewbar__legend">View</legend>' +
+        '<span><span class="kb-viewbar__item"><button type="button" class="kb-viewbar__btn" data-kb-viewbar-control="dense" aria-pressed="true" title="Dense"><span>Dense</span></button></span></span>' +
+        '<span><span class="kb-viewbar__item"><button type="button" class="kb-viewbar__btn" data-kb-viewbar-control="go" title="Go"><i>+</i><span>Go</span></button></span></span>' +
+        "</fieldset>" +
+        '<span class="kb-viewbar__more"><button type="button" class="kb-viewbar__btn" data-kb-viewbar-more="" aria-haspopup="menu" aria-expanded="false">More</button></span>' +
+        "</div></div>",
+    );
   });
 });

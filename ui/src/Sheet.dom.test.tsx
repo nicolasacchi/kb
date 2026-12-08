@@ -293,3 +293,15 @@ describe("Sheet default markup is frozen (PHUI0)", () => {
     expect(b.replace(" kb-sheet--slim", "")).toBe(a);
   });
 });
+
+describe("Sheet non-sheet and closed markup is frozen (PH2-0A)", () => {
+  it("asSheet=false renders a plain wrapper div around the children, open or closed", () => {
+    for (const open of [true, false]) {
+      expect(renderToString(createElement(Sheet, { ...baseProps, asSheet: false, open }))).toBe("<div>x</div>");
+    }
+  });
+
+  it("a closed sheet renders nothing", () => {
+    expect(renderToString(createElement(Sheet, { ...baseProps, open: false }))).toBe("");
+  });
+});
