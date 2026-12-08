@@ -5,7 +5,7 @@ import { renderToString } from "react-dom/server";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ViewBar } from "./ViewBar";
-import type { Cluster } from "./ViewBar";
+import type { Cluster, ViewBarProps } from "./ViewBar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -159,5 +159,148 @@ describe("ViewBar default markup is frozen (PH2-0A)", () => {
         '<span class="kb-viewbar__more"><button type="button" class="kb-viewbar__btn" data-kb-viewbar-more="" aria-haspopup="menu" aria-expanded="false">More</button></span>' +
         "</div></div>",
     );
+  });
+});
+
+describe("ViewBar opt-ins (PH2-0A)", () => {
+  function mountWith(props: Partial<ViewBarProps> & Pick<ViewBarProps, "clusters">) {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => root!.render(<ViewBar {...props} />));
+    return host;
+  }
+  const ico = <svg data-ico="" />;
+  const btn = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: `L-${id}`, kind: "button" as const, ...extra });
+  const sel = (el: HTMLElement, id: string) => el.querySelector<HTMLElement>(`[data-kb-viewbar-control=${id}]`)!;
+  const change = (s: HTMLSelectElement, v: string) =>
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(s, v);
+      s.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+  it("iconOnly hides the label span but keeps aria-label and title, and runs the control", () => {
+    const onSelect = vi.fn();
+    const el = mountWith({ iconOnly: true, clusters: [{ label: "A", controls: [btn("go", { icon: ico, onSelect }), btn("txt")] }] });
+    const go = sel(el, "go");
+    expect(go.querySelector("span")).toBeNull();
+    expect(go.getAttribute("aria-label")).toBe("L-go");
+    expect(go.getAttribute("title")).toBe("L-go");
+    expect(go.querySelector("[data-ico]")).not.toBeNull();
+    act(() => go.click());
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    // a control with no icon keeps its text: an icon-only bar never produces an unnamed blank button
+    expect(sel(el, "txt").textContent).toBe("L-txt");
+  });
+
+  it("iconOnly keeps a toggle's aria-pressed and a select's name", () => {
+    const el = mountWith({
+      iconOnly: true,
+      clusters: [
+        {
+          label: "A",
+          controls: [
+            btn("t", { kind: "toggle", icon: ico, active: true }),
+            { id: "s", label: "Sort", kind: "select", icon: ico, value: "a", options: [{ value: "a", label: "A" }] },
+          ],
+        },
+      ],
+    });
+    expect(sel(el, "t").getAttribute("aria-pressed")).toBe("true");
+    expect(sel(el, "s").getAttribute("aria-label")).toBe("Sort");
+    expect(el.querySelector(".kb-viewbar__field-label")).toBeNull();
+  });
+
+  it("an icon renders on select and segment controls too", () => {
+    const el = mountWith({
+      clusters: [
+        {
+          label: "A",
+          controls: [
+            { id: "s", label: "Sort", kind: "select", icon: ico, value: "a", options: [{ value: "a", label: "A" }] },
+            { id: "g", label: "Dir", kind: "segment", icon: ico, value: "a", options: [{ value: "a", label: "A" }] },
+          ],
+        },
+      ],
+    });
+    expect(el.querySelectorAll("[data-ico]").length).toBe(2);
+    expect(el.querySelector(".kb-viewbar__field-label")!.textContent).toBe("Sort");
+  });
+
+  it("hideLegends keeps the legend for assistive tech but paints it away", () => {
+    const el = mountWith({ hideLegends: true, clusters: [{ label: "Tools", controls: [btn("a")] }] });
+    const lg = el.querySelector("legend")!;
+    expect(lg.textContent).toBe("Tools");
+    expect(lg.className).toContain("kb-viewbar__sr");
+  });
+
+  it("moreIcon replaces the More text with an icon trigger that keeps its name", () => {
+    const el = mountWith({ moreIcon: ico, moreLabel: "More tools", maxVisible: 1, clusters: [{ label: "A", controls: [btn("a"), btn("b")] }] });
+    const more = el.querySelector<HTMLElement>("[data-kb-viewbar-more]")!;
+    expect(more.textContent).toBe("");
+    expect(more.getAttribute("aria-label")).toBe("More tools");
+    expect(more.getAttribute("title")).toBe("More tools");
+    act(() => more.click());
+    expect(el.querySelector("[role=menu]")).not.toBeNull();
+  });
+
+  it('overflow="sheet" opens the More menu in a MoreSheet and keeps controls addressable and working', () => {
+    const onB = vi.fn();
+    const onSort = vi.fn();
+    const el = mountWith({
+      overflow: "sheet",
+      maxVisible: 1,
+      clusters: [
+        {
+          label: "A",
+          controls: [
+            btn("a"),
+            btn("b", { onSelect: onB }),
+            { id: "sort", label: "Sort", kind: "select", value: "x", options: [{ value: "x", label: "X" }, { value: "y", label: "Y" }], onSelect: onSort },
+          ],
+        },
+      ],
+    });
+    expect(el.querySelector("[data-kb-sheet]")).toBeNull();
+    expect(el.querySelector("[role=menu]")).toBeNull();
+    act(() => el.querySelector<HTMLElement>("[data-kb-viewbar-more]")!.click());
+    expect(el.querySelector("[role=menu]")).toBeNull();
+    expect(el.querySelector("[data-kb-sheet]")).not.toBeNull();
+    change(sel(el, "sort") as HTMLSelectElement, "y");
+    expect(onSort).toHaveBeenCalledWith("y");
+    act(() => sel(el, "b").click());
+    expect(onB).toHaveBeenCalledTimes(1);
+    expect(el.querySelector("[data-kb-sheet]")).toBeNull();
+  });
+
+  it("triggers give one bar several icon buttons, each opening its own subset of clusters", () => {
+    const onZoom = vi.fn();
+    const el = mountWith({
+      triggers: [
+        { id: "view", icon: ico, label: "View", clusters: ["Layout"] },
+        { id: "tune", icon: ico, label: "Tune", clusters: ["Zoom", "Colour"] },
+      ],
+      clusters: [
+        { label: "Main", controls: [btn("main")] },
+        { label: "Layout", controls: [btn("grid")] },
+        { label: "Zoom", controls: [btn("zoom", { onSelect: onZoom })] },
+        { label: "Colour", controls: [btn("hue")] },
+      ],
+    });
+    // the clustered controls left the bar; the rest is untouched
+    expect(sel(el, "main")).not.toBeNull();
+    expect(el.querySelector("[data-kb-viewbar-control=grid]")).toBeNull();
+    const triggers = el.querySelectorAll<HTMLElement>("[data-kb-viewbar-trigger]");
+    expect([...triggers].map((t) => t.getAttribute("aria-label"))).toEqual(["View", "Tune"]);
+    act(() => triggers[0].click());
+    expect(sel(el, "grid")).not.toBeNull();
+    expect(el.querySelector("[data-kb-viewbar-control=zoom]")).toBeNull();
+    act(() => triggers[0].click());
+    expect(el.querySelector("[data-kb-sheet]")).toBeNull();
+    act(() => triggers[1].click());
+    expect(el.querySelector("[data-kb-viewbar-control=grid]")).toBeNull();
+    expect([...el.querySelectorAll(".kb-more__heading")].map((h) => h.textContent)).toEqual(["Zoom", "Colour"]);
+    act(() => sel(el, "zoom").click());
+    expect(onZoom).toHaveBeenCalledTimes(1);
   });
 });

@@ -40,3 +40,29 @@ describe("Spine default markup is frozen (PH2-0A)", () => {
     );
   });
 });
+
+// Node's fs via getBuiltinModule so `tsc -b` needs no Node typings (see tokens.test.ts).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const fs = (globalThis as any).process.getBuiltinModule("node:fs") as {
+  readFileSync(url: URL, enc: "utf8"): string;
+};
+
+describe("Spine phone menu button CSS (PH2-0A)", () => {
+  // jsdom does no media-query layout, so the size is pinned on the source text of the phone block.
+  const css = fs.readFileSync(new URL("./spine.css", import.meta.url), "utf8");
+  const phone = css.slice(css.indexOf("@media (max-width: 860px)"));
+  const rule = /\.kb-spine__menu \{([^}]*)\}/.exec(phone)?.[1] ?? "";
+
+  it("is a ghost (no border) at least var(--touch-min) square, inside the 860px block", () => {
+    expect(rule).toContain("min-width: var(--touch-min);");
+    expect(rule).toContain("min-height: var(--touch-min);");
+    expect(rule).toMatch(/border:\s*0;/);
+    expect(rule).toContain("display: inline-flex;");
+  });
+
+  it("the base rule still hides the button, so desktop is unchanged", () => {
+    const base = /\.kb-spine__menu \{([^}]*)\}/.exec(css)![1];
+    expect(base).toContain("display: none;");
+    expect(base).not.toContain("min-width");
+  });
+});
