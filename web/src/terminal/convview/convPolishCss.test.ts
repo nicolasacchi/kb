@@ -16,7 +16,7 @@ describe("PHUIPOL1 stylesheet", () => {
     expect(at).toBeGreaterThan(0);
     const b = phoneCss.slice(at, phoneCss.indexOf("}", at));
     expect(b).toContain("width: var(--touch-min)");
-    expect(b).toContain("height: var(--touch-min)");
+    expect(b).toContain("height: var(--kbcv-footer-h)");
   });
 
   it("adds no raw font-size px literal", () => {
@@ -27,6 +27,15 @@ describe("PHUIPOL1 stylesheet", () => {
   });
 
   it("draws the phone Bookmarks count from data-count", () => {
-    expect(railCss).toMatch(/\.kb-convrail__bmcount\[data-count\]::after\s*\{\s*content: attr\(data-count\);/);
+    expect(railCss).toMatch(/\.kb-convrail__tab \.kb-convrail__bmcount\[data-count\]::after\s*\{\s*content: attr\(data-count\);/);
+  });
+
+  it("wraps and right-aligns the footer hint label inside the screen", () => {
+    const at = phoneCss.indexOf(".kb-convview[data-phone] .kb-convview__footlabel .kb-longlabel");
+    expect(at).toBeGreaterThan(0);
+    const b = phoneCss.slice(at, phoneCss.indexOf("}", at));
+    expect(b).toContain("white-space: normal");
+    expect(b).toContain("max-width: calc(100vw - 2 * var(--pad-2))");
+    expect(b).toContain("translate(-100%");
   });
 });

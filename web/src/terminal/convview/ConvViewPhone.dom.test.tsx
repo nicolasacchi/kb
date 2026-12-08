@@ -323,7 +323,7 @@ describe("the phone footer", () => {
     Object.defineProperty(ev, "pointerType", { value: "touch" });
     act(() => void info.dispatchEvent(ev));
     act(() => void vi.advanceTimersByTime(500));
-    expect(r.container.querySelector(".kb-longlabel")?.textContent).toBe(hint);
+    expect(r.container.querySelector(".kb-convview__footlabel .kb-longlabel")?.textContent).toBe(hint);
   });
 
   it("a working session shows the working mark and the progress line; blocked shows a warning mark", async () => {

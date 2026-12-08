@@ -133,6 +133,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   const phone = props.phone === true;
   const compact = phone && props.height < CONV_COMPACT_BELOW_PX;
   const lp = useLongPressLabel();
+  const footLp = useLongPressLabel();
   const turns = useConvTurns(sid, { enabled: true });
   // CVPERF: the link lists decorate text only; they start once the first window is in hand so the
   // turns request has the connection to itself (a phone on mobile data).
@@ -548,7 +549,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
                 data-testid="convview-footer-info"
                 aria-label={footerFull}
                 onMouseDown={keepFocus}
-                {...lp.bind}
+                {...footLp.bind}
               >
                 <Icon.Info width={14} height={14} aria-hidden="true" focusable={false} />
               </button>
@@ -573,6 +574,11 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
             />
           )}
           <LongPressLabelView label={lp.label} />
+          {phone ? (
+            <div className="kb-convview__footlabel">
+              <LongPressLabelView label={footLp.label} />
+            </div>
+          ) : null}
         </div>
       </ConvHighlightContext.Provider>
     </ConvPhoneContext.Provider>
