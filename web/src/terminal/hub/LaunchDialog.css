@@ -292,7 +292,7 @@
   position: relative;
   display: block;
 }
-#kb-launch-sheet .kb-launch__lead {
+#kb-launch-sheet .kb-launch__fieldicon {
   position: absolute;
   top: 50%;
   left: var(--pad-2h);

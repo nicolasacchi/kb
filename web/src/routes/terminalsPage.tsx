@@ -393,7 +393,9 @@ function HubList(): ReactElement {
         {phone
           ? needsPill
           : chip("Needs you", buildHubUrl({ filter: { ...filter, needs: !filter.needs } }), filter.needs, " kb-hub__chip--needs")}
-        {phone && options.projects.length > 0 ? <span className="kb-hub__sep" aria-hidden="true" /> : null}
+        {phone && (options.projects.length > 0 || options.harnesses.filter(isLaunchHarness).length > 0) ? (
+          <span className="kb-hub__sep" aria-hidden="true" />
+        ) : null}
         {options.projects.map((p) =>
           chip(
             p,
@@ -403,7 +405,7 @@ function HubList(): ReactElement {
             phone ? <Icon.Folder aria-hidden="true" width={14} height={14} /> : null,
           ),
         )}
-        {phone && options.harnesses.filter(isLaunchHarness).length > 0 ? (
+        {phone && options.projects.length > 0 && options.harnesses.filter(isLaunchHarness).length > 0 ? (
           <span className="kb-hub__sep" aria-hidden="true" />
         ) : null}
         {options.harnesses.filter(isLaunchHarness).map((h) =>

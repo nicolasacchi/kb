@@ -39,7 +39,7 @@
   .kb-hub__head--phone .kb-hub__title {
     flex: 1 1 auto;
     min-width: 0;
-    font-size: var(--fs-xl);
+    font-size: 18px;
   }
   /* The entry is the containing block of its hidden file input: WebKit lays that input's inner
    * "Choose files" button out wider than its 1 px box, which widened the whole document by 11 px. */

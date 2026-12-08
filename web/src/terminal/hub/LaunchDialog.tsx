@@ -454,7 +454,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         <span>Directory</span>
         {phone ? (
           <span className="kb-launch__inputwrap">
-            <Icon.Folder className="kb-launch__lead" aria-hidden="true" />
+            <Icon.Folder className="kb-launch__fieldicon" aria-hidden="true" />
             {cwdInput}
           </span>
         ) : (

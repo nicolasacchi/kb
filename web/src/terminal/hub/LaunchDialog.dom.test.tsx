@@ -823,7 +823,7 @@ describe("phone launch sheet (PHUIHUB)", () => {
   it("the directory field has a leading folder icon on a phone only", () => {
     phone();
     mount();
-    expect(document.querySelector(".kb-launch__inputwrap .kb-launch__lead")).not.toBeNull();
+    expect(document.querySelector(".kb-launch__inputwrap .kb-launch__fieldicon")).not.toBeNull();
     cleanup();
     vi.unstubAllGlobals();
     mount();

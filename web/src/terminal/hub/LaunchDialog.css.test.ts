@@ -39,3 +39,11 @@ describe("phone launch sheet rules (PHUIHUB)", () => {
     expect(rule(".kb-launch__modal")).toMatch(/width:\s*min\(560px, 92vw\)/);
   });
 });
+
+describe("launch field icon (PHUIHUB fix)", () => {
+  it("the absolute icon rule targets its own class, never the confirm view's .kb-launch__lead paragraphs", () => {
+    expect(css).not.toMatch(/#kb-launch-sheet\s+\.kb-launch__lead\s*\{/);
+    const m = /#kb-launch-sheet \.kb-launch__fieldicon\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(m).toMatch(/position:\s*absolute/);
+  });
+});
