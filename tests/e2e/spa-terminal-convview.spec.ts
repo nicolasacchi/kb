@@ -603,7 +603,10 @@ const CONV = ".kb-term-phone__conv";
 const WATCH = ".kb-term-phone__watch";
 
 test.describe("CVLOOK phone 390x844", () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+  // PHUI-TERM: the phone chrome shrank from 306 px to 109 px (direct typing, keyboard closed), so the same 538 px of
+  // Watch pane this look was framed at (and its goldens) now needs a 647 px viewport. The look is the view's own;
+  // the viewport is only how much room it is given.
+  test.use({ viewport: { width: 390, height: 647 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
 
   test("the open view on a phone: no page overflow, 44 px copy targets, code and tables scroll inside, golden", async ({ page }) => {
     await installCloseWatcherStub(page);
