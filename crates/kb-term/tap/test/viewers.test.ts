@@ -1036,3 +1036,39 @@ test('viewers_set_grid_while_a_join_waits_seeds_the_joiner_at_the_new_grid_once'
   await server.close();
   twin.dispose();
 });
+
+// A busy join must explain itself: the decision's state goes to the debug
+// sink (stderr in production). Six CI failures of the real-tap roundtrip
+// reported a busy frame with an EMPTY tap stderr, so the stuck term was
+// never named. Deleting the sink call fails this test.
+test('viewers_busy_join_writes_its_state_to_the_debug_sink', async () => {
+  const clock = fakeClock();
+  const lines: string[] = [];
+  const stubTwin = { feed: async () => {}, serialize: { serialize: () => '' } } as unknown as Twin;
+  const server = new TapServer({ session: 'dbgsink01', harness: 'omp', epoch: 'e'.repeat(32), twin: stubTwin, now: clock.now, quiesceMs: 0, joinWaitMs: 200, makeSeed: () => new Uint8Array(0), debugSink: (l) => lines.push(l) });
+  const t = new MockTransport();
+  server.setTwinPaused(true);
+  server.feed([{ kind: 'bytes', data: enc('PAUSED') }]);
+  openViewer(server, t, 'v1');
+  clock.advance(1000);
+  await waitUntil(() => collect(t).some((f) => f.text?.t === 'error' && f.text.code === 'busy'), 'busy while paused');
+  const line = lines.find((l) => l.includes('join busy'));
+  expect(line).toBeDefined();
+  expect(line).toContain('twinOffset=0 head=6');
+  expect(line).toContain('twinPaused=true');
+  expect(line).toContain('syncOn=false');
+  server.setTwinPaused(false);
+  await server.close();
+});
+
+// A twin feed failure is swallowed into the broken latch; its cause must
+// reach the sink, or a latched tap answers busy forever with no trace.
+test('viewers_twin_feed_failure_cause_reaches_the_debug_sink', async () => {
+  const lines: string[] = [];
+  const stubTwin = { feed: async () => { throw new Error('boom-cause'); }, serialize: { serialize: () => '' } } as unknown as Twin;
+  const server = new TapServer({ session: 'dbgsink02', harness: 'omp', epoch: 'e'.repeat(32), twin: stubTwin, quiesceMs: 0, joinWaitMs: 200, makeSeed: () => new Uint8Array(0), debugSink: (l) => lines.push(l) });
+  server.feed([{ kind: 'bytes', data: enc('x') }]);
+  await waitUntil(() => lines.some((l) => l.includes('boom-cause')), 'latch cause logged');
+  expect(lines.join('\n')).toContain('latching broken');
+  await server.close();
+});

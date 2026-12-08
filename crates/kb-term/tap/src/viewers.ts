@@ -93,6 +93,9 @@ export interface TapServerOpts {
   stripPending?: () => number;
   /** Test only: shrink the ring so >cap chunk handling is reachable. */
   ringCap?: number;
+  /** Where the tap's own diagnostic lines go (the busy decision's state, a
+   * twin latch's cause). Default: stderr (the supervisor's tap.err in CI). */
+  debugSink?: (line: string) => void;
 }
 
 interface PendingControl {
@@ -205,6 +208,7 @@ export class TapServer {
   private readonly quiesceMs: number;
   private readonly joinWaitMs: number;
   private readonly getStripPending: () => number;
+  private readonly debugSink: (line: string) => void;
 
   private readonly viewers = new Map<string, Viewer>();
   private readonly connections = new Set<Connection>();
@@ -270,6 +274,7 @@ export class TapServer {
     this.quiesceMs = opts.quiesceMs ?? envNumber('KB_TAP_QUIESCE_MS', DEFAULT_QUISCE_MS);
     this.joinWaitMs = opts.joinWaitMs ?? envNumber('KB_TAP_JOIN_WAIT_MS', DEFAULT_JOIN_WAIT_MS);
     this.getStripPending = opts.stripPending ?? (() => 0);
+    this.debugSink = opts.debugSink ?? ((line) => console.error(line));
     this.lastFeedAt = this.now();
     this.ring = new Ring(opts.ringCap);
   }
@@ -362,10 +367,11 @@ export class TapServer {
             this.ground.push(bytes);
             if (end > this.twinOffset) this.twinOffset = end;
           })
-          .catch(() => {
+          .catch((err: unknown) => {
             // Twin feed failed: latch broken so joins take the busy path
             // instead of losing the (twinOffset, head] gap.
             this.twinBroken = true;
+            this.debugSink(`kb-tap ${this.session}: twin feed failed, latching broken: ${err instanceof Error ? err.message : String(err)}`);
           })
           .then(() => {
             this.twinInflight--;
@@ -482,9 +488,10 @@ export class TapServer {
         .then(() => {
           twin.resize(cols, rows);
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           // Same latch as a failed feed: joins take the busy path.
           this.twinBroken = true;
+          this.debugSink(`kb-tap ${this.session}: twin resize failed, latching broken: ${err instanceof Error ? err.message : String(err)}`);
         })
         .then(() => {
           this.twinResizePending--;
@@ -558,6 +565,17 @@ export class TapServer {
     });
   }
 
+  /** One line naming every term of the busy decision (see requestJoin). */
+  private busyStateLine(viewer: Viewer): string {
+    return (
+      `kb-tap ${this.session}: join busy viewer=${viewer.id} ` +
+      `syncOn=${this.withholder.syncOn} twinOffset=${this.twinOffset} head=${this.ring.head} ` +
+      `twinResizePending=${this.twinResizePending} twinBroken=${this.twinBroken} ` +
+      `twinInflight=${this.twinInflight} twinPaused=${this.twinPaused} needsOffsetResync=${this.needsOffsetResync} ` +
+      `atGround=${this.ground.atGround()} stripPending=${this.getStripPending()}`
+    );
+  }
+
   /** Quiescence wait; only awaits, then runs the synchronous joinNow. */
   async requestJoin(viewer: Viewer): Promise<{ ok: boolean; reason?: string }> {
     const deadline = this.now() + this.joinWaitMs;
@@ -575,6 +593,9 @@ export class TapServer {
         // (and a broken twin can never catch up). Those cases take the busy
         // path (error + close) instead of degrading into data loss.
         if (this.withholder.syncOn || this.twinOffset !== this.ring.head || this.twinResizePending > 0 || this.twinBroken) {
+          // Say WHY: a busy join used to leave no trace, so repeated CI
+          // failures could not name the stuck term.
+          this.debugSink(this.busyStateLine(viewer));
           this.writeText(viewer.connection, viewer.id, encodeServerFrame({ t: 'error', code: 'busy', msg: 'join deferred: frame in progress' }));
           this.closeViewer(viewer);
           // A dropped join is terminal: end the connection once no viewer
