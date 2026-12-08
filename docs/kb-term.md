@@ -1222,9 +1222,9 @@ after the defaults of their group; a default can be hidden but not reordered).
   Alt chords that avoid the terminal switcher's Alt+Arrow/Alt+N, Alt+Enter, Alt+digits
   and the readline word keys, plus **Off**; the dialog footer and the button's
   tooltip show the current one, and the harness no longer receives that Meta-key.
-- **Phone.** The phone has no header Commands button. The **Cmds** key (and a held
-  `/`) opens the Commands sheet: a non-modal panel above the key bar, the same
-  list, so opening it never resizes the pane.
+- **Phone.** The phone has no header Commands button and no Cmds key. The **Commands**
+  row of the More sheet (and a held `/`) opens the Commands sheet: a non-modal panel
+  above the key bar, the same list, so opening it never resizes the pane.
 - **Editing.** Settings has a **Terminal** tab (browser-local preferences, below)
   and a **Terminal commands** tab (admitted callers only):
   add, edit and hide items per harness; each change is built from the stored
@@ -1235,14 +1235,14 @@ after the defaults of their group; a default can be hidden but not reordered).
 
 ### Phone input, keys and the Drive dock
 
-The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
+The Drive dock (key bar, Commands sheet, choice bar, composer) is the same as in
 [Phone](#phone), with these kbt2 changes:
 
 - **Direct typing** is a browser-local preference that is **on by default** on
   the phone panel (every browser that gets the phone panel; there is no
   user-agent sniffing) with an explicit opt-out. Three surfaces change it: the
   checkbox **Type directly in the terminal on this phone** in Settings > Terminal,
-  the dock's **Use composer / Type directly** row, and a one-shot `?direct=0|1`
+  the key bar's pinned-left **Type directly** key, and a one-shot `?direct=0|1`
   seed that is stripped from the URL after it is read (`?direct=0` opts out,
   `?direct=1` clears an opt-out). It lives in localStorage (`kb.term.phoneDirect`):
   an absent key is on and a stored `0` is off (a legacy `1` still reads as on); a
@@ -1255,8 +1255,8 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
   bar sends raw bytes over the same WebSocket. `?inputdebug=1` adds a debug strip.
   While direct typing is on, the dock shows a one-time notice (remembered in
   localStorage as `kb.term.phoneDirectHint`) saying typing goes straight into the
-  terminal and naming **Use composer**; its **Got it** button acts on `click`, so
-  a finger that lands on it while scrolling changes nothing.
+  terminal and naming the keyboard key. It is a toast above the key bar, not a row:
+  it takes no room and no tap, and goes after four seconds or on the first key or tap.
 - **Keyboard suggestions** (Settings > Terminal, browser-local, stored as
   `kb.term.phoneSuggest`, default **On**) is a second choice for direct typing.
   Android keyboards show a suggestion bar and autocorrect while you type, which
@@ -1281,8 +1281,8 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
   stays hidden while it is open. With direct typing off (or on but without
   a live input path) the dock is the inline composer and the REST key bar, exactly
   as before. When the preference is on but there is no live input path (Read mode,
-  a dropped connection), the dock row reads **Direct paused** instead of
-  **Use composer**, and a reconnect forgets the typed-line mirror, so the `/bg`
+  a dropped connection), the **Type directly** key is dimmed and not pressed (paused),
+  and a reconnect forgets the typed-line mirror, so the `/bg`
   guard does not fire for text typed before the drop.
 - **Direct-only keys.** With direct typing on the key bar adds **S-Enter** (new line
   without sending: `ESC [ 13 ; 2 u`, the sequence the desktop panel writes for
@@ -1298,9 +1298,10 @@ The Drive dock (key bar, Cmds sheet, choice bar, composer) is the same as in
 - **Typed `/bg` guard.** Direct typing keeps a mirror of the typed line; a held
   Enter while a confirm is pending keeps the text. The guard is a convention, not
   a boundary: a pasted line or a moved cursor makes the mirror lossy.
-- **Key bar order.** Esc, Tab, Shift+Tab, the four arrows, Enter, Backspace,
-  Ctrl-C and Ctrl-D (held 600 ms), Ctrl-U, `/` (held for the Commands sheet) and
-  Cmds. Names come from a closed vocabulary shared with the server's key allowlist.
+- **Key bar order.** Type directly (pinned), Esc, Ctrl-C (held 600 ms), Left, Down, Up,
+  Right, Tab, Shift+Tab, Backspace, `/` (held for the Commands sheet), Ctrl-D (held
+  600 ms) and Ctrl-U, then Enter (pinned). Names come from a closed vocabulary shared
+  with the server's key allowlist.
 - **Hub and files on a phone.** See above: one-column hub, Files in the sheet with
   Keep in kb.
 
@@ -1523,8 +1524,8 @@ The phone view has three parts. The panel shows it when the viewport is at most
 phone held in landscape); a touch tablet in landscape, and any fine-pointer window,
 keep the desktop panel. The height arm is latched on the device's own short side
 (`screen`), so a soft keyboard that shrinks a landscape tablet's viewport under
-600 px does not flip it to the phone view. In that landscape case the grid-controls row of the dock
-folds away and the key bar and composer stay.
+600 px does not flip it to the phone view. In that landscape case the key bar and
+composer stay and Fit to phone floats over the pane.
 
 - **Watch:** the terminal at the session grid, default font 12 px (steps 8 to 24),
   with a pointer-event scroller (xterm.js 6.0.0 has no touch scrolling),
@@ -1541,10 +1542,25 @@ folds away and the key bar and composer stay.
 - **Drive:** a native `<textarea>` composer (xterm's hidden textarea is unreliable
   for phone input; with direct typing on, the default, it moves into the **Long**
   message sheet, see [Phone input, keys and the Drive dock](#phone-input-keys-and-the-drive-dock)), a key bar, a choice bar and the explicit **Fit to phone**.
-  - **Fit to phone** and **Release grid** share the desktop's take rule (see
-    [Desktop panel](#desktop-panel)): no confirmation for a free, web or local-attach
-    owner, a confirmation for any other owner class. Release shows while the web
-    owns the grid, next to Fit.
+  - **The title bar and the More sheet.** The panel's header is one 45 px row: a state
+    mark (needs you, working, idle, ended), the name block (the folder name, a
+    `harness · model` line and a 3 px context bar that turns to the warn colour from
+    80%; a tap on it shows the model, context, grid size and "cropped" for four
+    seconds) and four 44 px icon buttons: **Terminals** (the switcher, a sheet), **Read
+    mode**, **More** (an accent dot while the grid is cropped) and **Hide panel**. There
+    is no text button in it. Every icon-only control has the same `aria-label` and
+    `title`, and a long press (500 ms) shows its name. **More** opens a bottom panel
+    (at most 75% of the visual viewport, 48 px rows) that never takes focus from the
+    typing proxy or the composer: Fit to phone (with the grid size and "cropped" or
+    "free"), Release grid, a Font size stepper (the sheet stays open while you step),
+    Edit quick replies, Commands, Full screen, an Icon guide, and **End terminal**
+    (the host's own confirm). With direct typing on (and not on an iPhone or iPad)
+    there is also a **Suggestions** switch, the same preference as Settings > Terminal
+    (see below), which stays open while you flip it.
+  - **Fit to phone** and **Release grid** are More rows. They share the desktop's take
+    rule (see [Desktop panel](#desktop-panel)): no confirmation for a free, web or
+    local-attach owner, a confirmation for any other owner class. Release shows while
+    the web owns the grid, below Fit.
   - The composer sends by bracketed paste. A multi-line message is refused when
     the pane has not enabled bracketed paste. Text that begins with `/` or `@` is
     pasted and **not** sent (the menu or file picker would take an Enter blindly);
@@ -1554,7 +1570,7 @@ folds away and the key bar and composer stay.
     marks the match in the terminal, closes with its button, Escape or the platform
     close request (no history entry), and never sends input to the session.
   - **Landscape Fit.** In landscape a floating **Fit to phone** sits over the pane's
-    bottom-left corner, since the grid-controls row is folded away.
+    bottom-left corner (the More row is still there too).
   - **Paste collapses the rail sheet.** A successful paste (the paste button, or a
     resend), a successful Paste reference on a Knowledge row and a successful Send
     from the Now queue collapse the sheet to its grip; a refused or failed one
@@ -1562,8 +1578,7 @@ folds away and the key bar and composer stay.
     **Send to this terminal** (an upload, not a paste) does not collapse it.
   - **Touch targets and narrow screens.** Every button, link and summary in the sheet
     and phone header is at least 44 px. Below 400 px the selected tab's label is not
-    painted (it keeps its accessible name; the accent border marks the tab); below
-    380 px the grid-size chip is hidden (Fit and the switch stay).
+    painted (it keeps its accessible name; the accent border marks the tab).
   - **Landscape phone** (POLISH2): the quick replies join the key row (one scrolling row) and the composer is one line with the attach button and Send beside it, so the Watch pane keeps at least half the sheet; portrait is unchanged.
   - Enter is never implied. The runner presses it only after the pane has been
     quiet for 400 ms (it gives up after 5 s with `busy`), and the server refuses
@@ -1581,14 +1596,23 @@ folds away and the key bar and composer stay.
     processes (flag, load, paste, delete), which cost 0.7-1.3 s on a loaded host.
     What remains on a Send is the 400 ms quiet guard and one round trip.
   - The key bar sends key **names** from a closed vocabulary (it includes
-    Backspace); Ctrl-C and Ctrl-D must be held (600 ms); a held `/` (or the Cmds key) opens
-    the Commands sheet: the harness's effective command catalogue, whose entries
+    Backspace); Ctrl-C and Ctrl-D must be held (600 ms); a held `/` (or the More
+    sheet's Commands row) opens the Commands sheet: the harness's effective command catalogue, whose entries
     are pasted (one line, no Enter) or, for run entries, sent with an Enter the
     server may refuse (see [The command catalogue](#the-command-catalogue)).
-  - Quick replies: a chip row above the composer. The chips are the `reply` items of
+  - **The key bar** is one row: **Type directly** pinned at the left, the keys scrolling
+    in the middle (Esc, Ctrl-C, the four arrows, Tab, S-Tab, Backspace, `/`, Ctrl-D,
+    Ctrl-U, then with direct typing the sticky Ctrl, S-Enter, the navigation keys and
+    Long), and **Enter** pinned at the right behind a hairline, filled with the accent
+    colour only while typing goes straight into the terminal. Keys are 44 px; the
+    arrows, Backspace and Enter are icons. The dock reads, top to bottom: the guard line
+    (one visible line, 20 px), the quick replies, the keys, the composer (one line:
+    attach, the field, a Send icon button).
+  - Quick replies: a row of tinted pills above the key bar, hidden while the soft
+    keyboard is up and nothing is waiting on you. The pills are the `reply` items of
     the daemon's command catalogue for the terminal's harness (single-line, no
-    arguments), so every device shows the same ones and Edit opens Settings >
-    Terminal commands. While the catalogue is unavailable (loading, an error) the
+    arguments), so every device shows the same ones and the More sheet's Edit quick
+    replies opens Settings > Terminal commands. While the catalogue is unavailable (loading, an error) the
     older browser-local list (up to six short messages, `kb.term.quickReplies`,
     editable inline) is shown instead; the two are never merged. Settings > Terminal
     commands offers a one-shot **Import N local replies** that writes the local list
@@ -1608,24 +1632,19 @@ folds away and the key bar and composer stay.
     one, and where it has none (Safari on iOS) the open sheet owns one history
     entry, so Back pops that entry and closes the sheet while the page stays. This
     is unverified on a real device.
-  - **The sheet bar.** The title row is the harness name and the buttons (Read or
-    Watch, A-, A+, Full, Close); the state caption and, in Watch, a "Cropped: pan, or
-    Fit to phone" hint (the same label as the desktop's) are on a line of their own
-    under it, so the buttons never squeeze them to an ellipsis. The grid chip beside
-    Fit to phone is the desktop chip's words (`120x40 · web`, `· free`, `· local
-    attach`; `checking` while the list row is behind the live grid, and Release is not
-    offered until the list vouches for the owner). The key row
-    scrolls sideways and fades its right edge while more keys are off screen.
+  - **The sheet bar.** See the title bar above. The state caption is a visually hidden
+    status, and the typed status chips (model, context, cost, mode, branch) and the grid
+    size are in the status line a tap on the name block shows. The key row scrolls
+    sideways and fades its right edge while more keys are off screen.
   - **Full screen on a phone.** The sheet's full detent is the whole dynamic
     viewport (`100dvh`, with the notch and home-indicator insets kept clear), and its
-    title is merged into the terminal bar. A short "Full" button (named "Full screen" for assistive tech) in the bar
+    title is merged into the terminal bar. A **Full screen** row of the More sheet
     appears only where the browser offers element fullscreen (Android Chrome); it
-    fullscreens the terminal so the browser's own bars go away (it also folds the
-    Fit, Release and chip row away; the keys and the composer stay), and the first
-    Back leaves it. Where it is not offered (iPhone Safari) there is no button:
+    fullscreens the terminal so the browser's own bars go away, and the first
+    Back leaves it. Where it is not offered (iPhone Safari) there is no row:
     the `100dvh` sheet is the most the browser allows. There is no overlay
-    fallback and no Escape lock on a phone. If the browser refuses the request, the
-    bar says "Full screen is not available here." instead of doing nothing.
+    fallback and no Escape lock on a phone. If the browser refuses the request, a
+    notice says "Full screen is not available here." instead of doing nothing.
   - **Image upload** accepts `image/png`, `image/jpeg`, `image/gif` or
     `image/webp` up to 8 MiB, stores the file in the session's own 0700 upload
     directory and pastes its absolute path. Pasting a picture into the composer uploads one at a

@@ -410,11 +410,6 @@
   text-align: left;
 }
 
-/* The phone's chips sit after the caption in its sub row. */
-.kb-term-phone__sub .kb-term__chips {
-  flex: 0 1 auto;
-}
-
 /* Coarse pointers: every header button is a 40 px target. */
 @media (pointer: coarse) {
   .kb-term__btn,
@@ -422,6 +417,15 @@
   .kb-term__more > summary {
     min-height: 40px;
     min-width: 40px;
+  }
+}
+
+/* PHUI-TERM: the phone title bar's icon buttons are the full 44 px target (the 40 px rule above stays for the
+ * tablet's header buttons; this class is not in it). */
+@media (pointer: coarse) {
+  .kb-term-phone__ib {
+    min-height: var(--touch-min);
+    min-width: var(--touch-min);
   }
 }
 

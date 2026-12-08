@@ -65,9 +65,12 @@ test.describe("PHIN3 phone direct typing by default @phone", () => {
     await openPhone(page);
     await page.evaluate(() => ((window as unknown as { __kbNoReload?: boolean }).__kbNoReload = true));
     const toggle = page.locator('[data-testid="kb-drive-direct-toggle"]');
-    await expect(toggle).toHaveText("Use composer");
+    // PHUI-TERM: a pinned key with ONE stable name; aria-pressed says whether typing goes straight in.
+    await expect(toggle).toHaveAttribute("aria-label", "Type directly in the terminal");
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
     await toggle.tap();
-    await expect(toggle).toHaveText("Type directly");
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(toggle).toHaveAttribute("aria-label", "Type directly in the terminal");
     await expect(page.locator(PROXY)).toHaveCount(0);
     await expect(page.locator('[data-testid="kb-drive-composer"]')).toHaveCount(1);
     await expect(page.locator('[data-testid="kb-drive-key-long"]')).toHaveCount(0);
@@ -134,13 +137,16 @@ test.describe("PHIN3 phone direct typing by default @phone", () => {
     await expect.poll(() => typed(stats)).toBe("\x1b[13;2u");
   });
 
-  test("at 360x640 the opt-out switch shares the Fit row and the Watch pane keeps at least 200 px", async ({ page }) => {
+  test("at 360x640 Type directly is the 44 px key pinned at the left of the key bar and the Watch pane keeps at least 200 px", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 });
     await openPhone(page);
-    const fit = (await page.locator('[data-testid="kb-drive-fit"]').boundingBox())!;
     const tog = (await page.locator('[data-testid="kb-drive-direct-toggle"]').boundingBox())!;
-    expect(Math.abs(tog.y - fit.y)).toBeLessThanOrEqual(2);
+    const bar = (await page.locator('[data-testid="kb-drive-keybar"]').boundingBox())!;
+    expect(Math.abs(tog.x - bar.x)).toBeLessThanOrEqual(2);
     expect(tog.height).toBeGreaterThanOrEqual(43.5);
+    expect(tog.width).toBeGreaterThanOrEqual(43.5);
+    // There is no Fit row in the dock any more: Fit is a row of the More sheet.
+    await expect(page.locator('[data-testid="kb-drive-fit"]')).toHaveCount(0);
     const watch = (await page.locator(".kb-term-phone__watch").boundingBox())!;
     expect(watch.height).toBeGreaterThanOrEqual(200);
   });

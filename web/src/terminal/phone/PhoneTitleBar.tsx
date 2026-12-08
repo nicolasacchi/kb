@@ -1,0 +1,195 @@
+// PHUI-TERM - the phone terminal's ONE title bar (45 px: 44 plus a hairline). It replaces the old three rows
+// (title and verbs, the End/switcher row, the state caption row).
+//
+//   [state mark] [name block: name, "harness · model" line, 3 px context bar] [Terminals] [Read] [More] | [Hide panel]
+//
+// Everything a verb used to put here is either one of the four icon buttons or a row of the More sheet. There is
+// no text button. Every icon-only control carries a stable `aria-label` AND `title`, and names itself on a long
+// press (`IconBtn`). The state caption survives as a visually hidden status (`kb-term-caption`), the typed chips
+// (model, context, cost, mode, branch) and the grid size surface in the transient status line a tap on the name
+// block shows for STATUS_LINE_MS, the touch replacement for a tooltip.
+//
+// Pure presentation: no fetch, no xterm. The panel and PhoneTerminal own every value.
+
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { Icon } from "@kb/ui/icons";
+import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
+import { StatusChips } from "../StatusChips";
+import type { StatusChip } from "../statusChips";
+import { IconBtn } from "./IconBtn";
+
+/** How long the tap-for-status line stays. */
+export const STATUS_LINE_MS = 4000;
+/** The context bar turns warn from this many percent. */
+export const CTX_WARN_PCT = 80;
+
+export interface PhoneTitleBarProps {
+  harness: string;
+  project?: string | undefined;
+  phase: string;
+  chips: StatusChip[];
+  /** The bound session is blocked on the operator (live-status beat, never terminal bytes). */
+  needsYou?: boolean;
+  /** The live row says the agent is working (otherwise a live terminal is idle). */
+  working?: boolean;
+  /** Context window used, 0..100, or null when unknown. */
+  contextPct?: number | null;
+  /** The state sentence ("live", "reconnecting in 3s"): visually hidden, announced by the panel's own region. */
+  caption?: string;
+  grid?: { cols: number; rows: number } | null;
+  cropped?: boolean;
+  /** The host's switcher (an icon-only trigger that opens a sheet). */
+  switcher?: ReactNode;
+  /** The presumed-binding chip, rendered inside the name block's second line. */
+  binding?: ReactNode;
+  mode: "watch" | "read";
+  onMode: (m: "watch" | "read") => void;
+  moreOpen: boolean;
+  onMore: () => void;
+  moreRef?: Ref<HTMLButtonElement>;
+  onClose?: (() => void) | undefined;
+}
+
+/** The mark for a phase: needs wins on a live terminal, an ended one is ended, everything else is idle/working. */
+export function markFor(phase: string, needsYou: boolean, working: boolean): StateMarkState {
+  if (phase === "ended" || phase === "expired") return "ended";
+  if (phase === "live" && needsYou) return "needs";
+  if (phase === "live" && working) return "working";
+  return "idle";
+}
+
+/** The pure context-bar reading: a clamped width and whether it has crossed the warn line. */
+export function ctxBar(pct: number | null | undefined): { width: number; warn: boolean } | null {
+  if (typeof pct !== "number" || !Number.isFinite(pct) || pct < 0) return null;
+  const width = Math.min(100, Math.round(pct));
+  return { width, warn: width >= CTX_WARN_PCT };
+}
+
+/** A press on the bar must never move focus: with direct typing the proxy holds the soft keyboard. */
+const keepFocus = {
+  onPointerDown: (e: { preventDefault(): void }) => e.preventDefault(),
+  onMouseDown: (e: { preventDefault(): void }) => e.preventDefault(),
+};
+
+export function PhoneTitleBar(props: PhoneTitleBarProps) {
+  const { harness, project, phase, chips, needsYou = false, working = false, contextPct = null, caption, grid = null, cropped = false } = props;
+  const [status, setStatus] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
+  const toggleStatus = (): void => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (status) {
+      setStatus(false);
+      return;
+    }
+    setStatus(true);
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      setStatus(false);
+    }, STATUS_LINE_MS);
+  };
+  const name = project || harness;
+  const model = chips.find((c) => c.id === "model")?.label;
+  // The second line: what the name does not already say. Without a project the name IS the harness.
+  const line = [project ? harness : null, model ?? null].filter((x): x is string => !!x).join(" · ");
+  const ctx = ctxBar(contextPct);
+  const mark = markFor(phase, needsYou, working);
+  return (
+    <div className="kb-term-phone__bar kb-term-phone__tb" data-testid="kb-term-phone-bar">
+      <span className="kb-term-phone__mark" data-testid="kb-term-state" data-phase={phase}>
+        <StateMark state={mark} />
+      </span>
+      {/* The whole block is ONE control (a tap shows the status line): it is 44 px tall and as wide as the room
+          allows, so it is a real touch target, and a keyboard or screen-reader user reaches it as a button. */}
+      <div
+        className="kb-term-phone__nameblock"
+        data-testid="kb-term-phone-name"
+        role="button"
+        tabIndex={0}
+        aria-expanded={status}
+        {...keepFocus}
+        onClick={toggleStatus}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          toggleStatus();
+        }}
+      >
+        <span className="kb-term-phone__title" data-testid="kb-term-phone-title">
+          {name}
+        </span>
+        <span className="kb-term-phone__line">
+          <span className="kb-term-phone__linetext" data-testid="kb-term-phone-line">
+            {line}
+          </span>
+          {props.binding}
+        </span>
+        {ctx ? (
+          <span className="kb-term-phone__ctx" data-testid="kb-term-phone-ctx" data-warn={ctx.warn ? "1" : undefined} aria-hidden="true">
+            <span className="kb-term-phone__ctx-fill" style={{ width: `${ctx.width}%` }} />
+          </span>
+        ) : null}
+      </div>
+      <span className="kb-term__sr" data-testid="kb-term-caption">
+        {caption ?? phase}
+      </span>
+      {props.switcher ? (
+        <span className="kb-term-phone__tb-switch" data-testid="kb-term-phone-switcher">
+          {props.switcher}
+        </span>
+      ) : null}
+      <IconBtn
+        className="kb-term-phone__ib"
+        testId="kb-term-phone-mode"
+        label="Read mode"
+        icon={<Icon.BookOpen aria-hidden="true" />}
+        aria-pressed={props.mode === "read"}
+        {...keepFocus}
+        onClick={() => props.onMode(props.mode === "watch" ? "read" : "watch")}
+      />
+      <IconBtn
+        ref={props.moreRef}
+        className="kb-term-phone__ib kb-term-phone__more"
+        testId="kb-term-phone-more"
+        label="More"
+        icon={<Icon.More aria-hidden="true" />}
+        aria-haspopup="dialog"
+        aria-expanded={props.moreOpen}
+        data-cropped={cropped ? "1" : undefined}
+        {...keepFocus}
+        onClick={props.onMore}
+      />
+      <span className="kb-term-phone__tb-rule" aria-hidden="true" />
+      {props.onClose ? (
+        <IconBtn
+          className="kb-term-phone__ib"
+          testId="kb-term-close"
+          label="Hide panel"
+          icon={<Icon.ChevDown aria-hidden="true" />}
+          onClick={props.onClose}
+        />
+      ) : null}
+      {status ? (
+        <div className="kb-term-phone__statusline" data-testid="kb-term-phone-status" role="status">
+          <StatusChips chips={chips} />
+          {grid ? (
+            <span className="kb-term__chip" data-testid="kb-term-phone-grid">
+              {grid.cols}x{grid.rows}
+            </span>
+          ) : null}
+          {cropped ? (
+            <span className="kb-term-phone__crop" data-testid="kb-term-phone-cropped">
+              cropped
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}

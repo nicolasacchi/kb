@@ -6,8 +6,12 @@
 // nothing at all, so it takes no layout. The AUTHORITATIVE check is on the
 // server (`enter` refuses 409 while blocked); here Enter is a KEY, because
 // answering a blocked dialog IS pressing Enter.
+//
+// PHUI-TERM: ONE 52 px row (a 2 px warn rule, a one-line caption that ellipsizes, the 44 px keys). A truncated
+// caption stays whole in the DOM and is the group's accessible description, so nothing is lost to the ellipsis.
 
-import { useState } from "react";
+import { useId, useState } from "react";
+import { Icon } from "@kb/ui/icons";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { toast } from "../../lib/toast";
 import { DriveError, sendKey, type Drive } from "./driveApi";
@@ -22,6 +26,7 @@ export interface ChoiceBarProps {
 export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
   const { rows } = useLiveSessions();
   const [more, setMore] = useState(false);
+  const captionId = useId();
   const row = rows.find((r) => r.term === drive.termId);
   if (!row || !row.blocked) return null;
 
@@ -34,28 +39,39 @@ export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
     );
   };
 
-  const btn = (key: KeyName, label: string, aria: string) => (
-    <button
-      key={key}
-      type="button"
-      tabIndex={-1}
-      className="kb-drive__key kb-drive__key--choice"
-      data-testid={`kb-drive-choice-${key}`}
-      aria-label={aria}
-      onPointerDown={(e) => {
-        e.preventDefault();
-        send(key);
-      }}
-      onMouseDown={(e) => e.preventDefault()}
-    >
-      {label}
-    </button>
-  );
+  const icons = { ArrowUp: Icon.ArrowUp, ArrowDown: Icon.ArrowDown, Enter: Icon.Enter } as const;
+  const btn = (key: KeyName, label: string, aria: string, icon?: keyof typeof icons) => {
+    const G = icon ? icons[icon] : null;
+    return (
+      <button
+        key={key}
+        type="button"
+        tabIndex={-1}
+        className="kb-drive__key kb-drive__key--choice"
+        data-testid={`kb-drive-choice-${key}`}
+        aria-label={aria}
+        title={aria}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          send(key);
+        }}
+        onMouseDown={(e) => e.preventDefault()}
+      >
+        {G ? <G aria-hidden="true" /> : label}
+      </button>
+    );
+  };
 
   const waitingOn = row.blocked_tool ?? row.detail_reason ?? "a prompt";
   return (
-    <div className="kb-drive__choice" data-testid="kb-drive-choicebar" role="group" aria-label="Answer the prompt">
-      <div className="kb-drive__choice-caption" data-testid="kb-drive-choice-caption" role="status">
+    <div
+      className="kb-drive__choice"
+      data-testid="kb-drive-choicebar"
+      role="group"
+      aria-label="Answer the prompt"
+      aria-describedby={captionId}
+    >
+      <div id={captionId} className="kb-drive__choice-caption" data-testid="kb-drive-choice-caption" role="status">
         {`Waiting on you: ${waitingOn}`}
       </div>
       <div className="kb-drive__keys">
@@ -68,15 +84,16 @@ export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
           data-testid="kb-drive-choice-more"
           aria-expanded={more}
           aria-label={more ? "Fewer choices" : "More choices"}
+          title={more ? "Fewer choices" : "More choices"}
           onPointerDown={(e) => {
             e.preventDefault();
             setMore((v) => !v);
           }}
           onMouseDown={(e) => e.preventDefault()}
         >
-          {more ? "−" : "5-9"}
+          {more ? <Icon.Minus aria-hidden="true" /> : "5-9"}
         </button>
-        {CHOICE_ACTIONS.map((k) => btn(k.name, k.label, k.aria))}
+        {CHOICE_ACTIONS.map((k) => btn(k.name, k.label, k.aria, k.icon === "ArrowUp" || k.icon === "ArrowDown" || k.icon === "Enter" ? k.icon : undefined))}
       </div>
     </div>
   );

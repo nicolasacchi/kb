@@ -13,11 +13,14 @@
 // paste. Nothing here talks to the terminal itself.
 
 import { QueryClientContext } from "@tanstack/react-query";
-import { useContext, useState, type ReactNode } from "react";
+import { useContext, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link, useInRouterContext } from "react-router-dom";
+import { useInRouterContext, useNavigate } from "react-router-dom";
+import { Icon } from "@kb/ui/icons";
 import { forHarness, type Effective } from "../commands/catalog";
 import { useTermCommands } from "../commands/settings/useTermCommands";
+import { useRegisterMoreAction } from "./moreActions";
+import { useKeyboardOpen } from "./useKeyboardOpen";
 
 export const REPLIES_KEY = "kb.term.quickReplies";
 export const REPLIES_MAX = 6;
@@ -68,6 +71,10 @@ export interface QuickRepliesProps {
   host?: HTMLElement | null;
   /** The terminal's harness: which catalogue replies are offered. */
   harness: string;
+  /** The session waits on the operator (the choice bar shows): the row stays even with the keyboard up. */
+  pending?: boolean;
+  /** The chips share the key row (a landscape phone): they are part of it and never hidden for the keyboard. */
+  inKeys?: boolean;
 }
 
 // Buttons act on click but never take focus on press (the soft keyboard stays up).
@@ -102,52 +109,55 @@ export function catalogueChips(c: Effective | undefined, harness: string): Chip[
 
 interface RowProps {
   chips: Chip[];
-  edit: ReactNode;
   onSend: (text: string) => void;
   disabled: boolean;
   host: HTMLElement | null;
+  pending: boolean;
+  inKeys: boolean;
 }
 
-function ChipRow({ chips, edit, onSend, disabled, host }: RowProps) {
+function ChipRow({ chips, onSend, disabled, host, pending, inKeys }: RowProps) {
+  const kb = useKeyboardOpen();
+  // Hidden (not unmounted: the owner's registration lives above) while the keyboard is up and nothing is pending.
+  // A row in the landscape key bar is part of the key row and is never hidden.
+  if (chips.length === 0 || (kb && !pending && !inKeys)) return null;
   const row = (
     <div className="kb-drive__replies" data-testid="kb-drive-replies" role="toolbar" aria-label="Quick replies">
       {chips.map((r, i) => (
         <button
           key={`${i}-${r.text}`}
           type="button"
-          className="kb-drive__key"
+          className="kb-drive__reply"
           data-testid={`kb-drive-reply-${i}`}
           disabled={disabled}
           {...keepFocus}
           onClick={() => onSend(r.text)}
         >
-          {r.label}
+          <Icon.Send width={12} height={12} aria-hidden="true" />
+          <span className="kb-drive__reply-text">{r.label}</span>
         </button>
       ))}
-      {edit}
     </div>
   );
   return host ? createPortal(row, host) : row;
 }
 
-/** Catalogue mode's Edit: Settings > Terminal commands. */
-function SettingsEditLink() {
-  const routed = useInRouterContext();
-  const props = {
-    className: "kb-drive__key",
-    "data-testid": "kb-drive-replies-edit",
-    "aria-label": "Edit quick replies",
-    ...keepFocus,
-  };
-  return routed ? (
-    <Link to="/settings#terminal-commands" {...props}>
-      Edit
-    </Link>
-  ) : (
-    <a href="/settings#terminal-commands" {...props}>
-      Edit
-    </a>
-  );
+const SETTINGS_HREF = "/settings#terminal-commands";
+
+/** Catalogue mode's edit path: Settings > Terminal commands, reached from the More sheet's row. */
+function RoutedEditRegistrar() {
+  const navigate = useNavigate();
+  useRegisterMoreAction("replies", () => void navigate(SETTINGS_HREF));
+  return null;
+}
+
+function PlainEditRegistrar() {
+  useRegisterMoreAction("replies", () => window.location.assign(SETTINGS_HREF));
+  return null;
+}
+
+function SettingsEditRegistrar() {
+  return useInRouterContext() ? <RoutedEditRegistrar /> : <PlainEditRegistrar />;
 }
 
 export function QuickReplies(props: QuickRepliesProps) {
@@ -157,18 +167,28 @@ export function QuickReplies(props: QuickRepliesProps) {
 }
 
 function CatalogueReplies(props: QuickRepliesProps) {
-  const { onSend, disabled = false, host = null, harness } = props;
+  const { onSend, disabled = false, host = null, harness, pending = false, inKeys = false } = props;
   const q = useTermCommands();
   const chips = catalogueChips(q.isError ? undefined : (q.data as unknown as Effective | undefined), harness);
   if (chips === null) return <LocalReplies {...props} />;
-  return <ChipRow chips={chips} edit={<SettingsEditLink />} onSend={onSend} disabled={disabled} host={host} />;
+  return (
+    <>
+      <SettingsEditRegistrar />
+      <ChipRow chips={chips} onSend={onSend} disabled={disabled} host={host} pending={pending} inKeys={inKeys} />
+    </>
+  );
 }
 
 /** The browser-local list: the fallback while the catalogue is unavailable. */
-function LocalReplies({ onSend, disabled = false, host = null }: QuickRepliesProps) {
+function LocalReplies({ onSend, disabled = false, host = null, pending = false, inKeys = false }: QuickRepliesProps) {
   const [replies, setReplies] = useState<string[]>(loadReplies);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  // The More sheet's "Edit quick replies" row opens the editor below (replacing the row in place).
+  useRegisterMoreAction("replies", () => {
+    setDraft(replies.join("\n"));
+    setEditing(true);
+  });
 
   if (editing) {
     return (
@@ -206,28 +226,14 @@ function LocalReplies({ onSend, disabled = false, host = null }: QuickRepliesPro
     );
   }
 
-  const edit = (
-    <button
-      type="button"
-      className="kb-drive__key"
-      data-testid="kb-drive-replies-edit"
-      aria-label="Edit quick replies"
-      {...keepFocus}
-      onClick={() => {
-        setDraft(replies.join("\n"));
-        setEditing(true);
-      }}
-    >
-      Edit
-    </button>
-  );
   return (
     <ChipRow
       chips={replies.map((r) => ({ label: r, text: r }))}
-      edit={edit}
       onSend={onSend}
       disabled={disabled}
       host={host}
+      pending={pending}
+      inKeys={inKeys}
     />
   );
 }

@@ -17,11 +17,13 @@
 // (`directLine`): that is the accepted lossy convention for pasted entries.
 
 import { useRef, type KeyboardEvent } from "react";
+import { Icon } from "@kb/ui/icons";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { CommandList, refocusTermInput as refocusProxy } from "../commands/palette/CommandList";
 import type { Drive } from "./driveApi";
 import { useLandscapePhone } from "./useLandscapePhone";
 import { usePhoneFind } from "./phoneFind";
+import { IconBtn } from "./IconBtn";
 
 export interface CommandSheetProps {
   drive: Drive;
@@ -64,7 +66,9 @@ export function CommandSheet({ drive, onClose, onTyped }: CommandSheetProps) {
       onKeyDown={onKeyDown}
     >
       <div className="kb-drive__cmdsheet-head">
-        <p className="kb-drive__cmdsheet-title">Commands</p>
+        <p className="kb-drive__cmdsheet-title">
+          <Icon.Cmd aria-hidden="true" /> Commands
+        </p>
         {find ? (
           <button
             type="button"
@@ -82,20 +86,18 @@ export function CommandSheet({ drive, onClose, onTyped }: CommandSheetProps) {
             Find
           </button>
         ) : null}
-        <button
-          type="button"
+        <IconBtn
           tabIndex={-1}
           className="kb-drive__key"
-          data-testid="kb-drive-cmdsheet-close"
-          aria-label="Close commands"
+          testId="kb-drive-cmdsheet-close"
+          label="Close commands"
+          icon={<Icon.X aria-hidden="true" />}
           onPointerDown={(e) => {
             e.preventDefault();
             close();
           }}
           onMouseDown={(e) => e.preventDefault()}
-        >
-          Close
-        </button>
+        />
       </div>
       <CommandList
         termId={drive.termId}

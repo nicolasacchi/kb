@@ -10,6 +10,9 @@
 // to a class or function") — the whole panel then never mounts.
 
 import type { ReactNode } from "react";
+import type { MoreItem } from "./phone/moreItem";
+
+export type { MoreItem };
 
 export { TerminalPanel as default } from "./TerminalPanel";
 
@@ -21,13 +24,20 @@ export interface TerminalPanelProps {
   onClose?: () => void;
   /** The program rang the bell while nobody was looking (FUTERMATTN). */
   onBell?: () => void;
-  /** Phone sheet only: extra controls in the title bar (End, terminal switcher). */
-  headerExtra?: ReactNode;
   /**
    * BHEAD: controls rendered immediately left of the pane verbs (the command
-   * palette button, the terminal switcher). Desktop header and phone extra row.
+   * palette button, the terminal switcher). Desktop header only: the phone title
+   * bar takes `switcher`, `binding`, `onRequestEnd` and `menuItems` instead.
    */
   headerActions?: ReactNode;
+  /** PHUI-TERM, phone only: the terminal switcher node, an icon-only trigger that opens a sheet. */
+  switcher?: ReactNode;
+  /** PHUI-TERM, phone only: the presumed-binding chip, shown in the title bar's second line. */
+  binding?: ReactNode;
+  /** PHUI-TERM, phone only: the host's End-with-confirm (More sheet, last row). Absent: no End row. */
+  onRequestEnd?: () => void;
+  /** PHUI-TERM, phone only: extra rows the host adds to the More sheet. */
+  menuItems?: MoreItem[];
   /**
    * BHEAD: text pasted ONCE into the terminal when it first reaches live, via the
    * paste path and without Enter (one trailing newline is stripped). Never

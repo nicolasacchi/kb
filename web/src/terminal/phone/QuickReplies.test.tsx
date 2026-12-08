@@ -3,7 +3,7 @@
 // FUMINPHONE (FUKEYBAR follow-up) - the quick-reply list: what `normalizeReplies`
 // keeps and what `loadReplies` falls back to when storage is empty, corrupt or
 // the wrong shape. Pure helpers; the chip UI is pinned in Composer.test.tsx.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_REPLIES,
   REPLIES_KEY,
@@ -14,6 +14,8 @@ import {
   normalizeReplies,
 } from "./QuickReplies";
 import { effectiveCatalogue } from "../commands/catalog";
+import { QuickReplies } from "./QuickReplies";
+import { mount, type Mounted } from "./driveTestkit";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => localStorage.clear());
@@ -118,5 +120,51 @@ describe("catalogueChips (CMDKEYS)", () => {
     expect(chips?.map((x) => x.text)).not.toContain("x {p}");
     expect(chips?.map((x) => x.text)).not.toContain("/cmd");
     expect(chips?.every((x) => !/\n/.test(x.text))).toBe(true);
+  });
+});
+
+// PHUI-TERM - the row: tinted pills with a Send icon, no Edit chip, hidden while the soft keyboard is up and
+// nothing is waiting on the operator.
+const kbState = vi.hoisted(() => ({ open: false }));
+vi.mock("./useKeyboardOpen", () => ({ useKeyboardOpen: () => kbState.open }));
+
+describe("QuickReplies row (PHUI-TERM)", () => {
+  let m: Mounted | null = null;
+  afterEach(() => {
+    m?.unmount();
+    m = null;
+    kbState.open = false;
+  });
+  const row = (): HTMLElement | null => m!.host.querySelector('[data-testid="kb-drive-replies"]');
+
+  it("renders one pill per reply with a leading Send icon and the text; there is no Edit chip", () => {
+    m = mount(<QuickReplies onSend={() => {}} harness="omp" />);
+    const pills = [...m.host.querySelectorAll<HTMLButtonElement>('[data-testid^="kb-drive-reply-"]')];
+    expect(pills.map((p) => p.textContent)).toEqual([...DEFAULT_REPLIES]);
+    for (const p of pills) {
+      expect(p.className).toBe("kb-drive__reply");
+      expect(p.querySelector("svg")).not.toBeNull();
+    }
+    expect(m.host.querySelector('[data-testid="kb-drive-replies-edit"]')).toBeNull();
+    expect(row()!.getAttribute("role")).toBe("toolbar");
+  });
+
+  it("is hidden while the keyboard is up and nothing is pending, and stays (one row) while the session waits", () => {
+    kbState.open = true;
+    m = mount(<QuickReplies onSend={() => {}} harness="omp" />);
+    expect(row()).toBeNull();
+    m.unmount();
+    m = mount(<QuickReplies onSend={() => {}} harness="omp" pending />);
+    expect(row()).not.toBeNull();
+    m.unmount();
+    // In the landscape key row the replies are part of the keys and never hide.
+    m = mount(<QuickReplies onSend={() => {}} harness="omp" inKeys />);
+    expect(row()).not.toBeNull();
+  });
+
+  it("an emptied catalogue row renders nothing (no empty 44 px strip)", () => {
+    localStorage.setItem(REPLIES_KEY, JSON.stringify([]));
+    m = mount(<QuickReplies onSend={() => {}} harness="omp" />);
+    expect(row()).toBeNull();
   });
 });

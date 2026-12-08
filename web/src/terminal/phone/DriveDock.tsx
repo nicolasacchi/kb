@@ -1,6 +1,9 @@
 // T18 — the phone Drive dock: everything below the Watch grid that gets
 // text and keys INTO the session. Choice bar (only while the session is
-// blocked), key bar, composer, and the explicit "Fit to phone".
+// blocked), the guard line, quick replies, key bar and composer, top to bottom.
+// PHUI-TERM: it has no head row. "Fit to phone" and "Release grid" are rows of the
+// More sheet (the dock registers them in `moreActions.ts`), and Type directly is
+// the key bar's pinned-left key.
 //
 // ONE grid per session: watching, the composer and the soft keyboard never
 // resize the pty. Only the Fit button calls take-size (the shared helper in
@@ -15,19 +18,21 @@ import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { ChoiceBar } from "./ChoiceBar";
 import { Composer } from "./Composer";
 import type { Drive } from "./driveApi";
-import { chipText, ownerClass, trustedOwner } from "../gridOwner";
+import { ownerClass, trustedOwner } from "../gridOwner";
 import { releaseGrid, takeGrid, type GridCtx } from "../takeGrid";
 import { fitDims, type PhoneMeasure } from "./fitPhone";
-import { DirectHint } from "./DirectHint";
 import { useDirectInput } from "./directInput";
 import { KeyBar } from "./KeyBar";
 import { LongMessageSheet } from "./LongMessageSheet";
-import { usePhoneDirectPref } from "./phoneDirectPref";
+import { useRegisterGridActions } from "./moreActions";
 import { LANDSCAPE_PHONE_QUERY } from "./queries";
 import { useLandscapePhone } from "./useLandscapePhone";
 import "./drive.css";
 
 export { LANDSCAPE_PHONE_QUERY };
+
+/** How long the guard line holds a key's answer while direct typing is on (no composer to keep it). */
+export const GUARD_LINE_MS = 5000;
 
 export interface DriveDockProps {
   termId: string;
@@ -38,8 +43,6 @@ export interface DriveDockProps {
   row: TermRow | undefined;
   /** The live session grid (the chip names it with its owner); null before the profile. */
   grid?: { cols: number; rows: number } | null;
-  /** Full screen: the grid-controls row folds away; keys and composer stay. */
-  compact?: boolean;
   /** Measure the visible Watch area and one cell; null when not measurable yet. */
   measure: () => PhoneMeasure | null;
   /**
@@ -63,7 +66,7 @@ export interface DriveDockProps {
 }
 
 export function DriveDock(props: DriveDockProps) {
-  const { termId, harness, viewer, row, measure, onTyped, ownerHint, onOwner, grid: liveGrid = null, compact = false, ownerKnown = true } = props;
+  const { termId, harness, viewer, row, measure, onTyped, ownerHint, onOwner, grid: liveGrid = null, ownerKnown = true } = props;
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   const { rows: live } = useLiveSessions();
@@ -71,7 +74,6 @@ export function DriveDock(props: DriveDockProps) {
   const [fitting, setFitting] = useState(false);
   // POLISH2: in a landscape phone the quick replies join the key row.
   const landscape = useLandscapePhone();
-  const [directOn, setDirectOn] = usePhoneDirectPref();
   // PHIN3: non-null exactly while the proxy is effective in PhoneTerminal (pref on, live sendInput, Watch).
   const directEffective = useDirectInput() !== null;
   const [longOpen, setLongOpen] = useState(false);
@@ -115,7 +117,16 @@ export function DriveDock(props: DriveDockProps) {
       el.style.removeProperty("--kb-drive-long-room");
     };
   }, [sheetOpen]);
+  // The landscape key bar's reply host, and the portrait slots above the key bar (replies, guard line).
+  // Direct typing has no composer to hold a key's answer: the dock shows it for a few seconds, then lets go.
+  useEffect(() => {
+    if (!directEffective || caption === null) return;
+    const t = window.setTimeout(() => setCaption(null), GUARD_LINE_MS);
+    return () => window.clearTimeout(t);
+  }, [directEffective, caption]);
   const [repliesHost, setRepliesHost] = useState<HTMLElement | null>(null);
+  const [repliesSlot, setRepliesSlot] = useState<HTMLElement | null>(null);
+  const [guardSlot, setGuardSlot] = useState<HTMLElement | null>(null);
 
   const drive = useMemo<Drive>(() => ({ termId, harness, viewer, confirm }), [termId, harness, viewer, confirm]);
   const liveRow = live.find((r) => r.term === termId);
@@ -164,34 +175,13 @@ export function DriveDock(props: DriveDockProps) {
     }
   };
 
-  // PHINPREF: the direct-typing switch rides the dock's first row (never a row of its own in portrait).
-  // PHONEMIN2: three honest states. Pref on but not effective (no live sendInput, or not Watch) means the
-  // inline composer is what shows, so the label says direct typing is paused instead of "Use composer".
-  const directPaused = directOn && !directEffective;
-  const directToggle = (
-    <button
-      type="button"
-      tabIndex={-1}
-      className="kb-drive__key kb-drive__direct-toggle"
-      data-testid="kb-drive-direct-toggle"
-      aria-label={
-        directPaused
-          ? "Direct typing is on but not available now. Tap to use the composer"
-          : directOn
-            ? "Use the message composer"
-            : "Type directly in the terminal"
-      }
-      aria-pressed={directOn && directEffective}
-      data-direct={directPaused ? "paused" : directOn ? "on" : "off"}
-      onPointerDown={(e) => {
-        // Never steals focus: the soft keyboard and the proxy keep theirs.
-        e.preventDefault();
-        setDirectOn(!directOn);
-      }}
-      onMouseDown={(e) => e.preventDefault()}
-    >
-      {directPaused ? "Direct paused" : directOn ? "Use composer" : "Type directly"}
-    </button>
+  // PHUI-TERM: the More sheet's Fit to phone / Release grid rows run the very same handlers; Release is
+  // offered only while the web owns the grid and the owner is known (the old head row's rule).
+  const canRelease = ownerKnown && ownerClass(owner) === "web";
+  useRegisterGridActions(
+    () => void fit(),
+    canRelease ? () => void release() : null,
+    fitting,
   );
 
   // The ONE Composer element: inline with direct typing off (or not effective), the Long message sheet's body otherwise.
@@ -206,62 +196,14 @@ export function DriveDock(props: DriveDockProps) {
       onTyped={typed}
       {...(sent ? { onSent: sent } : {})}
       repliesHost={host}
+      repliesInKeys={landscape}
+      guardHost={host === null || landscape ? null : guardSlot}
     />
   );
 
   return (
     <div className="kb-drive" data-testid="kb-drive" ref={dockRef}>
-      {compact ? (
-        // Full screen has no head row: the switch keeps a row of its own there (portrait only matters
-        // for the head; a landscape phone floats it, see drive.css).
-        <div className="kb-drive__direct">{directToggle}</div>
-      ) : (
-        <div className="kb-drive__head">
-          <button
-            type="button"
-            className="kb-drive__key kb-drive__key--wide"
-            data-testid="kb-drive-fit"
-            disabled={fitting}
-            onPointerDown={(e) => e.preventDefault()}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => void fit()}
-          >
-            Fit to phone
-          </button>
-          {ownerKnown && ownerClass(owner) === "web" ? (
-            <>
-              <button
-                type="button"
-                className="kb-drive__key kb-drive__key--wide"
-                data-testid="kb-drive-release"
-                disabled={fitting}
-                onPointerDown={(e) => e.preventDefault()}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => void release()}
-              >
-                Release grid
-              </button>
-            </>
-          ) : null}
-          {liveGrid ? (
-            // Unknown owner (the list row is behind the live grid, or there is none):
-            // say "checking" and offer no Release until the list vouches for it.
-            <span
-              className="kb-drive__chip"
-              data-testid="kb-drive-grid-chip"
-              data-owner={!ownerKnown ? "unknown" : vouched === undefined ? "checking" : ownerClass(vouched)}
-            >
-              {!ownerKnown
-                ? chipText(liveGrid, undefined)
-                : vouched === undefined
-                  ? `${liveGrid.cols}x${liveGrid.rows} · checking`
-                  : chipText(liveGrid, vouched)}
-            </span>
-          ) : null}
-          {directToggle}
-        </div>
-      )}
-      {/* PHONEMIN: a landscape phone folds the head row away, so Fit has its own control there. Always
+      {/* PHONEMIN: a landscape phone has no room for a Fit row, so Fit has its own control there. Always
           rendered, shown only by the landscape block of drive.css; it runs the same `fit()` and never
           takes focus (the soft keyboard and the proxy keep theirs). */}
       <button
@@ -276,8 +218,15 @@ export function DriveDock(props: DriveDockProps) {
       >
         Fit to phone
       </button>
-      <DirectHint />
       <ChoiceBar drive={drive} onTyped={onTyped} />
+      <div className="kb-drive__guard-slot" ref={setGuardSlot} />
+      {directEffective && caption !== null ? (
+        // Direct typing has no composer to show a key's answer ("hold Ctrl-C", a refused Enter): the dock does.
+        <div className="kb-drive__caption" data-testid="kb-drive-caption" role="status">
+          {caption}
+        </div>
+      ) : null}
+      <div className="kb-drive__replies-slot" ref={setRepliesSlot} />
       {directEffective && longOpen ? (
         <div className="kb-drive__long-host">
           <LongMessageSheet onClose={() => setLongOpen(false)}>
@@ -297,7 +246,7 @@ export function DriveDock(props: DriveDockProps) {
         repliesRef={setRepliesHost}
         onLong={directEffective ? () => setLongOpen((o) => !o) : undefined}
       />
-      {directEffective ? null : composer(landscape ? repliesHost : null, onTyped)}
+      {directEffective ? null : composer(landscape ? repliesHost : repliesSlot, onTyped)}
     </div>
   );
 }

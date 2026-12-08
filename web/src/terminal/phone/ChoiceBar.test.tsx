@@ -109,4 +109,31 @@ describe("ChoiceBar", () => {
     expect(ev.defaultPrevented).toBe(true);
     expect(byId(m!.host, "kb-drive-choice-1").tabIndex).toBe(-1);
   });
+
+  // PHUI-TERM: ONE 52 px row; the caption ellipsizes visually but stays whole in the DOM and is the group's description.
+  it("the whole caption is the group's accessible description, and the mover keys are icons with a name and title", () => {
+    rows = [{ term: "abcd1234", blocked: true, blocked_tool: "Bash" }];
+    show();
+    const group = byId(m!.host, "kb-drive-choicebar");
+    const cap = byId(m!.host, "kb-drive-choice-caption");
+    expect(group.getAttribute("aria-describedby")).toBe(cap.id);
+    expect(cap.getAttribute("role")).toBe("status");
+    for (const k of ["Enter", "Up", "Down"]) {
+      const b = byId(m!.host, `kb-drive-choice-${k}`);
+      expect(b.textContent, k).toBe("");
+      expect(b.querySelector("svg"), k).not.toBeNull();
+      expect(b.getAttribute("title"), k).toBe(b.getAttribute("aria-label"));
+    }
+    expect(byId(m!.host, "kb-drive-choice-Esc").textContent).toBe("Esc");
+  });
+
+  it("the 5-9 disclosure shows a Minus icon (not a unicode minus) once open", () => {
+    rows = [{ term: "abcd1234", blocked: true }];
+    show();
+    press(byId(m!.host, "kb-drive-choice-more"));
+    const more = byId(m!.host, "kb-drive-choice-more");
+    expect(more.textContent).toBe("");
+    expect(more.querySelector("svg")).not.toBeNull();
+    expect(maybeById(m!.host, "kb-drive-choice-9")).not.toBeNull();
+  });
 });

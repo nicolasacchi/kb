@@ -83,17 +83,19 @@ void _browser;
 test.describe("PHONEMIN2 phone minors", () => {
   test.use({ ...PIXEL7, hasTouch: true, reducedMotion: "reduce" });
 
-  test("(a) the StatusPill yields to the open Long sheet, so Send is what a tap hits", async ({ page }) => {
+  test("(a) the StatusPill yields while the phone panel is open, so Enter, Send and the Read verbs are what a tap hits", async ({ page }) => {
     await openPhone(page);
     await showPill(page);
     const pill = page.locator("[data-e2e-pill]");
-    await expect(pill).toBeVisible();
+    // PHUI-TERM: it would sit on a pinned key or a top-right verb wherever it went, so it yields for the panel.
+    await expect(pill).toBeHidden();
+    expect(await reachable(page, id("kb-drive-key-Enter"))).toBe(true);
     await openLong(page);
     await expect(pill).toBeHidden();
     expect(await reachable(page, id("kb-drive-send"))).toBe(true);
     await page.locator(id("kb-drive-long-close")).tap();
     await expect(page.locator(id("kb-drive-long"))).toHaveCount(0);
-    await expect(pill).toBeVisible();
+    await expect(pill).toBeHidden();
   });
 
   test("(b) an attach inside the sheet leaves it open and pastes the path; Send then closes it", async ({ page }) => {

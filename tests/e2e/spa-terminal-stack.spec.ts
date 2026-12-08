@@ -807,10 +807,12 @@ test("FUTERMOWN: a phone (Pixel 7, touch) takes the grid from a local attach wit
     const vp = page.locator("[data-kb-term-viewport]");
     await expect(vp).toBeVisible({ timeout: 30_000 });
     await expect(vp).toHaveAttribute("data-kb-term-phase", "live", { timeout: 45_000 });
-    const fit = page.locator('[data-testid="kb-drive-fit"]');
-    await expect(fit).toBeVisible({ timeout: 30_000 });
+    // PHUI-TERM: "Fit to phone" is a row of the More sheet, behind the title bar's More button.
+    const more = page.locator('[data-testid="kb-term-phone-more"]');
+    await expect(more).toBeVisible({ timeout: 30_000 });
     const responded = page.waitForResponse((r) => /\/take-size$/.test(r.url()) && r.request().method() === "POST");
-    await fit.click();
+    await more.click();
+    await page.locator('[data-testid="kb-term-more-fit"]').click();
     // Another device owning the grid may still ask first (that rule belongs to the SPA): accept it.
     const go = page.locator(".confirm__go");
     await go.waitFor({ state: "visible", timeout: 3_000 }).then(() => go.click(), () => undefined);

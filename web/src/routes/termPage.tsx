@@ -11,12 +11,12 @@ import { useIdentity } from "../hooks/useArtifactHost";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIsMobile, usePhonePanel } from "../hooks/useIsMobile";
 import { openTermParam } from "../lib/termId";
-import { TerminalControls, cwdBase } from "../components/TermControls";
+import { TerminalControls, cwdBase, useEndTerm } from "../components/TermControls";
 import { TermShell } from "../terminal/TermShell";
 import { useTerms } from "../terminal/useTerms";
 import { resolveBinding } from "../terminal/binding";
 import { BindingChip } from "../terminal/BindingChip";
-import { buildHubUrl, fromHubState, hubDepth, switchNavOptions } from "../terminal/hub/termHub";
+import { buildHubUrl, fromHubState, hubDepth } from "../terminal/hub/termHub";
 import { takeFirstPrompt } from "../terminal/hub/firstPromptStash";
 import { HubFrame } from "../terminal/hub/HubFrame";
 import TermSwitcher from "../terminal/switcher/TermSwitcher";
@@ -135,6 +135,9 @@ export default function TermPageRoute(): ReactElement {
   );
 
   const retry = (): void => void qc.invalidateQueries({ queryKey: ["terms"] });
+  // PHUI-TERM: the phone More sheet's End row. The host keeps the confirm and the kill (one home, #30): the
+  // sheet only asks. Always called (hooks), offered only where a confirm host exists.
+  const endCtl = useEndTerm(retry);
 
   if (identity === null) {
     return <StateCard kind="loading" title="Loading terminal" />;
@@ -181,11 +184,12 @@ export default function TermPageRoute(): ReactElement {
   const controls = (
     <TerminalControls
       target={{ termId, harness, cwd: row?.cwd, stale: row?.stale === true }}
-      onSwitch={narrow ? (to) => navigate(buildHubUrl({ id: to }), switchNavOptions(location.state)) : undefined}
-      className={narrow ? "kb-term-phone__btn" : undefined}
       onEnded={retry}
     />
   );
+  const requestEnd = endCtl.available
+    ? (): void => void endCtl.end({ termId, harness, cwd: row?.cwd, stale: row?.stale === true })
+    : undefined;
   const close = (): void => {
     // HUBPHONE: on a phone, an entry reached from the hub pops straight back to it (depth counts the
     // switches too); anything else leaves as before: its session page, else the hub (replace).
@@ -208,7 +212,6 @@ export default function TermPageRoute(): ReactElement {
               harness={harness}
               initialInput={first?.id === termId ? first.text : undefined}
               onClose={close}
-              headerExtra={narrow ? controls : undefined}
               headerActions={
                 <>
                   {b.presumed ? <BindingChip /> : null}
@@ -216,6 +219,9 @@ export default function TermPageRoute(): ReactElement {
                   <TermSwitcher currentId={termId} />
                 </>
               }
+              switcher={<TermSwitcher currentId={termId} iconOnly sheet />}
+              binding={b.presumed ? <BindingChip /> : undefined}
+              onRequestEnd={requestEnd}
             />
           </TermRestartHost>
         </Suspense>

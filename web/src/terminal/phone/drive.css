@@ -19,27 +19,19 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: var(--drv-gap);
-  /* The home indicator never covers the composer (the sheet's own inset is released while
-   * the dock is showing, phone.css). */
-  padding: var(--pad-1) var(--pad-2) max(var(--pad-2), env(safe-area-inset-bottom, 0px));
+  /* PHUI-TERM: no gap and no top padding: every row is its own 44 to 52 px cell. The home indicator never
+   * covers the composer (the sheet's own inset is released while the dock is showing, phone.css). */
+  gap: 0;
+  padding: 0 var(--pad-2) max(calc(var(--pad-1) / 2), env(safe-area-inset-bottom, 0px));
   border-top: var(--drv-bw) solid var(--rule);
   background: var(--bg-panel);
   color: var(--ink);
   font-size: var(--drv-fs);
 }
 
-.kb-drive__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--pad-2);
-  min-width: 0;
-}
-
 .kb-drive__keys {
   display: flex;
-  gap: var(--drv-gap);
+  gap: calc(var(--drv-gap) / 2);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -58,6 +50,41 @@
  * is its sibling (a dialog is not a toolbar item). */
 .kb-drive__keybar-wrap {
   position: relative;
+}
+
+/* PHUI-TERM - the key bar is ONE 48 px row: Type directly pinned left, the keys scrolling in the middle,
+ * Enter pinned right behind a hairline (an 8 px gap with the rule in it), apart from Backspace. */
+.kb-drive__keybar {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--drv-gap) / 2);
+  min-height: 48px;
+}
+
+.kb-drive__keybar > .kb-drive__keys {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.kb-drive__keysep {
+  flex: none;
+  width: var(--drv-bw);
+  align-self: stretch;
+  margin: var(--pad-2) var(--pad-1);
+  background: var(--rule-hi);
+}
+
+/* Keycaps: a neutral fill, no border; every key is 44 wide (a word key is as wide as its word needs). */
+.kb-drive__keybar .kb-drive__key {
+  padding-inline: calc(var(--drv-gap) / 2);
+  border-color: transparent;
+}
+
+/* Enter is the primary verb only while typing goes straight into the terminal. */
+.kb-drive__keybar .kb-drive__key[data-primary="1"] {
+  background: var(--accent);
+  color: var(--accent-fg);
 }
 
 /* >= 44 px targets (the touch token), a press never selects text. */
@@ -81,6 +108,18 @@
 
 .kb-drive__key--wide {
   padding: 0 var(--pad-3);
+}
+
+.kb-drive__key svg,
+.kb-drive__send svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* Type directly: pressed is a tint AND an underline (an accent tint alone is never the only cue). */
+.kb-drive__keybar .kb-drive__direct-toggle[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 25%, var(--bg-card));
+  box-shadow: inset 0 calc(var(--drv-bw) * -2) 0 var(--accent);
 }
 
 /* BPHONE - pressed and focus. A key acts on pointerdown and never takes focus, so the pressed
@@ -142,44 +181,74 @@
   color: var(--accent-fill-fg);
 }
 
+/* PHUI-TERM - the choice bar is ONE 52 px row: a 2 px warn rule, a one-line caption that ellipsizes (the whole
+ * text stays in the DOM and is the group's accessible description) and the 44 px keys. */
 .kb-drive__choice {
+  box-sizing: border-box;
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: var(--drv-gap);
-  padding: var(--pad-1);
-  border: var(--drv-bw) solid var(--warn);
-  border-radius: var(--radius-md);
+  min-height: 52px;
+  padding: var(--pad-1) 0 var(--pad-1) var(--pad-1);
+  border-left: calc(var(--drv-bw) * 2) solid var(--warn);
 }
 
 .kb-drive__choice-caption {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 7rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ink);
-  font-size: var(--drv-fs);
+  font-size: var(--drv-fs-sub);
+}
+
+.kb-drive__choice > .kb-drive__keys {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .kb-drive__composer {
   display: flex;
   flex-direction: column;
+}
+
+/* PHUI-TERM - the composer is ONE line: attach, the textarea (44 px, grows to 120) and a 44 px Send. */
+.kb-drive__composer-line {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
   gap: var(--drv-gap);
+  min-height: 48px;
+  padding: calc(var(--drv-gap) / 2) 0;
 }
 
 .kb-drive__input {
-  width: 100%;
+  flex: 1 1 0;
+  min-width: 0;
   box-sizing: border-box;
+  min-height: var(--touch-min);
+  max-height: 120px;
   resize: none;
-  padding: var(--pad-2);
+  padding: var(--pad-2h) var(--pad-2);
   background: var(--bg);
   color: var(--ink);
   border: var(--drv-bw) solid var(--rule-hi);
   border-radius: var(--drv-radius);
   /* At least 16 px: iOS zooms the page on focus below that. */
   font-size: max(var(--fs-lg), 16px);
+  line-height: var(--lh-tight);
   font-family: inherit;
+  overflow-y: auto;
 }
 
-.kb-drive__composer-row {
+/* The attachment note: a chip with an X, only while there is one. */
+.kb-drive__attached {
   display: flex;
   align-items: center;
   gap: var(--pad-2);
+  min-height: var(--touch-min);
 }
 
 .kb-drive__chip {
@@ -193,17 +262,77 @@
   white-space: nowrap;
 }
 
+/* The guard line: visible, one line high (20 px), above the replies; it renders nothing when there is no text. */
 .kb-drive__caption {
+  min-height: 20px;
+  line-height: 20px;
   color: var(--ink-mute);
   font-size: var(--drv-fs-sub);
 }
 
+.kb-drive__guard-slot:empty,
+.kb-drive__replies-slot:empty {
+  display: none;
+}
+
 /* FUKEYBAR — the quick-reply chip row scrolls sideways like the key row. */
 .kb-drive__replies {
+  box-sizing: border-box;
   display: flex;
+  align-items: center;
   gap: var(--drv-gap);
+  min-height: var(--touch-min);
   overflow-x: auto;
   scrollbar-width: none;
+}
+
+/* PHUI-TERM - a reply is a tinted pill: 32 px of it inside a 44 px row (the vertical slop comes from the row,
+ * so two zones never overlap), a leading Send icon. Keys are neutral rectangles: the two are never confused. */
+.kb-drive__reply {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  max-width: 70vw;
+  min-height: 32px;
+  padding: 0 var(--pad-2h);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--ink);
+  border: 0;
+  border-radius: var(--radius-pill);
+  font-size: var(--drv-fs);
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.kb-drive__reply::after {
+  content: "";
+  position: absolute;
+  inset: calc(var(--pad-1) * -1.5) 0;
+}
+
+.kb-drive__reply:active:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.kb-drive__reply:focus-visible {
+  outline: calc(var(--drv-bw) * 2) solid var(--accent);
+  outline-offset: var(--drv-bw);
+}
+
+.kb-drive__reply:disabled {
+  opacity: 0.4;
+}
+
+.kb-drive__reply-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .kb-drive__replies::-webkit-scrollbar {
@@ -245,11 +374,11 @@
     gap: var(--pad-2);
   }
 
-  .kb-drive__composer-row {
+  .kb-drive__composer-line {
     display: contents;
   }
 
-  .kb-drive__composer > .kb-drive__input {
+  .kb-drive__composer .kb-drive__input {
     flex: 1 1 0;
     min-width: 0;
     width: auto;
@@ -259,7 +388,7 @@
   }
 
   @supports (field-sizing: content) {
-    .kb-drive__composer > .kb-drive__input {
+    .kb-drive__composer .kb-drive__input {
       field-sizing: content;
       height: auto;
       min-height: var(--spine-h);
@@ -305,33 +434,6 @@
   font-weight: 600;
 }
 
-/* PHINPREF - the in-terminal "Type directly / Use composer" switch. In portrait it sits inline after
- * the chip in the head row (Fit, chip, switch), left of the sheet grip that rides the right edge: the dock gains no row. Only full screen (no head)
- * gives it a row of its own. Fit and the switch never shrink; the grid-size chip does (ellipsis). */
-.kb-drive__head {
-  flex-wrap: nowrap;
-}
-
-.kb-drive__head > .kb-drive__key {
-  flex: none;
-}
-
-.kb-drive__head > .kb-drive__chip {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* PHONEMIN - below 380 px the grid-size chip goes: Fit and the switch (which never hide) keep the
- * row to themselves and end well clear of the sheet grip on the right edge (at least 8 px). */
-@media (max-width: 379px) {
-  .kb-drive__head > .kb-drive__chip {
-    display: none;
-  }
-}
-
 /* PHONEMIN2 - the Long message sheet wins its corner. `.pill-container` (app.css) is fixed bottom-right
  * above the sheet's z-index, so it can sit on the sheet's Send button and swallow the tap. The pill is
  * ambient status and the sheet a task surface the operator opened on purpose: while the sheet is mounted
@@ -341,6 +443,14 @@
   body:has(.kb-drive__long) .pill-container {
     display: none;
   }
+
+  /* PHUI-TERM: Enter and Send are pinned to the bottom-right corner now, and the Read and Conversation bars
+   * keep their verbs at the top-right: the fixed status pill would sit on one of them wherever it went. It is
+   * ambient news, the phone panel is a full-screen task surface, so it yields for as long as one is open (the
+   * same call PHONEMIN2 made for the Long sheet above). */
+  body:has([data-kb-term-root]) .pill-container {
+    display: none;
+  }
 }
 
 /* PHONEMIN - the landscape-only Fit control; the BPHONE landscape block (last) shows it. */
@@ -348,68 +458,60 @@
   display: none;
 }
 
-.kb-drive__direct {
-  display: flex;
-  justify-content: flex-end;
-  min-width: 0;
-}
-
+/* PHINPREF - Type directly is the key bar's pinned-left key (PHUI-TERM). Pref on but direct typing not
+ * available now (PHONEMIN2) is dimmed, never styled as active. */
 .kb-drive__direct-toggle {
   flex: none;
-  min-height: var(--touch-min);
 }
 
-.kb-drive__direct-toggle[aria-pressed="true"] {
-  border-color: var(--accent);
-}
-
-/* PHONEMIN2: pref on but direct typing not available now - dimmed, never styled as active. */
 .kb-drive__direct-toggle[data-direct="paused"] {
   color: var(--ink-mute);
 }
 
-/* The one-time hint is one compact line and only where height is to spare: at least
- * 700 px tall. Shorter viewports and landscape hide it entirely (the switch is the affordance). */
+/* PHUI-TERM - the one-time "typing goes straight into the terminal" notice is a toast: it floats above the key
+ * bar for four seconds, never in flow (it cannot move the terminal or the chrome) and never takes a tap. A
+ * landscape phone has no room to spare for it: the pinned key is the affordance there. */
 .kb-drive__hint {
-  display: none;
-  align-items: center;
-  gap: var(--drv-gap);
-  min-width: 0;
-  white-space: nowrap;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  z-index: var(--z-popover);
+  margin-bottom: var(--pad-1);
+  padding: var(--pad-1) var(--pad-2);
+  background: var(--bg-card-hi);
+  border: var(--drv-bw) solid var(--rule-hi);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
   font-size: var(--drv-fs-sub);
-  color: var(--ink-mute);
+  color: var(--ink);
+  pointer-events: none;
 }
 
-.kb-drive__hint-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-@media (min-height: 700px) {
+@media (prefers-reduced-motion: no-preference) {
   .kb-drive__hint {
-    display: flex;
+    animation: kb-drive-hint-in 120ms ease-out;
   }
 }
 
-/* PHINPREF - a landscape phone has no height to spare (the Watch pane keeps half the sheet): the
- * switch floats over the pane's bottom-right corner instead of taking space. The pane never
- * resizes. */
+@keyframes kb-drive-hint-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* A landscape phone has no height to spare (the Watch pane keeps half the sheet): the dock is the box the
+ * floating Fit control (below) is positioned in, and the hint toast is not shown. */
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
   .kb-drive {
     position: relative;
   }
 
-  .kb-drive__direct {
-    display: contents;
-  }
-
-  .kb-drive__direct-toggle {
-    position: absolute;
-    right: var(--pad-2);
-    bottom: 100%;
-    z-index: var(--z-popover);
+  .kb-drive__hint {
+    display: none;
   }
 }
 
@@ -427,8 +529,8 @@
     display: none;
   }
 
-  /* PHONEMIN - the head row is folded away here, so Fit floats over the pane's bottom-left corner
-   * (the switch rides the right one). It overlays like the switch: the pane never resizes. */
+  /* PHONEMIN - a landscape phone shows no Fit row, so Fit floats over the pane's bottom-left corner.
+   * It overlays: the pane never resizes. */
   .kb-drive__fit-land {
     display: block;
     position: absolute;

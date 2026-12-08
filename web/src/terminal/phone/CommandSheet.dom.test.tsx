@@ -117,6 +117,11 @@ describe("CommandSheet", () => {
     const close = screen.getByTestId("kb-drive-cmdsheet-close");
     expect(fireEvent.mouseDown(close)).toBe(false);
     expect(close.tabIndex).toBe(-1);
+    // PHUI-TERM: an icon-only X with a stable name and title (one 44 px row with the title).
+    expect(close.textContent).toBe("");
+    expect(close.getAttribute("aria-label")).toBe("Close commands");
+    expect(close.getAttribute("title")).toBe("Close commands");
+    expect(close.querySelector("svg")).not.toBeNull();
     act(() => {
       close.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
     });

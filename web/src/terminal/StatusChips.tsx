@@ -1,0 +1,19 @@
+// BHEAD - the chips row of the terminal header, shared by the desktop bar (TermHeader) and the phone
+// title bar's status line. Pure presentation; lives apart from TermHeader so the phone bar can use it
+// without importing the header that imports the bar.
+
+import type { StatusChip } from "./statusChips";
+
+/** The chips row. Renders nothing at all when there are no chips. */
+export function StatusChips({ chips }: { chips: StatusChip[] }) {
+  if (chips.length === 0) return null;
+  return (
+    <ul className="kb-term__chips" data-testid="kb-term-status-chips">
+      {chips.map((c) => (
+        <li key={c.id} className={`kb-term__schip kb-term__schip--${c.id}`} data-chip={c.id} title={c.title}>
+          {c.label}
+        </li>
+      ))}
+    </ul>
+  );
+}

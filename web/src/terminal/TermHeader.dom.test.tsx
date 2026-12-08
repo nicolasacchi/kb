@@ -56,32 +56,62 @@ describe("TermHeader (desktop)", () => {
 });
 
 describe("TermHeader (compact / phone)", () => {
-  it("keeps the bar and extra-row structure: actions before the host's controls, one End", () => {
+  const phone = {
+    mode: "watch" as const,
+    onMode: () => {},
+    moreOpen: false,
+    onMore: () => {},
+  };
+
+  it("PHUI-TERM: renders the ONE title bar: no actions, extra or sub row, only the bar", () => {
     const { container } = render(
-      <TermHeader
-        compact
-        harness="claude"
-        project="demo"
-        phase="live"
-        chips={[]}
-        actions={<button data-testid="act">palette</button>}
-        extra={<button data-testid="x-end">End</button>}
-      >
-        <button data-testid="kb-term-close">Close</button>
-      </TermHeader>,
+      <TermHeader compact harness="claude" project="demo" phase="live" chips={[]} phone={{ ...phone, switcher: <button data-testid="sw" aria-label="Terminals" />, onClose: () => {} }} />,
     );
-    const extra = q(container, "kb-term-phone-extra")!;
-    expect(extra.previousElementSibling!.className).toBe("kb-term-phone__bar");
-    const order = Array.from(extra.querySelectorAll("button")).map((b) => b.dataset.testid);
-    expect(order).toEqual(["act", "x-end"]);
-    expect(container.querySelectorAll('[data-testid="x-end"]')).toHaveLength(1);
-    expect(q(container, "kb-term-phone-title")!.textContent).toBe("claude");
+    const bar = q(container, "kb-term-phone-bar")!;
+    expect(bar.className).toContain("kb-term-phone__bar");
+    expect(container.children).toHaveLength(1);
+    expect(container.querySelector(".kb-term-phone__extra, .kb-term-phone__sub, [data-testid='kb-term-phone-extra']")).toBeNull();
+    expect(q(container, "kb-term-phone-title")!.textContent).toBe("demo");
     expect(q(container, "kb-term-state")!.dataset.phase).toBe("live");
+    expect(bar.querySelector('[data-testid="sw"]')).not.toBeNull();
   });
 
-  it("renders no extra row without actions or extra", () => {
+  it("the title bar has no text button: every button is icon-only with an aria-label and a title", () => {
+    const { container } = render(
+      <TermHeader compact harness="claude" phase="live" chips={[]} phone={{ ...phone, switcher: <button data-testid="sw" aria-label="Terminals" title="Terminals" />, onClose: () => {} }} />,
+    );
+    const buttons = Array.from(container.querySelectorAll("button")).filter((b) => b.dataset.testid !== undefined);
+    expect(buttons.map((b) => b.dataset.testid)).toEqual(["sw", "kb-term-phone-mode", "kb-term-phone-more", "kb-term-close"]);
+    for (const b of buttons) {
+      expect(b.textContent, b.dataset.testid).toBe("");
+      expect(b.getAttribute("aria-label"), b.dataset.testid).toBeTruthy();
+      expect(b.getAttribute("title"), b.dataset.testid).toBe(b.getAttribute("aria-label"));
+    }
+    expect(q(container, "kb-term-phone-mode")!.getAttribute("aria-label")).toBe("Read mode");
+    expect(q(container, "kb-term-phone-more")!.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(q(container, "kb-term-close")!.getAttribute("aria-label")).toBe("Hide panel");
+  });
+
+  it("Read keeps ONE name and says its state with aria-pressed; More says it is open with aria-expanded", () => {
+    const { container, rerender } = render(<TermHeader compact harness="c" phase="live" chips={[]} phone={phone} />);
+    const mode = (): HTMLElement => q(container, "kb-term-phone-mode")!;
+    expect(mode().getAttribute("aria-pressed")).toBe("false");
+    rerender(<TermHeader compact harness="c" phase="live" chips={[]} phone={{ ...phone, mode: "read", moreOpen: true }} />);
+    expect(mode().getAttribute("aria-label")).toBe("Read mode");
+    expect(mode().getAttribute("aria-pressed")).toBe("true");
+    expect(q(container, "kb-term-phone-more")!.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("More wears an accent dot (data-cropped) while the grid is cropped", () => {
+    const { container, rerender } = render(<TermHeader compact harness="c" phase="live" chips={[]} phone={phone} />);
+    expect(q(container, "kb-term-phone-more")!.getAttribute("data-cropped")).toBeNull();
+    rerender(<TermHeader compact harness="c" phase="live" chips={[]} phone={{ ...phone, cropped: true }} />);
+    expect(q(container, "kb-term-phone-more")!.getAttribute("data-cropped")).toBe("1");
+  });
+
+  it("renders nothing without the phone props", () => {
     const { container } = render(<TermHeader compact harness="claude" phase="live" chips={[]} />);
-    expect(q(container, "kb-term-phone-extra")).toBeNull();
+    expect(container.innerHTML).toBe("");
   });
 });
 

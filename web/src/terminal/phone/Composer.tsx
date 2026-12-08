@@ -9,13 +9,19 @@
 // Focusing, typing and the soft keyboard opening or closing never resize the
 // pty (nothing here calls take-size or resize).
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { createPortal } from "react-dom";
 import { Icon } from "@kb/ui/icons";
 import { toast } from "../../lib/toast";
 import { DriveError, sendText, type Drive } from "./driveApi";
 import { UPLOAD_TYPES, pastedPictureFiles, uploadImage, uploadRefusal } from "../upload";
 import { CAPTION, planSend } from "./planSend";
+import { IconBtn } from "./IconBtn";
 import { QuickReplies } from "./QuickReplies";
+
+/** PHUI-TERM: the one-line composer's textarea grows from one 44 px line to this many px, then scrolls. */
+export const COMPOSER_MIN_PX = 44;
+export const COMPOSER_MAX_PX = 120;
 
 /** A draft is kept per terminal for a day (client UI state, never terminal bytes). */
 export const DRAFT_TTL_MS = 24 * 3600 * 1000;
@@ -87,8 +93,15 @@ export interface ComposerProps {
   onTyped?: (submit?: boolean) => void;
   /** PHONEMIN2: the draft or a quick reply was SENT (not an attach): the Long sheet closes on this only. */
   onSent?: () => void;
-  /** POLISH2 — the key bar's reply host in a landscape phone (see QuickReplies). */
+  /**
+   * The element the quick replies render into: the dock's replies slot (portrait, above the key bar) or the key
+   * bar's reply host (a landscape phone). Null: in place, inside the form (the Long message sheet, tests).
+   */
   repliesHost?: HTMLElement | null;
+  /** PHUI-TERM: the replies live in the key row (landscape), so they are never hidden by the soft keyboard. */
+  repliesInKeys?: boolean;
+  /** PHUI-TERM: the dock's guard line. Null: the guard text renders in place, first in the form. */
+  guardHost?: HTMLElement | null;
 }
 
 const EXT: Record<string, string> = {
@@ -104,7 +117,9 @@ export function imageChip(sha256: string, mime: string): string {
 }
 
 export function Composer(props: ComposerProps) {
-  const { drive, bracketPaste, blocked, bound, caption, onCaption, onTyped, onSent, repliesHost = null } = props;
+  const { drive, bracketPaste, blocked, bound, caption, onCaption, onTyped, onSent, repliesHost = null, repliesInKeys = false, guardHost = null } = props;
+  const hintId = useId();
+  const taRef = useRef<HTMLTextAreaElement | null>(null);
   const [text, setText] = useState(() => loadDraft(drive.termId));
   const [busy, setBusy] = useState(false);
   const [chip, setChip] = useState<string | null>(null);
@@ -112,6 +127,14 @@ export function Composer(props: ComposerProps) {
   // A picture upload is in flight (a ref: two pastes can land before a re-render).
   const attaching = useRef(false);
   useEffect(() => sweepDrafts(), []);
+  // One line to start, then it grows with the text up to COMPOSER_MAX_PX (a browser without `field-sizing`).
+  useLayoutEffect(() => {
+    const el = taRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const h = Math.min(COMPOSER_MAX_PX, Math.max(COMPOSER_MIN_PX, el.scrollHeight));
+    el.style.height = `${h}px`;
+  }, [text]);
 
   // The draft write is debounced (a keystroke must not hit localStorage), is
   // flushed on unmount / pagehide / hidden so a close or reload keeps the text,
@@ -234,6 +257,14 @@ export function Composer(props: ComposerProps) {
   };
 
   const shownCaption = caption ?? (bound ? null : CAPTION.unbound);
+  // PHUI-TERM: the guard text is a visible one-line status ABOVE the composer (never a tooltip). The dock hands
+  // over a slot above the replies; without one it is the first thing in the form.
+  const guard: ReactElement | null =
+    shownCaption !== null ? (
+      <div className="kb-drive__caption" data-testid="kb-drive-caption" role="status">
+        {shownCaption}
+      </div>
+    ) : null;
   return (
     <form
       className="kb-drive__composer"
@@ -243,52 +274,40 @@ export function Composer(props: ComposerProps) {
         void send();
       }}
     >
-      <QuickReplies onSend={(t) => void send(t)} disabled={busy} host={repliesHost} harness={drive.harness} />
-      <textarea
-        className="kb-drive__input"
-        data-testid="kb-drive-input"
-        aria-label="Message to the terminal"
-        placeholder="Message"
-        rows={2}
-        enterKeyHint="send"
-        autoCapitalize="sentences"
-        autoCorrect="on"
-        spellCheck
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onPaste={(e) => {
-          // A pasted picture (no text on the clipboard) is uploaded like a picked one.
-          // One picture at a time: the rest of a multi-file paste is dropped, and the status says so.
-          const [first, ...rest] = pastedPictureFiles(e.clipboardData);
-          if (first === undefined) return;
-          e.preventDefault();
-          void attach(first, rest.length);
-        }}
-        onKeyDown={(e) => {
-          // A hardware keyboard: Ctrl/Cmd+Enter sends. Plain Enter is a newline.
-          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            void send();
-          }
-        }}
+      {guard && guardHost ? createPortal(guard, guardHost) : guard}
+      <QuickReplies
+        onSend={(t) => void send(t)}
+        disabled={busy}
+        host={repliesHost}
+        harness={drive.harness}
+        pending={blocked}
+        inKeys={repliesInKeys}
       />
-      <div className="kb-drive__composer-row">
-        {chip !== null ? (
+      {chip !== null ? (
+        <div className="kb-drive__attached" data-testid="kb-drive-attached">
           <span className="kb-drive__chip" data-testid="kb-drive-chip">
             {chip}
           </span>
-        ) : null}
-        <button
-          type="button"
+          <IconBtn
+            className="kb-drive__key kb-drive__chip-x"
+            testId="kb-drive-chip-x"
+            label="Dismiss attachment"
+            icon={<Icon.X aria-hidden="true" />}
+            {...keepFocus}
+            onClick={() => setChip(null)}
+          />
+        </div>
+      ) : null}
+      <div className="kb-drive__composer-line">
+        <IconBtn
           className="kb-drive__key"
-          data-testid="kb-drive-attach"
-          aria-label="Attach a picture"
+          testId="kb-drive-attach"
+          label="Attach a picture"
+          icon={<Icon.Paperclip aria-hidden="true" />}
           disabled={busy}
           {...keepFocus}
           onClick={() => fileRef.current?.click()}
-        >
-          <Icon.Paperclip />
-        </button>
+        />
         <input
           ref={fileRef}
           type="file"
@@ -302,21 +321,49 @@ export function Composer(props: ComposerProps) {
             if (f) void attach(f);
           }}
         />
-        <button
+        <textarea
+          ref={taRef}
+          className="kb-drive__input"
+          data-testid="kb-drive-input"
+          aria-label="Message to the terminal"
+          aria-describedby={hintId}
+          placeholder="Message"
+          rows={1}
+          enterKeyHint="send"
+          autoCapitalize="sentences"
+          autoCorrect="on"
+          spellCheck
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => {
+            // A pasted picture (no text on the clipboard) is uploaded like a picked one.
+            // One picture at a time: the rest of a multi-file paste is dropped, and the status says so.
+            const [first, ...rest] = pastedPictureFiles(e.clipboardData);
+            if (first === undefined) return;
+            e.preventDefault();
+            void attach(first, rest.length);
+          }}
+          onKeyDown={(e) => {
+            // A hardware keyboard: Ctrl/Cmd+Enter sends. Plain Enter is a newline.
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+        />
+        <span id={hintId} className="kb-drive__sr">
+          Enter adds a new line. Use Send to send.
+        </span>
+        <IconBtn
           type="submit"
           className="kb-drive__send"
-          data-testid="kb-drive-send"
+          testId="kb-drive-send"
+          label="Send"
+          icon={<Icon.Send aria-hidden="true" />}
           disabled={busy}
           {...keepFocus}
-        >
-          Send
-        </button>
+        />
       </div>
-      {shownCaption !== null ? (
-        <div className="kb-drive__caption" data-testid="kb-drive-caption" role="status">
-          {shownCaption}
-        </div>
-      ) : null}
     </form>
   );
 }

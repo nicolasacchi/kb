@@ -4,7 +4,7 @@
 import { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { toast } from "../../lib/toast";
 import { effectiveBody } from "../commands/settings/commandsFake.testkit";
 import { EMPTY_OVERLAY } from "../commands/settings/overlayOps";
@@ -14,6 +14,7 @@ import { Composer, DRAFT_DEBOUNCE_MS, DRAFT_TTL_MS } from "./Composer";
 import type { Drive } from "./driveApi";
 import { UPLOAD_MAX_BYTES } from "../upload";
 import { CAPTION } from "./planSend";
+import { MoreActionsContext, createMoreActions, type MoreActionsStore } from "./moreActions";
 import { fakeDt } from "../upload.testkit";
 import {
   byId,
@@ -30,9 +31,12 @@ import {
 
 let m: Mounted | null = null;
 let rig: FetchRig;
+// PHUI-TERM: "Edit quick replies" is a row of the More sheet; the replies register it here.
+let more: MoreActionsStore;
 
 beforeEach(() => {
   rig = rigFetch();
+  more = createMoreActions();
 });
 
 afterEach(() => {
@@ -55,17 +59,31 @@ interface HostProps {
 function Host({ drive, bracketPaste = true, blocked = false, bound = true, onTyped, onSent }: HostProps) {
   const [caption, setCaption] = useState<string | null>(null);
   return (
-    <Composer
-      drive={drive}
-      bracketPaste={bracketPaste}
-      blocked={blocked}
-      bound={bound}
-      caption={caption}
-      onCaption={setCaption}
-      onTyped={onTyped}
-      {...(onSent ? { onSent } : {})}
-    />
+    <MoreActionsContext.Provider value={more}>
+      <Composer
+        drive={drive}
+        bracketPaste={bracketPaste}
+        blocked={blocked}
+        bound={bound}
+        caption={caption}
+        onCaption={setCaption}
+        onTyped={onTyped}
+        {...(onSent ? { onSent } : {})}
+      />
+    </MoreActionsContext.Provider>
   );
+}
+
+/** Press the More sheet's "Edit quick replies" row (the registered action). */
+const pressEditReplies = (): void => {
+  const run = more.get().replies;
+  if (!run) throw new Error("no replies action registered");
+  act(() => run());
+};
+
+function Where() {
+  const l = useLocation();
+  return <i data-testid="where">{`${l.pathname}${l.hash}`}</i>;
 }
 
 const input = (): HTMLTextAreaElement => byId(m!.host, "kb-drive-input") as HTMLTextAreaElement;
@@ -418,7 +436,8 @@ describe("FUKEYBAR FEATURES-3: quick replies go through planSend", () => {
 
   it("editing persists: one reply per line, blanks dropped, capped", () => {
     m = mount(<Host drive={mkDrive()} />);
-    click(byId(m.host, "kb-drive-replies-edit"));
+    expect(maybeById(m.host, "kb-drive-replies-edit")).toBeNull();
+    pressEditReplies();
     typeInto(byId(m.host, "kb-drive-replies-text") as HTMLTextAreaElement, "ship it\n\n  go on  \n");
     click(byId(m.host, "kb-drive-replies-save"));
     expect(chips().map((c) => c.textContent)).toEqual(["ship it", "go on"]);
@@ -641,6 +660,7 @@ describe("CMDKEYS: quick replies come from the catalogue", () => {
       <QueryClientProvider client={qc}>
         <MemoryRouter>
           <Host drive={mkDrive()} />
+          <Where />
         </MemoryRouter>
       </QueryClientProvider>
     );
@@ -652,11 +672,12 @@ describe("CMDKEYS: quick replies come from the catalogue", () => {
     expect(chips().map((c) => c.textContent)).toEqual(["continue", "ship it", "compact"]);
   });
 
-  it("Edit is a link to Settings > Terminal commands, not the local editor", () => {
+  it("Edit quick replies goes to Settings > Terminal commands, not the local editor, and there is no Edit chip", () => {
     m = mount(withCatalogue(overlay));
-    const edit = byId(m.host, "kb-drive-replies-edit");
-    expect(edit.tagName).toBe("A");
-    expect(edit.getAttribute("href")).toBe("/settings#terminal-commands");
+    expect(maybeById(m.host, "kb-drive-replies-edit")).toBeNull();
+    expect(byId(m.host, "where").textContent).toBe("/");
+    pressEditReplies();
+    expect(byId(m.host, "where").textContent).toBe("/settings#terminal-commands");
     expect(maybeById(m.host, "kb-drive-replies-editor")).toBeNull();
   });
 
@@ -676,7 +697,10 @@ describe("CMDKEYS: quick replies come from the catalogue", () => {
     // No seeded data and a query client whose fetch is the rig's empty `{}` answer: no usable catalogue yet.
     m = mount(withCatalogue(EMPTY_OVERLAY, false));
     expect(chips().map((c) => c.textContent)).toEqual(["local one"]);
-    expect(byId(m.host, "kb-drive-replies-edit").tagName).toBe("BUTTON");
+    expect(maybeById(m.host, "kb-drive-replies-edit")).toBeNull();
+    // The More row opens the local editor in place of the row.
+    pressEditReplies();
+    expect(maybeById(m.host, "kb-drive-replies-editor")).not.toBeNull();
   });
 
   it("a failing catalogue fetch falls back to the local list", async () => {
@@ -744,5 +768,88 @@ describe("Composer CVTYPE: onTyped(submit)", () => {
     await send();
     expect(onTyped).toHaveBeenCalledTimes(1);
     expect(onTyped).toHaveBeenCalledWith();
+  });
+});
+
+// PHUI-TERM: the one-line composer, the guard line above it and the attachment chip's X.
+describe("PHUI-TERM composer", () => {
+  it("is ONE line: attach, the textarea, Send; both buttons are icon-only with a stable name and title", () => {
+    m = mount(<Host drive={mkDrive()} />);
+    const line = m.host.querySelector(".kb-drive__composer-line")!;
+    const order = [...line.children].map((e) => (e as HTMLElement).dataset.testid ?? e.tagName.toLowerCase());
+    expect(order.filter((x) => x !== "span")).toEqual(["kb-drive-attach", "kb-drive-file", "kb-drive-input", "kb-drive-send"]);
+    for (const id of ["kb-drive-attach", "kb-drive-send"]) {
+      const b = byId(m.host, id);
+      expect(b.textContent, id).toBe("");
+      expect(b.querySelector("svg"), id).not.toBeNull();
+      expect(b.getAttribute("aria-label"), id).toBe(b.getAttribute("title"));
+    }
+    expect(byId(m.host, "kb-drive-send").getAttribute("aria-label")).toBe("Send");
+    expect(byId(m.host, "kb-drive-send").getAttribute("type")).toBe("submit");
+    expect(input().rows).toBe(1);
+  });
+
+  it("the textarea says Enter adds a line (an accessible description, not a tooltip)", () => {
+    m = mount(<Host drive={mkDrive()} />);
+    const id = input().getAttribute("aria-describedby")!;
+    expect(m.host.querySelector(`[id="${id}"]`)!.textContent).toMatch(/Enter adds a new line/);
+    expect(input().getAttribute("title")).toBeNull();
+  });
+
+  it("the guard line is a visible status, first in the form, never a title", async () => {
+    m = mount(<Host drive={mkDrive()} bracketPaste={false} />);
+    typeInto(input(), "line one\nline two");
+    await send();
+    const g = byId(m.host, "kb-drive-caption");
+    expect(g.getAttribute("role")).toBe("status");
+    expect(g.textContent).toBe(CAPTION.refuse);
+    expect(g.getAttribute("title")).toBeNull();
+    expect(g.parentElement!.firstElementChild).toBe(g);
+  });
+
+  it("with a guard host the guard line renders THERE (the dock's slot above the replies), not in the form", async () => {
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    function WithSlot() {
+      const [c, setC] = useState<string | null>(null);
+      return (
+        <MoreActionsContext.Provider value={more}>
+          <Composer drive={mkDrive()} bracketPaste={false} blocked={false} bound caption={c} onCaption={setC} guardHost={slot} />
+        </MoreActionsContext.Provider>
+      );
+    }
+    m = mount(<WithSlot />);
+    typeInto(input(), "a\nb");
+    await send();
+    expect(slot.querySelector('[data-testid="kb-drive-caption"]')!.textContent).toBe(CAPTION.refuse);
+    expect(m.host.querySelector('[data-testid="kb-drive-caption"]')).toBeNull();
+    slot.remove();
+  });
+
+  it("an attachment chip has an X that dismisses it", async () => {
+    const SHA = "0123456789abcdef".repeat(4);
+    rig.reply(200, { path: "/run/kb-term/s/abcd1234/up/x.png", bytes: 16, mime: "image/png", sha256: SHA });
+    m = mount(<Host drive={mkDrive()} />);
+    const el = byId(m.host, "kb-drive-file") as HTMLInputElement;
+    Object.defineProperty(el, "files", { value: [new File([new Uint8Array(16)], "p.png", { type: "image/png" })], configurable: true });
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle(8);
+    expect(byId(m.host, "kb-drive-chip").textContent).toBe("image-01234567.png");
+    const x = byId(m.host, "kb-drive-chip-x");
+    expect(x.getAttribute("aria-label")).toBe("Dismiss attachment");
+    expect(x.getAttribute("title")).toBe("Dismiss attachment");
+    click(x);
+    expect(maybeById(m.host, "kb-drive-chip")).toBeNull();
+    expect(maybeById(m.host, "kb-drive-chip-x")).toBeNull();
+  });
+
+  it("an empty Send stays enabled and sends nothing (the old behaviour, unchanged by the icon button)", async () => {
+    // A draft an earlier test left in storage would not be empty.
+    localStorage.clear();
+    m = mount(<Host drive={mkDrive()} />);
+    expect(input().value).toBe("");
+    expect((byId(m.host, "kb-drive-send") as HTMLButtonElement).disabled).toBe(false);
+    await send();
+    expect(rig.calls).toHaveLength(0);
   });
 });

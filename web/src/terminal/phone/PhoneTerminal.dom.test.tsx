@@ -11,6 +11,7 @@ import { DriveDock } from "./DriveDock";
 import { KeyBar } from "./KeyBar";
 import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPref";
 import { useDirectInput, type DirectInput } from "./directInput";
+import { useRegisterGridActions, useRegisterMoreAction } from "./moreActions";
 import { byId, maybeById, mkDrive, press, rigFetch, type FetchRig } from "./driveTestkit";
 
 vi.mock("../../components/ConfirmProvider", async (orig) => ({
@@ -138,6 +139,9 @@ const click = (sel: string) =>
     q(sel).click();
   });
 
+/** PHUI-TERM: the font stepper and Full screen are rows of the More sheet. */
+const openMore = (): void => click('[data-testid="kb-term-phone-more"]');
+
 function ptr(type: string, id: number, x: number, y: number) {
   const ev = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperties(ev, {
@@ -203,8 +207,12 @@ describe("PhoneTerminal", () => {
     expect(f.term.options.fontSize).toBe(20);
     expect(q("[data-kb-term-viewport]").getAttribute("data-kb-term-font")).toBe("20");
     expect(window.localStorage.getItem("kb-term-phone-font")).toBe("20");
+    // The More sheet stays open while the size is stepped (and across a mode switch).
+    openMore();
     click('[data-testid="kb-term-phone-font-up"]');
     expect(f.term.options.fontSize).toBe(22);
+    expect(q('[data-testid="kb-term-more-sheet"]')).not.toBeNull();
+    expect(q('[data-testid="kb-term-phone-font-size"]').textContent).toBe("22");
     click('[data-testid="kb-term-phone-font-down"]');
     click('[data-testid="kb-term-phone-mode"]');
     expect(q('[data-testid="kb-term-read"]')).not.toBeNull();
@@ -324,28 +332,34 @@ describe("PhoneTerminal", () => {
     it("is absent where element fullscreen is not available (iPhone Safari, jsdom)", () => {
       setFs(undefined, false);
       mount(fakeTerm(true).term);
+      openMore();
       expect(q('[data-testid="kb-term-phone-fullscreen"]')).toBeNull();
     });
 
     it("is absent when the document disables it, present when enabled and requestFullscreen exists", () => {
       setFs(false, true);
       mount(fakeTerm(true).term);
+      openMore();
       expect(q('[data-testid="kb-term-phone-fullscreen"]')).toBeNull();
       act(() => root?.unmount());
       host?.remove();
       setFs(true, true);
       mount(fakeTerm(true).term);
+      openMore();
       const btn = q('[data-testid="kb-term-phone-fullscreen"]');
       expect(btn).not.toBeNull();
-      // A short label (it wrapped on a narrow phone); the name stays in full for assistive tech.
-      expect(btn.textContent).toBe("Full");
-      expect(btn.getAttribute("aria-label")).toBe("Full screen");
+      // PHUI-TERM: a full row of the More sheet, so the label is the whole phrase (no abbreviation).
+      expect(btn.textContent).toBe("Full screen");
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
     });
 
     it("fullscreens the terminal root (not the page) when tapped", () => {
       setFs(true, true);
       mount(fakeTerm(true).term);
+      openMore();
       click('[data-testid="kb-term-phone-fullscreen"]');
+      // The row closes the sheet, then toggles.
+      expect(q('[data-testid="kb-term-more-sheet"]')).toBeNull();
       const req = (HTMLElement.prototype as unknown as { requestFullscreen: ReturnType<typeof vi.fn> }).requestFullscreen;
       expect(req).toHaveBeenCalledTimes(1);
       expect(req.mock.contexts[0]).toBe(q("[data-kb-term-root]"));
@@ -367,6 +381,7 @@ describe("PhoneTerminal", () => {
       });
       mount(fakeTerm(true).term);
       expect(q('[data-testid="kb-term-phone-fs-note"]')).toBeNull();
+      openMore();
       click('[data-testid="kb-term-phone-fullscreen"]');
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2000);
@@ -375,6 +390,7 @@ describe("PhoneTerminal", () => {
       expect(note).not.toBeNull();
       expect(note.textContent).toMatch(/full screen/i);
       expect(note.getAttribute("role")).toBe("status");
+      openMore();
       click('[data-testid="kb-term-phone-fullscreen"]');
       expect(q('[data-testid="kb-term-phone-fs-note"]')).toBeNull();
     });
@@ -389,6 +405,7 @@ describe("PhoneTerminal", () => {
         document.dispatchEvent(new Event("fullscreenchange"));
       });
       mount(fakeTerm(true).term);
+      openMore();
       click('[data-testid="kb-term-phone-fullscreen"]');
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2000);
@@ -405,14 +422,15 @@ describe("PhoneTerminal", () => {
   });
 
   describe("FUTERMPOLISH sheet polish", () => {
-    it("W6a: the title row names the harness; the state caption is on its own row, not squeezed by the buttons", () => {
+    it("W6a: the title row names the harness; the state caption is a visually hidden status inside the bar, not a row", () => {
       extraProps = { harness: "claude" };
       mount(fakeTerm(true).term);
       expect(q('[data-testid="kb-term-phone-title"]').textContent).toBe("claude");
       const caption = q('[data-testid="kb-term-caption"]');
       expect(caption.textContent).toBe("live");
-      expect(caption.closest(".kb-term-phone__bar")).toBeNull();
-      expect(caption.closest(".kb-term-phone__sub")).not.toBeNull();
+      expect(caption.closest(".kb-term-phone__bar")).not.toBeNull();
+      expect(caption.className).toContain("kb-term__sr");
+      expect(q(".kb-term-phone__sub")).toBeNull();
     });
 
     it("W6a: the title falls back to Terminal without a harness", () => {
@@ -445,32 +463,40 @@ describe("PhoneTerminal", () => {
         else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
       });
 
-      it("shows the Cropped hint with the way out (pan, or Fit to phone) while the grid is wider than the wrapper", () => {
+      it("a grid wider than the wrapper puts a dot on More, says so in the status line and in the More sheet", () => {
         sizes.viewport = 867;
         sizes.wrap = 360;
         set();
         mount(fakeTerm(true).term);
-        const hint = q('[data-testid="kb-term-phone-cropped"]');
-        expect(hint).not.toBeNull();
-        expect(hint.textContent).toContain("Cropped");
-        expect(hint.textContent).toContain("Fit to phone");
+        expect(q('[data-testid="kb-term-phone-more"]').getAttribute("data-cropped")).toBe("1");
+        click(".kb-term-phone__nameblock");
+        expect(q('[data-testid="kb-term-phone-cropped"]').textContent).toBe("cropped");
+        click(".kb-term-phone__nameblock");
+        openMore();
+        expect(q('[data-testid="kb-term-more-live"]').textContent).toBe("Terminal is cropped");
+        expect(q('[data-testid="kb-term-more-live"]').getAttribute("aria-live")).toBe("polite");
       });
 
-      it("shows no hint when the whole grid fits the screen", () => {
+      it("no dot, no status word and an empty live region when the whole grid fits the screen", () => {
         sizes.viewport = 360;
         sizes.wrap = 360;
         set();
         mount(fakeTerm(true).term);
+        expect(q('[data-testid="kb-term-phone-more"]').getAttribute("data-cropped")).toBeNull();
+        click(".kb-term-phone__nameblock");
         expect(q('[data-testid="kb-term-phone-cropped"]')).toBeNull();
+        click(".kb-term-phone__nameblock");
+        openMore();
+        expect(q('[data-testid="kb-term-more-live"]').textContent).toBe("");
       });
 
-      it("shows no hint in Read (the text reflows)", () => {
+      it("shows no cropped state in Read (the text reflows)", () => {
         sizes.viewport = 867;
         sizes.wrap = 360;
         set();
         mount(fakeTerm(true).term);
         click('[data-testid="kb-term-phone-mode"]');
-        expect(q('[data-testid="kb-term-phone-cropped"]')).toBeNull();
+        expect(q('[data-testid="kb-term-phone-more"]').getAttribute("data-cropped")).toBeNull();
       });
     });
 
@@ -1053,3 +1079,105 @@ describe("PHONEMIN2 reconnect forgets the typed-line mirror", () => {
     expect(line.text()).toBe("");
   });
 });
+
+// PHUI-TERM - the More sheet inside the phone panel: it never takes the soft keyboard away, and it is
+// reached through ONE title-bar button with the host's End request and rows wired in.
+describe("PHUI-TERM More sheet in the panel", () => {
+  const setSearch = (s: string): void => window.history.replaceState(null, "", `/${s}`);
+  const proxy = (): HTMLTextAreaElement | null => host!.querySelector("[data-kb-term-input]");
+  afterEach(() => {
+    setSearch("");
+    window.sessionStorage.clear();
+  });
+  const more = (): HTMLElement => q('[data-testid="kb-term-phone-more"]');
+  const sheet = (): HTMLElement | null => host!.querySelector('[data-testid="kb-term-more-sheet"]');
+
+  it("with direct typing on and the proxy focused, opening More leaves the proxy focused and the viewport variable untouched; closing hands it back", () => {
+    setSearch("?direct=1");
+    extraProps = { sendInput: vi.fn(() => true) };
+    mount(fakeTerm(false).term);
+    const el = proxy()!;
+    act(() => el.focus());
+    expect(document.activeElement).toBe(el);
+    const root = q("[data-kb-term-root]");
+    const vvh = root.style.getPropertyValue("--kb-term-vvh");
+    // The press on the More button itself cannot take focus either (its mousedown is cancelled).
+    expect(more().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false);
+    click('[data-testid="kb-term-phone-more"]');
+    expect(sheet()).not.toBeNull();
+    expect(more().getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(el);
+    expect(root.style.getPropertyValue("--kb-term-vvh")).toBe(vvh);
+    click('[data-testid="kb-term-more-scrim"]');
+    expect(sheet()).toBeNull();
+    expect(more().getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(el);
+  });
+
+  it("without direct typing the panel takes focus on open and the More button gets it back on close", () => {
+    mount(fakeTerm(false).term);
+    click('[data-testid="kb-term-phone-more"]');
+    expect(document.activeElement).toBe(sheet());
+    click('[data-testid="kb-term-phone-more"]');
+    expect(sheet()).toBeNull();
+    expect(document.activeElement).toBe(more());
+  });
+
+  it("the More button toggles the sheet", () => {
+    mount(fakeTerm(false).term);
+    click('[data-testid="kb-term-phone-more"]');
+    expect(sheet()).not.toBeNull();
+    click('[data-testid="kb-term-phone-more"]');
+    expect(sheet()).toBeNull();
+  });
+
+  it("End terminal is the host's request and the host's rows ride in: both closed the sheet first", () => {
+    const onRequestEnd = vi.fn();
+    const onSelect = vi.fn();
+    extraProps = { onRequestEnd, menuItems: [{ id: "h", label: "Host row", icon: "Info", onSelect }] };
+    mount(fakeTerm(false).term);
+    click('[data-testid="kb-term-phone-more"]');
+    click('[data-testid="kb-term-more-item-h"]');
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(sheet()).toBeNull();
+    click('[data-testid="kb-term-phone-more"]');
+    click('[data-testid="kb-term-end"]');
+    expect(onRequestEnd).toHaveBeenCalledTimes(1);
+    expect(sheet()).toBeNull();
+  });
+
+  it("no End row without a host request, and no End button anywhere in the title bar", () => {
+    mount(fakeTerm(false).term);
+    expect(host!.querySelector('[data-testid="kb-term-phone-bar"] [data-testid="kb-term-end"]')).toBeNull();
+    click('[data-testid="kb-term-phone-more"]');
+    expect(host!.querySelector('[data-testid="kb-term-end"]')).toBeNull();
+  });
+
+  it("dock owners register their rows: Fit, Release, Commands and Edit quick replies appear once they exist", () => {
+    const fit = vi.fn();
+    const release = vi.fn();
+    const commands = vi.fn();
+    const replies = vi.fn();
+    extraProps = {
+      renderDrive: () => createElement(Registrar, { fit, release, commands, replies }),
+    };
+    mount(fakeTerm(false).term);
+    click('[data-testid="kb-term-phone-more"]');
+    for (const id of ["kb-term-more-fit", "kb-term-more-release", "kb-term-more-commands", "kb-term-more-replies"]) {
+      expect(host!.querySelector(`[data-testid="${id}"]`), id).not.toBeNull();
+    }
+    click('[data-testid="kb-term-more-fit"]');
+    expect(fit).toHaveBeenCalledTimes(1);
+    expect(sheet()).toBeNull();
+    click('[data-testid="kb-term-phone-more"]');
+    click('[data-testid="kb-term-more-commands"]');
+    expect(commands).toHaveBeenCalledTimes(1);
+  });
+});
+
+function Registrar(p: { fit: () => void; release: () => void; commands: () => void; replies: () => void }) {
+  useRegisterGridActions(p.fit, p.release, false);
+  useRegisterMoreAction("commands", p.commands);
+  useRegisterMoreAction("replies", p.replies);
+  return null;
+}

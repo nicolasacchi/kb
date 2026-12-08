@@ -1,7 +1,7 @@
 // T18 — the key vocabulary, against the Rust copies it must equal.
 
 import { describe, expect, it } from "vitest";
-import { KEYBAR_KEYS, KEY_NAMES, SHIFT_ENTER, ctrlArrowBytes, isKeyName, keyBytes, navKeyBytes } from "./keys";
+import { CHOICE_ACTIONS, KEYBAR_KEYS, KEY_NAMES, SHIFT_ENTER, ctrlArrowBytes, isKeyName, keyBytes, navKeyBytes } from "./keys";
 
 // Node's fs without Node typings (same trick as terminal/wire.test.ts).
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -116,5 +116,33 @@ describe("PHINPREF direct-only keys", () => {
       expect(isKeyName(n), n).toBe(false);
       expect(KEYBAR_KEYS.some((k) => k.name === (n as never))).toBe(false);
     }
+  });
+});
+
+// PHUI-TERM - the key bar's vocabulary carries icons, never glyphs, and puts Esc and Ctrl-C first.
+describe("PHUI-TERM key bar order and glyphs", () => {
+  it("the bar is Esc, Ctrl-C, the arrows (Left, Down, Up, Right), Tab, S-Tab, Backspace, /, Ctrl-D, Ctrl-U, then Enter", () => {
+    expect(KEYBAR_KEYS.map((k) => k.name)).toEqual(["Esc", "C-c", "Left", "Down", "Up", "Right", "Tab", "S-Tab", "BSpace", "Slash", "C-d", "C-u", "Enter"]);
+  });
+
+  it("an arrow, Backspace or Enter key draws an icon and has no text label; every other key keeps its word", () => {
+    for (const k of [...KEYBAR_KEYS, ...CHOICE_ACTIONS]) {
+      if (["Up", "Down", "Left", "Right", "BSpace", "Enter"].includes(k.name)) {
+        expect(k.icon, k.name).toBeTruthy();
+        expect(k.label, k.name).toBe("");
+      } else {
+        expect(k.icon, k.name).toBeUndefined();
+        expect(k.label.length, k.name).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("no label and no aria text is a unicode glyph, and the source has no arrow or backspace glyph in code", () => {
+    for (const k of [...KEYBAR_KEYS, ...CHOICE_ACTIONS]) {
+      expect(k.label, k.name).toMatch(/^[\x20-\x7e]*$/);
+      expect(k.aria, k.name).toMatch(/^[\x20-\x7e]*$/);
+    }
+    const src = nodeFs.readFileSync(here("./keys.ts"), "utf8");
+    expect(src).not.toMatch(/[\u2190-\u21ff\u232b]/);
   });
 });

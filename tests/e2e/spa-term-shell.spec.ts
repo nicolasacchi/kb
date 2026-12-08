@@ -158,7 +158,11 @@ test.describe("BHEAD terminal header", () => {
         expect(box.height).toBeGreaterThanOrEqual(40);
         expect(box.width).toBeGreaterThanOrEqual(40);
       }
-      await expect(page.locator('[data-testid="kb-term-status-chips"]')).toContainText("opus-synth", { timeout: 25_000 });
+      // PHUI-TERM: the model sits on the name block's second line; the typed chips (ctx, ...) are in the
+      // status line a tap on the name block shows.
+      await expect(page.locator('[data-testid="kb-term-phone-line"]')).toContainText("opus-synth", { timeout: 25_000 });
+      await bar.locator('[data-testid="kb-term-phone-name"]').click();
+      await expect(page.locator('[data-testid="kb-term-phone-status"] [data-testid="kb-term-status-chips"]')).toContainText("ctx 42%");
     });
   });
 });
