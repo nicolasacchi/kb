@@ -3,7 +3,13 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LongPressLabelView, useLongPressLabel } from "./useLongPressLabel";
+import {
+  LONG_PRESS_HINT_KEY,
+  LongPressLabelView,
+  resetLongPressHintForTests,
+  takeLongPressHint,
+  useLongPressLabel,
+} from "./useLongPressLabel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -153,5 +159,63 @@ describe("useLongPressLabel", () => {
     const out = renderToString(createElement(LongPressLabelView, { label: { text: "T", x: 1, y: 2 } }));
     expect(out).toContain('role="status"');
     expect(out).toContain("kb-longlabel");
+  });
+});
+
+describe("useLongPressLabel one-time hint (PH2-0A)", () => {
+  const onHint = vi.fn();
+  function HintHarness() {
+    const { bind, label } = useLongPressLabel({ onHint });
+    return createElement(
+      "div",
+      null,
+      createElement("button", { id: "a", "aria-label": "Alpha", ...bind }),
+      createElement("button", { id: "b", "aria-label": "Beta", ...bind }),
+      createElement(LongPressLabelView, { label }),
+    );
+  }
+  const hold = (id: string) => {
+    fire($(id), "pointerdown");
+    tick(500);
+    fire($(id), "pointerup");
+    tick(1500);
+  };
+
+  it("fires once for the first shown label, sets a browser-local flag, and never again", () => {
+    resetLongPressHintForTests();
+    onHint.mockClear();
+    act(() => root.render(createElement(HintHarness)));
+    fire($("a"), "pointerdown");
+    tick(499);
+    expect(onHint).not.toHaveBeenCalled();
+    tick(1);
+    expect(onHint).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(LONG_PRESS_HINT_KEY)).toBe("1");
+    fire($("a"), "pointerup");
+    tick(1500);
+    hold("b");
+    hold("a");
+    expect(onHint).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays silent when the flag is already set from an earlier visit", () => {
+    resetLongPressHintForTests();
+    localStorage.setItem(LONG_PRESS_HINT_KEY, "1");
+    // a fresh page load: the in-memory guard is gone but the stored flag remains
+    onHint.mockClear();
+    act(() => root.render(createElement(HintHarness)));
+    hold("a");
+    expect(onHint).not.toHaveBeenCalled();
+    localStorage.removeItem(LONG_PRESS_HINT_KEY);
+  });
+
+  it("a hook without onHint neither fires nor consumes the flag", () => {
+    resetLongPressHintForTests();
+    act(() => root.render(createElement(Harness)));
+    hold("icon");
+    expect(localStorage.getItem(LONG_PRESS_HINT_KEY)).toBeNull();
+    expect(takeLongPressHint()).toBe(true);
+    expect(takeLongPressHint()).toBe(false);
+    resetLongPressHintForTests();
   });
 });

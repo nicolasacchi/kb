@@ -12,7 +12,8 @@
   right: 0;
   bottom: 0;
   height: var(--sheet-h, 40vh);
-  max-height: 100vh;
+  --sheet-max-h: 100vh; /* a content-sized (fit) sheet overrides this inline with its cap */
+  max-height: var(--sheet-max-h);
   display: flex;
   flex-direction: column;
   background: var(--bg-panel);

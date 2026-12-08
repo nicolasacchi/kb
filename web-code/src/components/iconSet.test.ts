@@ -9,6 +9,12 @@ const NEW = [
   "Minus", "Stop", "Upload", "User", "Wrench", "Info", "Scrollback",
 ];
 
+// PH2-0A: the twenty glyphs added for the phone redesign (Bookmark already existed).
+const PH2_NEW = [
+  "Filter", "Sort", "Home", "Lock", "Unlock", "Tag", "Reply", "Quote", "ListBullet", "ListOrdered",
+  "Callout", "Wrap", "Calendar", "Archive", "Question", "Contents", "Tools", "Density", "Format", "Flag",
+];
+
 const size = (G: ComponentType) =>
   /width="(\d+)"/.exec(renderToString(createElement(G)))?.[1];
 
@@ -28,6 +34,13 @@ describe("web-code iconSet", () => {
     for (const n of NEW) {
       const G = (Icon as Record<string, ComponentType>)[n];
       expect(size(G), n).toBe("14");
+    }
+  });
+
+  it("carries the PH2 glyphs at the shared default size", () => {
+    for (const n of PH2_NEW) {
+      expect(Object.keys(Icon), n).toContain(n);
+      expect(size((Icon as Record<string, ComponentType>)[n]), n).toBe("14");
     }
   });
 });

@@ -3,9 +3,11 @@ import {
   useId,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useCloseRequest } from "./useCloseRequest";
 import { detentHeight, next, type Detent, type DetentEvent } from "./sheet/detents";
@@ -20,9 +22,9 @@ export type SheetProps = {
   onClose: () => void;
   title: string;
   children: ReactNode;
-  /** CSS height of the peek detent: px or vh. */
+  /** CSS height of the peek detent: px, vh, dvh, or `fit` (content-sized, capped at `full`). */
   peek?: string;
-  /** CSS height of the full detent: px or vh. */
+  /** CSS height of the full detent: px, vh, dvh, or `fit` (content-sized, capped at 92vh). */
   full?: string;
   /** false: render children in a plain div, no dialog semantics. */
   asSheet?: boolean;
@@ -38,12 +40,31 @@ export type SheetProps = {
   /** Opt-in slim handle: a 12 px strip whose hit zone is the strip itself
    *  (adds `kb-sheet--slim`). Default false: markup is unchanged. */
   slim?: boolean;
+  /** Where focus goes when the sheet opens. `"panel"` (default): the panel itself. `"none"`: leave focus
+   *  where it is (a surface that owns an input keeps its caret and the soft keyboard). A ref: that element.
+   *  Focus returns to the opener on close in every case. */
+  initialFocus?: "panel" | "none" | RefObject<HTMLElement | null>;
+  /** With `asSheet={false}`: render the children with NO wrapper element (the default wraps them in a
+   *  plain `div`). They stay mounted either way, open or closed. Ignored when rendering as a sheet. */
+  noWrapper?: boolean;
 };
 
-function toPx(v: string): number {
+/** Fallback cap (and the cap of a content-sized full detent). */
+const FIT_CAP = "92vh";
+/** The peek height a drag uses when the peek detent is `fit`. */
+const FIT_PEEK = "40vh";
+
+/** px, vh and dvh to px. `dvh` follows the visual viewport (it shrinks with the soft keyboard on Android);
+ *  `vh` and px are unchanged. */
+export function toPx(v: string): number {
   const n = parseFloat(v);
   if (!Number.isFinite(n)) return 0;
-  if (v.trim().endsWith("vh")) {
+  const t = v.trim();
+  if (t.endsWith("dvh")) {
+    const h = typeof window === "undefined" ? 800 : window.visualViewport?.height || window.innerHeight || 800;
+    return (n / 100) * h;
+  }
+  if (t.endsWith("vh")) {
     const h = typeof window === "undefined" ? 800 : window.innerHeight || 800;
     return (n / 100) * h;
   }
@@ -67,6 +88,8 @@ export function Sheet({
   ignoreEscape,
   titleHidden = false,
   slim = false,
+  initialFocus = "panel",
+  noWrapper = false,
 }: SheetProps) {
   const rid = useId();
   const titleId = `${id ?? "kb-sheet"}-title-${rid}`;
@@ -89,20 +112,26 @@ export function Sheet({
   useCloseRequest(active, onClose, ignoreEscape ? { ignoreEscape } : undefined);
 
   // Focus into the sheet on open, back to the opener on close.
+  const focusRef = useRef(initialFocus);
+  focusRef.current = initialFocus;
   useEffect(() => {
     if (!active) return;
     const opener = document.activeElement as HTMLElement | null;
-    panelRef.current?.focus();
+    const want = focusRef.current;
+    if (want === "panel") panelRef.current?.focus();
+    else if (want !== "none") want.current?.focus();
     return () => {
       opener?.focus?.();
     };
   }, [active]);
 
-  if (!asSheet) return <div>{children}</div>;
+  if (!asSheet) return noWrapper ? <>{children}</> : <div>{children}</div>;
   if (!open) return null;
 
-  const peekPx = toPx(peek);
-  const fullPx = toPx(full);
+  const peekFit = peek === "fit";
+  const fullFit = full === "fit";
+  const fullPx = toPx(fullFit ? FIT_CAP : full);
+  const peekPx = peekFit ? Math.min(fullPx, toPx(FIT_PEEK)) : toPx(peek);
   const ev = (e: Partial<DetentEvent> & Pick<DetentEvent, "type">): DetentEvent => ({
     peekPx,
     fullPx,
@@ -176,7 +205,11 @@ export function Sheet({
   const base = detentHeight(detent, peekPx, fullPx);
   const h =
     dragOffset === null ? null : Math.max(0, Math.min(fullPx, base - dragOffset));
-  const sheetH = h === null ? (detent === "full" ? full : peek) : `${h}px`;
+  const fit = h === null && (detent === "full" ? fullFit : peekFit);
+  const sheetH = h === null ? (fit ? "auto" : detent === "full" ? full : peek) : `${h}px`;
+  const style: Record<string, string> = { "--sheet-h": sheetH };
+  // A content-sized sheet is capped at the full detent; the default markup carries no extra property.
+  if (fit) style["--sheet-max-h"] = fullFit ? FIT_CAP : full;
 
   return (
     <>
@@ -192,7 +225,7 @@ export function Sheet({
         data-dragging={dragOffset === null ? undefined : ""}
         className={slim ? "kb-sheet kb-sheet--slim" : "kb-sheet"}
         tabIndex={-1}
-        style={{ ["--sheet-h" as string]: sheetH }}
+        style={style as CSSProperties}
         onKeyDown={onKeyDown}
       >
         <button

@@ -87,8 +87,14 @@
   .kb-spine__right {
     display: none;
   }
+  /* PH2-0A: the phone menu button is a ghost (no border) and a full touch target. The size lives HERE only. */
   .kb-spine__menu {
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
   }
 }
 
