@@ -24,6 +24,7 @@ import {
 import { useVirtualizer, type VirtualizerOptions } from "@tanstack/react-virtual";
 import type { ConvRow } from "../../api/generated/ConvRow";
 import { Icon } from "@kb/ui/icons";
+import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
 import { toast } from "../../lib/toast";
 import { tryWriteClipboardText } from "../clipboard";
 import { ResendActions } from "./resend/ResendActions";
@@ -104,6 +105,8 @@ interface RowProps {
 }
 
 function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, windowedIndex, style, measureRef }: RowProps): ReactElement {
+  const phone = resend.phone;
+  const lp = useLongPressLabel();
   const starred = bookmarks ? bookmarks.has(row.id) : false;
   const noteOn = !!notes && isTurnId(row.id);
   const note = noteOn ? notes?.get(row.id) : undefined;
@@ -173,13 +176,38 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, wind
       data-match={mark}
       data-bm-cursor={bookmarks && bookmarks.cursor === row.id ? "true" : undefined}
       data-index={windowedIndex}
+      data-phone={phone ? "" : undefined}
       style={style}
       ref={measureRef}
     >
       <div className="kb-convrail__card">
-        <div className="kb-convrail__head">
-          <span className="kb-convrail__n">#{row.n}</span>
-          <span className="kb-convrail__tools">
+        {phone ? (
+          // PHUICONV: ONE row of 44 px verbs: open, copy, star, Paste prompt (text, it writes to the
+          // terminal) and More. The set is fixed, not width-dependent.
+          <div className="kb-convrail__actions" data-testid="conv-actions">
+            {href ? (
+              <a
+                className="kb-convrail__btn kb-convrail__iconbtn"
+                data-testid="conv-jump"
+                href={href}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={`Open turn ${row.n} in the session reader`}
+                {...lp.bind}
+              >
+                <Icon.OpenInReader width={18} height={18} aria-hidden="true" focusable={false} />
+              </a>
+            ) : null}
+            <button
+              type="button"
+              className="kb-convrail__btn kb-convrail__iconbtn"
+              data-testid="conv-copy"
+              aria-label={`Copy excerpt of turn ${row.n} (prompt and answer as shown)`}
+              onClick={() => void onCopy()}
+              {...lp.bind}
+            >
+              <Icon.Copy width={18} height={18} aria-hidden="true" focusable={false} />
+            </button>
             {bookmarks && isTurnId(row.id) ? (
               <button
                 type="button"
@@ -189,67 +217,128 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, wind
                 aria-label={starred ? `Remove bookmark from turn ${row.n}` : `Bookmark turn ${row.n}`}
                 title={starred ? "Remove bookmark (kept in this browser only)" : "Bookmark this turn (kept in this browser only)"}
                 onClick={() => bookmarks.toggle(row.id)}
+                {...lp.bind}
               >
-                <Icon.Star />
+                <Icon.Star width={18} height={18} aria-hidden="true" focusable={false} />
               </button>
             ) : null}
-            {noteOn ? (
+            <ResendActions
+              row={row}
+              resend={resend}
+              moreExtra={
+                <>
+                  {copyAnswer && row.answer !== null ? (
+                    <button
+                      type="button"
+                      className="kb-convrail__btn kb-convrail__morerow"
+                      data-testid="conv-copy-answer"
+                      aria-label={`Copy full answer of turn ${row.n}`}
+                      aria-disabled={copying}
+                      aria-busy={copying}
+                      onClick={() => void onCopyAnswer()}
+                    >
+                      <Icon.Copy width={16} height={16} aria-hidden="true" focusable={false} />
+                      {copying ? "Copying..." : "Copy answer"}
+                    </button>
+                  ) : null}
+                  {noteOn ? (
+                    <button
+                      type="button"
+                      className="kb-convrail__btn kb-convrail__morerow kb-convrail__notebtn"
+                      data-testid="conv-note-toggle"
+                      aria-pressed={note !== undefined}
+                      aria-expanded={editing}
+                      aria-label={note !== undefined ? `Edit note on turn ${row.n}` : `Add note to turn ${row.n}`}
+                      title={note !== undefined ? "Edit note (kept in this browser only)" : "Add a note (kept in this browser only)"}
+                      onClick={openEditor}
+                    >
+                      <Icon.Note width={16} height={16} aria-hidden="true" focusable={false} />
+                      {note !== undefined ? "Edit note" : "Add note"}
+                    </button>
+                  ) : null}
+                </>
+              }
+            />
+            <LongPressLabelView label={lp.label} />
+          </div>
+        ) : (
+          <div className="kb-convrail__head">
+            <span className="kb-convrail__n">#{row.n}</span>
+            <span className="kb-convrail__tools">
+              {bookmarks && isTurnId(row.id) ? (
+                <button
+                  type="button"
+                  className="kb-convrail__btn kb-convrail__iconbtn kb-convrail__star"
+                  data-testid="conv-bookmark"
+                  aria-pressed={starred}
+                  aria-label={starred ? `Remove bookmark from turn ${row.n}` : `Bookmark turn ${row.n}`}
+                  title={starred ? "Remove bookmark (kept in this browser only)" : "Bookmark this turn (kept in this browser only)"}
+                  onClick={() => bookmarks.toggle(row.id)}
+                >
+                  <Icon.Star />
+                </button>
+              ) : null}
+              {noteOn ? (
+                <button
+                  type="button"
+                  className="kb-convrail__btn kb-convrail__iconbtn kb-convrail__notebtn"
+                  data-testid="conv-note-toggle"
+                  aria-pressed={note !== undefined}
+                  aria-expanded={editing}
+                  aria-label={note !== undefined ? `Edit note on turn ${row.n}` : `Add note to turn ${row.n}`}
+                  title={note !== undefined ? "Edit note (kept in this browser only)" : "Add a note (kept in this browser only)"}
+                  onClick={openEditor}
+                >
+                  <Icon.Note />
+                </button>
+              ) : null}
+              {href ? (
+                <a
+                  className="kb-convrail__btn"
+                  data-testid="conv-jump"
+                  href={href}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={`Open turn ${row.n} in the session reader`}
+                >
+                  Open turn
+                </a>
+              ) : null}
               <button
                 type="button"
-                className="kb-convrail__btn kb-convrail__iconbtn kb-convrail__notebtn"
-                data-testid="conv-note-toggle"
-                aria-pressed={note !== undefined}
-                aria-expanded={editing}
-                aria-label={note !== undefined ? `Edit note on turn ${row.n}` : `Add note to turn ${row.n}`}
-                title={note !== undefined ? "Edit note (kept in this browser only)" : "Add a note (kept in this browser only)"}
-                onClick={openEditor}
-              >
-                <Icon.Note />
-              </button>
-            ) : null}
-            {href ? (
-              <a
                 className="kb-convrail__btn"
-                data-testid="conv-jump"
-                href={href}
-                target="_blank"
-                rel="noreferrer"
-                aria-label={`Open turn ${row.n} in the session reader`}
+                data-testid="conv-copy"
+                aria-label={`Copy excerpt of turn ${row.n} (prompt and answer as shown)`}
+                onClick={() => void onCopy()}
               >
-                Open turn
-              </a>
-            ) : null}
-            <button
-              type="button"
-              className="kb-convrail__btn"
-              data-testid="conv-copy"
-              aria-label={`Copy excerpt of turn ${row.n} (prompt and answer as shown)`}
-              onClick={() => void onCopy()}
-            >
-              Copy excerpt
-            </button>
-            {copyAnswer && row.answer !== null ? (
-              <button
-                type="button"
-                className="kb-convrail__btn"
-                data-testid="conv-copy-answer"
-                aria-label={`Copy full answer of turn ${row.n}`}
-                aria-disabled={copying}
-                aria-busy={copying}
-                onClick={() => void onCopyAnswer()}
-              >
-                {copying ? "Copying..." : "Copy answer"}
+                Copy excerpt
               </button>
-            ) : null}
-          </span>
-        </div>
+              {copyAnswer && row.answer !== null ? (
+                <button
+                  type="button"
+                  className="kb-convrail__btn"
+                  data-testid="conv-copy-answer"
+                  aria-label={`Copy full answer of turn ${row.n}`}
+                  aria-disabled={copying}
+                  aria-busy={copying}
+                  onClick={() => void onCopyAnswer()}
+                >
+                  {copying ? "Copying..." : "Copy answer"}
+                </button>
+              ) : null}
+            </span>
+          </div>
+        )}
         {answerNote ? (
           <p className="kb-convrail__hint" data-testid="conv-copy-answer-note" role="status">
             {answerNote}
           </p>
         ) : null}
-        <ResendActions row={row} resend={resend} />
-        <p className="kb-convrail__prompt">{row.prompt}</p>
+        {phone ? null : <ResendActions row={row} resend={resend} />}
+        <p className="kb-convrail__prompt">
+          {phone ? <span className="kb-convrail__n">#{row.n} </span> : null}
+          {row.prompt}
+        </p>
         {mine ? null : row.answer === null ? (
           <p className="kb-convrail__answer kb-convrail__answer--none">No answer yet</p>
         ) : (

@@ -377,3 +377,51 @@
 .kb-convrail__tools button[aria-disabled="true"] {
   opacity: 0.7;
 }
+
+/* PHUICONV: the phone's Conversation sheet. Icon-only filter tabs (a 2 px accent underline marks the
+   selected one), icon pager buttons, and a turn card that is ONE row of 44 px verbs plus a one-line
+   caption (about 120 px). Scoped by `data-phone` (set from the phone-panel switch in JS), so the
+   desktop rail is untouched. */
+.kb-convrail__tab {
+  background: transparent;
+  border-color: transparent;
+  border-radius: 0;
+  color: var(--ink-mute);
+}
+.kb-convrail__tab[aria-checked="true"] {
+  color: var(--ink);
+  border-color: transparent;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.kb-convrail__row[data-phone] .kb-convrail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kb-convrail__row[data-phone] .kb-convrail__resend--phone {
+  display: contents;
+}
+.kb-convrail__sendbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+}
+.kb-convrail__more {
+  flex: 1 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+}
+.kb-convrail__morerow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--pad-2);
+}
+.kb-convrail__row[data-phone] .kb-convrail__prompt,
+.kb-convrail__row[data-phone] .kb-convrail__answer {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

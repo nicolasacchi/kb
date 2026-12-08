@@ -1,0 +1,460 @@
+/* PHUICONV - the phone's Conversation view (`data-phone`, set by ConvView from its `phone` prop). Tokens
+ * only. Every rule is scoped to `.kb-convview[data-phone]`, so the desktop view is untouched; the
+ * compact mode (`data-compact`, under CONV_COMPACT_BELOW_PX) keeps its own 32 px bar from convview.css
+ * and these normal-mode sizes are written under :not([data-compact]).
+ *
+ * Normal chrome: toolbar 44 + footer 24 = 68 px, plus a 28 px banner while Claude is working. */
+
+.kb-convview[data-phone] {
+  --kbcv-hit: var(--touch-min);
+  --kbcv-side: var(--pad-2h);
+  --kbcv-footer-h: 24px;
+  --kbcv-banner-h: 28px;
+}
+
+/* ---- toolbar: [back] [4 kind chips] [find] [raw scrollback], one 44 px row ---- */
+.kb-convview[data-phone]:not([data-compact]) .kb-convview__bar {
+  box-sizing: border-box;
+  height: var(--touch-min);
+  padding: 0;
+  gap: 0;
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--kbcv-hair);
+}
+
+.kb-convview[data-phone] .kb-convview__bar {
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--kbcv-hair);
+}
+
+.kb-convview[data-phone] .kb-convview__btn--icon,
+.kb-convview[data-phone] .kb-convview__btn--primary,
+.kb-convview[data-phone] .kb-convview__btn--raw {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--kbcv-dim);
+}
+
+.kb-convview[data-phone] .kb-convview__btn--primary {
+  color: var(--kbcv-accent);
+}
+
+.kb-convview[data-phone]:not([data-compact]) .kb-convview__btn--icon,
+.kb-convview[data-phone]:not([data-compact]) .kb-convview__btn--primary,
+.kb-convview[data-phone]:not([data-compact]) .kb-convview__btn--raw {
+  width: var(--touch-min);
+  height: var(--touch-min);
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+}
+
+.kb-convview[data-phone][data-compact] .kb-convview__btn--icon,
+.kb-convview[data-phone][data-compact] .kb-convview__btn--primary,
+.kb-convview[data-phone][data-compact] .kb-convview__btn--raw {
+  width: 40px;
+  min-width: 40px;
+}
+
+.kb-convview[data-phone] .kb-convview__btn--icon:focus-visible,
+.kb-convview[data-phone] .kb-convview__chip--kind:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.kb-convview[data-phone] .kb-convview__phoneico {
+  flex: 0 0 auto;
+}
+
+/* The accent dot on Back to live: the list is not at its end. */
+.kb-convview[data-phone] .kb-convview__behind {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--kbcv-accent);
+}
+
+.kb-convview[data-phone] .kb-convview__chips {
+  flex: 0 0 auto;
+  gap: 0;
+  min-height: 0;
+  overflow: visible;
+}
+
+.kb-convview[data-phone] .kb-convview__findslot {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+
+/* A kind chip is a 48x44 cell around a 32 px pill: icon over a count that is drawn from `data-count`
+ * (so the control stays icon-only for the long-press label). Pressed = fill plus a 2 px underline. */
+.kb-convview[data-phone] .kb-convview__chip--kind {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  min-width: 48px;
+  height: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: 0;
+  gap: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--kbcv-dim);
+}
+
+.kb-convview[data-phone] .kb-convview__chip--kind::before {
+  content: "";
+  position: absolute;
+  inset: 6px 4px;
+  border-radius: var(--radius-md);
+  background: transparent;
+}
+
+.kb-convview[data-phone] .kb-convview__chip--kind > * {
+  position: relative;
+}
+
+.kb-convview[data-phone] .kb-convview__chip--kind::after {
+  content: none;
+}
+
+.kb-convview[data-phone] .kb-convview__chip--kind[aria-pressed="true"] {
+  color: var(--kbcv-fg);
+  background: transparent;
+}
+
+.kb-convview[data-phone] .kb-convview__chip--kind[aria-pressed="true"]::before {
+  background: color-mix(in srgb, var(--kbcv-accent) 25%, transparent);
+}
+
+.kb-convview[data-phone] .kb-convview__chip--kind[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 10px 0 10px;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--kbcv-accent);
+}
+
+.kb-convview[data-phone] .kb-convview__count {
+  display: block;
+  font-family: var(--font-sans, inherit);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  color: inherit;
+}
+
+.kb-convview[data-phone] .kb-convview__count::after,
+.kb-convview[data-phone] .kb-convview__latest-count::after {
+  content: attr(data-count);
+}
+
+/* Compact: icon and count side by side in a 28 px row. */
+.kb-convview[data-phone][data-compact] .kb-convview__chip--kind {
+  flex-direction: row;
+  gap: 2px;
+  height: 28px;
+  min-height: 0;
+}
+
+.kb-convview[data-phone][data-compact] .kb-convview__chip--kind::before {
+  inset: 2px 2px;
+}
+
+/* ---- find: an icon button; opened, the field covers the toolbar, with its own close button ---- */
+.kb-convview[data-phone] .kb-convfind-slot {
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+
+.kb-convview[data-phone] .kb-convfind-slot[data-open] {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-float);
+  align-items: center;
+  gap: var(--pad-1);
+  padding: 0 0 0 var(--pad-2);
+  background: var(--kbcv-bg);
+}
+
+.kb-convview[data-phone] .kb-convfind-slot .kb-convfind::before {
+  content: none;
+}
+
+.kb-convview[data-phone] .kb-convfind-slot[data-open] .kb-convfind {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kb-convview[data-phone] .kb-convfind-slot[data-open] .kb-convfind__input {
+  flex: 1 1 auto;
+  width: auto;
+  height: 36px;
+  padding: 0 var(--pad-2);
+  border-color: var(--rule-hi);
+  background: var(--bg-card);
+  color: var(--ink);
+  cursor: text;
+  font-size: var(--fs-sm);
+}
+
+/* ---- banner (one 28 px line, no button) and footer (one 24 px line) ---- */
+.kb-convview[data-phone]:not([data-compact]) .kb-convview__banner {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  box-sizing: border-box;
+  height: var(--kbcv-banner-h);
+  padding: 0 var(--kbcv-side);
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--kbcv-hair);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.kb-convview[data-phone]:not([data-compact]) .kb-convview__footer--phone {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+  box-sizing: border-box;
+  height: var(--kbcv-footer-h);
+  padding: 0 var(--kbcv-side);
+  border-top: 0;
+  box-shadow: inset 0 1px 0 var(--kbcv-hair);
+}
+
+.kb-convview[data-phone] .kb-convview__footmark {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+}
+
+.kb-convview[data-phone] .kb-convview__foottext {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- Latest: a floating 44 px button over the bottom centre of the list ---- */
+.kb-convview[data-phone] .kb-convview__latest--float {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--kbcv-footer-h) + var(--pad-2));
+  z-index: var(--z-float);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  padding: 0;
+  gap: 0;
+  transform: translateX(-50%);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--shadow);
+  animation: kb-convview-in 120ms ease-out;
+}
+
+.kb-convview[data-phone] .kb-convview__latest--float::after {
+  content: none;
+}
+
+.kb-convview[data-phone] .kb-convview__latest-count {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  box-sizing: border-box;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--pad-1);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--bg-card);
+  font-family: var(--font-sans, inherit);
+  font-size: var(--fs-xs);
+  line-height: 20px;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-convview[data-phone] .kb-convview__latest--float {
+    animation: none;
+  }
+}
+
+/* ---- the turn list: 12 px sides, no right gutter, a tighter block rhythm ---- */
+.kb-convview[data-phone] .kb-convview__block {
+  padding-bottom: 0.3em;
+  margin-bottom: 0.7em;
+}
+
+.kb-convview[data-phone] .kb-convview__turn {
+  display: block;
+  min-height: 0;
+  padding-right: 0;
+}
+
+.kb-convview[data-phone] .kb-convview__turn--human {
+  padding-right: var(--kbcv-side);
+}
+
+.kb-convview[data-phone] .kb-convview__turn > :not(.kb-convview__turnhead) ~ :not(.kb-convview__turnhead) {
+  margin-top: 0.4em;
+}
+
+/* The copy button: a persistent 44 px hit cell, 20 px glyph, floated top right so the first line wraps
+ * around it; its margin box is only 8 px tall, so later lines use the full width. */
+.kb-convview[data-phone] .kb-convview__turnhead {
+  position: static;
+  float: right;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  margin: -12px -12px -24px 0.5ch;
+  opacity: 1;
+}
+
+.kb-convview[data-phone] .kb-convview__time {
+  display: none;
+}
+
+.kb-convview[data-phone] .kb-convview__copy {
+  width: var(--touch-min);
+  height: var(--touch-min);
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  border: 0;
+  background: transparent;
+  color: var(--kbcv-dim);
+}
+
+/* ---- folds, tool lines, output disclosure ---- */
+.kb-convview[data-phone] .kb-convview__fold--run {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  box-sizing: border-box;
+  width: auto;
+  margin-left: 0;
+  min-height: var(--touch-min);
+  padding: 0 var(--pad-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 1px var(--kbcv-hair);
+  font-size: var(--fs-xs);
+}
+
+.kb-convview[data-phone] .kb-convview__fold--run .kb-convview__fold-text {
+  flex: 1 1 auto;
+}
+
+.kb-convview[data-phone] .kb-cvtool__dot--icon {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  border-radius: 0;
+  background: none;
+  color: var(--kbcv-faint);
+  left: calc(var(--kbcv-gutter) * -1 + 0.5ch - 7px);
+  top: calc(0.75em - 7px);
+}
+
+.kb-convview[data-phone] .kb-cvtool--ok .kb-cvtool__dot--icon {
+  background: none;
+  color: var(--kbcv-ansi-2);
+}
+
+.kb-convview[data-phone] .kb-cvtool--err .kb-cvtool__dot--icon {
+  background: none;
+  color: var(--kbcv-ansi-1);
+}
+
+.kb-convview[data-phone] .kb-convview__disc {
+  gap: var(--pad-2);
+  min-height: var(--touch-min);
+  padding: 0;
+}
+
+.kb-convview[data-phone] .kb-convview__disc::after {
+  content: none;
+}
+
+.kb-convview[data-phone] .kb-convview__disc-badge {
+  padding: 0 var(--pad-1);
+  border-radius: var(--radius-pill);
+  box-shadow: inset 0 0 0 1px var(--kbcv-hair);
+  color: var(--kbcv-dim);
+  font-size: var(--fs-xs);
+}
+
+/* ---- code blocks: no header row; the copy button and the language tag overlay the block ---- */
+.kb-convview[data-phone] .kb-cvmd__codebox {
+  position: relative;
+}
+
+.kb-convview[data-phone] .kb-cvmd__codehead {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+  pointer-events: none;
+}
+
+.kb-convview[data-phone] .kb-cvmd__lang {
+  position: absolute;
+  top: var(--pad-1);
+  left: 0.9ch;
+  color: var(--kbcv-dim);
+}
+
+.kb-convview[data-phone] .kb-cvmd__copywrap {
+  position: absolute;
+  top: 0;
+  right: 0;
+  pointer-events: auto;
+}
+
+.kb-convview[data-phone] .kb-cvmd__copy {
+  width: var(--touch-min);
+  height: var(--touch-min);
+  padding: 0;
+  color: var(--kbcv-dim);
+}
+
+/* "Copied" stays for assistive tech; the glyph turning into a check is the sighted cue. */
+.kb-convview[data-phone] .kb-cvmd__copied {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.kb-convview[data-phone] .kb-cvmd__pre {
+  padding-top: calc(var(--fs-xs) + var(--pad-2));
+}
+
+/* A block that scrolls sideways (the overflow tab stop sets tabindex) fades out at its right edge. */
+.kb-convview[data-phone] .kb-cvmd__pre[tabindex] {
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+}

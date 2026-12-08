@@ -66,6 +66,8 @@ describe("Conversation resend calls onPasted", () => {
   it("once after a successful excerpt paste", async () => {
     const onPasted = vi.fn();
     render(withPasted(<Resend />, onPasted));
+    // PHUICONV: Paste excerpt sits behind More on the phone panel.
+    fireEvent.click(screen.getByTestId("conv-more"));
     fireEvent.click(screen.getByTestId("conv-paste-excerpt"));
     await waitFor(() => expect(h.sendText).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(onPasted).toHaveBeenCalledTimes(1));
@@ -75,6 +77,8 @@ describe("Conversation resend calls onPasted", () => {
     h.sendText.mockResolvedValue({ kind: "declined" });
     const onPasted = vi.fn();
     render(withPasted(<Resend />, onPasted));
+    // PHUICONV: Paste excerpt sits behind More on the phone panel.
+    fireEvent.click(screen.getByTestId("conv-more"));
     fireEvent.click(screen.getByTestId("conv-paste-excerpt"));
     await waitFor(() => expect(h.sendText).toHaveBeenCalled());
     await waitFor(() => expect(screen.getByTestId("conv-paste-excerpt").hasAttribute("disabled")).toBe(false));
@@ -85,6 +89,8 @@ describe("Conversation resend calls onPasted", () => {
     h.sendText.mockRejectedValue(new DriveError(409, null, "pane busy"));
     const onPasted = vi.fn();
     render(withPasted(<Resend />, onPasted));
+    // PHUICONV: Paste excerpt sits behind More on the phone panel.
+    fireEvent.click(screen.getByTestId("conv-more"));
     fireEvent.click(screen.getByTestId("conv-paste-excerpt"));
     await waitFor(() => expect(h.toastErr).toHaveBeenCalledWith("pane busy"));
     expect(onPasted).not.toHaveBeenCalled();
@@ -98,6 +104,8 @@ describe("Conversation resend calls onPasted", () => {
       return <ResendActions row={empty} resend={resend} />;
     }
     render(withPasted(<EmptyResend />, onPasted));
+    // PHUICONV: Paste excerpt sits behind More on the phone panel.
+    fireEvent.click(screen.getByTestId("conv-more"));
     fireEvent.click(screen.getByTestId("conv-paste-excerpt"));
     await waitFor(() => expect(h.toastInfo).toHaveBeenCalledWith("Nothing to send"));
     expect(h.sendText).not.toHaveBeenCalled();
@@ -115,6 +123,8 @@ describe("Conversation resend calls onPasted", () => {
 
   it("works without a callback (desktop context)", async () => {
     render(withPasted(<Resend />, undefined));
+    // PHUICONV: Paste excerpt sits behind More on the phone panel.
+    fireEvent.click(screen.getByTestId("conv-more"));
     fireEvent.click(screen.getByTestId("conv-paste-excerpt"));
     await waitFor(() => expect(h.sendText).toHaveBeenCalledTimes(1));
     expect(h.toastErr).not.toHaveBeenCalled();

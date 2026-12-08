@@ -9,6 +9,8 @@
 // logged or put in a URL.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { Icon } from "@kb/ui/icons";
+import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
 import type { ConvMatch } from "../../api/generated/ConvMatch";
 import { useConvFind, FIND_MIN_CHARS, normalizeFindQuery } from "../../hooks/useConvFind";
 import { useConvTurns } from "../../hooks/useConvTurns";
@@ -23,6 +25,11 @@ export interface ConvViewFindProps {
   onHighlight(h: ConvHighlight): void;
   /** Scroll a turn into view; false when it is not loaded yet. */
   jumpTo(turnId: string): boolean;
+  /**
+   * PHUICONV: the phone's find is a real icon button that opens the same field over the toolbar, with a
+   * close button; absent = the desktop slot, unchanged.
+   */
+  phone?: boolean;
 }
 
 const SCAN_DEBOUNCE_MS = 250;
@@ -420,6 +427,66 @@ export function ConvViewFind(props: ConvViewFindProps): ReactElement {
     view.addEventListener("keydown", onKey);
     return () => view.removeEventListener("keydown", onKey);
   }, []);
+
+  const lp = useLongPressLabel();
+  if (props.phone) {
+    return (
+      <div className="kb-convfind-slot" ref={wrapRef} data-find-phone="" {...(engaged ? { "data-open": "" } : {})}>
+        {engaged ? (
+          <>
+            <FindBody {...props} />
+            <button
+              type="button"
+              className="kb-convview__btn kb-convview__btn--icon"
+              data-testid="convview-find-close"
+              aria-label="Close find"
+              title="Close find"
+              onMouseDown={keepFocus}
+              onClick={() => {
+                focusTerminal(wrapRef.current);
+                setEngaged(false);
+              }}
+              {...lp.bind}
+            >
+              <Icon.X width={20} height={20} aria-hidden="true" focusable={false} />
+            </button>
+          </>
+        ) : (
+          <>
+            {/* The bare field stays in the tree, out of sight and out of the accessibility tree, so the
+                view's input contract (one find input, same ids) does not depend on the button. */}
+            <div className="kb-convfind" style={{ display: "none" }}>
+              <input
+                type="text"
+                className="kb-convfind__input"
+                data-testid="convview-find-input"
+                aria-label="Find in conversation"
+                placeholder="Find (/)"
+                autoComplete="off"
+                spellCheck={false}
+                value=""
+                readOnly
+                tabIndex={-1}
+              />
+            </div>
+            <button
+              type="button"
+              className="kb-convview__btn kb-convview__btn--icon"
+              data-testid="convview-find-open"
+              aria-label="Find in conversation"
+              title="Find in conversation"
+              onMouseDown={keepFocus}
+              onClick={() => setEngaged(true)}
+              {...lp.bind}
+            >
+              <Icon.Search width={20} height={20} aria-hidden="true" focusable={false} />
+            </button>
+          </>
+        )}
+        <LongPressLabelView label={lp.label} />
+      </div>
+    );
+  }
 
   return (
     <div className="kb-convfind-slot" ref={wrapRef}>

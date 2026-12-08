@@ -6,6 +6,8 @@
 
 import { useEffect, useRef, type KeyboardEvent, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
+import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
+import { usePhonePanel } from "../../hooks/useIsMobile";
 import { RESET_MESSAGE } from "./convPages";
 import { loadedCaption, type ConvFilter } from "./conversationRows";
 import type { ConvPaging } from "./useConvPaging";
@@ -15,6 +17,14 @@ const FILTER_LABEL: Record<ConvFilter, string> = {
   questions: "Questions",
   answers: "Answers",
   bookmarks: "Bookmarks",
+};
+
+/** PHUICONV: the phone's filters are icon-only radios (the name is the aria-label and the long-press label). */
+const FILTER_ICON: Record<ConvFilter, "List" | "Comment" | "Spark" | "Star"> = {
+  all: "List",
+  questions: "Comment",
+  answers: "Spark",
+  bookmarks: "Star",
 };
 
 /** Row 1: the radio filters (Bookmarks only when offered), Mine only, the search toggle. */
@@ -41,10 +51,34 @@ export function ConvFilterRow({
   searchOpen: boolean;
   onSearchToggle: () => void;
 }): ReactElement {
+  const phone = usePhonePanel();
+  const lp = useLongPressLabel();
   return (
     <div className="kb-convrail__row1">
       <div className="kb-convrail__filters" role="radiogroup" aria-label="Filter turns">
-        {filters.map((f) => (
+        {phone
+          ? filters.map((f) => {
+              const FilterIcon = Icon[FILTER_ICON[f]];
+              const label = f === "bookmarks" ? `Bookmarks (${bookmarkCount})` : FILTER_LABEL[f];
+              return (
+                <button
+                  key={f}
+                  type="button"
+                  role="radio"
+                  aria-checked={filter === f}
+                  className="kb-convrail__filter kb-convrail__iconbtn kb-convrail__tab"
+                  data-testid={`conv-filter-${f}`}
+                  aria-label={label}
+                  title={f === "bookmarks" ? `${noted ? "Bookmarked or noted turns" : "Bookmarked turns"} (${bookmarkCount})` : label}
+                  onClick={() => onFilter(f)}
+                  {...lp.bind}
+                >
+                  <FilterIcon width={18} height={18} aria-hidden="true" focusable={false} />
+                  {f === "bookmarks" && bookmarkCount > 0 ? <span className="kb-convrail__bmcount">{bookmarkCount}</span> : null}
+                </button>
+              );
+            })
+          : filters.map((f) => (
           <button
             key={f}
             type="button"
@@ -86,9 +120,11 @@ export function ConvFilterRow({
         aria-label="Search turns"
         title="Search turns"
         onClick={onSearchToggle}
+        {...(phone ? lp.bind : {})}
       >
         <Icon.Search />
       </button>
+      {phone ? <LongPressLabelView label={lp.label} /> : null}
     </div>
   );
 }
@@ -114,6 +150,8 @@ export function ConvMetaRow({
 }): ReactElement {
   const busy = paging.busy !== null;
   const loaded = loadedCaption(paging.loaded, paging.total);
+  const phone = usePhonePanel();
+  const lp = useLongPressLabel();
   return (
     <div className="kb-convrail__row2" data-testid="conv-pager">
       <p className="kb-convrail__meta-line" title={`${loaded} · ${fresh}`}>
@@ -165,36 +203,40 @@ export function ConvMetaRow({
         )}
         <button
           type="button"
-          className="kb-convrail__btn"
+          className={phone ? "kb-convrail__btn kb-convrail__iconbtn" : "kb-convrail__btn"}
           data-testid="conv-jump-first"
-          aria-label="Jump to first"
+          aria-label={phone ? "First turn" : "Jump to first"}
           title="Jump to first turn"
           disabled={busy}
           onClick={onFirst}
+          {...(phone ? lp.bind : {})}
         >
-          First
+          {phone ? <Icon.ArrowUp width={18} height={18} aria-hidden="true" focusable={false} /> : "First"}
         </button>
         <button
           type="button"
-          className="kb-convrail__btn"
+          className={phone ? "kb-convrail__btn kb-convrail__iconbtn" : "kb-convrail__btn"}
           data-testid="conv-jump-latest"
-          aria-label="Jump to latest"
+          aria-label={phone ? "Latest turn" : "Jump to latest"}
           title="Jump to latest turn"
           onClick={onLatest}
+          {...(phone ? lp.bind : {})}
         >
-          Latest
+          {phone ? <Icon.ArrowDown width={18} height={18} aria-hidden="true" focusable={false} /> : "Latest"}
         </button>
         <button
           type="button"
           className="kb-convrail__btn kb-convrail__iconbtn"
           data-testid="conv-hint-toggle"
           aria-expanded={hintOpen}
-          aria-label="About live capture"
+          aria-label={phone ? "Details" : "About live capture"}
           title="About live capture"
           onClick={onHintToggle}
+          {...(phone ? lp.bind : {})}
         >
-          i
+          {phone ? <Icon.Info width={18} height={18} aria-hidden="true" focusable={false} /> : "i"}
         </button>
+        {phone ? <LongPressLabelView label={lp.label} /> : null}
       </div>
     </div>
   );

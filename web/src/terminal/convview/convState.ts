@@ -55,6 +55,13 @@ export function footerKind(row: LiveLike | undefined, captureGen: string | undef
 
 export const BLOCKED_FOOTER = "Claude is waiting for you in the terminal";
 export const WORKING_BANNER = "The current answer is only in the terminal.";
+/** The phone's banner: one short line beside the working mark, no button. */
+export const WORKING_BANNER_PHONE = "Answer in progress";
+
+/** The phone's chip and Latest counts cap at "99+" so a control never outgrows its cell. */
+export function chipCount(n: number): string {
+  return n > 99 ? "99+" : String(n);
+}
 
 /** The raw result as mounted in the bounded `<pre>`. */
 export function cappedRaw(raw: string): { text: string; truncated: boolean } {

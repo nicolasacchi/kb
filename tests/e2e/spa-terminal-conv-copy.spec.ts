@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
@@ -150,9 +150,18 @@ async function scenario(page: Page, phone: boolean): Promise<void> {
   expect(mock.urls.filter((u) => u.startsWith("turns="))).toEqual([]);
   expect(mock.urls).toEqual([]);
 
+  // PHUICONV: on the phone, Copy answer sits behind the row's More button.
+  const answerBtn = async (row: Locator): Promise<Locator> => {
+    if (phone) {
+      const more = row.locator('[data-testid="conv-more"]');
+      if ((await more.getAttribute("aria-expanded")) !== "true") await more.click();
+    }
+    return row.locator('[data-testid="conv-copy-answer"]');
+  };
   // A middle row: its end comes from the next anchor (ordinal 9 -> span 6..8).
   const mid = page.locator(ROW).nth(1);
   if (phone) {
+    await answerBtn(mid);
     // Thumb-reachable: every tool button sits inside its card and the viewport, >= 44 px tall.
     const card = await mid.locator(".kb-convrail__card").boundingBox();
     const vp = page.viewportSize();
@@ -165,7 +174,7 @@ async function scenario(page: Page, phone: boolean): Promise<void> {
       expect(b!.x + b!.width).toBeLessThanOrEqual(vp!.width);
     }
   }
-  await mid.locator('[data-testid="conv-copy-answer"]').click();
+  await (await answerBtn(mid)).click();
   await expect.poll(() => clip(page)).toBe(FULL);
   expect(mock.urls).toEqual(["conv_from=6&conv_limit=2", "turns=6..8"]);
 
@@ -175,7 +184,7 @@ async function scenario(page: Page, phone: boolean): Promise<void> {
 
   // The last row asks an open-ended range.
   mock.urls.length = 0;
-  await page.locator(ROW).nth(COUNT - 1).locator('[data-testid="conv-copy-answer"]').click();
+  await (await answerBtn(page.locator(ROW).nth(COUNT - 1))).click();
   await expect.poll(() => mock.urls.length).toBe(2);
   expect(mock.urls[0]).toBe("conv_from=15&conv_limit=2");
   expect(mock.urls[1]).toBe("turns=15..4294967295");
@@ -185,7 +194,7 @@ async function scenario(page: Page, phone: boolean): Promise<void> {
   await page.locator(ROW).nth(COUNT - 1).locator('[data-testid="conv-copy"]').click();
   const before = await clip(page);
   mock.gone.on = true;
-  await mid.locator('[data-testid="conv-copy-answer"]').click();
+  await (await answerBtn(mid)).click();
   await expect(mid.locator('[data-testid="conv-copy-answer-note"]')).toHaveText(NOT_CAPTURED);
   expect(await clip(page)).toBe(before);
 }

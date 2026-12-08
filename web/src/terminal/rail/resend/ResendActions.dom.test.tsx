@@ -301,7 +301,11 @@ describe("phone", () => {
     h.phone.on = true;
     const blur = vi.spyOn(HTMLElement.prototype, "blur");
     render(<Harness rows={[row()]} />);
-    for (const id of ["conv-paste-prompt", "conv-paste-excerpt", "conv-save-queue"]) {
+    // PHUICONV: Paste excerpt and Save to queue sit behind More on the phone.
+    expect(screen.queryByTestId("conv-paste-excerpt")).toBeNull();
+    expect(screen.queryByTestId("conv-save-queue")).toBeNull();
+    fireEvent.click(screen.getByTestId("conv-more"));
+    for (const id of ["conv-paste-prompt", "conv-more", "conv-paste-excerpt", "conv-save-queue"]) {
       const b = screen.getByTestId(id);
       expect(b.getAttribute("tabindex")).toBe("-1");
       expect(b.getAttribute("type")).toBe("button");

@@ -5,6 +5,7 @@ import type { Turn } from "../../api/generated/Turn";
 import {
   answerText,
   cappedRaw,
+  chipCount,
   footerKind,
   isStaleCapture,
   promptText,
@@ -124,5 +125,14 @@ describe("CVMIN footerKind honours the derived state", () => {
   });
   it("blocked still wins over a stalled state", () => {
     expect(footerKind({ ...agent("stalled"), blocked: true }, GEN)).toBe("blocked");
+  });
+});
+
+describe("chipCount", () => {
+  it("shows a count up to 99 and caps larger ones at 99+", () => {
+    expect(chipCount(0)).toBe("0");
+    expect(chipCount(99)).toBe("99");
+    expect(chipCount(100)).toBe("99+");
+    expect(chipCount(1234)).toBe("99+");
   });
 });
