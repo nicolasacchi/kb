@@ -17,7 +17,7 @@ import { ARTIFACT } from "./fixtures/phone2-fixtures";
 // links, meta, templates, svg and canvas contents, and anything inside an iframe (its body is never read).
 // A run of identical sibling subtrees collapses to one (a list of 12 cards and a list of 40 hash alike),
 // so the hash does not depend on how much data earlier specs left in the corpus.
-// Also dropped, because they follow scroll or reading state, not the page's structure: the class tokens
+// Also dropped: the event rows of Settings > Live (`tr` with a `.live__time` cell). And, because they follow scroll or reading state, not the page's structure: the class tokens
 // `is-on` and `kb-toc-spy__item--skim`. Browser storage is cleared before every load, and the read waits
 // until two reads 400 ms apart agree. Every run prints the normalised markup as `PHUI2-DOM-NORM-LINE`
 // lines, so two runs can be diffed from their logs to see WHY a hash moved.
@@ -123,6 +123,8 @@ async function normalised(page: Page): Promise<string> {
     const KEEP_VALUE = new Set(["class", "role", "id", "data-testid", "data-kb-act"]);
     const clean = (name: string, v: string): string =>
       name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.split(/\s+/).filter((t) => t && t !== "is-on" && t !== "kb-toc-spy__item--skim").join(" ") : v;
+    // The Live tab's event rows follow whatever the daemon logged lately: leave them out.
+    const skipEl = (e: Element) => SKIP.has(e.tagName.toLowerCase()) || (e.tagName === "TR" && e.querySelector(":scope > .live__time") !== null);
     const walk = (el: Element): string => {
       const tag = el.tagName.toLowerCase();
       const attrs: string[] = [];
@@ -134,7 +136,7 @@ async function normalised(page: Page): Promise<string> {
       if (OPAQUE.has(tag)) return `${open}</${tag}>`;
       const kids: string[] = [];
       for (const c of el.children) {
-        if (SKIP.has(c.tagName.toLowerCase())) continue;
+        if (skipEl(c)) continue;
         const s = walk(c);
         if (kids.length === 0 || kids[kids.length - 1] !== s) kids.push(s);
       }
