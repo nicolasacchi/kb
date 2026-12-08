@@ -11,6 +11,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type Ref,
@@ -38,6 +39,8 @@ export interface MenuTriggerCtx {
   open: boolean;
   toggle: () => void;
   ref: Ref<HTMLButtonElement>;
+  /** The id the surface's `aria-labelledby` points at: set it as the `id` of the trigger element. */
+  triggerId: string;
   /** `aria-haspopup`, `aria-expanded`, `aria-controls`: spread them on the trigger. */
   aria: { "aria-haspopup": "menu" | "listbox"; "aria-expanded": boolean; "aria-controls": string | undefined };
 }
@@ -57,6 +60,8 @@ export interface MenuProps {
   /** Opt-in type-ahead. Off by default and never enabled in web-code. */
   typeahead?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Accessible name of the surface when the trigger is a render prop that does not use `triggerId`. */
+  surfaceLabel?: string;
 }
 
 /** What a Menu does with a keydown. Pure. True means the Menu consumes the key (stops propagation). */
@@ -82,13 +87,15 @@ export function menuHandlesKey(
 
 const isEntry = (i: MenuItem): i is MenuEntry => "id" in i;
 
-export function Menu({ trigger, items, variant = "menu", className, fixed, align = "start", typeahead, onOpenChange }: MenuProps) {
+export function Menu({ trigger, items, variant = "menu", className, fixed, align = "start", typeahead, onOpenChange, surfaceLabel }: MenuProps) {
   const [open, setOpenState] = useState(false);
   const [pos, setPos] = useState<{ top: number; left?: number; right?: number } | null>(null);
   const wrap = useRef<HTMLSpanElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const trig = useRef<HTMLButtonElement>(null);
   const surfaceId = useId();
+  const autoTriggerId = useId();
+  const triggerId = (typeof trigger === "function" ? undefined : trigger.id) ?? autoTriggerId;
   const itemRole = variant === "listbox" ? "option" : "menuitem";
 
   const setOpen = useCallback(
@@ -132,6 +139,14 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
     document.addEventListener("pointerdown", away, true);
     return () => document.removeEventListener("pointerdown", away, true);
   }, [open, close]);
+
+  // Focus leaving the wrapper for an element outside it closes the menu without pulling focus back. A null
+  // relatedTarget (window blur, a click on something unfocusable) stays open: the outside pointerdown handles
+  // the click case.
+  const onFocusOut = (e: ReactFocusEvent) => {
+    const to = e.relatedTarget;
+    if (open && to instanceof Node && wrap.current && !wrap.current.contains(to)) close(false);
+  };
 
   const onKeyDown = (e: ReactKeyboardEvent) => {
     const list = enabled();
@@ -182,17 +197,18 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
   };
 
   return (
-    <span className="kb-menu" ref={wrap} onKeyDown={onKeyDown}>
+    <span className="kb-menu" ref={wrap} onKeyDown={onKeyDown} onBlur={onFocusOut}>
       {typeof trigger === "function" ? (
-        trigger({ open, toggle, ref: trig, aria })
+        trigger({ open, toggle, ref: trig, aria, triggerId })
       ) : (
-        <IconBtn ref={trig} {...trigger} {...aria} onClick={toggle} />
+        <IconBtn ref={trig} {...trigger} id={triggerId} {...aria} onClick={toggle} />
       )}
       {open ? (
         <div
           ref={surface}
           id={surfaceId}
           role={variant === "listbox" ? "listbox" : "menu"}
+          {...(surfaceLabel ? { "aria-label": surfaceLabel } : { "aria-labelledby": triggerId })}
           className={`kb-menu__surface${fixed ? " kb-menu__surface--fixed" : ""}${align === "end" ? " kb-menu__surface--end" : ""}${className ? ` ${className}` : ""}`}
           style={fixed && pos ? pos : undefined}
         >
@@ -214,6 +230,7 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
                   data-kb-menu-item=""
                   className={`kb-menu__item${it.tone === "danger" ? " kb-menu__item--danger" : ""}${it.className ? ` ${it.className}` : ""}`}
                   disabled={it.disabled}
+                  aria-describedby={it.disabled && it.reason ? `${surfaceId}-${it.id}-reason` : undefined}
                   {...it.attrs}
                   onClick={() => {
                     close(true);
@@ -224,7 +241,7 @@ export function Menu({ trigger, items, variant = "menu", className, fixed, align
                   <span className="kb-menu__label">{it.label}</span>
                   {it.keys ? <Keycap text={it.keys} /> : null}
                 </button>
-                {it.disabled && it.reason ? <span className="kb-menu__reason">{it.reason}</span> : null}
+                {it.disabled && it.reason ? <span id={`${surfaceId}-${it.id}-reason`} className="kb-menu__reason">{it.reason}</span> : null}
               </div>
             );
           })}

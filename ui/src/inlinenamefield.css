@@ -1,0 +1,46 @@
+/* DK-U0b - an inline name field: input, confirm button, error line. */
+.kb-namefield {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kb-namefield__input {
+  height: var(--ctl-h);
+  min-width: 0;
+  padding: 0 var(--pad-2);
+  color: var(--ink);
+  background: var(--bg-card);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+.kb-namefield__input[aria-invalid="true"] {
+  border-color: var(--red);
+}
+.kb-namefield__input:focus-visible,
+.kb-namefield__go:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-namefield__go {
+  height: var(--ctl-h);
+  padding: 0 var(--pad-3);
+  color: var(--ink);
+  background: var(--bg-card-hi);
+  border: 0;
+  border-radius: var(--radius-md);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.kb-namefield__go:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.kb-namefield__error {
+  flex-basis: 100%;
+  color: var(--red);
+  font-size: var(--fs-xs);
+}

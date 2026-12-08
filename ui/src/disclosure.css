@@ -1,0 +1,55 @@
+/* DK-U0b - a disclosure: heading button, rotating chevron, count pill, body. */
+.kb-disclosure__head {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+  width: 100%;
+  min-height: var(--ctl-h);
+  padding: 0 var(--pad-1);
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.kb-disclosure__head:hover {
+  background: var(--bg-card-hi);
+}
+.kb-disclosure__head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-disclosure__chev {
+  display: inline-flex;
+  color: var(--ink-mute);
+  transition: transform 120ms ease;
+}
+.kb-disclosure__head[aria-expanded="true"] .kb-disclosure__chev {
+  transform: rotate(90deg);
+}
+.kb-disclosure__title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kb-disclosure__count {
+  min-width: 1.6em;
+  padding: 0 var(--pad-1);
+  color: var(--ink-mute);
+  background: var(--bg-card-hi);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  text-align: center;
+}
+.kb-disclosure__body[hidden] {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kb-disclosure__chev {
+    transition: none;
+  }
+}

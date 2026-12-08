@@ -1,0 +1,46 @@
+/* DK-U0b - the page header. Title size: hero by default, title when data-size="title". */
+.kb-pagehead {
+  margin-bottom: var(--pad-4);
+}
+.kb-pagehead__row {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-3);
+  flex-wrap: wrap;
+}
+.kb-pagehead__titlewrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kb-pagehead__kicker {
+  margin: 0 0 var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.kb-pagehead__title {
+  margin: 0;
+  font-size: var(--fs-hero);
+  line-height: var(--lh-tight);
+}
+.kb-pagehead[data-size="title"] .kb-pagehead__title {
+  font-size: var(--fs-title);
+}
+.kb-pagehead__meta {
+  margin-top: var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-pagehead__actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kb-pagehead__lede {
+  margin: var(--pad-2) 0 0;
+  max-width: 70ch;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
