@@ -8,7 +8,7 @@ import { MoreSheet, type MoreRow, type MoreSheetProps } from "./MoreSheet";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const fs = (globalThis as any).process.getBuiltinModule("node:fs") as {
-  readFileSync(url: URL, enc: "utf8"): string;
+  readFileSync(path: string, enc: "utf8"): string;
 };
 
 let root: Root | null = null;
@@ -33,6 +33,9 @@ afterEach(() => {
 const q = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 const click = (el: Element) => act(() => void (el as HTMLElement).click());
 const ico = createElement("svg", { "data-ico": "" });
+
+// jsdom replaces the global URL with one fs rejects, so build a plain path from the module's file: URL string.
+const cssPath = (rel: string): string => decodeURIComponent(import.meta.url.replace(/^file:\/\//, "").replace(/[^/]*$/, "")) + rel.slice(2);
 
 describe("MoreSheet", () => {
   it("is a slim, title-hidden dialog named by its title, content-sized", () => {
@@ -170,13 +173,48 @@ describe("MoreSheet", () => {
     input.remove();
   });
 
+  it("an href row closes the sheet when followed, for the default anchor and for renderLink's onNavigate", () => {
+    const onSelect = vi.fn();
+    const p = mount([{ label: "Go", href: "#x", onSelect, testId: "lnk" }]);
+    const a = q<HTMLAnchorElement>("a.kb-more__row");
+    a.addEventListener("click", (e) => e.preventDefault());
+    click(a);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+    act(() => root!.unmount());
+    host!.remove();
+    const p2 = mount([{ label: "Go2", href: "/y" }], {
+      renderLink: (href, children, className, onNavigate) =>
+        createElement("button", { type: "button", "data-href": href, className, onClick: onNavigate }, children),
+    });
+    click(q("[data-href='/y']"));
+    expect(p2.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape closes exactly once when ignoreEscape is absent, and when it returns false", () => {
+    const p = mount([{ label: "x", onSelect: () => {} }]);
+    act(() => {
+      q("[data-kb-sheet]").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+    act(() => root!.unmount());
+    host!.remove();
+    const ignoreEscape = vi.fn(() => false);
+    const p2 = mount([{ label: "x", onSelect: () => {} }], { ignoreEscape });
+    act(() => {
+      q("[data-kb-sheet]").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(ignoreEscape).toHaveBeenCalled();
+    expect(p2.onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("renders nothing when closed", () => {
     mount([{ label: "x" }], { open: false });
     expect(document.querySelector("[data-kb-sheet]")).toBeNull();
   });
 
   it("CSS: rows are 48 px high, cells use --touch-min, and no font size is a literal", () => {
-    const css = fs.readFileSync(new URL("./moresheet.css", import.meta.url), "utf8");
+    const css = fs.readFileSync(cssPath("./moresheet.css"), "utf8");
     expect(css).toContain("--kb-more-row-h: 48px;");
     expect(css).toMatch(/\.kb-more__row \{[^}]*min-height: var\(--kb-more-row-h\);/);
     expect(css).toMatch(/\.kb-more__cell \{[^}]*min-width: var\(--touch-min\);[^}]*min-height: var\(--touch-min\);/);

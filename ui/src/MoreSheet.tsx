@@ -82,8 +82,8 @@ export type MoreSheetProps = {
   /** The dialog's accessible name (not painted). */
   title: string;
   rows: MoreRow[];
-  /** Draw an `href` row through the app's router link. Default: a plain anchor. */
-  renderLink?: (href: string, children: ReactNode, className: string) => ReactNode;
+  /** Draw an `href` row through the app's router link; call `onNavigate` from its click so the sheet closes. Default: a plain anchor that does. */
+  renderLink?: (href: string, children: ReactNode, className: string, onNavigate: () => void) => ReactNode;
   /** Forwarded to `Sheet`: keep focus on a caller's input (`"none"`) or move it to a ref. */
   initialFocus?: SheetProps["initialFocus"];
   /** Forwarded to `Sheet`: keys a focused child input already handles. */
@@ -124,6 +124,8 @@ function RowView({
   close: () => void;
   renderLink: NonNullable<MoreSheetProps["renderLink"]>;
 }) {
+  // An `href` row closes the sheet when followed (and runs `onSelect` first), unless `keepOpen`: a router link in a
+  // persistent host would otherwise leave the modal open over the new route.
   if ("kind" in row && row.kind === "heading") return <div className="kb-more__heading">{row.label}</div>;
   if ("kind" in row && row.kind === "custom") return <div className="kb-more__custom">{row.node}</div>;
   if ("kind" in row && row.kind === "switch") {
@@ -201,6 +203,10 @@ function RowView({
           a.href,
           <Body row={a} />,
           cls(a),
+          () => {
+            a.onSelect?.();
+            if (!a.keepOpen) close();
+          },
         )}
       </>
     );
@@ -222,8 +228,8 @@ function RowView({
   );
 }
 
-const defaultLink = (href: string, children: ReactNode, className: string): ReactNode => (
-  <a href={href} className={className}>
+const defaultLink = (href: string, children: ReactNode, className: string, onNavigate: () => void): ReactNode => (
+  <a href={href} className={className} onClick={onNavigate}>
     {children}
   </a>
 );

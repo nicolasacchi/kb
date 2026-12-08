@@ -86,4 +86,18 @@ describe("ui useKeyboardOpen (PH2-0A)", () => {
     resize(700);
     expect(host.querySelector("#kb")!.textContent).toBe("closed");
   });
+
+  it("a fine-pointer window dragged shorter at the same width never reports open", () => {
+    Object.defineProperty(window, "matchMedia", { value: () => ({ matches: false }), configurable: true });
+    try {
+      input.focus();
+      expect(keyboardOpen()).toBe(false);
+      vv.height = 700 - KB_MIN_DELTA_PX - 40;
+      expect(keyboardOpen()).toBe(false);
+      Object.defineProperty(window, "matchMedia", { value: () => ({ matches: true }), configurable: true });
+      expect(keyboardOpen()).toBe(true);
+    } finally {
+      Reflect.deleteProperty(window, "matchMedia");
+    }
+  });
 });

@@ -71,6 +71,21 @@ export const VERB_TEXT: Record<IconVerb, { name: string; what: string }> = {
   finding: { name: "Finding", what: "A finding." },
   changesRequested: { name: "Changes requested", what: "Changes were requested." },
   comments: { name: "Comments", what: "Open the comments." },
+  search: { name: "Search", what: "Search." },
+  copy: { name: "Copy", what: "Copy to the clipboard." },
+  expand: { name: "Expand", what: "Expand or open full size." },
+  collapse: { name: "Collapse", what: "Collapse or shrink." },
+  attach: { name: "Attach", what: "Attach a file." },
+  play: { name: "Play", what: "Play or replay." },
+  openInReader: { name: "Open in reader", what: "Open in the reader." },
+  info: { name: "Info", what: "Show details." },
+  inbox: { name: "Inbox", what: "Open the inbox." },
+  group: { name: "Group", what: "A folder or group." },
+  file: { name: "File", what: "A file." },
+  hot: { name: "Hot", what: "Marks a hot or busy item." },
+  menu: { name: "Menu", what: "Open the menu." },
+  disclose: { name: "Disclose", what: "Go in, or show more." },
+  discloseDown: { name: "Disclose down", what: "Open a disclosure." },
 };
 
 /** One entry per icon, in registry order. An icon shared by several verbs lists their names together. */

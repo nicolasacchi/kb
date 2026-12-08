@@ -71,6 +71,22 @@ export const ICON_VERBS = {
   finding: "Warn",
   changesRequested: "Warn",
   comments: "Comment",
+  // Section-4 verbs (PH2-0A fix round): every verb the spec names has one icon here, so no unit picks its own.
+  search: "Search",
+  copy: "Copy",
+  expand: "Expand",
+  collapse: "Collapse",
+  attach: "Paperclip",
+  play: "Play",
+  openInReader: "OpenInReader",
+  info: "Info",
+  inbox: "Inbox",
+  group: "Folder",
+  file: "File",
+  hot: "Flame",
+  menu: "List",
+  disclose: "Chevron",
+  discloseDown: "ChevDown",
 } as const satisfies Record<string, IconName>;
 
 export type IconVerb = keyof typeof ICON_VERBS;

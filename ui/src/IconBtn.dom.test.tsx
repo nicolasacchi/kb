@@ -6,12 +6,16 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IconBtn } from "./IconBtn";
+import { resetLongPressHintForTests } from "./useLongPressLabel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
-beforeEach(() => vi.useFakeTimers());
+beforeEach(() => {
+  vi.useFakeTimers();
+  resetLongPressHintForTests();
+});
 afterEach(() => {
   act(() => root?.unmount());
   host?.remove();
@@ -55,6 +59,17 @@ describe("ui IconBtn", () => {
     const b = el.querySelector("button")!;
     expect(b.getAttribute("title")).toBe("Sort (s)");
     expect(b.getAttribute("aria-label")).toBe("Sort");
+  });
+
+  it("onHint fires exactly once, on the first long press only", () => {
+    const onHint = vi.fn();
+    const el = mount(<IconBtn label="Hide panel" icon={<svg />} onHint={onHint} />);
+    const b = el.querySelector("button")!;
+    hold(b);
+    expect(onHint).toHaveBeenCalledTimes(1);
+    touch(b, "pointerup");
+    hold(b);
+    expect(onHint).toHaveBeenCalledTimes(1);
   });
 
   it("a long press shows the label portalled to body, outside a clipping ancestor", () => {

@@ -7,6 +7,9 @@
 // (zoom also shrinks the visual viewport). NEVER a raw `visualViewport.height < N` test: that fires on a small
 // window or a landscape phone with no keyboard at all. The baseline covers browsers that shrink the layout
 // viewport too (innerHeight falls with the keyboard).
+// A fine-pointer device (a desktop or tablet window being dragged shorter at the same width, which shrinks the
+// visual viewport exactly like a keyboard) never reports open: the signal is gated on `(pointer: coarse)` when
+// `matchMedia` exists. This is a heuristic, not a guarantee, on a coarse-pointer device with a hardware keyboard.
 // UNVERIFIED on hardware: the real Android numbers; tests model the keyboard with a mocked visualViewport.
 
 import { useEffect, useState } from "react";
@@ -46,6 +49,7 @@ export function keyboardOpen(w: Window = window): boolean {
   if (!vv) return false;
   sampleKeyboardBaseline(w);
   if (vv.scale > MAX_SCALE) return false;
+  if (typeof w.matchMedia === "function" && !w.matchMedia("(pointer: coarse)").matches) return false;
   const base = baseline.get(widthKey(w)) ?? 0;
   return base - vv.height >= KB_MIN_DELTA_PX && editableFocused(w);
 }

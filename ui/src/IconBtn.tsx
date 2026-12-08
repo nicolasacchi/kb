@@ -14,6 +14,9 @@ export interface IconBtnProps extends Omit<ButtonHTMLAttributes<HTMLButtonElemen
   /** Override the native `title` (the fine-pointer tooltip). Default: the label. A caller whose title also
    *  carries a shortcut or a reason passes it here; `aria-label` stays the label. */
   titleText?: string;
+  /** Called once per browser, the first time a long press shows a label (`takeLongPressHint`). `ui/` has no toast:
+   *  the app that wants the hint wires its own surface here. */
+  onHint?: () => void;
 }
 
 /** Where the long-press label is drawn: the fullscreen element when one is active (the top layer hides <body>), else <body>. */
@@ -23,10 +26,10 @@ function labelHost(): HTMLElement {
 }
 
 export const IconBtn = forwardRef<HTMLButtonElement, IconBtnProps>(function IconBtn(
-  { label, icon, testId, titleText, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onContextMenu, ...rest },
+  { label, icon, testId, titleText, onHint, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onContextMenu, ...rest },
   ref,
 ) {
-  const { bind, label: shown } = useLongPressLabel();
+  const { bind, label: shown } = useLongPressLabel({ onHint });
   return (
     <>
       <button

@@ -5,6 +5,9 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { Spine } from "./Spine";
 
+// jsdom replaces the global URL with one fs rejects, so build a plain path from the module's file: URL string.
+const cssPath = (rel: string): string => decodeURIComponent(import.meta.url.replace(/^file:\/\//, "").replace(/[^/]*$/, "")) + rel.slice(2);
+
 describe("Spine menu button (jsdom)", () => {
   it("calls onMenu exactly once per click", () => {
     const onMenu = vi.fn();
@@ -44,12 +47,12 @@ describe("Spine default markup is frozen (PH2-0A)", () => {
 // Node's fs via getBuiltinModule so `tsc -b` needs no Node typings (see tokens.test.ts).
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const fs = (globalThis as any).process.getBuiltinModule("node:fs") as {
-  readFileSync(url: URL, enc: "utf8"): string;
+  readFileSync(path: string, enc: "utf8"): string;
 };
 
 describe("Spine phone menu button CSS (PH2-0A)", () => {
   // jsdom does no media-query layout, so the size is pinned on the source text of the phone block.
-  const css = fs.readFileSync(new URL("./spine.css", import.meta.url), "utf8");
+  const css = fs.readFileSync(cssPath("./spine.css"), "utf8");
   const phone = css.slice(css.indexOf("@media (max-width: 860px)"));
   const rule = /\.kb-spine__menu \{([^}]*)\}/.exec(phone)?.[1] ?? "";
 
