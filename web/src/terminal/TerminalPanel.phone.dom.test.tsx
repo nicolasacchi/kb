@@ -14,6 +14,7 @@ vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => true, usePhonePanel:
 // BPHONE: what the panel hands the dock, and the callbacks it gave the session.
 const seam = vi.hoisted(() => ({
   dockProps: [] as Array<{ ownerKnown?: boolean }>,
+  phoneProps: [] as Array<Record<string, unknown>>,
   onState: null as null | ((s: Record<string, unknown>) => void),
 }));
 
@@ -35,12 +36,15 @@ vi.mock("./session", () => ({
 vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
 vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }) }));
 vi.mock("./phone/PhoneTerminal", () => ({
-  PhoneTerminal: (p: { onClose?: () => void; renderDrive?: (api: { measure: () => null; fullscreen: boolean }) => unknown }) => (
+  PhoneTerminal: (p: { onClose?: () => void; renderDrive?: (api: { measure: () => null; fullscreen: boolean }) => unknown }) => {
+    seam.phoneProps.push(p as Record<string, unknown>);
+    return (
     <div data-testid="phone-stub">
       <button type="button" data-testid="kb-term-close" onClick={p.onClose} />
       {p.renderDrive?.({ measure: () => null, fullscreen: false }) as never}
     </div>
-  ),
+    );
+  },
   attachTerm: () => {},
 }));
 vi.mock("./phone/DriveDock", () => ({
@@ -82,6 +86,43 @@ describe("phone sheet", () => {
     expect(title.className).toContain("kb-sheet__title--sr");
     expect(title.textContent).toBe("Terminal");
     expect(sheet.getAttribute("aria-labelledby")).toBe(title.id);
+  });
+
+  // PHUI-TERM: the phone Sheet is the slim one (a 12 px handle strip), and the host's slots reach the phone view.
+  it("uses the slim sheet and hands the host's switcher, binding, End request and More rows to the phone view", () => {
+    seam.phoneProps.length = 0;
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const onRequestEnd = vi.fn();
+    const menuItems = [{ id: "x", label: "X", icon: "Info" as const, onSelect: () => {} }];
+    act(() =>
+      root!.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TerminalPanel
+            termId="abcd1234"
+            sid="s1"
+            harness="omp"
+            switcher={<i data-testid="sw" />}
+            binding={<i data-testid="bd" />}
+            onRequestEnd={onRequestEnd}
+            menuItems={menuItems}
+            headerActions={<i data-testid="desktop-only" />}
+          />
+        </QueryClientProvider>,
+      ),
+    );
+    expect(document.querySelector("[data-kb-sheet]")!.className).toContain("kb-sheet--slim");
+    const p = seam.phoneProps[seam.phoneProps.length - 1]!;
+    expect(p.onRequestEnd).toBe(onRequestEnd);
+    expect(p.menuItems).toBe(menuItems);
+    expect(p.switcher).toBeTruthy();
+    expect(p.binding).toBeTruthy();
+    // The desktop header slot never reaches the phone view, and the old host row props are gone.
+    expect("headerActions" in p).toBe(false);
+    expect("headerExtra" in p).toBe(false);
+    expect(p.needsYou).toBe(false);
+    expect(p.contextPct).toBeNull();
   });
 
   // M1 (FUPHONEMODE r1): without a CloseWatcher the sheet owns one history entry

@@ -41,28 +41,38 @@ export function isKeyName(s: string): s is KeyName {
   return (KEY_NAMES as readonly string[]).includes(s);
 }
 
-/** One key-bar button. `label` is what is drawn, `aria` what a screen reader hears. */
+/** The icon names a key can carry (a name of the shared `@kb/ui` icon set). */
+export type KeyIcon = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "Arrow" | "Backspace" | "Tab" | "Enter" | "Minus";
+
+/**
+ * One key-bar button. `label` is what is drawn as text (empty for an icon key), `icon` the glyph an icon key
+ * draws instead, `aria` what a screen reader hears. PHUI-TERM: no unicode glyph is ever a label.
+ */
 export interface KeyBarKey {
   name: KeyName;
   label: string;
   aria: string;
+  icon?: KeyIcon;
 }
 
-/** The key bar, left to right (Spec 3). Ctrl-C and Ctrl-D are holds, `/` also opens the command sheet on a hold. */
+/**
+ * The key bar, left to right (PHUI-TERM). Enter is the LAST entry on purpose: the bar pins it to the right edge
+ * behind a hairline, apart from Backspace. Ctrl-C and Ctrl-D are holds, `/` also opens the command sheet on a hold.
+ */
 export const KEYBAR_KEYS: readonly KeyBarKey[] = [
   { name: "Esc", label: "Esc", aria: "Escape" },
-  { name: "Tab", label: "Tab", aria: "Tab" },
-  { name: "S-Tab", label: "Shift+Tab", aria: "Shift Tab" },
-  { name: "Up", label: "↑", aria: "Up" },
-  { name: "Down", label: "↓", aria: "Down" },
-  { name: "Left", label: "←", aria: "Left" },
-  { name: "Right", label: "→", aria: "Right" },
-  { name: "Enter", label: "Enter", aria: "Enter" },
-  { name: "BSpace", label: "⌫", aria: "Backspace" },
   { name: "C-c", label: "Ctrl-C", aria: "Control C (hold to send)" },
+  { name: "Left", label: "", aria: "Left", icon: "ArrowLeft" },
+  { name: "Down", label: "", aria: "Down", icon: "ArrowDown" },
+  { name: "Up", label: "", aria: "Up", icon: "ArrowUp" },
+  { name: "Right", label: "", aria: "Right", icon: "Arrow" },
+  { name: "Tab", label: "Tab", aria: "Tab" },
+  { name: "S-Tab", label: "S-Tab", aria: "Shift Tab" },
+  { name: "BSpace", label: "", aria: "Backspace", icon: "Backspace" },
+  { name: "Slash", label: "/", aria: "Slash (hold for commands)" },
   { name: "C-d", label: "Ctrl-D", aria: "Control D (hold to send)" },
   { name: "C-u", label: "Ctrl-U", aria: "Control U" },
-  { name: "Slash", label: "/", aria: "Slash (hold for commands)" },
+  { name: "Enter", label: "", aria: "Enter", icon: "Enter" },
 ];
 
 /** The choice-bar buttons (Spec 7): digits 1-4 first, then 5-9 behind a disclosure, then y, n and the movers. */
@@ -71,10 +81,10 @@ export const CHOICE_DIGITS_MORE: readonly KeyName[] = ["5", "6", "7", "8", "9"];
 export const CHOICE_ACTIONS: readonly KeyBarKey[] = [
   { name: "y", label: "y", aria: "Yes" },
   { name: "n", label: "n", aria: "No" },
-  { name: "Enter", label: "Enter", aria: "Enter" },
+  { name: "Enter", label: "", aria: "Enter", icon: "Enter" },
   { name: "Esc", label: "Esc", aria: "Escape" },
-  { name: "Up", label: "↑", aria: "Up" },
-  { name: "Down", label: "↓", aria: "Down" },
+  { name: "Up", label: "", aria: "Up", icon: "ArrowUp" },
+  { name: "Down", label: "", aria: "Down", icon: "ArrowDown" },
 ];
 
 /**

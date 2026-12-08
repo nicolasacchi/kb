@@ -20,7 +20,7 @@ import { ReadView } from "./ReadView";
 import { PhoneFindBar } from "./PhoneFindBar";
 import { PhoneFindContext, type PhoneFind } from "./phoneFind";
 import { phoneFullscreenAvailable } from "../fullscreen";
-import { CROPPED_LABEL, CROPPED_PHONE_HINT, isCroppedX } from "../cropHint";
+import { isCroppedX } from "../cropHint";
 import { useFullscreen } from "../useFullscreen";
 import { FONT_STEPS, stepFont } from "./scrollerCore";
 import { readFont } from "./fontSteps";
@@ -36,7 +36,10 @@ import { createDirectLine } from "./directLine";
 import { createStickyMods } from "./stickyMods";
 import { usePhoneDirectPref } from "./phoneDirectPref";
 import { useCursorFollow } from "./useCursorFollow";
-import { StatusChips, TermHeader } from "../TermHeader";
+import { TermHeader } from "../TermHeader";
+import { MoreSheet, restoreFocusAfterMore } from "./MoreSheet";
+import { MoreActionsContext, createMoreActions } from "./moreActions";
+import type { MoreItem } from "./moreItem";
 import type { StatusChip } from "../statusChips";
 import { TermStateOverlay } from "../TermStateOverlay";
 import { useTouchGuard } from "../useScrollPin";
@@ -109,10 +112,20 @@ export interface PhoneTerminalProps {
   overlayFirstConnect?: boolean;
   /** BSTATE: the sentence the one polite status region says (the panel derives it). */
   announce?: string;
-  /** FUTERMLIST: extra title-bar controls (the End button, the terminal switcher). */
-  headerExtra?: ReactNode;
-  /** BHEAD: controls rendered before `headerExtra` in the extra row (palette, switcher). */
-  headerActions?: ReactNode;
+  /** PHUI-TERM: the host's terminal switcher, rendered as the title bar's first icon button (icon-only, opens a sheet). */
+  switcher?: ReactNode;
+  /** PHUI-TERM: the presumed-binding chip, rendered in the name block's second line. */
+  binding?: ReactNode;
+  /** PHUI-TERM: the host's End-with-confirm (the More sheet's last row). Absent: no End row. */
+  onRequestEnd?: () => void;
+  /** PHUI-TERM: rows the host adds to the More sheet. */
+  menuItems?: MoreItem[];
+  /** PHUI-TERM: the bound session is blocked on the operator (the panel reads the live-status beat). */
+  needsYou?: boolean;
+  /** PHUI-TERM: the live row says the agent is working. */
+  working?: boolean;
+  /** PHUI-TERM: context window used, 0..100, or null. */
+  contextPct?: number | null;
   /** BHEAD: the terminal's working-directory basename, shown beside the harness. */
   project?: string;
   /** BHEAD: the typed live status chips (the panel header's single home, D7). */
@@ -182,7 +195,7 @@ function withConvClose(node: ReactNode, close: (why: PhoneConvCloseWhy) => void,
 }
 
 export function PhoneTerminal(props: PhoneTerminalProps) {
-  const { term, profile, hostRef, mode, onMode, stream, caption, onClose, renderDrive, harness, headerExtra, headerActions, project, chips, sendInput, onReconnect, overlayFirstConnect, announce } = props;
+  const { term, profile, hostRef, mode, onMode, stream, caption, onClose, renderDrive, harness, switcher, binding, onRequestEnd, menuItems, needsYou, working, contextPct, project, chips, sendInput, onReconnect, overlayFirstConnect, announce } = props;
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const [font, setFont] = useState<number>(() => readFont());
@@ -191,6 +204,14 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   const [cropped, setCropped] = useState(false);
   const termRef = useRef(term);
   termRef.current = term;
+  // PHUI-TERM: the More sheet and the phone-local registry the dock, key bar and quick replies register into.
+  const [moreActions] = useState(createMoreActions);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreBtn = useRef<HTMLButtonElement | null>(null);
+  const closeMore = useCallback((): void => {
+    restoreFocusAfterMore(moreBtn.current);
+    setMoreOpen(false);
+  }, []);
   // PHINPREF: the direct-typing pref is a live store (Settings and the dock's switch flip it; `?direct=` seeds it).
   const [directPref] = usePhoneDirectPref();
   const proxyOn = directPref && sendInput !== undefined && mode === "watch";
@@ -460,6 +481,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
 
   const fontIdx = FONT_STEPS.indexOf(font as (typeof FONT_STEPS)[number]);
   return (
+    <MoreActionsContext.Provider value={moreActions}>
     <div className="kb-term-phone" data-kb-term-root="" data-testid="kb-terminal" ref={setRoot}>
       <TermHeader
         compact
@@ -467,73 +489,29 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
         project={project}
         phase={stream.phase}
         chips={chips ?? NO_CHIPS}
-        actions={headerActions}
-        extra={headerExtra}
-      >
-        <button
-          type="button"
-          className="kb-term-phone__btn"
-          data-testid="kb-term-phone-mode"
-          aria-pressed={mode === "read"}
-          onClick={() => onMode(mode === "watch" ? "read" : "watch")}
-        >
-          {mode === "watch" ? "Read" : "Watch"}
-        </button>
-        <button
-          type="button"
-          className="kb-term-phone__btn"
-          data-testid="kb-term-phone-font-down"
-          aria-label="Smaller font"
-          disabled={fontIdx === 0}
-          onClick={() => setFont((f) => stepFont(f, -1))}
-        >
-          A-
-        </button>
-        <button
-          type="button"
-          className="kb-term-phone__btn"
-          data-testid="kb-term-phone-font-up"
-          aria-label="Larger font"
-          disabled={fontIdx === FONT_STEPS.length - 1}
-          onClick={() => setFont((f) => stepFont(f, 1))}
-        >
-          A+
-        </button>
-        {canFullscreen ? (
-          <button
-            type="button"
-            className="kb-term-phone__btn"
-            data-testid="kb-term-phone-fullscreen"
-            aria-pressed={fs.on}
-            aria-label={fs.on ? "Exit full screen" : "Full screen"}
-            onClick={toggleFullscreen}
-          >
-            {fs.on ? "Exit" : "Full"}
-          </button>
-        ) : null}
-        {onClose ? (
-          <button type="button" className="kb-term-phone__btn" data-testid="kb-term-close" onClick={onClose}>
-            Close
-          </button>
-        ) : null}
-      </TermHeader>
-      <div className="kb-term-phone__sub">
-        <span className="kb-term-phone__caption" data-testid="kb-term-caption">
-          {caption}
-        </span>
-        <StatusChips chips={chips ?? NO_CHIPS} />
+        phone={{
+          needsYou: needsYou ?? false,
+          working: working ?? false,
+          contextPct: contextPct ?? null,
+          caption,
+          grid: profile,
+          cropped: cropped && mode === "watch",
+          switcher,
+          binding,
+          mode,
+          onMode,
+          moreOpen,
+          onMore: () => (moreOpen ? closeMore() : setMoreOpen(true)),
+          moreRef: moreBtn,
+          onClose,
+        }}
+      />
+      <div className="kb-term-phone__watch" hidden={mode === "read"} ref={setWatch}>
         {fsNote !== null ? (
-          <span className="kb-term-phone__crop" data-testid="kb-term-phone-fs-note" role="status">
+          <span className="kb-term-phone__crop kb-term-phone__note" data-testid="kb-term-phone-fs-note" role="status">
             {fsNote}
           </span>
         ) : null}
-        {cropped && mode === "watch" ? (
-          <span className="kb-term-phone__crop" data-testid="kb-term-phone-cropped" title={CROPPED_PHONE_HINT}>
-            {CROPPED_LABEL}: pan, or Fit to phone
-          </span>
-        ) : null}
-      </div>
-      <div className="kb-term-phone__watch" hidden={mode === "read"} ref={setWatch}>
         <div className="kb-term-phone__wrap" ref={setWrap}>
           <div
             className="kb-term-phone__viewport"
@@ -619,6 +597,25 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           </PhoneFindContext.Provider>
         </div>
       ) : null}
+      {moreOpen ? (
+        <MoreSheet
+          onClose={closeMore}
+          store={moreActions}
+          grid={profile}
+          cropped={cropped && mode === "watch"}
+          font={{
+            size: font,
+            canDown: fontIdx !== 0,
+            canUp: fontIdx !== FONT_STEPS.length - 1,
+            down: () => setFont((f) => stepFont(f, -1)),
+            up: () => setFont((f) => stepFont(f, 1)),
+          }}
+          fullscreen={{ available: canFullscreen, on: fs.on, toggle: toggleFullscreen }}
+          onRequestEnd={onRequestEnd}
+          menuItems={menuItems}
+        />
+      ) : null}
     </div>
+    </MoreActionsContext.Provider>
   );
 }

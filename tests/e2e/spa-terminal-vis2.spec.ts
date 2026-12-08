@@ -288,7 +288,7 @@ for (const vp of [
       const hits = await page.evaluate(() => {
         const g = document.querySelector('[data-testid="term-sheet-handle"]')!.getBoundingClientRect();
         const bad: string[] = [];
-        const scope = document.querySelectorAll('[data-testid="kb-drive"] *, .kb-term-phone__bar *, .kb-term-phone__sub *');
+        const scope = document.querySelectorAll('[data-testid="kb-drive"] *, .kb-term-phone__bar *');
         scope.forEach((el) => {
           const r = el.getBoundingClientRect();
           if (r.width === 0 || r.height === 0) return;

@@ -5,7 +5,9 @@
 // send all end here; the draft lives in the Composer's own storage, so it survives a close.
 
 import type { KeyboardEvent, ReactNode } from "react";
+import { Icon } from "@kb/ui/icons";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
+import { IconBtn } from "./IconBtn";
 
 export interface LongMessageSheetProps {
   onClose: () => void;
@@ -34,20 +36,18 @@ export function LongMessageSheet({ onClose, children }: LongMessageSheetProps) {
       >
         <div className="kb-drive__long-head">
           <p className="kb-drive__long-title">Long message</p>
-          <button
-            type="button"
+          <IconBtn
             tabIndex={-1}
             className="kb-drive__key"
-            data-testid="kb-drive-long-close"
-            aria-label="Close long message"
+            testId="kb-drive-long-close"
+            label="Close long message"
+            icon={<Icon.X aria-hidden="true" />}
             onPointerDown={(e) => {
               e.preventDefault();
               onClose();
             }}
             onMouseDown={(e) => e.preventDefault()}
-          >
-            Close
-          </button>
+          />
         </div>
         {children}
       </div>
