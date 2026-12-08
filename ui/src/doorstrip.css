@@ -1,5 +1,5 @@
 /* DK-U0b - the door strip: icon + label, an inset underline on the active door, an attention pill. At tablet
- * widths the label is clipped (never display:none), so it stays in the accessibility tree and in textContent. */
+ * widths the label is clipped (never removed from the box tree), so it stays in the accessibility tree and in textContent. */
 .kb-doors {
   display: flex;
   align-items: stretch;
