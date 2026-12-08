@@ -22,6 +22,8 @@ function mount(node: ReactElement) {
   return host;
 }
 
+const cur = () => document.activeElement?.querySelector(".kb-menu__label")?.textContent;
+
 const key = (el: Element, k: string) =>
   act(() => {
     el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
@@ -55,7 +57,7 @@ for (const variant of ["menu", "listbox"] as const) {
       expect(surface.textContent).toContain("Not now");
       expect(el.querySelector("button")!.getAttribute("aria-expanded")).toBe("true");
       // focus lands on the first enabled item
-      expect(document.activeElement?.textContent).toBe("Alpha");
+      expect(cur()).toBe("Alpha");
     });
 
     it("arrows, Home and End move focus and wrap, skipping the disabled item", () => {
@@ -63,15 +65,15 @@ for (const variant of ["menu", "listbox"] as const) {
       open(el);
       const surface = el.querySelector(`[role="${variant}"]`)!;
       key(document.activeElement!, "ArrowDown");
-      expect(document.activeElement?.textContent).toBe("Gamma");
+      expect(cur()).toBe("Gamma");
       key(document.activeElement!, "End");
-      expect(document.activeElement?.textContent).toBe("Delta");
+      expect(cur()).toBe("Delta");
       key(document.activeElement!, "ArrowDown");
-      expect(document.activeElement?.textContent).toBe("Alpha");
+      expect(cur()).toBe("Alpha");
       key(document.activeElement!, "ArrowUp");
-      expect(document.activeElement?.textContent).toBe("Delta");
+      expect(cur()).toBe("Delta");
       key(document.activeElement!, "Home");
-      expect(document.activeElement?.textContent).toBe("Alpha");
+      expect(cur()).toBe("Alpha");
       expect(surface.isConnected).toBe(true);
     });
 
@@ -138,13 +140,13 @@ for (const variant of ["menu", "listbox"] as const) {
       const off = mounted();
       open(off);
       key(document.activeElement!, "d");
-      expect(document.activeElement?.textContent).toBe("Alpha");
+      expect(cur()).toBe("Alpha");
       act(() => root!.unmount());
       off.remove();
       const on = mounted({ typeahead: true });
       open(on);
       key(document.activeElement!, "d");
-      expect(document.activeElement?.textContent).toBe("Delta");
+      expect(cur()).toBe("Delta");
     });
   });
 }
