@@ -423,6 +423,161 @@
                 "date": "2026-11-29",
                 "ref": "https://github.com/can1357/oh-my-pi/blob/main/docs/tree.md"
               }
+            },
+            {
+              "id": "model",
+              "kind": "command",
+              "label": "/model",
+              "description": "Choose the model",
+              "text": "/model",
+              "mode": "paste",
+              "unverified": true
+            },
+            {
+              "id": "resume",
+              "kind": "command",
+              "label": "/resume",
+              "description": "Resume an earlier session",
+              "text": "/resume",
+              "mode": "paste",
+              "unverified": true
+            },
+            {
+              "id": "session",
+              "kind": "command",
+              "label": "/session",
+              "description": "Show information about this session",
+              "text": "/session",
+              "mode": "paste",
+              "unverified": true
+            },
+            {
+              "id": "context",
+              "kind": "command",
+              "label": "/context",
+              "description": "Show how the context window is used",
+              "text": "/context",
+              "mode": "paste",
+              "unverified": true
+            },
+            {
+              "id": "usage",
+              "kind": "command",
+              "label": "/usage",
+              "description": "Show usage and limits",
+              "text": "/usage",
+              "mode": "paste",
+              "unverified": true
+            },
+            {
+              "id": "plan",
+              "kind": "command",
+              "label": "/plan",
+              "description": "Toggle plan mode",
+              "text": "/plan",
+              "mode": "paste",
+              "unverified": true
+            },
+            {
+              "id": "todo",
+              "kind": "command",
+              "label": "/todo",
+              "description": "Show or edit the todo list",
+              "text": "/todo",
+              "mode": "paste",
+              "unverified": true
+            },
+            {
+              "id": "jobs",
+              "kind": "command",
+              "label": "/jobs",
+              "description": "Show background jobs",
+              "text": "/jobs",
+              "mode": "paste",
+              "unverified": true
+            },
+            {
+              "id": "hub",
+              "kind": "command",
+              "label": "/hub",
+              "description": "Open the session hub",
+              "text": "/hub",
+              "mode": "paste",
+              "unverified": true
+            },
+            {
+              "id": "retry",
+              "kind": "command",
+              "label": "/retry",
+              "description": "Retry the last turn",
+              "text": "/retry",
+              "mode": "paste",
+              "unverified": true
+            },
+            {
+              "id": "new",
+              "kind": "command",
+              "label": "/new",
+              "description": "Starts a new session; the current one is left.",
+              "text": "/new",
+              "mode": "paste",
+              "unverified": true
+            },
+            {
+              "id": "exit",
+              "kind": "command",
+              "label": "/exit",
+              "description": "Exits omp.",
+              "text": "/exit",
+              "mode": "paste",
+              "unverified": true
+            }
+          ]
+        },
+        {
+          "id": "keys",
+          "label": "Keys",
+          "items": [
+            {
+              "id": "esc",
+              "kind": "chord",
+              "label": "Interrupt",
+              "description": "Interrupt the current step or close a dialog",
+              "keys": [
+                "Esc"
+              ],
+              "unverified": true
+            },
+            {
+              "id": "esc-esc",
+              "kind": "chord",
+              "label": "Esc Esc (empty editor)",
+              "description": "Runs omp's double-escape action: rewind by default, tree or nothing if the setting was changed. Only with an empty editor.",
+              "keys": [
+                "Esc",
+                "Esc"
+              ],
+              "unverified": true
+            },
+            {
+              "id": "cycle-mode",
+              "kind": "chord",
+              "label": "Cycle thinking level",
+              "description": "Cycle the thinking level",
+              "keys": [
+                "S-Tab"
+              ],
+              "unverified": true
+            },
+            {
+              "id": "interrupt",
+              "kind": "chord",
+              "label": "Clear draft (twice exits)",
+              "description": "Clears the editor. Pressed again within a moment it shuts omp down.",
+              "keys": [
+                "C-c"
+              ],
+              "unverified": true
             }
           ]
         },
