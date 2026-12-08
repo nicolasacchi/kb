@@ -1,0 +1,18 @@
+/* PHUI2 phone stylesheet: reader-bar.
+   Owned by one phone unit; unit 0b (PH2-0B) created it empty so every later
+   unit imports a frozen file. Imported LAST in main.tsx, after mobile.css.
+
+   Convention (the cascade trap): every selector here is written
+   `:root:root .x` (specificity 0,3,0), never `:root .x`. Base and override
+   rules this must beat are often two-class already, and a tie is decided by
+   load order, which lazily loaded route stylesheets win.
+   Never edit a shared rule from here: override it, in this file, inside the
+   phone media query below.
+
+   The one custom property is inert (nothing reads it). It exists so the
+   minifier keeps the block and the probe can find this sheet. */
+@media (max-width: 860px) {
+  :root:root {
+    --phone2-reader-bar: 1;
+  }
+}
