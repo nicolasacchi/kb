@@ -50,6 +50,8 @@
   /* The row under the list: the Latest pill or the return hint. It is the clearance the pill needs. */
   --kbcv-latest-clear: 2.25rem;
   --kbcv-hit: 32px;
+  /* PHUICONV: the list's side padding; the phone view narrows it (convphone.css). */
+  --kbcv-side: var(--pad-3);
   position: absolute;
   top: 0;
   left: 0;
@@ -242,7 +244,7 @@
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: var(--pad-2) var(--pad-3) var(--pad-3);
+  padding: var(--pad-2) var(--kbcv-side) var(--pad-3);
 }
 
 .kb-convview__older {
@@ -297,8 +299,8 @@
 /* The operator's prompt: a full-width tinted band, a ">" in the accent colour, the text bright. */
 .kb-convview__turn--human {
   background: var(--kbcv-band);
-  margin-inline: calc(var(--pad-3) * -1);
-  padding: 0.55em var(--pad-3);
+  margin-inline: calc(var(--kbcv-side) * -1);
+  padding: 0.55em var(--kbcv-side);
 }
 
 .kb-convview__turn--human .kb-convview__item {

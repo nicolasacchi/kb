@@ -22,7 +22,9 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Item } from "../../api/generated/Item";
 import type { Turn } from "../../api/generated/Turn";
+import { Icon } from "@kb/ui/icons";
 import { PresumedCaption } from "../BindingChip";
+import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvMarkdown } from "./ConvMarkdown";
 import { ConvToolLine } from "./ConvToolLine";
 import { ConvHighlightContext, ConvText, copyText, keepFocus } from "./ConvText";
@@ -112,15 +114,6 @@ export function gapText(secs: number): string | null {
   return `${Math.round(h / 24)} days later`;
 }
 
-function CopyIcon(): ReactElement {
-  return (
-    <svg className="kb-convview__icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
-      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
-      <path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
-    </svg>
-  );
-}
-
 interface ItemProps {
   turn: Turn;
   item: Item;
@@ -197,6 +190,101 @@ function ItemRow({ turn, item, index, kind, states, expanded, onExpand, linkCtx 
   );
 }
 
+/** One folded item of a phone fold run. */
+interface RunMember {
+  key: string;
+  item: Item;
+  index: number;
+  kind: ItemKind;
+}
+
+const RUN_NOUN: Record<ItemKind, [string, string]> = {
+  tools: ["tool call", "tool calls"],
+  shell: ["shell command", "shell commands"],
+  mine: ["prompt", "prompts"],
+  claude: ["answer", "answers"],
+  system: ["item", "items"],
+};
+
+/** "6 tool calls" for a run of one kind, "6 items" for a mixed one. */
+export function runLabel(kinds: readonly ItemKind[]): string {
+  const n = kinds.length;
+  const first = kinds[0];
+  if (first === undefined || !kinds.every((k) => k === first)) return plural(n, "item");
+  return `${n} ${RUN_NOUN[first][n === 1 ? 0 : 1]}`;
+}
+
+interface RunProps {
+  turn: Turn;
+  members: readonly RunMember[];
+  states: KindStates;
+  linkCtx: LinkCtx;
+  onExpand(key: string): void;
+}
+
+/**
+ * PHUICONV: the phone folds a RUN of consecutive folded items into ONE summary row (Layers, the
+ * count, a chevron) instead of a dashed row each. A tap opens every item of the run. The find's
+ * active hit still shows its own line open: it splits the run around itself.
+ */
+function PhoneRun({ turn, members, states, linkCtx, onExpand }: RunProps): ReactElement {
+  const hl = useContext(ConvHighlightContext);
+  const segments: Array<{ forced: RunMember } | { run: RunMember[] }> = [];
+  for (const m of members) {
+    const hitKey = `${turn.id}:${m.index}`;
+    const forced = hl.activeKey !== null && (hl.activeKey === hitKey || hl.activeKey.startsWith(`${hitKey}:`));
+    const last = segments[segments.length - 1];
+    if (forced) segments.push({ forced: m });
+    else if (last && "run" in last) last.run.push(m);
+    else segments.push({ run: [m] });
+  }
+  return (
+    <>
+      {segments.map((seg) => {
+        if ("forced" in seg) {
+          const m = seg.forced;
+          return (
+            <ItemRow
+              key={m.key}
+              turn={turn}
+              item={m.item}
+              index={m.index}
+              kind={m.kind}
+              states={states}
+              expanded={false}
+              onExpand={() => onExpand(m.key)}
+              linkCtx={linkCtx}
+            />
+          );
+        }
+        const kinds = seg.run.map((m) => m.kind);
+        const label = runLabel(kinds);
+        const only = kinds.every((k) => k === kinds[0]) ? kinds[0] : "mixed";
+        return (
+          <button
+            key={`${seg.run[0].key}:run`}
+            type="button"
+            className="kb-convview__fold kb-convview__fold--run"
+            data-kb-kind={only}
+            data-testid="convview-fold"
+            data-run={seg.run.length}
+            aria-label={`Show ${label}`}
+            title={`Show ${label}`}
+            onMouseDown={keepFocus}
+            onClick={() => {
+              for (const m of seg.run) onExpand(m.key);
+            }}
+          >
+            <Icon.Layers width={16} height={16} aria-hidden="true" focusable={false} />
+            <span className="kb-convview__fold-text">{label}</span>
+            <Icon.ChevDown width={16} height={16} aria-hidden="true" focusable={false} />
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
 interface RowProps {
   states: KindStates;
   linkCtx: LinkCtx;
@@ -243,8 +331,62 @@ const blockPropsEqual = (p: RowProps & { block: TurnBlock }, n: RowProps & { blo
 const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): ReactElement {
   const { turn, states, linkCtx, expandedKeys, onExpand } = props;
   convRenderProbe.current?.(turn.id);
+  const phone = useContext(ConvPhoneContext);
   const human = turn.role === "human";
   const time = timeOf(turn.ts);
+  const rows: ReactElement[] = [];
+  // PHUICONV: on the phone, consecutive folded items collect here and flush as ONE summary row.
+  let run: RunMember[] = [];
+  const flushRun = (): void => {
+    if (run.length === 0) return;
+    rows.push(<PhoneRun key={`${run[0].key}:run`} turn={turn} members={run} states={states} linkCtx={linkCtx} onExpand={onExpand} />);
+    run = [];
+  };
+  turn.items.forEach((item, i) => {
+    if (item.item === "TimeGap") {
+      const g = gapText(item.secs);
+      if (g) {
+        flushRun();
+        rows.push(
+          <div key={`${turn.id}:${i}:gap`} className="kb-convview__gap" data-testid="convview-gap">
+            {g}
+          </div>,
+        );
+      }
+      return;
+    }
+    const faces: ItemKind[] = [];
+    if (item.item === "Decision") {
+      const f = decisionKinds(item);
+      faces.push(f.prompt);
+      if (f.answer) faces.push(f.answer);
+    } else {
+      faces.push(kindOf(turn, item));
+    }
+    for (const kind of faces) {
+      const key = `${turn.id}:${i}:${kind}`;
+      const expanded = expandedKeys.has(key);
+      if (phone && kind !== "system" && !isOpen(kind, states) && !expanded) {
+        run.push({ key, item, index: i, kind });
+        continue;
+      }
+      flushRun();
+      rows.push(
+        <ItemRow
+          key={key}
+          turn={turn}
+          item={item}
+          index={i}
+          kind={kind}
+          states={states}
+          expanded={expanded}
+          onExpand={() => onExpand(key)}
+          linkCtx={linkCtx}
+        />,
+      );
+    }
+  });
+  flushRun();
   return (
     <div
       className={`kb-convview__turn kb-convview__turn--${human ? "human" : "assistant"}`}
@@ -263,7 +405,7 @@ const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): React
             onMouseDown={keepFocus}
             onClick={() => copy(promptText(turn))}
           >
-            <CopyIcon />
+            <ConvIcon name="copy" phone={phone} />
           </button>
         ) : (
           <button
@@ -275,44 +417,11 @@ const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): React
             onMouseDown={keepFocus}
             onClick={() => copy(answerText(turn))}
           >
-            <CopyIcon />
+            <ConvIcon name="copy" phone={phone} />
           </button>
         )}
       </div>
-      {turn.items.map((item, i) => {
-        if (item.item === "TimeGap") {
-          const g = gapText(item.secs);
-          return g ? (
-            <div key={`${turn.id}:${i}:gap`} className="kb-convview__gap" data-testid="convview-gap">
-              {g}
-            </div>
-          ) : null;
-        }
-        const faces: ItemKind[] = [];
-        if (item.item === "Decision") {
-          const f = decisionKinds(item);
-          faces.push(f.prompt);
-          if (f.answer) faces.push(f.answer);
-        } else {
-          faces.push(kindOf(turn, item));
-        }
-        return faces.map((kind) => {
-          const key = `${turn.id}:${i}:${kind}`;
-          return (
-            <ItemRow
-              key={key}
-              turn={turn}
-              item={item}
-              index={i}
-              kind={kind}
-              states={states}
-              expanded={expandedKeys.has(key)}
-              onExpand={() => onExpand(key)}
-              linkCtx={linkCtx}
-            />
-          );
-        });
-      })}
+      {rows}
     </div>
   );
 }, turnPropsEqual);

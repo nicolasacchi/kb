@@ -203,6 +203,8 @@ test.describe("CONVRESEND phone 390x844 coarse", () => {
     await openConversation(page, true);
 
     const row2 = page.locator('[data-testid="conv-row"]').nth(1);
+    // PHUICONV: Save to queue sits behind the row's More button on the phone.
+    await row2.locator('[data-testid="conv-more"]').click();
     for (const id of ["conv-paste-prompt", "conv-save-queue"]) {
       const box = (await row2.locator(`[data-testid="${id}"]`).boundingBox())!;
       expect(box.height).toBeGreaterThanOrEqual(44);

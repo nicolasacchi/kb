@@ -655,26 +655,30 @@ test.describe("CVLOOK phone 390x844", () => {
     expect(await pre.evaluate((e) => getComputedStyle(e).touchAction)).toBe("pan-x pan-y");
     expect(await page.locator(".kb-cvmd__tablewrap").first().evaluate((e) => getComputedStyle(e).overflowX)).toBe("auto");
 
-    // CVLOOK2: one compact toolbar row. Chips scroll sideways, Find and Raw scrollback are icons,
-    // Back to live is a visible labelled button; every control sits in the same band.
+    // PHUICONV: one 44 px icon row: Back to live, four 48 px kind chips (no sideways scroll), Find and
+    // Raw scrollback; every control sits in the same band and the row fits the phone.
     const bar = await page.evaluate(() => {
       const r = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
       const bar = r('[data-testid="convview-bar"]');
-      const parts = ['[data-testid="convview-kind-claude"]', '[data-testid="convview-find-input"]', '[data-testid="convview-raw-scrollback"]', '[data-testid="convview-back"]'].map((s) => {
+      const parts = ['[data-testid="convview-kind-claude"]', '[data-testid="convview-find-open"]', '[data-testid="convview-raw-scrollback"]', '[data-testid="convview-back"]'].map((s) => {
         const b = r(s);
         return { sel: s, mid: b.top + b.height / 2, w: b.width, h: b.height, right: b.right };
       });
       const chips = document.querySelector(".kb-convview__chips") as HTMLElement;
       return { height: bar.height, mid: bar.top + bar.height / 2, parts, chipsScroll: chips.scrollWidth > chips.clientWidth, chipsOverflowX: getComputedStyle(chips).overflowX };
     });
-    expect(bar.height).toBeLessThanOrEqual(56);
+    expect(bar.height).toBeLessThanOrEqual(44.5);
     for (const p of bar.parts) expect(Math.abs(p.mid - bar.mid), p.sel).toBeLessThanOrEqual(4);
-    expect(bar.chipsOverflowX).toBe("auto");
+    expect(bar.chipsScroll).toBe(false);
     const find = bar.parts[1];
     expect(find.w).toBeGreaterThanOrEqual(43.5);
     expect(find.h).toBeGreaterThanOrEqual(43.5);
     const back = bar.parts[3];
     expect(back.right).toBeLessThanOrEqual(390);
+    // The tail row, the return hint and the banner button are gone from the phone view.
+    await expect(page.locator('[data-testid="convview-tail"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="convview-hint"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="convview-banner-raw"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="convview-back"]')).toBeVisible();
     await expect(page.locator('[data-testid="convview-raw-scrollback"]')).toHaveAttribute("aria-label", "Raw scrollback");
     // Both blocks that scroll sideways are keyboard stops here.

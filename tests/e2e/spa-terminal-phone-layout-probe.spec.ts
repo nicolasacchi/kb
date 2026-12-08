@@ -64,6 +64,7 @@ const CONV_REGIONS: Record<string, Region> = {
   "conv scroll": { sel: '[data-testid="convview-scroll"]', must: true },
   "conv latest row": { sel: '[data-testid="convview-latest"]' },
   "conv footer": { sel: '[data-testid="convview-footer"]' },
+  "conv banner": { sel: '[data-testid="convview-banner"]' },
 };
 const HUB_REGIONS: Record<string, Region> = {
   "hub header": { sel: ".kb-hub__head" },
@@ -203,6 +204,72 @@ function termRow(id: string, o: Record<string, unknown> = {}) {
   };
 }
 
+/**
+ * PHUICONV: the Conversation view's budget, as assertions. The toolbar fits the phone with all four
+ * chips pressed and the widest count a chip can show ("99+"), no control is clipped or overlaps its
+ * neighbour, and the chrome (everything but the list) is at most 80 px, or 108 px with the working banner.
+ */
+async function assertConversationChrome(page: Page, sz: string): Promise<void> {
+  for (const k of ["shell", "tools"]) {
+    const chip = page.locator(`[data-testid="convview-kind-${k}"]`);
+    if ((await chip.getAttribute("aria-pressed")) !== "true") await chip.click();
+  }
+  // The counts cap at "99+" (pinned in the DOM tests); stamp the widest face into every chip.
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll(".kb-convview__chip--kind .kb-convview__count")) el.setAttribute("data-count", "99+");
+  });
+  await page.waitForTimeout(100);
+  const m = await page.evaluate(() => {
+    const q = (sel: string) => document.querySelector(sel) as HTMLElement;
+    const r = (e: Element) => {
+      const b = e.getBoundingClientRect();
+      return { l: b.left, r: b.right, t: b.top, b: b.bottom, w: b.width, h: b.height };
+    };
+    const bar = q('[data-testid="convview-bar"]');
+    const controls = [
+      q('[data-testid="convview-back"]'),
+      ...Array.from(document.querySelectorAll(".kb-convview__chip--kind")),
+      q('[data-testid="convview-find-open"]'),
+      q('[data-testid="convview-raw-scrollback"]'),
+    ].map((e) => ({ id: (e as HTMLElement).dataset.testid ?? "", ...r(e), clipped: e.scrollWidth > e.clientWidth + 1 }));
+    const counts = Array.from(document.querySelectorAll(".kb-convview__chip--kind")).map((c) => {
+      const cell = r(c);
+      const inner = Array.from(c.children).map(r);
+      return { cell, inner };
+    });
+    const view = r(q("[data-kb-convview]"));
+    const scroll = r(q('[data-testid="convview-scroll"]'));
+    return {
+      bar: r(bar),
+      barOverflow: bar.scrollWidth - bar.clientWidth,
+      controls,
+      counts,
+      chrome: view.h - scroll.h,
+      toolbar: r(bar).h,
+      footer: r(q('[data-testid="convview-footer"]')).h,
+      banner: document.querySelector('[data-testid="convview-banner"]') !== null,
+    };
+  });
+  console.log(`PHUI0-PROBE conversation chrome ${sz} toolbar=${m.toolbar} footer=${m.footer} chrome=${m.chrome} banner=${m.banner}`);
+  expect(m.barOverflow, `${sz}: the toolbar must not scroll`).toBeLessThanOrEqual(0);
+  const sorted = [...m.controls].sort((a, b) => a.l - b.l);
+  for (const c of sorted) {
+    expect(c.l, `${sz} ${c.id} left`).toBeGreaterThanOrEqual(m.bar.l - 0.5);
+    expect(c.r, `${sz} ${c.id} right`).toBeLessThanOrEqual(m.bar.r + 0.5);
+    expect(c.h, `${sz} ${c.id} height`).toBeGreaterThanOrEqual(43.5);
+  }
+  for (let i = 1; i < sorted.length; i += 1) expect(sorted[i].l, `${sz} ${sorted[i].id} overlaps its neighbour`).toBeGreaterThanOrEqual(sorted[i - 1].r - 0.5);
+  const chips = m.controls.filter((c) => c.id.startsWith("convview-kind-"));
+  expect(chips).toHaveLength(4);
+  for (const c of chips) {
+    expect(c.w, `${sz} ${c.id} width`).toBeGreaterThanOrEqual(47.5);
+    expect(c.clipped, `${sz} ${c.id} clipped`).toBe(false);
+  }
+  for (const { cell, inner } of m.counts) for (const e of inner) expect(e.l >= cell.l - 0.5 && e.r <= cell.r + 0.5 && e.t >= cell.t - 0.5 && e.b <= cell.b + 0.5, `${sz} chip content inside its cell`).toBe(true);
+  expect(m.toolbar, `${sz} toolbar height`).toBeLessThanOrEqual(44.5);
+  expect(m.chrome, `${sz} chrome (everything but the list)`).toBeLessThanOrEqual(m.banner ? 108 : 80);
+}
+
 test.describe.configure({ mode: "serial" });
 
 test.describe("PHUI0 phone layout probe", () => {
@@ -278,6 +345,8 @@ test.describe("PHUI0 phone layout probe", () => {
       const w = (await page.locator(WATCH).boundingBox())!;
       await touchDrag(page, Math.round(w.x + 40), Math.round(w.y + 20), Math.round(w.y + 320));
       await expect(page.locator("[data-kb-convview]")).toBeVisible();
+      await page.waitForTimeout(400);
+      await assertConversationChrome(page, sz);
       await record(page, info, "conversation", size, CONV_REGIONS);
     });
 
