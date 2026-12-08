@@ -31,6 +31,13 @@ export const ICON_VERBS = {
   composerFormat: "Format",
   savedQueries: "Bookmark",
   slateMark: "Flag",
+  // DK-U0a desktop verbs.
+  hideFromIndex: "EyeOff",
+  undo: "Undo",
+  panelLeft: "PanelLeft",
+  reviewTour: "Route",
+  workThis: "Target",
+  snapshot: "Camera",
   // Existing glyphs, reused and never re-drawn.
   edit: "Pen",
   resolve: "Check",

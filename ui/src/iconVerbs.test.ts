@@ -38,6 +38,15 @@ describe("ui/iconVerbs", () => {
     expect(ICON_VERBS.readingMode).toBe("Type");
   });
 
+  it("maps the DK-U0a desktop verbs to their own glyphs", () => {
+    expect(ICON_VERBS.hideFromIndex).toBe("EyeOff");
+    expect(ICON_VERBS.undo).toBe("Undo");
+    expect(ICON_VERBS.panelLeft).toBe("PanelLeft");
+    expect(ICON_VERBS.reviewTour).toBe("Route");
+    expect(ICON_VERBS.workThis).toBe("Target");
+    expect(ICON_VERBS.snapshot).toBe("Camera");
+  });
+
   it("iconFor reads the registry", () => {
     expect(iconFor("readerTools")).toBe("Tools");
   });
