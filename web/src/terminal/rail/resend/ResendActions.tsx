@@ -105,7 +105,9 @@ export function ResendActions({ row, resend, moreExtra }: { row: ConvRow; resend
               aria-label={`More actions for turn ${row.n}`}
               data-testid="conv-more-menu"
               ref={menuRef}
-              onClickCapture={(e) => {
+              // Bubble phase, not capture: React's capture and bubble roots are separate native listeners, so a
+              // capture-phase close would unmount the pressed button before its own onClick could run.
+              onClick={(e) => {
                 if (e.target instanceof Element && e.target.closest("button")) setMoreOpen(false);
               }}
             >
