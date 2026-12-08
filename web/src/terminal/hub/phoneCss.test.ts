@@ -45,7 +45,7 @@ describe("hub phone rules (HUBPHONE)", () => {
 
   it("PHUIHUB: the header is 44 px with a title at the ramp's xl step and 44 px icon buttons; blocks sit 8 px apart", () => {
     expect(rule(phone, ".kb-hub__head--phone")).toMatch(/height:\s*var\(--touch-min\)/);
-    expect(rule(phone, ".kb-hub__head--phone .kb-hub__title")).toMatch(/font-size:\s*18px/);
+    expect(rule(phone, ".kb-hub__head--phone .kb-hub__title")).toMatch(/font-size:\s*var\(--fs-xl\)/);
     expect(rule(phone, ".kb-hub__iconbtn")).toMatch(/width:\s*var\(--touch-min\)/);
     expect(rule(phone, ".kb-hub")).toMatch(/gap:\s*var\(--pad-2\)/);
   });
