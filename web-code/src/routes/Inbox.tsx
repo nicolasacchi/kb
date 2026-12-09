@@ -9,6 +9,7 @@ import type { UnifiedInboxAnnotationRow } from "../api/types";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
 import PageHeader from "../components/PageHeader";
+import { IconBtn, iconBtnClass } from "@kb/ui/IconBtn";
 import InboxList from "../components/reviews/InboxList";
 import { useIdentity } from "../hooks/useIdentity";
 import { useIsMobile } from "../hooks/useIsMobile";
@@ -29,6 +30,25 @@ import "../styles/review-inbox.css";
 import "../styles/inbox.css";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
 import { StateCard } from "@kb/ui/StateCard";
+
+/// DK-CODE-A — desktop Refresh: an icon button named "Refresh" (the phone cell
+/// keeps its own longer name, pinned by the phone spec), busy while it fetches.
+export function InboxRefreshIcon({ fetching, onClick }: { fetching: boolean; onClick: () => void }) {
+  return (
+    <IconBtn
+      className={iconBtnClass({
+        look: true,
+        className: "kbc-inboxpage__refresh-icon" + (fetching ? " is-spinning" : ""),
+      })}
+      label="Refresh"
+      icon={<Icon.Refresh aria-hidden />}
+      attrs={{ "data-kbc-inbox-refresh": "" }}
+      onClick={onClick}
+      disabled={fetching}
+      aria-busy={fetching}
+    />
+  );
+}
 
 export default function Inbox() {
   // V70-A6 — root CLAUDE.md #31, ported: this list scrolls the WINDOW, so
@@ -52,8 +72,9 @@ export default function Inbox() {
     : null;
 
   return (
-    <div className="kbc-inboxpage" id="main">
+    <div className="kbc-inboxpage kbc-page" id="main">
       <PageHeader
+        size="title"
         title={
           <>
             Inbox
@@ -79,16 +100,7 @@ export default function Inbox() {
               <Icon.Refresh aria-hidden />
             </button>
           ) : (
-            <button
-              type="button"
-              className="kbc-inboxpage__refresh"
-              onClick={() => void inbox.refetch()}
-              disabled={inbox.isFetching}
-              data-kbc-inbox-refresh
-            >
-              <Icon.Refresh width={12} height={12} />
-              {inbox.isFetching ? "Refreshing…" : "Refresh"}
-            </button>
+            <InboxRefreshIcon fetching={inbox.isFetching} onClick={() => void inbox.refetch()} />
           )
         }
       />
@@ -106,7 +118,7 @@ export default function Inbox() {
       ) : !data ? null : (
         <>
           <section className="kbc-inbox" data-kbc-inbox-reviews>
-            <h2 className="kbc-inbox__title">Reviews awaiting you</h2>
+            <h2 className="kbc-inbox__title kbc-section-label">Reviews awaiting you</h2>
             {reviewRows.length === 0 ? (
               <EmptyState icon={<Icon.ClipboardCheck />} title="Nothing needs you" variant="inline" />
             ) : (
@@ -120,7 +132,7 @@ export default function Inbox() {
           </section>
 
           <section className="kbc-inbox" data-kbc-inbox-annotations>
-            <h2 className="kbc-inbox__title">Open questions in working trees</h2>
+            <h2 className="kbc-inbox__title kbc-section-label">Open questions in working trees</h2>
             {data.annotations.length === 0 ? (
               <EmptyState icon={<Icon.Comment />} title="No open questions" variant="inline" />
             ) : (
@@ -184,7 +196,7 @@ function KbSection({
 
   return (
     <section className="kbc-inbox" data-kbc-inbox-kb>
-      <h2 className="kbc-inbox__title">From kb</h2>
+      <h2 className="kbc-inbox__title kbc-section-label">From kb</h2>
       {state.kind === "unavailable" ? (
         <p className="kbc-inboxpage__kb-reason" data-kbc-inbox-kb-reason={state.reason}>
           {state.label}

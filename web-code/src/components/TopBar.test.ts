@@ -221,3 +221,76 @@ describe("TopBar menu attention mark", () => {
     expect(el.querySelector("[data-kbc-menu-attention]")).toBeNull();
   });
 });
+
+// DK-CODE-A - the desktop right cluster and doors ride the shared primitives
+// while every name, attribute and hook the e2e suite selects on is kept; the
+// phone branch is untouched.
+describe("TopBar desktop right cluster and doors (DK-CODE-A)", () => {
+  it("Inbox keeps aria-label=Inbox; the cached count is a badge described by a hidden element", () => {
+    h.attention = 3;
+    const el = mount("/r/x/y.rs");
+    const inbox = el.querySelector<HTMLAnchorElement>("[data-kbc-topbar-inbox]");
+    expect(inbox?.getAttribute("aria-label")).toBe("Inbox");
+    expect(inbox?.className).toContain("kb-ibtn");
+    const descId = inbox?.getAttribute("aria-describedby");
+    expect(descId).toBeTruthy();
+    expect(el.querySelector(`#${descId}`)?.textContent).toBe("3 need attention");
+    expect(inbox?.querySelector(".kb-ibtn__badge")?.textContent).toBe("3");
+  });
+
+  it("an unknown or empty count draws no badge and no description", () => {
+    h.attention = null;
+    const el = mount("/r/x/y.rs");
+    const inbox = el.querySelector<HTMLAnchorElement>("[data-kbc-topbar-inbox]");
+    expect(inbox?.getAttribute("aria-label")).toBe("Inbox");
+    expect(inbox?.hasAttribute("aria-describedby")).toBe(false);
+    expect(inbox?.querySelector(".kb-ibtn__badge")).toBeNull();
+  });
+
+  it("Settings is an icon-button link with its hook and an active mark on its page", () => {
+    const el = mount("/~settings");
+    const settings = el.querySelector<HTMLAnchorElement>("[data-kbc-topbar-settings]");
+    expect(settings?.className).toContain("kb-ibtn");
+    expect(settings?.getAttribute("aria-label")).toBe("Settings");
+    expect(settings?.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("Theme is an IconBtn that keeps its toggle attribute, name and popup state", () => {
+    const el = mount("/r/x/y.rs");
+    const theme = el.querySelector<HTMLButtonElement>("[data-kbc-theme-toggle]");
+    expect(theme?.tagName).toBe("BUTTON");
+    expect(theme?.getAttribute("aria-label")).toBe("choose theme");
+    expect(theme?.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(theme?.getAttribute("aria-pressed")).toBe("false");
+    expect(theme?.className).toContain("kb-ibtn");
+  });
+
+  it("four labelled doors through DoorStrip, each with its data hook", () => {
+    const el = mount("/r/x/y.rs");
+    const nav = el.querySelector("nav.kb-doors");
+    expect(nav?.getAttribute("aria-label")).toBe("Sections");
+    const doors = nav!.querySelectorAll("a.kb-door");
+    expect(doors.length).toBe(4);
+    for (const d of Array.from(doors)) {
+      expect(d.textContent?.trim().length).toBeGreaterThan(0);
+      expect(Array.from(d.attributes).some((a) => a.name.startsWith("data-kbc-topbar-"))).toBe(true);
+    }
+    expect(el.querySelector(".kbc-topbar__door")).toBeNull();
+  });
+
+  it("search is the shared launcher on desktop and keeps its hook and name", () => {
+    const el = mount("/r/x/y.rs");
+    const search = el.querySelector<HTMLButtonElement>(".kbc-topbar__search");
+    expect(search?.className).toContain("kb-searchlauncher");
+    expect(search?.getAttribute("aria-label")).toBe("open search (cmd-k)");
+  });
+
+  it("the phone keeps its own search button, has no doors strip and no right cluster", () => {
+    h.mobile = true;
+    const el = mount("/r/x/y.rs");
+    expect(el.querySelector(".kbc-topbar__search")?.className).toContain("kbc-search-mini");
+    expect(el.querySelector(".kb-searchlauncher")).toBeNull();
+    expect(el.querySelector("nav.kb-doors")).toBeNull();
+    expect(el.querySelector("[data-kbc-topbar-inbox]")).toBeNull();
+  });
+});

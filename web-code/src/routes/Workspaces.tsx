@@ -5,6 +5,7 @@ import type { SetGroupOut, SetSummary } from "../api/types";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
 import PageHeader from "../components/PageHeader";
+import { IconBtn, iconBtnClass } from "@kb/ui/IconBtn";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useConfirm } from "../components/ConfirmProvider";
@@ -135,8 +136,9 @@ export default function Workspaces() {
   }
 
   return (
-    <div className="kbc-sets" id="main">
+    <div className="kbc-sets kbc-page" id="main">
       <PageHeader
+        size="title"
         title={`Workspaces — ${repo}`}
         lede={
           // PH2-CSHELL — the desktop-action lede names a desk command that a
@@ -150,13 +152,19 @@ export default function Workspaces() {
         }
         actions={
           refFilter && (
+            // DK-CODE-A — a chip with an X: the filter and its way out in one control.
             <button
               type="button"
-              className="kbc-sets__row-name"
+              className="kbc-sets__filterchip"
               onClick={() => setSearchParams({})}
+              title="Show all workspaces"
               data-kbc-workspaces-clear-ref
             >
-              showing only <code>{refFilter}</code> · show all
+              showing only <code>{refFilter}</code>
+              <span className="kbc-sets__filterchip-x">
+                <Icon.X aria-hidden />
+                <span className="kbc-topbar__sr">show all</span>
+              </span>
             </button>
           )
         }
@@ -175,7 +183,7 @@ export default function Workspaces() {
       ) : (
         visibleGroups.map((g: SetGroupOut) => (
           <section key={g.ref ?? "(no ref)"} className="kbc-sets__group" data-kbc-workspace-group={g.ref ?? ""}>
-            <h2 className="kbc-sets__group-title">{g.ref ?? "(no ref)"}</h2>
+            <h2 className="kbc-sets__group-title kbc-section-label">{g.ref ?? "(no ref)"}</h2>
             <ul className="kbc-sets__list" data-kbc-workspaces-list>
               {g.workspaces.map((w) => (
                 <li key={w.id} className="kbc-sets__row" data-kbc-workspace-row={w.id}>
@@ -255,26 +263,13 @@ export default function Workspaces() {
                           <Icon.More aria-hidden />
                         </button>
                       ) : (
-                        <div className="kbc-sets__row-actions">
-                          <button type="button" onClick={() => startRename(w)} data-kbc-workspace-rename={w.id}>
-                            Rename
-                          </button>
-                          <button
-                            type="button"
-                            disabled={duplicatingId === w.id}
-                            onClick={() => void duplicateWorkspace(w)}
-                            data-kbc-workspace-duplicate={w.id}
-                          >
-                            {duplicatingId === w.id ? "Duplicating…" : "Duplicate"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void removeWorkspace(w)}
-                            data-kbc-workspace-delete={w.id}
-                          >
-                            Delete
-                          </button>
-                        </div>
+                        <WorkspaceRowActions
+                          w={w}
+                          duplicating={duplicatingId === w.id}
+                          onRename={startRename}
+                          onDuplicate={(x) => void duplicateWorkspace(x)}
+                          onDelete={(x) => void removeWorkspace(x)}
+                        />
                       )}
                     </>
                   )}
@@ -292,6 +287,51 @@ export default function Workspaces() {
           rows={moreFor ? workspaceMoreRows(moreFor, { startRename, duplicateWorkspace, removeWorkspace }) : []}
         />
       )}
+    </div>
+  );
+}
+
+/// DK-CODE-A — the desktop row's three verbs as icon buttons. Each keeps the
+/// word it used to show as its accessible name and tooltip and the
+/// `data-kbc-workspace-*` hook (Delete still goes through `useConfirm` in the
+/// caller's handler). Exported so the markup is unit-pinned.
+export function WorkspaceRowActions({
+  w,
+  duplicating,
+  onRename,
+  onDuplicate,
+  onDelete,
+}: {
+  w: SetSummary;
+  duplicating: boolean;
+  onRename: (w: SetSummary) => void;
+  onDuplicate: (w: SetSummary) => void;
+  onDelete: (w: SetSummary) => void;
+}) {
+  return (
+    <div className="kbc-sets__row-actions">
+      <IconBtn
+        className={iconBtnClass({ look: true })}
+        label="Rename"
+        icon={<Icon.Pen aria-hidden />}
+        attrs={{ "data-kbc-workspace-rename": w.id }}
+        onClick={() => onRename(w)}
+      />
+      <IconBtn
+        className={iconBtnClass({ look: true })}
+        label={duplicating ? "Duplicating…" : "Duplicate"}
+        icon={<Icon.Copy aria-hidden />}
+        attrs={{ "data-kbc-workspace-duplicate": w.id }}
+        disabled={duplicating}
+        onClick={() => onDuplicate(w)}
+      />
+      <IconBtn
+        className={iconBtnClass({ look: true, tone: "warn" })}
+        label="Delete"
+        icon={<Icon.Trash aria-hidden />}
+        attrs={{ "data-kbc-workspace-delete": w.id }}
+        onClick={() => onDelete(w)}
+      />
     </div>
   );
 }

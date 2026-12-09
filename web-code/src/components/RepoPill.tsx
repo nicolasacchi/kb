@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useActiveRepo, useExplicitRepo } from "../hooks/useActiveRepo";
-import { useIsMobile } from "../hooks/useIsMobile";
 import { useRepos } from "../hooks/useRepos";
 import { readerUrl } from "../lib/breadcrumbs";
 import { Icon } from "./iconSet";
@@ -19,7 +18,6 @@ export default function RepoPill() {
   const explicit = useExplicitRepo();
   const active = useActiveRepo();
   const { data, isLoading, error } = useRepos();
-  const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -58,15 +56,9 @@ export default function RepoPill() {
         aria-label="All repos"
         title="All repos"
       >
-        {/* PH2-CSHELL: a phone gets the Home glyph; desktop keeps the "R"
-            span exactly (DK-CODE-A changes desktop later). */}
-        {isMobile ? (
-          <Icon.Home aria-hidden />
-        ) : (
-          <span className="kbc-repopill-r" aria-hidden="true">
-            R
-          </span>
-        )}
+        {/* PH2-CSHELL gave the phone the Home glyph; DK-CODE-A gives it to the
+            desktop too (the accent "R" square is gone). */}
+        <Icon.Home aria-hidden />
       </Link>
       <button
         type="button"

@@ -18,7 +18,7 @@ export default function RefChip() {
   return (
     <button
       type="button"
-      className={"kbc-topbar__chip kbc-topbar__ref" + (ref ? " is-active" : "")}
+      className={"kbc-spinechip kbc-topbar__ref" + (ref ? " is-active" : "")}
       data-kbc-ref-chip
       title="Change ref (Space @)"
       onClick={() => bus.run("reader.ref-typeahead")}

@@ -35,15 +35,10 @@
   align-items: center;
   min-width: 0;
 }
-.kbc-topbar__doors {
-  display: flex;
-  align-items: stretch;
-  align-self: stretch;
-  gap: var(--pad-1);
+/* DK-CODE-A - the doors are the shared `DoorStrip` (`.kb-doors` / `.kb-door`);
+ * only its place in the switcher is set here. */
+.kbc-topbar .kb-doors {
   margin-left: var(--pad-2);
-}
-.kbc-topbar__door {
-  gap: var(--pad-2);
 }
 .kbc-topbar .kbc-search-mini__label {
   flex: 1 1 auto;
@@ -78,17 +73,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .kbc-topbar .kbc-search-mini kbd {
+  .kbc-topbar .kbc-search-mini kbd,
+  .kbc-topbar .kb-searchlauncher .kb-keycap {
     display: none;
-  }
-  .kbc-topbar__door-label,
-  .kbc-topbar .kbc-trailind__label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
   }
   .kbc-topbar .kbc-spacehint {
     display: none;
@@ -161,6 +148,14 @@
 .kbc-repopill-home:hover {
   background: var(--bg-card-hi);
 }
+/* DK-CODE-A - the home glyph replaces the accent "R" square; an unscoped view
+ * (no repo pinned) draws the whole pill dashed. */
+.kbc-repopill-home svg {
+  color: var(--accent-soft);
+}
+.kbc-repopill-wrap:has(.kbc-repopill--unscoped) {
+  border-style: dashed;
+}
 .kbc-repopill-home:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -2px;
@@ -179,13 +174,18 @@
   padding-bottom: 10px;
 }
 
-.kbc-topbar__chip {
+/* DK-CODE-A - the Spine's own chip (the ref chip, the current-review chip).
+ * Not a door: no full-height underline, a hairline pill that sits centred. */
+.kbc-spinechip {
   display: inline-flex;
   align-items: center;
-  align-self: stretch;
   gap: var(--pad-1);
+  min-width: 0;
+  max-width: 24ch;
+  height: 24px;
   padding: 0 var(--pad-2);
-  border: none;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--ink-mute);
   text-decoration: none;
@@ -193,41 +193,50 @@
   font-size: var(--fs-sm);
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: none;
 }
-.kbc-topbar__chip:hover {
+.kbc-spinechip:hover {
   color: var(--ink);
+  border-color: var(--rule-hi);
 }
-.kbc-topbar__chip.is-active,
-.kbc-topbar__chip[aria-current="page"] {
+.kbc-spinechip.is-active {
   color: var(--accent);
-  box-shadow: inset 0 -2px 0 var(--accent);
+  border-color: var(--accent-bor);
 }
-.kbc-topbar__chip:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+.kbc-spinechip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
-/* V80-M3 — "which review am I working." The label re-uses `.kbc-topbar__chip`
- * (via `.kbc-topbar__current-review-link`) so it reads as one of the row's
- * ordinary chips; the wrapping `<span>` just adds the small inline `×`. */
+/* V80-M3 - "which review am I working." One chip: the label (caps near 24ch,
+ * ellipsised) opens the Room, the X clears the marker. */
 .kbc-topbar__current-review {
-  display: inline-flex;
-  align-items: center;
-  align-self: stretch;
+  padding-right: 2px;
+  cursor: default;
+}
+.kbc-topbar__current-review-link {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  text-decoration: none;
+}
+.kbc-topbar__current-review-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .kbc-topbar__current-review-x {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   width: 20px;
   height: 20px;
-  margin-left: 2px;
   padding: 0;
   border: none;
   background: transparent;
   color: var(--ink-mute);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   cursor: pointer;
 }
 .kbc-topbar__current-review-x:hover {
@@ -235,7 +244,7 @@
   background: var(--bg-card-hi);
 }
 .kbc-topbar__current-review-x:focus-visible {
-  outline: 1px solid var(--accent);
+  outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -393,15 +402,23 @@
  * Space / ? hint beside it, in every state; "off" is muted, never a bare dot. */
 .kbc-iconbtn.kbc-trailind__btn {
   display: inline-flex;
-  gap: var(--pad-2);
+  gap: var(--pad-1);
   align-items: center;
   min-height: 0;
-  padding: 0 var(--pad-2);
+  padding: 0 var(--pad-1);
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
   white-space: nowrap;
 }
+/* DK-CODE-A - the mode is an icon plus a state shape; its words stay in the DOM
+ * (the button's text) but are clipped at every width. */
 .kbc-trailind__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
   font-size: var(--fs-xs);
 }
 .kbc-trailind__btn--recording {
@@ -425,4 +442,15 @@
   text-decoration: none;
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
+}
+
+/* DK-CODE-A - text read through aria-describedby (the Inbox count), clipped,
+ * never display:none. */
+.kbc-topbar__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

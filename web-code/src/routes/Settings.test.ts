@@ -48,7 +48,7 @@ describe("Settings (OL-C8)", () => {
       markup(h(SiblingSection, { identity: undefined })),
     ].join("\n");
     for (const t of ["Appearance", "Keyboard", "Repositories", "Review store", "Sibling"]) {
-      expect(html).toContain(`<h2 class="kbc-settings__h2">${t}</h2>`);
+      expect(html).toContain(`<h2 class="kbc-settings__h2 kbc-section-label">${t}</h2>`);
     }
   });
 

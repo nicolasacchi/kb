@@ -20,8 +20,8 @@ export default function Collections() {
   const counts = seq.data ? seqCounts(seq.data.projections) : {};
 
   return (
-    <div className="kbc-collections" data-kbc-collections>
-      <PageHeader title={`Collections — ${repo}`} />
+    <div className="kbc-collections kbc-page kbc-page--wide" data-kbc-collections>
+      <PageHeader size="title" title={`Collections — ${repo}`} />
       <MetaLine
         items={[
           `${COLLECTION_ITEMS.length} destinations`,
@@ -35,7 +35,7 @@ export default function Collections() {
           aria-labelledby={`kbc-collections-${group}`}
           data-kbc-collections-group={group}
         >
-          <h2 className="kbc-collections__h" id={`kbc-collections-${group}`}>
+          <h2 className="kbc-collections__h kbc-section-label" id={`kbc-collections-${group}`}>
             {label}
           </h2>
           <ul className="kbc-collections__grid">
