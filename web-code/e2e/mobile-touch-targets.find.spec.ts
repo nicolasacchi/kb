@@ -202,8 +202,8 @@ for (const size of [
 test.describe("Omnibox on a phone", () => {
   test.use({ viewport: { width: 390, height: 760 }, hasTouch: true, isMobile: true });
 
-  const open = async (page: Page): Promise<void> => {
-    await page.goto(`${BASE}/r/${REPO_NAME}`);
+  const open = async (page: Page, navigate = true): Promise<void> => {
+    if (navigate) await page.goto(`${BASE}/r/${REPO_NAME}`);
     const dialog = page.getByRole("dialog", { name: "search" });
     await expect(async () => {
       if (!(await dialog.isVisible())) await page.locator(".kbc-topbar__search").first().click();
@@ -235,9 +235,9 @@ test.describe("Omnibox on a phone", () => {
     await cwRequestClose(page);
     await expect(page.getByRole("dialog", { name: "search" })).toBeHidden();
     expect(await cwLive(page)).toBe(0);
-    // A second open is a fresh watcher, not a leftover.
+    // A second open (same page: the stub's counters survive) is a fresh watcher, not a leftover.
     const made = await cwMade(page);
-    await open(page);
+    await open(page, false);
     expect(await cwMade(page)).toBe(made + 1);
     expect(await cwLive(page)).toBe(1);
   });

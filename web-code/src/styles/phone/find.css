@@ -41,7 +41,7 @@
     box-shadow: none;
   }
   :root:root .kbc-omnibox__head {
-    padding: var(--pad-1) var(--pad-2h);
+    padding: 0 var(--pad-2h);
     gap: var(--pad-2);
   }
   :root:root .kbc-omnibox__input {
@@ -228,6 +228,7 @@
     min-width: 0;
     display: inline-flex;
     align-items: center;
+    min-width: var(--touch-min);
     min-height: var(--touch-min);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -512,7 +513,8 @@
     font-size: var(--fs-input);
   }
   :root:root .kbc-compare__swap,
-  :root:root .kbc-compare__go {
+  :root:root .kbc-compare__go,
+  :root:root .kbc-compare__view-opt {
     min-width: var(--touch-min);
   }
   :root:root .kbc-compare__rangediff-link,
