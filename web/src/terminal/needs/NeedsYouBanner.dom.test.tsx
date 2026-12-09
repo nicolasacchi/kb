@@ -59,25 +59,64 @@ describe("NeedsYouBanner", () => {
     liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
     const evil = "<img src=x onerror=alert(1)>";
     convMock.mockReturnValue(okConv(evil));
-    mount("sid-1");
+    const { container } = mount("sid-1");
     const banner = screen.getByTestId("needs-you");
     expect(banner.getAttribute("data-source")).toBe("capture");
     expect(banner.getAttribute("data-kind")).toBe("question");
+    // DK-TERM-B: the closed strip is one line; Show opens the full card.
+    expect(screen.queryByTestId("needs-you-text")).toBeNull();
+    fireEvent.click(screen.getByTestId("needs-you-toggle"));
     expect(screen.getByTestId("needs-you-text").textContent).toBe(evil);
-    expect(banner.querySelector("img")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
     expect(screen.getByTestId("needs-you-options").textContent).toBe("a / b");
     expect(screen.getByTestId("needs-you-fresh").textContent).toBe("From the last capture");
-    expect(banner.getAttribute("role")).toBeNull();
+    // The shared Notice strip announces itself (warn tone).
+    expect(banner.getAttribute("role")).toBe("alert");
   });
 
   it("beat text with a tool chip and the pending-capture caption", () => {
     liveMock.mockReturnValue({ rows: [blockedRow({ detail_reason: "needs your permission", blocked_tool: "Bash", last_line: "ran ls" })], loading: false });
     mount("sid-1");
     expect(screen.getByTestId("needs-you").getAttribute("data-source")).toBe("beat");
+    fireEvent.click(screen.getByTestId("needs-you-toggle"));
     expect(screen.getByTestId("needs-you-text").textContent).toBe("needs your permission");
     expect(screen.getByTestId("needs-you-tool").textContent).toBe("Bash");
     expect(screen.getByTestId("needs-you-last").textContent).toBe("ran ls");
     expect(screen.getByTestId("needs-you-fresh").textContent).toBe("Question text appears after the next capture");
+  });
+
+  it("DK-TERM-B desktop: one Notice line 'Question - first line', Show and Show in Conversation, no Dismiss", () => {
+    liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
+    convMock.mockReturnValue(okConv("First line\nsecond line"));
+    mount("sid-1");
+    const banner = screen.getByTestId("needs-you");
+    expect(banner.classList.contains("kb-notice")).toBe(true);
+    expect(banner.classList.contains("kb-notice--warn")).toBe(true);
+    expect(banner.getAttribute("aria-label")).toBe("Needs you");
+    expect(screen.getByTestId("needs-you-line").textContent).toBe("Question \u00b7 First line");
+    expect(screen.getByTestId("needs-you-toggle").textContent).toBe("Show");
+    expect(screen.getByTestId("needs-you-jump").textContent).toBe("Show in Conversation");
+    expect(screen.queryByTestId("needs-you-dismiss")).toBeNull();
+    expect(screen.queryByText("Dismiss")).toBeNull();
+    expect(banner.classList.contains("kb-needs--phone")).toBe(false);
+  });
+
+  it("DK-TERM-B desktop: Show opens the card in flow after the strip, Hide closes it, the strip itself is unchanged", () => {
+    liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
+    convMock.mockReturnValue(okConv("Which one?"));
+    mount("sid-1");
+    const strip = screen.getByTestId("needs-you");
+    const before = strip.outerHTML.replace(/ data-expanded="[01]"/, "").replace(/aria-expanded="(true|false)"/, "").replace(/>(Show|Hide)</, "><");
+    fireEvent.click(screen.getByTestId("needs-you-toggle"));
+    expect(screen.getByTestId("needs-you-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("needs-you-toggle").textContent).toBe("Hide");
+    const card = screen.getByTestId("needs-you-text").closest("section")!;
+    expect(card.previousElementSibling).toBe(strip);
+    expect(card.parentElement).toBe(strip.parentElement);
+    const after = strip.outerHTML.replace(/ data-expanded="[01]"/, "").replace(/aria-expanded="(true|false)"/, "").replace(/>(Show|Hide)</, "><");
+    expect(after).toBe(before);
+    fireEvent.click(screen.getByTestId("needs-you-toggle"));
+    expect(screen.queryByTestId("needs-you-text")).toBeNull();
   });
 
   it("is absent with no sid, no row, or an unblocked row", () => {

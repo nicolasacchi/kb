@@ -55,7 +55,7 @@ export function ConvFilterRow({
   const lp = useLongPressLabel();
   return (
     <div className="kb-convrail__row1">
-      <div className="kb-convrail__filters" role="radiogroup" aria-label="Filter turns">
+      <div className={`kb-convrail__filters${phone ? "" : " kb-convrail__filters--cells"}`} role="radiogroup" aria-label="Filter turns">
         {phone
           ? filters.map((f) => {
               const FilterIcon = Icon[FILTER_ICON[f]];
@@ -80,39 +80,43 @@ export function ConvFilterRow({
                 </button>
               );
             })
-          : filters.map((f) => (
-          <button
-            key={f}
-            type="button"
-            role="radio"
-            aria-checked={filter === f}
-            className={f === "bookmarks" ? "kb-convrail__filter kb-convrail__iconbtn" : "kb-convrail__filter"}
-            data-testid={`conv-filter-${f}`}
-            aria-label={f === "bookmarks" ? `Bookmarks (${bookmarkCount})` : undefined}
-            title={f === "bookmarks" ? `${noted ? "Bookmarked or noted turns" : "Bookmarked turns"} (${bookmarkCount})` : undefined}
-            onClick={() => onFilter(f)}
-          >
-            {f === "bookmarks" ? (
-              <>
-                <Icon.Star />
-                {bookmarkCount > 0 ? <span className="kb-convrail__bmcount">{bookmarkCount}</span> : null}
-              </>
-            ) : (
-              FILTER_LABEL[f]
-            )}
-          </button>
-        ))}
+          : filters.map((f) => {
+              // DK-TERM-B: the desktop tab is the phone's icon tab in an equal cell. Its name stays in the
+              // DOM, visually hidden, and shows on the selected tab only where the cell is wide enough (a
+              // container query in conversationRail.css), so selecting never changes a cell's width.
+              const FilterIcon = Icon[FILTER_ICON[f]];
+              const label = f === "bookmarks" ? `Bookmarks (${bookmarkCount})` : FILTER_LABEL[f];
+              return (
+                <button
+                  key={f}
+                  type="button"
+                  role="radio"
+                  aria-checked={filter === f}
+                  className="kb-convrail__filter kb-convrail__iconbtn kb-convrail__tab kb-convrail__tab--cell"
+                  data-testid={`conv-filter-${f}`}
+                  aria-label={label}
+                  title={f === "bookmarks" ? `${noted ? "Bookmarked or noted turns" : "Bookmarked turns"} (${bookmarkCount})` : label}
+                  onClick={() => onFilter(f)}
+                >
+                  <FilterIcon width={16} height={16} aria-hidden="true" focusable={false} />
+                  <span className="kb-convrail__tabname">{FILTER_LABEL[f]}</span>
+                  {f === "bookmarks" && bookmarkCount > 0 ? (
+                    <span className="kb-convrail__bmcount" data-count={bookmarkCount} aria-hidden="true" />
+                  ) : null}
+                </button>
+              );
+            })}
       </div>
       <button
         type="button"
-        className="kb-convrail__filter"
+        className={phone ? "kb-convrail__filter" : "kb-convrail__filter kb-convrail__iconbtn kb-convrail__mine"}
         data-testid="conv-filter-mine"
         aria-pressed={mine}
         aria-label="Mine only"
         title="Mine only: show prompts, hide answer excerpts"
         onClick={() => onMine(!mine)}
       >
-        Mine
+        {phone ? "Mine" : <Icon.User width={16} height={16} aria-hidden="true" focusable={false} />}
       </button>
       <button
         type="button"

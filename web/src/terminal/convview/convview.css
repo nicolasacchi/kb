@@ -205,6 +205,52 @@
   color: var(--kbcv-dim);
 }
 
+/* DK-TERM-B: the desktop toolbar speaks the phone's grammar. A kind chip is the kind's icon plus a count
+ * badge drawn from `data-count`; Raw scrollback is its icon alone. The words stay in the DOM, visually
+ * hidden (never display:none), so a screen reader and a text match still find them. These classes are
+ * emitted only by the desktop branch, so the phone rules above and in convphone.css are untouched. */
+.kb-convview__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.kb-convview__chip--icon {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  padding: var(--pad-1) var(--pad-2);
+}
+
+.kb-convview__count--badge {
+  min-width: 2ch;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-convview__count--badge::after {
+  content: attr(data-count);
+}
+
+.kb-convview__chip--icon[aria-pressed="true"] .kb-convview__count--badge {
+  color: var(--kbcv-fg);
+}
+
+.kb-convview:not([data-phone]) .kb-convview__btn--raw {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.kb-convview:not([data-phone]) .kb-convview__btn--raw .kb-convview__ico {
+  display: block;
+}
+
 .kb-convview__banner {
   margin: 0;
   padding: var(--pad-1) var(--pad-2);

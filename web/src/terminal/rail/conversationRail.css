@@ -431,3 +431,52 @@
 .kb-convrail__tab .kb-convrail__bmcount[data-count]::after {
   content: attr(data-count);
 }
+
+/* DK-TERM-B: the desktop filter row. Four icon tabs in EQUAL cells (a grid of 1fr columns, so no tab ever
+   grows when it is selected), Mine as a User icon, search as before; one row at the 280 px rail minimum.
+   The selected tab names itself only where its cell is wide enough, and its width never depends on it.
+   Classes are emitted by the desktop branch only; the phone tabs above are untouched. */
+.kb-convrail__filters--cells {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.kb-convrail__tab--cell {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 28px;
+  padding: var(--pad-1);
+  overflow: hidden;
+  container-type: inline-size;
+}
+.kb-convrail__tab--cell .kb-convrail__tabname {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@container (min-width: 76px) {
+  .kb-convrail__tab--cell[aria-checked="true"] .kb-convrail__tabname {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: hidden;
+    clip-path: none;
+    text-overflow: ellipsis;
+  }
+}
+.kb-convrail__tab--cell .kb-convrail__bmcount[data-count]::after {
+  content: attr(data-count);
+}
+.kb-convrail__mine {
+  min-width: 28px;
+  min-height: 28px;
+}

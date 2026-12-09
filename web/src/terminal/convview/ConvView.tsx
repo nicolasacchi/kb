@@ -318,9 +318,10 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
     <div className="kb-convview__chips" role="group" aria-label="Show by kind" key="chips">
       {KIND_CHIPS.map((k) => {
         const open = states[k] === "open";
+        const KindIcon = Icon[KIND_ICON[k]];
+        const name = kindLabel(k, props.harness);
+        const label = `${name}, ${counts[k]}, ${open ? "shown" : "folded"}`;
         if (phone) {
-          const KindIcon = Icon[KIND_ICON[k]];
-          const label = `${kindLabel(k, props.harness)}, ${counts[k]}, ${open ? "shown" : "folded"}`;
           return (
             <button
               key={k}
@@ -340,19 +341,24 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
             </button>
           );
         }
+        // DK-TERM-B: the desktop chip is the phone's icon plus a count badge. The kind word stays in the
+        // DOM, visually hidden (a word that stops being visible is never removed); the badge is aria-hidden.
         return (
           <button
             key={k}
             type="button"
-            className="kb-convview__chip kb-convview__chip--kind"
+            className="kb-convview__chip kb-convview__chip--kind kb-convview__chip--icon"
             data-testid={`convview-kind-${k}`}
             data-kb-chip={k}
             aria-pressed={open}
-            title={`${kindLabel(k, props.harness)}: ${open ? "open" : "folded"}. Click to ${open ? "fold" : "open"} them all.`}
+            aria-label={label}
+            title={`${name}: ${open ? "open" : "folded"}. Click to ${open ? "fold" : "open"} them all.`}
             onMouseDown={keepFocus}
             onClick={() => toggleKind(k)}
           >
-            {kindLabel(k, props.harness)} <span className="kb-convview__count">{counts[k]}</span>
+            <KindIcon width={16} height={16} aria-hidden="true" focusable={false} />
+            <span className="kb-convview__sr">{name}</span>
+            <span className="kb-convview__count kb-convview__count--badge" data-count={chipCount(counts[k])} aria-hidden="true" />
           </button>
         );
       })}
@@ -382,7 +388,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
       {...(phone ? lp.bind : {})}
     >
       <ConvIcon name="raw" phone={phone} />
-      {phone ? null : <span className="kb-convview__lbl">Raw scrollback</span>}
+      {phone ? null : <span className="kb-convview__sr kb-convview__lbl">Raw scrollback</span>}
     </button>
   );
   const back = (
