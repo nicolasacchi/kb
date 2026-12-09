@@ -59,4 +59,16 @@ describe("Collections page", () => {
   it("shows no count before kbc-seq/1 has answered — never an invented 0", () => {
     expect(html).not.toContain("data-kbc-collection-count");
   });
+
+  // PH2-CSHELL - the phone stylesheet restyles these hooks into two-column
+  // tiles; the ARIA golden depends on them staying put.
+  it("keeps the landmarks the phone tiles hang off: one h1 in a div, each group labelled by its own h2", () => {
+    expect(html).not.toContain("<header");
+    expect(html.match(/<h1\b/g)).toHaveLength(1);
+    for (const g of ["sets", "boards", "instruments"]) {
+      expect(html).toContain(`aria-labelledby="kbc-collections-${g}"`);
+      expect(html).toContain(`id="kbc-collections-${g}"`);
+    }
+    expect(html).toContain("kbc-collections__purpose");
+  });
 });

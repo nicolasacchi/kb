@@ -14,4 +14,15 @@ describe("PageHeader", () => {
     expect(html).toContain('class="kbc-page-head x"');
     expect(html).toContain("<h1");
   });
+
+  // PH2-CSHELL - the phone clamps the lede and sets the title step in CSS; both
+  // hang off these class hooks and the title stays the page's one h1.
+  it("keeps the title h1 and lede hooks the phone sheet styles, and no lede when none is given", () => {
+    const withLede = renderToString(createElement(PageHeader, { title: "T", lede: "l" }));
+    expect(withLede).toContain('class="kbc-page-head__title"');
+    expect(withLede).toContain('class="kbc-page-head__lede"');
+    const bare = renderToString(createElement(PageHeader, { title: "T" }));
+    expect(bare).not.toContain("kbc-page-head__lede");
+    expect(bare.match(/<h1\b/g)).toHaveLength(1);
+  });
 });

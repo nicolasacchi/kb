@@ -6,6 +6,7 @@ import {
   kbArtifactUrl,
   kbCommentUrl,
   kbLaneState,
+  kbLinkBase,
   truncationCaption,
 } from "./unifiedInbox";
 
@@ -173,5 +174,18 @@ describe("kbCommentUrl", () => {
     expect(kbCommentUrl("https://kb.example.com", "research", "ideas/foo.html")).toBe(
       "https://kb.example.com/a/research/ideas/foo.html?panel=comments",
     );
+  });
+});
+
+// PH2-CSHELL - no loopback fallback: a kb link needs a configured public URL.
+describe("kbLinkBase", () => {
+  it("is null for an absent, empty or blank public URL", () => {
+    expect(kbLinkBase(undefined)).toBeNull();
+    expect(kbLinkBase(null)).toBeNull();
+    expect(kbLinkBase("")).toBeNull();
+    expect(kbLinkBase("   ")).toBeNull();
+  });
+  it("passes a configured URL through", () => {
+    expect(kbLinkBase("https://kb.example.com/")).toBe("https://kb.example.com/");
   });
 });

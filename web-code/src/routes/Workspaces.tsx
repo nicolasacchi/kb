@@ -5,6 +5,8 @@ import type { SetGroupOut, SetSummary } from "../api/types";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
 import PageHeader from "../components/PageHeader";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { useConfirm } from "../components/ConfirmProvider";
 import { useCreateSet, useDeleteSet, usePatchSet, useWorkspaceGroups } from "../hooks/useSets";
 import { codeUrl } from "../lib/codeUrl";
@@ -40,6 +42,9 @@ export default function Workspaces() {
   const deleteWorkspace = useDeleteSet(repo);
   const createWorkspace = useCreateSet(repo);
   const confirm = useConfirm();
+  const isMobile = useIsMobile();
+  // PH2-CSHELL — the phone row's one More cell opens this slim sheet.
+  const [moreFor, setMoreFor] = useState<SetSummary | null>(null);
 
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -134,10 +139,14 @@ export default function Workspaces() {
       <PageHeader
         title={`Workspaces — ${repo}`}
         lede={
-          <>
-            Saved open-file sets — the "Save workspace" action in the reader (
-            <code>desk.save-workspace</code>) creates one.
-          </>
+          // PH2-CSHELL — the desktop-action lede names a desk command that a
+          // phone cannot run; it is not rendered there.
+          isMobile ? undefined : (
+            <>
+              Saved open-file sets — the "Save workspace" action in the reader (
+              <code>desk.save-workspace</code>) creates one.
+            </>
+          )
         }
         actions={
           refFilter && (
@@ -186,12 +195,37 @@ export default function Workspaces() {
                         autoFocus
                         data-kbc-workspace-rename-input
                       />
-                      <button type="submit" data-kbc-workspace-rename-save>
-                        Save
-                      </button>
-                      <button type="button" onClick={() => setRenamingId(null)}>
-                        Cancel
-                      </button>
+                      {isMobile ? (
+                        <>
+                          <button
+                            type="submit"
+                            className="kbc-sets__rename-cell"
+                            aria-label="Save name"
+                            title="Save name"
+                            data-kbc-workspace-rename-save
+                          >
+                            <Icon.Check aria-hidden />
+                          </button>
+                          <button
+                            type="button"
+                            className="kbc-sets__rename-cell"
+                            aria-label="Cancel rename"
+                            title="Cancel rename"
+                            onClick={() => setRenamingId(null)}
+                          >
+                            <Icon.X aria-hidden />
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button type="submit" data-kbc-workspace-rename-save>
+                            Save
+                          </button>
+                          <button type="button" onClick={() => setRenamingId(null)}>
+                            Cancel
+                          </button>
+                        </>
+                      )}
                     </form>
                   ) : (
                     <>
@@ -208,26 +242,40 @@ export default function Workspaces() {
                         {w.span_count} file{w.span_count === 1 ? "" : "s"} · {w.note_count} note
                         {w.note_count === 1 ? "" : "s"} · updated {relativeTime(w.updated_at)}
                       </span>
-                      <div className="kbc-sets__row-actions">
-                        <button type="button" onClick={() => startRename(w)} data-kbc-workspace-rename={w.id}>
-                          Rename
-                        </button>
+                      {isMobile ? (
                         <button
                           type="button"
-                          disabled={duplicatingId === w.id}
-                          onClick={() => void duplicateWorkspace(w)}
-                          data-kbc-workspace-duplicate={w.id}
+                          className="kbc-sets__more"
+                          aria-label={`More actions for ${w.name}`}
+                          title="More"
+                          aria-haspopup="dialog"
+                          onClick={() => setMoreFor(w)}
+                          data-kbc-workspace-more={w.id}
                         >
-                          {duplicatingId === w.id ? "Duplicating…" : "Duplicate"}
+                          <Icon.More aria-hidden />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void removeWorkspace(w)}
-                          data-kbc-workspace-delete={w.id}
-                        >
-                          Delete
-                        </button>
-                      </div>
+                      ) : (
+                        <div className="kbc-sets__row-actions">
+                          <button type="button" onClick={() => startRename(w)} data-kbc-workspace-rename={w.id}>
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            disabled={duplicatingId === w.id}
+                            onClick={() => void duplicateWorkspace(w)}
+                            data-kbc-workspace-duplicate={w.id}
+                          >
+                            {duplicatingId === w.id ? "Duplicating…" : "Duplicate"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void removeWorkspace(w)}
+                            data-kbc-workspace-delete={w.id}
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      )}
                     </>
                   )}
                 </li>
@@ -236,6 +284,49 @@ export default function Workspaces() {
           </section>
         ))
       )}
+      {isMobile && (
+        <MoreSheet
+          open={moreFor !== null}
+          onClose={() => setMoreFor(null)}
+          title={moreFor ? `Actions for ${moreFor.name}` : "Workspace actions"}
+          rows={moreFor ? workspaceMoreRows(moreFor, { startRename, duplicateWorkspace, removeWorkspace }) : []}
+        />
+      )}
     </div>
   );
+}
+
+/// PH2-CSHELL — the phone More sheet's rows for one workspace: Rename, Duplicate
+/// and Delete, each keeping the `data-kbc-workspace-*` hook the desktop button
+/// carries. Delete is the warn row and still goes through `useConfirm`. Pure
+/// given the three handlers, so the verb set and order are unit-pinned.
+export function workspaceMoreRows(
+  w: SetSummary,
+  h: {
+    startRename: (w: SetSummary) => void;
+    duplicateWorkspace: (w: SetSummary) => Promise<void> | void;
+    removeWorkspace: (w: SetSummary) => Promise<void> | void;
+  },
+): MoreRow[] {
+  return [
+    {
+      icon: <Icon.Pen aria-hidden />,
+      label: "Rename",
+      attrs: { "data-kbc-workspace-rename": w.id },
+      onSelect: () => h.startRename(w),
+    },
+    {
+      icon: <Icon.Copy aria-hidden />,
+      label: "Duplicate",
+      attrs: { "data-kbc-workspace-duplicate": w.id },
+      onSelect: () => void h.duplicateWorkspace(w),
+    },
+    {
+      icon: <Icon.Trash aria-hidden />,
+      label: "Delete",
+      danger: true,
+      attrs: { "data-kbc-workspace-delete": w.id },
+      onSelect: () => void h.removeWorkspace(w),
+    },
+  ];
 }

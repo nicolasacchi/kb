@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import type { RepoListEntry } from "../../api/types";
 import DaemonStatus from "./DaemonStatus";
-import RepoCard from "./RepoCard";
+import RepoCard, { PHONE_BRANCH_ROWS, phoneFooterCells, watcherMark } from "./RepoCard";
 
 const repo: RepoListEntry = {
   name: "fixture",
@@ -46,5 +46,39 @@ describe("Home slimming (OL-C7)", () => {
     expect(html).toContain('href="/~settings"');
     expect(html).toContain("Daemon status");
     expect(html).not.toContain("data-kbc-home-store");
+  });
+});
+
+// PH2-CSHELL - the phone RepoCard footer: six icon cells, the same
+// destinations in the same order as the desktop caption links, each with a
+// stable accessible name. Under node (no window) the card renders its desktop
+// tree, so the phone branch is pinned through its pure helpers.
+describe("RepoCard phone footer (PH2-CSHELL)", () => {
+  it("six cells, in desktop order, each with a name and a route", () => {
+    const cells = phoneFooterCells("fixture");
+    expect(cells.map((c) => c.key)).toEqual(["branches", "compare", "todos", "hotspots", "reviews", "search"]);
+    expect(cells.map((c) => c.label)).toEqual([
+      "Branches",
+      "Compare",
+      "TODOs",
+      "Hotspots",
+      "Reviews",
+      "Search in fixture",
+    ]);
+    for (const c of cells) expect(c.to).toContain("fixture");
+  });
+
+  it("the desktop footer keeps the six caption links (no cells)", () => {
+    const html = markup(h(RepoCard, { repo }));
+    expect(html).toContain("kbc-home-card__links");
+    expect(html).not.toContain("data-kbc-home-footer-cells");
+    expect(html).toContain("kbc-repopopover__badge--watching");
+  });
+
+  it("the branches disclosure shows two rows and the watcher is a shape", () => {
+    expect(PHONE_BRANCH_ROWS).toBe(2);
+    expect(watcherMark("watching")).toBe("working");
+    expect(watcherMark("polling")).toBe("idle");
+    expect(watcherMark("gated")).toBe("ended");
   });
 });

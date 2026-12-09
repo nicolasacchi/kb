@@ -208,17 +208,42 @@ test.describe("chrome — mobile nav sheet (390×844)", () => {
     await expect(page.locator("[data-kbc-navsheet]")).toHaveCount(0);
   });
 
-  test("theme row cycles data-theme", async ({ page }) => {
+  // PH2-CSHELL — the "tap to cycle" row is gone: Theme is one icon cell that
+  // opens the picker, and light/dark/system live inside it.
+  test("theme cell opens the picker; picking light sets data-theme", async ({ page }) => {
     await page.goto(`${BASE}/r/${REPO_NAME}`);
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await page.locator("[data-kb-spine-menu]").click();
     await expect(page.locator("[data-kbc-navsheet]")).toBeVisible();
-    await page.locator("[data-kbc-nav-theme]").click();
+    await expect(page.locator("[data-kbc-nav-theme]")).toHaveCount(0);
+    await page.locator("[data-kbc-nav-theme-picker]").click();
+    await page.locator('[data-kbc-theme-appearance="light"]').click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   });
 
-  /// V70-A7 — the sheet keeps the appearance-cycling row (one thumb, no
-  /// popover) AND gains a row that opens the same picker as a bottom sheet.
+  test("the sheet is four doors, a theme cell and two more icon cells", async ({ page }) => {
+    await page.goto(`${BASE}/r/${REPO_NAME}`);
+    await page.locator("[data-kb-spine-menu]").click();
+    const sheet = page.locator("[data-kbc-navsheet]");
+    await expect(sheet.locator("[data-kbc-nav-doors] [data-kbc-nav-row]")).toHaveCount(4);
+    await expect(sheet.locator("[data-kbc-nav-cells] > *")).toHaveCount(3);
+    for (const sel of ["[data-kbc-nav-doors] a", "[data-kbc-nav-cells] > *"]) {
+      for (const box of await sheet.locator(sel).evaluateAll((els) =>
+        els.map((e) => {
+          const r = e.getBoundingClientRect();
+          return { w: r.width, h: r.height };
+        }),
+      )) {
+        expect(box.w).toBeGreaterThanOrEqual(44);
+        expect(box.h).toBeGreaterThanOrEqual(44);
+      }
+    }
+    // Content-sized peek: the panel leaves the top of the page for the scrim.
+    const top = await page.locator("[data-kbc-navsheet]").evaluate((e) => e.getBoundingClientRect().top);
+    expect(top).toBeGreaterThan(300);
+  });
+
+  /// V70-A7 — the Theme cell opens the picker as a bottom sheet.
   test("colour-scheme row opens the picker as a sheet", async ({ page }) => {
     await page.goto(`${BASE}/r/${REPO_NAME}`);
     await page.locator("[data-kb-spine-menu]").click();

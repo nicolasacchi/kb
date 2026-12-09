@@ -5,6 +5,7 @@ import {
   NAV_ITEMS,
   inboxUrl,
   matchActiveNavItem,
+  menuNeedsAttention,
   navItemMatches,
   navTestAttr,
   resolveDoorRepo,
@@ -213,5 +214,17 @@ describe("resolveDoorRepo — OL-P5 doors on every page", () => {
     for (const p of ["/", "/~inbox", "/~settings"]) {
       expect(matchActiveNavItem(p, "alpha")).toBeNull();
     }
+  });
+});
+
+describe("menuNeedsAttention - PH2-CSHELL", () => {
+  it("is on for a non-empty inbox or a current review, off otherwise", () => {
+    expect(menuNeedsAttention(2, false)).toBe(true);
+    expect(menuNeedsAttention(0, true)).toBe(true);
+    expect(menuNeedsAttention(0, false)).toBe(false);
+  });
+  it("an unloaded inbox (null) is unknown, never a mark by itself", () => {
+    expect(menuNeedsAttention(null, false)).toBe(false);
+    expect(menuNeedsAttention(null, true)).toBe(true);
   });
 });

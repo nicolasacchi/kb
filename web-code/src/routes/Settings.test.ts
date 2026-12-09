@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { RepoListEntry } from "../api/types";
 import {
   AppearanceSection,
+  KeyboardGate,
   KeyboardSection,
   RepositoriesSection,
   ReviewStoreBlock,
@@ -103,5 +104,14 @@ describe("Settings (OL-C8)", () => {
     );
     expect(html).toContain('data-kbc-nav-row="settings"');
     expect(html).toContain(`href="${settingsUrl()}"`);
+  });
+
+  // PH2-CSHELL - a phone has no keyboard to configure: the section is not
+  // rendered under the phone switch, and is present on every other viewport.
+  it("the Keyboard section is absent on a phone and present otherwise", () => {
+    expect(markup(h(KeyboardGate, { isMobile: true }))).toBe("");
+    const desktop = markup(h(KeyboardGate, { isMobile: false }));
+    expect(desktop).toContain('data-kbc-settings-section="keyboard"');
+    expect(desktop).toContain("data-kbc-settings-preset");
   });
 });

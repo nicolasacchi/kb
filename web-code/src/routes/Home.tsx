@@ -7,7 +7,11 @@ import RepoCard from "../components/home/RepoCard";
 import EmptyState from "../components/EmptyState";
 import MetaLine from "../components/MetaLine";
 import PageHeader from "../components/PageHeader";
+import IconLink from "../components/IconLink";
 import { Icon } from "../components/iconSet";
+import { AttentionMark } from "@kb/ui/AttentionMark";
+import { useInboxAttention } from "../hooks/useInboxAttention";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { useRepos } from "../hooks/useRepos";
 import "../styles/home.css";
 
@@ -17,6 +21,8 @@ import "../styles/home.css";
 /// credential, remote-mutation flag) live on the Settings page; Home keeps a
 /// one-line "Daemon status -> Settings" link at the bottom.
 export default function Home() {
+  const isMobile = useIsMobile();
+  const attention = useInboxAttention();
   const repos = useRepos();
   const list = repos.data?.repos ?? [];
   const catchingUp = list.filter((r) => r.catching_up).map((r) => r.name);
@@ -30,18 +36,34 @@ export default function Home() {
     <div className="kbc-home" id="main">
       <PageHeader
         title="kb-code"
+        // PH2-CSHELL — a phone has no ⌘K: the lede is not rendered there (TSX,
+        // not CSS: a coarse-pointer desktop-width viewport keeps it).
         lede={
-          <>
-            Press <kbd>⌘K</kbd> to search across every repo.
-          </>
+          isMobile ? undefined : (
+            <>
+              Press <kbd>⌘K</kbd> to search across every repo.
+            </>
+          )
         }
         actions={
           // S2-A — the unified inbox's second documented entry point
-          // besides the TopBar inbox icon link.
-          <Link to="/~inbox" className="kbc-home__inbox-link" data-kbc-home-inbox>
-            <Icon.Inbox width={13} height={13} aria-hidden />
-            Inbox
-          </Link>
+          // besides the TopBar inbox icon link. Phone: a 44 px icon cell.
+          isMobile ? (
+            <IconLink
+              to="/~inbox"
+              label="Inbox"
+              icon={<Icon.Inbox aria-hidden />}
+              className="kbc-home__inbox-link kbc-home__inbox-link--cell"
+              data-kbc-home-inbox
+            >
+              {attention !== null && attention > 0 && <AttentionMark kind="asks" />}
+            </IconLink>
+          ) : (
+            <Link to="/~inbox" className="kbc-home__inbox-link" data-kbc-home-inbox>
+              <Icon.Inbox width={13} height={13} aria-hidden />
+              Inbox
+            </Link>
+          )
         }
       />
       <MetaLine

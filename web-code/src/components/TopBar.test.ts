@@ -13,7 +13,11 @@ type LiveLookup = DocRefsOut["live_lookup"];
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const h = vi.hoisted(() => ({ refs: null as null | { data: unknown } }));
+const h = vi.hoisted(() => ({
+  refs: null as null | { data: unknown },
+  mobile: false,
+  attention: null as number | null,
+}));
 
 vi.mock("./RepoPill", () => ({ default: () => null }));
 vi.mock("./RefChip", () => ({ default: () => null }));
@@ -24,7 +28,9 @@ vi.mock("./trail/TrailIndicator", () => ({ default: () => null }));
 vi.mock("../commands/learn", () => ({ SpaceHint: () => null }));
 vi.mock("../hooks/useActiveRepo", () => ({ useExplicitRepo: () => "x" }));
 vi.mock("../hooks/useRepos", () => ({ useRepos: () => ({ data: { repos: [{ name: "x" }] } }) }));
-vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => false }));
+vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => h.mobile }));
+// PH2-CSHELL - the menu mark reads the inbox CACHE; no QueryClient is mounted here.
+vi.mock("../hooks/useInboxAttention", () => ({ useInboxAttention: () => h.attention }));
 vi.mock("../hooks/useDocRefs", () => ({ useDocRefs: (repo?: string, path?: string) =>
     repo && path ? (h.refs ?? { data: undefined }) : { data: undefined } }));
 
@@ -82,6 +88,8 @@ afterEach(() => {
   root = null;
   host = null;
   h.refs = null;
+  h.mobile = false;
+  h.attention = null;
 });
 
 describe("TopBar crossing chip", () => {
@@ -180,5 +188,36 @@ describe("TopBar crossing chip", () => {
     const el = mount("/r/x/y.rs");
     act(() => el.querySelector<HTMLButtonElement>("[data-kbc-citedby-toggle]")!.click());
     expect(el.querySelectorAll("[data-kbc-citedby-source=kb-live]").length).toBe(1);
+  });
+});
+
+// PH2-CSHELL - the phone menu button carries an attention mark when the inbox
+// cache has items; nothing when it is empty or not loaded, and no menu at all
+// on desktop (so the desktop DOM is unchanged).
+describe("TopBar menu attention mark", () => {
+  it("draws the mark on the phone menu when the inbox has items", () => {
+    h.mobile = true;
+    h.attention = 3;
+    const el = mount("/r/x");
+    expect(el.querySelector("[data-kb-spine-menu] [data-kbc-menu-attention]")).not.toBeNull();
+    expect(el.querySelector("[data-kb-spine-menu] [role=img]")?.getAttribute("aria-label")).toBe("needs you");
+  });
+
+  it("draws nothing when the inbox is empty or not loaded", () => {
+    h.mobile = true;
+    h.attention = 0;
+    expect(mount("/r/x").querySelector("[data-kbc-menu-attention]")).toBeNull();
+    act(() => root?.unmount());
+    host?.remove();
+    h.attention = null;
+    expect(mount("/r/x").querySelector("[data-kbc-menu-attention]")).toBeNull();
+  });
+
+  it("desktop has no menu button, hence no mark", () => {
+    h.mobile = false;
+    h.attention = 5;
+    const el = mount("/r/x");
+    expect(el.querySelector("[data-kb-spine-menu]")).toBeNull();
+    expect(el.querySelector("[data-kbc-menu-attention]")).toBeNull();
   });
 });

@@ -4,19 +4,21 @@
 // keymap prefs are browser-local (`lib/prefs.ts`), and no new server route or
 // mutation exists. Facts are label/value rows, not tiles.
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { StateCard } from "@kb/ui/StateCard";
 import type { IdentityOut, RepoListEntry } from "../api/types";
 import { useCommands } from "../commands/CommandRoot";
 import { KBC_PRESETS, type KbcPreset } from "../commands/registry.gen";
 import { ReviewCredentialSection, ReviewStoreSection } from "../components/home/ReviewStoreSection";
 import MetaLine from "../components/MetaLine";
+import { Icon } from "../components/iconSet";
 import PageHeader from "../components/PageHeader";
 import ThemePicker from "../components/ThemePicker";
 import { useIdentity } from "../hooks/useIdentity";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { useRepos } from "../hooks/useRepos";
 import { effectiveIntelProviders } from "../lib/diagnostics";
-import { loadKeyPreset, saveKeyPreset } from "../lib/prefs";
+import { loadKeyPreset, loadTheme, loadThemeFamily, saveKeyPreset } from "../lib/prefs";
 import "../styles/home.css";
 import "../styles/settings.css";
 
@@ -73,6 +75,41 @@ export function AppearanceSection() {
   );
 }
 
+/// PH2-CSHELL — the phone's Appearance: one row naming the colour scheme and
+/// appearance ("nord, dark") that opens the SAME picker the NavSheet's Theme
+/// cell opens, as a bottom sheet. Same section hook, same heading.
+export function PhoneAppearanceSection() {
+  const [family, setFamily] = useState(() => loadThemeFamily());
+  const [theme, setTheme] = useState(() => loadTheme());
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const on = () => {
+      setFamily(loadThemeFamily());
+      setTheme(loadTheme());
+    };
+    window.addEventListener("kbc:theme.changed", on);
+    return () => window.removeEventListener("kbc:theme.changed", on);
+  }, []);
+  return (
+    <section className="kbc-settings__section" data-kbc-settings-section="appearance">
+      <h2 className="kbc-settings__h2">Appearance</h2>
+      <button
+        type="button"
+        className="kbc-settings__approw"
+        data-kbc-settings-appearance-row
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+      >
+        <span className="kbc-settings__approw-value">{`${family}, ${theme}`}</span>
+        <Icon.Chevron aria-hidden />
+      </button>
+      <p className="kbc-settings__note">Saved in this browser only.</p>
+      {open && <ThemePicker asSheet onClose={() => setOpen(false)} />}
+    </section>
+  );
+}
+
 export function KeyboardSection({
   onPreset,
   onShowHelp,
@@ -118,6 +155,22 @@ export function KeyboardSection({
       </dl>
     </section>
   );
+}
+
+/// PH2-CSHELL — a phone has no physical keyboard to configure: the section is
+/// not rendered under `useIsMobile()` (TSX, not CSS: a coarse-pointer viewport
+/// wider than the phone breakpoint keeps it).
+export function KeyboardGate({
+  isMobile,
+  onPreset,
+  onShowHelp,
+}: {
+  isMobile: boolean;
+  onPreset?: (p: KbcPreset) => void;
+  onShowHelp?: () => void;
+}) {
+  if (isMobile) return null;
+  return <KeyboardSection onPreset={onPreset} onShowHelp={onShowHelp} />;
 }
 
 export function RepositoriesSection({
@@ -242,6 +295,7 @@ export default function Settings() {
   const identity = useIdentity();
   const repos = useRepos();
   const bus = useCommands();
+  const isMobile = useIsMobile();
   const list = repos.data?.repos ?? [];
   const id: IdentityFacts | undefined = identity.data;
   return (
@@ -260,8 +314,9 @@ export default function Settings() {
           uptimeLabel(id?.started_at) && <span>up {uptimeLabel(id?.started_at)}</span>,
         ]}
       />
-      <AppearanceSection />
-      <KeyboardSection
+      {isMobile ? <PhoneAppearanceSection /> : <AppearanceSection />}
+      <KeyboardGate
+        isMobile={isMobile}
         onPreset={(p) => bus.setPreset(p)}
         onShowHelp={() => bus.run("help.keys")}
       />

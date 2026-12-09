@@ -33,6 +33,13 @@ export function inboxUrl(_repo: string): string {
   return "/~inbox";
 }
 
+/// PH2-CSHELL — the phone menu button and the NavSheet's Inbox cell show an
+/// attention mark when the inbox badge is non-empty or a review is current.
+/// `null` badge = the inbox cache is not loaded: unknown, so no mark for it.
+export function menuNeedsAttention(inboxBadge: number | null, hasCurrentReview: boolean): boolean {
+  return hasCurrentReview || (inboxBadge !== null && inboxBadge > 0);
+}
+
 type IconComp = (typeof Icon)[keyof typeof Icon];
 
 export type DoorKey = "code" | "search" | "review" | "collections";
