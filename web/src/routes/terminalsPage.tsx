@@ -20,6 +20,7 @@ import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
+import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
@@ -37,6 +38,7 @@ import { HubRowActions } from "../terminal/hub/HubRowActions";
 import { EndAllLive } from "../terminal/hub/EndAllLive";
 import { isEndedRow } from "../terminal/hub/hubActions";
 import { AttentionMarks } from "../terminal/hub/AttentionMarks";
+import { splitChips } from "../terminal/hub/splitChips";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
 import {
   buildHubUrl,
@@ -60,8 +62,8 @@ const TIER_LABEL: Record<HubTier, string> = {
   ended: "ended",
 };
 
-/** States the row spells out in words on a phone; the rest rely on the mark's shape. */
-const PHONE_WORD: ReadonlySet<HubTier> = new Set<HubTier>(["needs", "ended"]);
+/** States the row spells out in words; the rest rely on the mark's shape. */
+const STATE_WORD: ReadonlySet<HubTier> = new Set<HubTier>(["needs", "ended"]);
 
 function HubItem({
   row,
@@ -80,49 +82,16 @@ function HubItem({
   const since = tier === "needs" ? row.needsSince : term.started_unix;
   const age = relativeAge(since, now);
   const last = live?.last_line ? ` · ${live.last_line}` : "";
-  if (phone) {
-    return (
-      <li className="kb-hub__item kb-hub__item--phone" data-testid="hub-item" data-term={term.id} data-tier={tier}>
-        <Link
-          className="kb-hub__row"
-          to={buildHubUrl({ id: term.id })}
-          state={FROM_HUB_STATE}
-          data-testid="hub-row"
-          data-tier={tier}
-          data-term={term.id}
-          aria-label={`${TIER_LABEL[tier]}, ${row.title}, ${term.harness}, ${row.project}, ${age}`}
-        >
-          <span className="kb-hub__lead" aria-hidden="true">
-            <StateMark state={tier} />
-          </span>
-          <span className="kb-hub__main">
-            <span className="kb-hub__nameline">
-              <span className="kb-hub__name">{row.title}</span>
-              {row.pinned ? <Icon.Pin className="kb-hub__pinmark" width={12} height={12} aria-hidden="true" /> : null}
-            </span>
-            <span className="kb-hub__line2">
-              {PHONE_WORD.has(tier) ? (
-                <span className="kb-hub__state" data-tier={tier}>
-                  {TIER_LABEL[tier]}
-                </span>
-              ) : null}
-              <AttentionMarks termId={term.id} />
-              <span className="kb-hub__meta">
-                {row.project} · {term.harness}
-                {last}
-              </span>
-            </span>
-          </span>
-          <span className="kb-hub__age">{age}</span>
-        </Link>
-        <div className="kb-hub__actions" data-slot="hub-row-actions">
-          <HubRowActions row={row} onPrefs={onPrefs} onBusyChange={(b) => onBusy(term.id, b)} />
-        </div>
-      </li>
-    );
-  }
+  // DK-HUB: the desktop row is the phone row's two-line anatomy (a StateMark, the title, a second line
+  // with a word only for needs/ended) at desktop scale; only the item's wrapper class and the busy
+  // callback differ. The row link's accessible name carries the state (the mark itself is decorative).
   return (
-    <li className="kb-hub__item" data-testid="hub-item" data-term={term.id}>
+    <li
+      className={`kb-hub__item${phone ? " kb-hub__item--phone" : ""}`}
+      data-testid="hub-item"
+      data-term={term.id}
+      {...(phone ? { "data-tier": tier } : {})}
+    >
       <Link
         className="kb-hub__row"
         to={buildHubUrl({ id: term.id })}
@@ -130,23 +99,34 @@ function HubItem({
         data-testid="hub-row"
         data-tier={tier}
         data-term={term.id}
+        aria-label={`${TIER_LABEL[tier]}, ${row.title}, ${term.harness}, ${row.project}, ${age}`}
       >
-        <span className="kb-hub__tier" data-tier={tier}>
-          {TIER_LABEL[tier]}
+        <span className="kb-hub__lead" aria-hidden="true">
+          <StateMark state={tier} />
         </span>
         <span className="kb-hub__main">
-          <span className="kb-hub__name">{row.title}</span>
-          <AttentionMarks termId={term.id} />
-          <span className="kb-hub__meta">
-            {row.project} · {term.harness}
-            {live?.last_line ? ` · ${live.last_line}` : ""}
+          <span className="kb-hub__nameline">
+            <span className="kb-hub__name">{row.title}</span>
+            {row.pinned ? <Icon.Pin className="kb-hub__pinmark" width={12} height={12} aria-hidden="true" /> : null}
+          </span>
+          <span className="kb-hub__line2">
+            {STATE_WORD.has(tier) ? (
+              <span className="kb-hub__state" data-tier={tier}>
+                {TIER_LABEL[tier]}
+              </span>
+            ) : null}
+            <AttentionMarks termId={term.id} />
+            <span className="kb-hub__meta">
+              {row.project} · {term.harness}
+              {last}
+            </span>
           </span>
         </span>
         <span className="kb-hub__age">{age}</span>
       </Link>
       {/* HUBPHONE seam: the named slot the phone layout places; HUBACT fills it. */}
       <div className="kb-hub__actions" data-slot="hub-row-actions">
-        <HubRowActions row={row} onPrefs={onPrefs} />
+        <HubRowActions row={row} onPrefs={onPrefs} {...(phone ? { onBusyChange: (b: boolean) => onBusy(term.id, b) } : {})} />
       </div>
     </li>
   );
@@ -341,9 +321,44 @@ function HubList(): ReactElement {
       onClick={() => navigate(buildHubUrl({ filter: { ...filter, needs: !filter.needs } }))}
     >
       <Icon.Warn aria-hidden="true" width={14} height={14} />
+      {phone ? null : <span aria-hidden="true">Needs you</span>}
       <span aria-hidden="true">{needsCount}</span>
     </button>
   );
+  // DK-HUB: at most MAX_INLINE_CHIPS project chips inline (the active one always among them); the rest
+  // sit behind one "+N" menu whose items navigate through the same URL builder as the chips.
+  const projectChips = phone ? { shown: options.projects, more: [] as string[] } : splitChips(options.projects, filter.project);
+  const projectTo = (p: string): string =>
+    buildHubUrl({ filter: { ...filter, project: filter.project === p ? null : p } });
+  const moreItems: MenuItem[] = projectChips.more.map((p) => ({
+    id: `project-${p}`,
+    label: p,
+    icon: <Icon.Folder aria-hidden="true" width={14} height={14} />,
+    onSelect: () => navigate(projectTo(p)),
+  }));
+  const moreMenu =
+    moreItems.length === 0 ? null : (
+      <Menu
+        key="more-projects"
+        items={moreItems}
+        surfaceLabel="More projects"
+        trigger={(ctx) => (
+          <button
+            ref={ctx.ref}
+            id={ctx.triggerId}
+            type="button"
+            className="kb-hub__chip kb-hub__chip--more"
+            data-testid="hub-chip-more"
+            aria-label={`${moreItems.length} more projects`}
+            title="More projects"
+            {...ctx.aria}
+            onClick={ctx.toggle}
+          >
+            +{moreItems.length}
+          </button>
+        )}
+      />
+    );
 
   return (
     <section className={`kb-hub${phone ? " kb-hub--phone" : ""}`} data-testid="hub-page" aria-label="Terminals">
@@ -367,11 +382,6 @@ function HubList(): ReactElement {
           </>
         ) : (
           <>
-            {state === null && (
-              <span className={`kb-hub__count${needsCount > 0 ? " is-needs" : ""}`} data-testid="hub-needs-count">
-                {needsCount} need you
-              </span>
-            )}
             <TermLimitNote variant="hub" />
             <UploadEntry variant="compact" />
             <button
@@ -390,21 +400,14 @@ function HubList(): ReactElement {
       {state === null && (
       <>
       <nav className="kb-hub__filters" aria-label="Filter terminals">
-        {phone
-          ? needsPill
-          : chip("Needs you", buildHubUrl({ filter: { ...filter, needs: !filter.needs } }), filter.needs, " kb-hub__chip--needs")}
+        {needsPill}
         {phone && (options.projects.length > 0 || options.harnesses.filter(isLaunchHarness).length > 0) ? (
           <span className="kb-hub__sep" aria-hidden="true" />
         ) : null}
-        {options.projects.map((p) =>
-          chip(
-            p,
-            buildHubUrl({ filter: { ...filter, project: filter.project === p ? null : p } }),
-            filter.project === p,
-            "",
-            phone ? <Icon.Folder aria-hidden="true" width={14} height={14} /> : null,
-          ),
+        {projectChips.shown.map((p) =>
+          chip(p, projectTo(p), filter.project === p, "", <Icon.Folder aria-hidden="true" width={14} height={14} />),
         )}
+        {moreMenu}
         {phone && options.projects.length > 0 && options.harnesses.filter(isLaunchHarness).length > 0 ? (
           <span className="kb-hub__sep" aria-hidden="true" />
         ) : null}
@@ -447,10 +450,11 @@ function HubList(): ReactElement {
                 className="kb-hub__clear"
                 data-testid="hub-clear-ended"
                 disabled={clearing}
-                {...(phone ? { "aria-label": "Clear ended", title: "Clear ended" } : {})}
+                aria-label="Clear ended"
+                title="Clear ended"
                 onClick={() => void clearEnded()}
               >
-                {phone ? <Icon.Trash aria-hidden="true" /> : "Clear ended"}
+                <Icon.Trash aria-hidden="true" />
               </button>
             </div>
           )}

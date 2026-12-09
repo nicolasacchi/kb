@@ -436,19 +436,21 @@ describe("filter row dividers (phone)", () => {
   });
 });
 
-describe("desktop is unchanged", () => {
-  it("without a phone match: tier badge, needs text, in-flow End all, note, header New session", () => {
+describe("desktop keeps its own layout", () => {
+  // DK-HUB replaced the desktop tier badge and the "N need you" text with a StateMark and ONE pressed
+  // Needs pill; everything else below is unchanged, and none of the phone-only pieces leak in.
+  it("without a phone match: StateMark rows, the one Needs pill, in-flow End all, note, header New session", () => {
     phone(false);
     mount();
-    expect(document.querySelector(".kb-hub__tier")).not.toBeNull();
-    expect(screen.getByTestId("hub-needs-count").textContent).toBe("1 need you");
+    expect(document.querySelector(".kb-hub__tier")).toBeNull();
+    expect(document.querySelector(".kb-hub__lead .kb-statemark")).not.toBeNull();
+    expect(screen.queryByTestId("hub-needs-count")).toBeNull();
+    expect(screen.getByTestId("hub-needs-filter").getAttribute("aria-label")).toBe("Needs you, 1");
     expect(screen.getByTestId("hub-end-all").textContent).toBe("End all live");
     expect(screen.getByTestId("hub-prefs-note")).toBeTruthy();
     expect(document.querySelector(".kb-hub__head")!.querySelector('[data-testid="hub-new"]')).not.toBeNull();
     expect(screen.getByTestId("hub-new").className).toBe("kb-hub__new");
-    expect(screen.getByTestId("hub-clear-ended").textContent).toBe("Clear ended");
-    expect(screen.queryByTestId("hub-needs-filter")).toBeNull();
-    expect(screen.getAllByTestId("hub-chip")[0].textContent).toBe("Needs you");
+    expect(screen.getByTestId("hub-clear-ended").getAttribute("aria-label")).toBe("Clear ended");
     expect(document.querySelector(".kb-hub__item--phone")).toBeNull();
     expect(screen.getAllByTestId("hub-pin").length).toBe(3);
   });

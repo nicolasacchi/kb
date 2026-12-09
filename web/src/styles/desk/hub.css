@@ -1,19 +1,156 @@
-/* DESKUI desktop stylesheet: hub.
-   Owned by a later DESKUI unit (DK-HUB); unit DK-U0p created it empty so every
-   later unit edits a file that is already imported. Imported LAST in main.tsx,
-   after the phone stylesheets.
+/* DESKUI desktop stylesheet: hub (DK-HUB).
+   The Terminals hub page and the switcher column on a terminal page. Imported LAST in
+   main.tsx, after the phone stylesheets.
 
    Convention (the cascade trap): every selector here is written
    `:root:root .x` (specificity 0,3,0), never `:root .x`. Base and override
    rules this must beat are often two-class already, and a tie is decided by
    load order, which lazily loaded route stylesheets win.
    Never edit a shared rule from here: override it, in this file, inside the
-   desktop media query below.
+   desktop media query below. The phone block lives in terminalsHubPhone.css
+   (max-width 860px) and is not touched.
 
-   The one custom property is inert (nothing reads it). It exists so the
+   The custom property is inert (nothing reads it). It exists so the
    minifier keeps the block and the probe can find this sheet. */
 @media (min-width: 861px) {
   :root:root {
     --desk-hub: 1;
+  }
+
+  /* Width: the page may grow to 72rem (it was 56rem). */
+  :root:root .kb-hub {
+    min-width: 0;
+    max-width: 72rem;
+  }
+
+  /* The Upload entry keeps a visually hidden <input type=file> that is positioned absolutely with no
+   * offsets. Its inner "Choose files" control lays out wider than the 1 px box and, with no positioned
+   * ancestor, widened the document by 48 to 80 px at 1280 (the Spine inherited it). The entry becomes the
+   * containing block and clips what the input paints past it (a 4 px margin keeps the button's focus ring). */
+  :root:root .kb-hub__head .kb-sendfile-entry--compact {
+    position: relative;
+    overflow: clip;
+    overflow-clip-margin: 4px;
+  }
+  :root:root .kb-hub__head .kb-sendfile-entry__input {
+    overflow: hidden;
+  }
+
+  /* Rows: a StateMark, then the title and a second line, then the age; the actions sit beside the link. */
+  :root:root .kb-hub__row {
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+    gap: var(--pad-1) var(--pad-2);
+  }
+  :root:root .kb-hub__lead {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  :root:root .kb-hub__nameline {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-1);
+    min-width: 0;
+  }
+  :root:root .kb-hub__nameline .kb-hub__name {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-weight: 600;
+  }
+  :root:root .kb-hub__pinmark {
+    flex: none;
+    color: var(--accent);
+  }
+  :root:root .kb-hub__line2 {
+    display: flex;
+    align-items: center;
+    gap: 0 var(--pad-2);
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-hub__state {
+    flex: none;
+    font-weight: 600;
+  }
+  :root:root .kb-hub__state[data-tier="needs"] {
+    color: var(--warn);
+  }
+  :root:root .kb-hub__line2 .kb-hub__meta {
+    flex: 1 1 8em;
+    min-width: 0;
+  }
+  :root:root .kb-hub__line2 .kb-hubmarks {
+    flex: none;
+    flex-wrap: nowrap;
+  }
+  :root:root .kb-hub__line2 .kb-hubmark {
+    line-height: 1.4;
+  }
+  :root:root .kb-hub__item {
+    min-width: 0;
+  }
+
+  /* Filters: the Needs pill is a button; project chips carry a Folder; "+N" opens the rest. */
+  :root:root .kb-hub__chip {
+    gap: var(--pad-1);
+    background: transparent;
+    font-family: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  :root:root .kb-hub__chip.is-on {
+    background: var(--accent-bg);
+  }
+  :root:root .kb-hub__chip--needs:not(.is-on) svg {
+    color: var(--warn);
+  }
+  :root:root .kb-hub__chip--needs.is-on {
+    background: color-mix(in oklab, var(--warn) 14%, transparent);
+  }
+  :root:root .kb-hub__chip--more {
+    color: var(--ink);
+  }
+
+  /* Clear ended: a Trash icon button at the right end of the Ended row. */
+  :root:root .kb-hub__clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    min-height: 32px;
+    margin-left: var(--pad-2);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink-mute);
+  }
+  :root:root .kb-hub__clear:hover:not(:disabled) {
+    background: var(--bg-card-hi);
+    color: var(--ink);
+  }
+  :root:root .kb-hub__clear:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+}
+
+/* Coarse pointers on a wide window (a tablet) keep a 44 px Clear ended target. */
+@media (min-width: 861px) and (pointer: coarse) {
+  :root:root .kb-hub__clear {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+}
+
+/* Two columns of rows on a wide window. */
+@media (min-width: 1600px) {
+  :root:root .kb-hub__list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(28rem, 1fr));
+    gap: var(--pad-1) var(--pad-2);
   }
 }

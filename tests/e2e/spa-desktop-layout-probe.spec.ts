@@ -353,12 +353,30 @@ for (const n of [1, 8, 20]) {
       surface: `terminals-${n}`,
       open: goto("/terminals", '[data-testid="hub-row"]'),
       regions: { ...SPINE, ...TERM_HUB },
-      known: "hub overflows the 1280 viewport by 48-80px (a later DESKUI unit fixes it)",
+      doc: true,
       controlsRoot: CHROME,
       after: async (p, size) => {
+        // DKHUB-DIAG (temporary): what reaches past the viewport, and the hub's ancestors.
+        const diag = await p.evaluate(() => {
+          const out: string[] = [];
+          const iw = window.innerWidth;
+          for (const e of document.querySelectorAll("body *")) {
+            const r = e.getBoundingClientRect();
+            if (r.right > iw + 0.5) out.push(`${e.tagName.toLowerCase()}.${String((e as HTMLElement).className).slice(0, 60)} right=${Math.round(r.right)} w=${Math.round(r.width)}`);
+          }
+          const chain: string[] = [];
+          for (let e = document.querySelector('[data-testid="hub-page"]') as HTMLElement | null; e; e = e.parentElement) {
+            const cs = getComputedStyle(e);
+            chain.push(`${e.tagName.toLowerCase()}.${String(e.className).slice(0, 40)} w=${Math.round(e.getBoundingClientRect().width)} sw=${e.scrollWidth} disp=${cs.display}`);
+          }
+          return { over: out.slice(0, 12), chain };
+        });
+        console.log(`${PREFIX} DKHUB-DIAG terminals-${n} ${sizeLabel(size)} ${JSON.stringify(diag)}`);
         const ys = await p.evaluate(() => [...document.querySelectorAll('[data-testid="hub-row"]')].map((e) => Math.round(e.getBoundingClientRect().top * 10) / 10));
         const pitch = ys.slice(1).map((y, i) => Math.round((y - ys[i]) * 10) / 10);
         console.log(`${PREFIX} pitch terminals-${n} ${sizeLabel(size)} rows=${ys.length} pitch=${pitch.join("/") || "none"}`);
+        // DKHUB: the hub never scrolls sideways (the hidden file input once widened the document by up to 80 px).
+        expect.soft(await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `terminals-${n} ${sizeLabel(size)} horizontal scroll`).toBeLessThanOrEqual(0);
       },
     });
   });
