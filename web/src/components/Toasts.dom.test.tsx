@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // PH2SHELLB - a toast leads with a status icon on a phone only; the contract attributes stay.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import Toasts from "./Toasts";
 import { __resetToasts, toast } from "../lib/toast";
@@ -43,6 +43,19 @@ describe("Toasts", () => {
     }
     expect(toasts[0].getAttribute("data-kb-toast")).toBe("ok");
     expect(toasts[1].getAttribute("data-kb-toast")).toBe("err");
+  });
+
+  it("leads an info toast with an aria-hidden icon on a phone", () => {
+    stubMedia(true);
+    const { container } = render(<Toasts />);
+    act(() => {
+      toast.info("fyi");
+    });
+    const t = container.querySelector(".kb-toast")!;
+    expect(t.getAttribute("data-kb-toast")).toBe("info");
+    const icon = t.firstElementChild!;
+    expect(icon.tagName.toLowerCase()).toBe("svg");
+    expect(icon.getAttribute("aria-hidden")).toBe("true");
   });
 
   it("has no icon on a desktop width", () => {

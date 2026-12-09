@@ -70,7 +70,8 @@ test.describe("phone overlays", () => {
     const box = (await row.boundingBox())!;
     const vv = await page.evaluate(() => ({ h: window.visualViewport?.height ?? window.innerHeight }));
     expect(box.y).toBeGreaterThanOrEqual(0);
-    expect(box.y + Math.min(box.height, 1)).toBeLessThanOrEqual(vv.h);
+    expect(box.height).toBeGreaterThan(20);
+    expect(box.y + box.height).toBeLessThanOrEqual(vv.h);
   });
 
   test("banners: with both conditions true one row shows and the body sits below it", async ({ page, context }) => {

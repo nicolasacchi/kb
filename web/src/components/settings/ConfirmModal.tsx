@@ -58,7 +58,7 @@ export default function ConfirmModal({
 
   const parts = (
     <>
-      <h2 id="confirm-title" className="confirm__title">
+      <h2 id="confirm-title" className="confirm__title" aria-hidden={phone ? true : undefined}>
         {title}
       </h2>
       <div className="confirm__body">{body}</div>
