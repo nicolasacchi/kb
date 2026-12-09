@@ -1,0 +1,470 @@
+import { test, expect, type Page } from "@playwright/test";
+import { BASE } from "./helpers";
+import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { ARTIFACT, cleanupPhone2, seedPhone2, type Phone2Seed } from "./fixtures/phone2-fixtures";
+import {
+  BASELINE_PATH,
+  CAPS_PATH,
+  PREFIX,
+  SIZES,
+  assertCaps,
+  attachAggregate,
+  boxOf,
+  capsWithinBaseline,
+  loadRun,
+  probeSurface,
+  readRowSet,
+  rowsOf,
+  sizeLabel,
+  type Region,
+  type Row,
+  type RowSet,
+} from "./fixtures/desk-probe";
+import {
+  CHIP_SELECTORS,
+  LONG_USER,
+  expectAllChips,
+  installIdentity,
+  seedAllChips,
+  seedLongIdentity,
+  seedManyTags,
+  seedNoChips,
+  seedTerminals,
+  visibleChips,
+  withBanners,
+} from "./fixtures/desk-fixtures";
+
+// DESKUI unit DK-U0p - the desktop layout probe (web). Every surface is read at 1280x720 and 1920x1080
+// (fine pointer, Chromium only). Rows print as `DESKUI0-PROBE ...`, one JSON line per case, and are
+// compared with fixtures/desk-caps.json at the end of this file (a row above its cap, a row missing, or
+// a region that vanished fails). Regions use existing classes and data-* only; a selector that does not
+// exist reports null and never fails a case unless the region is flagged `must`.
+
+test.use({ viewport: SIZES[0], hasTouch: false });
+test.beforeEach(({ browserName }) => {
+  test.skip(browserName !== "chromium", "desktop probe is Chromium only");
+});
+
+let seed: Phone2Seed | null = null;
+test.beforeAll(async ({ playwright }) => {
+  const request = await playwright.request.newContext();
+  seed = await seedPhone2(request).catch(() => null);
+  console.log(`${PREFIX} seed missing=${seed ? JSON.stringify(seed.missing) : "all"}`);
+  await request.dispose();
+});
+test.afterAll(async ({ playwright }) => {
+  const request = await playwright.request.newContext();
+  await cleanupPhone2(request, seed);
+  await request.dispose();
+});
+
+const SPINE: Record<string, Region> = {
+  spine: { sel: ".kb-head", must: true },
+  "spine bar": { sel: "[data-kb-spine]" },
+  "spine switcher": { sel: '[data-kb-spine-slot="switcher"]' },
+  "spine search": { sel: '[data-kb-spine-slot="search"]' },
+  "spine right": { sel: '[data-kb-spine-slot="right"]' },
+  "spine right children": { sel: '[data-kb-spine-slot="right"] > *', all: true },
+  "spine doors": { sel: ".kb-door", all: true },
+};
+const CHIPS: Record<string, Region> = {
+  "spine chips": { sel: CHIP_SELECTORS.join(", "), all: true },
+  "spine identity": { sel: "[data-kb-identity]" },
+  "daemon banner": { sel: ".kb-daemon-down" },
+  "new-build banner": { sel: '[data-testid="new-build-notice"]' },
+};
+const VIEWBAR: Record<string, Region> = {
+  "view bar": { sel: "[data-kb-viewbar]" },
+  "view bar controls": { sel: "[data-kb-viewbar] button, [data-kb-viewbar] select", all: true },
+};
+const GALLERY: Record<string, Region> = {
+  ...VIEWBAR,
+  "gallery header": { sel: ".gallery__header" },
+  "gallery controls": { sel: ".gallery__controls" },
+  "first card": { sel: ".kb-card" },
+  rail: { sel: ".kb-side" },
+};
+const READER: Record<string, Region> = {
+  "context bar": { sel: ".kb-ctxbar" },
+  "context bar children": { sel: ".kb-ctxbar > *", all: true },
+  "context bar buttons": { sel: ".kb-ctxbar [data-kb-act]", all: true },
+  "reader rail": { sel: ".kb-pinsp", must: true },
+  "rail tab strip": { sel: ".kb-pinsp__icons" },
+  "rail buttons": { sel: ".kb-pinsp__icons button, .kb-pinsp [data-kb-act^=dock-]", all: true },
+  "artifact frame": { sel: ".detail__frame" },
+};
+const COMMENTS: Record<string, Region> = {
+  "comments panel": { sel: ".comments-panel" },
+  "comments header": { sel: ".cp__head" },
+  composer: { sel: ".cp__compose" },
+  "composer actions": { sel: ".cp__compose-actions" },
+};
+const TERM_HUB: Record<string, Region> = {
+  "hub header": { sel: ".kb-hub__head" },
+  "hub filter row": { sel: '[data-testid="hub-chip"]', parent: true },
+  "hub rows": { sel: '[data-testid="hub-row"]', all: true },
+  launcher: { sel: '[data-testid="hub-new"]' },
+};
+const TERM_PAGE: Record<string, Region> = {
+  "shell bar": { sel: ".kb-termshell__bar" },
+  "shell head": { sel: ".kb-termshell__head" },
+  "shell tabs": { sel: ".kb-termshell__tabs" },
+  "panel title bar": { sel: ".kb-term__status" },
+  "xterm view": { sel: "[data-kb-term]", must: true },
+  "conv toolbar": { sel: '[data-testid="convview-bar"]' },
+};
+
+const goto = (path: string, ready: string) => async (page: Page): Promise<void> => {
+  await page.goto(`${BASE}${path}`);
+  await page.locator(ready).first().waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
+};
+const CHROME = ".kb-head";
+
+/** A quiet Spine (no chip, no banner) before the surface loads: the baseline never depends on shared daemon state. */
+async function quiet(page: Page): Promise<void> {
+  await seedNoChips(page);
+}
+
+// ---------------------------------------------------------------- the pure self-test
+
+test.describe("desk-probe self-test (pure, no browser)", () => {
+  const box = (w: number, h: number) => ({ x: 0, y: 0, w, h });
+  const row = (region: string, b: ReturnType<typeof box> | null, boxes?: ReturnType<typeof box>[]): Row => ({
+    surface: "s",
+    size: "1280x720",
+    region,
+    box: b,
+    ...(boxes ? { boxes } : {}),
+  });
+  const caps: RowSet = { version: 1, rows: [row("a", box(100, 44)), row("b", box(50, 30)), row("c", null), row("d", box(10, 20), [box(10, 20), box(8, 24)])] };
+
+  test("a run equal to the caps passes; a region the caps never held (null) may exist", () => {
+    expect(assertCaps([row("a", box(100, 44)), row("b", box(50, 30)), row("c", box(5, 5)), row("d", box(10, 20), [box(10, 20), box(8, 24)])], caps)).toEqual([]);
+  });
+  test("a row above its cap fails, on h and on w and on the largest of an all-row", () => {
+    const v = assertCaps([row("a", box(100, 45)), row("b", box(51, 30)), row("c", null), row("d", box(10, 20), [box(10, 20), box(8, 25)])], caps);
+    expect(v).toHaveLength(3);
+    expect(v.join("\n")).toMatch(/a: h 45 above cap 44/);
+    expect(v.join("\n")).toMatch(/b: w 51 above cap 50/);
+    expect(v.join("\n")).toMatch(/d: h 25 above cap 24/);
+  });
+  test("a row missing from the run, and a region that vanished, fail", () => {
+    const v = assertCaps([row("a", null), row("c", null), row("d", box(10, 20), [box(10, 20)])], caps);
+    expect(v.join("\n")).toMatch(/a: region absent/);
+    expect(v.join("\n")).toMatch(/b: row missing/);
+    expect(v).toHaveLength(2);
+  });
+  test("caps may only be lowered against the baseline", () => {
+    const base: RowSet = { version: 1, rows: [row("a", box(100, 44)), row("b", box(50, 30))] };
+    expect(capsWithinBaseline({ version: 1, rows: [row("a", box(100, 40)), row("b", box(50, 30))] }, base)).toEqual([]);
+    expect(capsWithinBaseline({ version: 1, rows: [row("a", box(100, 45))] }, base)).toHaveLength(1);
+    expect(capsWithinBaseline({ version: 1, rows: [row("z", box(1, 1))] }, base)).toHaveLength(1);
+    expect(capsWithinBaseline({ version: 1, rows: [row("a", null)] }, base)).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------- Library
+
+for (const [name, qs, ready, extra] of [
+  ["home-grid", "/?kb=canon", ".kb-card", { "first card": { sel: ".kb-card", must: true }, "view bar": { sel: "[data-kb-viewbar]", must: true } }],
+  ["folder", "/?kb=canon&folder=pm", ".kb-head", { "folder header": { sel: ".gallery__header, .gallery-crumb" } }],
+  [
+    "list",
+    "/?kb=canon&view=list",
+    ".list-row:not(.list-row--head)",
+    { "list head": { sel: ".list-row--head" }, "first row": { sel: ".list-row:not(.list-row--head)" } },
+  ],
+] as const) {
+  test(`library: ${name}`, async ({ page }) => {
+    await quiet(page);
+    await probeSurface(page, test.info(), {
+      surface: name,
+      open: goto(qs, ready),
+      regions: { ...SPINE, ...GALLERY, ...extra },
+      controlsRoot: CHROME,
+    });
+  });
+}
+
+test("library: many-tag corpus (60 tags)", async ({ page }) => {
+  await quiet(page);
+  await seedManyTags(page, 60);
+  await probeSurface(page, test.info(), {
+    surface: "many-tags",
+    open: goto("/?kb=canon", ".kb-card"),
+    regions: { ...SPINE, ...GALLERY, "rail tags": { sel: ".kb-side [data-tag], .kb-side .kb-tag, .kb-side button", all: true } },
+    controlsRoot: CHROME,
+  });
+});
+
+test("search", async ({ page }) => {
+  await quiet(page);
+  await probeSurface(page, test.info(), {
+    surface: "search",
+    open: goto("/search?q=canon&kb=canon", ".kb-search"),
+    regions: {
+      ...SPINE,
+      ...VIEWBAR,
+      "search page": { sel: ".kb-search" },
+      "search top bar": { sel: ".kb-search__topbar" },
+      "filters button": { sel: ".kb-search__filters-btn" },
+      "meta line": { sel: ".kb-search__meta" },
+      "first result": { sel: ".kb-search-card" },
+    },
+    controlsRoot: CHROME,
+  });
+});
+
+// ---------------------------------------------------------------- Reader
+
+test("reader", async ({ page }) => {
+  await quiet(page);
+  await probeSurface(page, test.info(), { surface: "reader", open: goto(ARTIFACT, ".kb-ctxbar"), regions: { ...SPINE, ...READER }, controlsRoot: CHROME });
+});
+
+test("reader with the comments panel", async ({ page }) => {
+  await quiet(page);
+  await probeSurface(page, test.info(), {
+    surface: "reader-comments",
+    open: async (p) => {
+      await goto(ARTIFACT, ".kb-ctxbar")(p);
+      if (!(await p.locator(".comments-panel").isVisible().catch(() => false))) {
+        await p.locator('[data-kb-act="dock-comments"]').first().click().catch(() => undefined);
+      }
+      await p.locator(".comments-panel").waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
+    },
+    regions: { ...SPINE, ...READER, ...COMMENTS },
+    controlsRoot: CHROME,
+  });
+});
+
+test("reader two-pane", async ({ page }) => {
+  await quiet(page);
+  await probeSurface(page, test.info(), {
+    surface: "reader-pane2",
+    open: goto(`${ARTIFACT}?pane2=${encodeURIComponent("canon:cost-of-abstraction.html")}`, ".kb-ctxbar"),
+    regions: { ...SPINE, ...READER, "pane frames": { sel: ".detail__frame", all: true } },
+    controlsRoot: CHROME,
+  });
+});
+
+// ---------------------------------------------------------------- Sessions, Slates, Settings, Notes (non-owned regression row)
+
+test("sessions", async ({ page }) => {
+  await quiet(page);
+  await probeSurface(page, test.info(), {
+    surface: "sessions",
+    open: goto("/sessions", '[data-testid="sessions-view"]'),
+    regions: {
+      ...SPINE,
+      header: { sel: ".kb-ses__head" },
+      "view bar": { sel: ".kb-ses__viewbar" },
+      "search field": { sel: ".kb-ses__search" },
+      "presence strip": { sel: ".kb-ses__presence-strip" },
+      "first content row": { sel: ".kb-ses__buckets [data-session-id], .kb-ses__buckets li, .kb-ses__row" },
+    },
+    controlsRoot: CHROME,
+  });
+});
+
+test("slates", async ({ page }) => {
+  await quiet(page);
+  await probeSurface(page, test.info(), {
+    surface: "slates",
+    open: goto("/slates", ".slates-view"),
+    regions: { ...SPINE, page: { sel: ".slates-view" }, "first content row": { sel: '[data-testid^="slate-row-"]' } },
+    controlsRoot: CHROME,
+  });
+});
+
+test("settings", async ({ page }) => {
+  await quiet(page);
+  await probeSurface(page, test.info(), {
+    surface: "settings",
+    open: goto("/settings", '[role="tablist"]'),
+    regions: { ...SPINE, "tab strip": { sel: '[role="tablist"]' }, tabs: { sel: '[role="tablist"] [role="tab"]', all: true } },
+    controlsRoot: CHROME,
+  });
+});
+
+test("notes (non-owned regression row)", async ({ page }) => {
+  await quiet(page);
+  await probeSurface(page, test.info(), {
+    surface: "notes",
+    open: goto("/notes", '[data-testid="notes-view"]'),
+    regions: {
+      ...SPINE,
+      page: { sel: '[data-testid="notes-view"]', must: true },
+      head: { sel: ".kb-notes__head" },
+      filters: { sel: ".kb-notes__filters" },
+      search: { sel: ".kb-notes__search" },
+    },
+    controlsRoot: CHROME,
+  });
+});
+
+// ---------------------------------------------------------------- the Spine worst cases
+
+test("spine: four chips and a 44-character identity", async ({ page }) => {
+  await seedAllChips(page);
+  await seedLongIdentity(page);
+  await probeSurface(page, test.info(), {
+    surface: "spine-chips",
+    open: async (p) => {
+      await goto("/?kb=canon", ".kb-head")(p);
+      await expectAllChips(p);
+      await expect(p.locator("[data-kb-identity]")).toHaveText(LONG_USER);
+    },
+    regions: { ...SPINE, ...CHIPS },
+    controlsRoot: CHROME,
+  });
+});
+
+test("spine: four chips, long identity and both banners (document must fit)", async ({ page, context }) => {
+  await seedAllChips(page);
+  const ident = await installIdentity(page, { user: LONG_USER });
+  let shown = false;
+  await probeSurface(page, test.info(), {
+    surface: "spine-banners",
+    open: async (p) => {
+      if (shown) return; // the page and its banners persist across the two viewports
+      await goto("/?kb=canon", ".kb-head")(p);
+      await expectAllChips(p);
+      await withBanners(p, context, ident);
+      shown = true;
+    },
+    regions: { ...SPINE, ...CHIPS },
+    doc: true,
+    controlsRoot: CHROME,
+  });
+  await context.setOffline(false);
+});
+
+// ---------------------------------------------------------------- Terminals
+
+for (const n of [1, 8, 20]) {
+  test(`terminals hub with ${n} row${n === 1 ? "" : "s"}`, async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await seedTerminals(page, n, TERM_ID);
+    await probeSurface(page, test.info(), {
+      surface: `terminals-${n}`,
+      open: goto("/terminals", '[data-testid="hub-row"]'),
+      regions: { ...SPINE, ...TERM_HUB },
+      controlsRoot: CHROME,
+      after: async (p, size) => {
+        const ys = await p.evaluate(() => [...document.querySelectorAll('[data-testid="hub-row"]')].map((e) => Math.round(e.getBoundingClientRect().top * 10) / 10));
+        const pitch = ys.slice(1).map((y, i) => Math.round((y - ys[i]) * 10) / 10);
+        console.log(`${PREFIX} pitch terminals-${n} ${sizeLabel(size)} rows=${ys.length} pitch=${pitch.join("/") || "none"}`);
+      },
+    });
+  });
+}
+
+test("terminal page", async ({ page }) => {
+  await installFakeTerminal(page, { total: 300, seedLines: 100 });
+  await probeSurface(page, test.info(), {
+    surface: "terminal-page",
+    open: async (p) => {
+      await p.goto(`${BASE}/terminals/${TERM_ID}`);
+      await p.locator("[data-kb-term]").waitFor({ state: "visible", timeout: 30_000 }).catch(() => undefined);
+      await expect(p.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    },
+    regions: { ...SPINE, ...TERM_PAGE },
+    doc: true,
+    controlsRoot: ".kb-termshell__bar",
+  });
+});
+
+// ---------------------------------------------------------------- presence rows, stubs, caps
+
+const run = (): Row[] => loadRun();
+const MUST: [string, string[]][] = [
+  ["home-grid", ["spine", "view bar", "first card"]],
+  ["reader", ["spine", "reader rail"]],
+  ["reader-comments", ["spine", "reader rail"]],
+  ["notes", ["spine", "page"]],
+  ["terminal-page", ["spine", "xterm view"]],
+];
+
+test.describe("presence rows", () => {
+  for (const [surface, regions] of MUST) {
+    test(`${surface}: ${regions.join(", ")} exist at both sizes`, () => {
+      const rows = run();
+      for (const size of SIZES) {
+        for (const region of regions) expect(boxOf(rows, surface, size, region), `${surface} ${sizeLabel(size)} ${region}`).not.toBeNull();
+      }
+    });
+  }
+  test("the seeded chips render: count of visible Spine chips == seeded count", async () => {
+    const rows = run();
+    for (const size of SIZES) {
+      const r = rows.find((x) => x.surface === "spine-chips" && x.size === sizeLabel(size) && x.region === "spine chips");
+      expect(r?.boxes?.length, `spine-chips ${sizeLabel(size)} chip boxes`).toBe(CHIP_SELECTORS.length);
+    }
+  });
+  test("the seeded chips and both banners render together", async () => {
+    const rows = run();
+    for (const size of SIZES) {
+      const r = rows.find((x) => x.surface === "spine-banners" && x.size === sizeLabel(size) && x.region === "spine chips");
+      expect(r?.boxes?.length, `spine-banners ${sizeLabel(size)} chip boxes`).toBe(CHIP_SELECTORS.length);
+      expect(boxOf(rows, "spine-banners", size, "daemon banner"), `daemon banner ${sizeLabel(size)}`).not.toBeNull();
+      expect(boxOf(rows, "spine-banners", size, "new-build banner"), `new-build banner ${sizeLabel(size)}`).not.toBeNull();
+    }
+  });
+  test("the 20-terminal hub lists 20 rows", () => {
+    const r = run().find((x) => x.surface === "terminals-20" && x.size === sizeLabel(SIZES[0]) && x.region === "hub rows");
+    expect(r?.boxes?.length).toBe(20);
+  });
+});
+
+test("fixtures seed something: visibleChips on a seeded page is the seeded count", async ({ page }) => {
+  await seedAllChips(page);
+  await page.goto(`${BASE}/?kb=canon`);
+  await expectAllChips(page);
+  expect(await visibleChips(page)).toBe(CHIP_SELECTORS.length);
+});
+
+test("desk stylesheets reach :root at 1280 and are absent at 390", async ({ page }) => {
+  const NAMES = ["shell", "shell-overlays", "library", "reader", "comments", "sessions", "slates", "terminal", "hub"];
+  const read = () =>
+    page.evaluate((ns) => ns.map((n) => [n, getComputedStyle(document.documentElement).getPropertyValue(`--desk-${n}`).trim()] as const), NAMES);
+  await quiet(page);
+  await goto("/?kb=canon", ".kb-head")(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  expect((await read()).filter(([, v]) => v !== "1").map(([n]) => n), "every desk stub reaches :root at 1280").toEqual([]);
+  await page.setViewportSize({ width: 390, height: 760 });
+  expect((await read()).filter(([, v]) => v !== "").map(([n]) => n), "no desk stub applies at 390").toEqual([]);
+});
+
+test("stored files: caps never above the baseline; the baseline names every surface", () => {
+  const baseline = readRowSet(BASELINE_PATH);
+  const caps = readRowSet(CAPS_PATH);
+  expect(capsWithinBaseline(caps, baseline)).toEqual([]);
+  for (const surface of new Set(run().map((r) => r.surface))) {
+    expect(rowsOf(baseline, surface).length, `baseline rows for ${surface}`).toBeGreaterThan(0);
+    expect(rowsOf(caps, surface).length, `caps rows for ${surface}`).toBeGreaterThan(0);
+  }
+});
+
+test("non-owned regression row (Notes) equals the baseline", () => {
+  const baseline = rowsOf(readRowSet(BASELINE_PATH), "notes");
+  expect(baseline.length).toBeGreaterThan(0);
+  const got = new Map(run().filter((r) => r.surface === "notes").map((r) => [`${r.size} | ${r.region}`, r]));
+  for (const b of baseline) {
+    const g = got.get(`${b.size} | ${b.region}`);
+    expect(g, `notes ${b.size} ${b.region} present`).toBeTruthy();
+    expect(g!.box === null, `notes ${b.size} ${b.region} null-ness`).toBe(b.box === null);
+    if (b.box && g!.box) {
+      expect(Math.abs(g!.box.w - b.box.w), `${b.region} w`).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(g!.box.h - b.box.h), `${b.region} h`).toBeLessThanOrEqual(0.5);
+    }
+  }
+});
+
+test("every row is at or under its cap", () => {
+  expect(assertCaps(run(), readRowSet(CAPS_PATH))).toEqual([]);
+});
+
+test("desktop probe aggregate", async ({}, info) => {
+  await attachAggregate(info);
+});
