@@ -282,7 +282,9 @@ test("settings", async ({ page }) => {
   await probeSurface(page, test.info(), {
     surface: "settings",
     open: goto("/settings", '[role="tablist"]'),
-    regions: { ...SPINE, "tab strip": { sel: '[role="tablist"]' }, tabs: { sel: '[role="tablist"] [role="tab"]', all: true } },
+    // The tablist box itself is not a row: its height moved by 44px between two CI runs of one commit (an async
+    // element inside it), and a ratchet row that flickers is worse than none. The 14 tab boxes are stable.
+    regions: { ...SPINE, tabs: { sel: '[role="tablist"] [role="tab"]', all: true } },
     controlsRoot: CHROME,
   });
 });

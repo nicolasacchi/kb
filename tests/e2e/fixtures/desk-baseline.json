@@ -5959,17 +5959,6 @@
     {
       "surface": "settings",
       "size": "1280x720",
-      "region": "tab strip",
-      "box": {
-        "x": 90,
-        "y": 180,
-        "w": 200,
-        "h": 462
-      }
-    },
-    {
-      "surface": "settings",
-      "size": "1280x720",
       "region": "tabs",
       "box": {
         "x": 90,
@@ -6216,17 +6205,6 @@
           "h": 34
         }
       ]
-    },
-    {
-      "surface": "settings",
-      "size": "1920x1080",
-      "region": "tab strip",
-      "box": {
-        "x": 410,
-        "y": 180,
-        "w": 200,
-        "h": 462
-      }
     },
     {
       "surface": "settings",
