@@ -293,7 +293,7 @@ function InboxPill() {
 
 // v0.12 Q4 — saved-queries bookmark button + menu. Each saved query is a menu
 // row that restores it; each has a remove row; "Save current query" opens an
-// inline name field (DKSHELLA: it replaces `window.prompt`). Menu holds only
+// inline name field (DKSHELLA: it replaces the browser's name dialog). Menu holds only
 // items, so the name field is its own small surface beside the menu.
 function SavedQueriesButton() {
   const { queries, save, remove, matchesCurrent } = useSavedQueries();
