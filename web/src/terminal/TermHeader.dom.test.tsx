@@ -1,23 +1,50 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderToString } from "react-dom/server";
 import { TermHeader, nextFolded, UNFOLD_MARGIN_PX, verbsWidthOf } from "./TermHeader";
 import { statusChips } from "./statusChips";
+import { PhoneTitleBar } from "./phone/PhoneTitleBar";
+import { TermRailContext } from "./rail/context";
 
 afterEach(cleanup);
 
 const q = (c: HTMLElement, id: string): HTMLElement | null => c.querySelector(`[data-testid="${id}"]`);
 
 describe("TermHeader (desktop)", () => {
-  it("renders a dot and the phase word with data-phase for every phase", () => {
-    for (const phase of ["connecting", "live", "reconnecting", "ended"]) {
+  it("DK-TERM-A: the state is a StateMark with data-phase for every phase; only needs-you and ended carry a word", () => {
+    const expected: Record<string, [string, string]> = {
+      connecting: ["idle", ""],
+      live: ["idle", ""],
+      reconnecting: ["idle", ""],
+      ended: ["ended", "ended"],
+      expired: ["ended", "ended"],
+    };
+    for (const [phase, [mark, word]] of Object.entries(expected)) {
       const { container, unmount } = render(<TermHeader compact={false} harness="omp" phase={phase} chips={[]} />);
       const state = q(container, "kb-term-state")!;
       expect(state.dataset.phase).toBe(phase);
-      expect(state.textContent).toBe(phase);
-      expect(state.querySelector(".kb-term__dot")).not.toBeNull();
+      expect(state.querySelector('[role="img"]')!.getAttribute("data-state"), phase).toBe(mark);
+      expect(state.textContent, phase).toBe(word);
+      expect(state.querySelector(".kb-term__dot")).toBeNull();
       unmount();
     }
+  });
+
+  it("DK-TERM-A: working and needs-you marks (needs wins and says so in words)", () => {
+    const working = render(<TermHeader compact={false} harness="omp" phase="live" chips={[]} working />);
+    expect(q(working.container, "kb-term-state")!.querySelector('[role="img"]')!.getAttribute("data-state")).toBe("working");
+    expect(q(working.container, "kb-term-state")!.textContent).toBe("");
+    working.unmount();
+    const needs = render(<TermHeader compact={false} harness="omp" phase="live" chips={[]} working needsYou />);
+    const st = q(needs.container, "kb-term-state")!;
+    expect(st.querySelector('[role="img"]')!.getAttribute("data-state")).toBe("needs");
+    expect(st.textContent).toBe("needs you");
+    needs.unmount();
+    // A blocked PHASE is the same needs-you state (the stream says the harness waits).
+    const blocked = render(<TermHeader compact={false} harness="omp" phase="blocked" caption="blocked: plan" chips={[]} />);
+    expect(q(blocked.container, "kb-term-state")!.textContent).toBe("needs you");
+    expect(q(blocked.container, "kb-term-caption")!.textContent).toBe("blocked: plan");
   });
 
   it("renders no chips element when there are none, and plain-text chips with titles otherwise", () => {
@@ -116,10 +143,15 @@ describe("TermHeader (compact / phone)", () => {
 });
 
 describe("VIS2: caption only when it says more than the phase", () => {
-  it("a caption equal to the phase is not rendered (one 'live' in the bar)", () => {
+  it("a caption equal to the phase is not rendered (the mark is the state: no 'live' word at all)", () => {
     const { container } = render(<TermHeader compact={false} harness="omp" phase="live" caption="live" chips={[]} />);
     expect(q(container, "kb-term-caption")).toBeNull();
-    expect(container.textContent?.match(/live/g)).toHaveLength(1);
+    expect(container.textContent?.match(/live/g) ?? []).toHaveLength(0);
+  });
+
+  it("a connecting or reconnecting caption that equals its phase still renders (the mark has no word for it)", () => {
+    const { container } = render(<TermHeader compact={false} harness="omp" phase="connecting" caption="connecting" chips={[]} />);
+    expect(q(container, "kb-term-caption")!.textContent).toBe("connecting");
   });
 
   it("a different caption (reconnecting, blocked, exit code) still renders", () => {
@@ -131,16 +163,14 @@ describe("VIS2: caption only when it says more than the phase", () => {
 });
 
 describe("VIS2: width pressure folds Fit / Find / Full screen into More", () => {
-  const foldable = (placement: "bar" | "menu") => (
+  // DK-TERM-A: the More menu always carries these verbs as rows, so a fold only removes the bar's copy.
+  const foldable = () => (
     <>
-      <button data-testid="kb-term-find-toggle" data-placement={placement}>
-        Find
-      </button>
-      <button data-testid="kb-term-fullscreen" data-placement={placement}>
-        Full screen
-      </button>
+      <button data-testid="kb-term-find-toggle">Find</button>
+      <button data-testid="kb-term-fullscreen">Full screen</button>
     </>
   );
+  const moreItems = [{ id: "find", label: "Find", onSelect: () => {} }];
 
   it("nextFolded folds on truncation and unfolds only 48 px past the fold width", () => {
     expect(nextFolded(false, true, 900, 0)).toBe(true);
@@ -222,12 +252,12 @@ describe("VIS2: width pressure folds Fit / Find / Full screen into More", () => 
           harness="omp"
           phase="live"
           chips={statusChips({ model: "claude-opus-4-8" })}
-          more={<span>readouts</span>}
+          moreItems={moreItems}
           foldable={foldable}
         />,
       );
       const bar = q(container, "kb-term-bar")!;
-      const find = () => q(container, "kb-term-find-toggle")!.getAttribute("data-placement");
+      const find = () => (q(container, "kb-term-find-toggle") ? "bar" : "menu");
       // 600 < 700: the chips are cut, so the verbs fold; with them gone the chips fit.
       expect(find()).toBe("menu");
       expect(bar.getAttribute("data-folded")).toBe("1");
@@ -257,7 +287,7 @@ describe("VIS2: width pressure folds Fit / Find / Full screen into More", () => 
     }
   });
 
-  it("renders each folded verb once, inside the More body, when a chip is truncated", () => {
+  it("folds the bar's copy of each verb away (the More menu keeps the rows) when a chip is truncated", () => {
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -283,17 +313,17 @@ describe("VIS2: width pressure folds Fit / Find / Full screen into More", () => 
     try {
       const chips = statusChips({ model: "claude-opus-4-8" });
       const { container } = render(
-        <TermHeader compact={false} harness="omp" phase="live" chips={chips} more={<span>readouts</span>} foldable={foldable}>
+        <TermHeader compact={false} harness="omp" phase="live" chips={chips} moreItems={moreItems} foldable={foldable}>
           <button data-testid="kb-term-close">Close</button>
         </TermHeader>,
       );
-      const body = container.querySelector(".kb-term__more-body")!;
-      expect(container.querySelectorAll('[data-testid="kb-term-find-toggle"]')).toHaveLength(1);
-      expect(container.querySelectorAll('[data-testid="kb-term-fullscreen"]')).toHaveLength(1);
-      expect(body.querySelector('[data-testid="kb-term-find-toggle"]')!.getAttribute("data-placement")).toBe("menu");
-      expect(body.querySelector('[data-testid="kb-term-fullscreen"]')).not.toBeNull();
+      expect(container.querySelectorAll('[data-testid="kb-term-find-toggle"]')).toHaveLength(0);
+      expect(container.querySelectorAll('[data-testid="kb-term-fullscreen"]')).toHaveLength(0);
+      expect(q(container, "kb-term-bar")!.getAttribute("data-folded")).toBe("1");
+      expect(q(container, "kb-term-bar")!.contains(q(container, "kb-term-more"))).toBe(true);
       expect(q(container, "kb-term-bar")!.contains(q(container, "kb-term-close"))).toBe(true);
-      expect(body.contains(q(container, "kb-term-close"))).toBe(false);
+      act(() => q(container, "kb-term-more")!.click());
+      expect(container.querySelector(".kb-menu__surface")!.textContent).toContain("Find");
     } finally {
       // jsdom defines these on Element.prototype, so without an own descriptor the override is deleted.
       if (sw) Object.defineProperty(HTMLElement.prototype, "scrollWidth", sw);
@@ -315,13 +345,113 @@ describe("VIS2: width pressure folds Fit / Find / Full screen into More", () => 
     );
     try {
       const { container } = render(
-        <TermHeader compact={false} harness="omp" phase="live" chips={statusChips({ model: "m" })} more={<span>x</span>} foldable={foldable} />,
+        <TermHeader compact={false} harness="omp" phase="live" chips={statusChips({ model: "m" })} moreItems={moreItems} foldable={foldable} />,
       );
       const find = q(container, "kb-term-find-toggle")!;
-      expect(find.getAttribute("data-placement")).toBe("bar");
-      expect(container.querySelector(".kb-term__more-body")!.contains(find)).toBe(false);
+      expect(q(container, "kb-term-bar")!.contains(find)).toBe(true);
+      expect(q(container, "kb-term-bar")!.getAttribute("data-folded")).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("DK-TERM-A: the More menu, Find slot and rail toggle", () => {
+  it("More is a Menu button (no <details>): aria-haspopup, opens a role=menu with the rows, End as a danger row", () => {
+    const sel = vi.fn();
+    const { container } = render(
+      <TermHeader
+        compact={false}
+        harness="omp"
+        phase="live"
+        chips={[]}
+        moreItems={[
+          { id: "find", label: "Find", onSelect: () => {} },
+          { rule: true },
+          { id: "end", label: "End", tone: "danger", onSelect: sel, attrs: { "data-testid": "kb-term-end" } },
+        ]}
+      />,
+    );
+    expect(container.querySelector("details")).toBeNull();
+    const more = q(container, "kb-term-more")!;
+    expect(more.tagName).toBe("BUTTON");
+    expect(more.getAttribute("aria-label")).toBe("More");
+    expect(more.getAttribute("aria-haspopup")).toBe("menu");
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+    act(() => more.click());
+    expect(container.querySelector('[role="menu"]')).not.toBeNull();
+    const end = q(container, "kb-term-end")!;
+    expect(end.className).toContain("kb-menu__item--danger");
+    act(() => end.click());
+    expect(sel).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it("no moreItems means no More button", () => {
+    const { container } = render(<TermHeader compact={false} harness="omp" phase="live" chips={[]} />);
+    expect(q(container, "kb-term-more")).toBeNull();
+  });
+
+  it("the find slot renders inside the bar", () => {
+    const { container } = render(
+      <TermHeader compact={false} harness="omp" phase="live" chips={[]} find={<input data-testid="kb-term-find-input" />} />,
+    );
+    expect(q(container, "kb-term-bar")!.contains(q(container, "kb-term-find-input"))).toBe(true);
+  });
+
+  it("the readouts are rendered hidden and never as visible bar text", () => {
+    const { container } = render(
+      <TermHeader compact={false} harness="omp" phase="live" chips={[]} readouts={<span data-testid="kb-term-grid">201x48</span>} />,
+    );
+    expect(q(container, "kb-term-readouts")!.hidden).toBe(true);
+    expect(q(container, "kb-term-grid")!.textContent).toBe("201x48");
+  });
+
+  const withToggle = (open: boolean, toggle: () => void, compact = false) =>
+    render(
+      <TermRailContext.Provider value={{ termId: "t", harness: "omp", railToggle: { open, toggle, controlsId: "r1-rail" } }}>
+        <TermHeader
+          compact={compact}
+          harness="omp"
+          phase="live"
+          chips={[]}
+          phone={compact ? { mode: "watch", onMode: () => {}, moreOpen: false, onMore: () => {} } : undefined}
+        />
+      </TermRailContext.Provider>,
+    );
+
+  it("the rail toggle is drawn iff the context provides it: its name, aria-expanded and aria-controls follow the rail", () => {
+    const toggle = vi.fn();
+    const a = withToggle(true, toggle);
+    const btn = q(a.container, "term-rail-toggle")!;
+    expect(btn.getAttribute("aria-label")).toBe("Hide panels");
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+    expect(btn.getAttribute("aria-controls")).toBe("r1-rail");
+    expect(btn.textContent).toBe("");
+    expect(q(a.container, "kb-term-bar")!.contains(btn)).toBe(true);
+    act(() => btn.click());
+    expect(toggle).toHaveBeenCalledTimes(1);
+    a.unmount();
+    const b = withToggle(false, toggle);
+    expect(q(b.container, "term-rail-toggle")!.getAttribute("aria-label")).toBe("Show panels");
+    expect(q(b.container, "term-rail-toggle")!.getAttribute("aria-expanded")).toBe("false");
+    b.unmount();
+    const none = render(<TermHeader compact={false} harness="omp" phase="live" chips={[]} />);
+    expect(q(none.container, "term-rail-toggle")).toBeNull();
+  });
+
+  it("the phone header never draws the toggle, even when a context offers one", () => {
+    const { container } = withToggle(true, () => {}, true);
+    expect(q(container, "term-rail-toggle")).toBeNull();
+  });
+
+  it("the compact header is exactly the phone title bar: DOM-string equal, no wrapper, no desktop control", () => {
+    const phone = { mode: "watch" as const, onMode: () => {}, moreOpen: false, onMore: () => {} };
+    const props = { harness: "claude", project: "demo", phase: "live", chips: statusChips({ model: "m" }) };
+    const viaHeader = renderToString(<TermHeader compact {...props} phone={phone} moreItems={[{ id: "x", label: "x", onSelect: () => {} }]} find={<i />} />);
+    const direct = renderToString(<PhoneTitleBar {...props} {...phone} />);
+    expect(viaHeader).toBe(direct);
+    expect(viaHeader).not.toContain("kb-term__bar");
+    expect(viaHeader).not.toContain("kb-menu");
   });
 });

@@ -132,3 +132,47 @@ describe("CVVIEW conversation view css contract", () => {
     expect(rules).not.toMatch(/\.xterm/);
   });
 });
+
+describe("DK-TERM-A title bar css contract", () => {
+  const desk = read("../styles/desk/terminal.css");
+  const section = css.slice(css.indexOf("/* DK-TERM-A - the desktop title bar"));
+
+  it("the bar's height does not depend on its chips: one nowrap row with a control-height floor", () => {
+    const bar = rule(".kb-term__bar");
+    expect(bar).toContain("flex-wrap: nowrap");
+    expect(bar).toContain("min-height: var(--ctl-h)");
+    // The chips track never wraps or grows the row, whatever the count (0 or 5 chips).
+    const chips = rule(".kb-term__chips");
+    expect(chips).toContain("flex-wrap: nowrap");
+    expect(chips).toContain("overflow: hidden");
+    expect(rule(".kb-term__schip")).toContain("white-space: nowrap");
+  });
+
+  it("the title is --fs-md 600 and the chips --fs-xs", () => {
+    const harness = rule(".kb-term__harness");
+    expect(harness).toContain("font-weight: 600");
+    expect(harness).toContain("font-size: var(--fs-md)");
+    expect(rule(".kb-term__schip")).toContain("font-size: var(--fs-xs)");
+  });
+
+  it("the new desktop classes use tokens only: no colour literal, no px font size, no z-index literal", () => {
+    expect(section.length).toBeGreaterThan(100);
+    expect(section).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(section).not.toMatch(/rgba?\(/);
+    expect(section).not.toMatch(/font-size:\s*[0-9.]+(px|rem|em)/);
+    for (const m of section.matchAll(/font-size:\s*([^;]+);/g)) expect(m[1]).toMatch(/^var\(--fs-/);
+    for (const m of section.matchAll(/z-index:\s*([^;]+);/g)) expect(m[1]).toMatch(/^var\(--z-/);
+  });
+
+  it("the desktop sheet gives the freed shell-bar row back to the view, only under data-toolbar=header and never in full screen", () => {
+    expect(desk).toContain('.kb-termshell[data-toolbar="header"] .kb-term:not(.kb-term--max) .kb-term__view');
+    expect(desk).toMatch(/--pad-3\) \* 6\)/);
+    expect(desk).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(/);
+    // The shared reservation stays 8 x pad-3 for every other host.
+    expect(rule(".kb-term__view")).toContain("var(--pad-3) * 8");
+  });
+
+  it("the old Find row is gone as a layout row of the panel (Find lives in the bar)", () => {
+    expect(read("./TerminalPanel.tsx")).not.toContain("kb-term__findbar");
+  });
+});

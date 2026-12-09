@@ -48,6 +48,12 @@ export interface TermShellProps {
   /** BINDFIX: the terminal's own cwd (the rail's project source when nothing is verified). */
   cwd?: string;
   header?: ReactNode;
+  /**
+   * DK-TERM-A: the desktop title bar hosts the rail toggle (through `TermRailContext.railToggle`) and the
+   * shell draws no bar of its own. Ignored on a phone panel, which never had a toggle. Default false: the
+   * shell renders exactly the bar it always did (tablet and narrow desktops).
+   */
+  toolbarInHeader?: boolean;
   /** The pane. */
   children: ReactNode;
   /** BPHONE's key row: always a sibling of the pane (never inside the fixed grip layer). */
@@ -268,6 +274,14 @@ export function TermShell(props: TermShellProps): ReactElement {
       return !o;
     });
   }, []);
+  // ONE predicate: the shell bar is gone exactly when the title bar carries the toggle, so a desktop panel
+  // never has two toggles and never none. A phone panel has neither.
+  const inHeader = props.toolbarInHeader === true && !phone;
+  const railId = `${idBase}-rail`;
+  const railCtxFull = useMemo<TermRailContextValue>(
+    () => (inHeader ? { ...railCtx, railToggle: { open, toggle: toggleRail, controlsId: railId } } : railCtx),
+    [railCtx, inHeader, open, toggleRail, railId],
+  );
   const collapseSheet = useCallback(() => setSheetOpen(false), []);
   // CONVNEED: open the Conversation tab (rail or sheet) and ask it to focus the pending row.
   const jumpToPending = useCallback(() => {
@@ -291,6 +305,7 @@ export function TermShell(props: TermShellProps): ReactElement {
     "aria-label": "Terminal workspace",
     "data-testid": "term-shell",
     "data-kb-term-layout": phone ? "phone" : "desktop",
+    "data-toolbar": inHeader ? "header" : undefined,
     "data-term": props.termId,
     "data-harness": props.harness,
   } as const;
@@ -299,23 +314,25 @@ export function TermShell(props: TermShellProps): ReactElement {
   // pane, then the layout's own extra), so crossing the phone breakpoint never
   // remounts the panel (one socket survives a rotation).
   return (
-    <TermRailContext.Provider value={railCtx}>
+    <TermRailContext.Provider value={railCtxFull}>
       <section ref={shellRef} {...rootProps} data-rail={phone ? undefined : open ? "open" : "closed"}>
-        <div className="kb-termshell__bar">
-          <div className="kb-termshell__head">{props.header}</div>
-          {phone ? null : (
-            <button
-              type="button"
-              className="kb-termshell__toggle"
-              data-testid="term-rail-toggle"
-              aria-expanded={open}
-              aria-controls={`${idBase}-rail`}
-              onClick={toggleRail}
-            >
-              {open ? "Hide panels" : "Show panels"}
-            </button>
-          )}
-        </div>
+        {inHeader ? null : (
+          <div className="kb-termshell__bar">
+            <div className="kb-termshell__head">{props.header}</div>
+            {phone ? null : (
+              <button
+                type="button"
+                className="kb-termshell__toggle"
+                data-testid="term-rail-toggle"
+                aria-expanded={open}
+                aria-controls={railId}
+                onClick={toggleRail}
+              >
+                {open ? "Hide panels" : "Show panels"}
+              </button>
+            )}
+          </div>
+        )}
         {/* Phone: the panel's own modal Sheet is portaled to body, above in-flow shell
             content, so the banner rides a fixed strip at --z-modal, offset to sit under the
             measured header (see termShell.css and useNeedsTop). */}
@@ -325,7 +342,7 @@ export function TermShell(props: TermShellProps): ReactElement {
         <div className="kb-termshell__body">
           <div className="kb-termshell__pane">{props.children}</div>
           {phone ? null : (
-            <aside className="kb-termshell__rail" id={`${idBase}-rail`} hidden={!open} aria-label="Terminal panels">
+            <aside className="kb-termshell__rail" id={railId} hidden={!open} aria-label="Terminal panels">
               {open ? <TabSet tabs={tabs} active={tab} onSelect={selectTab} idBase={idBase} /> : null}
             </aside>
           )}

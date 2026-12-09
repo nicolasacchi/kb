@@ -17,13 +17,15 @@ function blocks(): { sel: string; body: string }[] {
 }
 
 describe("SRLABEL screen reader switch", () => {
-  it("the label is not on the visually-hidden class; the compact phase word still is", () => {
-    const i = panel.indexOf('data-testid="kb-term-screen-reader-label"');
+  it("DK-TERM-A: the switch is a checkbox row of the More menu, never on the visually-hidden class", () => {
+    const i = panel.indexOf('"data-testid": "kb-term-screen-reader"');
     expect(i).toBeGreaterThan(0);
-    const tag = panel.slice(panel.lastIndexOf("<label", i), i);
-    expect(tag).not.toMatch(/className="kb-term__sr"/);
-    expect(tag).toContain("kb-term__sr-switch");
-    expect(header).toContain('<span className="kb-term__sr">{phase}</span>');
+    const row = panel.slice(i - 200, i + 300);
+    expect(row).toContain("menuitemcheckbox");
+    expect(row).toContain('"aria-checked"');
+    expect(row).not.toContain("kb-term__sr");
+    // The header draws no visually-hidden phase word any more (the state is a named mark).
+    expect(header).not.toContain('className="kb-term__sr"');
   });
 
   it("only the exact .kb-term__sr rule hides; the switch class never clips and is 44px on coarse pointers", () => {
