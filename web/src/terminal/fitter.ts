@@ -27,6 +27,10 @@ export interface FitterDeps<T, H> {
   /** Every pass result (the panel's chip and Cropped hint follow it). */
   onResult(r: FitResult): void;
   maxPasses?: number;
+  /** A refit began: the box may still move until `onSettled` (the e2e `data-kb-term-fit` seam). */
+  onPending?(): void;
+  /** The last verification pass ran and nothing is scheduled: the box will not move on its own. */
+  onSettled?(): void;
 }
 
 export interface Fitter<T, H> {
@@ -51,7 +55,10 @@ export function createFitter<T, H>(deps: FitterDeps<T, H>): Fitter<T, H> {
     if (r) deps.onResult(r);
     // Verify after the paint: always once, then while the font keeps moving.
     const changed = r !== null && prevFont !== null && r.fontSize !== prevFont;
-    if (n >= maxPasses || (n > 1 && !changed)) return;
+    if (n >= maxPasses || (n > 1 && !changed)) {
+      deps.onSettled?.();
+      return;
+    }
     pending = deps.schedule(() => {
       pending = null;
       pass(term, host, false, gen, n + 1, r ? r.fontSize : prevFont);
@@ -62,6 +69,7 @@ export function createFitter<T, H>(deps: FitterDeps<T, H>): Fitter<T, H> {
     refit(term, host) {
       clearPending();
       generation += 1;
+      deps.onPending?.();
       const k = deps.key(host);
       const fresh = k !== lastKey;
       lastKey = k;
