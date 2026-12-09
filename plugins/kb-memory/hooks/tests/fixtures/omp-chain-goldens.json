@@ -57,6 +57,45 @@
    "nexit1"
   ]
  },
+ "omp-session-exit.jsonl": {
+  "dmodel": "prov/model-x",
+  "ids": [
+   "mc1",
+   "u1",
+   "a1",
+   "r1",
+   "a2",
+   "r2",
+   "a3",
+   "r3",
+   "a4",
+   "r4",
+   "a5",
+   "r5",
+   "a6",
+   "r6",
+   "a7",
+   "r7",
+   "a8",
+   "r8",
+   "a9",
+   "r9",
+   "a10",
+   "r10",
+   "a11",
+   "r11",
+   "a12",
+   "r12",
+   "a13",
+   "r13",
+   "a14",
+   "r14",
+   "a15",
+   "r15",
+   "a16",
+   "r16"
+  ]
+ },
  "omp-session-images-long.jsonl": {
   "dmodel": "omp",
   "ids": [
