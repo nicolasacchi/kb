@@ -30,6 +30,7 @@ import { ConvToolLine } from "./ConvToolLine";
 import { ConvHighlightContext, ConvText, copyText, keepFocus } from "./ConvText";
 import { foldLine, isOpen, kindOf, decisionKinds, type ItemKind, type KindStates, type TurnBlock } from "./convKinds";
 import type { LinkCtx } from "./convLinks";
+import { agentName } from "../harnessCaps";
 import { answerText, promptText } from "./convState";
 
 export const WINDOW_BLOCKS = 40;
@@ -87,6 +88,8 @@ interface Props {
   place: ConvPlace | null;
   onPlace(p: ConvPlace): void;
   onAtEnd(atEnd: boolean): void;
+  /** Names the agent in the copy tooltip; defaults to claude. */
+  harness?: string;
 }
 
 export const blockKey = (b: TurnBlock): string => b.human?.id ?? b.assistants[0]?.id ?? "empty";
@@ -290,6 +293,7 @@ interface RowProps {
   linkCtx: LinkCtx;
   expandedKeys: ReadonlySet<string>;
   onExpand(key: string): void;
+  harness: string;
 }
 
 /** Whether the two expanded sets agree on every key that belongs to one of these turns. */
@@ -319,6 +323,7 @@ const turnPropsEqual = (p: RowProps & { turn: Turn }, n: RowProps & { turn: Turn
   p.states === n.states &&
   p.linkCtx === n.linkCtx &&
   p.onExpand === n.onExpand &&
+  p.harness === n.harness &&
   sameExpandedFor([p.turn.id], p.expandedKeys, n.expandedKeys);
 
 const blockPropsEqual = (p: RowProps & { block: TurnBlock }, n: RowProps & { block: TurnBlock }): boolean =>
@@ -326,10 +331,11 @@ const blockPropsEqual = (p: RowProps & { block: TurnBlock }, n: RowProps & { blo
   p.states === n.states &&
   p.linkCtx === n.linkCtx &&
   p.onExpand === n.onExpand &&
+  p.harness === n.harness &&
   sameExpandedFor(blockTurns(n.block).map((t) => t.id), p.expandedKeys, n.expandedKeys);
 
 const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): ReactElement {
-  const { turn, states, linkCtx, expandedKeys, onExpand } = props;
+  const { turn, states, linkCtx, expandedKeys, onExpand, harness } = props;
   convRenderProbe.current?.(turn.id);
   const phone = useContext(ConvPhoneContext);
   const human = turn.role === "human";
@@ -413,7 +419,7 @@ const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): React
             className="kb-convview__copy"
             data-testid="convview-copy-answer"
             aria-label="Copy answer"
-            title="Copies Claude's written answer for this turn. Tool output is not included."
+            title={`Copies ${agentName(harness)}'s written answer for this turn. Tool output is not included.`}
             onMouseDown={keepFocus}
             onClick={() => copy(answerText(turn))}
           >
@@ -440,6 +446,7 @@ const BlockView = memo(function BlockView(props: RowProps & { block: TurnBlock }
 
 export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewList(props, ref): ReactElement {
   const { blocks, states, linkCtx, place, onPlace, onAtEnd } = props;
+  const harness = props.harness ?? "claude";
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const lastIntent = useRef(Number.NEGATIVE_INFINITY);
   const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -665,7 +672,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   }, [blocks.length, props.canLoadOlder, props.loadingOlder]);
 
   const renderBlock = (b: TurnBlock): ReactElement => (
-    <BlockView block={b} states={states} linkCtx={linkCtx} expandedKeys={expandedKeys} onExpand={onExpand} />
+    <BlockView block={b} states={states} linkCtx={linkCtx} expandedKeys={expandedKeys} onExpand={onExpand} harness={harness} />
   );
 
   return (
