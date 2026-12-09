@@ -160,9 +160,11 @@ describe("long-press labels (PHUIPOL1)", () => {
     expect(r.container.querySelector(".kb-longlabel")?.textContent).toBe("Bookmarks (3)");
   });
 
-  it("the desktop Bookmarks tab keeps the digit as text", () => {
+  it("the desktop Bookmarks tab (DK-TERM-B) is an icon tab: the name stays as hidden text, the digit is a data-count badge", () => {
     const r = filters();
-    expect(r.getByTestId("conv-filter-bookmarks").textContent).toBe("4");
+    const tab = r.getByTestId("conv-filter-bookmarks");
+    expect(tab.textContent).toBe("Bookmarks");
+    expect(tab.querySelector(".kb-convrail__bmcount")?.getAttribute("data-count")).toBe("4");
   });
 
   it("the phone More button shows its name on a long press", () => {

@@ -241,17 +241,19 @@ describe("NeedsYouBanner on a phone", () => {
   });
 });
 
-describe("NeedsYouBanner on desktop (unchanged)", () => {
+describe("NeedsYouBanner on desktop (DK-TERM-B)", () => {
   beforeEach(() => phone(false));
 
-  it("is the full card with no Show or Dismiss", () => {
+  it("is one Notice line with Show and the jump, no Dismiss; the full card only after Show", () => {
     liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
     convMock.mockReturnValue(okConv("Which one?"));
     mount("sid-1");
-    expect(screen.getByTestId("needs-you-text").textContent).toBe("Which one?");
+    expect(screen.queryByTestId("needs-you-text")).toBeNull();
+    expect(screen.getByTestId("needs-you-line").textContent).toBe("Question \u00b7 Which one?");
     expect(screen.getByTestId("needs-you-jump")).toBeTruthy();
-    expect(screen.queryByTestId("needs-you-toggle")).toBeNull();
+    expect(screen.getByTestId("needs-you-toggle")).toBeTruthy();
     expect(screen.queryByTestId("needs-you-dismiss")).toBeNull();
-    expect(screen.queryByTestId("needs-you-line")).toBeNull();
+    fireEvent.click(screen.getByTestId("needs-you-toggle"));
+    expect(screen.getByTestId("needs-you-text").textContent).toBe("Which one?");
   });
 });

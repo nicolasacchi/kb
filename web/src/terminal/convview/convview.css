@@ -226,6 +226,12 @@
   padding: var(--pad-1) var(--pad-2);
 }
 
+/* The base pill's tap-area pseudo-element reaches 2px past the pill sideways; inside the scrolling chip strip
+ * that is one pixel of sideways scroll. Icon chips extend it vertically only. */
+.kb-convview__chip--icon::after {
+  inset: -8px 0;
+}
+
 .kb-convview__count--badge {
   min-width: 2ch;
   text-align: left;
