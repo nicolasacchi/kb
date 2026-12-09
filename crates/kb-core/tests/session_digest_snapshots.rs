@@ -21,6 +21,10 @@
 //! no capture filename of its own) and the wrapper's `mtime_unix` are
 //! constants here, so no wall-clock value can leak into a snapshot.
 
+use kb_core::sessions::stats::session_stats_for_jsonl;
+use kb_core::sessions::view::{
+    conversation, session_view, ConvOpts, Item, Role, SessionView, TailBlocks, ViewOptions,
+};
 use kb_core::sessions::{parse_session_html_full, session_digest, session_digest_excerpt};
 
 /// Every fixture in `tests/session_fixtures/`, named for the digest-pipeline
@@ -32,6 +36,8 @@ const FIXTURES: &[&str] = &[
     "subagent-delegation",
     "ask-user-question",
     "tool-heavy-research",
+    "omp-ask-exit",
+    "omp-ask-shapes",
 ];
 
 /// Fixed synthetic capture time — NOT wall-clock "now". Any real value works
@@ -165,6 +171,8 @@ snapshot_fixture!(digest_tiny_rate_limited, "tiny-rate-limited");
 snapshot_fixture!(digest_subagent_delegation, "subagent-delegation");
 snapshot_fixture!(digest_ask_user_question, "ask-user-question");
 snapshot_fixture!(digest_tool_heavy_research, "tool-heavy-research");
+snapshot_fixture!(digest_omp_ask_exit, "omp-ask-exit");
+snapshot_fixture!(digest_omp_ask_shapes, "omp-ask-shapes");
 
 /// Determinism guard: parsing the same fixture bytes twice (two independent
 /// `parse_session_html_full` + `session_digest` passes) must yield
@@ -199,4 +207,180 @@ fn every_fixture_is_valid_jsonl() {
                 .unwrap_or_else(|e| panic!("{name}:{}: not valid JSON: {e}", i + 1));
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// OMP-CORE: the omp path through the session-view/1 engine. The two omp
+// fixtures are already-translated captures (what the omp capture adapter
+// emits): an `adapter-meta` first line, Claude-named tool calls, an
+// event-level `toolUseResult` on answered asks, `harness_exit` on a failed
+// bash result block, and a synthetic `[compaction]` assistant message.
+// ---------------------------------------------------------------------------
+
+fn fixture_raw(name: &str) -> String {
+    std::fs::read_to_string(fixture_path(name))
+        .unwrap_or_else(|e| panic!("read fixture {name}: {e}"))
+}
+
+fn view_of(name: &str) -> SessionView {
+    session_view(
+        &fixture_raw(name),
+        &TailBlocks::default(),
+        &ViewOptions::default(),
+    )
+}
+
+/// Every `Item::Decision` of a view, in order.
+fn decisions_of(view: &SessionView) -> Vec<(String, Option<String>)> {
+    view.turns
+        .iter()
+        .flat_map(|t| t.items.iter())
+        .filter_map(|i| match i {
+            Item::Decision { prompt, answer } => Some((prompt.clone(), answer.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A short kind label per item; the wildcard keeps the snapshot from
+/// breaking when an unrelated variant is added.
+fn item_kind(i: &Item) -> String {
+    match i {
+        Item::Prose { text } if text.starts_with("[compaction]") => "compaction".to_string(),
+        Item::Prose { .. } => "prose".to_string(),
+        Item::ToolCall { name, result, .. } => {
+            let state = match result {
+                None => "no-result",
+                Some(r) if r.is_error => "error",
+                Some(_) => "ok",
+            };
+            format!("tool:{name}:{state}")
+        }
+        Item::Decision { .. } => "decision".to_string(),
+        _ => "other".to_string(),
+    }
+}
+
+// Read only through the derived `Debug` (the snapshot body).
+#[allow(dead_code)]
+#[derive(Debug)]
+struct ViewReport {
+    harness: String,
+    turns_human: u32,
+    turns_assistant: u32,
+    tool_calls: u32,
+    error_count: u32,
+    /// `(role, item kinds)` per turn.
+    turns: Vec<(String, Vec<String>)>,
+    decisions: Vec<(String, Option<String>)>,
+    compaction_head: Option<String>,
+}
+
+fn view_report(name: &str) -> ViewReport {
+    let v = view_of(name);
+    let compaction_head = v
+        .turns
+        .iter()
+        .flat_map(|t| t.items.iter())
+        .find_map(|i| match i {
+            Item::Prose { text } if text.starts_with("[compaction]") => {
+                Some(text.lines().next().unwrap_or_default().to_string())
+            }
+            _ => None,
+        });
+    ViewReport {
+        harness: v.header.harness.clone(),
+        turns_human: v.header.turns_human,
+        turns_assistant: v.header.turns_assistant,
+        tool_calls: v.header.tool_calls,
+        error_count: v.header.error_count,
+        turns: v
+            .turns
+            .iter()
+            .map(|t| {
+                let role = match t.role {
+                    Role::Human => "human",
+                    Role::Assistant => "assistant",
+                };
+                (
+                    role.to_string(),
+                    t.items.iter().map(item_kind).collect::<Vec<_>>(),
+                )
+            })
+            .collect(),
+        decisions: decisions_of(&v),
+        compaction_head,
+    }
+}
+
+#[test]
+fn view_omp_ask_exit() {
+    insta::assert_snapshot!(format!("{:#?}", view_report("omp-ask-exit")));
+}
+
+#[test]
+fn the_omp_capture_is_attributed_to_omp_by_its_adapter_meta() {
+    for name in ["omp-ask-exit", "omp-ask-shapes"] {
+        assert_eq!(view_of(name).header.harness, "omp", "{name}");
+    }
+}
+
+#[test]
+fn omp_asks_resolve_to_decision_pairs() {
+    // One options ask, answered.
+    assert_eq!(
+        decisions_of(&view_of("omp-ask-exit")),
+        vec![("Pick a store".to_string(), Some("sqlite".to_string()))]
+    );
+    // Options plus operator-typed text (appended as the LAST answer element),
+    // then an html-legend ask: one pair per legend. The unanswered ask yields
+    // no Decision.
+    assert_eq!(
+        decisions_of(&view_of("omp-ask-shapes")),
+        vec![
+            (
+                "Which cache".to_string(),
+                Some("lru, use ttl, typed by operator".to_string())
+            ),
+            ("Pick a region & zone".to_string(), Some("eu".to_string())),
+            ("days".to_string(), Some("30".to_string())),
+        ]
+    );
+}
+
+#[test]
+fn the_unanswered_omp_ask_is_pending_in_the_conversation_and_in_stats() {
+    let opts = ConvOpts {
+        limit: 50,
+        capture_gen: "g".to_string(),
+        ..Default::default()
+    };
+    let pending = |name: &str| {
+        conversation(&view_of(name), &opts)
+            .rows
+            .into_iter()
+            .flat_map(|r| r.asks)
+            .filter(|a| a.pending)
+            .collect::<Vec<_>>()
+    };
+
+    let p = pending("omp-ask-shapes");
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].kind, "ask");
+    assert_eq!(p[0].q, "Name the module");
+    assert_eq!(p[0].options, vec!["core".to_string()]);
+    assert_eq!(p[0].answer, None);
+    assert!(
+        session_stats_for_jsonl(&fixture_raw("omp-ask-shapes"))
+            .time
+            .pending_ask
+    );
+
+    // Every ask in the other capture was answered.
+    assert!(pending("omp-ask-exit").is_empty());
+    assert!(
+        !session_stats_for_jsonl(&fixture_raw("omp-ask-exit"))
+            .time
+            .pending_ask
+    );
 }

@@ -1,0 +1,38 @@
+---
+source: crates/kb-core/tests/session_digest_snapshots.rs
+expression: "format! (\"{report:#?}\")"
+---
+DigestReport {
+    session_id: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    message_count: 8,
+    first_user_prompt: Some(
+        "set up the demo store and make its tests pass",
+    ),
+    ai_title: None,
+    cwd: Some(
+        "/home/user/project/demo",
+    ),
+    all_cwds_count: 1,
+    git_branch: None,
+    model: Some(
+        "prov/model-x",
+    ),
+    token_total: 0,
+    tool_calls: 2,
+    error_count: 1,
+    files_read_count: 0,
+    files_edited_count: 0,
+    decisions: [
+        (
+            "question",
+            "Pick a store",
+            Some(
+                "sqlite",
+            ),
+        ),
+    ],
+    commits: [],
+    research: [],
+    digest: "set up the demo store and make its tests pass\ndecision: Pick a store -> sqlite\nclosed: The demo suite fails with exit code 101; the store is sqlite.\nproject: demo",
+    digest_excerpt: "set up the demo store and make its tests pass · closed: The demo suite fails with exit code 101; the store is sqlite.",
+}

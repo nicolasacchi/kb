@@ -8,7 +8,7 @@
 //! `<task-notification>` -> a closing text that names counter.rs only.
 
 use kb_core::sessions::checks::{
-    build_evidence, summarize, Basis, Outcome, Verdict, EVIDENCE_VERSION,
+    build_evidence, summarize, Basis, Outcome, Verdict, Why, EVIDENCE_VERSION,
 };
 use kb_core::sessions::{parse_session_html_full, session_digest, session_digest_excerpt};
 
@@ -97,6 +97,67 @@ fn verify_after_edit_fixture_yields_the_exact_evidence() {
     assert_eq!(s.deciding.as_ref().map(|d| d.seq), Some(4));
 }
 
+/// The evidence of an omp fixture's raw bytes (a mutated copy, for the
+/// negative control, is parsed through the same envelope).
+fn omp_checks(raw: &str) -> Vec<kb_core::sessions::checks::SessionCheck> {
+    let (html, filename) = build_capture("omp-case", raw);
+    let p = parse_session_html_full(&html, &filename, FIXED_MTIME_UNIX);
+    let a = &p.activity;
+    build_evidence(&a.check_runs, "omp", a.last_assistant_text.as_deref()).checks
+}
+
+fn raw_fixture(name: &str) -> String {
+    std::fs::read_to_string(fixture_path(name)).unwrap()
+}
+
+#[test]
+fn omp_failed_bash_with_harness_exit_is_a_certain_fail_by_exit() {
+    let raw = raw_fixture("omp-ask-exit");
+    let checks = omp_checks(&raw);
+    assert_eq!(checks.len(), 1);
+    let c = &checks[0];
+    assert_eq!(c.label, "cargo test");
+    assert_eq!(
+        (c.outcome, c.basis, c.why, c.exit_code),
+        (Outcome::Fail, Some(Basis::Exit), None, Some(101))
+    );
+}
+
+#[test]
+fn without_the_key_the_same_omp_capture_falls_back_to_the_output_grammar() {
+    // Negative control: the result text carries no marker, so with the key
+    // stripped nothing decides the run.
+    let raw = raw_fixture("omp-ask-exit");
+    assert!(raw.contains(r#", "harness_exit": 101"#));
+    let stripped = raw.replace(r#", "harness_exit": 101"#, "");
+    assert!(!stripped.contains("harness_exit"));
+    let checks = omp_checks(&stripped);
+    assert_eq!(checks.len(), 1);
+    let c = &checks[0];
+    assert_eq!(
+        (c.outcome, c.basis, c.why, c.exit_code),
+        (Outcome::Unknown, None, Some(Why::NoExitSignal), None)
+    );
+}
+
+#[test]
+fn omp_pass_and_error_without_a_code_resolve_as_before() {
+    let checks = omp_checks(&raw_fixture("omp-ask-shapes"));
+    assert_eq!(checks.len(), 2);
+    // A pass has no key: the output grammar decides, as before.
+    let t = checks.iter().find(|c| c.label == "cargo test").unwrap();
+    assert_eq!(
+        (t.outcome, t.basis, t.why, t.exit_code),
+        (Outcome::Pass, Some(Basis::Output), None, None)
+    );
+    // An error result with no code (a timeout) is not a Fail by exit.
+    let l = checks.iter().find(|c| c.label == "cargo clippy").unwrap();
+    assert_eq!(
+        (l.outcome, l.basis, l.why, l.exit_code),
+        (Outcome::Unknown, None, Some(Why::NoExitSignal), None)
+    );
+}
+
 const DIGEST_FIXTURES: &[&str] = &[
     "tiny-noop",
     "tiny-rate-limited",
@@ -104,6 +165,8 @@ const DIGEST_FIXTURES: &[&str] = &[
     "ask-user-question",
     "tool-heavy-research",
     "verify-after-edit",
+    "omp-ask-exit",
+    "omp-ask-shapes",
 ];
 
 // invariant:11 checks never enter the R1 digest
