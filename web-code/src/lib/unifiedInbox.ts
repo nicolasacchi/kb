@@ -93,6 +93,15 @@ export function annotationReaderUrl(row: Pick<UnifiedInboxAnnotationRow, "repo" 
   return codeUrl({ repo: row.repo, path: row.path, line: row.line ?? undefined });
 }
 
+/// PH2-CSHELL — the base kb links are built on, or `null` when the daemon has
+/// no public kb URL (absent, empty, or whitespace). There is NO loopback
+/// default: a phone cannot reach a loopback address, so a title with no base
+/// renders as plain text instead of a dead link.
+export function kbLinkBase(kbPublicUrl: string | undefined | null): string | null {
+  const t = (kbPublicUrl ?? "").trim();
+  return t === "" ? null : t;
+}
+
 /// The kb lane's OUT link: `{kbBase}/a/{kb}/{rel}` — kb's own path-form
 /// artifact permalink grammar (`web/src/lib/artifactHref.ts`'s header doc:
 /// "`/a/<kb>/<rel>`", each path segment percent-encoded individually so a
