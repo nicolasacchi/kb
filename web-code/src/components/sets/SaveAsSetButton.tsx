@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
+import { IconBtn } from "@kb/ui/IconBtn";
 import { ApiError } from "../../api/client";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { Icon } from "../iconSet";
 import { useFromSessionSet } from "../../hooks/useSets";
 import { setUrl } from "../../lib/setsUrl";
 import { toast } from "../../lib/toast";
@@ -27,6 +30,9 @@ export interface SaveAsSetButtonProps {
 /// no-op.
 export default function SaveAsSetButton({ sessionId, reposTouched, explicitRepo }: SaveAsSetButtonProps) {
   const navigate = useNavigate();
+  // PH2-CFIND - on a phone the button is an icon in the page header's actions slot (same handler, same
+  // ApiError path, same `data-kbc-save-set-btn` hook); the repo picker stays a native select beside it.
+  const isMobile = useIsMobile();
   const [picked, setPicked] = useState<string | undefined>(undefined);
   const needsPicker = !explicitRepo && reposTouched.length > 1;
   const resolvedRepo = explicitRepo ?? (reposTouched.length === 1 ? reposTouched[0] : picked);
@@ -70,16 +76,29 @@ export default function SaveAsSetButton({ sessionId, reposTouched, explicitRepo 
           ))}
         </select>
       )}
-      <button
-        type="button"
-        className="kbc-sessiondiff__save-set-btn"
-        onClick={() => void save()}
-        disabled={!resolvedRepo || fromSession.isPending}
-        title="Materialize this session's touched files into a reading set"
-        data-kbc-save-set-btn
-      >
-        {fromSession.isPending ? "Saving…" : "Save as reading set"}
-      </button>
+      {isMobile ? (
+        <IconBtn
+          label="Save as reading set"
+          titleText="Materialize this session's touched files into a reading set"
+          icon={<Icon.Plus aria-hidden />}
+          className="kbc-sessiondiff__save-set-btn kbc-sessiondiff__save-set-btn--icon"
+          onClick={() => void save()}
+          disabled={!resolvedRepo || fromSession.isPending}
+          aria-busy={fromSession.isPending}
+          data-kbc-save-set-btn
+        />
+      ) : (
+        <button
+          type="button"
+          className="kbc-sessiondiff__save-set-btn"
+          onClick={() => void save()}
+          disabled={!resolvedRepo || fromSession.isPending}
+          title="Materialize this session's touched files into a reading set"
+          data-kbc-save-set-btn
+        >
+          {fromSession.isPending ? "Saving…" : "Save as reading set"}
+        </button>
+      )}
     </div>
   );
 }
