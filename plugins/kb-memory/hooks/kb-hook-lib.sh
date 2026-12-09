@@ -178,6 +178,23 @@ hook_write_tool() {
   return 1
 }
 
+# hook_last_line_harness <harness> - exit 0 for a harness whose turn_end hook
+# input carries the final answer as a string `last_assistant_message` (claude's
+# Stop payload; omp's extension builds one from the text blocks). grok, codex
+# and opencode send nothing.
+hook_last_line_harness() {
+  case "$1" in claude | omp) return 0 ;; esac
+  return 1
+}
+
+# hook_blocked_tool_field <harness> - exit 0 for a harness whose blocked hook
+# input names the tool in `tool_name` (codex PermissionRequest; omp's
+# tool_approval_requested). claude's tool comes from its notification text.
+hook_blocked_tool_field() {
+  case "$1" in codex | omp) return 0 ;; esac
+  return 1
+}
+
 # hook_inferred_unblock <harness> - exit 0 for a harness whose hook surface
 # has a permission-request event but NO resolution event, so the unblock is
 # inferred from the first PostToolUse after the block (claude, codex, grok).
