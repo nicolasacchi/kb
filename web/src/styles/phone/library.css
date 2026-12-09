@@ -9,10 +9,312 @@
    Never edit a shared rule from here: override it, in this file, inside the
    phone media query below.
 
-   The one custom property is inert (nothing reads it). It exists so the
-   minifier keeps the block and the probe can find this sheet. */
+   PH2LIB (PHUI2 LIB): the phone Library and Search. The one custom property is
+   inert (nothing reads it); it exists so the minifier keeps the block and the
+   probe can find this sheet. Every `var()` resolves (`lint:css-vars`). */
 @media (max-width: 860px) {
   :root:root {
     --phone2-library: 1;
+  }
+
+  /* ── Library: gutter ───────────────────────────────────────────────────
+   * 12 px sides (was 32), so a 390 px phone gives the cards 366 px. The bottom
+   * keeps the tab bar, a breath and the safe area clear. */
+  :root:root .gallery {
+    padding: var(--pad-2) var(--pad-2h)
+      calc(var(--tabbar-h) + var(--pad-3) + var(--pad-2) + env(safe-area-inset-bottom));
+    gap: var(--pad-2);
+  }
+
+  /* ── Library bar: ONE 44 px row ────────────────────────────────────────
+   * scope title (ellipsis) + count on the left, then the Sort and View
+   * triggers (`ViewBar overflow="sheet" triggers`). */
+  :root:root .kb-gallery-viewbar [data-kb-viewbar] {
+    flex-wrap: nowrap;
+    box-sizing: border-box;
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2) 0 var(--pad-2h);
+    row-gap: 0;
+  }
+  :root:root .kb-gallery-viewbar .kb-viewbar__lead {
+    flex: 1 1 0;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    align-self: stretch;
+    align-items: center;
+  }
+  :root:root .kb-gallery-viewbar .kb-viewbar__title {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kb-gallery-viewbar .kb-viewbar__count {
+    flex: none;
+    white-space: nowrap;
+  }
+  :root:root .kb-gallery-viewbar .kb-viewbar__clusters {
+    flex: none;
+    align-self: stretch;
+    flex-wrap: nowrap;
+    margin-left: 0;
+    gap: var(--pad-1);
+    justify-content: flex-end;
+  }
+  :root:root .kb-gallery-viewbar [data-kb-viewbar-trigger] {
+    box-sizing: border-box;
+    min-width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0 var(--pad-2);
+    gap: var(--pad-1);
+  }
+  /* The current sort rides the Sort trigger as a 12 px caption. It is generated content set from the
+   * `--kb-sort-caption` custom property GalleryViewBar puts on the bar, so it adds no DOM node. */
+  :root:root .kb-gallery-viewbar [data-kb-viewbar-trigger="sort"]::after {
+    content: var(--kb-sort-caption, "");
+    font-size: var(--fs-xs);
+    color: var(--ink-mute);
+  }
+
+  /* ── Library: folder header (the verbs moved into the View sheet) ──── */
+  :root:root .gallery__header {
+    margin-bottom: var(--pad-2h);
+    padding-bottom: 0;
+    gap: var(--pad-2);
+  }
+  :root:root .gallery-h1 {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    min-height: var(--touch-min);
+    max-width: 100%;
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: none;
+  }
+  :root:root .gallery-h1 > *,
+  :root:root .gallery-h1-in {
+    flex: none;
+  }
+  :root:root .gallery-crumb {
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-1);
+  }
+
+  /* ── Filter chips: one scrollable row ──────────────────────────────── */
+  :root:root .kb-gallery-viewbar__filters,
+  :root:root .kb-search-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    min-height: var(--touch-min);
+    box-sizing: border-box;
+  }
+  :root:root .kb-gallery-viewbar__filters > *,
+  :root:root .kb-search-chips > * {
+    flex: none;
+  }
+  :root:root .kb-fchip,
+  :root:root .kb-search-chips__chip {
+    box-sizing: border-box;
+    min-height: 32px;
+    align-items: center;
+  }
+  /* A 32 px chip keeps a 44 px hit: the remove button's target reaches past its box. */
+  :root:root .kb-fchip__x,
+  :root:root .kb-search-chips__x {
+    position: relative;
+    width: 32px;
+    height: 32px;
+  }
+  :root:root .kb-fchip__x::after,
+  :root:root .kb-search-chips__x::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+  :root:root .kb-search-chips__clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-gallery-viewbar__warn {
+    flex: none;
+  }
+
+  /* ── Compact card: height and stride come from ONE constant ─────────────
+   * VirtualGrid sets `--kb-card-h` inline (PHONE_CARD_H); chrome.css's 196 px stays the desktop value. */
+  :root:root .virtual-grid .kb-card {
+    height: var(--kb-card-h, 196px);
+  }
+  :root:root .virtual-grid .kb-card__link {
+    padding: var(--pad-2h) var(--pad-3) var(--pad-2) var(--pad-3);
+  }
+  :root:root .virtual-grid .kb-card__title {
+    margin-bottom: var(--pad-1);
+  }
+  :root:root .virtual-grid .kb-card__excerpt {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+  :root:root .virtual-grid .kb-card__tags {
+    display: none;
+  }
+  :root:root .virtual-grid .kb-card__meta {
+    padding-top: var(--pad-1);
+  }
+
+  /* ── Load more: full width, 44 px ──────────────────────────────────── */
+  :root:root .gallery-load-more {
+    align-self: stretch;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: var(--touch-min);
+    margin-top: var(--pad-2);
+  }
+
+  /* ── Folder tree rows (Library rail, Search filters sheet) ─────────── */
+  :root:root .rail-folder {
+    min-height: var(--touch-min);
+    align-items: center;
+  }
+  :root:root .rail-folder-chev {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .rail-folder-name {
+    min-height: var(--touch-min);
+  }
+
+  /* ── Search: [filters][input][saved], each 44 px ───────────────────── */
+  :root:root .kb-search__topbar {
+    gap: var(--pad-1);
+    align-items: center;
+    height: var(--touch-min);
+  }
+  :root:root .kb-search__topbar .kb-search__box {
+    height: var(--touch-min);
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 0 var(--pad-2);
+  }
+  :root:root .kb-search__input {
+    font-size: var(--fs-input);
+    min-width: 0;
+  }
+  :root:root .kb-search__filters-btn,
+  :root:root .kb-search-saved__btn {
+    position: relative;
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+  }
+  :root:root .kb-search__filters-btn svg,
+  :root:root .kb-search-saved__btn svg {
+    width: 18px;
+    height: 18px;
+  }
+  :root:root .kb-search__filters-badge {
+    position: absolute;
+    top: var(--pad-1);
+    right: var(--pad-1);
+    min-width: 16px;
+    padding: 0 var(--pad-1);
+    box-sizing: border-box;
+    border-radius: var(--radius-pill);
+    background: var(--accent);
+    color: var(--bg);
+    font-size: var(--fs-xs);
+    line-height: 16px;
+    text-align: center;
+  }
+  :root:root .kb-search-saved {
+    height: var(--touch-min);
+  }
+  /* The Saved sheet's panel is a plain stack inside the sheet, not a popover. */
+  :root:root .kb-search-saved__panel--sheet {
+    position: static;
+    min-width: 0;
+    max-width: none;
+    max-height: none;
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+    padding: 0 var(--pad-2h) var(--pad-2);
+  }
+  :root:root .kb-search-saved__panel--sheet .kb-search-saved__apply,
+  :root:root .kb-search-saved__panel--sheet .kb-search-saved__save,
+  :root:root .kb-search-saved__panel--sheet .kb-search-saved__x {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-search-saved__panel--sheet .kb-search-saved__x {
+    min-width: var(--touch-min);
+  }
+  :root:root .kb-search-rail__input {
+    font-size: var(--fs-input);
+    min-height: var(--touch-min);
+  }
+
+  /* ── Search: tighter column, ViewBar is one row with the count at its left ─── */
+  :root:root .kb-search {
+    padding-top: var(--pad-1);
+  }
+  :root:root .kb-search__main {
+    gap: var(--pad-1);
+  }
+  :root:root .kb-search__viewbar {
+    padding: 0;
+  }
+  :root:root .kb-search__viewbar [data-kb-viewbar] {
+    flex-wrap: nowrap;
+    box-sizing: border-box;
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-1);
+    row-gap: 0;
+  }
+  :root:root .kb-search__viewbar .kb-viewbar__lead {
+    flex: 1 1 0;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    align-self: stretch;
+    align-items: center;
+  }
+  :root:root .kb-search__viewbar .kb-viewbar__clusters {
+    flex: none;
+    align-self: stretch;
+    flex-wrap: nowrap;
+    margin-left: 0;
+    row-gap: 0;
+  }
+  :root:root .kb-search__viewbar .kb-search__meta {
+    padding: 0;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+  }
+  :root:root .kb-search__more {
+    align-self: stretch;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: var(--touch-min);
+    margin-top: var(--pad-2);
+  }
+  /* Sort direction toggle in the pages' own sort control: a 44 px target. */
+  :root:root .sort-control__dir {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
   }
 }
