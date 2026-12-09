@@ -7,6 +7,7 @@ import {
   DEFAULT_KIND_STATES,
   FOLD_LINE_MAX,
   KIND_CHIPS,
+  kindLabel,
   countByKind,
   decisionKinds,
   foldLine,
@@ -233,5 +234,16 @@ describe("purity", () => {
       expect(src, f).not.toMatch(/from\s+["'][^"']*(xterm|react)/);
       expect(src, f).not.toMatch(/\bfetch\(/);
     }
+  });
+});
+
+describe("kindLabel", () => {
+  it("claude keeps today's literals", () => {
+    expect(KIND_CHIPS.map((k) => kindLabel(k, "claude"))).toEqual(["Mine", "Claude", "Shell", "Tools"]);
+  });
+  it("the Claude chip names the running agent; the others do not move", () => {
+    expect(kindLabel("claude", "omp")).toBe("omp");
+    expect(kindLabel("claude", "codex")).toBe("The agent");
+    expect(kindLabel("mine", "omp")).toBe("Mine");
   });
 });
