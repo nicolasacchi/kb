@@ -10,6 +10,8 @@ const read = (rel: string): string => fs.readFileSync(decodeURIComponent(new URL
 const desk = read("../../styles/desk/hub.css");
 const switcher = read("../../styles/hubSwitcher.css");
 const phone = read("../../styles/terminalsHubPhone.css");
+const switcherPopover = read("../switcher/switcher.css");
+const menu = read("../../../../ui/src/menu.css");
 
 /** The body of the first rule whose selector is exactly `sel` in `scope`. */
 function rule(scope: string, sel: string): string {
@@ -61,6 +63,16 @@ describe("hubSwitcher.css (DK-HUB)", () => {
   it("keeps the class names scrollpin.css selects", () => {
     for (const cls of [".kb-hubframe", ".kb-hubframe__side", ".kb-hubframe__main", ".kb-hubframe__panel"]) {
       expect(switcher).toContain(cls);
+    }
+  });
+});
+
+describe("switcher popover surface (DK-HUB)", () => {
+  it("shares Menu's border, radius and padding", () => {
+    const m = rule(menu, ".kb-menu__surface");
+    for (const decl of [/border:\s*1px solid var\(--rule\)/, /border-radius:\s*var\(--radius-lg\)/, /padding:\s*var\(--pad-1\)/]) {
+      expect(m).toMatch(decl);
+      expect(switcherPopover).toMatch(decl);
     }
   });
 });

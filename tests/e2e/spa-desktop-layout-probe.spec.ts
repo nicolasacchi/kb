@@ -353,7 +353,7 @@ for (const n of [1, 8, 20]) {
       surface: `terminals-${n}`,
       open: goto("/terminals", '[data-testid="hub-row"]'),
       regions: { ...SPINE, ...TERM_HUB },
-      known: "the Spine is wider than 1280 on this route: six doors, switcher 612 + search 226 + right 450 (DK-SHELL-A fixes it)",
+      known: "the Spine is wider than 1280 on this route: six doors; the measured slots (switcher 612, search 226, right 450 = 1288) plus gaps overflow 1280 (owner: DK-SHELL-A, not the hub)",
       controlsRoot: CHROME,
       after: async (p, size) => {
         const ys = await p.evaluate(() => [...document.querySelectorAll('[data-testid="hub-row"]')].map((e) => Math.round(e.getBoundingClientRect().top * 10) / 10));
