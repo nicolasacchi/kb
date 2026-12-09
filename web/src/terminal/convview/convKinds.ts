@@ -3,6 +3,7 @@
 // over the generated wire types.
 import type { Item } from "../../api/generated/Item";
 import type { Turn } from "../../api/generated/Turn";
+import { agentName } from "../harnessCaps";
 
 export type ItemKind = "mine" | "claude" | "shell" | "tools" | "system";
 /** The kinds that own a chip. `system` is always hidden and has none. */
@@ -17,6 +18,11 @@ export const KIND_LABELS: Record<ChipKind, string> = {
   shell: "Shell",
   tools: "Tools",
 };
+
+/** The chip label: the Claude chip names the running agent. */
+export function kindLabel(kind: ChipKind, harness: string): string {
+  return kind === "claude" ? agentName(harness) : KIND_LABELS[kind];
+}
 
 /** Mine and Claude open, Shell and Tools folded. */
 export const DEFAULT_KIND_STATES: KindStates = {
