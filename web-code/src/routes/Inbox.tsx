@@ -11,6 +11,7 @@ import { Icon } from "../components/iconSet";
 import PageHeader from "../components/PageHeader";
 import InboxList from "../components/reviews/InboxList";
 import { useIdentity } from "../hooks/useIdentity";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { useUnifiedInbox } from "../hooks/useUnifiedInbox";
 import {
   annotationReaderUrl,
@@ -19,6 +20,7 @@ import {
   kbArtifactUrl,
   kbCommentUrl,
   kbLaneState,
+  kbLinkBase,
   truncationCaption,
 } from "../lib/unifiedInbox";
 import { joinInboxRows } from "../lib/reviewInbox";
@@ -33,6 +35,7 @@ export default function Inbox() {
   // one offset keyed on the full URL is the whole story. Back onto it lands
   // where the reader left, not where the browser guessed.
   useListScrollRestoration();
+  const isMobile = useIsMobile();
   const identity = useIdentity();
   const inbox = useUnifiedInbox();
   const data = inbox.data;
@@ -62,23 +65,44 @@ export default function Inbox() {
           </>
         }
         actions={
-          <button
-            type="button"
-            className="kbc-inboxpage__refresh"
-            onClick={() => void inbox.refetch()}
-            disabled={inbox.isFetching}
-            data-kbc-inbox-refresh
-          >
-            <Icon.Refresh width={12} height={12} />
-            {inbox.isFetching ? "Refreshing…" : "Refresh"}
-          </button>
+          isMobile ? (
+            // PH2-CSHELL — a 44 px icon cell, spinning while it fetches.
+            <button
+              type="button"
+              className={"kbc-inboxpage__refresh kbc-inboxpage__refresh--cell" + (inbox.isFetching ? " is-spinning" : "")}
+              onClick={() => void inbox.refetch()}
+              disabled={inbox.isFetching}
+              aria-label={inbox.isFetching ? "Refreshing inbox" : "Refresh inbox"}
+              title="Refresh"
+              data-kbc-inbox-refresh
+            >
+              <Icon.Refresh aria-hidden />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="kbc-inboxpage__refresh"
+              onClick={() => void inbox.refetch()}
+              disabled={inbox.isFetching}
+              data-kbc-inbox-refresh
+            >
+              <Icon.Refresh width={12} height={12} />
+              {inbox.isFetching ? "Refreshing…" : "Refresh"}
+            </button>
+          )
         }
       />
 
       {inbox.isLoading ? (
         <StateCard kind="loading" title="Loading inbox…" />
       ) : inbox.error ? (
-        <div className="kbc-reader__hint kbc-reader__hint--error">{(inbox.error as Error).message}</div>
+        <StateCard
+          kind="degraded"
+          title="Couldn't load the inbox."
+          reason={(inbox.error as Error).message}
+          actions={[{ label: "Retry", key: "retry", onClick: () => void inbox.refetch() }]}
+          headingLevel={2}
+        />
       ) : !data ? null : (
         <>
           <section className="kbc-inbox" data-kbc-inbox-reviews>
@@ -108,7 +132,7 @@ export default function Inbox() {
             )}
           </section>
 
-          <KbSection kbBase={identity.data?.kb_public_url} kb={data.kb} />
+          <KbSection kbBase={kbLinkBase(identity.data?.kb_public_url)} kb={data.kb} />
         </>
       )}
     </div>
@@ -147,24 +171,16 @@ function KbSection({
   kbBase,
   kb,
 }: {
-  kbBase: string | undefined;
+  /// `null` = the daemon has no public kb URL: titles are plain text.
+  kbBase: string | null;
   kb: NonNullable<ReturnType<typeof useUnifiedInbox>["data"]>["kb"];
 }) {
   const state = kbLaneState(kb);
-  // `useIdentity`'s own boot fetch feeds `kb_public_url`; an older/absent
-  // daemon leaves it `undefined` — fall back to kb-code's documented
-  // local-dev default rather than emitting `href="undefined/a/..."`
-  // (`lib/searchLanes.ts`'s `DEFAULT_KB_SESSION_BASE` precedent, kept as a
-  // local literal here since that module's own base is private state, not
-  // an export). `||`, not `??`: V76-R4f can send an EXPLICIT empty string
-  // (`[kb_daemon]` disabled/unconfigured) — falling back only on
-  // `null`/`undefined` would build `href="/a/..."`, a same-origin request
-  // against kb-code's own origin rather than kb's. This branch only
-  // renders once `kbLaneState(kb)` above already reports "available"
-  // (a server-confirmed kb), so an empty `kbBase` here means identity and
-  // the inbox response disagree — the documented local-dev default is the
-  // same honest fallback `lib/searchLanes.ts` uses for that same case.
-  const base = kbBase || "http://127.0.0.1:4000";
+  // PH2-CSHELL — the old loopback-URL fallback for a missing base is gone:
+  // a loopback link is dead on a phone and wrong on any non-local deployment.
+  // With no `kb_public_url` (absent OR the explicit empty string a disabled
+  // `[kb_daemon]` sends) the row title renders as text, never a link.
+  const base = kbBase;
 
   return (
     <section className="kbc-inbox" data-kbc-inbox-kb>
@@ -183,7 +199,7 @@ function KbSection({
   );
 }
 
-function KbDeskList({ base, desk }: { base: string; desk: NonNullable<ReturnType<typeof useUnifiedInbox>["data"]>["kb"]["desk"] }) {
+function KbDeskList({ base, desk }: { base: string | null; desk: NonNullable<ReturnType<typeof useUnifiedInbox>["data"]>["kb"]["desk"] }) {
   if (!desk || desk.items.length === 0) {
     return <EmptyState icon={<Icon.Note />} title="Desk is empty" variant="inline" />;
   }
@@ -200,7 +216,7 @@ function KbDeskList({ base, desk }: { base: string; desk: NonNullable<ReturnType
           const rel = typeof item.source_relative === "string" ? item.source_relative : null;
           const title = typeof item.title === "string" ? item.title : (rel ?? "(untitled)");
           const key = typeof item.id === "string" ? item.id : `${kbName}-${i}`;
-          const href = kbName && rel ? kbArtifactUrl(base, kbName, rel) : null;
+          const href = base && kbName && rel ? kbArtifactUrl(base, kbName, rel) : null;
           return (
             <li key={key} className="kbc-inboxpage__kb-row" data-kbc-inbox-kb-desk-row={key}>
               {href ? (
@@ -235,7 +251,7 @@ function KbCommentsList({
   base,
   comments,
 }: {
-  base: string;
+  base: string | null;
   comments: NonNullable<ReturnType<typeof useUnifiedInbox>["data"]>["kb"]["comments"];
 }) {
   if (!comments || comments.items.length === 0) {
@@ -254,7 +270,7 @@ function KbCommentsList({
           const rel = typeof item.source_relative === "string" ? item.source_relative : null;
           const title = typeof item.title === "string" ? item.title : (rel ?? "(untitled)");
           const key = typeof item.comment_id === "string" ? item.comment_id : `${kbName}-${i}`;
-          const href = kbName && rel ? kbCommentUrl(base, kbName, rel) : null;
+          const href = base && kbName && rel ? kbCommentUrl(base, kbName, rel) : null;
           return (
             <li key={key} className="kbc-inboxpage__kb-row" data-kbc-inbox-kb-comments-row={key}>
               {href ? (

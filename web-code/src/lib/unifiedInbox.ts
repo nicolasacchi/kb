@@ -101,6 +101,15 @@ export function annotationReaderUrl(row: Pick<UnifiedInboxAnnotationRow, "repo" 
 /// `kbBase` is the caller's resolved `kb_public_url` (identity, S2-A's own
 /// pull — see `routes/Inbox.tsx`); a trailing slash on it is trimmed so the
 /// join never double-slashes.
+/// PH2-CSHELL — the base kb links are built on, or `null` when the daemon has
+/// no public kb URL (absent, empty, or whitespace). There is NO loopback
+/// default: a phone cannot reach a loopback address, so a title with no base
+/// renders as plain text instead of a dead link.
+export function kbLinkBase(kbPublicUrl: string | undefined | null): string | null {
+  const t = (kbPublicUrl ?? "").trim();
+  return t === "" ? null : t;
+}
+
 export function kbArtifactUrl(kbBase: string, kb: string, rel: string): string {
   const trimmed = kbBase.replace(/\/$/, "");
   const encRel = rel

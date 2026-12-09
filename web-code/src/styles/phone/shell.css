@@ -1,5 +1,5 @@
-/* PHUI2 phone stylesheet: shell.
-   Owned by one phone unit; unit 0b (PH2-0B) created it empty so every later
+/* PHUI2 phone stylesheet: shell (PH2-CSHELL).
+   Owned by the CSHELL unit; unit 0b (PH2-0B) created it empty so every later
    unit imports a frozen file. Imported LAST in main.tsx, after mobile.css.
 
    Convention (the cascade trap): every selector here is written
@@ -7,12 +7,462 @@
    rules this must beat are often two-class already, and a tie is decided by
    load order, which lazily loaded route stylesheets win.
    Never edit a shared rule from here: override it, in this file, inside the
-   phone media query below.
+   phone media query below. Desktop (861px and up) is untouched: every rule
+   sits inside the one query, which must equal MOBILE_MAX_WIDTH.
 
-   The one custom property is inert (nothing reads it). It exists so the
-   minifier keeps the block and the probe can find this sheet. */
+   Sections: Spine, repo pill + ref chip, NavSheet, page chrome, Home, Inbox,
+   Collections, Settings, Workspaces, dialogs, shell height.
+
+   The one inert custom property exists so the minifier keeps the block and
+   the probe can find this sheet. */
 @media (max-width: 860px) {
   :root:root {
     --phone2-shell: 1;
+  }
+
+  /* ── Spine ────────────────────────────────────────────────────────────
+     44 px content box. The shared bar is border-box with a 1 px bottom
+     border, which leaves a 43 px content box under a 44 px menu button; the
+     border becomes an inset shadow (same look, no lost pixel) and no target
+     shrinks. The menu SIZE is owned by ui/spine.css alone. */
+  :root:root .kbc-topbar .kb-spine {
+    gap: var(--pad-2);
+    padding: 0 var(--pad-2h);
+    border-bottom: 0;
+    box-shadow: inset 0 -1px 0 var(--rule);
+  }
+  /* The switcher and crossing slots give up width before the search and menu
+     do, so a long repo name or ref ellipsizes instead of pushing the bar
+     wider than the viewport. */
+  :root:root .kbc-topbar .kb-spine__switcher,
+  :root:root .kbc-topbar .kb-spine__crossing {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  :root:root .kbc-topbar [data-kb-spine-menu] {
+    position: relative;
+    flex: 0 0 auto;
+  }
+  :root:root .kbc-topbar__menumark {
+    position: absolute;
+    top: var(--pad-1);
+    right: var(--pad-1);
+    display: inline-flex;
+    pointer-events: none;
+  }
+
+  /* ── Repo pill + ref chip ───────────────────────────────────────────── */
+  :root:root .kbc-repopill-wrap {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  :root:root .kbc-repopill {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  :root:root .kbc-repopill-name {
+    min-width: 0;
+    max-width: 40vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kbc-repopill-home {
+    flex: 0 0 auto;
+    justify-content: center;
+  }
+  /* A block (not inline-flex) so the text ellipsizes; the 44 px line box keeps
+     the chip a full-height target. */
+  :root:root .kbc-topbar__ref {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 35vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: var(--touch-min);
+  }
+
+  /* ── NavSheet: doors (4-up), review row, three icon cells ──────────── */
+  :root:root [data-kbc-navsheet] {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pad-2);
+    padding: 0 var(--pad-2h) var(--pad-2h);
+  }
+  :root:root .kbc-navsheet__doors {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(var(--touch-min), 1fr));
+    gap: var(--pad-1);
+  }
+  :root:root .kbc-navsheet__door {
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--pad-1);
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: var(--pad-1);
+    text-align: center;
+  }
+  :root:root .kbc-navsheet__door-label {
+    font-size: var(--fs-sm);
+    line-height: 1.2;
+  }
+  /* The active door is never colour alone: an accent underline too. */
+  :root:root .kbc-navsheet__door.is-active,
+  :root:root .kbc-navsheet__door[aria-current="page"] {
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  :root:root .kbc-navsheet__current-review-x {
+    flex: 0 0 auto;
+    width: var(--touch-min);
+    height: var(--touch-min);
+  }
+  :root:root .kbc-navsheet__cells {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-2);
+  }
+  :root:root .kbc-navsheet__cell {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--ink-mute);
+    font: inherit;
+    text-decoration: none;
+    cursor: pointer;
+  }
+  :root:root .kbc-navsheet__cell:hover,
+  :root:root .kbc-navsheet__cell:focus-visible {
+    background: var(--bg-card-hi);
+    color: var(--ink);
+  }
+  :root:root .kbc-navsheet__cell.is-active,
+  :root:root .kbc-navsheet__cell[aria-current="page"] {
+    color: var(--accent);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  :root:root .kbc-navsheet__cell-mark {
+    position: absolute;
+    top: var(--pad-1);
+    right: var(--pad-1);
+    display: inline-flex;
+  }
+
+  /* ── Page chrome ───────────────────────────────────────────────────────
+     One wrapper padding for the five pages; the reader.css `.kbc-home` rule
+     is overridden here, never edited. */
+  :root:root .kbc-home,
+  :root:root .kbc-settings,
+  :root:root .kbc-inboxpage,
+  :root:root .kbc-sets,
+  :root:root .kbc-collections {
+    padding: var(--pad-3) var(--pad-3) var(--pad-4);
+  }
+  :root:root .kbc-page-head {
+    margin-bottom: var(--pad-2h);
+  }
+  :root:root .kbc-page-head__title {
+    font-size: var(--fs-title);
+  }
+  :root:root .kbc-page-head__lede {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  :root:root .kbc-metaline {
+    margin-bottom: var(--pad-2h);
+  }
+
+  /* ── Home ───────────────────────────────────────────────────────────── */
+  :root:root .kbc-home__lanes {
+    gap: var(--pad-4);
+  }
+  :root:root .kbc-home__meta {
+    margin-bottom: var(--pad-2h);
+  }
+  :root:root .kbc-home__hero {
+    padding: var(--pad-2h) var(--pad-3);
+    gap: var(--pad-2);
+  }
+  :root:root .kbc-home__hero-loc {
+    font-size: var(--fs-body);
+  }
+  /* A snippet is a glance, not a reading surface: three lines. */
+  :root:root .kbc-home__hero-code {
+    max-height: calc(3 * 1.5em + 2 * var(--pad-2h));
+    overflow: hidden;
+  }
+  :root:root .kbc-home__inbox-link--cell {
+    display: inline-flex;
+    position: relative;
+    align-items: center;
+    justify-content: center;
+    gap: var(--pad-1);
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+  }
+  :root:root .kbc-home__continue-row {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-home__status-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-home-card {
+    gap: var(--pad-1);
+    padding: var(--pad-2h);
+  }
+  :root:root .kbc-home-card__head {
+    justify-content: flex-start;
+    gap: var(--pad-2);
+    min-width: 0;
+  }
+  :root:root .kbc-home-card__name {
+    display: inline-flex;
+    align-items: center;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: var(--touch-min);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kbc-home-card__watcher {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    gap: var(--pad-1);
+    font-size: var(--fs-sm);
+    color: var(--ink-mute);
+  }
+  :root:root a.kbc-home-card__head {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-home-card__subhead {
+    flex-wrap: wrap;
+    gap: 0 var(--pad-2);
+  }
+  :root:root .kbc-home-card__section {
+    padding-top: 0;
+  }
+  :root:root .kbc-home-card__section .kb-disclosure__head {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-home-card__branch-name {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-home-card__footer--cells {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0;
+  }
+  :root:root .kbc-home-card__cell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    border-radius: var(--radius-sm);
+    color: var(--ink-mute);
+    text-decoration: none;
+  }
+  :root:root .kbc-home-card__cell:hover,
+  :root:root .kbc-home-card__cell:focus-visible {
+    background: var(--bg-card-hi);
+    color: var(--ink);
+  }
+
+  /* ── Inbox ──────────────────────────────────────────────────────────── */
+  :root:root .kbc-inboxpage__refresh--cell {
+    justify-content: center;
+    gap: 0;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+  }
+  :root:root .kbc-inboxpage__refresh--cell.is-spinning svg {
+    animation: kbc-shell-spin 1s linear infinite;
+  }
+  :root:root .kbc-inboxpage__kb-row {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-inboxpage__kb-row a {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-inboxpage__ann-link {
+    min-height: var(--touch-min);
+  }
+
+  /* ── Collections: two-column tiles ──────────────────────────────────── */
+  :root:root .kbc-collections__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--pad-2);
+  }
+  :root:root .kbc-collections__card {
+    justify-content: center;
+    min-height: calc(var(--touch-min) + var(--pad-2h));
+    padding: var(--pad-2) var(--pad-2h);
+  }
+  :root:root .kbc-collections__name {
+    min-width: 0;
+  }
+  :root:root .kbc-collections__purpose {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* ── Settings ───────────────────────────────────────────────────────── */
+  :root:root .kbc-settings__segbtn,
+  :root:root .kbc-settings__link {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+  }
+  /* The chosen option is a shape (a 2 px underline), never tint alone. */
+  :root:root .kbc-settings__segbtn[aria-pressed="true"] {
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  :root:root .kbc-settings__approw {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-sm);
+    background: var(--bg-card);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-body);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  /* ── Workspaces ─────────────────────────────────────────────────────── */
+  :root:root .kbc-sets__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--touch-min);
+    align-items: center;
+    gap: 0 var(--pad-2);
+    padding: var(--pad-2) var(--pad-2h);
+  }
+  :root:root .kbc-sets__row > .kbc-sets__row-name,
+  :root:root .kbc-sets__row > .kbc-sets__row-desc,
+  :root:root .kbc-sets__row > .kbc-sets__row-meta {
+    grid-column: 1;
+    margin-left: 0;
+    min-width: 0;
+    text-align: left;
+    white-space: normal;
+  }
+  :root:root .kbc-sets__row > .kbc-sets__row-name {
+    min-height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  :root:root .kbc-sets__more {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--ink-mute);
+    cursor: pointer;
+  }
+  :root:root .kbc-sets__rename-form {
+    grid-column: 1 / -1;
+    width: 100%;
+    align-items: center;
+  }
+  :root:root .kbc-sets__rename-form input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kbc-sets__rename-cell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+  }
+
+  /* ── Global confirm dialog ─────────────────────────────────────────────
+     The one destructive prompt (invariant #32): a native modal dialog,
+     bottom-anchored and full width on a phone, 44 px buttons, primary last.
+     `.confirm__go` and `.confirm__title` keep their names. */
+  :root:root dialog.confirm {
+    width: 100%;
+    max-width: 100%;
+    margin: auto 0 0;
+    padding: var(--pad-3) var(--pad-3) calc(var(--pad-3) + env(safe-area-inset-bottom));
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    box-sizing: border-box;
+  }
+  :root:root .confirm__actions {
+    gap: var(--pad-2);
+  }
+  :root:root .confirm__cancel,
+  :root:root .confirm__go {
+    flex: 1 1 0;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-3);
+  }
+
+  /* ── Shell height ──────────────────────────────────────────────────────
+     `100vh` is the large viewport on a phone and hides the bottom of the page
+     behind the browser bars; `dvh` follows the visible one. The first line is
+     the fallback for a browser without dvh. */
+  :root:root .kbc-app {
+    height: 100vh;
+    height: 100dvh;
+  }
+}
+
+@keyframes kbc-shell-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 860px) and (prefers-reduced-motion: reduce) {
+  :root:root .kbc-inboxpage__refresh--cell.is-spinning svg {
+    animation: none;
   }
 }
