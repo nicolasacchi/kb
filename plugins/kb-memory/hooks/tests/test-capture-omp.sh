@@ -939,5 +939,40 @@ else
 fi
 
 echo
+echo "== OMP-CAP-B: harness_exit for failed bash =="
+
+rm -f "$KB_SESSIONS_DIR"/session-*.html
+EX_SESSION="$TMPROOT/exit.jsonl"
+{
+  title='{"type":"title","v":1,"title":"exit"}'
+  pad_len=$((256 - ${#title} - 1))
+  printf '%s%*s\n' "$title" "$pad_len" ''
+  cat "$SCRIPT_DIR/fixtures/omp-session-exit.jsonl"
+} >"$EX_SESSION"
+"$CAPTURE" "$EX_SESSION" >/dev/null 2>&1
+ex_out="$(find "$KB_SESSIONS_DIR" -name 'session-*-fx0a5c04-*.html' | head -1)"
+ex_body="$(sed -n '/<pre>/,/<\/pre>/p' "$ex_out" 2>/dev/null | sed '1d;$s|</pre>$||' | sed 's/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g')"
+if [ -n "$ex_out" ]; then ok "exit fixture captured"; else bad "exit fixture produced no capture"; fi
+# the harness_exit of the tool_result block for a call id: a number, or "absent"
+exv() { printf '%s\n' "$ex_body" | jq -r --arg id "$1" 'select(.type == "user") | .message.content[]? | select(.type == "tool_result" and .tool_use_id == $id) | if has("harness_exit") then (.harness_exit | tojson) else "absent" end' 2>/dev/null; }
+if [ "$(exv b1)" = "2" ]; then ok "failed bash (exitCode 2) carries harness_exit 2"; else bad "b1 wrong: $(exv b1)"; fi
+for c in b2 b3 b4 b5; do
+  if [ "$(exv $c)" = "absent" ]; then ok "$c: no harness_exit (success / no code / async / non-bash)"; else bad "$c gained harness_exit: $(exv $c)"; fi
+done
+for c in b6 b7 b8 b9 b11 b13 b14 b15; do
+  if [ "$(exv $c)" = "absent" ]; then ok "$c: out-of-range, non-integer, async or non-number code yields no key"; else bad "$c gained harness_exit: $(exv $c)"; fi
+done
+if [ "$(exv b10)" = "1" ] && [ "$(exv b12)" = "4" ] && [ "$(exv b16)" = "255" ]; then
+  ok "isError:false with code 1, entry-level details fallback, and 255 (Bash case-insensitive) carry the key"
+else
+  bad "b10/b12/b16 wrong: $(exv b10) $(exv b12) $(exv b16)"
+fi
+if [ "$(printf '%s\n' "$ex_body" | jq -c 'select(.type == "user") | .message.content[]? | select(.tool_use_id == "b1") | keys_unsorted')" = '["type","tool_use_id","is_error","content","harness_exit"]' ]; then
+  ok "harness_exit is the last key of the block; content unchanged"
+else
+  bad "key order wrong"
+fi
+
+echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]
