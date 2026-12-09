@@ -254,6 +254,13 @@
   :root:root a.kbc-home-card__head {
     display: inline-flex;
     align-items: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-home__label > a {
+    display: inline-flex;
+    align-items: center;
+    min-width: var(--touch-min);
     min-height: var(--touch-min);
   }
   :root:root .kbc-home-card__subhead {
