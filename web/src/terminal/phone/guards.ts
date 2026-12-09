@@ -7,6 +7,8 @@
 // boundary: a pasted `/bg` followed by Enter on the key bar is not guarded
 // (the SPA cannot see what was pasted by then).
 
+import { harnessCaps } from "../harnessCaps";
+
 export interface ConfirmCopy {
   title: string;
   body: string;
@@ -27,7 +29,7 @@ const COPY: ConfirmCopy = {
 
 /** The confirm copy when `action` needs one on `harness`, else null. */
 export function needsConfirm(harness: string, action: GuardAction): ConfirmCopy | null {
-  if (harness !== "claude") return null;
+  if (!harnessCaps(harness).backgroundGuard) return null;
   if (action.kind === "key") return action.key === "Left" ? COPY : null;
   return action.text.trim() === "/bg" ? COPY : null;
 }

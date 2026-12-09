@@ -194,7 +194,8 @@ test.describe("T17 phone terminal: layout and gestures @phone", () => {
   });
 
   test("vertical drag of 10 lines scrolls 10 lines; a fling coasts on momentum without panning", async ({ page }) => {
-    await openPhone(page, { total: 3000, seedLines: 3000 });
+    // Raw scrolling is what this pins: a harness without the Conversation view, so a scroll up never opens it.
+    await openPhone(page, { total: 3000, seedLines: 3000, harness: "codex" });
     const cellH = await cellHeight(page);
     const start = await num(page, "vy");
     expect(start).toBe(await num(page, "base"));
@@ -214,7 +215,8 @@ test.describe("T17 phone terminal: layout and gestures @phone", () => {
   });
 
   test("horizontal drag pans; a 4 px touch locks nothing; a wobble never pans", async ({ page }) => {
-    await openPhone(page, { total: 2000, seedLines: 2000 });
+    // Raw scrolling is what this pins: a harness without the Conversation view, so a scroll up never opens it.
+    await openPhone(page, { total: 2000, seedLines: 2000, harness: "codex" });
     const vy = await num(page, "vy");
     await drag(page, { x0: 300, y0: 200, x1: 100, y1: 200 });
     expect(await num(page, "sl")).toBeGreaterThan(100);
@@ -272,7 +274,8 @@ test.describe("T17 phone terminal: layout and gestures @phone", () => {
 
   test("real touch (CDP): a swipe scrolls the buffer and never the page @phone", async ({ page, browserName }) => {
     test.skip(browserName !== "chromium", "CDP Input.dispatchTouchEvent is Chromium-only");
-    await openPhone(page, { total: 3000, seedLines: 3000 });
+    // Raw scrolling is what this pins: a harness without the Conversation view, so a scroll up never opens it.
+    await openPhone(page, { total: 3000, seedLines: 3000, harness: "codex" });
     const cellH = await cellHeight(page);
     const start = await num(page, "vy");
     // The Watch area is bottom-anchored: aim inside the part that is visible.
@@ -374,7 +377,8 @@ test.describe("T17 phone terminal: reconnect @phone", () => {
   test("a resume while scrolled up leaves the viewport where it was and offers Jump to latest", async ({ page }) => {
     const TOTAL = 3000;
     const hold = 1000 * 8 + 800 * 8;
-    const stats = await openPhone(page, { total: TOTAL, seedLines: 1000, holdAt: hold });
+    // Raw scrolling is what this pins: a harness without the Conversation view, so a scroll up never opens it.
+    const stats = await openPhone(page, { total: TOTAL, seedLines: 1000, holdAt: hold, harness: "codex" });
     await expect(page.locator(VP)).toHaveAttribute("data-kb-term-offset", String(hold), { timeout: 30_000 });
     const cellH = await cellHeight(page);
     await drag(page, { x0: 200, y0: 100, x1: 200, y1: 100 + 50 * cellH, holdMs: 200 });
