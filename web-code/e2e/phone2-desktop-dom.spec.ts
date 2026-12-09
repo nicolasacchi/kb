@@ -16,7 +16,8 @@ import { createReview } from "./phone2-probe";
 // `aria-*` and `data-*` attributes, and the VALUES of `data-testid` and `data-kb-act`. Dropped: text
 // nodes, `style`, `src`/`href`/`srcset`, every other attribute value, scripts, styles, links, meta,
 // templates, svg and canvas contents, anything inside an iframe, the focus class token `is-focused` (where
-// focus lands is timing), the lazily arriving breadcrumb symbol trail, and the children of the entity
+// focus lands is timing), the lazily arriving breadcrumb symbol trail, the annotation threads of the reader rail (what earlier specs
+// created), and the children of the entity
 // card's co-change partner list (`.kbc-entity__partners`) and of the branch rows (`.kbc-bviews__rows`, whose
 // chips follow the reviews earlier specs created). Every run prints the normalised markup as
 // `PHUI2-DOM-NORM-LINE` lines, so two runs can be diffed from their logs. A run of identical sibling subtrees
@@ -103,7 +104,7 @@ async function normalised(page: Page): Promise<string> {
   return page.evaluate(() => {
     const SKIP = new Set(["script", "style", "link", "meta", "noscript", "template", "title", "head"]);
     // Async breadcrumb symbol trail: it appears once the symbol lookup answers, so its PRESENCE varies.
-    const skipEl = (e: Element) => SKIP.has(e.tagName.toLowerCase()) || e.hasAttribute("data-kbc-breadcrumbs-symbols");
+    const skipEl = (e: Element) => SKIP.has(e.tagName.toLowerCase()) || e.hasAttribute("data-kbc-breadcrumbs-symbols") || e.hasAttribute("data-kbc-annot-id");
     const OPAQUE = new Set(["svg", "canvas", "iframe", "math"]);
     const KEEP_VALUE = new Set(["class", "role", "id", "data-testid", "data-kb-act"]);
     const clean = (name: string, v: string): string =>
