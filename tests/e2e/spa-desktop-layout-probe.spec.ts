@@ -466,6 +466,21 @@ test("non-owned regression row (Notes) equals the baseline", () => {
   }
 });
 
+test("the Spine search launcher is no narrower than the baseline (DKSHELLA)", () => {
+  // Caps are upper bounds, so a launcher that shrank would pass them; this is the floor.
+  const baseline = readRowSet(BASELINE_PATH);
+  let compared = 0;
+  for (const surface of ["folder", "spine-chips"]) {
+    for (const b of rowsOf(baseline, surface).filter((r) => r.region === "spine search" && r.box)) {
+      const g = run().find((r) => r.surface === surface && r.size === b.size && r.region === "spine search");
+      expect(g?.box, `${surface} ${b.size} spine search present`).toBeTruthy();
+      expect(g!.box!.w, `${surface} ${b.size} search launcher width (baseline ${b.box!.w})`).toBeGreaterThanOrEqual(b.box!.w - 0.5);
+      compared += 1;
+    }
+  }
+  expect(compared).toBeGreaterThanOrEqual(4);
+});
+
 test("every row is at or under its cap", () => {
   expect(assertCaps(run(), readRowSet(CAPS_PATH))).toEqual([]);
 });
