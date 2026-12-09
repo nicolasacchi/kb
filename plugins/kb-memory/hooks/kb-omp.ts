@@ -35,8 +35,13 @@
 //   session_start                  ≈ SessionStart — start beat + the slate
 //                                    push child (`kb slate watch --json`).
 //   tool_call                      ≈ PostToolUse — throttled tool heartbeat
-//                                    (kb-beat-throttle.sh); an edit/write also
-//                                    reports its `input.path` (OL PRES4).
+//                                    (kb-beat-throttle.sh) plus the tool-START
+//                                    beat (kb-beat-pretool.sh, name only); an
+//                                    edit/write also reports its `input.path`
+//                                    (OL PRES4). The `ask` tool instead raises
+//                                    a blocked beat (opt out: KB_BEAT_ASK=0).
+//   tool_result                    ≈ (no Claude analogue) — clears an ask block
+//                                    (unblocked beat once no block is open).
 //   tool_approval_requested        ≈ Notification — blocked beat.
 //   tool_approval_resolved         ≈ (no Claude analogue) — unblocked beat.
 //
@@ -176,6 +181,22 @@ export function assistantText(msg: unknown): string {
       }
     }
     return parts.join("\n").trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Cap an answer at `max` UTF-16 units without leaving a lone high surrogate
+ * (an emoji cut in half) at the end. Text within the cap is untouched.
+ */
+export function capAnswer(text: string, max = 240): string {
+  try {
+    if (typeof text !== "string" || text.length <= max) return typeof text === "string" ? text : "";
+    let out = text.slice(0, max);
+    const last = out.charCodeAt(out.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) out = out.slice(0, -1);
+    return out;
   } catch {
     return "";
   }
@@ -821,6 +842,26 @@ export default function kbMemoryOmp(pi: {
    * detail extraction reads `.message // .matcher` and ONLY for the
    * `blocked` event, so a blocked beat passes `{message}`.
    */
+  // Open needs-you blocks per session (key = approval:<id> / ask:<id>). The
+  // unblocked beat goes out only when the LAST open block closes, so an ask
+  // answered while an approval is pending does not clear the banner early.
+  const openBlocks = new Map<string, Set<string>>();
+  function openBlock(info: Awaited<ReturnType<typeof sessionInfo>>, key: string) {
+    if (info.isSub || !info.sid) return;
+    let set = openBlocks.get(info.sid);
+    if (!set) openBlocks.set(info.sid, (set = new Set()));
+    set.add(key);
+  }
+  function closeBlock(info: Awaited<ReturnType<typeof sessionInfo>>, key: string) {
+    if (info.isSub || !info.sid) return;
+    const set = openBlocks.get(info.sid);
+    if (!set || !set.delete(key)) return;
+    if (set.size === 0) {
+      openBlocks.delete(info.sid);
+      beat("unblocked", info);
+    }
+  }
+
   function beat(
     event: string,
     info: Awaited<ReturnType<typeof sessionInfo>>,
@@ -2253,6 +2294,14 @@ export default function kbMemoryOmp(pi: {
       const info = await sessionInfo(ctx);
       if (info.isSub) return;
       if (!info.sid) return;
+      // omp's ask form hands the turn to the human: raise the blocked beat
+      // (cleared by the matching tool_result). event.input is never read.
+      if (event?.toolName === "ask" && process.env.KB_BEAT_ASK !== "0") {
+        beat("blocked", info, { message: "ask: waiting for your answer", tool_name: "ask" });
+        openBlock(info, "ask:" + String(event?.toolCallId ?? "?"));
+        liveCapture(info, true);
+        return;
+      }
       // Throttle gate lives in the script (per-session mtime marker). OL PRES4:
       // the tool name rides along, plus ONLY the `path` of the call's input
       // (never the edit body), so kb-beat.sh can report which file an `edit`
@@ -2299,18 +2348,30 @@ export default function kbMemoryOmp(pi: {
         message: `${tool}: ${reason}`.slice(0, 120),
         ...(typeof event?.toolName === "string" && event.toolName ? { tool_name: event.toolName } : {}),
       });
+      openBlock(info, "approval:" + String(event?.toolCallId ?? "?"));
       liveCapture(info, true);
     } catch {}
   });
 
-  pi.on("tool_approval_resolved", async (_event, ctx) => {
+  pi.on("tool_approval_resolved", async (event, ctx) => {
     try {
       if (!HOOKS || kbOff()) return;
       const info = await sessionInfo(ctx);
       if (info.isSub) return;
       if (!info.sid) return;
-      beat("unblocked", info);
+      closeBlock(info, "approval:" + String(event?.toolCallId ?? "?"));
     } catch {}
+  });
+
+  // Clears an ask block when the form is answered. Never overrides a result.
+  pi.on("tool_result", async (event, ctx) => {
+    try {
+      if (!HOOKS || kbOff()) return undefined;
+      const info = await sessionInfo(ctx);
+      if (info.isSub || !info.sid) return undefined;
+      closeBlock(info, "ask:" + String(event?.toolCallId ?? "?"));
+    } catch {}
+    return undefined;
   });
 
   pi.on("session_stop", async (event, ctx) => {
@@ -2319,13 +2380,14 @@ export default function kbMemoryOmp(pi: {
       const info = await sessionInfo(ctx);
       if (event?.session_file && !info.file) info.file = String(event.session_file);
       if (!info.sid) return;
+      openBlocks.delete(info.sid);
 
       // The start of the answer (text blocks only, never thinking/tool calls),
       // sent only when non-empty and KB_BEAT_CONTENT is not 0.
       let answer = "";
       try {
         if (process.env.KB_BEAT_CONTENT !== "0") {
-          answer = assistantText(event?.last_assistant_message).slice(0, 240);
+          answer = capAnswer(assistantText(event?.last_assistant_message));
         }
       } catch {}
       beat("turn_end", info, answer ? { last_assistant_message: answer } : undefined);
@@ -2474,6 +2536,7 @@ export default function kbMemoryOmp(pi: {
         liveCapturedAt.delete(info.sid);
         statusSent.delete(info.sid);
         statusInflight.delete(info.sid);
+        openBlocks.delete(info.sid);
       }
       await capture(info);
     } catch {}
