@@ -330,7 +330,10 @@ async function profile(): Promise<FakeTermInst> {
 const q = (id: string): HTMLElement | null => host!.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 const text = (id: string): string => q(id)?.textContent ?? "";
 /** DK-TERM-A: the More menu is a popover: open it, then press a row (a press closes it again). */
-const openMore = (): void => act(() => void q("kb-term-more")!.click());
+const openMore = (): void => {
+  if (q("kb-term-more")!.getAttribute("aria-expanded") === "true") return;
+  act(() => void q("kb-term-more")!.click());
+};
 const pressRow = (id: string): void => {
   openMore();
   act(() => void q(id)!.click());
