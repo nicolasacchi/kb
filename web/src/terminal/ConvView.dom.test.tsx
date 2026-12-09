@@ -547,8 +547,8 @@ describe("auto-open", () => {
     expect(conversationSids.every((s) => s === undefined)).toBe(true);
   });
 
-  it("never auto-opens for a harness other than claude", async () => {
-    harness = "omp";
+  it("never auto-opens for a harness without the convAutoOpen capability", async () => {
+    harness = "codex";
     const term = await mountPanel();
     await scrollUpGesture(term, 100);
     await scrollUpGesture(term, 100);
