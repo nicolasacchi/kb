@@ -116,7 +116,7 @@ export default function TopBar() {
         label="Search…"
         ariaLabel="open search (cmd-k)"
         title="search (⌘K)"
-        keys="Ctrl K"
+        keys="⌘K"
         className="kbc-topbar__search"
         onClick={openSearch}
       />

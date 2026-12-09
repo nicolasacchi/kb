@@ -33,6 +33,22 @@
     max-width: var(--page-w-wide);
   }
 
+  /* The Spine's search launcher stays compact (icon + key cap, as the button it
+     replaces did): its label is clipped (still in the DOM; the name is the
+     aria-label), and it does not take the whole search slot. */
+  :root:root .kbc-topbar .kb-searchlauncher {
+    width: auto;
+    flex: 0 0 auto;
+  }
+  :root:root .kbc-topbar .kb-searchlauncher__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
   /* `PageHeader size="title"`: the 20 px step. A hero header (every other
      page) keeps its 28 px. */
   :root:root .kbc-page-head--title {
