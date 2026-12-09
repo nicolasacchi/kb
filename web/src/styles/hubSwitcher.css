@@ -48,15 +48,15 @@
 .kb-hubframe__main {
   min-width: 0;
 }
-/* The handle is an icon button in every mode (never rotated text). Its width stays at or under the
-   rotated tab it replaced (about 26 px), so the shell keeps the room it had: the panel's "Fit to
-   window" grid at 1440 wide is a function of that width. */
+/* The handle is an icon button in every mode (never rotated text). It is exactly as wide as the rotated
+   tab it replaced (25 px), so the shell keeps the room it had: the terminal-page caps in the desktop
+   probe and the panel's "Fit to window" grid at 1440 wide are both functions of that width. */
 .kb-hubframe__toggle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   align-self: flex-start;
-  width: 24px;
+  width: 25px;
   height: 32px;
   min-height: 32px;
   padding: 0;

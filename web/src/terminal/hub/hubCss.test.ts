@@ -54,8 +54,8 @@ describe("hubSwitcher.css (DK-HUB)", () => {
     expect(switcher).not.toContain("writing-mode");
   });
 
-  it("the handle is no wider than the rotated tab it replaced, so the shell keeps its room", () => {
-    expect(rule(switcher, ".kb-hubframe__toggle")).toMatch(/width:\s*24px/);
+  it("the handle is as wide as the rotated tab it replaced (25 px), so the shell keeps its room", () => {
+    expect(rule(switcher, ".kb-hubframe__toggle")).toMatch(/width:\s*25px/);
   });
 
   it("keeps the class names scrollpin.css selects", () => {
