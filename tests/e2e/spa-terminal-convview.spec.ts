@@ -205,6 +205,11 @@ async function openTerm(
   // verification passes): the host says when the last of them has run, so a box read after this
   // line is the box the panel keeps.
   await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-fit", "settled", { timeout: 20_000 });
+  // ResizeObserver callbacks run after layout on the next frame, so an initial "settled" can be read
+  // before the host's first observer callback marks "pending". Cross two frames (the observer has run
+  // by then; no timer) and require "settled" again before any box is read.
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-fit", "settled", { timeout: 20_000 });
   return { stats, st };
 }
 

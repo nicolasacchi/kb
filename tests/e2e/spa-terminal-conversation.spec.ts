@@ -108,4 +108,46 @@ test.describe("CONVRAIL Conversation tab", () => {
     await expect(rows).toHaveCount(4, { timeout: 30_000 });
     await expect(rows.nth(3)).toContainText("synthetic prompt 4");
   });
+  test("DK-TERM-B filter tabs: one row, equal cells, the selected name shows, nothing moves on selection (280 px rail)", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    const nowSec = Math.floor(Date.now() / 1000);
+    await mockConversation(page, { rows: ROWS3 as unknown[], gen: `${nowSec - 120}-3` });
+    await page.goto(`${BASE}/term/${TERM_ID}`);
+    await expect(page.locator('[data-testid="conv-row"]')).toHaveCount(3, { timeout: 20_000 });
+    // Pin the rail at its minimum width, whatever the shell grid chose.
+    await page.addStyleTag({ content: ".kb-termshell__body{grid-template-columns:minmax(0,1fr) 280px !important}" });
+    const measure = () =>
+      page.evaluate(() => {
+        const row = document.querySelector(".kb-convrail__row1") as HTMLElement;
+        const tabs = Array.from(document.querySelectorAll(".kb-convrail__tab--cell")) as HTMLElement[];
+        const rects = tabs.map((t) => t.getBoundingClientRect());
+        const shown = tabs.map((t) => {
+          const n = t.querySelector(".kb-convrail__tabname") as HTMLElement;
+          const r = n.getBoundingClientRect();
+          return getComputedStyle(n).visibility === "visible" && r.width > 2 && n.scrollWidth > 0 ? (n.textContent ?? "") : "";
+        });
+        const tops = new Set([...Array.from(row.children)].map((c) => Math.round(c.getBoundingClientRect().top)));
+        return {
+          rowOverflow: row.scrollWidth - row.clientWidth,
+          rowHeight: row.getBoundingClientRect().height,
+          tops: tops.size,
+          widths: rects.map((r) => Math.round(r.width * 10) / 10),
+          shown,
+        };
+      });
+    const all = await measure();
+    expect(all.rowOverflow).toBeLessThanOrEqual(0);
+    expect(all.tops).toBe(1);
+    expect(new Set(all.widths).size).toBe(1);
+    expect(all.shown.filter(Boolean)).toEqual(["All"]);
+    await page.locator('[data-testid="conv-search-toggle"]').click();
+    await page.locator('[data-testid="conv-filter-questions"]').click();
+    const q = await measure();
+    expect(q.rowOverflow).toBeLessThanOrEqual(0);
+    expect(q.tops).toBe(1);
+    expect(q.widths).toEqual(all.widths);
+    expect(q.rowHeight).toBe(all.rowHeight);
+    expect(q.shown.filter(Boolean)).toEqual(["Questions"]);
+  });
 });

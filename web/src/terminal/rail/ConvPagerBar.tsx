@@ -82,8 +82,8 @@ export function ConvFilterRow({
             })
           : filters.map((f) => {
               // DK-TERM-B: the desktop tab is the phone's icon tab in an equal cell. Its name stays in the
-              // DOM, visually hidden, and shows on the selected tab only where the cell is wide enough (a
-              // container query in conversationRail.css), so selecting never changes a cell's width.
+              // DOM in every cell (visibility hidden when unselected) and shows under the icon of the selected
+              // tab, so selecting never changes a cell's width or the row height.
               const FilterIcon = Icon[FILTER_ICON[f]];
               const label = f === "bookmarks" ? `Bookmarks (${bookmarkCount})` : FILTER_LABEL[f];
               return (
