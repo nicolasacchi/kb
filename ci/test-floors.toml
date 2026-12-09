@@ -11,10 +11,10 @@
 # raising it is a one-line PR.
 #
 [e2e]
-executed = 1020 # kbt2 PH2-0B: witness 1025 executed, floor 5 under (was 944; main witnessed 950)
+executed = 1056 # kbt2 DKU0P: witness 1061 executed, floor 5 under (was 1020 at PH2-0B)
 
 [code-e2e]
-executed = 360 # kbt2 PH2-0B: witness 365 executed, floor 5 under (was 315; main witnessed 320)
+executed = 387 # kbt2 DKU0P: witness 392 executed, floor 5 under (was 360 at PH2-0B)
 
 [nextest]
 executed = 6254 # kbt2 FLOORS5: witness 6260 executed, floor 6 under (was 6241)

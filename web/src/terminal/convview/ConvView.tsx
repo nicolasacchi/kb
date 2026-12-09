@@ -34,11 +34,11 @@ import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvViewDivider } from "./ConvViewDivider";
 import { ConvViewFind } from "./ConvViewFind";
 import { ConvViewList, type ConvListHandle, type ConvPlace } from "./ConvViewList";
-import { countByKind, groupTurns, KIND_CHIPS, KIND_LABELS, type ChipKind } from "./convKinds";
+import { countByKind, groupTurns, KIND_CHIPS, kindLabel, type ChipKind } from "./convKinds";
 import { EMPTY_CTX, type LinkCtx } from "./convLinks";
 import { STALLED_LABEL, STALLED_TITLE } from "../../lib/liveSessionLanes";
 import {
-  BLOCKED_FOOTER,
+  blockedFooter,
   chipCount,
   CONV_COMPACT_BELOW_PX,
   footerKind,
@@ -305,7 +305,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   const empty = !failed && !turns.query.isPending && grouped.blocks.length === 0;
 
   let footerText: string;
-  if (kind === "blocked") footerText = BLOCKED_FOOTER;
+  if (kind === "blocked") footerText = blockedFooter(props.harness);
   else if (kind === "working") footerText = live?.last_line ? `In progress: ${live.last_line}` : "In progress";
   else if (kind === "stalled") footerText = `${STALLED_LABEL} ${live?.last_line ?? ""}`.trim();
   else footerText = freshnessText(captureGen, now);
@@ -320,7 +320,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
         const open = states[k] === "open";
         if (phone) {
           const KindIcon = Icon[KIND_ICON[k]];
-          const label = `${KIND_LABELS[k]}, ${counts[k]}, ${open ? "shown" : "folded"}`;
+          const label = `${kindLabel(k, props.harness)}, ${counts[k]}, ${open ? "shown" : "folded"}`;
           return (
             <button
               key={k}
@@ -348,11 +348,11 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
             data-testid={`convview-kind-${k}`}
             data-kb-chip={k}
             aria-pressed={open}
-            title={`${KIND_LABELS[k]}: ${open ? "open" : "folded"}. Click to ${open ? "fold" : "open"} them all.`}
+            title={`${kindLabel(k, props.harness)}: ${open ? "open" : "folded"}. Click to ${open ? "fold" : "open"} them all.`}
             onMouseDown={keepFocus}
             onClick={() => toggleKind(k)}
           >
-            {KIND_LABELS[k]} <span className="kb-convview__count">{counts[k]}</span>
+            {kindLabel(k, props.harness)} <span className="kb-convview__count">{counts[k]}</span>
           </button>
         );
       })}
@@ -470,6 +470,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
           ) : null}
           <ConvViewList
             ref={listRef}
+            harness={props.harness}
             blocks={grouped.blocks}
             hiddenSubagent={grouped.hiddenSubagentTurns}
             visibleCount={grouped.visibleTurns}

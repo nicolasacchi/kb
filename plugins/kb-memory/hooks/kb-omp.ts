@@ -44,6 +44,14 @@
 //                                    (unblocked beat once no block is open).
 //   tool_approval_requested        ≈ Notification — blocked beat.
 //   tool_approval_resolved         ≈ (no Claude analogue) — unblocked beat.
+//   plan_review_requested          ≈ (no Claude analogue) — blocked beat
+//                                    (tool_name plan_review; no plan text).
+//   plan_review_resolved           ≈ (no Claude analogue) — unblocked beat
+//                                    once no block is open.
+//   mode_changed                   ≈ (no Claude analogue) — plan mode as
+//                                    status permission_mode (plan|default).
+//   session_start getState probe   ≈ ctx.sessionModes.getState(), once, same
+//                                    plan rule as mode_changed.
 //
 // Every failure degrades silently: handlers never throw, tools never throw
 // (they return a short error string instead), and each shell hook exits 0
@@ -117,7 +125,12 @@ export function shouldLiveCapture(
 }
 
 /** The typed status object a `status` beat carries (grammar owner: the daemon). */
-export type OmpStatus = { model?: string; context_pct?: number; branch?: string };
+export type OmpStatus = {
+  model?: string;
+  context_pct?: number;
+  branch?: string;
+  permission_mode?: "plan" | "default";
+};
 
 /**
  * Whether a status beat should be sent now (the claude tee's rule, kept pure):
@@ -836,13 +849,8 @@ export default function kbMemoryOmp(pi: {
     return info;
   }
 
-  /**
-   * One lifecycle EVENT to kb-beat.sh (never a state — the daemon derives
-   * state, invariant #11/LSC). `extra` rides the stdin JSON: the script's
-   * detail extraction reads `.message // .matcher` and ONLY for the
-   * `blocked` event, so a blocked beat passes `{message}`.
-   */
-  // Open needs-you blocks per session (key = approval:<id> / ask:<id>). The
+  // Open needs-you blocks per session (key = approval:<id> / ask:<id> /
+  // plan:<reviewId>). The
   // unblocked beat goes out only when the LAST open block closes, so an ask
   // answered while an approval is pending does not clear the banner early.
   const openBlocks = new Map<string, Set<string>>();
@@ -862,6 +870,12 @@ export default function kbMemoryOmp(pi: {
     }
   }
 
+  /**
+   * One lifecycle EVENT to kb-beat.sh (never a state — the daemon derives
+   * state, invariant #11/LSC). `extra` rides the stdin JSON: the script's
+   * detail extraction reads `.message // .matcher` and ONLY for the
+   * `blocked` event, so a blocked beat passes `{message}`.
+   */
   function beat(
     event: string,
     info: Awaited<ReturnType<typeof sessionInfo>>,
@@ -881,6 +895,16 @@ export default function kbMemoryOmp(pi: {
   // One status build in flight per session: the floor can only be judged after
   // the (async, bounded) branch probe, so overlapping calls must not race it.
   const statusInflight = new Set<string>();
+  // Plan mode per main session ("plan" | "default"), from omp's mode_changed
+  // event (and a one-shot probe at session_start). Rides every status beat.
+  const sessionMode = new Map<string, "plan" | "default">();
+  /** Only plan.status === "active" is plan; any other string is default; a
+   *  missing/non-string status (unknown shape) is undefined = store nothing. */
+  function modeOf(state: any): "plan" | "default" | undefined {
+    const st = state?.plan?.status;
+    if (typeof st !== "string") return undefined;
+    return st === "active" ? "plan" : "default";
+  }
 
   /**
    * One typed `status` beat (model, branch, context % when omp exposes it) via
@@ -906,6 +930,8 @@ export default function kbMemoryOmp(pi: {
       try {
         const next: OmpStatus = {};
         if (info.model) next.model = info.model;
+        const mode = sessionMode.get(info.sid);
+        if (mode) next.permission_mode = mode;
         try {
           const pct = contextPct(ctx?.getContextUsage?.());
           if (pct !== undefined) next.context_pct = pct;
@@ -2186,6 +2212,10 @@ export default function kbMemoryOmp(pi: {
       // bypasses the floor and statusDecision, so a restarted sid cannot be
       // held by a previous run's floor.
       beat("start", info);
+      try {
+        const m = modeOf((ctx as any)?.sessionModes?.getState?.());
+        if (m && info.sid && !info.isSub) sessionMode.set(info.sid, m);
+      } catch {}
       // The registry row only exists once the start beat lands: let it.
       const startDelay = envSecs("KB_STATUS_START_DELAY_MS", 1500);
       const t = setTimeout(() => statusBeat(info, ctx, true), startDelay);
@@ -2363,6 +2393,47 @@ export default function kbMemoryOmp(pi: {
     } catch {}
   });
 
+  // Plan review hands the turn to the human like an approval: raise the
+  // blocked beat, clear it on the explicit resolved event. Title, plan text,
+  // path, options and choice are never read.
+  pi.on("plan_review_requested", async (event, ctx) => {
+    try {
+      if (!HOOKS || kbOff()) return;
+      const info = await sessionInfo(ctx);
+      if (info.isSub || !info.sid) return;
+      beat("blocked", info, {
+        message: "plan review: waiting for your choice",
+        tool_name: "plan_review",
+      });
+      openBlock(info, "plan:" + String(event?.reviewId ?? "?"));
+      liveCapture(info, true);
+    } catch {}
+  });
+
+  pi.on("plan_review_resolved", async (event, ctx) => {
+    try {
+      if (!HOOKS || kbOff()) return;
+      const info = await sessionInfo(ctx);
+      if (info.isSub || !info.sid) return;
+      closeBlock(info, "plan:" + String(event?.reviewId ?? "?"));
+    } catch {}
+  });
+
+  // Plan mode reaches the status beat as permission_mode. Only plan.status is
+  // read (vibe, goal, loop and `previous` never are); an unknown shape stores
+  // and sends nothing.
+  pi.on("mode_changed", async (event, ctx) => {
+    try {
+      if (!HOOKS || kbOff()) return;
+      const info = await sessionInfo(ctx);
+      if (info.isSub || !info.sid) return;
+      const m = modeOf(event?.state);
+      if (!m) return;
+      sessionMode.set(info.sid, m);
+      statusBeat(info, ctx, true);
+    } catch {}
+  });
+
   // Clears an ask block when the form is answered. Never overrides a result.
   pi.on("tool_result", async (event, ctx) => {
     try {
@@ -2380,7 +2451,7 @@ export default function kbMemoryOmp(pi: {
       const info = await sessionInfo(ctx);
       if (event?.session_file && !info.file) info.file = String(event.session_file);
       if (!info.sid) return;
-      openBlocks.delete(info.sid);
+      if (!info.isSub) openBlocks.delete(info.sid);
 
       // The start of the answer (text blocks only, never thinking/tool calls),
       // sent only when non-empty and KB_BEAT_CONTENT is not 0.
@@ -2537,6 +2608,7 @@ export default function kbMemoryOmp(pi: {
         statusSent.delete(info.sid);
         statusInflight.delete(info.sid);
         openBlocks.delete(info.sid);
+        sessionMode.delete(info.sid);
       }
       await capture(info);
     } catch {}
