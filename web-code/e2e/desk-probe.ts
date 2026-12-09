@@ -53,7 +53,10 @@ export function readRowSet(path: string): RowSet {
 }
 
 /** Where every probed surface leaves its rows, so the cap checks survive a worker restart (retries). */
-export const ROWS_DIR = join(tmpdir(), `desk-probe-${APP}`);
+// The run id is minted once in the runner process (the spec file is loaded there before workers fork, and
+// workers inherit the env), so a worker restart keeps its rows while a fresh run never reads a stale one.
+process.env.DESK_PROBE_RUN ??= `${process.pid}-${Date.now()}`;
+export const ROWS_DIR = join(tmpdir(), `desk-probe-${APP}-${process.env.DESK_PROBE_RUN}`);
 
 function persist(surface: string, rows: Row[]): void {
   mkdirSync(ROWS_DIR, { recursive: true });
@@ -212,6 +215,8 @@ export type Surface = {
   regions: Record<string, Region>;
   /** Also record the document's scroll extent as a `document` row (use where the page is fixed-height chrome). */
   doc?: boolean;
+  /** The document must not scroll vertically or horizontally at any size (banner cases). */
+  fit?: boolean;
   /** Check `controlsOutside` under this root (a chrome root; not content that scrolls). */
   controlsRoot?: string;
   /** Selectors (or ancestors) exempt from `controlsOutside`: named scroll containers. */
@@ -261,6 +266,7 @@ export async function probeSurface(page: Page, info: TestInfo, s: Surface): Prom
     body: JSON.stringify(res.rows, null, 2),
     contentType: "application/json",
   });
+  if (s.fit) expect(Object.entries(res.fits).filter(([, v]) => !v), `${s.surface}: document scrolls (size, fits)`).toEqual([]);
   expect(res.missing, `${s.surface}: always-present regions missing`).toEqual([]);
   expect(Object.entries(res.overflow).filter(([, v]) => v > 0), `${s.surface}: horizontal scroll (px past the viewport)`).toEqual([]);
   expect(Object.entries(res.outside).filter(([, v]) => v.length > 0), `${s.surface}: controls outside the viewport`).toEqual([]);

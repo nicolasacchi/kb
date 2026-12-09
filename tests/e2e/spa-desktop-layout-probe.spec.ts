@@ -335,6 +335,7 @@ test("spine: four chips, long identity and both banners (document must fit)", as
     },
     regions: { ...SPINE, ...CHIPS },
     doc: true,
+    fit: true,
     controlsRoot: CHROME,
   });
   await context.setOffline(false);
