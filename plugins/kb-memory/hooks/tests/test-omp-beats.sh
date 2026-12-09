@@ -1016,6 +1016,8 @@ test("a stored mode rides later status beats; session_shutdown forgets it", asyn
   const h = makePi();
   const c = modelCtx("omp-mode-keep");
   await h.get("mode_changed")(modeEvt({ status: "active" }), c);
+  // let the first (async, git-probing) status land: one build in flight per sid
+  expect((await statusLines("omp-mode-keep")).length).toBe(1);
   await h.get("session_stop")({ session_file: "" }, c);
   let s = await statusLines("omp-mode-keep");
   expect(s.length).toBe(2);
