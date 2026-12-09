@@ -197,10 +197,12 @@ export async function withBanners(
   ident.set({ build_sha: NEW_SHA });
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
   await page.locator('[data-testid="new-build-notice"]').waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
-  // Offline, not a `**/api/events*` abort: the SSE stream is already open inside the SharedWorker (a route
-  // abort only refuses NEW requests), and only losing the connection raises the banner. Same trick as
-  // spa-phone2-probe-shell. The caller restores it, and the context is per test.
+  // Offline, not a `**/api/events*` abort: an already-open stream is only lost when the connection is. The
+  // page must run `?sse=direct` (the in-tab core), where a persisted pageshow tears the stream down and
+  // reconnects it: with the network gone that reconnect fails, the phase goes `disconnected` and the banner
+  // follows after its grace. The caller restores the network; the context is per test.
   await context.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
   await page.locator(".kb-daemon-down").waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
   return async () => {
     await context.setOffline(false);

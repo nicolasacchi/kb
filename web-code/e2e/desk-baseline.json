@@ -1,1 +1,3317 @@
-{ "version": 1, "rows": [] }
+{
+  "version": 1,
+  "rows": [
+    {
+      "surface": "branches",
+      "size": "1280x720",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      }
+    },
+    {
+      "surface": "branches",
+      "size": "1280x720",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "branches",
+      "size": "1280x720",
+      "region": "repo pill",
+      "box": {
+        "x": 42,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "branches",
+      "size": "1280x720",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "branches",
+      "size": "1280x720",
+      "region": "search",
+      "box": {
+        "x": 221,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "branches",
+      "size": "1280x720",
+      "region": "icon buttons",
+      "box": {
+        "x": 1180,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1180,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1212,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1244,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "branches",
+      "size": "1280x720",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "branches",
+      "size": "1280x720",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "branches",
+      "size": "1280x720",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "branches",
+      "size": "1280x720",
+      "region": "meta line",
+      "box": null
+    },
+    {
+      "surface": "branches",
+      "size": "1280x720",
+      "region": "hero",
+      "box": {
+        "x": 81,
+        "y": 173.4,
+        "w": 1118,
+        "h": 131.5
+      }
+    },
+    {
+      "surface": "branches",
+      "size": "1280x720",
+      "region": "hero name",
+      "box": {
+        "x": 120,
+        "y": 190.4,
+        "w": 48,
+        "h": 30
+      }
+    },
+    {
+      "surface": "branches",
+      "size": "1920x1080",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      }
+    },
+    {
+      "surface": "branches",
+      "size": "1920x1080",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "branches",
+      "size": "1920x1080",
+      "region": "repo pill",
+      "box": {
+        "x": 50,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "branches",
+      "size": "1920x1080",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "branches",
+      "size": "1920x1080",
+      "region": "search",
+      "box": {
+        "x": 229,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "branches",
+      "size": "1920x1080",
+      "region": "icon buttons",
+      "box": {
+        "x": 1804,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1804,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1840,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1876,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "branches",
+      "size": "1920x1080",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "branches",
+      "size": "1920x1080",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "branches",
+      "size": "1920x1080",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "branches",
+      "size": "1920x1080",
+      "region": "meta line",
+      "box": null
+    },
+    {
+      "surface": "branches",
+      "size": "1920x1080",
+      "region": "hero",
+      "box": {
+        "x": 401,
+        "y": 173.4,
+        "w": 1118,
+        "h": 131.5
+      }
+    },
+    {
+      "surface": "branches",
+      "size": "1920x1080",
+      "region": "hero name",
+      "box": {
+        "x": 440,
+        "y": 190.4,
+        "w": 48,
+        "h": 30
+      }
+    },
+    {
+      "surface": "collections",
+      "size": "1280x720",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      }
+    },
+    {
+      "surface": "collections",
+      "size": "1280x720",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "collections",
+      "size": "1280x720",
+      "region": "repo pill",
+      "box": {
+        "x": 42,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "collections",
+      "size": "1280x720",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "collections",
+      "size": "1280x720",
+      "region": "search",
+      "box": {
+        "x": 221,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "collections",
+      "size": "1280x720",
+      "region": "icon buttons",
+      "box": {
+        "x": 1180,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1180,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1212,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1244,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "collections",
+      "size": "1280x720",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "collections",
+      "size": "1280x720",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "collections",
+      "size": "1280x720",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "collections",
+      "size": "1280x720",
+      "region": "meta line",
+      "box": {
+        "x": 24,
+        "y": 144.4,
+        "w": 1232,
+        "h": 19.5
+      }
+    },
+    {
+      "surface": "collections",
+      "size": "1920x1080",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      }
+    },
+    {
+      "surface": "collections",
+      "size": "1920x1080",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "collections",
+      "size": "1920x1080",
+      "region": "repo pill",
+      "box": {
+        "x": 50,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "collections",
+      "size": "1920x1080",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "collections",
+      "size": "1920x1080",
+      "region": "search",
+      "box": {
+        "x": 229,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "collections",
+      "size": "1920x1080",
+      "region": "icon buttons",
+      "box": {
+        "x": 1804,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1804,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1840,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1876,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "collections",
+      "size": "1920x1080",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "collections",
+      "size": "1920x1080",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "collections",
+      "size": "1920x1080",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "collections",
+      "size": "1920x1080",
+      "region": "meta line",
+      "box": {
+        "x": 24,
+        "y": 144.4,
+        "w": 1872,
+        "h": 19.5
+      }
+    },
+    {
+      "surface": "home",
+      "size": "1280x720",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      }
+    },
+    {
+      "surface": "home",
+      "size": "1280x720",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "home",
+      "size": "1280x720",
+      "region": "repo pill",
+      "box": {
+        "x": 42,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "home",
+      "size": "1280x720",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "home",
+      "size": "1280x720",
+      "region": "search",
+      "box": {
+        "x": 221,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "home",
+      "size": "1280x720",
+      "region": "icon buttons",
+      "box": {
+        "x": 1180,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1180,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1212,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1244,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "home",
+      "size": "1280x720",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "home",
+      "size": "1280x720",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "home",
+      "size": "1280x720",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "home",
+      "size": "1280x720",
+      "region": "meta line",
+      "box": {
+        "x": 76,
+        "y": 153.9,
+        "w": 1128,
+        "h": 19.5
+      }
+    },
+    {
+      "surface": "home",
+      "size": "1280x720",
+      "region": "first card",
+      "box": {
+        "x": 76,
+        "y": 319.9,
+        "w": 365.3,
+        "h": 272
+      }
+    },
+    {
+      "surface": "home",
+      "size": "1920x1080",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      }
+    },
+    {
+      "surface": "home",
+      "size": "1920x1080",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "home",
+      "size": "1920x1080",
+      "region": "repo pill",
+      "box": {
+        "x": 50,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "home",
+      "size": "1920x1080",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "home",
+      "size": "1920x1080",
+      "region": "search",
+      "box": {
+        "x": 229,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "home",
+      "size": "1920x1080",
+      "region": "icon buttons",
+      "box": {
+        "x": 1804,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1804,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1840,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1876,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "home",
+      "size": "1920x1080",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "home",
+      "size": "1920x1080",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "home",
+      "size": "1920x1080",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "home",
+      "size": "1920x1080",
+      "region": "meta line",
+      "box": {
+        "x": 396,
+        "y": 153.9,
+        "w": 1128,
+        "h": 19.5
+      }
+    },
+    {
+      "surface": "home",
+      "size": "1920x1080",
+      "region": "first card",
+      "box": {
+        "x": 396,
+        "y": 319.9,
+        "w": 365.3,
+        "h": 272
+      }
+    },
+    {
+      "surface": "inbox",
+      "size": "1280x720",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      }
+    },
+    {
+      "surface": "inbox",
+      "size": "1280x720",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "inbox",
+      "size": "1280x720",
+      "region": "repo pill",
+      "box": {
+        "x": 42,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "inbox",
+      "size": "1280x720",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "inbox",
+      "size": "1280x720",
+      "region": "search",
+      "box": {
+        "x": 221,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "inbox",
+      "size": "1280x720",
+      "region": "icon buttons",
+      "box": {
+        "x": 1180,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1180,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1212,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1244,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "inbox",
+      "size": "1280x720",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "inbox",
+      "size": "1280x720",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "inbox",
+      "size": "1280x720",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "inbox",
+      "size": "1280x720",
+      "region": "meta line",
+      "box": null
+    },
+    {
+      "surface": "inbox",
+      "size": "1920x1080",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      }
+    },
+    {
+      "surface": "inbox",
+      "size": "1920x1080",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "inbox",
+      "size": "1920x1080",
+      "region": "repo pill",
+      "box": {
+        "x": 50,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "inbox",
+      "size": "1920x1080",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "inbox",
+      "size": "1920x1080",
+      "region": "search",
+      "box": {
+        "x": 229,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "inbox",
+      "size": "1920x1080",
+      "region": "icon buttons",
+      "box": {
+        "x": 1804,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1804,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1840,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1876,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "inbox",
+      "size": "1920x1080",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "inbox",
+      "size": "1920x1080",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "inbox",
+      "size": "1920x1080",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "inbox",
+      "size": "1920x1080",
+      "region": "meta line",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1280x720",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      }
+    },
+    {
+      "surface": "omnibox",
+      "size": "1280x720",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "omnibox",
+      "size": "1280x720",
+      "region": "repo pill",
+      "box": {
+        "x": 42,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "omnibox",
+      "size": "1280x720",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1280x720",
+      "region": "search",
+      "box": {
+        "x": 221,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "omnibox",
+      "size": "1280x720",
+      "region": "icon buttons",
+      "box": {
+        "x": 1180,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1180,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1212,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1244,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "omnibox",
+      "size": "1280x720",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1280x720",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1280x720",
+      "region": "dialog",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1280x720",
+      "region": "head",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1280x720",
+      "region": "input",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1280x720",
+      "region": "first row",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1920x1080",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      }
+    },
+    {
+      "surface": "omnibox",
+      "size": "1920x1080",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "omnibox",
+      "size": "1920x1080",
+      "region": "repo pill",
+      "box": {
+        "x": 50,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "omnibox",
+      "size": "1920x1080",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1920x1080",
+      "region": "search",
+      "box": {
+        "x": 229,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "omnibox",
+      "size": "1920x1080",
+      "region": "icon buttons",
+      "box": {
+        "x": 1804,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1804,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1840,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1876,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "omnibox",
+      "size": "1920x1080",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1920x1080",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1920x1080",
+      "region": "dialog",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1920x1080",
+      "region": "head",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1920x1080",
+      "region": "input",
+      "box": null
+    },
+    {
+      "surface": "omnibox",
+      "size": "1920x1080",
+      "region": "first row",
+      "box": null
+    },
+    {
+      "surface": "reader",
+      "size": "1280x720",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      }
+    },
+    {
+      "surface": "reader",
+      "size": "1280x720",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "reader",
+      "size": "1280x720",
+      "region": "repo pill",
+      "box": {
+        "x": 42,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "reader",
+      "size": "1280x720",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "reader",
+      "size": "1280x720",
+      "region": "search",
+      "box": {
+        "x": 313,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "reader",
+      "size": "1280x720",
+      "region": "icon buttons",
+      "box": {
+        "x": 1180,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1180,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1212,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1244,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "reader",
+      "size": "1280x720",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "reader",
+      "size": "1280x720",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "reader",
+      "size": "1280x720",
+      "region": "code view",
+      "box": {
+        "x": 259.2,
+        "y": 80.5,
+        "w": 761.6,
+        "h": 639
+      }
+    },
+    {
+      "surface": "reader",
+      "size": "1280x720",
+      "region": "panes",
+      "box": {
+        "x": 259.2,
+        "y": 44,
+        "w": 761.6,
+        "h": 639
+      },
+      "boxes": [
+        {
+          "x": 259.2,
+          "y": 44,
+          "w": 761.6,
+          "h": 639
+        }
+      ]
+    },
+    {
+      "surface": "reader",
+      "size": "1280x720",
+      "region": "breadcrumbs",
+      "box": {
+        "x": 574,
+        "y": 11.8,
+        "w": 252,
+        "h": 19.5
+      }
+    },
+    {
+      "surface": "reader",
+      "size": "1280x720",
+      "region": "sticky context",
+      "box": null
+    },
+    {
+      "surface": "reader",
+      "size": "1920x1080",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      }
+    },
+    {
+      "surface": "reader",
+      "size": "1920x1080",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "reader",
+      "size": "1920x1080",
+      "region": "repo pill",
+      "box": {
+        "x": 50,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "reader",
+      "size": "1920x1080",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "reader",
+      "size": "1920x1080",
+      "region": "search",
+      "box": {
+        "x": 321,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "reader",
+      "size": "1920x1080",
+      "region": "icon buttons",
+      "box": {
+        "x": 1804,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1804,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1840,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1876,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "reader",
+      "size": "1920x1080",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "reader",
+      "size": "1920x1080",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "reader",
+      "size": "1920x1080",
+      "region": "code view",
+      "box": {
+        "x": 374.4,
+        "y": 80.5,
+        "w": 1171.2,
+        "h": 999
+      }
+    },
+    {
+      "surface": "reader",
+      "size": "1920x1080",
+      "region": "panes",
+      "box": {
+        "x": 374.4,
+        "y": 44,
+        "w": 1171.2,
+        "h": 999
+      },
+      "boxes": [
+        {
+          "x": 374.4,
+          "y": 44,
+          "w": 1171.2,
+          "h": 999
+        }
+      ]
+    },
+    {
+      "surface": "reader",
+      "size": "1920x1080",
+      "region": "breadcrumbs",
+      "box": {
+        "x": 590,
+        "y": 11.8,
+        "w": 252,
+        "h": 19.5
+      }
+    },
+    {
+      "surface": "reader",
+      "size": "1920x1080",
+      "region": "sticky context",
+      "box": null
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "repo pill",
+      "box": {
+        "x": 42,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "search",
+      "box": {
+        "x": 221,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "icon buttons",
+      "box": {
+        "x": 1180,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1180,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1212,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1244,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "diff root",
+      "box": {
+        "x": 0,
+        "y": 44,
+        "w": 1280,
+        "h": 676
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "back",
+      "box": {
+        "x": 16,
+        "y": 51.8,
+        "w": 65,
+        "h": 22.5
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "toolbar",
+      "box": {
+        "x": 0,
+        "y": 44,
+        "w": 1280,
+        "h": 109.5
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "files toggle",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1280x720",
+      "region": "first section head",
+      "box": {
+        "x": 285.5,
+        "y": 154,
+        "w": 994.5,
+        "h": 45
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "repo pill",
+      "box": {
+        "x": 50,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "search",
+      "box": {
+        "x": 229,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "icon buttons",
+      "box": {
+        "x": 1804,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1804,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1840,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1876,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "diff root",
+      "box": {
+        "x": 0,
+        "y": 44,
+        "w": 1920,
+        "h": 1036
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "back",
+      "box": {
+        "x": 16,
+        "y": 51.8,
+        "w": 65,
+        "h": 22.5
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "toolbar",
+      "box": {
+        "x": 0,
+        "y": 44,
+        "w": 1920,
+        "h": 75.5
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "files toggle",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0
+      }
+    },
+    {
+      "surface": "review-diff",
+      "size": "1920x1080",
+      "region": "first section head",
+      "box": {
+        "x": 426.3,
+        "y": 120,
+        "w": 1493.7,
+        "h": 45
+      }
+    },
+    {
+      "surface": "reviews",
+      "size": "1280x720",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      }
+    },
+    {
+      "surface": "reviews",
+      "size": "1280x720",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "reviews",
+      "size": "1280x720",
+      "region": "repo pill",
+      "box": {
+        "x": 42,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "reviews",
+      "size": "1280x720",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "reviews",
+      "size": "1280x720",
+      "region": "search",
+      "box": {
+        "x": 221,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "reviews",
+      "size": "1280x720",
+      "region": "icon buttons",
+      "box": {
+        "x": 1180,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1180,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1212,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1244,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "reviews",
+      "size": "1280x720",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "reviews",
+      "size": "1280x720",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "reviews",
+      "size": "1280x720",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "reviews",
+      "size": "1280x720",
+      "region": "meta line",
+      "box": null
+    },
+    {
+      "surface": "reviews",
+      "size": "1280x720",
+      "region": "start button",
+      "box": {
+        "x": 1077,
+        "y": 129.4,
+        "w": 97,
+        "h": 35.5
+      }
+    },
+    {
+      "surface": "reviews",
+      "size": "1280x720",
+      "region": "first row",
+      "box": {
+        "x": 107,
+        "y": 235.4,
+        "w": 1066,
+        "h": 64
+      }
+    },
+    {
+      "surface": "reviews",
+      "size": "1920x1080",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      }
+    },
+    {
+      "surface": "reviews",
+      "size": "1920x1080",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "reviews",
+      "size": "1920x1080",
+      "region": "repo pill",
+      "box": {
+        "x": 50,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "reviews",
+      "size": "1920x1080",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "reviews",
+      "size": "1920x1080",
+      "region": "search",
+      "box": {
+        "x": 229,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "reviews",
+      "size": "1920x1080",
+      "region": "icon buttons",
+      "box": {
+        "x": 1804,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1804,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1840,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1876,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "reviews",
+      "size": "1920x1080",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "reviews",
+      "size": "1920x1080",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "reviews",
+      "size": "1920x1080",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "reviews",
+      "size": "1920x1080",
+      "region": "meta line",
+      "box": null
+    },
+    {
+      "surface": "reviews",
+      "size": "1920x1080",
+      "region": "start button",
+      "box": {
+        "x": 1397,
+        "y": 129.4,
+        "w": 97,
+        "h": 35.5
+      }
+    },
+    {
+      "surface": "reviews",
+      "size": "1920x1080",
+      "region": "first row",
+      "box": {
+        "x": 427,
+        "y": 235.4,
+        "w": 1066,
+        "h": 64
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "repo pill",
+      "box": {
+        "x": 42,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "search",
+      "box": {
+        "x": 221,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "icon buttons",
+      "box": {
+        "x": 1180,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1180,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1212,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1244,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "back",
+      "box": {
+        "x": 20,
+        "y": 74.8,
+        "w": 73,
+        "h": 22.5
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "title",
+      "box": {
+        "x": 105,
+        "y": 68,
+        "w": 1000.1,
+        "h": 36
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "view tabs",
+      "box": {
+        "x": 20,
+        "y": 302,
+        "w": 1240,
+        "h": 37.5
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "view tab buttons",
+      "box": {
+        "x": 20,
+        "y": 302,
+        "w": 48,
+        "h": 37.5
+      },
+      "boxes": [
+        {
+          "x": 20,
+          "y": 302,
+          "w": 48,
+          "h": 37.5
+        },
+        {
+          "x": 72,
+          "y": 302,
+          "w": 49,
+          "h": 37.5
+        },
+        {
+          "x": 125,
+          "y": 302,
+          "w": 101,
+          "h": 37.5
+        },
+        {
+          "x": 230,
+          "y": 302,
+          "w": 70,
+          "h": 37.5
+        },
+        {
+          "x": 304,
+          "y": 302,
+          "w": 83,
+          "h": 37.5
+        }
+      ]
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "hero",
+      "box": null
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "report panel",
+      "box": null
+    },
+    {
+      "surface": "room",
+      "size": "1280x720",
+      "region": "threads toggle",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "repo pill",
+      "box": {
+        "x": 50,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "search",
+      "box": {
+        "x": 229,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "icon buttons",
+      "box": {
+        "x": 1804,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1804,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1840,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1876,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "back",
+      "box": {
+        "x": 20,
+        "y": 74.8,
+        "w": 73,
+        "h": 22.5
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "title",
+      "box": {
+        "x": 105,
+        "y": 68,
+        "w": 1640.1,
+        "h": 36
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "view tabs",
+      "box": {
+        "x": 20,
+        "y": 302,
+        "w": 1880,
+        "h": 37.5
+      }
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "view tab buttons",
+      "box": {
+        "x": 20,
+        "y": 302,
+        "w": 48,
+        "h": 37.5
+      },
+      "boxes": [
+        {
+          "x": 20,
+          "y": 302,
+          "w": 48,
+          "h": 37.5
+        },
+        {
+          "x": 72,
+          "y": 302,
+          "w": 49,
+          "h": 37.5
+        },
+        {
+          "x": 125,
+          "y": 302,
+          "w": 101,
+          "h": 37.5
+        },
+        {
+          "x": 230,
+          "y": 302,
+          "w": 70,
+          "h": 37.5
+        },
+        {
+          "x": 304,
+          "y": 302,
+          "w": 83,
+          "h": 37.5
+        }
+      ]
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "hero",
+      "box": null
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "report panel",
+      "box": null
+    },
+    {
+      "surface": "room",
+      "size": "1920x1080",
+      "region": "threads toggle",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "repo pill",
+      "box": {
+        "x": 42,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "search",
+      "box": {
+        "x": 221,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "icon buttons",
+      "box": {
+        "x": 1180,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1180,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1212,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1244,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "meta line",
+      "box": {
+        "x": 16,
+        "y": 112,
+        "w": 1248,
+        "h": 19.5
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "head",
+      "box": {
+        "x": 16,
+        "y": 68,
+        "w": 1248,
+        "h": 34
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "input",
+      "box": {
+        "x": 90,
+        "y": 68,
+        "w": 843,
+        "h": 34
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1280x720",
+      "region": "first row",
+      "box": {
+        "x": 252,
+        "y": 191.5,
+        "w": 498,
+        "h": 32.5
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "repo pill",
+      "box": {
+        "x": 50,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "search",
+      "box": {
+        "x": 229,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "icon buttons",
+      "box": {
+        "x": 1804,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1804,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1840,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1876,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "meta line",
+      "box": {
+        "x": 176,
+        "y": 112,
+        "w": 1568,
+        "h": 19.5
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "head",
+      "box": {
+        "x": 176,
+        "y": 68,
+        "w": 1568,
+        "h": 34
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "input",
+      "box": {
+        "x": 250,
+        "y": 68,
+        "w": 1163,
+        "h": 34
+      }
+    },
+    {
+      "surface": "search",
+      "size": "1920x1080",
+      "region": "first row",
+      "box": {
+        "x": 412,
+        "y": 191.5,
+        "w": 658,
+        "h": 32.5
+      }
+    },
+    {
+      "surface": "settings",
+      "size": "1280x720",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      }
+    },
+    {
+      "surface": "settings",
+      "size": "1280x720",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "settings",
+      "size": "1280x720",
+      "region": "repo pill",
+      "box": {
+        "x": 42,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "settings",
+      "size": "1280x720",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "settings",
+      "size": "1280x720",
+      "region": "search",
+      "box": {
+        "x": 221,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "settings",
+      "size": "1280x720",
+      "region": "icon buttons",
+      "box": {
+        "x": 1180,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1180,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1212,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1244,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "settings",
+      "size": "1280x720",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "settings",
+      "size": "1280x720",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "settings",
+      "size": "1280x720",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "settings",
+      "size": "1280x720",
+      "region": "meta line",
+      "box": {
+        "x": 276,
+        "y": 161.9,
+        "w": 728,
+        "h": 19.5
+      }
+    },
+    {
+      "surface": "settings",
+      "size": "1920x1080",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      }
+    },
+    {
+      "surface": "settings",
+      "size": "1920x1080",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "settings",
+      "size": "1920x1080",
+      "region": "repo pill",
+      "box": {
+        "x": 50,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "settings",
+      "size": "1920x1080",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "settings",
+      "size": "1920x1080",
+      "region": "search",
+      "box": {
+        "x": 229,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "settings",
+      "size": "1920x1080",
+      "region": "icon buttons",
+      "box": {
+        "x": 1804,
+        "y": 7.5,
+        "w": 28,
+        "h": 28
+      },
+      "boxes": [
+        {
+          "x": 1804,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1840,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1876,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "settings",
+      "size": "1920x1080",
+      "region": "presence chip",
+      "box": null
+    },
+    {
+      "surface": "settings",
+      "size": "1920x1080",
+      "region": "trail indicator",
+      "box": null
+    },
+    {
+      "surface": "settings",
+      "size": "1920x1080",
+      "region": "page header",
+      "box": null
+    },
+    {
+      "surface": "settings",
+      "size": "1920x1080",
+      "region": "meta line",
+      "box": {
+        "x": 596,
+        "y": 161.9,
+        "w": 728,
+        "h": 19.5
+      }
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1280x720",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      }
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1280x720",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1280,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1280x720",
+      "region": "repo pill",
+      "box": {
+        "x": 42,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1280x720",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1280x720",
+      "region": "search",
+      "box": {
+        "x": 313,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1280x720",
+      "region": "icon buttons",
+      "box": {
+        "x": 1128.4,
+        "y": 10.5,
+        "w": 92,
+        "h": 20
+      },
+      "boxes": [
+        {
+          "x": 1128.4,
+          "y": 10.5,
+          "w": 92,
+          "h": 20
+        },
+        {
+          "x": 1224.4,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1256.4,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1288.4,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1280x720",
+      "region": "presence chip",
+      "box": {
+        "x": 967,
+        "y": 10.8,
+        "w": 86,
+        "h": 21.5
+      }
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1280x720",
+      "region": "trail indicator",
+      "box": {
+        "x": 1128.4,
+        "y": 10.5,
+        "w": 92,
+        "h": 22
+      }
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1280x720",
+      "region": "document",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1316,
+        "h": 720
+      }
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1920x1080",
+      "region": "topbar",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      }
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1920x1080",
+      "region": "topbar children",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 44
+      },
+      "boxes": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 1920,
+          "h": 44
+        }
+      ]
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1920x1080",
+      "region": "repo pill",
+      "box": {
+        "x": 50,
+        "y": 6.5,
+        "w": 94,
+        "h": 30
+      }
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1920x1080",
+      "region": "ref chip",
+      "box": null
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1920x1080",
+      "region": "search",
+      "box": {
+        "x": 321,
+        "y": 0,
+        "w": 76,
+        "h": 43
+      }
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1920x1080",
+      "region": "icon buttons",
+      "box": {
+        "x": 1704,
+        "y": 10.5,
+        "w": 92,
+        "h": 20
+      },
+      "boxes": [
+        {
+          "x": 1704,
+          "y": 10.5,
+          "w": 92,
+          "h": 20
+        },
+        {
+          "x": 1804,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1840,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        },
+        {
+          "x": 1876,
+          "y": 7.5,
+          "w": 28,
+          "h": 28
+        }
+      ]
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1920x1080",
+      "region": "presence chip",
+      "box": {
+        "x": 1534.6,
+        "y": 10.8,
+        "w": 86,
+        "h": 21.5
+      }
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1920x1080",
+      "region": "trail indicator",
+      "box": {
+        "x": 1704,
+        "y": 10.5,
+        "w": 92,
+        "h": 22
+      }
+    },
+    {
+      "surface": "spine-seeded",
+      "size": "1920x1080",
+      "region": "document",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 1080
+      }
+    }
+  ]
+}
