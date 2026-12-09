@@ -71,6 +71,14 @@
 #     applied AFTER the 2000-char result cap so the intent always survives)
 #     when a leaf-chain custom/tool_execution_start entry carries a matching
 #     data.toolCallId → data.intent.
+#     OMP-CAP-B: a bash result (toolName case-insensitive) whose details
+#     (message, falling back to the entry) holds an integer exitCode in 1..255
+#     and no `async` key adds `harness_exit: <n>` as the LAST key of the
+#     tool_result block, whether isError is true or false. Every other case
+#     (no code, 0, out of range, non-integer, async, error without a code,
+#     any other tool) adds nothing: absent means unknown, never passed.
+#     omp 18.13.3 sets `details.exitCode` only on a non-zero exit; unverified
+#     for 19.4.9 (L10).
 #     OMP-CAP-A: a non-error result whose message toolName is `ask` ALSO emits
 #     an event-level toolUseResult (sibling of message; details is read from
 #     the toolResult message, falling back to the entry): details.answers[]
@@ -348,11 +356,19 @@ TRANSLATE='
            and $m.isError != true
         then askresult((($m.details // .details // null) | if type == "object" then . else {} end))
         else null end) as $tur |
+       # OMP-CAP-B - the exit status omp records for a FAILED bash call.
+       (if (($m.toolName // null) | type) == "string" and ($m.toolName | ascii_downcase) == "bash"
+        then (($m.details // .details // null) | if type == "object" then . else {} end) as $dt |
+             (if ($dt | has("async")) then null else $dt.exitCode end) as $xc |
+             (if ($xc | type) == "number" and $xc == ($xc | floor) and $xc >= 1 and $xc <= 255
+              then $xc else null end)
+        else null end) as $hx |
        {sessionId: $sid, timestamp: $ts, cwd: $cwd, type: "user",
         message: {role: "user", content: [
           {type: "tool_result", tool_use_id: ($m.toolCallId // ""),
            is_error: ($m.isError // false),
-           content: [{type: "text", text: $ofinal}] + ([$m.content[]? | imgblock])}]}}
+           content: [{type: "text", text: $ofinal}] + ([$m.content[]? | imgblock])}
+          + (if $hx != null then {harness_exit: $hx} else {} end)]}}
        + (if $tur != null then {toolUseResult: $tur} else {} end)
      else empty end
    elif .type == "compaction" then
