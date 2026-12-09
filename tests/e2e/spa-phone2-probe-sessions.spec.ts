@@ -42,8 +42,9 @@ function assertCaps(rows: Row[], surface: string, size: Size): void {
     const r = rows.find((x) => x.surface === surface && x.size === c.size && x.keyboard === "closed" && x.region === c.region);
     const boxes = r?.boxes && r.boxes.length > 0 ? r.boxes : r?.box ? [r.box] : [];
     for (const b of boxes) {
-      if (c.enforced.h !== undefined) expect(b.h, `${surface} ${c.size} ${c.region} height`).toBeLessThanOrEqual(c.enforced.h);
-      if (c.enforced.w !== undefined) expect(b.w, `${surface} ${c.size} ${c.region} width`).toBeLessThanOrEqual(c.enforced.w);
+      // Soft: a breach still fails the test, but the probe table is printed first so the numbers are in the log.
+      if (c.enforced.h !== undefined) expect.soft(b.h, `${surface} ${c.size} ${c.region} height`).toBeLessThanOrEqual(c.enforced.h);
+      if (c.enforced.w !== undefined) expect.soft(b.w, `${surface} ${c.size} ${c.region} width`).toBeLessThanOrEqual(c.enforced.w);
     }
   }
 }
