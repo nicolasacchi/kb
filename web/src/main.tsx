@@ -43,6 +43,17 @@ import "./styles/phone/slates.css";
 import "./styles/phone/triage.css";
 import "./styles/phone/inbox-capture.css";
 import "./styles/phone/long.css";
+// DESKUI desktop stylesheets (unit DK-U0p stubs, one per later unit): imported LAST so they follow
+// the phone sheets; every rule there is :root:root strength inside (min-width: 861px).
+import "./styles/desk/shell.css";
+import "./styles/desk/shell-overlays.css";
+import "./styles/desk/library.css";
+import "./styles/desk/reader.css";
+import "./styles/desk/comments.css";
+import "./styles/desk/sessions.css";
+import "./styles/desk/slates.css";
+import "./styles/desk/terminal.css";
+import "./styles/desk/hub.css";
 // editor.css (CodeMirror) moved into the lazy MarkdownEditor module (P2) so it
 // loads on demand with the CM chunk instead of in the critical CSS.
 
