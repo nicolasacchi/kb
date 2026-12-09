@@ -1708,8 +1708,9 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(bar().contains(q("kb-term-find-input"))).toBe(true);
     expect(q("kb-term-find-toggle")!.getAttribute("aria-pressed")).toBe("true");
     act(() => q("kb-term-find-close")!.click());
+    openMore();
     await act(async () => {
-      pressRow("kb-term-more-fullscreen");
+      q("kb-term-more-fullscreen")!.click();
     });
     await settle(2);
     expect(q("kb-terminal")!.classList.contains("kb-term--max")).toBe(true);
