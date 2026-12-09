@@ -9,10 +9,520 @@
    Never edit a shared rule from here: override it, in this file, inside the
    phone media query below.
 
+   Sections: Omnibox, Search page, Branches, Session diff, Todos and Compare
+   (the 16 px / 44 px sweep only).
+
    The one custom property is inert (nothing reads it). It exists so the
    minifier keeps the block and the probe can find this sheet. */
 @media (max-width: 860px) {
   :root:root {
     --phone2-find: 1;
+  }
+
+  /* ── Omnibox ──────────────────────────────────────────────────────────
+     Restyled in place (not a `Sheet`: the input owns focus and Escape). It
+     fills the visual viewport: `--kbc-omni-vvh` is written by Omnibox.tsx
+     from `visualViewport.height`; the dvh line is the no-JS answer and the
+     `100%` fallback keeps a browser without dvh at the full backdrop. */
+  :root:root .kbc-omnibox-backdrop {
+    /* Declared here (and overridden inline by Omnibox.tsx) so the variable always resolves. */
+    --kbc-omni-vvh: 100dvh;
+    padding-top: 0;
+    align-items: stretch;
+  }
+  :root:root .kbc-omnibox {
+    width: 100%;
+    max-height: none;
+    height: 100vh;
+    height: 100dvh;
+    height: var(--kbc-omni-vvh, 100dvh);
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  :root:root .kbc-omnibox__head {
+    padding: var(--pad-1) var(--pad-2h);
+    gap: var(--pad-2);
+  }
+  :root:root .kbc-omnibox__input {
+    min-width: 0;
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kbc-omnibox__close {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    background: none;
+    border: 0;
+    color: var(--ink-mute);
+    cursor: pointer;
+  }
+  /* The prefix chips are one scrolling row; the scrollbar is not painted. */
+  :root:root .kbc-omnibox .kbc-search__chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 0 var(--pad-2h);
+    scrollbar-width: none;
+  }
+  :root:root .kbc-omnibox .kbc-search__chips::-webkit-scrollbar {
+    display: none;
+  }
+  :root:root .kbc-omnibox .kbc-search__chip-btn {
+    flex: 0 0 auto;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-omnibox__body {
+    min-height: 0;
+    overscroll-behavior: contain;
+  }
+  /* Keycap legend and the footer's key row are keyboard copy: no key row on a phone. The footer stays only
+     where it carries the active command scope. */
+  :root:root .kbc-omnibox__legend,
+  :root:root .kbc-omnibox__keys {
+    display: none;
+  }
+  :root:root .kbc-omnibox__foot:not(:has(.kbc-omnibox__scope)) {
+    display: none;
+  }
+
+  /* ── Search page ──────────────────────────────────────────────────────
+     The head is ONE sticky row [input][Filter][More]; the h1 is visually
+     hidden (clip, never display:none) so the page keeps its name. The page
+     scrolls inside `.kbc-approute`, which starts BELOW the topbar, so the
+     row pins at `top: 0` of that scroller: it sits at y = the topbar's
+     height in the viewport. */
+  :root:root .kbc-searchpage {
+    padding: 0 var(--pad-2h) var(--pad-4);
+  }
+  :root:root .kbc-searchpage__head--phone {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-bar);
+    flex-wrap: nowrap;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--pad-1);
+    margin: 0 calc(-1 * var(--pad-2h)) var(--pad-1);
+    padding: var(--pad-1) var(--pad-2h);
+    background: var(--bg);
+    border-bottom: 1px solid var(--rule);
+  }
+  :root:root .kbc-searchpage__head--phone .kbc-searchpage__title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  :root:root .kbc-searchpage__qrow {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  :root:root .kbc-searchpage__qrow .kbc-searchpage__input {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kbc-searchpage__qbtn {
+    position: relative;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    background: none;
+    border: 0;
+    color: var(--ink-mute);
+    cursor: pointer;
+  }
+  /* Group-by is a visible chip under the row, never inside a sheet. */
+  :root:root .kbc-searchpage__groupchip {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: var(--pad-2);
+    min-height: var(--touch-min);
+    color: var(--ink-mute);
+    font-size: var(--fs-sm);
+  }
+  :root:root .kbc-searchpage__groupchip-select {
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+    background: var(--bg-card);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-pill);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-input);
+  }
+  /* Columns are one column and the preview is never drawn on a phone. */
+  :root:root .kbc-searchpage__cols,
+  :root:root .kbc-searchpage__cols--no-preview {
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: 0;
+  }
+  :root:root .kbc-searchpage__body {
+    margin-top: 0;
+  }
+  /* Touch has no hover or cursor, so the active-row accent (a keyboard cursor) is not painted. */
+  :root:root .kbc-search__row.is-active,
+  :root:root .kbc-search__header.is-active {
+    box-shadow: none;
+    background: transparent;
+    color: inherit;
+  }
+  /* Inside the Filter sheet. */
+  :root:root .kbc-searchpage__refine {
+    width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kbc-searchpage__syntax-list {
+    display: flex;
+    flex-direction: column;
+  }
+  :root:root .kbc-searchpage__syntax-list .kbc-searchpage__syntax-row {
+    min-height: var(--touch-min);
+    align-items: center;
+  }
+  :root:root .kbc-searchpage__history,
+  :root:root .kbc-searchpage__stack {
+    flex-wrap: wrap;
+  }
+  :root:root .kbc-searchpage__history .kbc-facets__row,
+  :root:root .kbc-searchpage__stack .kbc-search__chip-btn {
+    min-height: var(--touch-min);
+  }
+
+  /* ── Branches ─────────────────────────────────────────────────────────── */
+  :root:root .kbc-branches {
+    padding-left: var(--pad-2h);
+    padding-right: var(--pad-2h);
+  }
+  /* The hero is ONE 44 px row. */
+  :root:root .kbc-landing-hero--phone {
+    padding: 0 0 0 var(--pad-2h);
+    margin-bottom: var(--pad-2);
+  }
+  :root:root .kbc-landing-hero--phone .kbc-landing-hero__top {
+    flex-wrap: nowrap;
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-landing-hero--phone .kbc-landing-hero__name {
+    flex: 0 1 auto;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-body);
+  }
+  :root:root .kbc-landing-hero--phone .kbc-landing-hero__default-chip {
+    flex: 0 0 auto;
+  }
+  :root:root .kbc-landing-hero__more,
+  :root:root .kbc-bviews__more {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    background: none;
+    border: 0;
+    color: var(--ink-mute);
+    cursor: pointer;
+  }
+  :root:root .kbc-landing-hero--phone .kbc-landing-hero__more {
+    margin-left: auto;
+  }
+  /* The eight views: one scroll-snap row of 44 px targets; the "View" label stays for the tablist name. */
+  :root:root .kbc-bviews__selector-row {
+    flex-wrap: nowrap;
+  }
+  :root:root .kbc-bviews__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  :root:root .kbc-bviews__selector {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    min-width: 0;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+  }
+  :root:root .kbc-bviews__selector::-webkit-scrollbar {
+    display: none;
+  }
+  :root:root .kbc-bviews__view {
+    flex: 0 0 auto;
+    align-items: center;
+    min-height: var(--touch-min);
+    scroll-snap-align: start;
+  }
+  :root:root .kbc-bviews__controls {
+    flex-wrap: nowrap;
+    width: 100%;
+  }
+  :root:root .kbc-bviews__filter {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kbc-bviews__toggle--icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+  }
+  :root:root .kbc-bviews__toggle--icon[aria-pressed="true"] svg {
+    fill: currentColor;
+  }
+  :root:root .kbc-bviews__filterrow {
+    flex-direction: column;
+    align-items: stretch;
+    flex-wrap: nowrap;
+  }
+  :root:root .kbc-bviews__prefixes {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  :root:root .kbc-bviews__prefixes::-webkit-scrollbar {
+    display: none;
+  }
+  :root:root .kbc-bviews__prefixes .kbc-chip {
+    flex: 0 0 auto;
+    min-height: var(--touch-min);
+  }
+  /* A row's star is a 44 px cell. */
+  :root:root .kbc-bfact__star {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-bfact__star[aria-pressed="true"] svg {
+    fill: currentColor;
+  }
+  :root:root .kbc-bfact__cta {
+    min-height: var(--touch-min);
+  }
+  /* Suggested: a closed disclosure whose summary is a 44 px target. The ranked row is two lines: the name and
+     the icon CTA on line 1, the chips and counts below. */
+  :root:root .kbc-ranked__summary {
+    display: flex;
+    align-items: center;
+    min-height: var(--touch-min);
+    cursor: pointer;
+  }
+  :root:root .kbc-ranked__summary .kbc-ranked__title {
+    margin: 0;
+  }
+  :root:root .kbc-ranked--phone .kbc-ranked__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  :root:root .kbc-ranked--phone .kbc-ranked__identity {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+  }
+  :root:root .kbc-ranked--phone .kbc-ranked__cta {
+    grid-column: 2;
+    grid-row: 1;
+    margin: 0;
+  }
+  :root:root .kbc-ranked--phone .kbc-ranked__chips,
+  :root:root .kbc-ranked--phone .kbc-ranked__counts {
+    grid-column: 1 / -1;
+  }
+  :root:root .kbc-ranked--phone .kbc-ranked__cta-btn,
+  :root:root .kbc-ranked--phone .kbc-ranked__cta-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+  }
+  :root:root .kbc-ranked__more {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-browse__summary {
+    display: flex;
+    align-items: center;
+  }
+  :root:root .kbc-browse__typeahead input,
+  :root:root .kbc-browse__filter input {
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+
+  /* ── Session diff ─────────────────────────────────────────────────────── */
+  :root:root .kbc-sessiondiff {
+    min-width: 0;
+    padding-left: var(--pad-2h);
+    padding-right: var(--pad-2h);
+  }
+  :root:root .kbc-sessiondiff .kbc-page-head__title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kbc-sessiondiff__sid {
+    overflow-wrap: anywhere;
+    font-size: var(--fs-sm);
+  }
+  :root:root .kbc-sessiondiff__prompt-header {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+  :root:root .kbc-sessiondiff__commit-head {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  :root:root .kbc-sessiondiff__sha {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-sessiondiff__subject {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  :root:root .kbc-sessiondiff__files li {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-2);
+    min-width: 0;
+    min-height: var(--touch-min);
+  }
+  /* A path keeps its END visible: the box is rtl so the ellipsis lands at the start, the inner bdi is ltr
+     so the characters read in order. */
+  :root:root .kbc-sessiondiff__files li > a,
+  :root:root .kbc-filechange__path {
+    display: block;
+    flex: 1 1 0;
+    min-width: 0;
+    line-height: var(--touch-min);
+    direction: rtl;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kbc-sessiondiff__files li > span:not(.kbc-sessiondiff__filestat) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  :root:root .kbc-sessiondiff__filestat {
+    flex: 0 0 auto;
+  }
+  :root:root .kbc-sessiondiff__save-set {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-2);
+  }
+  :root:root .kbc-sessiondiff__save-set-btn--icon,
+  :root:root .kbc-sessiondiff__save-set-repo {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-sessiondiff__save-set-repo {
+    font-size: var(--fs-input);
+  }
+  :root:root .kbc-sessiondiff__why > summary {
+    display: flex;
+    align-items: center;
+    min-height: var(--touch-min);
+    cursor: pointer;
+  }
+  :root:root .kbc-sessiondiff__why p {
+    overflow-wrap: anywhere;
+  }
+  /* FileChangeRow (Commit, Compare and Session diff share it): a 44 px expand cell and a 44 px row. */
+  :root:root .kbc-filechange__row {
+    min-height: var(--touch-min);
+    min-width: 0;
+  }
+  :root:root .kbc-filechange__expand {
+    width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+
+  /* ── Todos and Compare: the 16 px / 44 px sweep only ─────────────────── */
+  :root:root .kbc-todos,
+  :root:root .kbc-compare {
+    min-width: 0;
+    padding-left: var(--pad-2h);
+    padding-right: var(--pad-2h);
+  }
+  :root:root .kbc-todos__chip,
+  :root:root .kbc-todos__search,
+  :root:root .kbc-todos__scope,
+  :root:root .kbc-todos__group-head,
+  :root:root .kbc-compare__swap,
+  :root:root .kbc-compare__go,
+  :root:root .kbc-compare__ref-input,
+  :root:root .kbc-compare__dots-toggle,
+  :root:root .kbc-compare__rangediff-link,
+  :root:root .kbc-compare__view-opt,
+  :root:root .kbc-compare__commit-sha {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-todos__search,
+  :root:root .kbc-todos__scope,
+  :root:root .kbc-compare__ref-input,
+  :root:root .kbc-compare__head input,
+  :root:root .kbc-compare__head select {
+    font-size: var(--fs-input);
+  }
+  :root:root .kbc-compare__swap,
+  :root:root .kbc-compare__go {
+    min-width: var(--touch-min);
+  }
+  :root:root .kbc-compare__rangediff-link,
+  :root:root .kbc-compare__commit-sha,
+  :root:root .kbc-compare__dots-toggle {
+    display: inline-flex;
+    align-items: center;
+  }
+  :root:root .kbc-todos__item {
+    min-height: var(--touch-min);
+    align-items: center;
   }
 }
