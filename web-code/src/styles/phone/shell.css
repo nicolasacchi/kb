@@ -201,8 +201,10 @@
   }
   /* A snippet is a glance, not a reading surface: three lines. */
   :root:root .kbc-home__hero-code {
-    max-height: calc(3 * 1.5em + 2 * var(--pad-2h));
-    overflow: hidden;
+    /* 3 lines + the base padding (12px x2) + 1px borders; border-box. */
+    max-height: calc(3 * 1.5 * var(--fs-sm) + 26px);
+    overflow-x: auto;
+    overflow-y: hidden;
   }
   :root:root .kbc-home__inbox-link--cell {
     display: inline-flex;
@@ -333,17 +335,6 @@
   }
 
   /* ── Settings ───────────────────────────────────────────────────────── */
-  :root:root .kbc-settings__segbtn,
-  :root:root .kbc-settings__link {
-    display: inline-flex;
-    align-items: center;
-    min-height: var(--touch-min);
-    padding: 0 var(--pad-2h);
-  }
-  /* The chosen option is a shape (a 2 px underline), never tint alone. */
-  :root:root .kbc-settings__segbtn[aria-pressed="true"] {
-    box-shadow: inset 0 -2px 0 var(--accent);
-  }
   :root:root .kbc-settings__approw {
     display: flex;
     align-items: center;
@@ -362,23 +353,23 @@
   }
 
   /* ── Workspaces ─────────────────────────────────────────────────────── */
-  :root:root .kbc-sets__row {
+  :root:root .kbc-sets__row[data-kbc-workspace-row] {
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--touch-min);
     align-items: center;
     gap: 0 var(--pad-2);
     padding: var(--pad-2) var(--pad-2h);
   }
-  :root:root .kbc-sets__row > .kbc-sets__row-name,
-  :root:root .kbc-sets__row > .kbc-sets__row-desc,
-  :root:root .kbc-sets__row > .kbc-sets__row-meta {
+  :root:root .kbc-sets__row[data-kbc-workspace-row] > .kbc-sets__row-name,
+  :root:root .kbc-sets__row[data-kbc-workspace-row] > .kbc-sets__row-desc,
+  :root:root .kbc-sets__row[data-kbc-workspace-row] > .kbc-sets__row-meta {
     grid-column: 1;
     margin-left: 0;
     min-width: 0;
     text-align: left;
     white-space: normal;
   }
-  :root:root .kbc-sets__row > .kbc-sets__row-name {
+  :root:root .kbc-sets__row[data-kbc-workspace-row] > .kbc-sets__row-name {
     min-height: var(--touch-min);
     padding: 0;
     border: 0;
@@ -402,12 +393,12 @@
     color: var(--ink-mute);
     cursor: pointer;
   }
-  :root:root .kbc-sets__rename-form {
+  :root:root .kbc-sets__row[data-kbc-workspace-row] .kbc-sets__rename-form {
     grid-column: 1 / -1;
     width: 100%;
     align-items: center;
   }
-  :root:root .kbc-sets__rename-form input {
+  :root:root .kbc-sets__row[data-kbc-workspace-row] .kbc-sets__rename-form input {
     flex: 1 1 auto;
     min-width: 0;
     min-height: var(--touch-min);

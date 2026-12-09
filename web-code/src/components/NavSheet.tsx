@@ -112,7 +112,7 @@ export default function NavSheet({
             to={inboxUrl("")}
             className={"kbc-navsheet__cell" + (inboxOn ? " is-active" : "")}
             aria-current={inboxOn ? "page" : undefined}
-            aria-label="Inbox"
+            aria-label={attention !== null && attention > 0 ? "Inbox, needs you" : "Inbox"}
             title="Inbox"
             {...{ [navTestAttr("inbox")]: true }}
             data-kbc-nav-row="inbox"

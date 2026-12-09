@@ -93,14 +93,6 @@ export function annotationReaderUrl(row: Pick<UnifiedInboxAnnotationRow, "repo" 
   return codeUrl({ repo: row.repo, path: row.path, line: row.line ?? undefined });
 }
 
-/// The kb lane's OUT link: `{kbBase}/a/{kb}/{rel}` — kb's own path-form
-/// artifact permalink grammar (`web/src/lib/artifactHref.ts`'s header doc:
-/// "`/a/<kb>/<rel>`", each path segment percent-encoded individually so a
-/// literal `/` inside a filename can't be confused with a separator, same
-/// discipline `lib/codeUrl.ts`'s `encodePathSegments` uses on this side).
-/// `kbBase` is the caller's resolved `kb_public_url` (identity, S2-A's own
-/// pull — see `routes/Inbox.tsx`); a trailing slash on it is trimmed so the
-/// join never double-slashes.
 /// PH2-CSHELL — the base kb links are built on, or `null` when the daemon has
 /// no public kb URL (absent, empty, or whitespace). There is NO loopback
 /// default: a phone cannot reach a loopback address, so a title with no base
@@ -110,6 +102,14 @@ export function kbLinkBase(kbPublicUrl: string | undefined | null): string | nul
   return t === "" ? null : t;
 }
 
+/// The kb lane's OUT link: `{kbBase}/a/{kb}/{rel}` — kb's own path-form
+/// artifact permalink grammar (`web/src/lib/artifactHref.ts`'s header doc:
+/// "`/a/<kb>/<rel>`", each path segment percent-encoded individually so a
+/// literal `/` inside a filename can't be confused with a separator, same
+/// discipline `lib/codeUrl.ts`'s `encodePathSegments` uses on this side).
+/// `kbBase` is the caller's resolved `kb_public_url` (identity, S2-A's own
+/// pull — see `routes/Inbox.tsx`); a trailing slash on it is trimmed so the
+/// join never double-slashes.
 export function kbArtifactUrl(kbBase: string, kb: string, rel: string): string {
   const trimmed = kbBase.replace(/\/$/, "");
   const encRel = rel
