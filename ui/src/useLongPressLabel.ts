@@ -23,6 +23,37 @@ export const LABEL_LINGER_MS = 1500;
 
 const EXCLUDED = ".xterm, input, textarea, [contenteditable]";
 
+/** The one browser-local flag behind the one-time "press and hold an icon to see its name" hint. It lives in
+ *  `localStorage` only: it is not a setting, is absent from every `patchSettings` list, and is never synced to
+ *  the daemon. Shared by both apps and the terminal (they share an origin per app, so once per browser per app). */
+export const LONG_PRESS_HINT_KEY = "kb:longpress-hint-shown";
+
+/** Set when storage is unavailable, so the hint still fires only once per page load. */
+let hintedThisPage = false;
+
+/** True exactly once per browser: the first call returns true and records the flag; later calls return false. */
+export function takeLongPressHint(): boolean {
+  if (hintedThisPage) return false;
+  hintedThisPage = true;
+  try {
+    if (typeof localStorage === "undefined") return true;
+    if (localStorage.getItem(LONG_PRESS_HINT_KEY) === "1") return false;
+    localStorage.setItem(LONG_PRESS_HINT_KEY, "1");
+  } catch {
+    // Storage blocked: the page-level guard above still keeps it to once per load.
+  }
+  return true;
+}
+
+export function resetLongPressHintForTests(): void {
+  hintedThisPage = false;
+  try {
+    if (typeof localStorage !== "undefined") localStorage.removeItem(LONG_PRESS_HINT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export type LongPressLabel = { text: string; x: number; y: number };
 
 export type LongPressBind = {
@@ -40,8 +71,15 @@ export function eligible(el: HTMLElement): boolean {
   return (el.getAttribute("aria-label") ?? "").trim() !== "";
 }
 
-export function useLongPressLabel(opts: { ms?: number } = {}): { bind: LongPressBind; label: LongPressLabel | null } {
+export function useLongPressLabel(opts: {
+  ms?: number;
+  /** Called once per browser, the first time a label is shown by a long press. `ui/` has no toast, so the app
+   *  wires its own surface here. */
+  onHint?: () => void;
+} = {}): { bind: LongPressBind; label: LongPressLabel | null } {
   const ms = opts.ms ?? LONG_PRESS_MS;
+  const onHint = useRef(opts.onHint);
+  onHint.current = opts.onHint;
   const [label, setLabel] = useState<LongPressLabel | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hide = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -105,6 +143,7 @@ export function useLongPressLabel(opts: { ms?: number } = {}): { bind: LongPress
         const r = el.getBoundingClientRect();
         shown.current = true;
         setLabel({ text, x: r.left + r.width / 2, y: r.top });
+        if (onHint.current && takeLongPressHint()) onHint.current();
       }, ms);
     },
     [cancel, release, ms],

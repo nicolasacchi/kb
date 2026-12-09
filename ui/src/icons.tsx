@@ -112,6 +112,32 @@ export const DEFAULT_ICON_SIZES = {
   Wrench: 14,
   Info: 14,
   Scrollback: 14,
+  Filter: 14,
+  Sort: 14,
+  Home: 14,
+  Lock: 14,
+  Unlock: 14,
+  Tag: 14,
+  Reply: 14,
+  Quote: 14,
+  ListBullet: 14,
+  ListOrdered: 14,
+  Callout: 14,
+  Wrap: 14,
+  Calendar: 14,
+  Archive: 14,
+  Question: 14,
+  Contents: 14,
+  Tools: 14,
+  Density: 14,
+  Format: 14,
+  Flag: 14,
+  EyeOff: 14,
+  Undo: 14,
+  PanelLeft: 14,
+  Route: 14,
+  Target: 14,
+  Camera: 14,
 } as const;
 
 export type IconSizeOverrides = Partial<Record<keyof typeof DEFAULT_ICON_SIZES, number>>;
@@ -784,6 +810,168 @@ export function createIconSet(overrides: IconSizeOverrides = {}) {
       <svg {...base(sz("Scrollback"))} {...p} strokeLinecap="round" strokeLinejoin="round">
         <path d="M2 3h12M2 6h12M2 9h6" />
         <path d="M12 9v5M10 12l2 2 2-2" />
+      </svg>
+    ),
+    Filter: (p: P) => (
+      <svg {...base(sz("Filter"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2.5 3h11L9.3 8.2v4.3L6.7 14V8.2z" />
+      </svg>
+    ),
+    Sort: (p: P) => (
+      <svg {...base(sz("Sort"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4.5 13V3M2.5 5l2-2 2 2" />
+        <path d="M11.5 3v10M9.5 11l2 2 2-2" />
+      </svg>
+    ),
+    Home: (p: P) => (
+      <svg {...base(sz("Home"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 8l6-5.5L14 8" />
+        <path d="M3.5 7v6.5h9V7" />
+        <path d="M6.5 13.5V10h3v3.5" />
+      </svg>
+    ),
+    Lock: (p: P) => (
+      <svg {...base(sz("Lock"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3.5" y="7" width="9" height="6.5" rx="1.2" />
+        <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+      </svg>
+    ),
+    Unlock: (p: P) => (
+      <svg {...base(sz("Unlock"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3.5" y="7" width="9" height="6.5" rx="1.2" />
+        <path d="M5.5 7V5a2.5 2.5 0 0 1 4.8-1" />
+      </svg>
+    ),
+    Tag: (p: P) => (
+      <svg {...base(sz("Tag"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2.5 2.5h5l6 6-5 5-6-6z" />
+        <circle cx="5.2" cy="5.2" r="0.9" />
+      </svg>
+    ),
+    Reply: (p: P) => (
+      <svg {...base(sz("Reply"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M6.5 3.5L2.5 7.5l4 4" />
+        <path d="M2.5 7.5h6a4.5 4.5 0 0 1 4.5 4.5V13" />
+      </svg>
+    ),
+    Quote: (p: P) => (
+      <svg {...base(sz("Quote"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 3v10" />
+        <path d="M6.5 5h7M6.5 8h7M6.5 11h4" />
+      </svg>
+    ),
+    ListBullet: (p: P) => (
+      <svg {...base(sz("ListBullet"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="3" cy="4" r="0.8" />
+        <circle cx="3" cy="8" r="0.8" />
+        <circle cx="3" cy="12" r="0.8" />
+        <path d="M6.5 4h7M6.5 8h7M6.5 12h7" />
+      </svg>
+    ),
+    ListOrdered: (p: P) => (
+      <svg {...base(sz("ListOrdered"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2.5 3l1-.6v4" />
+        <path d="M2.4 9.6a.9.9 0 0 1 1.8 0c0 .8-1.8 1.4-1.8 2.4h1.9" />
+        <path d="M6.5 4h7M6.5 8h7M6.5 12h7" />
+      </svg>
+    ),
+    Callout: (p: P) => (
+      <svg {...base(sz("Callout"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+        <path d="M8 5.5v3.5M8 11h.01" />
+      </svg>
+    ),
+    Wrap: (p: P) => (
+      <svg {...base(sz("Wrap"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 4h12M2 8h9.5a2.5 2.5 0 0 1 0 5H7M8.5 11l-1.5 2 1.5 2" />
+      </svg>
+    ),
+    Calendar: (p: P) => (
+      <svg {...base(sz("Calendar"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2" y="3.5" width="12" height="10.5" rx="1.5" />
+        <path d="M2 7h12M5.5 2v3M10.5 2v3" />
+      </svg>
+    ),
+    Archive: (p: P) => (
+      <svg {...base(sz("Archive"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2" y="2.5" width="12" height="3" rx="0.7" />
+        <path d="M3 5.5V13h10V5.5M6.5 8.5h3" />
+      </svg>
+    ),
+    Question: (p: P) => (
+      <svg {...base(sz("Question"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="8" cy="8" r="6" />
+        <path d="M6.2 6.2a1.9 1.9 0 1 1 2.7 1.7c-.6.4-.9.8-.9 1.5M8 11.6h.01" />
+      </svg>
+    ),
+    Contents: (p: P) => (
+      <svg {...base(sz("Contents"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 3h12M5 6.5h9M5 10h9M2 13.5h6" />
+      </svg>
+    ),
+    Tools: (p: P) => (
+      <svg {...base(sz("Tools"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 5h2M7.1 5H14M2 11h7M12.1 11H14" />
+        <circle cx="5.5" cy="5" r="1.6" />
+        <circle cx="10.5" cy="11" r="1.6" />
+      </svg>
+    ),
+    Density: (p: P) => (
+      <svg {...base(sz("Density"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2" y="2" width="12" height="3" rx="0.7" />
+        <rect x="2" y="6.5" width="12" height="3" rx="0.7" />
+        <rect x="2" y="11" width="12" height="3" rx="0.7" />
+      </svg>
+    ),
+    Format: (p: P) => (
+      <svg {...base(sz("Format"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 11.5L7 2.5l4 9M4.6 8.5h4.8" />
+        <path d="M2.5 14h11" />
+      </svg>
+    ),
+    Flag: (p: P) => (
+      <svg {...base(sz("Flag"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3.5 14V2.5" />
+        <path d="M3.5 3h8l-1.8 3 1.8 3h-8" />
+      </svg>
+    ),
+    // DK-U0a - desktop glyphs.
+    EyeOff: (p: P) => (
+      <svg {...base(sz("EyeOff"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M1.8 8C3.6 4.8 5.6 3.2 8 3.2s4.4 1.6 6.2 4.8C12.4 11.2 10.4 12.8 8 12.8S3.6 11.2 1.8 8z" />
+        <path d="M3 2.5l10 11" />
+      </svg>
+    ),
+    Undo: (p: P) => (
+      <svg {...base(sz("Undo"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M5.5 3L2.5 6l3 3" />
+        <path d="M2.5 6h6.5a4 4 0 0 1 0 8H6" />
+      </svg>
+    ),
+    PanelLeft: (p: P) => (
+      <svg {...base(sz("PanelLeft"))} {...p}>
+        <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+        <path d="M6 2.5v11" />
+      </svg>
+    ),
+    Route: (p: P) => (
+      <svg {...base(sz("Route"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="3.5" cy="12.5" r="1.5" />
+        <circle cx="12" cy="2.5" r="1.5" />
+        <path d="M5 12.5h5a2.5 2.5 0 0 0 0-5H6a2.5 2.5 0 0 1 0-5h4.5" />
+      </svg>
+    ),
+    Target: (p: P) => (
+      <svg {...base(sz("Target"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="8" cy="8" r="6" />
+        <circle cx="8" cy="8" r="3" />
+        <circle cx="8" cy="8" r="0.8" fill="currentColor" />
+      </svg>
+    ),
+    Camera: (p: P) => (
+      <svg {...base(sz("Camera"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 5h2.5l1-1.8h5L11.5 5H14v8.5H2z" />
+        <circle cx="8" cy="9.2" r="2.4" />
       </svg>
     ),
   };

@@ -1,0 +1,13 @@
+/* DK-U0a - a key cap: neutral fill, no border, small mono. */
+.kb-keycap {
+  display: inline-block;
+  padding: 0 var(--pad-1);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--ink-mute);
+  background: var(--bg-card-hi);
+  border: 0;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
