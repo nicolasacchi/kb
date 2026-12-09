@@ -736,19 +736,6 @@ body.kb-immersive .kb-tabbar {
   .body .view {
     padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 12px);
   }
-  /* SH.B2 — the pill above sits ~26-30px tall ABOVE that tab-bar shelf; the
-   * 12px reserved above isn't enough clearance once it's actually rendered
-   * (StatusPill.tsx mounts `.pill-container` only when there's something to
-   * report — an env warning, open errors/comments, in-flight requests, or a
-   * multi-daemon fleet), so extend the reserve specifically when it's
-   * present rather than permanently eating an extra ~40px of every list's
-   * scroll room. The open drop-up panel (`.pill-panel`) is a transient
-   * popover at `--z-hint` and is expected to float over content like any
-   * other popover — this only protects against the RESTING collapsed pill. */
-  .app:has(.pill-container) .body .view {
-    padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 48px);
-  }
-
   /* Full-screen command palette on a phone (the mobile prototype's hero
    * treatment) — edge-to-edge sheet instead of a centered card. */
   .cmdk-backdrop {
@@ -935,13 +922,11 @@ body.kb-immersive .kb-tabbar {
  * selectors simply no-op. */
 @media (pointer: coarse) {
   .kb-iconbtn,
-  [data-kb-spine-menu],
   .kb-ws,
   .kb-search-mini {
     min-height: 44px;
   }
-  .kb-iconbtn,
-  [data-kb-spine-menu] {
+  .kb-iconbtn {
     min-width: 44px;
   }
   /* Sidebar filter rows + date segmented control. */
@@ -1161,14 +1146,11 @@ body.kb-immersive .kb-tabbar {
  * behind More. Every control on these surfaces is >=44px (--touch-min) tall. The literal
  * 860px matches useIsMobile (hooks/useIsMobile.ts) and the rest of this file. */
 @media (max-width: 860px) {
-  /* Spine: the three controls the compact bar keeps. */
+  /* Spine: the controls the compact bar keeps (the menu button's size is owned
+   * by ui/src/spine.css). */
   .kb-head .kb-ws,
-  .kb-head .kb-search-mini,
-  .kb-head [data-kb-spine-menu] {
+  .kb-head .kb-search-mini {
     min-height: var(--touch-min);
-  }
-  .kb-head [data-kb-spine-menu] {
-    min-width: var(--touch-min);
   }
 
   /* Front Page: lead set at the title step (the hero step is too tall for a
@@ -1262,14 +1244,6 @@ body.kb-immersive .kb-tabbar {
     max-width: 100%;
     white-space: nowrap;
   }
-  /* Centre the glyph in the enlarged menu button. */
-  .kb-head [data-kb-spine-menu] {
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-    line-height: 1;
-  }
-
   /* Reader strip: More is pinned to the right edge instead of fading under
    * the scroll mask, and the strip's flexible part is the crumb, which
    * ellipsizes. */
