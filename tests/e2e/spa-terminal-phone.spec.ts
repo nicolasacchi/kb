@@ -1,4 +1,3 @@
-import { installDiag } from "./fixtures/diag-omp";
 import { test, expect, type Page } from "@playwright/test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
@@ -195,7 +194,6 @@ test.describe("T17 phone terminal: layout and gestures @phone", () => {
   });
 
   test("vertical drag of 10 lines scrolls 10 lines; a fling coasts on momentum without panning", async ({ page }) => {
-    await installDiag(page, "pdrag");
     await openPhone(page, { total: 3000, seedLines: 3000 });
     const cellH = await cellHeight(page);
     const start = await num(page, "vy");
