@@ -1598,7 +1598,7 @@ describe("DK-TERM-A: the desktop title bar", () => {
   });
 
   it("More is a Menu in the verb order with End last, after a rule", async () => {
-    await mountWith({ onRequestEnd: () => {} });
+    await mountWith({ onRequestEnd: () => {}, headerActions: <button data-testid="kb-term-commands-btn">Cmd</button> });
     expect(q("kb-term-more")!.getAttribute("aria-haspopup")).toBe("menu");
     expect(host!.querySelector(".kb-menu__surface")).toBeNull();
     openMore();
@@ -1644,6 +1644,12 @@ describe("DK-TERM-A: the desktop title bar", () => {
     await mountWith();
     openMore();
     expect(q("kb-term-end")).toBeNull();
+  });
+
+  it("the Commands row is absent when the host passes no Commands button", async () => {
+    await mountWith();
+    openMore();
+    expect(q("kb-term-more-commands")).toBeNull();
   });
 
   it("Release appears in the menu only while the web owns the grid; Fit is the bar's Fit too", async () => {

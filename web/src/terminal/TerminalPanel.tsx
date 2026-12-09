@@ -216,7 +216,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const contextPct = typeof ctxRaw === "number" && Number.isFinite(ctxRaw) && ctxRaw >= 0 && ctxRaw <= 100 ? ctxRaw : null;
   // The row's owner as the list states it (null = free). It retires the hint
   // below whenever it changes.
-  const listOwner: string | null | undefined = termRow ? (termRow.gridActsowner ?? null) : undefined;
+  const listOwner: string | null | undefined = termRow ? (termRow.grid_owner ?? null) : undefined;
   // undefined = the list cannot vouch for it: no row (still loading or the read
   // failed) or a row for another grid size than the live one (a grid change the
   // list has not caught up with). UNKNOWN is not the same as free.
@@ -976,7 +976,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
           }),
         ]
       : []),
-    row(byId(VERBS_GROUP, "commands"), { onSelect: openCommands, attrs: { "data-testid": "kb-term-more-commands" } }),
+    // The row asks the host's Commands button to open the palette: no host actions, no button, no row.
+    ...(props.headerActions
+      ? [row(byId(VERBS_GROUP, "commands"), { onSelect: openCommands, attrs: { "data-testid": "kb-term-more-commands" } })]
+      : []),
     row(byId(VERBS_GROUP, "find"), { onSelect: openFind, attrs: { "data-testid": "kb-term-more-find" } }),
     row(byId(VERBS_GROUP, "fullscreen"), {
       label: fs.on ? "Exit full screen" : "Full screen",
