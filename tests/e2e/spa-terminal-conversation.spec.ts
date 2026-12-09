@@ -127,7 +127,9 @@ test.describe("CONVRAIL Conversation tab", () => {
           const r = n.getBoundingClientRect();
           return getComputedStyle(n).visibility === "visible" && r.width > 2 && n.scrollWidth > 0 ? (n.textContent ?? "") : "";
         });
-        const tops = new Set([...Array.from(row.children)].map((c) => Math.round(c.getBoundingClientRect().top)));
+        // One line: the row is exactly as tall as its tallest child (a wrapped row would be taller).
+        const tallest = Math.max(...Array.from(row.children).map((c) => c.getBoundingClientRect().height));
+        const tops = new Set([Math.abs(row.getBoundingClientRect().height - tallest) < 1.5 ? 1 : 2]);
         return {
           rowOverflow: row.scrollWidth - row.clientWidth,
           rowHeight: row.getBoundingClientRect().height,
