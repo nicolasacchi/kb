@@ -888,6 +888,176 @@ test("session_stop drops an open ask silently; a later result logs nothing", asy
   expect(unblockedOf(await calls()).length).toBe(0);
 });
 
+// ---- OMP-HOOK-B2: plan review blocks, plan mode in the status beat ----------
+const planReq = (id: string): any => ({
+  type: "plan_review_requested", reviewId: id, sessionId: "x",
+  title: "PLAN-TITLE-MARKER", planFilePath: "/synthetic/PLAN-TITLE-MARKER.md",
+  planContent: "PLAN-BODY-MARKER", options: ["PLAN-BODY-MARKER-opt"], tiers: ["t"],
+});
+const planRes = (id: string): any => ({
+  type: "plan_review_resolved", reviewId: id, sessionId: "x", choice: "PLAN-BODY-MARKER-choice", by: "PLAN-TITLE-MARKER",
+});
+const modeEvt = (plan: unknown, extra: Record<string, unknown> = {}): any => ({
+  type: "mode_changed", previous: { plan: { status: "inactive" } },
+  state: { plan: plan, vibe: { status: "VIBE-MARKER" }, goal: { status: "GOAL-MARKER" }, loop: { status: "LOOP-MARKER" }, ...extra },
+});
+
+test("plan review raises one blocked beat and one unblocked, and never reads its text", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  let l = await calls();
+  expect(blockedOf(l).length).toBe(1);
+  const p = payload(blockedOf(l)[0]);
+  expect(p.tool_name).toBe("plan_review");
+  expect(p.message).toBe("plan review: waiting for your choice");
+  expect(unblockedOf(l).length).toBe(0);
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
+  l = await calls();
+  expect(blockedOf(l).length).toBe(1);
+  expect(unblockedOf(l).length).toBe(1);
+  expect(readFileSync(CALLS, "utf8")).not.toContain("PLAN-");
+  expect(readFileSync(CAPTURE_CALLS, "utf8")).not.toContain("PLAN-");
+});
+
+test("plan review and ask overlap: unblocked only when the last closes, either order", async () => {
+  await resetLog();
+  let h = makePi();
+  await h.get("tool_call")(askEvt("call-1"), mainCtx);
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(0);
+  await h.get("tool_result")(askRes("call-1"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(1);
+
+  await resetLog();
+  h = makePi();
+  await h.get("tool_call")(askEvt("call-2"), mainCtx);
+  await h.get("plan_review_requested")(planReq("r2"), mainCtx);
+  await h.get("tool_result")(askRes("call-2"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(0);
+  await h.get("plan_review_resolved")(planRes("r2"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(1);
+});
+
+test("plan review and approval overlap: one unblocked after both close", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  await h.get("tool_approval_requested")(apprReq("a1"), mainCtx);
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(0);
+  await h.get("tool_approval_resolved")(apprRes("a1"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(1);
+});
+
+test("plan_review_resolved with no matching open key logs nothing", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("plan_review_resolved")(planRes("nope"), mainCtx);
+  await h.get("plan_review_resolved")(undefined, mainCtx);
+  expect(await calls()).toEqual([]);
+});
+
+test("mode_changed: active is plan; inactive and paused are default", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  const c = modelCtx("omp-mode-1");
+  await h.get("mode_changed")(modeEvt({ status: "active", planFilePath: "/synthetic/PLAN-TITLE-MARKER.md" }), c);
+  let s = await statusLines("omp-mode-1");
+  expect(s.length).toBe(1);
+  expect(s[0].status.permission_mode).toBe("plan");
+  await h.get("mode_changed")(modeEvt({ status: "inactive" }), c);
+  s = await statusLines("omp-mode-1");
+  expect(s.length).toBe(2);
+  expect(s[1].status.permission_mode).toBe("default");
+  await h.get("mode_changed")(modeEvt({ status: "paused" }), c);
+  s = await statusLines("omp-mode-1");
+  expect(s[2].status.permission_mode).toBe("default");
+  // a later event that changes only goal still reports default
+  await h.get("mode_changed")(modeEvt({ status: "inactive" }, { goal: { status: "active" } }), c);
+  s = await statusLines("omp-mode-1");
+  expect(s[3].status.permission_mode).toBe("default");
+  const raw = readFileSync(CALLS, "utf8");
+  for (const m of ["VIBE-MARKER", "GOAL-MARKER", "LOOP-MARKER", "PLAN-TITLE-MARKER"]) expect(raw).not.toContain(m);
+});
+
+test("mode_changed with an unknown shape logs nothing and does not throw", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  const c = modelCtx("omp-mode-unk");
+  for (const evt of [{}, { state: null }, { state: { plan: {} } }, { state: { plan: { status: 3 } } }, undefined]) {
+    await h.get("mode_changed")(evt, c);
+  }
+  expect(await calls()).toEqual([]);
+});
+
+test("session_start reads ctx.sessionModes.getState once; throwing or absent sends no permission_mode", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  await h.get("session_start")({}, modelCtx("omp-mode-st1", { sessionModes: { getState: () => ({ plan: { status: "active" } }) } }));
+  await h.get("session_start")({}, modelCtx("omp-mode-st2", { sessionModes: { getState: () => { throw new Error("boom"); } } }));
+  await h.get("session_start")({}, modelCtx("omp-mode-st3"));
+  expect((await statusLines("omp-mode-st1"))[0].status.permission_mode).toBe("plan");
+  const two = await statusLines("omp-mode-st2");
+  expect(two.length).toBe(1);
+  expect("permission_mode" in two[0].status).toBe(false);
+  const three = await statusLines("omp-mode-st3");
+  expect(three.length).toBe(1);
+  expect("permission_mode" in three[0].status).toBe(false);
+});
+
+test("a stored mode rides later status beats; session_shutdown forgets it", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  const c = modelCtx("omp-mode-keep");
+  await h.get("mode_changed")(modeEvt({ status: "active" }), c);
+  // let the first (async, git-probing) status land: one build in flight per sid
+  expect((await statusLines("omp-mode-keep")).length).toBe(1);
+  await h.get("session_stop")({ session_file: "" }, c);
+  let s = await statusLines("omp-mode-keep");
+  expect(s.length).toBe(2);
+  expect(s[1].status.permission_mode).toBe("plan");
+  await h.get("session_shutdown")({}, c);
+  await h.get("session_stop")({ session_file: "" }, c);
+  s = await statusLines("omp-mode-keep");
+  expect(s.length).toBe(3);
+  expect("permission_mode" in s[2].status).toBe(false);
+});
+
+test("a subagent's plan review and mode events log nothing; the main block still closes", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  const sub = modelCtx("omp-mode-sub", {}, "sub");
+  await h.get("plan_review_requested")(planReq("r2"), sub);
+  await h.get("plan_review_resolved")(planRes("r2"), sub);
+  await h.get("mode_changed")(modeEvt({ status: "active" }), sub);
+  let l = await calls();
+  expect(blockedOf(l).length).toBe(1);
+  expect(unblockedOf(l).length).toBe(0);
+  expect((await statusLines("omp-mode-sub")).length).toBe(0);
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
+  l = await calls();
+  expect(unblockedOf(l).length).toBe(1);
+});
+
+test("session_shutdown drops the open-block set silently", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("tool_call")(askEvt("call-1"), mainCtx);
+  await resetLog();
+  await h.get("session_shutdown")({}, mainCtx);
+  await h.get("tool_result")(askRes("call-1"), mainCtx);
+  const l = (await calls()).filter((x) => x.includes("kb-beat.sh"));
+  expect(unblockedOf(l).length).toBe(0);
+  expect(l.every((x) => x.includes("kb-beat.sh omp end"))).toBe(true);
+});
+
 test("capAnswer never leaves a lone high surrogate", () => {
   const emoji = "\u{1F600}";
   const cut = M.capAnswer("a".repeat(239) + emoji);

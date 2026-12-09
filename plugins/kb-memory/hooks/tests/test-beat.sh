@@ -1292,6 +1292,19 @@ else
   bad "omp blocked ask (got: $o)"
 fi
 
+o="$(beat_dryrun omp blocked '{"session_id":"s-oa-5d","cwd":"/work/demo","message":"plan review: waiting for your choice","tool_name":"plan_review"}')"
+if [ "$(jget "$o" '.detail.tool')" = "plan_review" ] && [ "$(jget "$o" '.detail.reason')" = "plan review: waiting for your choice" ]; then
+  ok "omp blocked: plan review gives detail.tool plan_review and the fixed reason"
+else
+  bad "omp blocked plan review (got: $o)"
+fi
+o="$(beat_dryrun omp status '{"session_id":"s-oa-5e","cwd":"/work/demo","status":{"model":"M","permission_mode":"plan"}}' KB_STATUS_NOW=1000)"
+if [ "$(jget "$o" '.event')" = "status" ] && [ "$(jget "$o" '.status.permission_mode')" = "plan" ]; then
+  ok "omp status: permission_mode plan reaches the status body"
+else
+  bad "omp status plan (got: $o)"
+fi
+
 ompt() { # ompt <payload> [env...]
   local payload="$1"
   shift
