@@ -89,6 +89,8 @@ class FakeCloseWatcher {
     watchers.push(this as unknown as Watcher);
   }
   requestClose() {
+    // A platform close request closes the watcher itself (it cannot be destroyed after).
+    this.destroyed = true;
     this.onclose?.();
   }
   close() {

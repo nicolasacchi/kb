@@ -142,7 +142,10 @@ test("sessions: list, Q14 sticky day head against the Spine", async ({ page }, i
       ]) {
         const c = await cornerSamples(p, sel);
         console.log(`PHUI2-PROBE corners ${sz} ${sel} ${cornerSummary(c)}`);
-        if (c) expect(cornerSummary(c), `${sz} ${sel} corners`).toBe("5/5 own");
+        // A corner that falls outside a rounded control and lands on its plain container is not an overlap;
+        // another interactive element (or nothing) on top is.
+        const stolen = (c?.samples ?? []).filter((x) => x.hit === "none" || (x.hit === "other" && /^(a|button|input|select|summary|textarea)\b/.test(x.by)));
+        expect(stolen, `${sz} ${sel} corners covered by another control`).toEqual([]);
       }
       assertCaps(rs, "sessions", size);
     },
@@ -175,7 +178,8 @@ test("sessions: session page (subagent child)", async ({ page }, info) => {
       expect(st.outcomeOpen, `${sz} Outcome open by default`).toBe(true);
       expect(Math.min(...st.sums), `${sz} section summaries`).toBeGreaterThanOrEqual(43.5);
       // Inline text links inside a section body are prose, not chrome targets.
-      const small = await sweepTargets(p, '[data-testid="session-page"]', [".kb-sp__body a"]);
+      // (Content of a closed section is not on screen.)
+      const small = await sweepTargets(p, '[data-testid="session-page"]', [".kb-sp__body a", ".kb-sp__sec:not([open]) .kb-sp__body *"]);
       console.log(`PHUI2-PROBE sweep session-page ${sz} ${small.length} boxes under 44: ${small.slice(0, 12).map((x) => `${x.sel} ${x.w}x${x.h}`).join("; ") || "none"}`);
       expect(small, `${sz} targets under 44 px`).toEqual([]);
       expect(await noHorizontalOverflow(p), `${sz} horizontal overflow`).toBeLessThanOrEqual(0);

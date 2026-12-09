@@ -146,11 +146,6 @@ function PhoneTitleBar({
   );
 }
 
-const routerLink = (href: string, children: ReactNode, className: string, onNavigate: () => void): ReactNode => (
-  <Link to={href} className={className} onClick={onNavigate}>
-    {children}
-  </Link>
-);
 
 function Unavailable({ reason }: { reason?: string }) {
   return (
@@ -492,6 +487,15 @@ export default function SessionPage() {
           disabled: true,
           testId: "session-transcript-unavailable",
         },
+  );
+
+  // `MoreSheet` draws an `href` row through this: a router `Link` that keeps the row's testid (the sheet itself
+  // only puts `testId` on button rows).
+  const moreTestIds = new Map(moreRows.flatMap((r) => ("href" in r && r.href && r.testId ? [[r.href, r.testId] as const] : [])));
+  const renderMoreLink = (href: string, children: ReactNode, className: string, onNavigate: () => void): ReactNode => (
+    <Link to={href} className={className} data-testid={moreTestIds.get(href)} onClick={onNavigate}>
+      {children}
+    </Link>
   );
 
   return (
@@ -903,7 +907,7 @@ export default function SessionPage() {
           open={moreOpen}
           onClose={() => setMoreOpen(false)}
           title="Session actions"
-          renderLink={routerLink}
+          renderLink={renderMoreLink}
           rows={moreRows}
         />
       )}

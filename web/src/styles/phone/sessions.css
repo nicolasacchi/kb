@@ -410,7 +410,8 @@
   :root:root .kb-ses__inspector--sheet .kb-ses__file-act {
     font-size: var(--fs-xs);
   }
-  :root:root .kb-ses__inspector--sheet .kb-ses__resume-copy {
+  :root:root .kb-ses__inspector--sheet .kb-ses__resume-copy,
+  :root:root .kb-sp__body .kb-ses__resume-copy {
     min-height: var(--touch-min);
   }
 
