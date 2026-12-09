@@ -65,8 +65,8 @@
 #                                 overridable so the next phase (which
 #                                 lands the actual route) can repoint this
 #                                 without touching the script.
-#   KB_BEAT_CONTENT=0            omit `last_line` (Claude Stop's
-#                                 last_assistant_message) even when
+#   KB_BEAT_CONTENT=0            omit `last_line` (Claude Stop's /
+#                                 omp session_stop's last_assistant_message) even when
 #                                 available.
 #   KB_BEAT_LEASE_SECS           lease_secs sent with every beat (default
 #                                 900 — design §5's own example value).
@@ -312,9 +312,9 @@ fi
 
 # detail.reason — blocked only, whatever the Notification payload gives,
 # capped at 120 chars (Claude's own UI text, not transcript bytes).
-# detail.tool for a blocked beat (claude only) is the tool named by the
-# canonical "Claude needs your permission to use <Tool>" text, when the
-# captured token is a plain tool name.
+# detail.tool for a blocked beat (claude, codex, omp): claude parses the
+# "Claude needs your permission to use <Tool>" text; codex and omp send
+# `tool_name`. Only a plain tool-name token is kept.
 #
 # Claude's branch below: which Notifications are blocks is decided HERE (the harness
 # vocabulary lives in the caller). notification_type permission_prompt |

@@ -1285,6 +1285,13 @@ fi
 o="$(beat_dryrun omp blocked '{"session_id":"s-oa-5b","cwd":"/work/demo","message":"bash: needs approval"}')"
 [ "$(jget "$o" '.event')" = "blocked" ] && [ "$(jget "$o" '.detail | has("tool")')" = "false" ] && ok "omp blocked without tool_name still beats" || bad "omp blocked no tool (got: $o)"
 
+o="$(beat_dryrun omp blocked '{"session_id":"s-oa-5c","cwd":"/work/demo","message":"ask: waiting for your answer","tool_name":"ask"}')"
+if [ "$(jget "$o" '.detail.tool')" = "ask" ] && [ "$(jget "$o" '.detail.reason')" = "ask: waiting for your answer" ]; then
+  ok "omp blocked: the ask form gives detail.tool ask and the fixed reason"
+else
+  bad "omp blocked ask (got: $o)"
+fi
+
 ompt() { # ompt <payload> [env...]
   local payload="$1"
   shift

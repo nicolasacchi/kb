@@ -782,6 +782,129 @@ test("approval handlers beat nothing for a subagent", async () => {
   expect((await calls()).filter((l) => l.includes("kb-beat.sh omp blocked") || l.includes("kb-beat.sh omp unblocked")).length).toBe(0);
 });
 
+// ---- OMP-HOOK-B1: the ask form raises and clears the blocked beat ----
+const askEvt = (id: string): any => ({
+  type: "tool_call", toolName: "ask", toolCallId: id,
+  input: { questions: [{ question: "ASK-MARKER" }] },
+});
+const askRes = (id: string): any => ({ type: "tool_result", toolName: "ask", toolCallId: id });
+const apprReq = (id: string): any => ({ type: "tool_approval_requested", toolName: "bash", reason: "r", toolCallId: id });
+const apprRes = (id: string): any => ({ type: "tool_approval_resolved", toolName: "bash", approved: true, toolCallId: id });
+async function resetLog() {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+}
+const blockedOf = (l: string[]) => l.filter((x) => x.includes("kb-beat.sh omp blocked"));
+const unblockedOf = (l: string[]) => l.filter((x) => x.includes("kb-beat.sh omp unblocked"));
+
+test("an ask call raises one blocked beat, no throttle or pretool, never reads the input", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("tool_call")(askEvt("call-1"), mainCtx);
+  const l = await calls();
+  expect(blockedOf(l).length).toBe(1);
+  const p = payload(blockedOf(l)[0]);
+  expect(p.tool_name).toBe("ask");
+  expect(p.message).toBe("ask: waiting for your answer");
+  expect(l.filter((x) => x.includes("kb-beat-throttle.sh") || x.includes("kb-beat-pretool.sh")).length).toBe(0);
+  expect(readFileSync(CALLS, "utf8")).not.toContain("ASK-MARKER");
+  expect(readFileSync(CAPTURE_CALLS, "utf8")).not.toContain("ASK-MARKER");
+});
+
+test("the matching tool_result clears the ask block once; others and repeats do nothing", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("tool_call")(askEvt("call-1"), mainCtx);
+  expect(await h.get("tool_result")(askRes("other"), mainCtx)).toBeUndefined();
+  expect(unblockedOf(await calls()).length).toBe(0);
+  expect(await h.get("tool_result")(askRes("call-1"), mainCtx)).toBeUndefined();
+  expect(unblockedOf(await calls()).length).toBe(1);
+  expect(await h.get("tool_result")(askRes("call-1"), mainCtx)).toBeUndefined();
+  expect(unblockedOf(await calls()).length).toBe(1);
+  expect(await h.get("tool_result")({ type: "tool_result", toolName: "bash", toolCallId: "x" }, subCtx)).toBeUndefined();
+});
+
+test("approval and ask overlap: unblocked only when the last one closes, either order", async () => {
+  await resetLog();
+  let h = makePi();
+  await h.get("tool_approval_requested")(apprReq("a1"), mainCtx);
+  await h.get("tool_call")(askEvt("call-1"), mainCtx);
+  await h.get("tool_approval_resolved")(apprRes("a1"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(0);
+  await h.get("tool_result")(askRes("call-1"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(1);
+
+  await resetLog();
+  h = makePi();
+  await h.get("tool_approval_requested")(apprReq("a2"), mainCtx);
+  await h.get("tool_call")(askEvt("call-2"), mainCtx);
+  await h.get("tool_result")(askRes("call-2"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(0);
+  await h.get("tool_approval_resolved")(apprRes("a2"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(1);
+});
+
+test("KB_BEAT_ASK=0 takes today's path for ask; approvals still block", async () => {
+  process.env.KB_BEAT_ASK = "0";
+  try {
+    await resetLog();
+    const h = makePi();
+    await h.get("tool_call")(askEvt("call-1"), mainCtx);
+    await h.get("tool_result")(askRes("call-1"), mainCtx);
+    const l = await calls();
+    expect(blockedOf(l).length).toBe(0);
+    expect(unblockedOf(l).length).toBe(0);
+    expect(l.filter((x) => x.includes("kb-beat-throttle.sh omp")).length).toBe(1);
+    await h.get("tool_approval_requested")(apprReq("a1"), mainCtx);
+    await h.get("tool_approval_resolved")(apprRes("a1"), mainCtx);
+    const m = await calls();
+    expect(blockedOf(m).length).toBe(1);
+    expect(unblockedOf(m).length).toBe(1);
+  } finally {
+    delete process.env.KB_BEAT_ASK;
+  }
+});
+
+test("a subagent ask logs nothing and leaves the main block open", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("tool_approval_requested")(apprReq("a1"), mainCtx);
+  await h.get("tool_call")(askEvt("call-1"), subCtx);
+  await h.get("tool_result")(askRes("call-1"), subCtx);
+  let l = await calls();
+  expect(blockedOf(l).length).toBe(1);
+  expect(unblockedOf(l).length).toBe(0);
+  await h.get("tool_approval_resolved")(apprRes("a1"), mainCtx);
+  l = await calls();
+  expect(unblockedOf(l).length).toBe(1);
+});
+
+test("session_stop drops an open ask silently; a later result logs nothing", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("tool_call")(askEvt("call-1"), mainCtx);
+  await h.get("session_stop")({ session_file: "" }, mainCtx);
+  await h.get("tool_result")(askRes("call-1"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(0);
+});
+
+test("capAnswer never leaves a lone high surrogate", () => {
+  const emoji = "\u{1F600}";
+  const cut = M.capAnswer("a".repeat(239) + emoji);
+  expect(cut.length).toBe(239);
+  expect(/[\uD800-\uDBFF]$/.test(cut)).toBe(false);
+  expect(M.capAnswer("a".repeat(240))).toBe("a".repeat(240));
+  expect(M.capAnswer("a".repeat(238) + emoji).length).toBe(240);
+  expect(M.capAnswer("short")).toBe("short");
+});
+
+test("session_stop's answer has no lone surrogate at the cap", async () => {
+  const msg = { role: "assistant", content: [{ type: "text", text: "a".repeat(239) + "\u{1F600}tail" }] };
+  const p = await turnEndPayload("omp-ans-sur", { last_assistant_message: msg });
+  expect(p.last_assistant_message.length).toBe(239);
+  expect(/[\uD800-\uDBFF]$/.test(p.last_assistant_message)).toBe(false);
+});
+
 TS
 
 if ( cd "$TMPROOT" && HOME="$TMPROOT" PATH="$TMPROOT/bin:$PATH" KB_OMP_TS="$OMP_TS" KB_STATUS_START_DELAY_MS=0 \
