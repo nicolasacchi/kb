@@ -9,6 +9,9 @@ import {
 } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { useCloseRequest } from "@kb/ui/useCloseRequest";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { useSearch } from "../hooks/useSearch";
 import { useExplicitKb } from "../hooks/useActiveKb";
 import { useCodeUrlForKb } from "../hooks/useCodeUrlForKb";
@@ -322,6 +325,9 @@ export default function Cmdk({
   const identity = useIdentity();
   const me = identity?.user;
   const inputRef = useRef<HTMLInputElement | null>(null);
+  // PH2SHELLB: on a phone the palette is a full-height page that Back closes.
+  const mobile = useIsMobile();
+  useCloseRequest(mobile, onClose);
   // No useFocusTrap here on purpose: Cmdk's onKey already `preventDefault()`s
   // Tab (it cycles the search mode), so the browser never moves focus out of
   // the dialog — a trap would only double-act at the list boundary.
@@ -694,11 +700,20 @@ export default function Cmdk({
         onKeyDown={onKey}
       >
         <div className="cmdk__head">
+          {mobile && (
+            <IconBtn
+              className="cmdk__ibtn cmdk__back"
+              icon={<Icon.ArrowLeft />}
+              label="Back"
+              testId="cmdk-back"
+              onClick={onClose}
+            />
+          )}
           <input
             ref={inputRef}
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search artifacts (Tab to cycle modes, Esc to close)"
+            placeholder={mobile ? "Search" : "Search artifacts (Tab to cycle modes, Esc to close)"}
             className="cmdk__input"
             aria-label="search query"
           />
@@ -710,7 +725,22 @@ export default function Cmdk({
           >
             {mode}
           </button>
+          {mobile && (
+            <IconBtn
+              className="cmdk__ibtn cmdk__seeall-icon"
+              icon={<Icon.Search />}
+              label="See all in Search"
+              testId="cmdk-seeall"
+              onClick={goToFullSearch}
+            />
+          )}
         </div>
+        {mobile && (
+          <div className="cmdk__count" role="status" aria-live="polite" aria-atomic="true">
+            {result.hits.length > 0 &&
+              `${result.hits.length} result${result.hits.length === 1 ? "" : "s"} · ${result.ms}ms${result.cacheHit ? " · cached" : ""}`}
+          </div>
+        )}
         <div className="cmdk__body" role="listbox" aria-label="search results">
           {visibleRecents.length > 0 && (
             <>
@@ -999,33 +1029,35 @@ export default function Cmdk({
             </>
           )}
         </div>
-        <div className="cmdk__foot">
-          {/* N1 — announce result counts to assistive tech as they land.
-              role=status + aria-live=polite means a screen-reader user hears
-              "5 results · 12ms" without the count being a visible-only cue. */}
-          <span
-            className="cmdk__counter"
-            role="status"
-            aria-live="polite"
-            aria-atomic="true"
-          >
-            {result.hits.length > 0 &&
-              `${result.hits.length} result${result.hits.length === 1 ? "" : "s"} · ${result.ms}ms${result.cacheHit ? " · cached" : ""}`}
-          </span>
-          <button
-            type="button"
-            className="cmdk__seeall"
-            onClick={goToFullSearch}
-            title="Open the full search page with this query (⌘↵)"
-          >
-            See all in Search →
-          </button>
-          <span className="cmdk__keys">
-            <kbd>↑</kbd>
-            <kbd>↓</kbd> nav · <kbd>↵</kbd> open · <kbd>⌘↵</kbd> all ·{" "}
-            <kbd>Tab</kbd> mode · <kbd>Esc</kbd> close
-          </span>
-        </div>
+        {!mobile && (
+          <div className="cmdk__foot">
+            {/* N1 — announce result counts to assistive tech as they land.
+                role=status + aria-live=polite means a screen-reader user hears
+                "5 results · 12ms" without the count being a visible-only cue. */}
+            <span
+              className="cmdk__counter"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              {result.hits.length > 0 &&
+                `${result.hits.length} result${result.hits.length === 1 ? "" : "s"} · ${result.ms}ms${result.cacheHit ? " · cached" : ""}`}
+            </span>
+            <button
+              type="button"
+              className="cmdk__seeall"
+              onClick={goToFullSearch}
+              title="Open the full search page with this query (⌘↵)"
+            >
+              See all in Search →
+            </button>
+            <span className="cmdk__keys">
+              <kbd>↑</kbd>
+              <kbd>↓</kbd> nav · <kbd>↵</kbd> open · <kbd>⌘↵</kbd> all ·{" "}
+              <kbd>Tab</kbd> mode · <kbd>Esc</kbd> close
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,7 +1,11 @@
 import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
+import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
 import { pageActions, useNewBuild } from "../../hooks/useNewBuild";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { useBannerAttr, useDaemonDown } from "./DaemonDownBanner";
 import "../../styles/newBuild.css";
 
 const TERM_PAGE = /^\/(terminals|term)\/[^/]+/;
@@ -19,6 +23,11 @@ export default function NewBuildNotice() {
   const { pathname } = useLocation();
   const { visible, dismiss } = useNewBuild();
   const [slot, setSlot] = useState<Element | null>(null);
+  // PH2SHELLB: on a phone the app-slot notice is one 44 px row and yields to the daemon-down banner.
+  const phone = useIsMobile();
+  const daemonDown = useDaemonDown();
+  const phoneRow = phone && !slot;
+  useBannerAttr(visible && phoneRow && !daemonDown);
   // The terminal route is lazy: its slot may mount after this component renders. Resolve it
   // in a layout effect and, when absent on a terminal path, watch the DOM until it appears.
   useLayoutEffect(() => {
@@ -41,7 +50,32 @@ export default function NewBuildNotice() {
     return () => mo.disconnect();
   }, [pathname, visible]);
   if (!visible) return null;
-  const node = (
+  if (phoneRow && daemonDown) return null;
+  const node = phoneRow ? (
+    <div
+      className="kb-newbuild"
+      data-slot="app"
+      role="status"
+      data-testid="new-build-notice"
+      {...{ "aria-description": "Reloading does not end your open terminals." }}
+    >
+      <span className="kb-newbuild__text">A newer version is deployed.</span>
+      <IconBtn
+        className="kb-newbuild__ibtn"
+        icon={<Icon.Refresh />}
+        label="Reload"
+        testId="new-build-reload"
+        onClick={() => pageActions.reload()}
+      />
+      <IconBtn
+        className="kb-newbuild__ibtn"
+        icon={<Icon.X />}
+        label="Dismiss"
+        testId="new-build-dismiss"
+        onClick={dismiss}
+      />
+    </div>
+  ) : (
     <div
       className="kb-newbuild"
       data-slot={slot ? "term" : "app"}
