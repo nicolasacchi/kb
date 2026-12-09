@@ -215,6 +215,8 @@ pub enum ExitSignal {
     Claude,
     /// `Process exited with code N`.
     Codex,
+    /// A numeric `harness_exit` on the result block.
+    Reported,
     /// No trustworthy exit signal in the adapter's output.
     None,
 }
@@ -226,7 +228,7 @@ pub const HARNESS_EXIT_SIGNAL: [(&str, ExitSignal); 5] = [
     ("codex", ExitSignal::Codex),
     ("opencode", ExitSignal::None),
     ("grok", ExitSignal::None),
-    ("omp", ExitSignal::None),
+    ("omp", ExitSignal::Reported),
 ];
 
 fn exit_signal(harness: &str) -> ExitSignal {
@@ -1208,6 +1210,8 @@ pub struct ResultInfo {
     pub exit_claude: Option<i32>,
     /// `exited with code N` (codex).
     pub exit_codex: Option<i32>,
+    /// A numeric `harness_exit` (integer 0..=255) on the result block.
+    pub exit_reported: Option<i32>,
     pub interrupted: bool,
     pub out: OutV,
 }
@@ -1295,6 +1299,16 @@ fn parse_code(re: &Regex, text: &str) -> Option<i32> {
     re.captures(text)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<i32>().ok())
+}
+
+/// The `harness_exit` key of a result block: a JSON integer in 0..=255, else
+/// `None` (a float, a string, a bool, null, a negative or an out-of-range
+/// number is not a code).
+fn reported_exit(b: &Value) -> Option<i32> {
+    b.get("harness_exit")
+        .and_then(Value::as_i64)
+        .filter(|n| (0..=255).contains(n))
+        .map(|n| n as i32)
 }
 
 fn tag_text<'a>(s: &'a str, tag: &str) -> Option<&'a str> {
@@ -1434,6 +1448,7 @@ impl Tracker {
                 is_error,
                 exit_claude: parse_code(re_exit_claude(), &text),
                 exit_codex: parse_code(re_exit_codex(), &text),
+                exit_reported: reported_exit(b),
                 interrupted,
                 out,
             });
@@ -1600,6 +1615,13 @@ pub fn resolve(run: &CheckRun, harness: &str) -> Resolved {
         }
         ExitSignal::Codex => match res.exit_codex {
             None => return unknown(Why::NoExitCode),
+            Some(c) => match exit_decision(run, c, Basis::Exit) {
+                Ok(r) => return r,
+                Err(w) => carry = w,
+            },
+        },
+        ExitSignal::Reported => match res.exit_reported {
+            None => carry = Why::NoExitSignal,
             Some(c) => match exit_decision(run, c, Basis::Exit) {
                 Ok(r) => return r,
                 Err(w) => carry = w,
@@ -2482,6 +2504,7 @@ mod tests {
             is_error,
             exit_claude: claude,
             exit_codex: codex,
+            exit_reported: None,
             interrupted: false,
             out,
         });
@@ -2604,8 +2627,8 @@ mod tests {
             (Unknown, None, Some(Why::NoExitCode), None)
         );
 
-        // The three no-signal harnesses fall to the output grammar.
-        for h in ["opencode", "grok", "omp"] {
+        // The two no-signal harnesses fall to the output grammar.
+        for h in ["opencode", "grok"] {
             let p = with_result(base_run(true, true, None), false, None, None, OutV::Pass);
             assert_eq!(rs(&p, h), (Pass, Some(Basis::Output), None, None), "{h}");
             let f = with_result(base_run(true, true, None), false, None, None, OutV::Fail);
@@ -2623,6 +2646,58 @@ mod tests {
                 "{h}"
             );
         }
+
+        // omp: a numeric `harness_exit` on the result block.
+        let omp = |is_error: bool, code: Option<i32>, out: OutV, run: CheckRun| {
+            let mut r = with_result(run, is_error, None, None, out);
+            r.result.as_mut().unwrap().exit_reported = code;
+            r
+        };
+        let o1 = omp(true, Some(1), OutV::NoMarker, base_run(true, true, None));
+        assert_eq!(rs(&o1, "omp"), (Fail, Some(Basis::Exit), None, Some(1)));
+        // The code wins over an output-grammar pass.
+        let o1p = omp(true, Some(101), OutV::Pass, base_run(true, true, None));
+        assert_eq!(rs(&o1p, "omp"), (Fail, Some(Basis::Exit), None, Some(101)));
+        // A non-attributable run follows exit_decision's carry, like codex.
+        let o2 = omp(
+            true,
+            Some(2),
+            OutV::NoMarker,
+            base_run(false, false, Some(Why::Piped)),
+        );
+        assert_eq!(rs(&o2, "omp"), (Unknown, None, Some(Why::Piped), None));
+        // A reported 0 on an attributable run is a certain pass.
+        let o0 = omp(false, Some(0), OutV::NoMarker, base_run(true, true, None));
+        assert_eq!(rs(&o0, "omp"), (Pass, Some(Basis::Exit), None, Some(0)));
+        // No key: exactly the output-grammar verdicts of before.
+        let on = |is_error: bool, out: OutV| {
+            rs(&omp(is_error, None, out, base_run(true, true, None)), "omp")
+        };
+        assert_eq!(
+            on(false, OutV::Pass),
+            (Pass, Some(Basis::Output), None, None)
+        );
+        assert_eq!(
+            on(false, OutV::Fail),
+            (Fail, Some(Basis::Output), None, None)
+        );
+        assert_eq!(
+            on(false, OutV::NoMarker),
+            (Unknown, None, Some(Why::NoExitSignal), None)
+        );
+        // An error result with no code (timeout, abort) is not a Fail by exit.
+        assert_eq!(
+            on(true, OutV::NoMarker),
+            (Unknown, None, Some(Why::NoExitSignal), None)
+        );
+        assert_eq!(
+            on(true, OutV::Fail),
+            (Fail, Some(Basis::Output), None, None)
+        );
+        assert_eq!(
+            on(true, OutV::Pass),
+            (Pass, Some(Basis::Output), None, None)
+        );
 
         // gh-checks exit 8 = checks still pending.
         let mut gh = with_result(
@@ -2699,7 +2774,51 @@ mod tests {
         assert_eq!(HARNESS_EXIT_SIGNAL.len(), HARNESSES.len());
         assert_eq!(exit_signal("claude"), ExitSignal::Claude);
         assert_eq!(exit_signal("codex"), ExitSignal::Codex);
+        assert_eq!(exit_signal("omp"), ExitSignal::Reported);
         assert_eq!(exit_signal("something-new"), ExitSignal::None);
+    }
+
+    /// Run one `cargo test` Bash call whose result block carries the given
+    /// raw `harness_exit` JSON (or none) through the REAL fold and return the
+    /// `exit_reported` it read.
+    fn fold_reported(harness_exit: Option<&str>) -> Option<i32> {
+        let tu: Value = serde_json::from_str(
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"cargo test"}}]}}"#,
+        )
+        .unwrap();
+        let block = tu.pointer("/message/content/0").unwrap().clone();
+        let extra = harness_exit
+            .map(|h| format!(r#","harness_exit":{h}"#))
+            .unwrap_or_default();
+        let res: Value = serde_json::from_str(&format!(
+            r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"b1","is_error":true,"content":[{{"type":"text","text":"boom"}}]{extra}}}]}}}}"#
+        ))
+        .unwrap();
+        let mut t = Tracker::new();
+        t.on_tool_use(&tu, &block, 1);
+        t.on_user_event(&res);
+        let runs = t.finish();
+        runs.runs[0].result.as_ref().unwrap().exit_reported
+    }
+
+    #[test]
+    fn the_fold_reads_harness_exit_for_any_harness_in_range_only() {
+        // The reader is harness-blind: it accepts 0 and 255 ...
+        assert_eq!(fold_reported(Some("0")), Some(0));
+        assert_eq!(fold_reported(Some("1")), Some(1));
+        assert_eq!(fold_reported(Some("255")), Some(255));
+        // ... and refuses everything that is not an integer 0..=255.
+        for bad in ["256", "-1", "1.5", r#""2""#, "true", "null", "[1]"] {
+            assert_eq!(fold_reported(Some(bad)), None, "{bad}");
+        }
+        assert_eq!(fold_reported(None), None);
+        // A harness with no Reported tier ignores the value it read.
+        let mut r = with_result(base_run(true, true, None), true, None, None, OutV::NoMarker);
+        r.result.as_mut().unwrap().exit_reported = Some(0);
+        assert_eq!(
+            rs(&r, "something-new"),
+            (Outcome::Unknown, None, Some(Why::NoExitSignal), None)
+        );
     }
 
     #[test]

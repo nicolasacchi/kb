@@ -12,6 +12,19 @@ import { useMetrics } from "../../hooks/useMetrics";
 // doc_count / open_errors / last-index age / reconcile staleness,
 // and is `aria-label`'d so the next phase's "click to filter Pipeline
 // to this kb" interaction has a stable hook.
+// Storage-queue KPI tone. The err band must be tested first: a ratio above
+// 0.9 is also above 0.5, so the reverse order made err unreachable.
+export function storageQueueTone(
+  depth: number,
+  cap: number,
+): "ok" | "warn" | "err" | undefined {
+  if (!(cap > 0)) return undefined;
+  const ratio = depth / cap;
+  if (ratio > 0.9) return "err";
+  if (ratio > 0.5) return "warn";
+  return "ok";
+}
+
 export default function Overview() {
   const [stats, setStats] = useState<CrossStats | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -83,15 +96,7 @@ export default function Overview() {
         <Kpi
           label="storage queue"
           value={fleet ? `${fleet.depth} / ${fleet.cap}` : "—"}
-          tone={
-            fleet && fleet.cap > 0
-              ? fleet.depth / fleet.cap > 0.5
-                ? "warn"
-                : fleet.depth / fleet.cap > 0.9
-                  ? "err"
-                  : "ok"
-              : undefined
-          }
+          tone={fleet ? storageQueueTone(fleet.depth, fleet.cap) : undefined}
         />
       </div>
 
