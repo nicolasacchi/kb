@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import NavList from "./NavList";
+import NavList, { statusSummary } from "./NavList";
+import type { AggregatedStatus } from "../../api/sse";
 import {
   NAV_ITEMS,
   resolveNavItems,
@@ -22,19 +23,55 @@ vi.mock("../../hooks/useInbox", () => ({ useInbox: () => ({ totalOpen: 0 }) }));
 vi.mock("../../hooks/useAnchors", () => ({ useAnchors: () => ({ count: 0 }) }));
 vi.mock("../../hooks/useSlates", () => ({ useSlatesAttention: () => 0 }));
 
-afterEach(cleanup);
+// PH2SHELLA - the phone sheet's new rows read these caches; each is mocked here.
+const ph = vi.hoisted(() => ({
+  rows: [] as Array<Record<string, unknown>>,
+  user: "alice" as string | null,
+  desk: 0,
+  phase: "idle",
+  cycle: vi.fn(() => "light"),
+}));
+vi.mock("../../hooks/useArtifactHost", () => ({
+  useIdentity: () => (ph.user ? { user: ph.user } : null),
+}));
+vi.mock("../../hooks/useLiveSessions", () => ({
+  useLiveSessions: () => ({ rows: ph.rows, loading: false }),
+}));
+vi.mock("../../hooks/useDesk", () => ({
+  useDesk: () => ({ items: [], attention: ph.desk, loading: false, error: false }),
+}));
+vi.mock("../../hooks/useDaemonStatus", () => ({
+  useDaemonStatus: () => ({
+    phase: ph.phase,
+    inFlight: 0,
+    openErrors: 0,
+    openComments: 0,
+    authSuspect: false,
+    daemons: [],
+  }),
+}));
+vi.mock("../../api/prefs", () => ({
+  loadPrefs: () => ({ theme: "dark" }),
+  cycleTheme: () => ph.cycle(),
+}));
+
+afterEach(() => {
+  cleanup();
+  ph.rows = [];
+  vi.clearAllMocks();
+});
+
+const labels = () =>
+  Array.from(document.querySelectorAll(".kb-navlist__label")).map((e) => e.textContent);
 
 describe("NavList (mobile sheet)", () => {
-  it("lists the five doors then Inbox, Anchors, Settings and the theme toggle; lights the active door", () => {
+  it("lists the doors, Inbox, Anchors, Saved queries, Icon guide and the status row; lights the active door", () => {
     render(
       <MemoryRouter initialEntries={["/slates"]}>
         <NavList onNavigate={() => {}} />
       </MemoryRouter>,
     );
-    const labels = Array.from(
-      document.querySelectorAll(".kb-navlist__label"),
-    ).map((e) => e.textContent);
-    expect(labels).toEqual([
+    expect(labels()).toEqual([
       "Library",
       "Search",
       "Memory",
@@ -42,11 +79,124 @@ describe("NavList (mobile sheet)", () => {
       "Lists",
       "Inbox",
       "Anchors",
-      "Settings",
-      "Toggle theme",
+      "Saved queries",
+      "Icon guide",
+      "idle",
     ]);
     expect(screen.getByRole("link", { name: "Worklog" }).getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("link", { name: "Library" }).getAttribute("aria-current")).toBeNull();
+  });
+
+  it("has no Navigate label and Settings is a header icon, not a row", () => {
+    render(
+      <MemoryRouter>
+        <NavList onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByText("Navigate")).toBeNull();
+    expect(document.querySelector(".kb-navlist__sect")).toBeNull();
+    const settings = screen.getByRole("link", { name: "Settings" });
+    expect(settings.closest(".kb-navlist__head")).not.toBeNull();
+    expect(labels()).not.toContain("Settings");
+    expect(labels()).not.toContain("Toggle theme");
+  });
+
+  it("puts the Waiting row first, with its count, only when someone waits", () => {
+    ph.rows = [
+      { session_id: "a", state: "waiting", blocked: false },
+      { session_id: "b", state: "cold", blocked: false },
+    ];
+    render(
+      <MemoryRouter>
+        <NavList onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    expect(labels()[0]).toBe("Waiting on you");
+    const row = screen.getByTestId("navlist-waiting");
+    expect(row.textContent).toContain("2");
+    expect(row.getAttribute("href")).toBe("/sessions#kb-now-waiting");
+    expect(row.previousElementSibling?.getAttribute("data-testid")).toBe("navlist-identity");
+    ph.rows = [
+      { session_id: "c", state: "working", blocked: true },
+      { session_id: "d", state: "waiting", blocked: false },
+    ];
+    cleanup();
+    render(
+      <MemoryRouter>
+        <NavList onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("navlist-waiting").getAttribute("href")).toBe("/sessions#kb-now-blocked");
+    expect(screen.getByTestId("navlist-waiting-sub").textContent).toContain("1 waiting");
+    ph.rows = [];
+    cleanup();
+    render(
+      <MemoryRouter>
+        <NavList onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId("navlist-waiting")).toBeNull();
+  });
+
+  it("shows the identity as a caption, and the Desk row only with a count", () => {
+    render(
+      <MemoryRouter>
+        <NavList onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("navlist-identity").textContent).toBe("Signed in as alice");
+    expect(screen.queryByTestId("navlist-desk")).toBeNull();
+    ph.desk = 3;
+    cleanup();
+    render(
+      <MemoryRouter>
+        <NavList onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("navlist-desk").textContent).toContain("3");
+    ph.desk = 0;
+  });
+
+  it("the theme icon cycles the theme and does NOT close the sheet", () => {
+    const onNavigate = vi.fn();
+    render(
+      <MemoryRouter>
+        <NavList onNavigate={onNavigate} />
+      </MemoryRouter>,
+    );
+    const theme = screen.getByTestId("navlist-theme");
+    expect(theme.getAttribute("title")).toContain("theme: dark");
+    fireEvent.click(theme);
+    expect(ph.cycle).toHaveBeenCalledTimes(1);
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(screen.getByTestId("navlist-theme").getAttribute("title")).toContain("theme: light");
+  });
+
+  it("Saved queries, Icon guide and the status row open their panel instead of navigating", () => {
+    const onOpenPanel = vi.fn();
+    const onNavigate = vi.fn();
+    render(
+      <MemoryRouter>
+        <NavList onNavigate={onNavigate} onOpenPanel={onOpenPanel} warnings={["drift"]} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByTestId("navlist-saved"));
+    fireEvent.click(screen.getByTestId("navlist-guide"));
+    const status = screen.getByTestId("navlist-status");
+    expect(status.textContent).toContain("1 environment warning");
+    fireEvent.click(status);
+    expect(onOpenPanel.mock.calls.map((c) => c[0])).toEqual(["saved", "guide", "status"]);
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("statusSummary: warnings lead, then errors, in flight, comments, fleet, phase", () => {
+    const base: AggregatedStatus = { phase: "idle", inFlight: 0, openErrors: 0, openComments: 0, authSuspect: false, daemons: [] };
+    expect(statusSummary({ ...base }, [])).toBe("idle");
+    expect(statusSummary({ ...base, phase: "degraded" }, [])).toBe("degraded");
+    expect(statusSummary({ ...base, openComments: 2 }, [])).toBe("2 open comments");
+    expect(statusSummary({ ...base, inFlight: 4, openComments: 2 }, [])).toBe("4 in flight");
+    expect(statusSummary({ ...base, openErrors: 1, inFlight: 4 }, [])).toBe("1 open error");
+    expect(statusSummary({ ...base, openErrors: 1 }, ["a", "b"])).toBe("2 environment warnings");
   });
 
   it("shows a door badge at n>0, hides it at 0, and omits a hidden item", () => {

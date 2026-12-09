@@ -1,77 +1,141 @@
+import type { FunctionComponent, ReactNode, SVGProps } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { iconFor } from "@kb/ui/iconVerbs";
+import { AttentionMark } from "@kb/ui/AttentionMark";
+import { StateMark } from "@kb/ui/StateMark";
 import { useExplicitKb } from "../../hooks/useActiveKb";
-import { withKb } from "../../lib/navItems";
+import { useDaemonStatus } from "../../hooks/useDaemonStatus";
+import { useInbox } from "../../hooks/useInbox";
+import { useNavItems, useNavState } from "../../hooks/useNavState";
+import { tabBarItems, underPath, withKb, type TabId } from "../../lib/navItems";
 
-// kb2 redesign — mobile bottom tab bar. Five high-traffic destinations as
-// a thumb-reachable fixed bar; the full nav (all 8 views + settings +
-// filters) still lives in the hamburger drawer. "Search" is not a route —
-// it opens the command palette (full-screen on mobile). C2 — "Capture" is
-// likewise not a route: it dispatches the same kb:capture.open event as
-// the Header iconbtn and Cmdk command, opening the App-level CaptureSheet.
-// Mounted only on mobile and never on the detail route (see app.tsx); the
-// immersive CSS also hides it defensively.
+// PH2SHELLA - the phone tab bar: Library, Sessions, Terminals (Memory for a
+// caller who is not terminal-admitted, so there are always five), Inbox, More.
+// Search and Capture left the bar for the Spine (Header.tsx); More opens the
+// NavSheet, which homes every other destination. `tabBarItems` is the pure
+// chooser. Badges read caches that already exist (the nav state's blocked
+// terminals, the ["inbox"] query NavList reads), never a new fetch. The More
+// tab carries a mark ONLY for a degraded daemon or identity
+// warnings: attention is per destination, not one merged mark. Mounted only on
+// mobile and never on the detail route (see app.tsx).
 export default function BottomTabBar({
-  cmdkOpen,
-  onOpenCmdk,
+  onToggleDrawer,
+  moreOpen = false,
+  warnings = [],
 }: {
-  cmdkOpen: boolean;
-  onOpenCmdk: () => void;
+  onToggleDrawer: () => void;
+  moreOpen?: boolean;
+  /// Identity/environment-drift warnings (the same list the NavSheet status row shows).
+  warnings?: string[];
 }) {
   const loc = useLocation();
   const kb = useExplicitKb();
-  const onGallery = loc.pathname === "/" && !cmdkOpen;
-  const onMemory = loc.pathname === "/memory";
-  const onLists =
-    loc.pathname === "/lists" || loc.pathname.startsWith("/lists/");
+  const state = useNavState();
+  const navItems = useNavItems();
+  const { totalOpen } = useInbox();
+  const { phase } = useDaemonStatus();
+  const blocked = navItems.find((i) => i.id === "terminals")?.badge ?? 0;
+  const p = loc.pathname;
+  const degraded = phase === "degraded";
+  const moreMark = degraded || warnings.length > 0;
+
+  const tab = (
+    id: TabId,
+    props: {
+      to: string;
+      label: string;
+      Glyph: FunctionComponent<SVGProps<SVGSVGElement>>;
+      active: boolean;
+      aria?: string;
+      badge?: ReactNode;
+    },
+  ) => (
+    <Link
+      key={id}
+      to={props.to}
+      className={`kb-tabbar__tab ${props.active ? "is-active" : ""}`}
+      aria-label={props.aria ?? props.label}
+      aria-current={props.active ? "page" : undefined}
+      data-kb-tab={id}
+    >
+      <props.Glyph aria-hidden />
+      <span>{props.label}</span>
+      {props.badge}
+    </Link>
+  );
+
+  const ids = tabBarItems(state);
+  const InboxGlyph = Icon[iconFor("inbox")];
+  const MoreGlyph = Icon[iconFor("more")];
 
   return (
     <nav className="kb-tabbar" aria-label="primary">
-      <Link
-        to={withKb("/", kb)}
-        className={`kb-tabbar__tab ${onGallery ? "is-active" : ""}`}
-        aria-current={onGallery ? "page" : undefined}
-      >
-        <Icon.Grid />
-        <span>Library</span>
-      </Link>
-      <button
-        type="button"
-        className={`kb-tabbar__tab ${cmdkOpen ? "is-active" : ""}`}
-        onClick={onOpenCmdk}
-        aria-label="search"
-      >
-        <Icon.Search />
-        <span>Search</span>
-      </button>
-      <Link
-        to={withKb("/memory", kb)}
-        className={`kb-tabbar__tab ${onMemory ? "is-active" : ""}`}
-        aria-current={onMemory ? "page" : undefined}
-      >
-        <Icon.Brain />
-        <span>Memory</span>
-      </Link>
-      <Link
-        to={withKb("/lists", kb)}
-        className={`kb-tabbar__tab ${onLists ? "is-active" : ""}`}
-        aria-current={onLists ? "page" : undefined}
-      >
-        <Icon.Tasks />
-        <span>Lists</span>
-      </Link>
-      <button
-        type="button"
-        className="kb-tabbar__tab"
-        data-kb-act="capture"
-        aria-label="capture"
-        onClick={() =>
-          window.dispatchEvent(new CustomEvent("kb:capture.open"))
+      {ids.map((id) => {
+        switch (id) {
+          case "library":
+            return tab(id, { to: withKb("/", kb), label: "Library", Glyph: Icon.Grid, active: p === "/" });
+          case "worklog":
+            return tab(id, {
+              to: withKb("/sessions", kb),
+              label: "Sessions",
+              Glyph: Icon.Terminal,
+              active: underPath(p, "/sessions") || underPath(p, "/slates") || underPath(p, "/replay"),
+            });
+          case "terminals":
+            return tab(id, {
+              to: "/terminals",
+              label: "Terminals",
+              Glyph: Icon.TerminalHub,
+              active: underPath(p, "/terminals") || underPath(p, "/term"),
+              aria: blocked > 0 ? `Terminals, ${blocked} need attention` : "Terminals",
+              badge:
+                blocked > 0 ? (
+                  <span className="kb-tabbar__badge" data-testid="tabbar-badge-terminals" aria-hidden="true">
+                    {blocked}
+                  </span>
+                ) : null,
+            });
+          case "memory":
+            return tab(id, { to: withKb("/memory", kb), label: "Memory", Glyph: Icon.Brain, active: p === "/memory" });
+          case "inbox":
+            return tab(id, {
+              to: "/inbox",
+              label: "Inbox",
+              Glyph: InboxGlyph,
+              active: p === "/inbox",
+              aria: totalOpen > 0 ? `Inbox, ${totalOpen} open` : "Inbox",
+              badge:
+                totalOpen > 0 ? (
+                  <span className="kb-tabbar__badge kb-tabbar__badge--mark" data-testid="tabbar-badge-inbox" aria-hidden="true">
+                    <AttentionMark kind="asks" />
+                    <span>{totalOpen}</span>
+                  </span>
+                ) : null,
+            });
+          case "more":
+            return (
+              <button
+                key={id}
+                type="button"
+                className={`kb-tabbar__tab ${moreOpen ? "is-active" : ""}`}
+                aria-label={moreMark ? "More, needs attention" : "More"}
+                aria-expanded={moreOpen}
+                aria-controls="kb-navsheet"
+                data-kb-tab="more"
+                onClick={onToggleDrawer}
+              >
+                <MoreGlyph aria-hidden />
+                <span>More</span>
+                {moreMark && (
+                  <span className="kb-tabbar__badge kb-tabbar__badge--dot" data-testid="tabbar-more-mark" aria-hidden="true">
+                    <StateMark state="needs" />
+                  </span>
+                )}
+              </button>
+            );
         }
-      >
-        <Icon.Plus />
-        <span>Capture</span>
-      </button>
+      })}
     </nav>
   );
 }

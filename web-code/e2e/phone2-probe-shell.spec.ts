@@ -15,7 +15,7 @@ const SPINE: Record<string, Region> = {
   "topbar children": { sel: ".kbc-topbar > *", all: true },
   "spine menu": { sel: "[data-kb-spine-menu], .kbc-topbar .kb-spine__menu" },
   "repo pill": { sel: ".kbc-repopill" },
-  "ref chip": { sel: ".kbc-refchip, [data-kbc-refchip]" },
+  "ref chip": { sel: "[data-kbc-ref-chip], .kbc-topbar__ref" },
   search: { sel: ".kbc-topbar__search" },
   "icon buttons": { sel: ".kbc-topbar .kbc-iconbtn", all: true },
 };
@@ -88,14 +88,14 @@ test("shell: Omnibox with the keyboard", async ({ page }, info) => {
 // the search field and the menu, and does the bar scroll or clip?
 test("Q1: Spine at 360 with a 40-char repo name and a 30-char ref", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
-  await goto(`/r/${REPO_NAME}`)(page);
+  // The ref chip only renders on a reader FILE route that carries a ref.
+  await goto(`/r/${REPO_NAME}/lib.rs?ref=main`, "[data-kbc-ref-chip]")(page);
   const m = await page.evaluate(() => {
     const repo = document.querySelector<HTMLElement>(".kbc-repopill-name");
-    const ref = document.querySelector<HTMLElement>(".kbc-refchip, [data-kbc-refchip]");
+    const ref = document.querySelector<HTMLElement>("[data-kbc-ref-chip]");
     if (repo) repo.textContent = "r".repeat(40);
     if (ref) {
-      const label = ref.querySelector<HTMLElement>("span:last-child") ?? ref;
-      label.textContent = "b".repeat(30);
+      ref.textContent = "@" + "b".repeat(30);
     }
     const bar = document.querySelector<HTMLElement>(".kbc-topbar");
     const w = (sel: string) => {
@@ -107,7 +107,7 @@ test("Q1: Spine at 360 with a 40-char repo name and a 30-char ref", async ({ pag
     return {
       bar: bar ? { clientW: bar.clientWidth, scrollW: bar.scrollWidth } : null,
       repo: w(".kbc-repopill"),
-      ref: w(".kbc-refchip, [data-kbc-refchip]"),
+      ref: w("[data-kbc-ref-chip]"),
       search: w(".kbc-topbar__search"),
       menu: w("[data-kb-spine-menu], .kbc-topbar .kb-spine__menu"),
       page: document.documentElement.scrollWidth - window.innerWidth,
