@@ -15,4 +15,162 @@
   :root:root {
     --phone2-shell-overlays: 1;
   }
+
+  /* ---- Cmdk: a full-height, keyboard-safe page. `vh` first, `dvh` where supported (it follows the
+     soft keyboard). No footer is rendered on a phone (Cmdk.tsx), so the body fills to the bottom. */
+  :root:root .cmdk-backdrop {
+    padding: 0;
+    align-items: stretch;
+  }
+  :root:root .cmdk {
+    width: 100%;
+    max-width: none;
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  :root:root .cmdk__head {
+    gap: var(--pad-1);
+    padding: var(--pad-1) var(--pad-2);
+  }
+  :root:root .cmdk__input {
+    min-height: var(--touch-min);
+    min-width: 0;
+    font-size: var(--fs-input);
+  }
+  :root:root .cmdk__mode {
+    flex: none;
+    min-height: var(--touch-min);
+  }
+  :root:root .cmdk__ibtn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    min-width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  :root:root .cmdk__count {
+    padding: var(--pad-1) var(--pad-3);
+    border-bottom: 1px solid var(--rule);
+    font-size: var(--fs-xs);
+    color: var(--ink-mute);
+  }
+  :root:root .cmdk__count:empty {
+    display: none;
+  }
+
+  /* ---- One banner row: daemon-down and newer-version share one fixed 44 px slot under the Spine.
+     Only one is ever rendered (NewBuildNotice yields). The root attribute is set only while a phone
+     row shows; it pushes the body down by exactly one row. */
+  :root:root .kb-daemon-down,
+  :root:root .kb-newbuild[data-slot="app"] {
+    box-sizing: border-box;
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+    flex-wrap: nowrap;
+    padding-top: 0;
+    padding-bottom: 0;
+    overflow: hidden;
+  }
+  :root:root .kb-daemon-down a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+    flex: none;
+  }
+  :root:root .kb-newbuild__text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kb-newbuild__ibtn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  :root:root[data-kb-banner] .app > .body {
+    margin-top: var(--touch-min);
+  }
+  :root:root[data-kb-banner] .app > .body--full {
+    height: calc(100% - var(--touch-min));
+  }
+  :root:root[data-kb-banner] .app > .body--with-rail {
+    min-height: calc(100vh - var(--topbar-h) - var(--touch-min));
+  }
+
+  /* ---- Toasts: clear the tab bar, 44 px hits (the buttons themselves are 44, so a target sweep sees it). */
+  :root:root .kb-toasts {
+    left: var(--pad-2);
+    right: var(--pad-2);
+    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + var(--pad-2));
+    max-width: none;
+  }
+  :root:root .kb-toast {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+  :root:root .kb-toast__icon {
+    flex: none;
+  }
+  :root:root .kb-toast__x,
+  :root:root .kb-toast__action {
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-toast__action {
+    display: inline-flex;
+  }
+
+  /* ---- Confirm: a slim sheet. The buttons and the token field are touch sized; the field is 16 px
+     so the OS does not zoom on focus. */
+  :root:root .confirm-sheet {
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  :root:root .confirm-sheet .confirm__input {
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .confirm-sheet .confirm__cancel,
+  :root:root .confirm-sheet .confirm__go {
+    flex: 1;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+
+  /* ---- EmptyState: CSS only. */
+  :root:root .kb-empty--view {
+    min-height: 0;
+  }
+  :root:root .kb-empty__action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--touch-min);
+  }
 }

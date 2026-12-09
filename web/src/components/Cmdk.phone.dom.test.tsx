@@ -3,7 +3,7 @@
 // PH2SHELLB - the command palette: the desktop markup stays as it was, the phone gets a Back
 // button, a platform close request, no footer and a See-all icon in the head.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Cmdk from "./Cmdk";
 
@@ -74,5 +74,68 @@ describe("Cmdk desktop markup (unchanged)", () => {
     expect(foot.querySelector(".cmdk__counter")?.getAttribute("role")).toBe("status");
     expect(foot.querySelector(".cmdk__keys")).not.toBeNull();
     expect(container.querySelector(".cmdk__count")).toBeNull();
+  });
+});
+
+class FakeCloseWatcher {
+  static all: FakeCloseWatcher[] = [];
+  oncancel: ((e: Event) => void) | null = null;
+  onclose: ((e: Event) => void) | null = null;
+  constructor() {
+    FakeCloseWatcher.all.push(this);
+  }
+  requestClose() {
+    this.onclose?.(new Event("close"));
+  }
+  close() {}
+  destroy() {}
+}
+
+describe("Cmdk on a phone", () => {
+  beforeEach(() => {
+    stubMedia(true);
+    FakeCloseWatcher.all = [];
+    (window as unknown as { CloseWatcher: unknown }).CloseWatcher = FakeCloseWatcher;
+  });
+
+  it("leads the head with a Back button that closes, and drops the footer", () => {
+    const { container, onClose } = mount();
+    const head = container.querySelector(".cmdk__head")!;
+    const back = head.firstElementChild as HTMLButtonElement;
+    expect(back.getAttribute("data-testid")).toBe("cmdk-back");
+    expect(back.getAttribute("aria-label")).toBe("Back");
+    expect(container.querySelector(".cmdk__foot")).toBeNull();
+    expect(container.querySelector(".cmdk__seeall")).toBeNull();
+    fireEvent.click(back);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the input name, shortens the placeholder, and puts See-all in the head", () => {
+    const { container } = mount();
+    const input = container.querySelector(".cmdk__head input")!;
+    expect(input.getAttribute("aria-label")).toBe("search query");
+    expect(input.getAttribute("placeholder")).toBe("Search");
+    const seeAll = container.querySelector('[data-testid="cmdk-seeall"]')!;
+    expect(seeAll.getAttribute("aria-label")).toBe("See all in Search");
+    expect(container.querySelector(".cmdk__head")!.contains(seeAll)).toBe(true);
+  });
+
+  it("closes on the platform close request", () => {
+    const { onClose } = mount();
+    expect(FakeCloseWatcher.all).toHaveLength(1);
+    FakeCloseWatcher.all[0].requestClose();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("states the result count in a visible status line", () => {
+    search.state = { ...search.state, hits: [
+        { id: "a", title: "A", source_relative: "a.html" },
+        { id: "b", title: "B", source_relative: "b.html" },
+      ] as unknown[], ms: 12 };
+    const { container } = mount();
+    const count = container.querySelector(".cmdk__count")!;
+    expect(count.getAttribute("role")).toBe("status");
+    expect(count.getAttribute("aria-live")).toBe("polite");
+    expect(count.textContent).toBe("2 results · 12ms");
   });
 });

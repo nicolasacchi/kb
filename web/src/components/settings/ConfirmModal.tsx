@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { useIsMobile } from "../../hooks/useIsMobile";
 
 // Type-the-name confirmation modal for destructive admin actions.
 // Mirrors GitHub's repo-deletion pattern: the user must type a specific
@@ -28,6 +30,11 @@ export default function ConfirmModal({
 }) {
   const ref = useRef<HTMLDialogElement | null>(null);
   const [typed, setTyped] = useState("");
+  // PH2SHELLB: on a phone the same prompt is a slim bottom sheet (the LaunchDialog precedent); the
+  // desktop <dialog> below is unchanged. Hooks run in the same order on both paths.
+  const phone = useIsMobile();
+  const [detent, setDetent] = useState<Detent>("peek");
+  const tokenRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const trigger = document.activeElement as HTMLElement | null;
@@ -49,12 +56,8 @@ export default function ConfirmModal({
 
   const matches = expectedToken === undefined ? true : typed === expectedToken;
 
-  return (
-    <dialog
-      ref={ref}
-      className={`confirm ${danger ? "confirm--danger" : ""}`}
-      aria-labelledby="confirm-title"
-    >
+  const parts = (
+    <>
       <h2 id="confirm-title" className="confirm__title">
         {title}
       </h2>
@@ -65,6 +68,7 @@ export default function ConfirmModal({
             Type <code>{expectedToken}</code> to confirm:
           </span>
           <input
+            ref={tokenRef}
             type="text"
             autoFocus
             value={typed}
@@ -91,6 +95,40 @@ export default function ConfirmModal({
           {busy ? "Working…" : confirmLabel}
         </button>
       </div>
+    </>
+  );
+
+  if (phone) {
+    return (
+      <Sheet
+        open
+        slim
+        titleHidden
+        peek="fit"
+        full="fit"
+        detent={detent}
+        // A confirm has one height: only "closed" (a drag down, Esc, Back) dismisses.
+        onDetentChange={(d) => {
+          if (d === "closed") onClose();
+          else setDetent("peek");
+        }}
+        onClose={onClose}
+        title={title}
+        id="kb-confirm-sheet"
+        initialFocus={expectedToken !== undefined ? tokenRef : "panel"}
+      >
+        <div className={`confirm-sheet ${danger ? "confirm-sheet--danger" : ""}`}>{parts}</div>
+      </Sheet>
+    );
+  }
+
+  return (
+    <dialog
+      ref={ref}
+      className={`confirm ${danger ? "confirm--danger" : ""}`}
+      aria-labelledby="confirm-title"
+    >
+      {parts}
     </dialog>
   );
 }
