@@ -11,7 +11,10 @@
 // (`lib/memento.ts`) over the `["versions", kb, id]` timeline the rail
 // already holds; no extra fetch.
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { Icon } from "@kb/ui/icons";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { useIsMobile } from "../../hooks/useIsMobile";
 import { useVersions } from "../../hooks/useVersions";
 import { resolveMemento, type Memento } from "../../lib/memento";
 import { asOfCaption, fmtLocalTs } from "../../lib/asOf";
@@ -31,6 +34,57 @@ export function AsOfBarView({
   onToday: () => void;
 }) {
   const miss = memento !== null && memento.version === null;
+  // PH2-BAR - phone: one 44 px row (caption + chevron) opening a slim sheet
+  // that holds the two exits.
+  const isMobile = useIsMobile();
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const caption = memento
+    ? asOfCaption(memento, fmtLocalTs)
+    : loading
+      ? "opening an earlier version…"
+      : "this artifact has no recorded versions";
+  if (isMobile) {
+    const rows: MoreRow[] = [];
+    if (split && onSplit)
+      rows.push({
+        label: split === "open" ? "then | now" : "close split",
+        icon: <Icon.Table aria-hidden="true" />,
+        testId: "asof-split",
+        onSelect: onSplit,
+      });
+    rows.push({
+      label: "back to today",
+      icon: <Icon.ArrowLeft aria-hidden="true" />,
+      testId: "asof-today",
+      onSelect: onToday,
+    });
+    return (
+      <div
+        className={`asof-bar asof-bar--phone${miss ? " asof-bar--miss" : ""}`}
+        role="status"
+        data-testid="asof-bar"
+      >
+        <button
+          type="button"
+          className="asof-bar__row"
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          onClick={() => setSheetOpen(true)}
+        >
+          <span className="asof-bar__msg" data-testid="asof-caption">
+            {caption}
+          </span>
+          <Icon.Chevron aria-hidden="true" />
+        </button>
+        <MoreSheet
+          open={sheetOpen}
+          onClose={() => setSheetOpen(false)}
+          title="earlier version"
+          rows={rows}
+        />
+      </div>
+    );
+  }
   return (
     <div
       className={`asof-bar${miss ? " asof-bar--miss" : ""}`}
@@ -38,11 +92,7 @@ export function AsOfBarView({
       data-testid="asof-bar"
     >
       <span className="asof-bar__msg" data-testid="asof-caption">
-        {memento
-          ? asOfCaption(memento, fmtLocalTs)
-          : loading
-            ? "opening an earlier version…"
-            : "this artifact has no recorded versions"}
+        {caption}
       </span>
       <span className="asof-bar__acts">
         {split && onSplit && (
