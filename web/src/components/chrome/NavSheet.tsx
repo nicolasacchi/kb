@@ -5,7 +5,8 @@ import { Sheet, type Detent } from "@kb/ui/Sheet";
 // `@kb/ui/Sheet` (scrim, drag handle, Esc, focus trap and body-scroll lock come
 // from it). app.tsx mounts it as a sibling of the Spine wrapper, never inside
 // it, so the fixed scrim is not trapped in the bar's stacking context. Every
-// open starts at the peek detent. `MobileDrawer` stays for the bottom-side
+// open starts at the peek detent. PH2SHELLA: slim handle and a hidden title (the
+// dialog keeps the name "kb"; NavList draws its own one-row header). `MobileDrawer` stays for the bottom-side
 // sheets that still use it (view options, search filters).
 export default function NavSheet({
   open,
@@ -27,6 +28,8 @@ export default function NavSheet({
       onDetentChange={setDetent}
       onClose={onClose}
       title="kb"
+      titleHidden
+      slim
       id="kb-navsheet"
       peek="70vh"
       full="92vh"

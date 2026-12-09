@@ -45,7 +45,7 @@ test.describe("mobile library landing (OL L6)", () => {
       page.locator(".kb-fp__tool"),
       page.locator("[data-kb-spine-menu]"),
       page.locator(".kb-head .kb-ws"),
-      page.locator(".kb-head .kb-search-mini"),
+      page.locator('.kb-head [data-testid="spine-search"]'),
     ];
     let seen = 0;
     for (const loc of targets) {
