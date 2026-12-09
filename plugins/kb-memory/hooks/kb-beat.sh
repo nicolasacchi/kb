@@ -225,10 +225,25 @@ esac
 cwd="$(jq_field '.cwd // empty' "$input")"
 model="$(jq_field '.model // empty' "$input")"
 
-# last_line — Claude Stop ONLY, verbatim .last_assistant_message, capped
-# at 240 chars, opt-out via KB_BEAT_CONTENT=0.
+# The shared lib is sourced fail-open (and BEFORE the last_line block, which
+# needs hook_last_line_harness): without it the helpers below are undefined and
+# each caller falls back to its literal harness test.
+_beat_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || _beat_dir=""
+if [ -n "$_beat_dir" ] && [ -r "$_beat_dir/kb-hook-lib.sh" ]; then
+  . "$_beat_dir/kb-hook-lib.sh" 2>/dev/null || true
+fi
+
+# last_line — Claude Stop and omp session_stop (hook_last_line_harness):
+# .last_assistant_message, capped at 240 chars, opt-out via KB_BEAT_CONTENT=0.
+# omp's extension sends a STRING built from the text blocks only.
+_beat_last_line_ok=0
+if command -v hook_last_line_harness >/dev/null 2>&1; then
+  hook_last_line_harness "$harness" && _beat_last_line_ok=1
+elif [ "$harness" = "claude" ]; then
+  _beat_last_line_ok=1
+fi
 last_line=""
-if [ "$harness" = "claude" ] && [ "$event" = "turn_end" ] \
+if [ "$_beat_last_line_ok" -eq 1 ] && [ "$event" = "turn_end" ] \
    && [ "${KB_BEAT_CONTENT:-}" != "0" ]; then
   last_line="$(jq_field '.last_assistant_message // empty' "$input")"
   last_line="${last_line:0:240}"
@@ -268,10 +283,6 @@ fi
 # sourced fail-open: without it the marker logic is skipped silently and the
 # daemon flag still sets (it just clears at the next prompt / turn end).
 beat_marker=""
-_beat_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || _beat_dir=""
-if [ -n "$_beat_dir" ] && [ -r "$_beat_dir/kb-hook-lib.sh" ]; then
-  . "$_beat_dir/kb-hook-lib.sh" 2>/dev/null || true
-fi
 # A session start or end forgets the status floor/dedupe marker (any harness),
 # so a restarted or resumed session with the same id resends its first status
 # instead of being held by the previous run's marker. Best effort, fail open.
@@ -328,11 +339,19 @@ if [ "$event" = "blocked" ]; then
   # OL PRES4: codex PermissionRequest names the tool
   # (`tool_name`; grok's Notification carries none) and no message; the tool is
   # the reason's subject. Only a plain tool-name token is forwarded.
-  if [ "$harness" = "codex" ]; then
+  _beat_tool_field=0
+  if command -v hook_blocked_tool_field >/dev/null 2>&1; then
+    hook_blocked_tool_field "$harness" && _beat_tool_field=1
+  elif [ "$harness" = "codex" ]; then
+    _beat_tool_field=1
+  fi
+  if [ "$_beat_tool_field" -eq 1 ]; then
     ptool="$(jq_field '(.tool_name // .toolName // empty) | if type == "string" then . else empty end' "$input")"
     if [[ "$ptool" =~ ^[A-Za-z0-9_.:-]{1,128}$ ]]; then
       blocked_tool="$ptool"
-      detail_reason="permission request: $ptool"
+      # codex only: its reason is rebuilt from the token; omp keeps its own
+      # `tool: reason` text.
+      [ "$harness" != "codex" ] || detail_reason="permission request: $ptool"
     fi
   fi
   if [ "$harness" = "grok" ]; then

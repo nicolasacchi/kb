@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CATALOGUE } from "./defaults";
+import { KEY_NAMES } from "../phone/keys";
 import { PROVENANCE_SOURCES, validateCatalogue, validDate } from "./schema";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -101,5 +102,78 @@ describe("shipped defaults", () => {
       const g = cat.groups.find((x) => x.id === "replies");
       expect(g?.items.map((i) => i.text)).toEqual(["yes, proceed", "continue", "run the tests", "commit and push"]);
     }
+  });
+});
+
+// OMPCMD: omp gets the same keys and built-ins as claude, labelled for omp.
+describe("omp palette parity", () => {
+  const ompGroup = (id: string) => DEFAULT_CATALOGUE.harnesses.omp.groups.find((g) => g.id === id);
+  const ompItems = () => DEFAULT_CATALOGUE.harnesses.omp.groups.flatMap((g) => g.items);
+
+  it("omp keys group sits between slash and replies with claude's ids", () => {
+    const ids = DEFAULT_CATALOGUE.harnesses.omp.groups.map((g) => g.id);
+    expect(ids.indexOf("keys")).toBe(ids.indexOf("slash") + 1);
+    expect(ids.indexOf("replies")).toBe(ids.indexOf("keys") + 1);
+    const keys = ompGroup("keys")?.items ?? [];
+    expect(keys.map((i) => [i.id, i.keys])).toEqual([
+      ["esc", ["Esc"]],
+      ["esc-esc", ["Esc", "Esc"]],
+      ["cycle-mode", ["S-Tab"]],
+      ["interrupt", ["C-c"]],
+    ]);
+    expect(keys.map((i) => i.label)).toEqual([
+      "Interrupt",
+      "Esc Esc (empty editor)",
+      "Cycle thinking level",
+      "Clear draft (twice exits)",
+    ]);
+    expect(keys[1].description).toContain("double-escape");
+    expect(keys[3].description).not.toContain("without saving");
+  });
+
+  it("omp slash group is exactly the 15 built-ins in order", () => {
+    expect(ompGroup("slash")?.items.map((i) => i.id)).toEqual([
+      "compact", "shake", "tree", "model", "resume", "session", "context", "usage",
+      "plan", "todo", "jobs", "hub", "retry", "new", "exit",
+    ]);
+  });
+
+  it("no omp chord uses C-d and every key is in KeyName", () => {
+    for (const i of ompItems()) {
+      for (const k of i.keys ?? []) {
+        expect(k, i.id).not.toBe("C-d");
+        expect(KEY_NAMES as readonly string[], i.id).toContain(k);
+      }
+    }
+  });
+
+  it("the new omp items are unverified paste commands with no verified key", () => {
+    const old = ["compact", "shake", "tree"];
+    const fresh = [
+      ...(ompGroup("slash")?.items ?? []).filter((i) => !old.includes(i.id)),
+      ...(ompGroup("keys")?.items ?? []),
+    ];
+    expect(fresh).toHaveLength(16);
+    for (const i of fresh) {
+      expect(i.unverified, i.id).toBe(true);
+      expect(i.verified, i.id).toBeUndefined();
+      if (i.kind === "command") expect(i.mode, i.id).toBe("paste");
+    }
+  });
+
+  it("new and exit say what they do to the session", () => {
+    const slash = ompGroup("slash")?.items ?? [];
+    expect(slash.find((i) => i.id === "new")?.description).toBe("Starts a new session; the current one is left.");
+    expect(slash.find((i) => i.id === "exit")?.description).toBe("Exits omp.");
+  });
+
+  it("claude's key ids and labels are unchanged", () => {
+    const keys = DEFAULT_CATALOGUE.harnesses.claude.groups.find((g) => g.id === "keys")?.items ?? [];
+    expect(keys.map((i) => [i.id, i.label])).toEqual([
+      ["esc", "Esc"],
+      ["esc-esc", "Esc Esc"],
+      ["cycle-mode", "Cycle mode"],
+      ["interrupt", "Ctrl-C"],
+    ]);
   });
 });

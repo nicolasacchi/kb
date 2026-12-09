@@ -63,7 +63,7 @@ printf 'CALL kb-capture-omp.sh\n' >>"$KB_CAPTURE_CALLS"
 exit 0
 STUB
 chmod +x "$TMPROOT/hooks/kb-capture-omp.sh"
-for h in kb-beat.sh kb-beat-throttle.sh; do
+for h in kb-beat.sh kb-beat-throttle.sh kb-beat-pretool.sh; do
   cat >"$TMPROOT/hooks/$h" <<'STUB'
 #!/usr/bin/env bash
 # one atomic append: two stubs run concurrently and piecewise writes interleave
@@ -662,6 +662,124 @@ test("status inside the floor spawns no git; past it exactly one (SRVMIN)", asyn
   } finally {
     delete process.env.KB_STATUS_MIN_INTERVAL_SECS;
   }
+});
+
+// ---- OMP-HOOK-A: tool-start beat, final-answer line, blocked tool name -------
+
+test("tool_call also runs the pretool beat with exactly four keys, never tool_input", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  await h.get("tool_call")({ type: "tool_call", toolName: "bash", input: { path: "src/secret-path.rs", command: "SECRET-CMD" } }, mainCtx);
+  const lines = (await calls()).filter((l) => l.includes("kb-beat-pretool.sh omp"));
+  expect(lines.length).toBe(1);
+  const p = payload(lines[0]);
+  expect(Object.keys(p).sort()).toEqual(["cwd", "model", "session_id", "tool_name"]);
+  expect(p.tool_name).toBe("bash");
+  expect(p.session_id).toBe("omp-main-1");
+  expect(lines[0]).not.toContain("SECRET");
+  expect(lines[0]).not.toContain("secret-path");
+});
+
+test("the pretool beat is not sent for a subagent or an empty tool name", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  await h.get("tool_call")({ type: "tool_call", toolName: "bash", input: {} }, subCtx);
+  await h.get("tool_call")({ type: "tool_call", toolName: "", input: {} }, mainCtx);
+  await h.get("tool_call")({ type: "tool_call", input: {} }, mainCtx);
+  expect((await calls()).filter((l) => l.includes("kb-beat-pretool.sh")).length).toBe(0);
+});
+
+const AGENT_MSG: any = {
+  role: "assistant",
+  content: [
+    { type: "thinking", thinking: "THINK-MARK private reasoning" },
+    { type: "text", text: "A".repeat(150) },
+    { type: "toolCall", id: "t1", name: "bash", arguments: { command: "TOOL-MARK" } },
+    { type: "text", text: "B".repeat(150) },
+  ],
+};
+
+async function turnEndPayload(sid: string, evt: any): Promise<any> {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  const c: any = {
+    cwd: process.env.KB_TEST_CWD!,
+    hasUI: false,
+    agent: { kind: "main", id: "m", name: "main", depth: 0 },
+    sessionManager: { getSessionId: () => sid, getCwd: () => process.env.KB_TEST_CWD!, getSessionFile: () => "" },
+  };
+  await h.get("session_stop")({ session_file: "", ...evt }, c);
+  const l = (await calls()).filter((x) => x.includes("kb-beat.sh omp turn_end"));
+  expect(l.length).toBe(1);
+  return payload(l[0]);
+}
+
+test("session_stop sends the first 240 chars of the TEXT blocks only", async () => {
+  const p = await turnEndPayload("omp-ans-1", { last_assistant_message: AGENT_MSG });
+  expect(typeof p.last_assistant_message).toBe("string");
+  expect(p.last_assistant_message.length).toBe(240);
+  expect(p.last_assistant_message.startsWith("A".repeat(150))).toBe(true);
+  expect(p.last_assistant_message).not.toContain("THINK-MARK");
+  expect(p.last_assistant_message).not.toContain("TOOL-MARK");
+});
+
+test("a bare-string last_assistant_message is accepted", async () => {
+  const p = await turnEndPayload("omp-ans-2", { last_assistant_message: "  plain answer  " });
+  expect(p.last_assistant_message).toBe("plain answer");
+});
+
+test("a thinking-only message and a missing message send no key", async () => {
+  const p = await turnEndPayload("omp-ans-3", { last_assistant_message: { role: "assistant", content: [{ type: "thinking", thinking: "THINK-MARK" }] } });
+  expect("last_assistant_message" in p).toBe(false);
+  const q = await turnEndPayload("omp-ans-4", {});
+  expect("last_assistant_message" in q).toBe(false);
+});
+
+test("KB_BEAT_CONTENT=0 sends no answer key", async () => {
+  process.env.KB_BEAT_CONTENT = "0";
+  try {
+    const p = await turnEndPayload("omp-ans-5", { last_assistant_message: AGENT_MSG });
+    expect("last_assistant_message" in p).toBe(false);
+  } finally {
+    delete process.env.KB_BEAT_CONTENT;
+  }
+});
+
+test("assistantText edge cases", () => {
+  expect(M.assistantText("  hi ")).toBe("hi");
+  expect(M.assistantText({ content: "  hi " })).toBe("hi");
+  expect(M.assistantText(null)).toBe("");
+  expect(M.assistantText(undefined)).toBe("");
+  expect(M.assistantText(42)).toBe("");
+  expect(M.assistantText({ content: 7 })).toBe("");
+  expect(M.assistantText({ content: { type: "text", text: "x" } })).toBe("");
+  expect(M.assistantText({ content: [{ type: "text", text: 5 }, null, "x", { type: "image", text: "no" }] })).toBe("");
+  expect(M.assistantText({ content: [{ type: "text", text: "a" }, { type: "thinking", text: "no" }, { type: "text", text: "b" }] })).toBe("a\nb");
+});
+
+test("tool_approval_requested sends tool_name and a message capped at 120", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  await h.get("tool_approval_requested")({ type: "tool_approval_requested", toolName: "bash", reason: "R".repeat(150) }, mainCtx);
+  const l = (await calls()).filter((x) => x.includes("kb-beat.sh omp blocked"));
+  expect(l.length).toBe(1);
+  const p = payload(l[0]);
+  expect(p.tool_name).toBe("bash");
+  expect(p.message.length).toBe(120);
+  expect(p.message.startsWith("bash: RRR")).toBe(true);
+});
+
+test("approval handlers beat nothing for a subagent", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  await h.get("tool_approval_requested")({ type: "tool_approval_requested", toolName: "bash", reason: "x" }, subCtx);
+  await h.get("tool_approval_resolved")({ type: "tool_approval_resolved", toolName: "bash", approved: true }, subCtx);
+  expect((await calls()).filter((l) => l.includes("kb-beat.sh omp blocked") || l.includes("kb-beat.sh omp unblocked")).length).toBe(0);
 });
 
 TS
