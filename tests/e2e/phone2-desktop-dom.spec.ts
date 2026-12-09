@@ -1,0 +1,203 @@
+import { test, expect, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { BASE } from "./helpers";
+import { ARTIFACT } from "./fixtures/phone2-fixtures";
+
+// PHUI2 unit 0b - the desktop-DOM snapshot (kb SPA). A phone change must not move one desktop element;
+// a deliberate desktop redesign must say which routes it moved. Each test loads ONE route at 1280x800
+// (fine pointer, no touch), reduces the page to its STRUCTURE, and compares a hash with the committed
+// file `__snapshots__/phone2-desktop-dom/<slug>.sha256` (one line: sha256 hex, two spaces, the normalised
+// byte length). One file per route, so two units rarely touch the same one.
+//
+// WHAT IS HASHED. Element names, `class`, `role`, `id` (React useId values `:r..:` and `_r_.._` removed), the NAMES of
+// `aria-*` and `data-*` attributes, and the VALUES of `data-testid` and `data-kb-act` (the stable hooks).
+// Dropped: text nodes, `style`, `src`/`href`/`srcset`, every other attribute value, scripts, styles,
+// links, meta, templates, svg and canvas contents, and anything inside an iframe (its body is never read).
+// A run of identical sibling subtrees collapses to one (a list of 12 cards and a list of 40 hash alike),
+// so the hash does not depend on how much data earlier specs left in the corpus.
+// Also dropped: the reading-progress bar, read-by line and folder reading chip of the inspector (they follow what
+// earlier specs opened), the token `is-stop`, the contents of `.history__list`, `.activity-calendar__cells` and `.cfg__form` (data lists in the
+// history and config views, whose rows and order follow the corpus and config earlier specs left), the event rows of Settings > Live (`tr` with a `.live__time` cell). And, because they follow scroll or reading state, not the page's structure: the class tokens
+// `is-on` and `kb-toc-spy__item--skim`. Browser storage is cleared before every load, and the read waits
+// until two reads 400 ms apart agree. Every run prints the normalised markup as `PHUI2-DOM-NORM-LINE`
+// lines, so two runs can be diffed from their logs to see WHY a hash moved.
+// Each route loads twice in one test and the two hashes must agree before the compare, which catches a
+// nondeterministic render. A mismatch fails and attaches the normalised markup (`<slug>.normalised.txt`).
+//
+// HOW TO REFRESH ONE ROUTE (a desktop unit that changed it on purpose, in one small commit):
+//   1. Dispatch the ci.yml workflow on your branch with update_snapshots=true (it runs this spec with
+//      --update-snapshots=all, which is the ONLY mode that writes these files; a normal run, and
+//      Playwright's default "missing" mode, only compares and fails on a missing file).
+//   2. Download the `e2e-snapshots` artifact (it holds the whole `tests/e2e/__snapshots__` tree).
+//   3. Copy ONLY the `phone2-desktop-dom/<slug>.sha256` files of the routes your unit legitimately
+//      changed. Do not copy PNGs or other routes' hashes; an unchanged file is byte-identical anyway.
+//   4. Commit by path as `test: refresh desktop-dom snapshot (<UNIT>)` and put the reason per route in
+//      the PR body. After a `git merge --signoff` conflict in one of these files, re-run steps 1-3,
+//      never hand-edit a hash.
+// A new route is a new test title plus its new `.sha256` file, added the same way.
+
+test.use({ viewport: { width: 1280, height: 800 } });
+
+// Every load starts from empty browser storage: the SPA remembers the last kb (and other view state), so
+// without this the second load of an unscoped route renders a different scope pill than the first.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+    } catch {
+      /* storage unavailable */
+    }
+  });
+});
+
+const DIR = join(__dirname, "__snapshots__", "phone2-desktop-dom");
+
+type Route = { slug: string; path: string; ready: string; act?: (page: Page) => Promise<void> };
+
+const SETTINGS_TABS = ["overview", "live", "slo", "errors", "quarantine", "excluded", "shares", "config", "users", "admin", "pipeline", "traffic", "preferences", "census"];
+
+const ROUTES: Route[] = [
+  { slug: "home-grid", path: "/?kb=canon", ready: ".kb-card" },
+  { slug: "home-list", path: "/?kb=canon&view=list", ready: ".list-row" },
+  { slug: "home-press", path: "/?kb=canon&view=press", ready: ".kb-head" },
+  { slug: "home-projects", path: "/?kb=canon&view=projects", ready: ".kb-head" },
+  { slug: "search", path: "/search?kb=canon&caps=code", ready: ".kb-search-card" },
+  { slug: "reader", path: ARTIFACT, ready: ".kb-ctxbar" },
+  {
+    slug: "reader-comments",
+    path: ARTIFACT,
+    ready: ".kb-ctxbar",
+    act: async (p) => {
+      await p.locator('[data-kb-act="dock-comments"]').click();
+      await p.locator(".comments-panel").waitFor({ state: "visible" });
+    },
+  },
+  {
+    slug: "reader-versions",
+    path: ARTIFACT,
+    ready: ".kb-ctxbar",
+    act: async (p) => {
+      await p.locator('[data-kb-act="dock-versions"]').click();
+      await p.locator(".versions-panel").waitFor({ state: "visible" });
+    },
+  },
+  { slug: "sessions", path: "/sessions", ready: '[data-testid="sessions-view"]' },
+  { slug: "slates", path: "/slates", ready: ".slates-view" },
+  { slug: "notes", path: "/notes", ready: '[data-testid="notes-view"]' },
+  { slug: "lists", path: "/lists", ready: '[data-testid="lists-view"]' },
+  { slug: "inbox", path: "/inbox", ready: ".inbox-view" },
+  { slug: "memory", path: "/memory", ready: '[data-testid="memory-view"]' },
+  { slug: "ambient", path: "/ambient", ready: '[data-testid="ambient-view"]' },
+  { slug: "anchors", path: "/anchors", ready: ".kb-head" },
+  { slug: "terminals", path: "/terminals", ready: ".kb-head" },
+  { slug: "atlas", path: "/?kb=canon&view=atlas", ready: ".atlas__canvas" },
+  { slug: "history", path: "/?kb=canon&view=history", ready: ".kb-head" },
+  { slug: "canvas", path: "/?kb=canon&view=canvas", ready: ".kb-head" },
+  {
+    slug: "cmdk",
+    path: "/?kb=canon",
+    ready: ".kb-head",
+    act: async (p) => {
+      await p.getByRole("button", { name: /open search/i }).first().click();
+      await p.getByRole("dialog", { name: "search" }).waitFor({ state: "visible" });
+    },
+  },
+  {
+    slug: "capture-sheet",
+    path: "/?kb=canon",
+    ready: ".kb-head",
+    act: async (p) => {
+      await p.locator('.kb-head [data-kb-act="capture"]').click();
+      await p.getByRole("dialog", { name: "capture files" }).waitFor({ state: "visible" });
+    },
+  },
+  ...SETTINGS_TABS.map((id) => ({ slug: `settings-${id}`, path: `/settings?tab=${id}#${id}`, ready: '[role="tabpanel"]' })),
+];
+
+/** The structure-only serialisation described above. Runs in the page. */
+async function normalised(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const SKIP = new Set(["script", "style", "link", "meta", "noscript", "template", "title", "head"]);
+    const OPAQUE = new Set(["svg", "canvas", "iframe", "math"]);
+    const KEEP_VALUE = new Set(["class", "role", "id", "data-testid", "data-kb-act"]);
+    const clean = (name: string, v: string): string =>
+      name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.split(/\s+/).filter((t) => t && t !== "is-on" && t !== "is-stop" && !/^kb-toc-spy__item--(skim|unseen|seen)$/.test(t)).join(" ") : v;
+    // The Live tab's event rows follow whatever the daemon logged lately: leave them out.
+    // Data lists whose rows and order follow what earlier specs left behind: kept as an empty element.
+    const VOLATILE = [".history__list", ".activity-calendar__cells", ".cfg__form"];
+    const skipEl = (e: Element) => SKIP.has(e.tagName.toLowerCase()) || (e.tagName === "TR" && e.querySelector(":scope > .live__time") !== null) ||
+      e.matches(".kb-pinsp__progress, [class*=\"kb-pinsp__readby\"], .kb-pinsp__folder-chip");
+    const walk = (el: Element): string => {
+      const tag = el.tagName.toLowerCase();
+      const attrs: string[] = [];
+      for (const a of [...el.attributes].sort((x, y) => (x.name < y.name ? -1 : 1))) {
+        if (KEEP_VALUE.has(a.name)) attrs.push(`${a.name}="${clean(a.name, a.value)}"`);
+        else if (a.name.startsWith("aria-") || a.name.startsWith("data-")) attrs.push(a.name);
+      }
+      const open = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}>`;
+      if (OPAQUE.has(tag) || VOLATILE.some((q) => el.matches(q))) return `${open}</${tag}>`;
+      const kids: string[] = [];
+      for (const c of el.children) {
+        if (skipEl(c)) continue;
+        const s = walk(c);
+        if (kids.length === 0 || kids[kids.length - 1] !== s) kids.push(s);
+      }
+      return `${open}${kids.join("")}</${tag}>`;
+    };
+    return walk(document.body);
+  });
+}
+
+async function load(page: Page, r: Route): Promise<string> {
+  await page.goto(`${BASE}${r.path}`);
+  await page.locator(r.ready).first().waitFor({ state: "visible", timeout: 20_000 });
+  if (r.act) await r.act(page);
+  await page.waitForTimeout(1200);
+  // Settle: late async decorations (gutters, highlight spans, counts) must not leak into the hash, so
+  // wait until two reads 400 ms apart agree (bounded; a render that never settles fails the two-load check).
+  let prev = await normalised(page);
+  for (let i = 0; i < 12; i++) {
+    await page.waitForTimeout(400);
+    const cur = await normalised(page);
+    if (cur === prev) return cur;
+    prev = cur;
+  }
+  return prev;
+}
+
+for (const r of ROUTES) {
+  test(`dom ${r.slug}`, async ({ page }, info) => {
+    const a = await load(page, r);
+    const b = await load(page, r);
+    const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+    if (a !== b) await info.attach(`${r.slug}.first.txt`, { body: a, contentType: "text/plain" });
+    if (a !== b) await info.attach(`${r.slug}.second.txt`, { body: b, contentType: "text/plain" });
+    if (a !== b) {
+      // Say WHERE the two loads differ, in the log: the first differing tag and a little context.
+      const ta = a.split(/(?=<)/);
+      const tb = b.split(/(?=<)/);
+      let i = 0;
+      while (i < ta.length && ta[i] === tb[i]) i++;
+      console.log(`PHUI2-DOM-DIFF ${r.slug} at tag ${i}: first=${JSON.stringify(ta.slice(Math.max(0, i - 2), i + 3).join("")).slice(0, 400)} second=${JSON.stringify(tb.slice(Math.max(0, i - 2), i + 3).join("")).slice(0, 400)}`);
+    }
+    expect(sha(a), `${r.slug}: two loads of the same route disagree (a nondeterministic render)`).toBe(sha(b));
+
+    const line = `${sha(a)}  ${Buffer.byteLength(a)}\n`;
+    // The full normalised markup, once per route, so a later run's log can be diffed against this one.
+    console.log(`PHUI2-DOM-NORM ${r.slug} ${a.replace(/></g, ">\n<")}`.replace(/\n/g, "\nPHUI2-DOM-NORM-LINE "));
+    const file = join(DIR, `${r.slug}.sha256`);
+    if (info.config.updateSnapshots === "all") {
+      mkdirSync(DIR, { recursive: true });
+      // Rewrite only on a real change, so an unchanged route stays byte-identical.
+      if (!existsSync(file) || readFileSync(file, "utf8") !== line) writeFileSync(file, line);
+      return;
+    }
+    expect(existsSync(file), `${r.slug}: no committed hash (dispatch ci.yml with update_snapshots=true; see the top of this spec)`).toBe(true);
+    const want = readFileSync(file, "utf8");
+    if (want !== line) await info.attach(`${r.slug}.normalised.txt`, { body: a, contentType: "text/plain" });
+    expect(line, `${r.slug}: the desktop DOM changed (hash,length)`).toBe(want);
+  });
+}

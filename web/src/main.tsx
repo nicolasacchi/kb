@@ -30,6 +30,19 @@ import "./styles/slates.css";
 // Mobile shell overrides — imported LAST so its ≤860px / pointer:coarse
 // rules win the cascade over the desktop-first chrome above.
 import "./styles/mobile.css";
+// PHUI2 phone stylesheets (unit 0b stubs, one per later unit): imported LAST so they follow
+// mobile.css; every rule there is :root:root strength (see the header of each file).
+import "./styles/phone/shell.css";
+import "./styles/phone/shell-overlays.css";
+import "./styles/phone/library.css";
+import "./styles/phone/reader-bar.css";
+import "./styles/phone/reader-tools.css";
+import "./styles/phone/reader-comments.css";
+import "./styles/phone/sessions.css";
+import "./styles/phone/slates.css";
+import "./styles/phone/triage.css";
+import "./styles/phone/inbox-capture.css";
+import "./styles/phone/long.css";
 // editor.css (CodeMirror) moved into the lazy MarkdownEditor module (P2) so it
 // loads on demand with the CM chunk instead of in the critical CSS.
 

@@ -51,6 +51,14 @@ import "./styles/rails.css";
 // F5 — media-queried mobile-shell overrides; imported LAST so they win over
 // every desktop rule above (mirrors kb's own `main.tsx` import order).
 import "./styles/mobile.css";
+// PHUI2 phone stylesheets (unit 0b stubs, one per later unit): imported LAST so they follow
+// mobile.css; every rule there is :root:root strength (see the header of each file).
+import "./styles/phone/shell.css";
+import "./styles/phone/reader.css";
+import "./styles/phone/reader-tree.css";
+import "./styles/phone/find.css";
+import "./styles/phone/review-room.css";
+import "./styles/phone/review-diff.css";
 
 // Witness: imports the shared ui/ source dir so it is compiled into this bundle (OL F1).
 document.documentElement.dataset.kbUi = UI_PROBE;
