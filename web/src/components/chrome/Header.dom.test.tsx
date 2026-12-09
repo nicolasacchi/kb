@@ -140,7 +140,7 @@ describe("Header desktop (DKSHELLA)", () => {
   });
 
   it("Header.tsx has no window.prompt", () => {
-    const src = fs.readFileSync(decodeURIComponent(new URL("./Header.tsx", import.meta.url).pathname), "utf8");
+    const src = fs.readFileSync("src/components/chrome/Header.tsx", "utf8");
     expect(src).not.toMatch(/window\.prompt|\bprompt\(/);
   });
 });

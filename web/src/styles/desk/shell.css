@@ -111,6 +111,18 @@
   }
 }
 
+/* The ONE retained fit rule: below 1280px the search slot may squeeze to 4rem and its key hint (a Keycap) is
+   dropped, as the launcher always did at tablet widths. Everything else the old hacks did (door padding, door
+   labels, the blocked word) is the primitives' own behaviour now. */
+@media (min-width: 861px) and (max-width: 1279px) {
+  :root:root .kb-spine .kb-spine__search {
+    min-width: 4rem;
+  }
+  :root:root .kb-spine .kb-search-mini .kb-keycap {
+    display: none;
+  }
+}
+
 @media (min-width: 861px) and (prefers-reduced-motion: reduce) {
   :root:root .kb-status-pulse.is-active {
     animation: none;
