@@ -1,0 +1,19 @@
+/* DESKUI desktop stylesheet: slates.
+   Owned by a later DESKUI unit (DK-PAGES); unit DK-U0p created it empty so every
+   later unit edits a file that is already imported. Imported LAST in main.tsx,
+   after the phone stylesheets.
+
+   Convention (the cascade trap): every selector here is written
+   `:root:root .x` (specificity 0,3,0), never `:root .x`. Base and override
+   rules this must beat are often two-class already, and a tie is decided by
+   load order, which lazily loaded route stylesheets win.
+   Never edit a shared rule from here: override it, in this file, inside the
+   desktop media query below.
+
+   The one custom property is inert (nothing reads it). It exists so the
+   minifier keeps the block and the probe can find this sheet. */
+@media (min-width: 861px) {
+  :root:root {
+    --desk-slates: 1;
+  }
+}
