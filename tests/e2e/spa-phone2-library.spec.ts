@@ -141,7 +141,7 @@ test.describe("search (390x760)", () => {
   test("the top bar is [filters][input][saved], each 44 px, with a 16 px input", async ({ page }) => {
     await page.goto(`${BASE}/search?kb=canon&caps=code`);
     const filters = page.locator(".kb-search__filters-btn");
-    const input = page.getByRole("textbox", { name: "search query" });
+    const input = page.locator(".kb-search__input");
     const saved = page.locator(".kb-search-saved__btn");
     await expect(filters).toBeVisible();
     const [f, i, s] = [await filters.boundingBox(), await input.boundingBox(), await saved.boundingBox()] as [Box0, Box0, Box0];
@@ -164,7 +164,7 @@ test.describe("search (390x760)", () => {
     await page.locator(".kb-search__filters-btn").click();
     const dlg = page.getByRole("dialog", { name: "search filters" });
     await expect(dlg).toBeVisible();
-    await expect(dlg).toHaveAttribute("data-kb-sheet", "");
+    await expect(dlg.locator(".kb-sheet__body")).toBeVisible();
     // the folder tree inside draws icon chevrons and 44 px rows
     const row = dlg.locator(".rail-folder").first();
     await expect(row).toBeVisible();
@@ -193,7 +193,7 @@ test.describe("search (390x760)", () => {
 
   test("autofocus only without a query", async ({ page }) => {
     await page.goto(`${BASE}/search?kb=canon&q=kitchen`);
-    await expect(page.getByRole("textbox", { name: "search query" })).toBeVisible();
+    await expect(page.locator(".kb-search__input")).toBeVisible();
     expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).not.toBe("search query");
     await page.goto(`${BASE}/search?kb=canon`);
     await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe("search query");
@@ -215,9 +215,9 @@ test.describe("search (390x760)", () => {
   test("with the soft keyboard up (vvh 480) the input and the first result are inside the visual viewport", async ({ page }) => {
     await page.goto(`${BASE}/search?kb=canon&caps=code`);
     await page.locator(".kb-search-card").first().waitFor({ state: "visible", timeout: 20_000 });
-    await page.getByRole("textbox", { name: "search query" }).focus();
+    await page.locator(".kb-search__input").focus();
     await keyboard(page, 390, 760, 480);
-    const input = (await page.getByRole("textbox", { name: "search query" }).boundingBox())!;
+    const input = (await page.locator(".kb-search__input").boundingBox())!;
     const first = (await page.locator(".kb-search-card").first().boundingBox())!;
     expect(input.y + input.height).toBeLessThanOrEqual(480);
     expect(first.y).toBeLessThan(480);

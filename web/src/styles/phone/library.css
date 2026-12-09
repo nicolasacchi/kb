@@ -274,9 +274,6 @@
   :root:root .kb-search__main {
     gap: var(--pad-1);
   }
-  :root:root .kb-search__viewbar {
-    padding: 0;
-  }
   :root:root .kb-search__viewbar [data-kb-viewbar] {
     flex-wrap: nowrap;
     box-sizing: border-box;
