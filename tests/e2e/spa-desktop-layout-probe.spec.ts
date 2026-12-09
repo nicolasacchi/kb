@@ -369,7 +369,20 @@ for (const n of [1, 8, 20]) {
             const cs = getComputedStyle(e);
             chain.push(`${e.tagName.toLowerCase()}.${String(e.className).slice(0, 40)} w=${Math.round(e.getBoundingClientRect().width)} sw=${e.scrollWidth} disp=${cs.display}`);
           }
-          return { over: out.slice(0, 12), chain };
+          const hub = document.querySelector('[data-testid="hub-page"]') as HTMLElement;
+          const widths: Record<string, number> = {};
+          for (const [k, sel] of Object.entries({ head: ".kb-hub__head", nav: ".kb-hub__filters", row: '[data-testid="hub-item"]', main: ".kb-hub__main", meta: ".kb-hub__meta" })) {
+            const el = hub.querySelector(sel) as HTMLElement | null;
+            if (!el) continue;
+            const was = el.style.cssText;
+            el.style.cssText += ";width:min-content;max-width:none";
+            widths[`${k}.min`] = Math.round(el.getBoundingClientRect().width);
+            el.style.cssText = was;
+            el.style.cssText += ";width:max-content;max-width:none";
+            widths[`${k}.max`] = Math.round(el.getBoundingClientRect().width);
+            el.style.cssText = was;
+          }
+          return { over: out.slice(0, 12), chain, widths };
         });
         console.log(`${PREFIX} DKHUB-DIAG terminals-${n} ${sizeLabel(size)} ${JSON.stringify(diag)}`);
         const ys = await p.evaluate(() => [...document.querySelectorAll('[data-testid="hub-row"]')].map((e) => Math.round(e.getBoundingClientRect().top * 10) / 10));

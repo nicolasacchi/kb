@@ -18,16 +18,10 @@ function rule(scope: string, sel: string): string {
 }
 
 describe("desk/hub.css (DK-HUB)", () => {
-  it("widens the page to 72rem inside the desktop media query, never editing the shared rule", () => {
+  it("lives in the desktop media query and never edits the shared rules", () => {
     expect(desk).toContain("@media (min-width: 861px)");
-    expect(rule(desk, ":root:root .kb-hub")).toMatch(/max-width:\s*72rem/);
-  });
-
-  it("two columns of rows from 1600px, 28rem minimum", () => {
-    const at = desk.indexOf("@media (min-width: 1600px)");
-    expect(at).toBeGreaterThan(-1);
-    const block = desk.slice(at);
-    expect(rule(block, ":root:root .kb-hub__list")).toMatch(/grid-template-columns:\s*repeat\(2, minmax\(28rem, 1fr\)\)/);
+    expect(desk).not.toContain("max-width: 860px");
+    expect(phone).toContain("@media (max-width: 860px)");
   });
 
   it("every selector is a :root:root one (the cascade convention)", () => {
@@ -38,10 +32,12 @@ describe("desk/hub.css (DK-HUB)", () => {
     expect(bare).toEqual([]);
   });
 
-  it("contains the hidden file input's overflow (the 1280 horizontal scroll)", () => {
-    const entry = rule(desk, ":root:root .kb-hub__head .kb-sendfile-entry--compact");
-    expect(entry).toMatch(/position:\s*relative/);
-    expect(entry).toMatch(/overflow:\s*clip/);
+  it("the row's text column does not set the page's intrinsic width (the 1280 horizontal scroll)", () => {
+    expect(rule(desk, ":root:root .kb-hub__main")).toMatch(/contain:\s*inline-size/);
+  });
+
+  it("Clear ended is pinned to the summary row, never centred over an open group", () => {
+    expect(rule(desk, ":root:root .kb-hub__ended-wrap > .kb-hub__clear")).toMatch(/align-self:\s*start/);
   });
 
   it("the Clear ended icon button keeps a 44 px target on a coarse pointer", () => {
@@ -50,11 +46,9 @@ describe("desk/hub.css (DK-HUB)", () => {
     expect(rule(desk.slice(at), ":root:root .kb-hub__clear")).toMatch(/min-height:\s*44px/);
   });
 
-  it("does not reveal the actions on hover and does not touch the phone rules", () => {
+  it("does not hide the actions behind hover and never mentions them", () => {
     expect(desk).not.toMatch(/opacity:\s*0\b/);
     expect(desk).not.toContain("kb-hubact");
-    expect(desk).not.toContain("max-width: 860px");
-    expect(phone).toContain("@media (max-width: 860px)");
   });
 });
 
@@ -64,8 +58,8 @@ describe("hubSwitcher.css (DK-HUB)", () => {
     expect(switcher).not.toContain("writing-mode");
   });
 
-  it("the rail is a 44 px column", () => {
-    expect(rule(switcher, '.kb-hubframe[data-mode="rail"]')).toMatch(/grid-template-columns:\s*44px/);
+  it("the handle is no wider than the rotated tab it replaced, so the shell keeps its room", () => {
+    expect(rule(switcher, ".kb-hubframe__toggle")).toMatch(/width:\s*24px/);
   });
 
   it("keeps the class names scrollpin.css selects", () => {

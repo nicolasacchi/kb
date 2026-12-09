@@ -1,5 +1,5 @@
 /* DESKUI desktop stylesheet: hub (DK-HUB).
-   The Terminals hub page and the switcher column on a terminal page. Imported LAST in
+   The Terminals hub page. Imported LAST in
    main.tsx, after the phone stylesheets.
 
    Convention (the cascade trap): every selector here is written
@@ -15,25 +15,6 @@
 @media (min-width: 861px) {
   :root:root {
     --desk-hub: 1;
-  }
-
-  /* Width: the page may grow to 72rem (it was 56rem). */
-  :root:root .kb-hub {
-    min-width: 0;
-    max-width: 72rem;
-  }
-
-  /* The Upload entry keeps a visually hidden <input type=file> that is positioned absolutely with no
-   * offsets. Its inner "Choose files" control lays out wider than the 1 px box and, with no positioned
-   * ancestor, widened the document by 48 to 80 px at 1280 (the Spine inherited it). The entry becomes the
-   * containing block and clips what the input paints past it (a 4 px margin keeps the button's focus ring). */
-  :root:root .kb-hub__head .kb-sendfile-entry--compact {
-    position: relative;
-    overflow: clip;
-    overflow-clip-margin: 4px;
-  }
-  :root:root .kb-hub__head .kb-sendfile-entry__input {
-    overflow: hidden;
   }
 
   /* Rows: a StateMark, then the title and a second line, then the age; the actions sit beside the link. */
@@ -91,6 +72,14 @@
   :root:root .kb-hub__item {
     min-width: 0;
   }
+  /* The row's text never sets the page's intrinsic width. A long last line is clipped with an ellipsis,
+   * but overflow and min-width do not take a nowrap line out of the page's min-content size: the section
+   * stayed 1296 px wide at its own min-content, the grid track around it followed, and the Spine (a block
+   * in that track) inherited 1328 px at a 1280 viewport. Inline-size containment makes the text column
+   * contribute nothing to intrinsic sizing; its width comes from the row's 1fr track. */
+  :root:root .kb-hub__main {
+    contain: inline-size;
+  }
 
   /* Filters: the Needs pill is a button; project chips carry a Folder; "+N" opens the rest. */
   :root:root .kb-hub__chip {
@@ -114,13 +103,18 @@
   }
 
   /* Clear ended: a Trash icon button at the right end of the Ended row. */
+  /* It shares the Ended summary's row: pinned to the top of the group, never centred on the whole group
+   * (an open group is tall, and a centred button sat over the first row's More button). */
+  :root:root .kb-hub__ended-wrap > .kb-hub__clear {
+    align-self: start;
+  }
   :root:root .kb-hub__clear {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 32px;
-    height: 32px;
-    min-height: 32px;
+    width: 28px;
+    height: 28px;
+    min-height: 28px;
     margin-left: var(--pad-2);
     padding: 0;
     border: 0;
@@ -143,14 +137,5 @@
     width: 44px;
     height: 44px;
     min-height: 44px;
-  }
-}
-
-/* Two columns of rows on a wide window. */
-@media (min-width: 1600px) {
-  :root:root .kb-hub__list {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(28rem, 1fr));
-    gap: var(--pad-1) var(--pad-2);
   }
 }
