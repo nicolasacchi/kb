@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clampCodeFontSize,
   CODE_FONT_SIZE_DEFAULT,
   CODE_FONT_SIZE_MAX,
   CODE_FONT_SIZE_MIN,
   coldSeedRepo,
+  effectiveDensity,
+  loadDensity,
   loadAttentionOverlay,
   loadPresenceOverlay,
   loadCodeFontSize,
@@ -212,5 +214,54 @@ describe("codeFontSize pref (SH.C3/V80-R2)", () => {
   it("degrades a corrupt stored value to the default", () => {
     localStorage.setItem("kbc:prefs", JSON.stringify({ codeFontSize: "not-a-number" }));
     expect(loadCodeFontSize()).toBe(CODE_FONT_SIZE_DEFAULT);
+  });
+});
+
+// PH2-CSHELL - the density default is computed at read time from the phone query and never written.
+describe("effectiveDensity (PH2-CSHELL)", () => {
+  it("a stored choice always wins, on either viewport", () => {
+    expect(effectiveDensity("comfortable", true)).toBe("comfortable");
+    expect(effectiveDensity("compact", false)).toBe("compact");
+    expect(effectiveDensity("compact", true)).toBe("compact");
+    expect(effectiveDensity("comfortable", false)).toBe("comfortable");
+  });
+  it("with nothing stored: compact on a phone, comfortable elsewhere", () => {
+    expect(effectiveDensity(undefined, true)).toBe("compact");
+    expect(effectiveDensity(undefined, false)).toBe("comfortable");
+  });
+});
+
+describe("loadDensity reads the phone query and writes nothing (PH2-CSHELL)", () => {
+  beforeEach(() => {
+    stubLocalStorage();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  const phone = (matches: boolean) =>
+    vi.stubGlobal("window", {
+      matchMedia: (q: string) => ({ matches: matches && q === "(max-width: 860px)" }),
+      dispatchEvent: () => true,
+    });
+
+  it("fresh browser: compact on a phone, comfortable on a desktop, no key stored either way", () => {
+    phone(true);
+    expect(loadDensity()).toBe("compact");
+    phone(false);
+    expect(loadDensity()).toBe("comfortable");
+    expect(localStorage.getItem("kbc:prefs")).toBeNull();
+  });
+
+  it("an unrelated prefs save does not freeze the default into storage", () => {
+    phone(true);
+    saveLastRepo("alpha");
+    expect(JSON.parse(localStorage.getItem("kbc:prefs")!)).not.toHaveProperty("density");
+    expect(loadDensity()).toBe("compact");
+  });
+
+  it("a stored choice beats the phone default", () => {
+    phone(true);
+    localStorage.setItem("kbc:prefs", JSON.stringify({ density: "comfortable" }));
+    expect(loadDensity()).toBe("comfortable");
   });
 });
