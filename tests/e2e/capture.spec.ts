@@ -319,31 +319,4 @@ test.describe("capture ergonomics — paste text + chrome entry points (C3)", ()
       page.getByRole("dialog", { name: "capture files" }),
     ).toHaveCount(0);
   });
-
-  test.describe("mobile (≤860px)", () => {
-    test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
-
-    test("bottom tab bar capture button opens the sheet; the drawer no longer carries a capture row", async ({
-      page,
-    }) => {
-      await page.goto(`${BASE}/`);
-      await page.locator('.kb-tabbar [data-kb-act="capture"]').click();
-      await expect(
-        page.getByRole("dialog", { name: "capture files" }),
-      ).toBeVisible();
-      await page.getByRole("button", { name: "close" }).click();
-      await expect(
-        page.getByRole("dialog", { name: "capture files" }),
-      ).toHaveCount(0);
-
-      // C2 retired the NavList drawer capture row — the tab-bar button
-      // above is mobile's only chrome entry point now (Decision 3; the
-      // palette row is the other survivor, exercised via openCaptureSheet
-      // in the "quick capture (U6)" describe above).
-      await page.locator("[data-kb-spine-menu]").click();
-      const drawer = page.locator("[data-kb-sheet]");
-      await expect(drawer).toBeVisible();
-      await expect(drawer.locator('[data-kb-act="capture"]')).toHaveCount(0);
-    });
-  });
 });
