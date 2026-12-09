@@ -353,7 +353,7 @@
   --ribbon-h: 34px; /* kb2 redesign — context line (was 38px) */
   --rail-w: 240px; /* v0.10 D4 — was 220px in v0.6 */
   /* Mobile bottom tab bar (kb2 redesign — Recent/Search/Memory/Lists). */
-  --tabbar-h: 56px;
+  --tabbar-h: 48px;
   /* --touch-min (44px) now lives in @kb/ui/tokens.css. */
   /* Mobile hamburger-drawer width (MB-track). The 860px breakpoint that
    * gates the mobile shell is a literal in styles/mobile.css —
