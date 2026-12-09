@@ -75,6 +75,9 @@ describe("AddToListButton bar variant on a phone", () => {
     await vi.waitFor(() =>
       expect(api.addListEntry).toHaveBeenCalledWith("k", "l2", { artifact_id: "a1", anchor: null }),
     );
+    // The toggle is busy-guarded: wait for the add to settle before the next tap.
+    await vi.waitFor(() => expect(boxes()[1].disabled).toBe(false));
+    await vi.waitFor(() => expect(api.fetchList.mock.calls.length).toBeGreaterThan(2));
     fireEvent.click(boxes()[0]);
     await vi.waitFor(() => expect(api.removeListEntry).toHaveBeenCalledWith("k", "l1", "e1"));
   });
