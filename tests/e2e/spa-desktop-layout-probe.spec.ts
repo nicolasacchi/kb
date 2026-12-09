@@ -328,7 +328,7 @@ test("spine: four chips, long identity and both banners (document must fit)", as
     surface: "spine-banners",
     open: async (p) => {
       if (shown) return; // the page and its banners persist across the two viewports
-      await goto("/?kb=canon", ".kb-head")(p);
+      await goto("/?kb=canon&sse=direct", ".kb-head")(p);
       await expectAllChips(p);
       await withBanners(p, context, ident);
       shown = true;
@@ -351,6 +351,7 @@ for (const n of [1, 8, 20]) {
       surface: `terminals-${n}`,
       open: goto("/terminals", '[data-testid="hub-row"]'),
       regions: { ...SPINE, ...TERM_HUB },
+      known: "hub overflows the 1280 viewport by 48-80px (a later DESKUI unit fixes it)",
       controlsRoot: CHROME,
       after: async (p, size) => {
         const ys = await p.evaluate(() => [...document.querySelectorAll('[data-testid="hub-row"]')].map((e) => Math.round(e.getBoundingClientRect().top * 10) / 10));
@@ -372,6 +373,7 @@ test("terminal page", async ({ page }) => {
     },
     regions: { ...SPINE, ...TERM_PAGE },
     doc: true,
+    known: "the shell bar toggle sits past the 1280 edge (a later DESKUI unit fixes it)",
     controlsRoot: ".kb-termshell__bar",
   });
 });

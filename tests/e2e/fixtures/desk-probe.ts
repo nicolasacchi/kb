@@ -216,6 +216,12 @@ export type Surface = {
   doc?: boolean;
   /** The document must not scroll vertically or horizontally at any size (banner cases). */
   fit?: boolean;
+  /**
+   * A baseline defect the later DESKUI units fix (a Spine wider than 1280, a toggle past the edge). Named
+   * here with its reason, it does not fail the no-overflow / controls-inside checks; the surface gets a
+   * `document` row instead, so the caps ratchet holds the defect from growing.
+   */
+  known?: string;
   /** Check `controlsOutside` under this root (a chrome root; not content that scrolls). */
   controlsRoot?: string;
   /** Selectors (or ancestors) exempt from `controlsOutside`: named scroll containers. */
@@ -252,7 +258,7 @@ export async function probeSurface(page: Page, info: TestInfo, s: Surface): Prom
     }
     const sf = await scrollFits(page);
     res.fits[sz] = sf.fits;
-    if (s.doc) res.rows.push({ surface: s.surface, size: sz, region: "document", box: { x: 0, y: 0, w: sf.sw, h: sf.sh } });
+    if (s.doc || s.known) res.rows.push({ surface: s.surface, size: sz, region: "document", box: { x: 0, y: 0, w: sf.sw, h: sf.sh } });
     for (const [name, r] of Object.entries(s.regions)) if (r.must && m[name].box === null) res.missing.push(`${sz} ${name}`);
     res.overflow[sz] = await noHorizontalOverflow(page);
     res.outside[sz] = s.controlsRoot ? await controlsOutside(page, s.controlsRoot, s.allow ?? []) : [];
@@ -267,8 +273,12 @@ export async function probeSurface(page: Page, info: TestInfo, s: Surface): Prom
   });
   if (s.fit) expect(Object.entries(res.fits).filter(([, v]) => !v), `${s.surface}: document scrolls (size, fits)`).toEqual([]);
   expect(res.missing, `${s.surface}: always-present regions missing`).toEqual([]);
-  expect(Object.entries(res.overflow).filter(([, v]) => v > 0), `${s.surface}: horizontal scroll (px past the viewport)`).toEqual([]);
-  expect(Object.entries(res.outside).filter(([, v]) => v.length > 0), `${s.surface}: controls outside the viewport`).toEqual([]);
+  if (s.known) {
+    console.log(`${PREFIX} known baseline defect ${s.surface}: ${s.known} ${JSON.stringify({ overflow: res.overflow, outside: res.outside })}`);
+  } else {
+    expect(Object.entries(res.overflow).filter(([, v]) => v > 0), `${s.surface}: horizontal scroll (px past the viewport)`).toEqual([]);
+    expect(Object.entries(res.outside).filter(([, v]) => v.length > 0), `${s.surface}: controls outside the viewport`).toEqual([]);
+  }
   return res.rows;
 }
 

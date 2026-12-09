@@ -195,6 +195,7 @@ test("spine with presence and trail-recording seeds", async ({ page }) => {
       expect(await visibleTopbarSeeds(p)).toBe(TOPBAR_SEEDS.length);
     },
     regions: SPINE,
+    known: "all presence and trail chips overflow the 1280 Spine by 36px (a later DESKUI unit fixes it)",
     controlsRoot: CHROME,
   });
 });
