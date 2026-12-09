@@ -74,16 +74,40 @@ test.describe("phone overlays", () => {
     expect(box.y + box.height).toBeLessThanOrEqual(vv.h);
   });
 
-  test("banners: with both conditions true one row shows and the body sits below it", async ({ page, context }) => {
+  test("banners: with both conditions true one row shows and the body sits below it", async ({ page }) => {
     await page.route("**/api/identity", async (route) => {
       const res = await route.fetch();
       const j = (await res.json()) as Record<string, unknown>;
       await route.fulfill({ response: res, json: { ...j, build_sha: NEW_SHA } });
     });
+    // Direct SSE transport so page.route sees the stream: the first connect answers (so the banner's
+    // "have been connected" latch sets) and ends, later ones are refused until `up` flips.
+    await page.addInitScript(() => localStorage.setItem("kb:sse:transport", "direct"));
+    let served = false;
+    let up = false;
+    await page.route("**/api/events**", async (route) => {
+      if (up) return route.continue();
+      if (!served) {
+        served = true;
+        return route.fulfill({ status: 200, contentType: "text/event-stream", body: ": open\n\n" });
+      }
+      return route.abort("connectionrefused");
+    });
     await home(page);
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await expect(page.locator(".kb-daemon-down")).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator('[data-testid="new-build-notice"]')).toHaveCount(0);
+    await expect(page.locator(".kb-daemon-down")).toContainText("Offline, reconnecting");
+    const both = await measure(page, { banner: { sel: ".kb-daemon-down" }, body: { sel: ".app > .body" } });
+    expect(both.banner.box!.h).toBeLessThanOrEqual(44.5);
+    expect(both.body.box!.y).toBeGreaterThanOrEqual(both.banner.box!.y + both.banner.box!.h - 0.5);
+    await expect(page.locator("html")).toHaveAttribute("data-kb-banner", "");
+
+    // The daemon comes back: the newer-version row alone, 44 px, the body below it.
+    up = true;
+    await expect(page.locator(".kb-daemon-down")).toHaveCount(0, { timeout: 40_000 });
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
     await expect(page.locator('[data-testid="new-build-notice"]')).toBeVisible({ timeout: 20_000 });
-    // The newer-version row alone: 44 px, the root attribute set, the body below it.
     const alone = await measure(page, {
       banner: { sel: '[data-testid="new-build-notice"]' },
       body: { sel: ".app > .body" },
@@ -92,17 +116,6 @@ test.describe("phone overlays", () => {
     expect(alone.body.box!.y).toBeGreaterThanOrEqual(alone.banner.box!.y + alone.banner.box!.h - 0.5);
     await expect(page.locator("html")).toHaveAttribute("data-kb-banner", "");
     expect(await sweepTargets(page, '[data-testid="new-build-notice"]')).toEqual([]);
-
-    await context.setOffline(true);
-    await expect(page.locator(".kb-daemon-down")).toBeVisible({ timeout: 15_000 });
-    await expect(page.locator('[data-testid="new-build-notice"]')).toHaveCount(0);
-    await expect(page.locator(".kb-daemon-down")).toContainText("Offline, reconnecting");
-    const both = await measure(page, { banner: { sel: ".kb-daemon-down" }, body: { sel: ".app > .body" } });
-    expect(both.banner.box!.h).toBeLessThanOrEqual(44.5);
-    expect(both.body.box!.y).toBeGreaterThanOrEqual(both.banner.box!.y + both.banner.box!.h - 0.5);
-    await expect(page.locator("html")).toHaveAttribute("data-kb-banner", "");
-    await context.setOffline(false);
-    await expect(page.locator(".kb-daemon-down")).toHaveCount(0, { timeout: 30_000 });
   });
 
   test("toast: sits above the tab bar with 44 px hits", async ({ page }) => {

@@ -144,6 +144,15 @@
     display: inline-flex;
   }
 
+  /* A confirm is asked from ON TOP of another sheet (the terminal Drive sheet, the terminals list), so it
+     stacks above every other sheet; its scrim sits just under it. */
+  :root:root .kb-sheet-scrim:has(+ #kb-confirm-sheet) {
+    z-index: calc(var(--z-modal) - 1);
+  }
+  :root:root #kb-confirm-sheet {
+    z-index: var(--z-modal);
+  }
+
   /* ---- Confirm: a slim sheet. The buttons and the token field are touch sized; the field is 16 px
      so the OS does not zoom on focus. */
   :root:root .confirm-sheet {
