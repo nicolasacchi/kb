@@ -59,6 +59,12 @@ import "./styles/phone/reader-tree.css";
 import "./styles/phone/find.css";
 import "./styles/phone/review-room.css";
 import "./styles/phone/review-diff.css";
+// DESKUI desktop stylesheets (unit DK-U0p stubs, one per later unit; not the older styles/desk.css,
+// which is the Desk feature): imported LAST, every rule :root:root strength inside (min-width: 861px).
+import "./styles/desk/shell.css";
+import "./styles/desk/find.css";
+import "./styles/desk/review-room.css";
+import "./styles/desk/review-diff.css";
 
 // Witness: imports the shared ui/ source dir so it is compiled into this bundle (OL F1).
 document.documentElement.dataset.kbUi = UI_PROBE;

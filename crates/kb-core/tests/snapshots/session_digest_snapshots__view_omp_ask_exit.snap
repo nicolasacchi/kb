@@ -1,0 +1,56 @@
+---
+source: crates/kb-core/tests/session_digest_snapshots.rs
+expression: "format!(\"{:#?}\", view_report(\"omp-ask-exit\"))"
+---
+ViewReport {
+    harness: "omp",
+    turns_human: 1,
+    turns_assistant: 4,
+    tool_calls: 2,
+    error_count: 1,
+    turns: [
+        (
+            "human",
+            [
+                "prose",
+            ],
+        ),
+        (
+            "assistant",
+            [
+                "prose",
+                "decision",
+            ],
+        ),
+        (
+            "assistant",
+            [
+                "prose",
+                "tool:Bash:error",
+            ],
+        ),
+        (
+            "assistant",
+            [
+                "compaction",
+            ],
+        ),
+        (
+            "assistant",
+            [
+                "prose",
+            ],
+        ),
+    ],
+    decisions: [
+        (
+            "Pick a store",
+            Some(
+                "sqlite",
+            ),
+        ),
+    ],
+    compaction_head: Some(
+        "[compaction] Demo store chosen, suite failing with code 101",
+    ),
+}

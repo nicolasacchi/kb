@@ -17,7 +17,7 @@ import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { useConversation } from "../../hooks/useConversation";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import type { ConvGates, ConvTerm } from "../convview/convTerm";
-import { CONV_COMPACT_MIN_PX, isStaleCapture } from "../convview/convState";
+import { blockedFooter, CONV_COMPACT_MIN_PX, isStaleCapture } from "../convview/convState";
 import { ConvView } from "../convview/ConvView";
 import { useConvViewPrefs } from "../convview/convViewPrefs";
 import { overlayBox } from "../convview/overlayBox";
@@ -27,6 +27,7 @@ import { useConvViewPin } from "../convview/useConvViewPin";
 import { useConvViewTrigger, type ConvRefuseWhy } from "../convview/useConvViewTrigger";
 import { CONV_MIN_VIEW_PX, type ConvCloseWhy } from "../convview/useConvViewPanel";
 import { toast } from "../../lib/toast";
+import { harnessCaps } from "../harnessCaps";
 import { keyboardOpen, sampleKeyboardBaseline } from "./keyboardOpen";
 
 /**
@@ -37,7 +38,11 @@ import { keyboardOpen, sampleKeyboardBaseline } from "./keyboardOpen";
 export const PHONE_CONV_KB_MIN_PX = CONV_COMPACT_MIN_PX;
 export const PHONE_CONV_NO_ROOM_TEXT = "No room for the conversation view above the prompt. Close the keyboard or rotate to portrait.";
 export const PHONE_CONV_KB_NO_ROOM_TEXT = "No room for the conversation view above the prompt while the keyboard is open.";
-export const PHONE_CONV_BLOCKED_TEXT = "Claude is waiting for you in the terminal.";
+/** The blocked hint, naming the running agent. */
+export function phoneBlockedText(harness: string): string {
+  return `${blockedFooter(harness)}.`;
+}
+export const PHONE_CONV_BLOCKED_TEXT = phoneBlockedText("claude");
 export const PHONE_CONV_NO_CAPTURE_TEXT = "No conversation has been captured for this session yet.";
 export const PHONE_CONV_READ_FAILED_TEXT = "Could not read the conversation. Try again.";
 /** A reason is said again after this long even when it did not change (ms). */
@@ -67,12 +72,12 @@ export function __resetPhoneConvHints(): void {
   hinted.clear();
   clock = () => Date.now();
 }
-function hint(termId: string, reason: HintReason): void {
+function hint(termId: string, reason: HintReason, harness: string): void {
   const t = clock();
   const last = hinted.get(termId);
   if (last && last.reason === reason && t - last.at < PHONE_CONV_HINT_COOLDOWN_MS) return;
   hinted.set(termId, { reason, at: t });
-  toast.info(HINT_TEXT[reason]);
+  toast.info(reason === "blocked" ? phoneBlockedText(harness) : HINT_TEXT[reason]);
 }
 
 export type PhoneConvCloseWhy = ConvCloseWhy | "send" | "read";
@@ -238,7 +243,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     [],
   );
   const gatesRef = useRef<ConvGates>({ raw: false, ineligible: true, blocked: false, stale: false, harnessOk: false });
-  gatesRef.current = { raw: rawOn, ineligible: !data.eligible, blocked: data.blocked, stale: data.stale, harnessOk: harness === "claude" };
+  gatesRef.current = { raw: rawOn, ineligible: !data.eligible, blocked: data.blocked, stale: data.stale, harnessOk: harnessCaps(harness).convAutoOpen };
   // The operator is reading history (a manual drag, until a key or send, or the view closing): the cursor
   // follow must not snap the xterm to the bottom under them.
   const readingRef = useRef(false);
@@ -323,7 +328,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     if (!g) {
       // A geometry decline (the screen is measurable, the buffer is the normal one) is said (once per reason,
       // re-said after the cooldown), never a silent raw scroll; no screen / alternate buffer is not a geometry problem.
-      if (canMeasure()) hint(termId, kb ? "no-room-kb" : "no-room");
+      if (canMeasure()) hint(termId, kb ? "no-room-kb" : "no-room", harness);
       return false;
     }
     openRef.current = true;
@@ -340,8 +345,8 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     enabled: mode === "watch" && term !== null && termRef.current !== null,
     onOpen: () => openConv(),
     gates: () => {
-      // A gesture that would otherwise open it starts the eligibility read (claude only).
-      if (harness === "claude" && !rawOn && sid) startProbe();
+      // A gesture that would otherwise open it starts the eligibility read (harnesses with convAutoOpen).
+      if (harnessCaps(harness).convAutoOpen && !rawOn && sid) startProbe();
       // CVPHONE2: a stale capture does not refuse a deliberate drag on the phone: the view opens and its
       // footer says "stale" (the real value still reaches the view through the live row).
       return { ...gatesRef.current, stale: false };
@@ -349,12 +354,12 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     // CVPHONE2: a slow read must not eat the window: a hard cap from the intent, not 3 s.
     deferFrom: "answer",
     onRefuse: (why: ConvRefuseWhy): void => {
-      if (!sid || harness !== "claude") return;
-      if (why === "blocked") hint(termId, "blocked");
+      if (!sid || !harnessCaps(harness).convAutoOpen) return;
+      if (why === "blocked") hint(termId, "blocked", harness);
       else if (why === "ineligible") {
         const st = dataRef.current.status;
-        if (st === "none") hint(termId, "no-capture");
-        else if (st === "error") hint(termId, "read-failed");
+        if (st === "none") hint(termId, "no-capture", harness);
+        else if (st === "error") hint(termId, "read-failed", harness);
         else refusedPendingAt.current = clock();
       }
     },
@@ -363,9 +368,9 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   useConvViewPin(termRef, open, trigger.noteProgrammatic, term);
 
   const arm = useCallback((): void => {
-    // Only a Claude terminal with a session has a Conversation view to read; codex or session-less phones keep PHIN1's follow.
-    if (harness === "claude" && sid) readingRef.current = true;
-    if (harness === "claude" && sid && !rawOn) {
+    // Only a terminal whose harness has convAutoOpen (claude, omp) and a session has a Conversation view to read; other harnesses or session-less phones keep PHIN1's follow.
+    if (harnessCaps(harness).convAutoOpen && sid) readingRef.current = true;
+    if (harnessCaps(harness).convAutoOpen && sid && !rawOn) {
       startProbe();
       // A failed or empty read is not final: a new gesture asks again (once per cooldown, never while a
       // request is in flight). The gesture itself still falls to raw scrolling; the answer resumes it.
@@ -383,10 +388,10 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     readingRef.current = false;
   }, []);
 
-  // CVPHONE2: warm the eligibility read as soon as a Claude terminal with a session is on screen in Watch,
+  // CVPHONE2: warm the eligibility read as soon as a terminal whose harness has convAutoOpen (claude, omp) and a session is on screen in Watch,
   // not at the first drag: one fetch per session (staleTime Infinity, SSE invalidates).
   useEffect(() => {
-    if (harness === "claude" && sid && !rawOn && mode === "watch") startProbe();
+    if (harnessCaps(harness).convAutoOpen && sid && !rawOn && mode === "watch") startProbe();
   }, [harness, sid, rawOn, mode, startProbe]);
   // A drag that was refused while the read was still pending says why once the read answers none or failed.
   useEffect(() => {
@@ -394,8 +399,8 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     if (at === null || data.status === "pending") return;
     refusedPendingAt.current = null;
     if (clock() - at > PENDING_REFUSE_MS) return;
-    if (data.status === "none") hint(termId, "no-capture");
-    else if (data.status === "error") hint(termId, "read-failed");
+    if (data.status === "none") hint(termId, "no-capture", harness);
+    else if (data.status === "error") hint(termId, "read-failed", harness);
   }, [data.status, termId]);
 
   // CVTYPE: the lazy eligibility read answered after a short first drag deferred the open: resume it
@@ -420,7 +425,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   }, [mode]);
   const prevBlocked = useRef(false);
   useEffect(() => {
-    if (data.blocked && !prevBlocked.current && openRef.current) hint(termId, "blocked");
+    if (data.blocked && !prevBlocked.current && openRef.current) hint(termId, "blocked", harness);
     if (data.blocked && !prevBlocked.current) closeRef.current("blocked");
     prevBlocked.current = data.blocked;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -442,7 +447,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
       const g = measure(kb);
       if (!g) {
         closeRef.current("geometry");
-        hint(termId, kb ? "no-room-kb" : "no-room");
+        hint(termId, kb ? "no-room-kb" : "no-room", harness);
         return;
       }
       setGeo((p) =>
