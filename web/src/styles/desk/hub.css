@@ -72,15 +72,6 @@
   :root:root .kb-hub__item {
     min-width: 0;
   }
-  /* The row's text never sets the page's intrinsic width. A long last line is clipped with an ellipsis,
-   * but overflow and min-width do not take a nowrap line out of the page's min-content size: the section
-   * stayed 1296 px wide at its own min-content, the grid track around it followed, and the Spine (a block
-   * in that track) inherited 1328 px at a 1280 viewport. Inline-size containment makes the text column
-   * contribute nothing to intrinsic sizing; its width comes from the row's 1fr track. */
-  :root:root .kb-hub__main {
-    contain: inline-size;
-  }
-
   /* Filters: the Needs pill is a button; project chips carry a Folder; "+N" opens the rest. */
   :root:root .kb-hub__chip {
     gap: var(--pad-1);

@@ -32,10 +32,6 @@ describe("desk/hub.css (DK-HUB)", () => {
     expect(bare).toEqual([]);
   });
 
-  it("the row's text column does not set the page's intrinsic width (the 1280 horizontal scroll)", () => {
-    expect(rule(desk, ":root:root .kb-hub__main")).toMatch(/contain:\s*inline-size/);
-  });
-
   it("Clear ended is pinned to the summary row, never centred over an open group", () => {
     expect(rule(desk, ":root:root .kb-hub__ended-wrap > .kb-hub__clear")).toMatch(/align-self:\s*start/);
   });

@@ -353,43 +353,22 @@ for (const n of [1, 8, 20]) {
       surface: `terminals-${n}`,
       open: goto("/terminals", '[data-testid="hub-row"]'),
       regions: { ...SPINE, ...TERM_HUB },
-      doc: true,
+      known: "the Spine is wider than 1280 on this route: six doors, switcher 612 + search 226 + right 450 (DK-SHELL-A fixes it)",
       controlsRoot: CHROME,
       after: async (p, size) => {
-        // DKHUB-DIAG (temporary): what reaches past the viewport, and the hub's ancestors.
-        const diag = await p.evaluate(() => {
-          const out: string[] = [];
-          const iw = window.innerWidth;
-          for (const e of document.querySelectorAll("body *")) {
-            const r = e.getBoundingClientRect();
-            if (r.right > iw + 0.5) out.push(`${e.tagName.toLowerCase()}.${String((e as HTMLElement).className).slice(0, 60)} right=${Math.round(r.right)} w=${Math.round(r.width)}`);
-          }
-          const chain: string[] = [];
-          for (let e = document.querySelector('[data-testid="hub-page"]') as HTMLElement | null; e; e = e.parentElement) {
-            const cs = getComputedStyle(e);
-            chain.push(`${e.tagName.toLowerCase()}.${String(e.className).slice(0, 40)} w=${Math.round(e.getBoundingClientRect().width)} sw=${e.scrollWidth} disp=${cs.display}`);
-          }
-          const hub = document.querySelector('[data-testid="hub-page"]') as HTMLElement;
-          const widths: Record<string, number> = {};
-          for (const [k, sel] of Object.entries({ head: ".kb-hub__head", nav: ".kb-hub__filters", row: '[data-testid="hub-item"]', main: ".kb-hub__main", meta: ".kb-hub__meta" })) {
-            const el = hub.querySelector(sel) as HTMLElement | null;
-            if (!el) continue;
-            const was = el.style.cssText;
-            el.style.cssText += ";width:min-content;max-width:none";
-            widths[`${k}.min`] = Math.round(el.getBoundingClientRect().width);
-            el.style.cssText = was;
-            el.style.cssText += ";width:max-content;max-width:none";
-            widths[`${k}.max`] = Math.round(el.getBoundingClientRect().width);
-            el.style.cssText = was;
-          }
-          return { over: out.slice(0, 12), chain, widths };
-        });
-        console.log(`${PREFIX} DKHUB-DIAG terminals-${n} ${sizeLabel(size)} ${JSON.stringify(diag)}`);
         const ys = await p.evaluate(() => [...document.querySelectorAll('[data-testid="hub-row"]')].map((e) => Math.round(e.getBoundingClientRect().top * 10) / 10));
         const pitch = ys.slice(1).map((y, i) => Math.round((y - ys[i]) * 10) / 10);
         console.log(`${PREFIX} pitch terminals-${n} ${sizeLabel(size)} rows=${ys.length} pitch=${pitch.join("/") || "none"}`);
-        // DKHUB: the hub never scrolls sideways (the hidden file input once widened the document by up to 80 px).
-        expect.soft(await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `terminals-${n} ${sizeLabel(size)} horizontal scroll`).toBeLessThanOrEqual(0);
+        // DKHUB: nothing the hub page draws reaches past the viewport (the Spine, which is not the hub's, is
+        // the known defect above and is not read here).
+        const past = await p.evaluate(() => {
+          const hub = document.querySelector('[data-testid="hub-page"]');
+          if (!hub) return ["no hub page"];
+          return [hub, ...hub.querySelectorAll("*")]
+            .filter((e) => e.getBoundingClientRect().right > window.innerWidth + 0.5)
+            .map((e) => `${e.tagName.toLowerCase()}.${String(e.className).slice(0, 40)}`);
+        });
+        expect(past, `terminals-${n} ${sizeLabel(size)} hub elements past the viewport`).toEqual([]);
       },
     });
   });
