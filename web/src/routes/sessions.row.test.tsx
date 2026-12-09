@@ -19,6 +19,13 @@ vi.mock("../api/sse", () => ({
   },
 }));
 
+// PH2-SES-A - the phone row reads the terminal-tier identity (the Continue cell). Stubbed, controllable.
+const identity = vi.hoisted(() => ({ value: { terminal_admitted: true } as { terminal_admitted: boolean } | null }));
+vi.mock("../hooks/useArtifactHost", async (orig) => {
+  const real = await orig<typeof import("../hooks/useArtifactHost")>();
+  return { ...real, useIdentity: () => identity.value };
+});
+
 function mk(over: Partial<SessionRow>): SessionRow {
   return {
     id: "s",
@@ -244,5 +251,128 @@ describe("useSessions tree key (A4)", () => {
     expect(urls.some((u) => u.includes("tree=flat"))).toBe(true);
     expect(urls.filter((u) => !u.includes("tree=flat")).length).toBeGreaterThan(0);
     vi.unstubAllGlobals();
+  });
+});
+
+// PH2-SES-A - the phone row: StateMark, sibling cells (nothing nested in the select button), 44 px icon cells.
+function phone() {
+  vi.stubGlobal("matchMedia", (q: string) => ({
+    matches: true,
+    media: q,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+  }));
+}
+
+describe("SessionListRow (phone)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    identity.value = { terminal_admitted: true };
+  });
+
+  it("draws the presence as a StateMark that keeps the chip testid, the status and a name", () => {
+    phone();
+    renderRow(mk({ cwd: "/srv/w" }));
+    const chip = screen.getByTestId("session-presence-chip");
+    expect(chip.getAttribute("data-presence-status")).toBe("idle");
+    const mark = chip.querySelector('[role="img"]') as HTMLElement;
+    expect(mark.getAttribute("aria-label")).toBe("ended");
+    expect(mark.getAttribute("data-state")).toBe("ended");
+    // No unicode dot.
+    expect(chip.textContent).toBe("");
+  });
+
+  it("a live row is `working`, a recently captured one `idle`", () => {
+    phone();
+    const live = new Set(["abcdef0123456789"]);
+    render(
+      <MemoryRouter>
+        <ul>
+          <SessionListRow
+            row={mk({})}
+            isSelected={false}
+            onSelect={() => {}}
+            onPrefetch={() => {}}
+            onCancelPrefetch={() => {}}
+            presenceSet={live}
+            now={1_800_000_000_000}
+          />
+        </ul>
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("session-presence-chip").querySelector('[role="img"]')!.getAttribute("aria-label")).toBe(
+      "working",
+    );
+    const follow = screen.getByTestId("session-live-badge-link");
+    expect(follow.getAttribute("aria-label")).toBe("follow live session");
+    expect(follow.closest("button")).toBeNull();
+    cleanup();
+    renderRow(mk({ ended_at: 1_800_000_000 - 60 }));
+    expect(screen.getByTestId("session-presence-chip").getAttribute("data-presence-status")).toBe("active");
+  });
+
+  it("the subagents chip is a SIBLING cell of the select button, with a count and a name", () => {
+    phone();
+    renderRow(mk({ child_count: 3 }));
+    const chip = screen.getByTestId("session-subagents-chip");
+    expect(chip.closest("button")).toBeNull();
+    expect(chip.getAttribute("aria-label")).toBe("3 subagents");
+    expect(chip.getAttribute("href")).toBe("/sessions/abcdef0123456789#sec-children");
+    expect(chip.parentElement).toBe(screen.getByTestId("session-row"));
+    expect(chip.querySelector("svg")).not.toBeNull();
+  });
+
+  it("Continue in terminal is an icon cell with a name and no visible text; it does not select", () => {
+    phone();
+    const onSelect = vi.fn();
+    render(
+      <MemoryRouter>
+        <ul>
+          <SessionListRow
+            row={mk({ cwd: "/srv/w" })}
+            isSelected={false}
+            onSelect={onSelect}
+            onPrefetch={() => {}}
+            onCancelPrefetch={() => {}}
+            presenceSet={new Set()}
+            now={1_800_000_000_000}
+          />
+        </ul>
+      </MemoryRouter>,
+    );
+    const cell = screen.getByTestId("continue-in-terminal");
+    expect(cell.getAttribute("aria-label")).toBe("Continue in terminal");
+    expect((cell.textContent ?? "").trim()).toBe("");
+    expect(cell.getAttribute("href")).toContain("resume=abcdef0123456789");
+    expect(cell.closest("button")).toBeNull();
+    fireEvent.click(cell);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("no Continue cell for an unadmitted caller", () => {
+    phone();
+    identity.value = { terminal_admitted: false };
+    renderRow(mk({ cwd: "/srv/w" }));
+    expect(screen.queryByTestId("continue-in-terminal")).toBeNull();
+  });
+
+  it("line 2 is one facts line, evidence included, and the row has no preview line", () => {
+    phone();
+    renderRow(mk({ display_name: "Build the widget", outcome: "shipped it" }));
+    expect(document.querySelectorAll(".kb-ses__row-stats").length).toBe(1);
+    expect(document.querySelector(".kb-ses__row-preview")).toBeNull();
+  });
+});
+
+describe("SessionListRow (desktop is unchanged)", () => {
+  it("keeps the nested chip, the plain Continue link and no StateMark", () => {
+    renderRow(mk({ child_count: 3, cwd: "/srv/w" }));
+    const row = screen.getByTestId("session-row");
+    expect(row.className).not.toContain("kb-ses__row--phone");
+    expect(screen.getByTestId("session-subagents-chip").closest("button")).not.toBeNull();
+    expect(screen.getByTestId("continue-in-terminal").textContent).toBe("Continue in terminal");
+    expect(row.querySelector(".kb-statemark")).toBeNull();
   });
 });

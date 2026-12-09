@@ -19,14 +19,16 @@ import LiveSessionsNowBand from "../components/LiveSessionsNowBand";
 import type { PresenceLiveSet } from "../lib/sessionPresence";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIsMobile } from "../hooks/useIsMobile";
-import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { useNowTick } from "../hooks/useNowTick";
 import { useIdentity } from "../hooks/useArtifactHost";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "@kb/ui/icons";
-import { useCloseRequest } from "@kb/ui/useCloseRequest";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { openTermParam } from "../lib/termId";
-import { ContinueInTerminal } from "../components/ContinueInTerminal";
+import { ContinueInTerminal, useContinueEligible } from "../components/ContinueInTerminal";
+import { IconLink } from "../components/sessions/IconLink";
 import { useTerms } from "../terminal/useTerms";
 import { joinHub } from "../terminal/hub/termHub";
 import { loadPrefs } from "../terminal/hub/termPrefs";
@@ -115,7 +117,7 @@ const PREFETCH_DELAY_MS = 300;
 // HUBHOST — the ONE terminals affordance left on /sessions: a compact link to
 // the hub with live counts from the shared `["terms"]` rows. Plain
 // "Terminals" while there are none.
-function TerminalsLink() {
+function TerminalsLink({ phone = false }: { phone?: boolean }) {
   const { terms } = useTerms();
   const { rows: liveRows } = useLiveSessions();
   // Same join + tiering as the hub header, so the two counts cannot disagree.
@@ -123,6 +125,27 @@ function TerminalsLink() {
   const running = hub.filter((r) => r.tier !== "ended").length;
   const needs = hub.filter((r) => r.tier === "needs").length;
   const label = running === 0 ? "Terminals" : `Terminals (${running} running, ${needs} need you)`;
+  if (phone) {
+    // PH2-SES-A - the head's trailing badge: the hub icon with the number that needs you (else the running
+    // count); the full sentence is the accessible name.
+    const n = needs > 0 ? needs : running;
+    return (
+      <Link
+        to={buildHubUrl({})}
+        className="kb-ses__terminals-badge"
+        data-testid="sessions-terminals-link"
+        aria-label={label}
+        title={label}
+      >
+        <Icon.TerminalHub aria-hidden="true" />
+        {n > 0 && (
+          <span className={`kb-ses__terminals-count${needs > 0 ? " is-needs" : ""}`} aria-hidden="true">
+            {n}
+          </span>
+        )}
+      </Link>
+    );
+  }
   return (
     <div className="kb-ses__terminals-link">
       <Link to={buildHubUrl({})} data-testid="sessions-terminals-link">
@@ -141,6 +164,18 @@ export default function SessionsRoute() {
   const [params, setParams] = useSearchParams();
   const isMobile = useIsMobile();
   const location = useLocation();
+  // PH2-SES-A - phone only: the search field opens from the head's Search icon (open from the start when a
+  // query is already in the URL), and the `?focus=` sheet's detent. Neither is a stored preference.
+  const [searchOpen, setSearchOpen] = useState(() => (params.get("q") ?? "") !== "");
+  const [sheetDetent, setSheetDetent] = useState<Detent>("peek");
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const focusSearchNext = useRef(false);
+  useEffect(() => {
+    if (searchOpen && focusSearchNext.current) {
+      focusSearchNext.current = false;
+      searchRef.current?.focus();
+    }
+  }, [searchOpen]);
   // W3.D/S2 — scroll restoration (invariant #31), with the ephemeralParams
   // amendment: `?focus=` (S2's mobile-sheet trigger) is declared so a row
   // tap doesn't fragment the list's ONE scroll position into N per-focus
@@ -380,53 +415,19 @@ export default function SessionsRoute() {
     setParams(next, { replace: true });
   };
 
-  // S2 — Esc dismisses the mobile bottom sheet (mirrors detail.tsx's
-  // reader-tools-sheet Esc handler exactly): only mounts while the sheet is
-  // actually open (mobile + a row focused), skips modifier chords and typing
-  // targets so it never eats an input/textarea/composer keystroke.
-  useEffect(() => {
-    if (!isMobile || !focused) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const t = e.target as HTMLElement | null;
-      if (
-        t &&
-        (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)
-      ) {
-        return;
-      }
-      e.preventDefault();
-      select(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMobile, focused]);
-
-  // Android Back / swipe-back dismisses the sheet (a replace navigation, never
-  // a history entry). Same typing guard as the Esc effect above.
-  useCloseRequest(
-    isMobile && !!selected,
-    () => select(null),
-    {
-      ignoreEscape: (e) => {
-        const t = e.target as HTMLElement | null;
-        return (
-          e.metaKey ||
-          e.ctrlKey ||
-          e.altKey ||
-          (!!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable))
-        );
-      },
-    },
-  );
-
-  // SH.B2 — lock body scroll while the mobile session-details sheet is up.
-  // Gated on `selected` (not just `focused`) to match the sheet's own
-  // render condition below (`isMobile && selected`) — a `?focus=` pointing
-  // at a not-yet-loaded/unmatched row renders no sheet, so nothing to lock.
-  useBodyScrollLock(isMobile && !!selected);
+  // PH2-SES-A - the mobile sheet is `@kb/ui/Sheet`, which owns the body scroll lock, Esc, scrim tap and the
+  // platform close request (Android Back / swipe-back, never a history entry): ONE close path, so one Back
+  // closes it once. This guard keeps a typed Esc (an input, textarea or editable inside the sheet) and any
+  // modifier chord from dismissing it.
+  const sheetIgnoreEscape = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement | null;
+    return (
+      e.metaKey ||
+      e.ctrlKey ||
+      e.altKey ||
+      (!!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable))
+    );
+  };
 
   // v0.14 S8 — warm the browser cache for the hovered session so the
   // detail flash on click is instant. Per-id timer guards against
@@ -576,6 +577,99 @@ export default function SessionsRoute() {
     <div className="kb-ses" data-testid="sessions-view">
       <main className="kb-ses__main">
         <WorklogTabs />
+        {isMobile ? (
+          <>
+            {/* PH2-SES-A - ONE 44 px head: [project pill][Search][Filter][Terminals]. The ViewBar rides in
+                `overflow="sheet"` mode with nothing visible (maxVisible 0): its clusters (View, hide trivial,
+                folder, harness) live in the sheet behind the Filter icon, and the Find cluster is the Search
+                icon's own field below. */}
+            <div className="kb-ses__head kb-ses__head--phone">
+              <h1>sessions</h1>
+              <Link
+                to={sessionsProjectsHomeUrl()}
+                className={`kb-ses__project-pill${project ? " is-pinned" : ""}`}
+                onClick={() => saveLastSessionsView("projects")}
+                data-testid="sessions-project-pill"
+                title="browse projects"
+              >
+                {activeProject?.label ?? (project || "all projects")}
+              </Link>
+              {project && (
+                <button
+                  type="button"
+                  className="kb-ses__project-pill-clear"
+                  onClick={() => selectProject("")}
+                  title="clear project scope"
+                  aria-label="clear project scope"
+                  data-testid="sessions-project-clear"
+                >
+                  <Icon.X />
+                </button>
+              )}
+              <IconBtn
+                label={searchOpen ? "Close search" : "Search sessions"}
+                icon={<Icon.Search aria-hidden="true" />}
+                testId="sessions-search-toggle"
+                aria-pressed={searchOpen}
+                className="kb-ses__head-btn"
+                onClick={() => {
+                  if (searchOpen) {
+                    if (draft !== "") onSearchChange("");
+                    setSearchOpen(false);
+                  } else {
+                    focusSearchNext.current = true;
+                    setSearchOpen(true);
+                  }
+                }}
+              />
+              <div className="kb-ses__viewbar">
+                <ViewBar
+                  ariaLabel="Sessions view"
+                  clusters={clusters.filter((c) => c.label !== "Find")}
+                  maxVisible={0}
+                  overflow="sheet"
+                  moreIcon={<Icon.Filter aria-hidden="true" />}
+                  moreLabel="View and filters"
+                />
+              </div>
+              {/* HUBHOST - terminals live in the hub; one compact door here. */}
+              {identity?.terminal_admitted === true && <TerminalsLink phone />}
+            </div>
+            {searchOpen && (
+              <div className="kb-ses__searchrow">
+                <input
+                  ref={searchRef}
+                  type="search"
+                  className="kb-ses__search"
+                  data-testid="sessions-search"
+                  aria-label="search sessions"
+                  placeholder="search sessions…"
+                  value={draft}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                />
+              </div>
+            )}
+            {/* The activity and presence strips fold into this ONE count line. */}
+            <p className="kb-ses__countline" data-testid="sessions-count-line">
+              <span>{countLabel}</span>
+              {view === "list" && rows.length > 0 && (
+                <span data-testid="sessions-presence-strip" title={PRESENCE_STRIP_TITLE}>
+                  {" · "}
+                  {presenceStripLabel(listPresenceSummary)}
+                </span>
+              )}
+              {view !== "projects" && (
+                <SessionsActivityStrip
+                  folder={folder}
+                  project={project}
+                  onSelectFolder={selectFolder}
+                  inline
+                />
+              )}
+            </p>
+          </>
+        ) : (
+          <>
         <div className="kb-ses__head">
           <h1>sessions</h1>
           {/* W3.C/P6 — the project pill: dims to "click to pin" outside a
@@ -656,6 +750,9 @@ export default function SessionsRoute() {
           >
             {presenceStripLabel(listPresenceSummary)}
           </div>
+        )}
+
+          </>
         )}
 
         {/* P6 — per-project timeline header: the selected folder's rollups. */}
@@ -843,17 +940,27 @@ export default function SessionsRoute() {
         </aside>
       )}
 
-      {/* S2 — mobile bottom sheet, the v0.23 asSheet+scrim precedent
-          (PreviewInspector/detail.tsx): sheet visibility IS `?focus=`
-          present, so a shared `/sessions?focus=X` link opens straight into
-          it (URL truth, #23 ethos — no second "is the sheet open" state). */}
+      {/* S2 — mobile bottom sheet: sheet visibility IS `?focus=` present, so a shared `/sessions?focus=X` link
+          opens straight into it (URL truth, #23 ethos — no second "is the sheet open" state). PH2-SES-A: it is
+          `@kb/ui/Sheet` now (slim handle, peek/full detents, scrim, Esc, Back); the old reader-tools scrim and
+          sheet-head classes are gone from this surface. */}
       {isMobile && selected && (
-        <>
-          <div
-            className="kb-pinsp-scrim is-open"
-            onClick={() => select(null)}
-            aria-hidden
-          />
+        <Sheet
+          open
+          detent={sheetDetent}
+          onDetentChange={setSheetDetent}
+          onClose={() => {
+            setSheetDetent("peek");
+            select(null);
+          }}
+          title="Session details"
+          titleHidden
+          slim
+          peek="fit"
+          full="92dvh"
+          id="kb-sessions-sheet"
+          ignoreEscape={sheetIgnoreEscape}
+        >
           <SessionInspector
             row={selected}
             detail={detail}
@@ -867,9 +974,12 @@ export default function SessionsRoute() {
             comments={comments}
             loading={detailLoading}
             asSheet
-            onMobileClose={() => select(null)}
+            onMobileClose={() => {
+              setSheetDetent("peek");
+              select(null);
+            }}
           />
-        </>
+        </Sheet>
       )}
     </div>
   );
@@ -1111,10 +1221,13 @@ function SessionsActivityStrip({
   folder,
   project,
   onSelectFolder,
+  inline = false,
 }: {
   folder: string;
   project: string;
   onSelectFolder: (folder: string) => void;
+  /// PH2-SES-A - phone: plain spans for the one count line (no block, no filter button: the folder filter lives in the sheet).
+  inline?: boolean;
 }) {
   const funnelQuery = useQuery({
     queryKey: ["sessions", "funnel", folder || undefined, project || undefined] as const,
@@ -1152,6 +1265,26 @@ function SessionsActivityStrip({
       : null;
 
   if (stages.length === 0 && researchTopics === 0) return null;
+
+  if (inline) {
+    return (
+      <span className="kb-ses__funnel kb-ses__funnel--inline" data-testid="sessions-funnel">
+        {stages.map((s) => (
+          <span key={s.stage} className="kb-ses__funnel-stage">
+            {" · "}
+            <b>{s.sessions.toLocaleString()}</b> {s.stage}
+          </span>
+        ))}
+        {researchTopics > 0 && (
+          <span className="kb-ses__funnel-stage">
+            {" · "}
+            <b>{researchTopics.toLocaleString()}</b>{" "}
+            {researchTopics === 1 ? "research topic" : "research topics"}
+          </span>
+        )}
+      </span>
+    );
+  }
 
   return (
     <div className="kb-ses__funnel" data-testid="sessions-funnel">
@@ -1384,6 +1517,21 @@ export function SessionListRow({
   presenceSet: PresenceLiveSet;
   now: number;
 }) {
+  // PH2-SES-A - the phone row is its own component (the desktop tree below is untouched).
+  const phone = useIsMobile();
+  if (phone) {
+    return (
+      <SessionListRowPhone
+        row={row}
+        isSelected={isSelected}
+        onSelect={onSelect}
+        onPrefetch={onPrefetch}
+        onCancelPrefetch={onCancelPrefetch}
+        presenceSet={presenceSet}
+        now={now}
+      />
+    );
+  }
   // W3.C/S1 — the outcome-first row: line 2 is the session's CLOSURE
   // (`outcome`), `»`-prefixed so it reads distinctly from the pre-backfill
   // fallback (bare `first_user_prompt`, unprefixed — visible degradation,
@@ -1515,6 +1663,122 @@ export function SessionListRow({
         className="kb-ses__row-continue"
         onClick={(e) => e.stopPropagation()}
       />
+    </li>
+  );
+}
+
+
+// PH2-SES-A - the phone worklog row. Line 1: name, the presence `StateMark` (live -> working, recently
+// captured -> idle, older -> ended; derived from the same `sessionPresence()` the desktop dot uses) and the
+// relative time. Line 2: one muted mono facts line (evidence stays surfaced, never a sort or filter term, #11).
+// The subagents count, the live-follow door and "Continue in terminal" are SIBLING 44 px cells of the select
+// button (never a link inside the button), so a tap on one never selects the row.
+function SessionListRowPhone({
+  row,
+  isSelected,
+  onSelect,
+  onPrefetch,
+  onCancelPrefetch,
+  presenceSet,
+  now,
+}: {
+  row: SessionRow;
+  isSelected: boolean;
+  onSelect: () => void;
+  onPrefetch: () => void;
+  onCancelPrefetch: () => void;
+  presenceSet: PresenceLiveSet;
+  now: number;
+}) {
+  const husk = substanceBadge(row.substance);
+  const title = sessionRowTitle(row);
+  const meta = sessionMetaParts(row);
+  const evidence = rowEvidence(row.evidence);
+  const presence = sessionPresence(row, now, presenceSet);
+  const mark: StateMarkState =
+    presence.status === "live" ? "working" : presence.status === "active" ? "idle" : "ended";
+  const canContinue = useContinueEligible({
+    session_id: row.session_id,
+    harness: row.harness,
+    cwd: row.cwd ?? undefined,
+  });
+  return (
+    <li
+      className={`kb-ses__row kb-ses__row--phone${isSelected ? " is-selected" : ""}${husk ? " kb-ses__row--husk" : ""}`}
+      data-testid="session-row"
+      data-session-id={row.session_id}
+      onMouseEnter={onPrefetch}
+      onMouseLeave={onCancelPrefetch}
+    >
+      <button type="button" className="kb-ses__row-btn" onClick={onSelect} aria-pressed={isSelected}>
+        <span className="kb-ses__row-line1">
+          <span
+            className={`kb-ses__row-name${title.isPromptFallback ? " kb-ses__row-name--prompt" : ""}`}
+            title={row.first_user_prompt}
+          >
+            {title.text}
+          </span>
+          {husk && (
+            <span title="trivial capture — no real content" className="kb-ses__row-husk-badge">
+              {husk}
+            </span>
+          )}
+          <span
+            className="kb-ses__row-presence-mark"
+            title={presence.copy}
+            data-testid="session-presence-chip"
+            data-presence-status={presence.status}
+          >
+            <StateMark state={mark} />
+          </span>
+          <span className="kb-ses__row-time">{formatStarted(row.started_at)}</span>
+        </span>
+        {(meta.length > 0 || evidence) && (
+          <span className="kb-ses__row-stats" title={row.cwd ?? row.kb}>
+            {meta.join(" · ")}
+            {evidence && (
+              <>
+                {meta.length > 0 ? " · " : ""}
+                <span data-testid="session-row-evidence" data-verdict={evidence.verdict} title={evidence.title}>
+                  {evidence.phrase}
+                </span>
+              </>
+            )}
+          </span>
+        )}
+      </button>
+      {row.child_count > 0 && (
+        <Link
+          to={`/sessions/${encodeURIComponent(row.session_id)}#sec-children`}
+          className="kb-ses__row-cell kb-ses__row-subagents"
+          data-testid="session-subagents-chip"
+          aria-label={`${row.child_count} subagents`}
+          title="open this session's subagents"
+        >
+          <Icon.Fork aria-hidden="true" />
+          <span className="kb-ses__row-cell-count" aria-hidden="true">
+            {row.child_count}
+          </span>
+        </Link>
+      )}
+      {presence.status === "live" && (
+        <IconLink
+          to={artifactHref(row.kb, row.source_relative, { follow: true })}
+          className="kb-ses__row-cell kb-ses__row-presence-link"
+          label="follow live session"
+          icon={<Icon.Record aria-hidden="true" />}
+          testId="session-live-badge-link"
+        />
+      )}
+      {canContinue && (
+        <IconLink
+          to={buildHubUrl({ launch: true, resume: row.session_id })}
+          className="kb-ses__row-cell kb-ses__row-continue"
+          label="Continue in terminal"
+          icon={<Icon.TerminalHub aria-hidden="true" />}
+          testId="continue-in-terminal"
+        />
+      )}
     </li>
   );
 }
@@ -1984,34 +2248,107 @@ function SessionInspector(props: {
   // group per kb).
   const recallPivotGroups = groupIdsByKb(recalls.map((r) => ({ kb: r.kb, id: r.id })));
 
-  const Root = asSheet ? "aside" : "div";
+  const canContinue = useContinueEligible({
+    session_id: row.session_id,
+    harness: row.harness,
+    cwd: row.cwd ?? undefined,
+  });
+
+  // PH2-SES-A - the sheet's own head and action cells (phone). `@kb/ui/Sheet` is the dialog (it carries the
+  // role, the id and the accessible name), so the root is a plain div; the desktop tree is exactly as before.
+  const phoneHead = (
+    <>
+      <header className="kb-ses__ins-head kb-ses__ins-head--sheet">
+        <div className="kb-ses__ins-titlerow">
+          <h2>{sessionDisplayName(row)}</h2>
+          {onMobileClose && (
+            <IconBtn
+              label="close session details"
+              icon={<Icon.X aria-hidden="true" />}
+              testId="session-sheet-close"
+              className="kb-ses__ins-close"
+              onClick={onMobileClose}
+            />
+          )}
+        </div>
+        <p className="kb-ses__ins-facts" title={row.cwd ?? row.folder ?? row.kb}>
+          {[
+            formatStarted(row.started_at),
+            `${row.message_count} messages`,
+            row.files_edited_count > 0 ? `${row.files_edited_count} edited` : null,
+            row.memory_count > 0 ? `${row.memory_count} memories` : null,
+            row.tool_calls > 0 ? `${row.tool_calls} tools` : null,
+            row.token_total > 0 ? `${formatTokens(row.token_total)} tok` : null,
+            row.model || null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+          {row.error_count > 0 && (
+            <span className="kb-ses__ins-errors">
+              {" · "}
+              {row.error_count} error{row.error_count === 1 ? "" : "s"}
+            </span>
+          )}
+        </p>
+        {row.subagent_count > 0 && (
+          <p className="kb-ses__ins-subagents">
+            {`subagents: ${row.subagent_count} agent${row.subagent_count === 1 ? "" : "s"} · ${formatTokens(row.subagent_tokens)} tok · ${row.subagent_tool_calls} tools · ${row.subagent_files_edited} edited`}
+            {row.subagent_launched_unstatted > 0 && (
+              <span title="some delegated subagents produced no sidecar stats — they ran but reported no numbers">
+                {" · +unstatted"}
+              </span>
+            )}
+          </p>
+        )}
+      </header>
+      <div className="kb-ses__ins-actions kb-ses__ins-actions--cells">
+        <IconLink
+          to={transcriptHref}
+          className="kb-ses__ins-cell"
+          label="open transcript"
+          icon={<Icon.File aria-hidden="true" />}
+          testId="session-open-transcript"
+        />
+        <IconLink
+          to={replayUrl(row.kb, row.session_id)}
+          className="kb-ses__ins-cell kb-ses__ins-actions-replay"
+          label="replay this session"
+          icon={<Icon.Play aria-hidden="true" />}
+          testId="session-replay-link"
+        />
+        <IconLink
+          to={`/sessions/${encodeURIComponent(row.session_id)}`}
+          state={{ from: location.pathname + location.search }}
+          className="kb-ses__ins-cell kb-ses__ins-actions-page"
+          label="open page"
+          icon={<Icon.OpenInReader aria-hidden="true" />}
+          testId="session-open-page"
+        />
+        <CopySessionIdButton sessionId={row.session_id} />
+        {canContinue && (
+          <IconLink
+            to={buildHubUrl({ launch: true, resume: row.session_id })}
+            className="kb-ses__ins-cell"
+            label="Continue in terminal"
+            icon={<Icon.TerminalHub aria-hidden="true" />}
+            testId="session-sheet-terminal"
+          />
+        )}
+        {row.memory_count > 0 && (
+          <Link to={`/memory?session=${encodeURIComponent(row.session_id)}`} className="kb-ses__ins-actions-mem">
+            view in /memory →
+          </Link>
+        )}
+      </div>
+    </>
+  );
+
   return (
-    <Root
-      className={`kb-ses__inspector${asSheet ? " kb-ses__inspector--sheet" : ""}`}
-      {...(asSheet
-        ? { role: "dialog" as const, "aria-modal": true, id: "kb-sessions-sheet" }
-        : {})}
-    >
-      {asSheet && onMobileClose && (
-        // Reuses the v0.23 reader-tools sheet-head classes verbatim (the
-        // "ONE mobile dialog grammar app-wide" ethos, S2) — the mobile.css
-        // `.kb-pinsp__sheet-head`/`.kb-pinsp__grab` rules are unscoped (not
-        // parented under `.detail--*`), so they style this for free.
-        <header className="kb-pinsp__sheet-head">
-          <span className="kb-pinsp__grab" aria-hidden />
-          <span className="kb-pinsp__lab">session details</span>
-          <button
-            type="button"
-            className="kb-pinsp__sheet-x"
-            onClick={onMobileClose}
-            title="close"
-            aria-label="close session details"
-            data-testid="session-sheet-close"
-          >
-            <Icon.X />
-          </button>
-        </header>
-      )}
+    <div className={`kb-ses__inspector${asSheet ? " kb-ses__inspector--sheet" : ""}`}>
+      {asSheet ? (
+        phoneHead
+      ) : (
+        <>
       <header className="kb-ses__ins-head">
         <h2>{sessionDisplayName(row)}</h2>
         <p className="kb-ses__ins-sub">
@@ -2086,6 +2423,8 @@ function SessionInspector(props: {
           </Link>
         )}
       </div>
+        </>
+      )}
 
       {/* The per-harness resume command (server-computed `resume`). */}
       <ResumeCommand sessionId={row.session_id} resume={row.resume} />
@@ -2245,7 +2584,31 @@ function SessionInspector(props: {
           (showing top {memories.length} of {detail.memory_ids.length})
         </p>
       )}
-    </Root>
+    </div>
+  );
+}
+
+// PH2-SES-A - the sheet's copy cell: the session id (what `claude -r` and the CLI take), one icon for what
+// used to be the sid-and-kb line. The glyph flips to a check for a moment, as the resume copy buttons do.
+function CopySessionIdButton({ sessionId }: { sessionId: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <IconBtn
+      label={copied ? "copied" : "copy session id"}
+      titleText={sessionId}
+      icon={copied ? <Icon.Check aria-hidden="true" /> : <Icon.Copy aria-hidden="true" />}
+      className="kb-ses__ins-cell"
+      testId="session-copy-id"
+      onClick={() => {
+        void navigator.clipboard?.writeText(sessionId).then(
+          () => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          },
+          () => {},
+        );
+      }}
+    />
   );
 }
 

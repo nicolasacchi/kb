@@ -6,11 +6,14 @@
 // `<details>` — open on desktop (viewport wider than useIsMobile's 860px
 // MOBILE_MAX_WIDTH), collapsed on mobile.
 
-import { Suspense, lazy, useEffect, useMemo, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useNowTick } from "../hooks/useNowTick";
 import { useSessionCard } from "../hooks/useSessionCard";
@@ -18,6 +21,7 @@ import { useSessionDetail } from "../hooks/useSessions";
 import {
   fetchSessionChildren,
   type SessionCard,
+  type LiveLane,
   type ChildRow,
   type ChildrenLane,
   type ChildrenResponse,
@@ -75,6 +79,78 @@ function Section({
     </details>
   );
 }
+
+
+/// PH2-SES-A - the title bar's state mark, from the card's own live lane (the daemon derives the state; this
+/// only picks a shape): blocked -> needs, working/stalled -> working, waiting/cold -> idle, anything else
+/// (finished, presumed ended, no live row at all) -> ended.
+export function pageMark(live: LiveLane): StateMarkState {
+  if (live.available && live.state) {
+    if (live.blocked) return "needs";
+    if (live.state === "working" || live.state === "stalled") return "working";
+    if (live.state === "waiting" || live.state === "cold") return "idle";
+  }
+  return "ended";
+}
+
+/// PH2-SES-A - the phone's one-row title bar: [back][title][state mark][copy resume][More]. Back keeps
+/// `session-back`; the lineage, replay and transcript links live behind More (when the page has any).
+function PhoneTitleBar({
+  title,
+  backTo,
+  mark,
+  resume,
+  onMore,
+}: {
+  title: string;
+  backTo: string;
+  mark: StateMarkState;
+  resume: string;
+  onMore?: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="kb-sp__bar" data-testid="session-titlebar">
+      <Link to={backTo} className="kb-sp__bar-btn" data-testid="session-back" aria-label="back" title="back">
+        <Icon.ArrowLeft aria-hidden="true" />
+      </Link>
+      <h1 className="kb-sp__title kb-sp__bar-title">{title}</h1>
+      <StateMark state={mark} />
+      <IconBtn
+        label={copied ? "copied" : "copy resume command"}
+        titleText={resume}
+        icon={copied ? <Icon.Check aria-hidden="true" /> : <Icon.Copy aria-hidden="true" />}
+        className="kb-sp__bar-btn"
+        testId="session-copy-resume"
+        onClick={() => {
+          void navigator.clipboard?.writeText(resume).then(
+            () => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            },
+            () => {},
+          );
+        }}
+      />
+      {onMore && (
+        <IconBtn
+          label="More"
+          icon={<Icon.More aria-hidden="true" />}
+          className="kb-sp__bar-btn"
+          testId="session-more"
+          aria-haspopup="dialog"
+          onClick={onMore}
+        />
+      )}
+    </div>
+  );
+}
+
+const routerLink = (href: string, children: ReactNode, className: string, onNavigate: () => void): ReactNode => (
+  <Link to={href} className={className} onClick={onNavigate}>
+    {children}
+  </Link>
+);
 
 function Unavailable({ reason }: { reason?: string }) {
   return (
@@ -199,10 +275,12 @@ function LiveOnlyPage({
   from,
   open,
   terminalOpen,
+  phone,
 }: {
   sid: string;
   card: SessionCard;
   from: string | undefined;
+  phone: boolean;
   open: boolean;
   /// `open`, or forced open by a `#sec-terminal` landing.
   terminalOpen: boolean;
@@ -212,15 +290,26 @@ function LiveOnlyPage({
   return (
     <main className="kb-sp" data-testid="session-page">
       <header className="kb-sp__head">
-        <p className="kb-sp__back">
-          <Link
-            to={from ?? `/sessions?focus=${encodeURIComponent(sid)}`}
-            data-testid="session-back"
-          >
-            <Icon.ArrowLeft aria-hidden="true" /> back
-          </Link>
-        </p>
-        <h1 className="kb-sp__title">{sum.display_name}</h1>
+        {phone ? (
+          <PhoneTitleBar
+            title={sum.display_name}
+            backTo={from ?? `/sessions?focus=${encodeURIComponent(sid)}`}
+            mark={pageMark(live)}
+            resume={sum.resume}
+          />
+        ) : (
+          <>
+            <p className="kb-sp__back">
+              <Link
+                to={from ?? `/sessions?focus=${encodeURIComponent(sid)}`}
+                data-testid="session-back"
+              >
+                <Icon.ArrowLeft aria-hidden="true" /> back
+              </Link>
+            </p>
+            <h1 className="kb-sp__title">{sum.display_name}</h1>
+          </>
+        )}
         <p className="kb-sp__sub">
           <code>{sid}</code>
           {sum.project_slug ? ` · ${sum.project_slug}` : ""}
@@ -278,6 +367,8 @@ export default function SessionPage() {
   const location = useLocation();
   const isMobile = useIsMobile();
   const now = useNowTick(30_000);
+  // PH2-SES-A - the phone title bar's More sheet.
+  const [moreOpen, setMoreOpen] = useState(false);
   const { card, loading, error } = useSessionCard(sid ?? "");
   // The outcome section reuses the inspector's ChecksSection, which needs
   // the row+detail pair — the card summary is not a SessionRow, so the
@@ -332,6 +423,7 @@ export default function SessionPage() {
         from={(location.state as { from?: string } | null)?.from}
         open={!isMobile}
         terminalOpen={!isMobile || wantsTerminal}
+        phone={isMobile}
       />
     );
   }
@@ -353,9 +445,68 @@ export default function SessionPage() {
 
   const leaf = (n: string) => "/sessions/" + encodeURIComponent(n);
 
+  // PH2-SES-A - what the phone title bar's More sheet holds: lineage (root/parent, continued from/in), then the
+  // replay and the transcript (the Transcript section is not drawn on a phone).
+  const moreRows: MoreRow[] = [];
+  if (treeTarget && treeTarget !== sid) {
+    moreRows.push({
+      icon: <Icon.Branch aria-hidden="true" />,
+      label: sum.root_session_id ? "root session" : "parent session",
+      href: leaf(treeTarget),
+      testId: "session-tree-link",
+    });
+  }
+  if (sum.continued_from) {
+    moreRows.push({
+      icon: <Icon.Branch aria-hidden="true" />,
+      label: `continued from ${sum.continued_from.harness} session`,
+      href: leaf(sum.continued_from.session_id),
+      testId: "session-continued-from",
+    });
+  }
+  for (const l of sum.continued_in ?? []) {
+    moreRows.push({
+      icon: <Icon.Branch aria-hidden="true" />,
+      label: `continued in ${l.harness} session`,
+      href: leaf(l.session_id),
+      testId: "session-continued-in",
+    });
+  }
+  moreRows.push({
+    icon: <Icon.Play aria-hidden="true" />,
+    label: "replay this session",
+    href: replayUrl(card.kb, sid),
+    testId: "session-transcript-replay",
+  });
+  moreRows.push(
+    transcriptHref
+      ? {
+          icon: <Icon.OpenInReader aria-hidden="true" />,
+          label: "open transcript",
+          href: transcriptHref,
+          testId: "session-transcript-reader",
+        }
+      : {
+          icon: <Icon.OpenInReader aria-hidden="true" />,
+          label: detailLoading ? "transcript loading…" : "transcript unavailable",
+          disabled: true,
+          testId: "session-transcript-unavailable",
+        },
+  );
+
   return (
     <main className="kb-sp" data-testid="session-page">
       <header className="kb-sp__head">
+        {isMobile ? (
+          <PhoneTitleBar
+            title={title}
+            backTo={from ?? `/sessions?focus=${encodeURIComponent(sid)}`}
+            mark={pageMark(card.live)}
+            resume={sum.resume}
+            onMore={() => setMoreOpen(true)}
+          />
+        ) : (
+          <>
         <p className="kb-sp__back">
           <Link
             to={from ?? `/sessions?focus=${encodeURIComponent(sid)}`}
@@ -392,6 +543,8 @@ export default function SessionPage() {
           )}
         </p>
         <h1 className="kb-sp__title">{title}</h1>
+          </>
+        )}
         <p className="kb-sp__sub">
           <code>{sid}</code> · <span>{card.kb}</span>
           {sum.project_slug ? ` · ${sum.project_slug}` : ""}
@@ -437,7 +590,8 @@ export default function SessionPage() {
         </details>
       )}
 
-      <Section name="outcome" title="Outcome" open={open}>
+      {/* PH2-SES-A - the outcome is the point of the page: open by default on a phone too. */}
+      <Section name="outcome" title="Outcome" open>
         {!card.outcome.available ? (
           <Unavailable reason={card.outcome.reason} />
         ) : (
@@ -471,6 +625,7 @@ export default function SessionPage() {
         )}
       </Section>
 
+      {!isMobile && (
       <Section name="transcript" title="Transcript" open={open}>
         <p className="kb-sp__links">
           <Link to={replayUrl(card.kb, sid)} data-testid="session-transcript-replay">
@@ -499,6 +654,7 @@ export default function SessionPage() {
           )}
         </p>
       </Section>
+      )}
 
       <Suspense fallback={null}><ImagesStrip sid={sid} open={open} /></Suspense>
 
@@ -742,6 +898,15 @@ export default function SessionPage() {
           hasLiveTerminal={card.terminal.available}
         />
       </Section>
+      {isMobile && (
+        <MoreSheet
+          open={moreOpen}
+          onClose={() => setMoreOpen(false)}
+          title="Session actions"
+          renderLink={routerLink}
+          rows={moreRows}
+        />
+      )}
     </main>
   );
 }

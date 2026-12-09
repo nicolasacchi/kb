@@ -15,4 +15,482 @@
   :root:root {
     --phone2-sessions: 1;
   }
+
+  /* ── Section tabs (Worklog, Lists): a 44 px two-way segment, no outer margin ───────────────────────────
+     Markup is unchanged; the segment look is CSS only, so Lists, Notes and Slates get it too. */
+  :root:root nav.kb-sectiontabs {
+    gap: 0;
+    margin: 0;
+    padding: 0;
+  }
+  :root:root nav.kb-sectiontabs .kb-sectiontabs__tab {
+    flex: 1 1 0;
+    justify-content: center;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2);
+  }
+
+  /* ── The head: ONE 44 px row [project pill][Search][Filter][Terminals] ───────────────────────────────── */
+  :root:root .kb-ses__head--phone {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--pad-1);
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+    box-sizing: border-box;
+    padding: 0 var(--pad-2) 0 var(--pad-3);
+    border-bottom: 1px solid var(--rule);
+  }
+  /* The heading stays for assistive tech and the page outline; it is not painted. */
+  :root:root .kb-ses__head--phone h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  :root:root .kb-ses__head--phone .kb-ses__project-pill {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 55%;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+    box-sizing: border-box;
+    border: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-ses__head--phone .kb-ses__project-pill-clear {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-ses__head--phone .kb-ses__head-btn,
+  :root:root .kb-ses__head--phone .kb-viewbar__btn,
+  :root:root .kb-ses__head--phone .kb-ses__terminals-badge {
+    position: relative;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--ink-mute);
+    box-sizing: border-box;
+  }
+  :root:root .kb-ses__head--phone .kb-ses__head-btn[aria-pressed="true"],
+  :root:root .kb-ses__head--phone .kb-viewbar__btn[aria-expanded="true"] {
+    color: var(--accent);
+  }
+  /* Search + Filter + Terminals sit at the right; the pill takes the left. */
+  :root:root .kb-ses__head--phone .kb-ses__head-btn {
+    margin-left: auto;
+  }
+  /* The ViewBar is only the Filter icon here: no frame, no lead, no empty cluster row. */
+  :root:root .kb-ses__head--phone .kb-ses__viewbar {
+    flex: none;
+    padding: 0;
+  }
+  :root:root .kb-ses__head--phone .kb-viewbar {
+    display: flex;
+    min-height: 0;
+    padding: 0;
+    gap: 0;
+    border: 0;
+    background: transparent;
+  }
+  :root:root .kb-ses__head--phone .kb-viewbar__lead,
+  :root:root .kb-ses__head--phone .kb-viewbar__clusters:empty {
+    display: none;
+  }
+  :root:root .kb-ses__head--phone .kb-viewbar__clusters {
+    margin: 0;
+  }
+  :root:root .kb-ses__terminals-count {
+    position: absolute;
+    top: var(--pad-1);
+    right: var(--pad-1);
+    min-width: 1.4em;
+    padding: 0 var(--pad-1);
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-card);
+    color: var(--ink);
+    font: 600 var(--fs-xs) / 1.3 var(--font-mono);
+    text-align: center;
+  }
+  :root:root .kb-ses__terminals-count.is-needs {
+    background: var(--warn);
+    color: var(--bg);
+  }
+
+  /* Search field: opened from the head's Search icon. 16 px so the browser does not zoom on focus. */
+  :root:root .kb-ses__searchrow {
+    padding: var(--pad-1) var(--pad-3) var(--pad-2);
+  }
+  :root:root .kb-ses__searchrow .kb-ses__search {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+
+  /* The activity and presence strips folded into one muted mono count line. */
+  :root:root .kb-ses__countline {
+    margin: 0;
+    padding: var(--pad-1) var(--pad-3);
+    color: var(--ink-mute);
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+    /* One line: the longer tail (the funnel) is cut with an ellipsis rather than growing the chrome. */
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kb-ses__countline .kb-ses__funnel--inline {
+    display: inline;
+    padding: 0;
+  }
+
+  /* ── Day heads stick UNDER the Spine, and the day list scrolls with the page (Q14) ──────────────────── */
+  :root:root .kb-ses__buckets {
+    overflow: visible;
+  }
+  :root:root .kb-ses__bucket-head {
+    top: var(--topbar-h);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-ses__bucket-count {
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-ses__more-btn {
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-4);
+    font-size: var(--fs-xs);
+  }
+
+  /* ── Rows: select button + sibling 44 px cells ────────────────────────────────────────────────────── */
+  :root:root .kb-ses__row--phone {
+    display: flex;
+    align-items: stretch;
+  }
+  :root:root .kb-ses__row--phone .kb-ses__row-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: var(--touch-min);
+    justify-content: center;
+    gap: var(--pad-1);
+    padding: var(--pad-2) var(--pad-3);
+  }
+  :root:root .kb-ses__row--phone .kb-ses__row-line1 {
+    align-items: center;
+    gap: var(--pad-2);
+  }
+  :root:root .kb-ses__row-presence-mark {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+  }
+  :root:root .kb-ses__row--phone .kb-ses__row-stats {
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-ses__row--phone .kb-ses__row-husk-badge {
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-ses__row-cell {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink-mute);
+    font: 600 var(--fs-xs) / 1 var(--font-mono);
+    text-decoration: none;
+    box-sizing: border-box;
+  }
+  :root:root .kb-ses__row-cell:active {
+    color: var(--ink);
+  }
+  :root:root .kb-ses__row-cell-count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── The Now band: collapsible lanes with a 44 px header ──────────────────────────────────────────── */
+  :root:root .kb-now {
+    gap: var(--pad-2);
+    padding: var(--pad-2) var(--pad-3);
+  }
+  :root:root .kb-now__lane-head {
+    padding: 0;
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-now__lane-toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-2);
+    width: 100%;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-3);
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  :root:root .kb-now__lane-label {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  :root:root .kb-now__lane-count {
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-now__lane-chev {
+    flex: none;
+    transform: rotate(0deg);
+  }
+  :root:root .kb-now__lane-toggle[aria-expanded="true"] .kb-now__lane-chev {
+    transform: rotate(90deg);
+  }
+  :root:root .kb-now__lane-body[hidden] {
+    display: none;
+  }
+  :root:root .kb-now__lane-caption {
+    padding: var(--pad-1) var(--pad-3) 0;
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-now__row {
+    align-items: center;
+    padding: var(--pad-1) var(--pad-1) var(--pad-1) var(--pad-3);
+  }
+  :root:root .kb-now__row-time,
+  :root:root .kb-now__row-project,
+  :root:root .kb-now__row-line2,
+  :root:root .kb-now__row-doubt,
+  :root:root .kb-now__row-honesty {
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-now__row-project {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-now__row-actions {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+  }
+  :root:root .kb-now__row-cell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    min-width: var(--touch-min);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink-mute);
+    text-decoration: none;
+    box-sizing: border-box;
+  }
+  :root:root .kb-now__row-cell svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  /* ── The ?focus= sheet (@kb/ui/Sheet): the old fixed rule is neutralised, the Sheet owns the geometry ──── */
+  :root:root .kb-ses__inspector--sheet {
+    position: static;
+    inset: auto;
+    z-index: auto;
+    height: auto;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    padding-bottom: 0;
+    overflow: visible;
+    background: transparent;
+  }
+  /* A content-sized peek is capped at the old sheet's height (85 percent of the viewport, 640 px at most). */
+  :root:root #kb-sessions-sheet[data-detent="peek"] {
+    max-height: min(85dvh, 640px);
+  }
+  :root:root .kb-ses__ins-head--sheet {
+    gap: var(--pad-1);
+  }
+  :root:root .kb-ses__ins-titlerow {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-2);
+  }
+  :root:root .kb-ses__ins-titlerow h2 {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kb-ses__ins-close,
+  :root:root .kb-ses__ins-cell,
+  :root:root .kb-ses__ins-actions--cells .kb-ses__ins-actions-mem {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--ink-mute);
+    text-decoration: none;
+    box-sizing: border-box;
+  }
+  :root:root .kb-ses__ins-actions--cells .kb-ses__ins-actions-mem {
+    padding: 0 var(--pad-2);
+    color: var(--accent);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-ses__ins-actions--cells {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  :root:root .kb-ses__ins-facts {
+    margin: 0;
+    color: var(--ink-mute);
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+  }
+  :root:root .kb-ses__inspector--sheet .kb-ses__ins-subagents,
+  :root:root .kb-ses__inspector--sheet .kb-ses__ins-list-meta,
+  :root:root .kb-ses__inspector--sheet .kb-ses__ins-section h3,
+  :root:root .kb-ses__inspector--sheet .kb-ses__ins-list code,
+  :root:root .kb-ses__inspector--sheet .kb-ses__ins-grouplabel,
+  :root:root .kb-ses__inspector--sheet .kb-ses__conf,
+  :root:root .kb-ses__inspector--sheet .kb-ses__commit-sha,
+  :root:root .kb-ses__inspector--sheet .kb-ses__commit-kind,
+  :root:root .kb-ses__inspector--sheet .kb-ses__research-kind,
+  :root:root .kb-ses__inspector--sheet .kb-ses__cmt-act,
+  :root:root .kb-ses__inspector--sheet .kb-ses__cmt-author,
+  :root:root .kb-ses__inspector--sheet .kb-ses__cmt-file,
+  :root:root .kb-ses__inspector--sheet .kb-ses__resume,
+  :root:root .kb-ses__inspector--sheet .kb-ses__resume-copy,
+  :root:root .kb-ses__inspector--sheet .kb-ses__file-act {
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-ses__inspector--sheet .kb-ses__resume-copy {
+    min-height: var(--touch-min);
+  }
+
+  /* ── The session page (/sessions/:sid): title bar, one mono facts line, 44 px summaries ───────────── */
+  :root:root .kb-sp__bar {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-1);
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-sp__bar-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kb-sp__bar-btn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--ink-mute);
+    text-decoration: none;
+    box-sizing: border-box;
+  }
+  :root:root .kb-sp__sub,
+  :root:root .kb-sp__chips {
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-mute);
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-sp__chips {
+    display: block;
+  }
+  :root:root .kb-sp__chip {
+    display: inline;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-sp__chip + .kb-sp__chip::before {
+    content: " · ";
+  }
+  :root:root .kb-sp__entry-kind {
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-sp__sum {
+    display: list-item;
+    box-sizing: border-box;
+    min-height: var(--touch-min);
+    padding-block: var(--pad-2h);
+  }
+  :root:root .kb-sp__more {
+    min-height: var(--touch-min);
+  }
+
+  /* ── Remaining sub-12 px text on the list and the sections ───────────────────────────────────────── */
+  :root:root .kb-ses__project-stats,
+  :root:root .kb-ses__thread-meta,
+  :root:root .kb-ses__work-meta,
+  :root:root .kb-ses__work-more,
+  :root:root .kb-ses__work-skipped,
+  :root:root .kb-ses__project-card-src,
+  :root:root .kb-ses__project-card-stats,
+  :root:root .kb-ses__project-card-harness,
+  :root:root .kb-ses__deep-head,
+  :root:root .kb-ses__row-stale {
+    font-size: var(--fs-xs);
+  }
 }
