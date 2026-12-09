@@ -15,6 +15,22 @@ vi.mock("../../hooks/useNavState", () => ({
 vi.mock("../../hooks/useInbox", () => ({ useInbox: () => ({ totalOpen: 0 }) }));
 vi.mock("../../hooks/useAnchors", () => ({ useAnchors: () => ({ count: 0 }) }));
 vi.mock("../../hooks/useSlates", () => ({ useSlatesAttention: () => 0 }));
+vi.mock("../../hooks/useArtifactHost", () => ({ useIdentity: () => null }));
+vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
+vi.mock("../../hooks/useDesk", () => ({
+  useDesk: () => ({ items: [], attention: 0, loading: false, error: false }),
+}));
+vi.mock("../../hooks/useDaemonStatus", () => ({
+  useDaemonStatus: () => ({
+    phase: "idle",
+    inFlight: 0,
+    openErrors: 0,
+    openComments: 0,
+    authSuspect: false,
+    daemons: [],
+  }),
+}));
+vi.mock("../../api/prefs", () => ({ loadPrefs: () => ({ theme: "dark" }), cycleTheme: () => "dark" }));
 
 afterEach(cleanup);
 

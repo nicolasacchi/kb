@@ -9,10 +9,245 @@
    Never edit a shared rule from here: override it, in this file, inside the
    phone media query below.
 
-   The one custom property is inert (nothing reads it). It exists so the
-   minifier keeps the block and the probe can find this sheet. */
+   PH2SHELLA (SHELL-A) fills it: the phone frame. The custom property stays
+   (inert) so the minifier keeps the block and the probe can find this sheet. */
 @media (max-width: 860px) {
   :root:root {
     --phone2-shell: 1;
+  }
+
+  /* ── Spine: menu, kb pill (no K tile), Search icon, Capture icon ─────── */
+  :root:root .kb-spine {
+    gap: var(--pad-1);
+  }
+  :root:root .kb-spine__switcher {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  /* The search slot is an icon now: it stops growing, and with the capture
+     node (crossing slot) it sits at the right, beside the menu button. */
+  :root:root .kb-spine__search {
+    flex: 0 0 auto;
+    max-width: none;
+    margin: 0 0 0 auto;
+  }
+  :root:root .kb-spine__search > * {
+    width: auto;
+  }
+  :root:root .kb-spine__menu {
+    margin-left: 0;
+  }
+  :root:root .kb-head .kb-spine-iconbtn,
+  :root:root .kb-head [data-kb-act="capture"] {
+    width: var(--touch-min);
+    height: var(--touch-min);
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    border-radius: var(--radius-md);
+  }
+  :root:root .kb-head .kb-ws-k {
+    display: none;
+  }
+  :root:root .kb-head .kb-ws {
+    padding-left: var(--pad-2);
+  }
+  :root:root .kb-head .kb-ws-name {
+    max-width: 38vw;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  /* An unscoped pill is never expressed by lowering opacity: the name keeps its
+     dotted underline and the picker sheet carries the caption. */
+  :root:root .kb-ws--unscoped {
+    opacity: 1;
+  }
+
+  /* ── kb picker sheet ─────────────────────────────────────────────────── */
+  :root:root .kb-picker {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  :root:root .kb-picker__caption {
+    margin: 0 0 var(--pad-2);
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-picker__row {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-2);
+    width: 100%;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2);
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  :root:root .kb-picker__row.is-on {
+    background: var(--accent-bg);
+    color: var(--accent-soft);
+  }
+  :root:root .kb-picker__check {
+    display: inline-flex;
+    flex: none;
+    width: 1.25em;
+  }
+  :root:root .kb-picker__name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-family: var(--font-mono);
+  }
+  :root:root .kb-picker__count {
+    flex: none;
+    color: var(--ink-dim);
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── Tab bar: five tabs, badges per destination ─────────────────────── */
+  :root:root .kb-tabbar__tab {
+    position: relative;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-tabbar__badge {
+    position: absolute;
+    top: 0;
+    left: calc(50% + var(--pad-1));
+    display: inline-flex;
+    align-items: center;
+    gap: 0;
+    min-width: 1.6em;
+    padding: 0 var(--pad-1);
+    border-radius: var(--radius-pill);
+    background: color-mix(in oklab, var(--warn) 18%, transparent);
+    color: var(--warn);
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+    justify-content: center;
+    font-variant-numeric: tabular-nums;
+  }
+  :root:root .kb-tabbar__badge--dot {
+    min-width: 0;
+    padding: 0;
+    background: transparent;
+  }
+
+  /* ── NavSheet ────────────────────────────────────────────────────────── */
+  :root:root .kb-navlist__head {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-1);
+    padding: 0 var(--pad-2) 0 var(--pad-4);
+  }
+  :root:root .kb-navlist__title {
+    flex: 1 1 auto;
+    color: var(--ink-dim);
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+  :root:root .kb-navlist__hbtn {
+    width: var(--touch-min);
+    height: var(--touch-min);
+    min-width: var(--touch-min);
+    color: var(--ink);
+  }
+  :root:root .kb-navlist__caption {
+    padding: 0 var(--pad-4) var(--pad-2);
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-navlist__row {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-navlist__row--sub {
+    padding-left: calc(var(--pad-4) * 2);
+    color: var(--ink-mute);
+  }
+  :root:root .kb-navlist__row--status {
+    color: var(--ink-mute);
+    font-size: var(--fs-sm);
+  }
+  :root:root .kb-navlist__label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  :root:root .kb-navsheet__filters .kb-disclosure__head {
+    min-height: var(--touch-min);
+  }
+
+  /* ── Panels that replace the NavSheet (saved queries, guide, status) ─── */
+  :root:root .kb-saved-pop__row {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-saved-pop__open {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-saved-pop__x {
+    width: var(--touch-min);
+    height: var(--touch-min);
+    min-width: var(--touch-min);
+  }
+  :root:root .kb-saved-pop__add {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-namefield {
+    display: flex;
+    width: 100%;
+  }
+  :root:root .kb-namefield__input {
+    flex: 1 1 auto;
+    height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kb-namefield__go {
+    height: var(--touch-min);
+  }
+  :root:root .kb-guide {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  :root:root .kb-guide__row {
+    display: grid;
+    grid-template-columns: 1.5em minmax(0, 1fr);
+    column-gap: var(--pad-2);
+    align-items: center;
+    min-height: var(--touch-min);
+    padding: var(--pad-1) 0;
+  }
+  :root:root .kb-guide__glyph {
+    grid-row: 1 / span 2;
+    color: var(--ink-mute);
+  }
+  :root:root .kb-guide__name {
+    color: var(--ink);
+  }
+  :root:root .kb-guide__what {
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+  }
+
+  /* ── MobileDrawer close ──────────────────────────────────────────────── */
+  :root:root .kb-drawer__close {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
   }
 }

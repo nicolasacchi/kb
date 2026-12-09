@@ -150,6 +150,15 @@ export const NAV_ITEMS: NavItem[] = [
   },
 ];
 
+// PH2SHELLA - the phone tab bar. Pure on NavState so both callers are testable
+// without a render: Library, Sessions, Terminals when the caller is admitted
+// (otherwise Memory, so the bar never has a hole), Inbox, More. Always five.
+export type TabId = "library" | "worklog" | "terminals" | "memory" | "inbox" | "more";
+
+export function tabBarItems(s: NavState): TabId[] {
+  return ["library", "worklog", s.terminalAdmitted ? "terminals" : "memory", "inbox", "more"];
+}
+
 /// The door that lights for `pathname`, or null (settings, inbox, anchors…).
 export function matchActiveNavItem(
   pathname: string,

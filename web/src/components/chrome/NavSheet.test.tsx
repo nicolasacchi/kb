@@ -45,4 +45,18 @@ describe("NavSheet (mobile nav on @kb/ui/Sheet)", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
+
+  it("is a slim sheet with a hidden title: the dialog is still named kb", () => {
+    render(
+      <NavSheet open onClose={() => {}}>
+        <span>x</span>
+      </NavSheet>,
+    );
+    const sheet = document.querySelector("[data-kb-sheet]")!;
+    expect(sheet.classList.contains("kb-sheet--slim")).toBe(true);
+    const title = sheet.querySelector(".kb-sheet__title")!;
+    expect(title.classList.contains("kb-sheet__title--sr")).toBe(true);
+    expect(title.textContent).toBe("kb");
+    expect(screen.getByRole("dialog", { name: "kb" })).toBeTruthy();
+  });
 });

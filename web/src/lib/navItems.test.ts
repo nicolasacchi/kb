@@ -4,6 +4,7 @@ import {
   NAV_ITEMS,
   WORKLOG_TABS,
   matchActiveNavItem,
+  tabBarItems,
   withKb,
 } from "./navItems";
 
@@ -105,5 +106,38 @@ describe("sub-nav rows", () => {
 
   it("withKb joins with & when the path already has a query", () => {
     expect(withKb("/x?a=1", "k b")).toBe("/x?a=1&kb=k%20b");
+  });
+});
+
+describe("tabBarItems (PH2SHELLA: the phone tab bar)", () => {
+  it("admitted: Library, Sessions, Terminals, Inbox, More", () => {
+    expect(tabBarItems({ terminalAdmitted: true, blockedTerms: 0 })).toEqual([
+      "library",
+      "worklog",
+      "terminals",
+      "inbox",
+      "more",
+    ]);
+  });
+
+  it("not admitted: Memory takes the third slot, so there is no hole", () => {
+    expect(tabBarItems({ terminalAdmitted: false, blockedTerms: 0 })).toEqual([
+      "library",
+      "worklog",
+      "memory",
+      "inbox",
+      "more",
+    ]);
+  });
+
+  it("is always five and never Terminals and Memory together", () => {
+    for (const terminalAdmitted of [true, false]) {
+      for (const blockedTerms of [0, 4]) {
+        const t = tabBarItems({ terminalAdmitted, blockedTerms });
+        expect(t).toHaveLength(5);
+        expect(t.includes("terminals") && t.includes("memory")).toBe(false);
+        expect(t.includes("terminals") || t.includes("memory")).toBe(true);
+      }
+    }
   });
 });

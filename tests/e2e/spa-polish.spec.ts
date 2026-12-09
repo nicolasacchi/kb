@@ -50,9 +50,12 @@ test.describe("one status home", () => {
     await expect(page.locator(".pill-container")).toHaveCount(0);
   });
 
-  test("phone: the floating pill is still there", async ({ page, request }) => {
+  test("phone: no floating pill; the More tab is marked and the NavSheet status row carries the warning", async ({ page, request }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await withWarning(page, request);
-    await expect(page.locator(".pill-container")).toBeVisible();
+    await expect(page.locator(".pill-container")).toHaveCount(0);
+    await expect(page.getByTestId("tabbar-more-mark")).toBeAttached();
+    await page.locator('[data-kb-tab="more"]').click();
+    await expect(page.getByTestId("navlist-status")).toContainText(/environment warning/i);
   });
 });

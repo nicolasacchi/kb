@@ -10,6 +10,10 @@ import { useSavedQueries } from "../../hooks/useSavedQueries";
 import { useUrl } from "../../hooks/useUrl";
 import { cycleTheme, loadPrefs } from "../../api/prefs";
 import { Icon } from "@kb/ui/icons";
+import { iconFor } from "@kb/ui/iconVerbs";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { SlimSheet } from "./NavPanels";
 import { withKb } from "../../lib/navItems";
 import { useNavItems } from "../../hooks/useNavState";
 import DoorStrip from "./DoorStrip";
@@ -53,6 +57,12 @@ export default function Header({
 }) {
   const loc = useLocation();
   const showSpineSearch = spineHasSearch(loc.pathname);
+  // PH2SHELLA - the phone Spine (<=860px). The Spine hides its whole `right`
+  // slot there, so the one Capture node is rendered into the `crossing` slot
+  // instead (never both: one DOM node, `capture.spec` locators stay unique), the
+  // fake search input becomes an icon button, and the `?` key-help button (it
+  // names key chords) is not rendered. Desktop renders today's tree exactly.
+  const isMobile = useIsMobile();
   const { set, navigate } = useUrl();
   // OL-SIBL2 - the reader's Code chip; null everywhere else (and on mobile).
   const siblingChip = useSiblingChip();
@@ -71,6 +81,31 @@ export default function Header({
   const onPathKbRoute =
     !!matchPath({ path: "/a/:kb/*" }, loc.pathname) ||
     !!matchPath({ path: "/lists/:kb/:id" }, loc.pathname);
+
+  const captureButton = (
+    <button
+      type="button"
+      className="kb-iconbtn"
+      data-kb-act="capture"
+      title="Capture files or text"
+      aria-label="capture"
+      onClick={() => window.dispatchEvent(new CustomEvent("kb:capture.open"))}
+    >
+      <Icon.Plus />
+    </button>
+  );
+  const keyhelpButton = (
+    <button
+      type="button"
+      className="kb-iconbtn"
+      data-kb-act="keyhelp"
+      title="keyboard shortcuts (?)"
+      aria-label="keyboard shortcuts"
+      onClick={() => window.dispatchEvent(new CustomEvent("kb:keyhelp.toggle"))}
+    >
+      ?
+    </button>
+  );
 
   // OL-L1 — the bar is `@kb/ui/Spine` (44px). `div.kb-head` is a wrapper, not a
   // Spine prop: every pre-existing `.kb-head` selector (immersive hide, the
@@ -102,16 +137,27 @@ export default function Header({
         search={
           // The Search page carries its own big field; ⌘K still opens the palette.
           showSpineSearch ? (
-          <button
-            className="kb-search-mini"
-            onClick={onOpenCmdk}
-            aria-label="open search (cmd-k)"
-            title="search (⌘K)"
-          >
-            <Icon.Search />
-            <span className="kb-search-mini__placeholder">Search artifacts…</span>
-            <kbd className="kbd">⌘K</kbd>
-          </button>
+            isMobile ? (
+              <IconBtn
+                className="kb-iconbtn kb-spine-iconbtn"
+                label="open search (cmd-k)"
+                titleText="search"
+                testId="spine-search"
+                icon={<Icon.Search aria-hidden />}
+                onClick={onOpenCmdk}
+              />
+            ) : (
+              <button
+                className="kb-search-mini"
+                onClick={onOpenCmdk}
+                aria-label="open search (cmd-k)"
+                title="search (⌘K)"
+              >
+                <Icon.Search />
+                <span className="kb-search-mini__placeholder">Search artifacts…</span>
+                <kbd className="kbd">⌘K</kbd>
+              </button>
+            )
           ) : undefined
         }
         right={
@@ -124,33 +170,13 @@ export default function Header({
             {/* LSC-4 — "N waiting": the operator shouldn't have to go look. */}
             <WaitingChip />
             <DeskPill />
-            {/* C2 — first-class capture entry point. Same event the palette
-                command + BottomTabBar button dispatch; App.tsx owns the
-                CaptureSheet's open state. The whole right slot is hidden
-                <=860px by the Spine — the mobile home is the tab bar button. */}
-            <button
-              type="button"
-              className="kb-iconbtn"
-              data-kb-act="capture"
-              title="Capture files or text"
-              aria-label="capture"
-              onClick={() => window.dispatchEvent(new CustomEvent("kb:capture.open"))}
-            >
-              <Icon.Plus />
-            </button>
+            {/* C2 — first-class capture entry point (event `kb:capture.open`;
+                App.tsx owns the CaptureSheet). The right slot is hidden
+                <=860px, so on a phone this same node renders in `crossing`. */}
+            {!isMobile && captureButton}
             <SavedQueriesButton />
-            {/* SH.D.4 — the keyboard system's UI entry point; fires the same
-                helpOpen toggle HotkeyRoot's own '?' key uses. */}
-            <button
-              type="button"
-              className="kb-iconbtn"
-              data-kb-act="keyhelp"
-              title="keyboard shortcuts (?)"
-              aria-label="keyboard shortcuts"
-              onClick={() => window.dispatchEvent(new CustomEvent("kb:keyhelp.toggle"))}
-            >
-              ?
-            </button>
+            {/* SH.D.4 — the keyboard system's UI entry point; not rendered on a phone. */}
+            {!isMobile && keyhelpButton}
             <ThemeToggle />
             <Link
               to="/settings"
@@ -163,7 +189,16 @@ export default function Header({
             <DaemonStatus warnings={warnings} />
           </>
         }
-        crossing={siblingChip ? <SiblingChip model={siblingChip} /> : undefined}
+        crossing={
+          isMobile ? (
+            <>
+              {siblingChip ? <SiblingChip model={siblingChip} /> : null}
+              {captureButton}
+            </>
+          ) : siblingChip ? (
+            <SiblingChip model={siblingChip} />
+          ) : undefined
+        }
         onMenu={onToggleDrawer}
         menuOpen={menuOpen}
         menuLabel="open menu"
@@ -373,13 +408,17 @@ function KbSelector({
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  // PH2SHELLA - on a phone the picker is a slim sheet, not an anchored popover.
+  // The pick still goes through `onChange` (the URL stays the one source of
+  // truth, #33); only the surface differs.
+  const isMobile = useIsMobile();
   const sorted = useMemo(
     () => [...kbs].sort((a, b) => a.name.localeCompare(b.name)),
     [kbs],
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isMobile) return;
     function onDocClick(e: MouseEvent) {
       if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
     }
@@ -392,7 +431,9 @@ function KbSelector({
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [open, isMobile]);
+
+  const Check = Icon[iconFor("resolve")];
 
   return (
     <div className="kb-selector-wrap" ref={wrapRef}>
@@ -410,7 +451,38 @@ function KbSelector({
         <span className="kb-ws-name">{kb}</span>
         <Icon.ChevDown />
       </button>
-      {open && sorted.length > 0 && (
+      {open && isMobile && (
+        <SlimSheet title="Knowledge base" id="kb-picker" onClose={() => setOpen(false)}>
+          {!scoped && (
+            <p className="kb-picker__caption" data-testid="kb-picker-caption">
+              Default corpus. Pick one to pin it.
+            </p>
+          )}
+          <ul className="kb-picker" role="listbox" aria-label="knowledge base">
+            {sorted.map((k) => (
+              <li key={k.name}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={k.name === kb}
+                  className={`kb-picker__row ${k.name === kb ? "is-on" : ""}`}
+                  onClick={() => {
+                    onChange(k.name);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="kb-picker__check" aria-hidden="true">
+                    {k.name === kb && <Check />}
+                  </span>
+                  <span className="kb-picker__name">{k.name}</span>
+                  <span className="kb-picker__count">{k.doc_count}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </SlimSheet>
+      )}
+      {open && !isMobile && sorted.length > 0 && (
         <ul className="kb-popover" role="listbox">
           {sorted.map((k) => (
             <li key={k.name}>

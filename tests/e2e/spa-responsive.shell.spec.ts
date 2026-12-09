@@ -93,12 +93,16 @@ test.describe("mobile layout", () => {
 test.describe("mobile library landing (OL L6)", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  test("Spine search stays on one line; menu glyph is centred; bottom bar names the Library", async ({ page }) => {
+  test("Spine search is an icon button; menu glyph is centred; bottom bar names the Library", async ({ page }) => {
     await page.goto(`${base()}/?kb=canon`);
-    const ph = page.locator(".kb-head .kb-search-mini__placeholder");
-    await expect(ph).toBeVisible();
-    const lh = await ph.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight) || 16);
-    expect((await ph.boundingBox())!.height).toBeLessThan(lh * 1.6);
+    // PH2SHELLA: the fake input became an icon button (>= 44 wide and tall), so the
+    // old one-line placeholder check is now "there is no placeholder to wrap".
+    const search = page.locator(".kb-head").getByRole("button", { name: /open search/i });
+    await expect(search).toBeVisible();
+    const sb = (await search.boundingBox())!;
+    expect(sb.width).toBeGreaterThanOrEqual(43.5);
+    expect(sb.height).toBeGreaterThanOrEqual(43.5);
+    await expect(page.locator(".kb-head .kb-search-mini__placeholder")).toHaveCount(0);
     const menu = page.locator("[data-kb-spine-menu]");
     const mb = (await menu.boundingBox())!;
     const glyph = await menu.evaluate((el) => {

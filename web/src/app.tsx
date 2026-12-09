@@ -13,12 +13,13 @@ import { StatusBarProvider } from "./components/chrome/DaemonStatus";
 import Sidebar from "./components/chrome/Sidebar";
 import NavSheet from "./components/chrome/NavSheet";
 import NavList from "./components/chrome/NavList";
+import { NavPanelHost, type NavPanel } from "./components/chrome/NavPanels";
+import { Disclosure } from "@kb/ui/Disclosure";
 import BottomTabBar from "./components/chrome/BottomTabBar";
 import DaemonDownBanner from "./components/chrome/DaemonDownBanner";
 import NewBuildNotice from "./components/chrome/NewBuildNotice";
 import HotkeyRoot from "./components/chrome/HotkeyRoot";
 import { useIsMobile } from "./hooks/useIsMobile";
-import StatusPill from "./components/StatusPill";
 import Cmdk from "./components/Cmdk";
 import CaptureSheet from "./components/CaptureSheet";
 import Toasts from "./components/Toasts";
@@ -93,6 +94,9 @@ const ReviewNotesRoute = lazy(() => import("./routes/reviewNotes"));
 export default function App() {
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // PH2SHELLA - the panel (saved queries, icon guide, daemon status) that has
+  // REPLACED the NavSheet; null when none. Modal sheets are mutually exclusive.
+  const [navPanel, setNavPanel] = useState<NavPanel | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [params] = useSearchParams();
   // Resolved active kb (path kb on a reader, else ?kb=, else first kb) so the
@@ -171,9 +175,13 @@ export default function App() {
   // tags/folders can be toggled in one pass.
   useEffect(() => {
     setDrawerOpen(false);
+    setNavPanel(null);
   }, [loc.pathname]);
   useEffect(() => {
-    if (!isMobile) setDrawerOpen(false);
+    if (!isMobile) {
+      setDrawerOpen(false);
+      setNavPanel(null);
+    }
   }, [isMobile]);
 
   // Cross-check the window.location-derived artifact host suffix against
@@ -474,28 +482,40 @@ export default function App() {
       </Routes>
       </Suspense>
       </ErrorBoundary>
-      {/* Desktop: the Spine's DaemonStatus popover is the one status home
-          (it carries the per-daemon rows + fleet metrics). Phones keep the
-          floating pill. */}
-      {isMobile && <StatusPill warnings={identityWarnings} />}
+      {/* The Spine's DaemonStatus popover is the desktop status home; on a
+          phone the NavSheet's status row opens the same DaemonDetail (no
+          floating pill, PH2SHELLA). */}
       {isMobile && !isDetail && (
         <BottomTabBar
-          cmdkOpen={cmdkOpen}
-          onOpenCmdk={() => setCmdkOpen(true)}
+          onToggleDrawer={() => {
+            setNavPanel(null);
+            setDrawerOpen((o) => !o);
+          }}
+          moreOpen={drawerOpen}
+          warnings={identityWarnings}
         />
       )}
       <HotkeyRoot />
       {cmdkOpen && <Cmdk kb={activeKb} onClose={() => setCmdkOpen(false)} />}
       {captureOpen && <CaptureSheet onClose={() => setCaptureOpen(false)} />}
       <NavSheet open={drawerOpen && isMobile} onClose={() => setDrawerOpen(false)}>
-        <NavList onNavigate={() => setDrawerOpen(false)} />
+        <NavList
+          onNavigate={() => setDrawerOpen(false)}
+          onOpenPanel={(p) => {
+            setDrawerOpen(false);
+            setNavPanel(p);
+          }}
+          warnings={identityWarnings}
+        />
         {!isDetail && (
-          <>
-            <div className="kb-drawer__sect">Filters</div>
+          <Disclosure title="Filters" defaultOpen={loc.pathname === "/"} className="kb-navsheet__filters">
             <Sidebar />
-          </>
+          </Disclosure>
         )}
       </NavSheet>
+      {isMobile && (
+        <NavPanelHost panel={navPanel} warnings={identityWarnings} onClose={() => setNavPanel(null)} />
+      )}
       <Toasts />
       <NotifyHost />
     </div>

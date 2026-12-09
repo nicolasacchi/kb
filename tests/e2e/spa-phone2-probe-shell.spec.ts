@@ -23,7 +23,8 @@ const SHELL: Record<string, Region> = {
   spine: { sel: ".kb-head", must: true },
   "spine menu": { sel: "[data-kb-spine-menu]" },
   "spine workspace": { sel: ".kb-head .kb-ws" },
-  "spine search": { sel: ".kb-head .kb-search-mini" },
+  "spine search": { sel: '.kb-head [data-testid="spine-search"]' },
+  "spine capture": { sel: '.kb-head [data-kb-act="capture"]' },
   "spine children": { sel: ".kb-head > *", all: true },
   "tab bar": { sel: ".kb-tabbar" },
   "tab bar tabs": { sel: ".kb-tabbar .kb-tabbar__tab", all: true },
@@ -107,7 +108,7 @@ test("shell: capture sheet", async ({ page }, info) => {
     surface: "capture-sheet",
     open: async (p) => {
       await home(p);
-      await p.locator('.kb-tabbar [data-kb-act="capture"]').click();
+      await p.locator('.kb-head [data-kb-act="capture"]').click();
       await p.getByRole("dialog", { name: "capture files" }).waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
     },
     regions: {

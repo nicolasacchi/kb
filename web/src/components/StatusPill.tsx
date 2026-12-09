@@ -2,6 +2,9 @@ import { useState } from "react";
 import { useDaemonStatus } from "../hooks/useDaemonStatus";
 import DaemonDetail, { PHASE_LABEL } from "./DaemonDetail";
 
+// PH2SHELLA: app.tsx no longer mounts this on a phone (the NavSheet's status row
+// opens DaemonDetail instead); the file stays for any caller that wants the pill.
+//
 // Bottom-right status pill — aggregated across all configured daemons.
 // Phase = max severity (disconnected > degraded > indexing > idle);
 // in-flight, open errors, and open comments are all sums across daemons.
