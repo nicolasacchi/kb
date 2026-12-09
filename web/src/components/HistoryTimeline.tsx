@@ -181,7 +181,7 @@ function HistoryRow({ kb, entry }: { kb: string; entry: HistoryEntry }) {
       <li className="history__row history__row--open">
         <time className="history__time">{hhmm(entry.updated_at)}</time>
         <span className="history__kind" aria-label="opened">
-          <OpenGlyph />
+          <Icon.Doc />
         </span>
         {entry.source_relative ? (
           <Link
@@ -223,7 +223,7 @@ function HistoryRow({ kb, entry }: { kb: string; entry: HistoryEntry }) {
       <li className="history__row history__row--search">
         <time className="history__time">{hhmm(entry.started_at)}</time>
         <span className="history__kind" aria-label="searched">
-          <SearchGlyph />
+          <Icon.Search />
         </span>
         <span className="history__query">{entry.query}</span>
         <span className="history__trail">{otherUser}</span>
@@ -236,7 +236,7 @@ function HistoryRow({ kb, entry }: { kb: string; entry: HistoryEntry }) {
       <li className="history__row history__row--comment">
         <time className="history__time">{hhmm(entry.started_at)}</time>
         <span className="history__kind" aria-label="commented on">
-          <CommentGlyph />
+          <Icon.Comment />
         </span>
         {entry.source_relative ? (
           <Link
@@ -263,29 +263,4 @@ function HistoryRow({ kb, entry }: { kb: string; entry: HistoryEntry }) {
   }
 
   return null;
-}
-
-// Inline 14px glyphs matching the existing icon set's stroke weight.
-function OpenGlyph() {
-  return (
-    <svg viewBox="0 0 16 16" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.4}>
-      <path d="M3.5 1.5h6L13 5v9.5H3.5z" />
-      <path d="M9.5 1.5V5h3.5" />
-    </svg>
-  );
-}
-function SearchGlyph() {
-  return (
-    <svg viewBox="0 0 16 16" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.4}>
-      <circle cx="7" cy="7" r="4.5" />
-      <path d="m10.5 10.5 3 3" />
-    </svg>
-  );
-}
-function CommentGlyph() {
-  return (
-    <svg viewBox="0 0 16 16" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.4}>
-      <path d="M2 3.5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1V10a1 1 0 0 1-1 1H6.5L4 13.5V11H3a1 1 0 0 1-1-1z" strokeLinejoin="round" />
-    </svg>
-  );
 }

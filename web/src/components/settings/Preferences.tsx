@@ -155,7 +155,7 @@ export default function Preferences() {
         </p>
         {kbs.length > 0 && (
           <>
-            <fieldset className="settings__field settings__group">
+            <fieldset className="settings__field settings__fieldset">
               <legend className="settings__label">Open artifacts in reading mode</legend>
               <span className="settings__hint settings__checks">
                 {kbs.map((k) => (

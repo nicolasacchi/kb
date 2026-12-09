@@ -11,6 +11,7 @@
   flex-direction: column;
   gap: var(--pad-4);
   margin-top: var(--pad-3);
+  max-width: 60rem;
 }
 
 .history__filters {
