@@ -56,6 +56,18 @@ re-rendered through the `session-view/1` engine by `kb-cli`'s
 |---|---|---|
 | `verify-after-edit.jsonl` | 12 | the session evidence card (`sessions::checks`): `Edit` -> a wrapped, PIPED `cargo test -p widget 2>&1 \| tail -5` whose `test result: ok.` line decides (the exit status is `tail`'s) -> `Edit` -> a BACKGROUND `cargo clippy` settled by a `<task-notification>` -> a closing text that names only one of the two edited files. Consumed by `../session_checks.rs`; also one of the six fixtures the R1 digest isolation pin runs over |
 
+### The omp fixtures (OMP-CORE)
+
+Two already-translated captures of the omp capture adapter (an `adapter-meta`
+first line carrying `harness: "omp"`, Claude-named tool calls, an event-level
+`toolUseResult` on answered asks, `harness_exit` as the LAST key of a failed
+bash `tool_result` block). Invented text, invented ids and paths throughout.
+
+| fixture | records | what it exercises |
+|---|---|---|
+| `omp-ask-exit.jsonl` | 8 | one options ask (answered), a failing `cargo test -p demo` whose result block carries `harness_exit: 101` and no output marker (a certain Fail with basis exit; with the key stripped, Unknown), and a synthetic `[compaction]` assistant message. Consumed by `../session_checks.rs` and `../session_digest_snapshots.rs` |
+| `omp-ask-shapes.jsonl` | 11 | the other ask shapes: options plus operator-typed text appended as the LAST answer, one question per html legend, and a trailing UNANSWERED ask (pending in `conversation()` and in `SessionStats`); a passing `cargo test` with no key (Pass by output) and a `cargo clippy` error result with no code (Unknown, never a Fail by exit). Consumed by `../session_checks.rs` and `../session_digest_snapshots.rs` |
+
 ### Properties the consumers actually assert
 
 The snapshots pin everything, but three test files assert *values* directly —

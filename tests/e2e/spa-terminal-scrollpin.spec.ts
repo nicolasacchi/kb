@@ -43,7 +43,8 @@ test.describe("SCROLLPIN desktop 1280x720", () => {
   test.use({ viewport: { width: 1280, height: 720 } });
 
   test("a wheel over the chrome scrolls the scrollback, the page and the panel never move", async ({ page }) => {
-    await installFakeTerminal(page, { total: 300, seedLines: 200 });
+    // Raw scrolling is what this pins: a harness without the Conversation view, so a scroll up never opens it.
+    await installFakeTerminal(page, { total: 300, seedLines: 200, harness: "codex" });
     await admit(page);
     await page.goto(`${BASE}/term/${TERM_ID}`);
     await expect(page.locator(VIEW)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
@@ -127,7 +128,8 @@ test.describe("SCROLLPIN phone 390x844", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
   test("a drag on the chrome moves neither the page nor the dock; a drag on the terminal scrolls it", async ({ page }) => {
-    await installFakeTerminal(page, { total: 300, seedLines: 200, drive: true, viewer: "ws-e2eviewer01" });
+    // Raw scrolling is what this pins: a harness without the Conversation view, so a scroll up never opens it.
+    await installFakeTerminal(page, { total: 300, seedLines: 200, drive: true, viewer: "ws-e2eviewer01", harness: "codex" });
     await admit(page);
     await page.goto(`${BASE}/term/${TERM_ID}`);
     const vp = page.locator(VP);
