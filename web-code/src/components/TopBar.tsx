@@ -110,14 +110,14 @@ export default function TopBar() {
         <kbd>⌘K</kbd>
       </button>
     ) : (
-      // DK-CODE-A — desktop: the shared launcher (same name, same title, same
-      // `.kbc-topbar__search` hook the probes and the touch spec select on).
+      // DK-CODE-A — desktop: the shared launcher (same name, same title; the
+      // `.kbc-topbar__search` hook belongs to the Search DOOR, not to this).
       <SearchLauncher
         label="Search…"
         ariaLabel="open search (cmd-k)"
         title="search (⌘K)"
         keys="⌘K"
-        className="kbc-topbar__search"
+        className="kbc-topbar__launcher"
         onClick={openSearch}
       />
     );
@@ -155,7 +155,13 @@ export default function TopBar() {
                   items={doorItems}
                   ariaLabel="Sections"
                   renderLink={(item, node, linkProps) => (
-                    <Link to={item.href ?? "/"} {...linkProps}>
+                    // The `kbc-topbar__<key>` class is the door's long-standing hook (the
+                    // probes and the touch spec select on it); it rides beside `kb-door`.
+                    <Link
+                      to={item.href ?? "/"}
+                      {...linkProps}
+                      className={`${linkProps.className} kbc-topbar__${item.id}`}
+                    >
                       {node}
                     </Link>
                   )}

@@ -276,11 +276,13 @@ describe("TopBar desktop right cluster and doors (DK-CODE-A)", () => {
       expect(Array.from(d.attributes).some((a) => a.name.startsWith("data-kbc-topbar-"))).toBe(true);
     }
     expect(el.querySelector(".kbc-topbar__door")).toBeNull();
+    // the door's own hook class survives beside kb-door (probes select `.kbc-topbar__search`)
+    expect(el.querySelector("nav.kb-doors a.kbc-topbar__search")).not.toBeNull();
   });
 
-  it("search is the shared launcher on desktop and keeps its hook and name", () => {
+  it("search is the shared launcher on desktop and keeps its name", () => {
     const el = mount("/r/x/y.rs");
-    const search = el.querySelector<HTMLButtonElement>(".kbc-topbar__search");
+    const search = el.querySelector<HTMLButtonElement>(".kbc-topbar__launcher");
     expect(search?.className).toContain("kb-searchlauncher");
     expect(search?.getAttribute("aria-label")).toBe("open search (cmd-k)");
   });
