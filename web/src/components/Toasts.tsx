@@ -1,11 +1,13 @@
 import { dismissToast, useToasts } from "../lib/toast";
 import { Icon } from "@kb/ui/icons";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 // F1 — the single global feedback viewport, mounted once in App. role=status +
 // aria-live=polite so a screen reader announces failures/successes. Pure
 // presentation; the store (lib/toast) owns state + TTL.
 export default function Toasts() {
   const toasts = useToasts();
+  const phone = useIsMobile();
   if (toasts.length === 0) return null;
   return (
     <div className="kb-toasts" role="status" aria-live="polite">
@@ -15,6 +17,14 @@ export default function Toasts() {
           className={`kb-toast kb-toast--${t.kind}`}
           data-kb-toast={t.kind}
         >
+          {phone &&
+            (t.kind === "ok" ? (
+              <Icon.Check className="kb-toast__icon" aria-hidden="true" />
+            ) : t.kind === "err" ? (
+              <Icon.Warn className="kb-toast__icon" aria-hidden="true" />
+            ) : (
+              <Icon.Info className="kb-toast__icon" aria-hidden="true" />
+            ))}
           <span className="kb-toast__msg">{t.msg}</span>
           {t.action && (
             <button
