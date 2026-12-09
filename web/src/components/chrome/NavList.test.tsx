@@ -116,7 +116,10 @@ describe("NavList (mobile sheet)", () => {
     expect(row.textContent).toContain("2");
     expect(row.getAttribute("href")).toBe("/sessions#kb-now-waiting");
     expect(row.previousElementSibling?.getAttribute("data-testid")).toBe("navlist-identity");
-    ph.rows = [{ session_id: "c", state: "working", blocked: true }];
+    ph.rows = [
+      { session_id: "c", state: "working", blocked: true },
+      { session_id: "d", state: "waiting", blocked: false },
+    ];
     cleanup();
     render(
       <MemoryRouter>
@@ -124,6 +127,7 @@ describe("NavList (mobile sheet)", () => {
       </MemoryRouter>,
     );
     expect(screen.getByTestId("navlist-waiting").getAttribute("href")).toBe("/sessions#kb-now-blocked");
+    expect(screen.getByTestId("navlist-waiting-sub").textContent).toContain("1 waiting");
     ph.rows = [];
     cleanup();
     render(

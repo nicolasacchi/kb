@@ -52,6 +52,19 @@ test.describe("phone frame (390x760)", () => {
     await expect(page.locator(".kb-popover")).toHaveCount(0);
     const rows = sheet.getByRole("option");
     expect(await rows.count()).toBeGreaterThan(1);
+    // modal over the tab bar: the last row is hit-testable and the tab bar is under the scrim
+    const hit = await rows.last().evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return !!top && el.contains(top);
+    });
+    expect(hit).toBe(true);
+    const tabHit = await page.locator(".kb-tabbar").evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.x + 8, r.y + r.height / 2);
+      return !!top && el.contains(top);
+    });
+    expect(tabHit).toBe(false);
     for (const r of await rows.all()) {
       expect((await r.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
     }

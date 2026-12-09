@@ -130,7 +130,12 @@ export default function NavList({
           <span className="kb-navlist__glyph" aria-hidden="true">
             <Icon.Terminal />
           </span>
-          <span className="kb-navlist__label">{blocked > 0 ? "Blocked on you" : "Waiting on you"}</span>
+          <span className="kb-navlist__label">
+            {blocked > 0 ? "Blocked on you" : "Waiting on you"}
+            {blocked > 0 && waiting > 0 && (
+              <span className="kb-navlist__sub" data-testid="navlist-waiting-sub">{` · ${waiting} waiting`}</span>
+            )}
+          </span>
           <span className="kb-navlist__badge kb-navlist__badge--door">
             {blocked > 0 ? blocked : waiting}
           </span>

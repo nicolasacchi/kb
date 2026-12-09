@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { iconFor } from "@kb/ui/iconVerbs";
@@ -32,10 +33,13 @@ export function SlimSheet({
   children: ReactNode;
 }) {
   const [detent, setDetent] = useState<Detent>("peek");
-  return (
+  // Portaled to body: a caller inside the sticky Spine (a stacking context at
+  // z-bar) would otherwise cap the sheet and its scrim below the tab bar.
+  return createPortal(
     <Sheet open detent={detent} onDetentChange={setDetent} onClose={onClose} title={title} id={id} slim peek="fit" full="92vh">
       {children}
-    </Sheet>
+    </Sheet>,
+    document.body,
   );
 }
 

@@ -89,14 +89,14 @@ describe("BottomTabBar (PH2SHELLA)", () => {
     st.blocked = 0;
   });
 
-  it("the More mark shows only for a degraded or disconnected daemon, or warnings", () => {
+  it("the More mark shows only for a degraded daemon, or warnings", () => {
     expect(render()).not.toContain("tabbar-more-mark");
     st.phase = "indexing";
     expect(render()).not.toContain("tabbar-more-mark");
     st.phase = "degraded";
     expect(render()).toContain("tabbar-more-mark");
     st.phase = "disconnected";
-    expect(render()).toContain("tabbar-more-mark");
+    expect(render()).not.toContain("tabbar-more-mark");
     st.phase = "idle";
     expect(render("/", ["env drift"])).toContain("tabbar-more-mark");
   });

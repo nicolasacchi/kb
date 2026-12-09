@@ -16,7 +16,7 @@ import { tabBarItems, underPath, withKb, type TabId } from "../../lib/navItems";
 // NavSheet, which homes every other destination. `tabBarItems` is the pure
 // chooser. Badges read caches that already exist (the nav state's blocked
 // terminals, the ["inbox"] query NavList reads), never a new fetch. The More
-// tab carries a mark ONLY for a degraded or disconnected daemon or identity
+// tab carries a mark ONLY for a degraded daemon or identity
 // warnings: attention is per destination, not one merged mark. Mounted only on
 // mobile and never on the detail route (see app.tsx).
 export default function BottomTabBar({
@@ -37,7 +37,7 @@ export default function BottomTabBar({
   const { phase } = useDaemonStatus();
   const blocked = navItems.find((i) => i.id === "terminals")?.badge ?? 0;
   const p = loc.pathname;
-  const degraded = phase === "degraded" || phase === "disconnected";
+  const degraded = phase === "degraded";
   const moreMark = degraded || warnings.length > 0;
 
   const tab = (
