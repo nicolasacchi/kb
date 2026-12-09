@@ -19,7 +19,7 @@ import { ARTIFACT } from "./fixtures/phone2-fixtures";
 // so the hash does not depend on how much data earlier specs left in the corpus.
 // Also dropped: the reading-progress bar, read-by line and folder reading chip of the inspector (they follow what
 // earlier specs opened), the token `is-stop`, the contents of `.history__list`, `.activity-calendar__cells` and `.cfg__form` (data lists in the
-// history and config views, whose rows and order follow the corpus and config earlier specs left), the event rows of Settings > Live (`tr` with a `.live__time` cell). And, because they follow scroll or reading state, not the page's structure: the class tokens
+// history and config views, whose rows and order follow the corpus and config earlier specs left), the whole `.live__tail` of Settings > Live (kept as an empty element: it shows a hint until the first SSE frame of any daemon event lands and a table after it, so hint-vs-table follows timing, not structure; the chrome and the tail element itself stay hashed). And, because they follow scroll or reading state, not the page's structure: the class tokens
 // `is-on` and `kb-toc-spy__item--skim`. Browser storage is cleared before every load, and the read waits
 // until two reads 400 ms apart agree. Every run prints the normalised markup as `PHUI2-DOM-NORM-LINE`
 // lines, so two runs can be diffed from their logs to see WHY a hash moved.
@@ -127,7 +127,8 @@ async function normalised(page: Page): Promise<string> {
       name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.split(/\s+/).filter((t) => t && t !== "is-on" && t !== "is-stop" && !/^kb-toc-spy__item--(skim|unseen|seen)$/.test(t)).join(" ") : v;
     // The Live tab's event rows follow whatever the daemon logged lately: leave them out.
     // Data lists whose rows and order follow what earlier specs left behind: kept as an empty element.
-    const VOLATILE = [".history__list", ".activity-calendar__cells", ".cfg__form"];
+    // `.live__tail` swaps an empty hint for a table shell on the first SSE frame, so it is volatile too.
+    const VOLATILE = [".history__list", ".activity-calendar__cells", ".cfg__form", ".live__tail"];
     const skipEl = (e: Element) => SKIP.has(e.tagName.toLowerCase()) || (e.tagName === "TR" && e.querySelector(":scope > .live__time") !== null) ||
       e.matches(".kb-pinsp__progress, [class*=\"kb-pinsp__readby\"], .kb-pinsp__folder-chip");
     const walk = (el: Element): string => {
@@ -201,3 +202,21 @@ for (const r of ROUTES) {
     expect(line, `${r.slug}: the desktop DOM changed (hash,length)`).toBe(want);
   });
 }
+
+// DOMFLAKE: the Live tail flips from a hint to a table when the first SSE frame lands. A real frame
+// arriving AFTER the settled read must not change the normalised markup. The emitter is the real
+// source pause/resume route (`source.paused` / `source.resumed` frames, state restored in `finally`).
+test("dom settings-live is stable when an SSE frame lands mid-load", async ({ page, request }) => {
+  const live = ROUTES.find((r) => r.slug === "settings-live")!;
+  const before = await load(page, live);
+  const sources = (await (await request.get(`${BASE}/api/kb/canon/sources`)).json()) as Array<{ slug: string; paused: boolean }>;
+  expect(sources.length, "the canon kb has a source to pause").toBeGreaterThan(0);
+  const src = sources[0].slug;
+  try {
+    expect((await request.post(`${BASE}/api/kb/canon/sources/${src}/pause`)).ok()).toBe(true);
+    await page.locator(".live__tail table.live__table").waitFor({ state: "visible", timeout: 10_000 });
+  } finally {
+    await request.post(`${BASE}/api/kb/canon/sources/${src}/resume`);
+  }
+  await expect.poll(() => normalised(page), { message: "the desktop DOM changed after a frame landed" }).toBe(before);
+});
