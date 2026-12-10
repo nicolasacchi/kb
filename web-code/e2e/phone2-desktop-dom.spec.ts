@@ -191,7 +191,9 @@ test("dom reader-split ignores editor focus and generated classes", async ({ pag
   const route = ROUTES.find((r) => r.slug === "reader-split")!;
   const path = route.path(reviewId)!;
   const before = await load(page, path, route);
-  await page.locator(".cm-content").first().focus();
+  // The LAST editor: the rail follows the focused pane (legitimate structure), and pane 2 is the one the route already
+  // keeps selected, so only CodeMirror's own focus decoration changes.
+  await page.locator(".cm-content").last().focus();
   await expect(page.locator(".cm-editor.cm-focused").first()).toBeVisible();
   const after = await normalised(page);
   if (after !== before) {
