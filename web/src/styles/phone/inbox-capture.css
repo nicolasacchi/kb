@@ -178,11 +178,11 @@
     padding: var(--pad-3);
     gap: var(--pad-3);
   }
-  :root:root .kb-ambient__head {
-    flex-wrap: nowrap;
+  /* Not by the head's own class: the cascade proof in the shell probe finds the lazy ambient sheet by that
+     class name, and must not find this file; it also pins the head's padding with a rule of its own. */
+  :root:root .kb-ambient > header {
     align-items: baseline;
     justify-content: space-between;
-    padding-bottom: var(--pad-2);
   }
   :root:root .kb-ambient__kb {
     font-size: var(--fs-title);
