@@ -250,7 +250,8 @@ for (const size of SIZES) {
       await page.touchscreen.tap(tapX, tapY);
       await page.waitForTimeout(300);
       const tapLog = await page.evaluate(() => (window as unknown as { __tapLog: string[] }).__tapLog.join(" | "));
-      const lineNow = await page.locator("[data-kbc-annot-line-input]").inputValue();
+      const lineInput = page.locator("[data-kbc-annot-line-input]");
+      const lineNow = (await lineInput.count()) > 0 ? await lineInput.inputValue({ timeout: 2000 }) : "(composer not mounted)";
       expect(lineNow, `tap log: ${tapLog}`).toBe("2");
       // The tap reaches the reader's handler, which selects line 2 and the annotations tab in the rail; the
       // phone rail is a sheet that the tools toggle opens (the reader owns that), so open it and read the composer.
