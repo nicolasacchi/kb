@@ -22,7 +22,7 @@ import ZeroHitRecovery from "../components/search/ZeroHitRecovery";
 import RecentMisses from "../components/search/RecentMisses";
 import { formatReadWindow } from "../components/search/temporalRange";
 import EmptyState from "../components/EmptyState";
-import MobileDrawer from "../components/chrome/MobileDrawer";
+import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { Icon } from "@kb/ui/icons";
 import {
@@ -341,6 +341,9 @@ export default function SearchRoute() {
   // SearchRail element renders either inline (desktop) or in the sheet.
   const isMobile = useIsMobile();
   const [filtersOpen, setFiltersOpen] = useState(false);
+  // PHUI2 LIB: the Saved sheet and the filters sheet are both modal, so at most one is open.
+  const [savedOpen, setSavedOpen] = useState(false);
+  const [filtersDetent, setFiltersDetent] = useState<Detent>("full");
   const rail = (
     <SearchRail
       scope={scope}
@@ -404,7 +407,24 @@ export default function SearchRoute() {
         sort: sk === "relevance" ? null : sk,
         dir: null,
       }),
+    ...(isMobile
+      ? {
+          dirToggle: {
+            dir,
+            onToggle: () => {
+              const flipped: SortDir = dir === "desc" ? "asc" : "desc";
+              setMany({ dir: flipped !== defaultSearchDir(sort) ? flipped : null });
+            },
+          },
+        }
+      : {}),
   });
+  const countText =
+    res.loading && hitCount === 0
+      ? browse
+        ? "browsing…"
+        : "searching…"
+      : `${hitCount} ${unit}${hitCount === 1 ? "" : "s"}`;
 
   return (
     <div className="kb-search">
@@ -415,14 +435,32 @@ export default function SearchRoute() {
             <button
               type="button"
               className="kb-search__filters-btn"
-              onClick={() => setFiltersOpen(true)}
+              onClick={() => {
+                setSavedOpen(false);
+                setFiltersOpen(true);
+              }}
               aria-label="open filters"
+              title={chips.length > 0 ? `Filters · ${chips.length}` : "Filters"}
             >
-              {chips.length > 0 ? `Filters · ${chips.length}` : "Filters"}
+              <Icon.Filter aria-hidden="true" />
+              {chips.length > 0 && (
+                <span className="kb-search__filters-badge" aria-hidden="true">
+                  {chips.length}
+                </span>
+              )}
             </button>
           )}
-          <SearchInput value={q} onChange={(next) => set("q", next || null)} />
+          <SearchInput value={q} onChange={(next) => set("q", next || null)} phone={isMobile} />
           <SearchSavedBar
+            {...(isMobile
+              ? {
+                  sheetOpen: savedOpen,
+                  onSheetOpenChange: (o: boolean) => {
+                    if (o) setFiltersOpen(false);
+                    setSavedOpen(o);
+                  },
+                }
+              : {})}
             kb={activeKb}
             onApplyQuery={(qq, m) =>
               setMany({
@@ -435,10 +473,19 @@ export default function SearchRoute() {
         <SearchViewBar
           clusters={clusters}
           noModel={noModel}
+          lead={
+            isMobile && showResults ? (
+              <span className="kb-search__meta" role="status">
+                <span className="kb-search__count">{countText}</span>
+                {res.cacheHit && <span className="kb-search__cache">cached</span>}
+              </span>
+            ) : undefined
+          }
           renderSort={() => (
             <SearchSortControl
               sort={sort}
               dir={dir}
+              hideDir={isMobile}
               onSort={(sk, d) =>
                 setMany({
                   sort: sk === "relevance" ? null : sk,
@@ -465,14 +512,9 @@ export default function SearchRoute() {
           </>
         ) : (
           <>
+            {!isMobile && (
             <div className="kb-search__meta" role="status">
-              <span className="kb-search__count">
-                {res.loading && hitCount === 0
-                  ? browse
-                    ? "browsing…"
-                    : "searching…"
-                  : `${hitCount} ${unit}${hitCount === 1 ? "" : "s"}`}
-              </span>
+              <span className="kb-search__count">{countText}</span>
               {!browse && (
                 <>
                   <span className="kb-search__dot">·</span>
@@ -489,6 +531,7 @@ export default function SearchRoute() {
               )}
               {res.cacheHit && <span className="kb-search__cache">cached</span>}
             </div>
+            )}
 
             {res.error ? (
               refusedNow ? (
@@ -636,15 +679,19 @@ export default function SearchRoute() {
         )}
       </div>
       {isMobile && (
-        <MobileDrawer
+        <Sheet
           open={filtersOpen}
+          detent={filtersDetent}
+          onDetentChange={setFiltersDetent}
           onClose={() => setFiltersOpen(false)}
-          side="left"
-          title="Filters"
-          ariaLabel="search filters"
+          title="search filters"
+          titleHidden
+          peek="50dvh"
+          full="92dvh"
+          id="kb-search-filters"
         >
           {rail}
-        </MobileDrawer>
+        </Sheet>
       )}
     </div>
   );
@@ -658,9 +705,13 @@ export default function SearchRoute() {
 function SearchInput({
   value,
   onChange,
+  phone = false,
 }: {
   value: string;
   onChange: (next: string) => void;
+  /** Phone only: no autofocus over an existing query (it would raise the keyboard on a results page), and the
+   *  keyboard's action key reads "search". Desktop keeps its unconditional focus and its exact markup. */
+  phone?: boolean;
 }) {
   const [draft, setDraft] = useState(value);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -676,7 +727,9 @@ function SearchInput({
   }, [value]);
 
   useEffect(() => {
+    if (phone && value) return;
     inputRef.current?.focus();
+    // Mount only: a later query change must never steal focus.
   }, []);
 
   useEffect(() => {
@@ -690,7 +743,7 @@ function SearchInput({
 
   return (
     <div className="kb-search__box">
-      <Icon.Search />
+      {!phone && <Icon.Search />}
       <input
         ref={inputRef}
         type="search"
@@ -699,7 +752,8 @@ function SearchInput({
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         aria-label="search query"
-        autoFocus
+        autoFocus={!phone || !value}
+        {...(phone ? { enterKeyHint: "search" as const } : {})}
       />
     </div>
   );

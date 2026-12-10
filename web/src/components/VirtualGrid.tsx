@@ -1,5 +1,6 @@
 import { docKey } from "../lib/dedupeDocs";
 import {
+  type CSSProperties,
   forwardRef,
   useEffect,
   useImperativeHandle,
@@ -8,6 +9,7 @@ import {
   useState,
 } from "react";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
+import { useIsMobile } from "../hooks/useIsMobile";
 import Card from "./Card";
 import type { DocSummary } from "../api/client";
 import type { Progress } from "../hooks/useReadingProgress";
@@ -68,12 +70,20 @@ const ROW_GAP = 14;
 // what caused the gallery overflow; the fixed card height + content clamps
 // guarantee it can't happen.)
 const ESTIMATED_ROW_HEIGHT = 210;
+/// PHUI2 LIB — the phone's compact card. ONE pair, coupled like the desktop 196 + 14: the card height is handed to
+/// CSS as an inline `--kb-card-h` on the grid (phone only; `phone/library.css` reads it for `.kb-card`), and the
+/// stride the virtualizer uses is that height plus the row gap, so the two can never disagree.
+export const PHONE_CARD_H = 132;
+export const GRID_ROW_GAP = ROW_GAP;
+export const PHONE_ROW_STRIDE = PHONE_CARD_H + ROW_GAP;
+export const DESKTOP_ROW_STRIDE = ESTIMATED_ROW_HEIGHT;
 
 const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
   { docs, kb, progress, sessions, onEnd, hasMore, focusedIndex, onColsChange },
   handleRef,
 ) {
   const parentRef = useRef<HTMLDivElement>(null);
+  const isMobile = useIsMobile();
   const [cols, setCols] = useState(1);
   const [scrollMargin, setScrollMargin] = useState(0);
 
@@ -103,10 +113,16 @@ const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
 
   const rowVirtualizer = useWindowVirtualizer({
     count: rowCount,
-    estimateSize: () => ESTIMATED_ROW_HEIGHT,
+    estimateSize: () => (isMobile ? PHONE_ROW_STRIDE : ESTIMATED_ROW_HEIGHT),
     overscan: 4,
     scrollMargin,
   });
+
+  // The stride is read through `estimateSize`, but tanstack's measurement memo does not depend on that closure:
+  // crossing the phone breakpoint while mounted (rotation, a window resize) must drop the cached offsets itself.
+  useEffect(() => {
+    rowVirtualizer.measure();
+  }, [isMobile, rowVirtualizer]);
 
   useImperativeHandle(
     handleRef,
@@ -131,11 +147,14 @@ const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
       ref={parentRef}
       className="virtual-grid"
       aria-label={`${docs.length} artifacts in ${kb}`}
-      style={{
-        position: "relative",
-        height: rowVirtualizer.getTotalSize(),
-        width: "100%",
-      }}
+      style={
+        {
+          position: "relative",
+          height: rowVirtualizer.getTotalSize(),
+          width: "100%",
+          ...(isMobile ? { "--kb-card-h": `${PHONE_CARD_H}px` } : {}),
+        } as CSSProperties
+      }
     >
       {items.map((row) => {
         const start = row.index * cols;

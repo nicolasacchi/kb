@@ -23,6 +23,7 @@ import {
 import { sessionPresence, type PresenceLiveSet } from "../../lib/sessionPresence";
 import { replayUrl, sessionsWorklogUrl } from "../../lib/sessionsUrl";
 import { sessionDisplayName } from "../../lib/sessionDisplayName";
+import { useIsMobile } from "../../hooks/useIsMobile";
 
 const EXPANDED_KEY_PREFIX = "kb:sesctx:";
 
@@ -65,6 +66,9 @@ export default function SessionContextCard({
   followMode?: boolean;
   onToggleFollow?: () => void;
 }) {
+  // PH2-BAR - phone: the collapsed card is ONE 44 px row (toggle, harness,
+  // name); the preview, chips and the verbs ride the expanded part.
+  const isMobile = useIsMobile();
   const [expanded, setExpanded] = useState(() => readExpanded(session.artifact_id));
   const toggle = () => {
     const next = !expanded;
@@ -81,108 +85,144 @@ export default function SessionContextCard({
   const showFollowChip =
     onToggleFollow !== undefined && presence.status !== "idle";
 
+  const previewEl = preview ? (
+    <span className="kb-sesctx__outcome">
+      {preview.isOutcome && <span className="kb-sesctx__mark">» </span>}
+      {preview.text}
+    </span>
+  ) : null;
+  const chipsEl = (
+    <span className="kb-sesctx__chips">
+      {commitBadge(session.commit_count) && (
+        <span>{commitBadge(session.commit_count)}</span>
+      )}
+      {errorBadge(session.error_count) && (
+        <span>{errorBadge(session.error_count)}</span>
+      )}
+      {memoryBadge(session.memory_count) && (
+        <span>{memoryBadge(session.memory_count)}</span>
+      )}
+      <span
+        className={`kb-sesctx__presence kb-sesctx__presence--${presence.status}`}
+        title={presence.copy}
+        data-testid="session-context-presence"
+      >
+        {presence.copy}
+      </span>
+      {!newest && (
+        <span
+          className="kb-sesctx__superseded"
+          title="a newer capture of this session exists — this is a superseded snapshot"
+        >
+          superseded
+        </span>
+      )}
+    </span>
+  );
+  const actionsEl = (
+    <span className="kb-sesctx__actions">
+      {showFollowChip && (
+        <button
+          type="button"
+          className={`kb-sesctx__act kb-sesctx__follow${followMode ? " is-active" : ""}`}
+          onClick={onToggleFollow}
+          data-testid="session-follow-toggle"
+          aria-pressed={!!followMode}
+          title={
+            followMode
+              ? "stop following — return to the normal reader"
+              : "follow this session: auto-advance to new activity"
+          }
+        >
+          {followMode ? "● following" : "follow"}
+        </button>
+      )}
+      <button
+        type="button"
+        className="kb-sesctx__act"
+        onClick={onJumpToOutcome}
+        data-testid="session-jump-outcome"
+        title="jump to the outcome"
+      >
+        ↧ outcome
+      </button>
+      <Link
+        className="kb-sesctx__act"
+        to={replayUrl(session.kb, session.session_id)}
+        data-testid="session-context-replay"
+      >
+        replay →
+      </Link>
+      <Link
+        className="kb-sesctx__act"
+        to={sessionsWorklogUrl(session.session_id, session.project_key)}
+        data-testid="session-context-worklog"
+      >
+        worklog →
+      </Link>
+    </span>
+  );
+  const fullEl = (
+    <div className="kb-sesctx__full">
+      {session.outcome ? (
+        <p className="kb-sesctx__full-text">{session.outcome}</p>
+      ) : (
+        <p className="kb-sesctx__full-text kb-sesctx__full-text--empty">
+          no closing prose recorded for this session.
+        </p>
+      )}
+    </div>
+  );
+  const toggleEl = (
+    <button
+      type="button"
+      className="kb-sesctx__toggle"
+      onClick={toggle}
+      aria-expanded={expanded}
+      title={expanded ? "collapse" : "expand"}
+      data-testid="session-context-toggle"
+    >
+      {expanded ? "▾" : "▸"}
+    </button>
+  );
+  const identityEl = (
+    <>
+      <span className="kb-sesctx__harness" title={session.harness} aria-hidden>
+        {harnessGlyph(session.harness)}
+      </span>
+      <span className="kb-sesctx__name">{sessionDisplayName(session)}</span>
+    </>
+  );
+
+  if (isMobile) {
+    return (
+      <div className="kb-sesctx kb-sesctx--phone" data-testid="session-context-card">
+        <div className="kb-sesctx__row">
+          {toggleEl}
+          {identityEl}
+        </div>
+        {expanded && (
+          <div className="kb-sesctx__more">
+            {previewEl}
+            {chipsEl}
+            {actionsEl}
+            {fullEl}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="kb-sesctx" data-testid="session-context-card">
       <div className="kb-sesctx__row">
-        <button
-          type="button"
-          className="kb-sesctx__toggle"
-          onClick={toggle}
-          aria-expanded={expanded}
-          title={expanded ? "collapse" : "expand"}
-          data-testid="session-context-toggle"
-        >
-          {expanded ? "▾" : "▸"}
-        </button>
-        <span className="kb-sesctx__harness" title={session.harness} aria-hidden>
-          {harnessGlyph(session.harness)}
-        </span>
-        <span className="kb-sesctx__name">{sessionDisplayName(session)}</span>
-        {preview && (
-          <span className="kb-sesctx__outcome">
-            {preview.isOutcome && <span className="kb-sesctx__mark">» </span>}
-            {preview.text}
-          </span>
-        )}
-        <span className="kb-sesctx__chips">
-          {commitBadge(session.commit_count) && (
-            <span>{commitBadge(session.commit_count)}</span>
-          )}
-          {errorBadge(session.error_count) && (
-            <span>{errorBadge(session.error_count)}</span>
-          )}
-          {memoryBadge(session.memory_count) && (
-            <span>{memoryBadge(session.memory_count)}</span>
-          )}
-          <span
-            className={`kb-sesctx__presence kb-sesctx__presence--${presence.status}`}
-            title={presence.copy}
-            data-testid="session-context-presence"
-          >
-            {presence.copy}
-          </span>
-          {!newest && (
-            <span
-              className="kb-sesctx__superseded"
-              title="a newer capture of this session exists — this is a superseded snapshot"
-            >
-              superseded
-            </span>
-          )}
-        </span>
-        <span className="kb-sesctx__actions">
-          {showFollowChip && (
-            <button
-              type="button"
-              className={`kb-sesctx__act kb-sesctx__follow${followMode ? " is-active" : ""}`}
-              onClick={onToggleFollow}
-              data-testid="session-follow-toggle"
-              aria-pressed={!!followMode}
-              title={
-                followMode
-                  ? "stop following — return to the normal reader"
-                  : "follow this session: auto-advance to new activity"
-              }
-            >
-              {followMode ? "● following" : "follow"}
-            </button>
-          )}
-          <button
-            type="button"
-            className="kb-sesctx__act"
-            onClick={onJumpToOutcome}
-            data-testid="session-jump-outcome"
-            title="jump to the outcome"
-          >
-            ↧ outcome
-          </button>
-          <Link
-            className="kb-sesctx__act"
-            to={replayUrl(session.kb, session.session_id)}
-            data-testid="session-context-replay"
-          >
-            replay →
-          </Link>
-          <Link
-            className="kb-sesctx__act"
-            to={sessionsWorklogUrl(session.session_id, session.project_key)}
-            data-testid="session-context-worklog"
-          >
-            worklog →
-          </Link>
-        </span>
+        {toggleEl}
+        {identityEl}
+        {previewEl}
+        {chipsEl}
+        {actionsEl}
       </div>
-      {expanded && (
-        <div className="kb-sesctx__full">
-          {session.outcome ? (
-            <p className="kb-sesctx__full-text">{session.outcome}</p>
-          ) : (
-            <p className="kb-sesctx__full-text kb-sesctx__full-text--empty">
-              no closing prose recorded for this session.
-            </p>
-          )}
-        </div>
-      )}
+      {expanded && fullEl}
     </div>
   );
 }

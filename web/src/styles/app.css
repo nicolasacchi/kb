@@ -70,54 +70,9 @@ select:focus-visible,
   height: 100%;
 }
 
-/* Topbar */
-.topbar {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: center;
-  gap: var(--pad-3);
-  padding: 0 var(--pad-3);
-  border-bottom: 1px solid var(--rule);
-  background: var(--bg-panel);
-}
-.topbar__brand {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--pad-2);
-  color: var(--ink);
-  font-weight: 600;
-}
-.topbar__brand:hover {
-  text-decoration: none;
-}
 .logomark {
   color: var(--accent);
   font-size: var(--fs-xl);
-}
-.topbar__name {
-  letter-spacing: 0.04em;
-}
-.topbar__nav {
-  display: flex;
-  gap: var(--pad-3);
-}
-.topbar__nav a {
-  color: var(--ink-mute);
-  padding: var(--pad-1) var(--pad-2);
-  border-radius: var(--radius-sm);
-}
-.topbar__nav a.is-active {
-  color: var(--ink);
-  background: var(--accent-bg);
-}
-.topbar__actions .kbd {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  padding: 2px 6px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  color: var(--ink-mute);
 }
 
 /* Body */
@@ -140,59 +95,6 @@ select:focus-visible,
      stretches; in body--full (block) standalone routes (kb2 C2) need
      this so the view scrolls within the viewport, not the whole page. */
   height: 100%;
-}
-
-/* Left rail */
-.rail {
-  border-right: 1px solid var(--rule);
-  background: var(--bg-panel);
-  padding: var(--pad-3);
-  overflow: auto;
-}
-.rail__title {
-  margin: 0 0 var(--pad-2);
-  font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--ink-mute);
-  font-weight: 600;
-}
-.rail__error {
-  color: var(--err);
-  font-size: var(--fs-xs);
-  padding: var(--pad-2);
-  border: 1px solid var(--err);
-  border-radius: var(--radius-sm);
-}
-.rail__empty {
-  color: var(--ink-mute);
-  font-size: var(--fs-xs);
-  font-style: italic;
-}
-.rail__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.rail__item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  height: var(--row-h);
-  padding: 0 var(--pad-2);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-}
-.rail__item:hover {
-  background: var(--accent-bg);
-}
-.rail__name {
-  font-weight: 500;
-}
-.rail__count {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
 }
 
 /* Status pill */
@@ -2312,7 +2214,7 @@ select:focus-visible,
   padding: 1px 5px;
   margin: 0 2px;
   border: 1px solid var(--rule);
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   background: var(--bg);
   color: var(--ink);
 }
@@ -2529,7 +2431,7 @@ select:focus-visible,
   background: var(--bg);
   color: var(--ink);
   padding: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   min-width: 360px;
   max-width: 540px;
   /* SH.B2 — theme-aware shadow (was a hardcoded dark-mode-only rgba); the
@@ -2612,7 +2514,7 @@ select:focus-visible,
 }
 .confirm__go.is-danger {
   background: var(--err);
-  color: #fff;
+  color: var(--accent-fill-fg);
 }
 .confirm__go:disabled {
   opacity: 0.5;
@@ -4285,8 +4187,6 @@ select:focus-visible,
 
 /* Print */
 @media print {
-  .topbar,
-  .rail,
   .pill,
   .pages {
     display: none !important;

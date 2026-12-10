@@ -68,7 +68,7 @@ function headLabel(head: RepoListEntry["head"]): string {
 export function AppearanceSection() {
   return (
     <section className="kbc-settings__section" data-kbc-settings-section="appearance">
-      <h2 className="kbc-settings__h2">Appearance</h2>
+      <h2 className="kbc-settings__h2 kbc-section-label">Appearance</h2>
       <p className="kbc-settings__note">Saved in this browser only.</p>
       <ThemePicker inline />
     </section>
@@ -92,7 +92,7 @@ export function PhoneAppearanceSection() {
   }, []);
   return (
     <section className="kbc-settings__section" data-kbc-settings-section="appearance">
-      <h2 className="kbc-settings__h2">Appearance</h2>
+      <h2 className="kbc-settings__h2 kbc-section-label">Appearance</h2>
       <button
         type="button"
         className="kbc-settings__approw"
@@ -120,7 +120,7 @@ export function KeyboardSection({
   const [preset, setPreset] = useState<KbcPreset>(() => loadKeyPreset());
   return (
     <section className="kbc-settings__section" data-kbc-settings-section="keyboard">
-      <h2 className="kbc-settings__h2">Keyboard</h2>
+      <h2 className="kbc-settings__h2 kbc-section-label">Keyboard</h2>
       <dl className="kbc-settings__rows">
         <Row label="Keymap profile">
           <span className="kbc-settings__seg" role="group" aria-label="keymap profile">
@@ -184,7 +184,7 @@ export function RepositoriesSection({
 }) {
   return (
     <section className="kbc-settings__section" data-kbc-settings-section="repositories">
-      <h2 className="kbc-settings__h2">Repositories</h2>
+      <h2 className="kbc-settings__h2 kbc-section-label">Repositories</h2>
       {loading ? (
         <StateCard size="inline" kind="loading" title="Loading repos…" />
       ) : error ? (
@@ -246,7 +246,7 @@ export function ReviewStoreBlock({
 }) {
   return (
     <section className="kbc-settings__section" data-kbc-settings-section="review-store">
-      <h2 className="kbc-settings__h2">Review store</h2>
+      <h2 className="kbc-settings__h2 kbc-section-label">Review store</h2>
       {/* `remote_mutations` is optional on the wire: only rendered when the
           daemon actually reports it, never a fabricated "off". */}
       {remote !== undefined && (
@@ -270,7 +270,7 @@ export function SiblingSection({ identity }: { identity: IdentityOut | undefined
   const url = identity?.kb_public_url;
   return (
     <section className="kbc-settings__section" data-kbc-settings-section="sibling">
-      <h2 className="kbc-settings__h2">Sibling</h2>
+      <h2 className="kbc-settings__h2 kbc-section-label">Sibling</h2>
       {!identity ? (
         <p className="kbc-settings__note">The daemon has not reported its identity yet.</p>
       ) : (
@@ -299,8 +299,13 @@ export default function Settings() {
   const list = repos.data?.repos ?? [];
   const id: IdentityFacts | undefined = identity.data;
   return (
-    <div className="kbc-settings" id="main" data-kbc-settings>
-      <PageHeader title="Settings" lede="How this instrument is set up." />
+    <div className="kbc-settings kbc-page kbc-page--narrow" id="main" data-kbc-settings>
+      {/* DK-CODE-A — desktop drops the lede (it restates the title); the phone keeps it. */}
+      <PageHeader
+        size="title"
+        title="Settings"
+        lede={isMobile ? "How this instrument is set up." : undefined}
+      />
       <MetaLine
         items={[
           id && <span data-kbc-settings-version>kb-code {id.version}</span>,

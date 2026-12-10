@@ -53,6 +53,18 @@
 .kbc-home__inbox-link:hover {
   color: var(--accent-soft);
 }
+/* DK-CODE-A - the count on the one Inbox link. */
+.kbc-home__inbox-count {
+  min-width: 1.6em;
+  padding: 0 var(--pad-1);
+  border-radius: var(--radius-pill);
+  background: var(--accent-bg);
+  color: var(--accent-soft);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  text-align: center;
+}
 .kbc-home__meta {
   margin-bottom: 20px;
 }
@@ -339,12 +351,12 @@ a.kbc-home-card__head:hover {
 .kbc-home-card__muted {
   margin: 0;
   color: var(--ink-dim);
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 .kbc-home-card__error {
   margin: 0;
   color: var(--red);
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 
 /* RS-U11 — the "Review store" / "Fetch credential" sections
@@ -459,7 +471,7 @@ a.kbc-home-card__head:hover {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 .kbc-home-card__branch-name {
   font-family: var(--font-mono);

@@ -181,7 +181,7 @@ test.describe("desktop is unchanged", () => {
     await page.goto(`${BASE}/?captured=canon:sample-note.md`);
     const toast = page.locator('[data-kb-toast="ok"]').first();
     await expect(toast).toBeVisible({ timeout: 10_000 });
-    await expect(toast.locator(".kb-toast__icon")).toHaveCount(0);
+    await expect(toast.locator(".kb-toast__icon")).toHaveCount(1); // DKSHELLB: desktop toasts lead with the icon too
     const t = (await page.locator(".kb-toasts").boundingBox())!;
     expect(t.x + t.width).toBeGreaterThan(1280 - 40);
     expect(t.x).toBeGreaterThan(1280 / 2);

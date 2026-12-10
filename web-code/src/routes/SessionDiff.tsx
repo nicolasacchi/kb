@@ -1,4 +1,5 @@
 import { Link, useParams, useSearchParams } from "react-router";
+import { useIsMobile } from "../hooks/useIsMobile";
 import MetaLine from "../components/MetaLine";
 import PageHeader from "../components/PageHeader";
 import SaveAsSetButton from "../components/sets/SaveAsSetButton";
@@ -23,9 +24,30 @@ export default function SessionDiff() {
   const [searchParams] = useSearchParams();
   const repo = searchParams.get("repo") ?? undefined;
   const { data, isLoading, isError, error } = useSessionDiff(sid, repo);
+  const isMobile = useIsMobile();
 
   if (isLoading) {
     return <StateCard size="inline" kind="loading" title="Loading session diff…" />;
+  }
+  if (isError && isMobile) {
+    // PH2-CFIND - a short refusal card; the long explanation sits behind a disclosure so the first screen
+    // is not a paragraph that overflows a 360 px column.
+    return (
+      <div className="kbc-sessiondiff kbc-sessiondiff--error" data-kbc-sessiondiff-error>
+        <StateCard
+          kind="refused"
+          title="Session diff is unavailable"
+          reason="This view only works when kb-code is reached at 127.0.0.1."
+        />
+        <details className="kbc-sessiondiff__why">
+          <summary>Why</summary>
+          <p>
+            Session diff is unavailable{error instanceof Error ? `: ${error.message}` : ""}. This view is
+            LOOPBACK-ONLY — it only works when kb-code is reached at 127.0.0.1.
+          </p>
+        </details>
+      </div>
+    );
   }
   if (isError) {
     return (
@@ -40,12 +62,18 @@ export default function SessionDiff() {
   return (
     <div className="kbc-sessiondiff">
       <PageHeader
-        title={data.display_name ?? data.session_id}
+        title={isMobile ? (data.display_name ?? "Session diff") : (data.display_name ?? data.session_id)}
         actions={
           <SaveAsSetButton sessionId={data.session_id} reposTouched={data.repos_touched} explicitRepo={repo} />
         }
       />
-      <MetaLine className="kbc-sessiondiff__totals" items={[totalsSummary(data.totals)]} />
+      <MetaLine
+        className="kbc-sessiondiff__totals"
+        items={[
+          isMobile && <code className="kbc-sessiondiff__sid">{data.session_id}</code>,
+          totalsSummary(data.totals),
+        ]}
+      />
       {data.commits_status.status === "degraded" && (
         <div className="kbc-sessiondiff__degraded" data-kbc-sessiondiff-degraded>
           Commit data degraded — {data.commits_status.reason}
@@ -89,7 +117,9 @@ export default function SessionDiff() {
                         {(c.files ?? []).map((f) => (
                           <li key={f.path}>
                             {c.repo ? (
-                              <Link to={readerUrl(c.repo, f.path)}>{f.path}</Link>
+                              <Link to={readerUrl(c.repo, f.path)} title={isMobile ? f.path : undefined}>
+                                {isMobile ? <bdi dir="ltr">{f.path}</bdi> : f.path}
+                              </Link>
                             ) : (
                               <span>{f.path}</span>
                             )}
@@ -110,7 +140,15 @@ export default function SessionDiff() {
               <div className="kbc-sessiondiff__uncommitted-label">Uncommitted</div>
               <ul className="kbc-sessiondiff__files">
                 {seg.files.map((f) => (
-                  <li key={f}>{f}</li>
+                  <li key={f}>
+                    {isMobile ? (
+                      <span className="kbc-sessiondiff__uncommitted-path">
+                        <bdi dir="ltr">{f}</bdi>
+                      </span>
+                    ) : (
+                      f
+                    )}
+                  </li>
                 ))}
               </ul>
             </div>

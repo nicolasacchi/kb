@@ -3459,7 +3459,7 @@ a.kb-idschip:hover {
   top: calc(var(--topbar-h) + var(--ribbon-h) + 24px);
   right: 14px;
   width: 168px;
-  max-height: calc(100vh - var(--topbar-h) - var(--ribbon-h) - 56px);
+  max-height: calc(100vh - var(--topbar-h) - var(--notices-h) - var(--ribbon-h) - 56px);
   overflow-y: auto;
   z-index: 4;
   font-family: var(--font-mono);
@@ -5929,10 +5929,19 @@ a.proposal-row__chip:hover {
   background: none;
   color: inherit;
   cursor: pointer;
-  opacity: 0.6;
+  color: var(--ink-mute);
 }
 .kb-toast__x:hover {
-  opacity: 1;
+  color: var(--ink);
+}
+.kb-toast__icon {
+  flex: none;
+}
+.kb-toast--ok .kb-toast__icon {
+  color: var(--ok);
+}
+.kb-toast--err .kb-toast__icon {
+  color: var(--err);
 }
 .kb-toast--ok {
   border-color: color-mix(in oklab, var(--ok) 50%, var(--rule));
@@ -5954,7 +5963,8 @@ a.proposal-row__chip:hover {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .kb-toast {
+  .kb-toast,
+  .kb-toasts {
     animation: none;
   }
 }

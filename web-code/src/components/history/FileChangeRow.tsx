@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { StateCard } from "@kb/ui/StateCard";
 import { Link } from "react-router";
 import { Icon } from "../iconSet";
+import { useIsMobile } from "../../hooks/useIsMobile";
 import DiffFileAnnotations from "../annotations/DiffFileAnnotations";
 import DiffFile from "../diff/DiffFile";
 import { useDiff } from "../../hooks/useDiff";
@@ -37,6 +38,7 @@ export interface FileChangeRowProps {
 /// anchor sha, forwarded to UnifiedHunks. `DiffFileAnnotations` stays
 /// below the renderer (independent of unified/split).
 export default function FileChangeRow({ repo, file, from, to, disabledNote, browseRef }: FileChangeRowProps) {
+  const isMobile = useIsMobile();
   const [expanded, setExpanded] = useState(false);
   const [mode, setMode] = useState<DiffMode>(() => loadDiffMode());
   const disabled = !!disabledNote;
@@ -72,7 +74,13 @@ export default function FileChangeRow({ repo, file, from, to, disabledNote, brow
           {file.status}
         </span>
         <Link className="kbc-filechange__path" to={readerUrl(repo, file.path, browseRef)}>
-          {file.old_path ? `${file.old_path} → ${file.path}` : file.path}
+          {isMobile ? (
+            <bdi dir="ltr">{file.old_path ? `${file.old_path} → ${file.path}` : file.path}</bdi>
+          ) : file.old_path ? (
+            `${file.old_path} → ${file.path}`
+          ) : (
+            file.path
+          )}
         </Link>
         {disabled && (
           <span className="kbc-filechange__note" data-kbc-filechange-note>

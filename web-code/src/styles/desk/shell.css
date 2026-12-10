@@ -16,4 +16,88 @@
   :root:root {
     --desk-shell: 1;
   }
+
+  /* DK-CODE-A - page frame. A page opts in with `.kbc-page` plus one width
+     modifier; the five shell pages (Inbox, Collections, Settings, Workspaces,
+     Sets) are the only ones that do. The width is the token, centred. */
+  :root:root .kbc-page {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: var(--page-w);
+    margin-inline: auto;
+  }
+  :root:root .kbc-page--narrow {
+    max-width: var(--page-w-narrow);
+  }
+  :root:root .kbc-page--wide {
+    max-width: var(--page-w-wide);
+  }
+
+  /* `PageHeader size="title"`: the 20 px step. A hero header (every other
+     page) keeps its 28 px. */
+  :root:root .kbc-page-head--title {
+    margin-bottom: var(--pad-2h);
+  }
+  :root:root .kbc-page-head--title .kbc-page-head__title {
+    font-size: var(--fs-title);
+  }
+
+  /* One section label for the five pages' h2s. */
+  :root:root .kbc-section-label {
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-mute);
+    font-family: var(--font-sans);
+  }
+
+  /* Inbox: Refresh is an icon button; it spins while it fetches. */
+  :root:root .kbc-inboxpage__refresh-icon.is-spinning svg {
+    animation: kbc-desk-spin 1s linear infinite;
+  }
+  :root:root .kbc-inboxpage__refresh-icon:disabled {
+    opacity: 1;
+    cursor: progress;
+  }
+
+  /* Workspaces: icon actions (the row-actions box is shared with Sets, whose
+     text buttons keep their frame), and the filter chip. */
+  :root:root .kbc-sets__row-actions .kb-ibtn {
+    padding: 0 var(--pad-1);
+    border: 0;
+  }
+  :root:root .kbc-sets__filterchip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    height: 24px;
+    padding: 0 var(--pad-1) 0 var(--pad-2);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--ink-mute);
+    font: inherit;
+    font-size: var(--fs-sm);
+    cursor: pointer;
+  }
+  :root:root .kbc-sets__filterchip:hover {
+    color: var(--ink);
+    border-color: var(--rule-hi);
+  }
+  :root:root .kbc-sets__filterchip-x {
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+@keyframes kbc-desk-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:root .kbc-inboxpage__refresh-icon.is-spinning svg {
+    animation: none;
+  }
 }

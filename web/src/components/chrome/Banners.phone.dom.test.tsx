@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 //
 // PH2SHELLB - one banner row on a phone. The daemon-down banner and the newer-version notice share
-// one slot: daemon-down wins, the root carries `data-kb-banner` only while a phone row shows, and the
-// desktop and terminal-slot markup is untouched.
+// one slot: daemon-down wins, the root carries `data-kb-banner` while a row shows (DKSHELLB: on desktop
+// too, with `--notices-h`), and the terminal-slot markup is untouched.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -167,14 +167,16 @@ describe("banners on a phone", () => {
 describe("banners on a desktop width", () => {
   beforeEach(() => stubMedia(false));
 
-  it("keep the full sentence and never set the root attribute", async () => {
+  it("keep the full sentence, a Dismiss icon button, and publish the root attribute (DKSHELLB)", async () => {
     const r = render(tree());
     await settleNewBuild();
     expect(screen.getByTestId("new-build-notice").textContent).toContain("Reloading does not end your open terminals");
-    expect(screen.getByTestId("new-build-dismiss").textContent).toBe("Dismiss");
-    expect(attr()).toBe(false);
+    const dismiss = screen.getByTestId("new-build-dismiss");
+    expect(dismiss.getAttribute("aria-label")).toBe("Dismiss");
+    expect(dismiss.textContent).toBe("");
+    expect(attr()).toBe(true);
     setDown(r, true);
     expect(screen.getByRole("alert").textContent).toContain("Lost connection to the daemon");
-    expect(attr()).toBe(false);
+    expect(attr()).toBe(true);
   });
 });

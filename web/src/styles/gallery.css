@@ -233,7 +233,7 @@ body,
 .body--with-rail {
   display: grid;
   grid-template-columns: var(--rail-w) 1fr;
-  min-height: calc(100vh - var(--topbar-h));
+  min-height: calc(100vh - var(--topbar-h) - var(--notices-h));
 }
 .body--full {
   display: block;
@@ -253,7 +253,7 @@ body,
   gap: 28px;
   position: sticky;
   top: var(--topbar-h);
-  height: calc(100vh - var(--topbar-h));
+  height: calc(100vh - var(--topbar-h) - var(--notices-h));
   overflow-y: auto;
   background: var(--bg);
 }
