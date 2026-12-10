@@ -16,4 +16,115 @@
   :root:root {
     --desk-shell: 1;
   }
+
+  /* DKSHELLA - the right cluster is ghost at rest: no border, no fill, one 28px control height. Colour
+     says the state, never the box: ink-mute anchor, accent inbox and desk, warn waiting, danger blocked. */
+  :root:root .kb-spine .kb-anchor,
+  :root:root .kb-spine .kb-inbox,
+  :root:root .kb-spine .kb-waiting,
+  :root:root .kb-spine .kb-desk {
+    justify-content: center;
+    gap: var(--pad-1);
+    height: var(--ctl-h);
+    min-width: var(--ctl-h);
+    padding: 0 var(--pad-1);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    font-family: inherit;
+    font-size: var(--fs-sm);
+  }
+  :root:root .kb-spine .kb-anchor {
+    color: var(--ink-mute);
+  }
+  :root:root .kb-spine .kb-inbox,
+  :root:root .kb-spine .kb-desk {
+    color: var(--accent);
+  }
+  :root:root .kb-spine .kb-waiting {
+    color: var(--warn);
+  }
+  :root:root .kb-spine .kb-waiting--blocked,
+  :root:root .kb-spine .kb-waiting--blocked:hover {
+    color: var(--danger);
+  }
+  :root:root .kb-spine .kb-anchor:hover,
+  :root:root .kb-spine .kb-inbox:hover,
+  :root:root .kb-spine .kb-waiting:hover,
+  :root:root .kb-spine .kb-desk:hover {
+    border-color: transparent;
+    background: var(--bg-card-hi);
+  }
+  :root:root .kb-spine .kb-ibtn.on {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
+  }
+
+  /* The daemon-status button is ghost too: the dot and the (>=1280px) word, no box. */
+  :root:root .kb-spine .kb-statusind__btn {
+    height: var(--ctl-h);
+    padding: 0 var(--pad-1);
+    border: 0;
+    background: transparent;
+    font-family: inherit;
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-spine .kb-statusind__btn:hover {
+    background: var(--bg-card-hi);
+  }
+
+  /* The search launcher is the shared SearchLauncher; only the Spine's fit is set here. */
+  :root:root .kb-spine .kb-search-mini {
+    height: var(--ctl-h);
+    padding: 0 var(--pad-2);
+    gap: var(--pad-2);
+    border-radius: var(--radius-md);
+    font-family: inherit;
+  }
+
+  /* An unscoped workspace pill is dashed, never dimmed: the name keeps its dotted underline and the
+     title says "click to pin a corpus". */
+  :root:root .kb-spine .kb-ws--unscoped {
+    opacity: 1;
+    border-style: dashed;
+  }
+  :root:root .kb-selector-wrap .kb-menu__nocheck {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+  }
+  :root:root .kb-selector-wrap .kb-menu__item.is-on {
+    color: var(--accent);
+  }
+
+  /* The saved-query name field is its own small surface under the bookmark button. */
+  :root:root .kb-saved-wrap .kb-saved-name {
+    min-width: 260px;
+    z-index: var(--z-popover-hi);
+  }
+  :root:root .kb-saved-wrap .kb-saved-name .kb-namefield {
+    flex-wrap: nowrap;
+  }
+  :root:root .kb-saved-wrap .kb-saved-name .kb-namefield__input {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+}
+
+/* The ONE retained fit rule: below 1280px the search slot may squeeze to 4rem and its key hint (a Keycap) is
+   dropped, as the launcher always did at tablet widths. Everything else the old hacks did (door padding, door
+   labels, the blocked word) is the primitives' own behaviour now. */
+@media (min-width: 861px) and (max-width: 1279px) {
+  :root:root .kb-spine .kb-spine__search {
+    min-width: 4rem;
+  }
+  :root:root .kb-spine .kb-search-mini .kb-keycap {
+    display: none;
+  }
+}
+
+@media (min-width: 861px) and (prefers-reduced-motion: reduce) {
+  :root:root .kb-status-pulse.is-active {
+    animation: none;
+  }
 }
