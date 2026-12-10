@@ -22,6 +22,7 @@
 // person has already learned is not a fact about the corpus.
 
 import { Fragment, useEffect, useState } from "react";
+import { Icon } from "../components/iconSet";
 import { claimGdCoachMark, claimLearnToast, loadKeyPreset } from "../lib/prefs";
 import { toast } from "../lib/toast";
 import { displayKey } from "./dispatch";
@@ -70,7 +71,7 @@ export function GdCoachMark({ onClose }: { onClose: () => void }) {
           onClick={onClose}
           aria-label="dismiss"
         >
-          ✕
+          <Icon.X aria-hidden />
         </button>
       </div>
       <p>You do not have to jump. Every result answers to how much you want to commit:</p>

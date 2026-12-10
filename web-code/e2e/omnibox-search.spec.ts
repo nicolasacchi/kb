@@ -119,6 +119,26 @@ test.describe("omnibox search", () => {
     await expect(dialog.locator('[role="alert"]')).toHaveCount(0);
   });
 
+  test("DK-CODE-B: the repo chip names the repo inside /r/<repo>, is absent from Home, and the legend has an Esc keycap", async ({
+    page,
+  }) => {
+    await page.goto(`${BASE}/`);
+    await page.keyboard.press("Control+k");
+    const home = page.getByRole("dialog", { name: "search" });
+    await expect(home).toBeVisible();
+    await expect(home.locator(".kbc-omnibox__repo")).toHaveCount(0);
+    await expect(home.locator(".kbc-omnibox__lead svg")).toHaveCount(1);
+    await expect(home.locator(".kbc-omnibox__keys kbd.kb-keycap", { hasText: "Esc" })).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(home).toBeHidden();
+
+    await page.goto(`${BASE}/r/${REPO_NAME}`);
+    await page.keyboard.press("Control+k");
+    const scoped = page.getByRole("dialog", { name: "search" });
+    await expect(scoped.locator(".kbc-omnibox__repo")).toHaveText(REPO_NAME);
+    await expect(scoped.locator(".kbc-omnibox__repo")).toHaveAttribute("title", `Searching in ${REPO_NAME}`);
+  });
+
   test("a prefix-scoped (code) query does not search documents", async ({ page }) => {
     await page.goto(`${BASE}/`);
     await page.keyboard.press("Control+k");

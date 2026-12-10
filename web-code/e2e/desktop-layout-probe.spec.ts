@@ -154,14 +154,17 @@ test("omnibox open", async ({ page }) => {
     surface: "omnibox",
     open: async (p) => {
       await goto(`/r/${REPO_NAME}`)(p);
-      await p.locator(".kbc-topbar__search").first().click().catch(() => undefined);
+      // The desktop Spine has no `.kbc-topbar__search` button; the box opens on this event (Ctrl+K does the same).
+      await p.evaluate(() => window.dispatchEvent(new CustomEvent("kbc:omnibox.open")));
       await p.locator(".kbc-omnibox").waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
     },
     regions: {
       ...SPINE,
-      dialog: { sel: ".kbc-omnibox" },
-      head: { sel: ".kbc-omnibox__head" },
-      input: { sel: ".kbc-omnibox__input" },
+      dialog: { sel: ".kbc-omnibox", must: true },
+      head: { sel: ".kbc-omnibox__head", must: true },
+      input: { sel: ".kbc-omnibox__input", must: true },
+      "repo chip": { sel: ".kbc-omnibox__repo" },
+      "key legend": { sel: ".kbc-omnibox__keys" },
       "first row": { sel: ".kbc-omnibox__body [role=option]" },
     },
     controlsRoot: ".kbc-omnibox",
