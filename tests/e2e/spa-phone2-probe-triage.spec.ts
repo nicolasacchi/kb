@@ -1,12 +1,36 @@
-import { test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { BASE } from "./helpers";
-import { SIZES, answer, attachAggregate, noHorizontalOverflow, probeSurface, sweepTargets, type Region } from "./fixtures/phone2-probe";
+import { SIZES, answer, attachAggregate, noHorizontalOverflow, probeSurface, sweepTargets, type Region, type Row } from "./fixtures/phone2-probe";
 import { cleanupPhone2, seedPhone2, type Phone2Seed } from "./fixtures/phone2-fixtures";
 
 // PHUI2 unit 0b - triage surfaces probe (web): inbox, memory, notes, lists, list detail, ambient and the
-// corkboard. Answers Q7 (the Memory row's title width at 390 with its link strip open). Measurement only.
+// corkboard. Answers Q7 (the Memory row's title width at 390 with its link strip open).
+//
+// PH2-TRIAGE-A: the memory, notes, lists and list-detail surfaces now ENFORCE the caps their rows own in
+// `fixtures/phone2-caps.json` (owner TRIAGE-A, field `enforced`; all `hold`: no region may grow). The inbox,
+// ambient and anchors cases stay measurement only (TRIAGE-B).
 
 test.use({ hasTouch: true, isMobile: true, viewport: SIZES[0] });
+
+type CapRow = { surface: string; size: string; keyboard: string; region: string; owner: string; enforced: { h?: number; w?: number } | null };
+const CAPS = (JSON.parse(readFileSync(join(__dirname, "fixtures", "phone2-caps.json"), "utf8")).rows as CapRow[]).filter(
+  (r) => r.owner === "TRIAGE-A",
+);
+
+/** Every TRIAGE-A cap row of `surface` at the keyboard-closed reading must hold (a region that is absent is not a breach). */
+function assertCaps(rows: Row[], surface: string): void {
+  for (const c of CAPS.filter((r) => r.surface === surface && r.keyboard === "closed")) {
+    if (!c.enforced) continue;
+    const r = rows.find((x) => x.surface === surface && x.size === c.size && x.keyboard === "closed" && x.region === c.region);
+    const boxes = r?.boxes && r.boxes.length > 0 ? r.boxes : r?.box ? [r.box] : [];
+    for (const b of boxes.slice(0, 1)) {
+      if (c.enforced.h !== undefined) expect.soft(b.h, `${surface} ${c.size} ${c.region} height`).toBeLessThanOrEqual(c.enforced.h);
+      if (c.enforced.w !== undefined) expect.soft(b.w, `${surface} ${c.size} ${c.region} width`).toBeLessThanOrEqual(c.enforced.w);
+    }
+  }
+}
 
 let seed: Phone2Seed | null = null;
 test.beforeAll(async ({ playwright }) => {
@@ -41,7 +65,7 @@ test("triage: inbox (unread comments seeded)", async ({ page }, info) => {
 });
 
 test("triage: memory, Q7 row title with the strip open", async ({ page }, info) => {
-  await probeSurface(page, info, {
+  const rows = await probeSurface(page, info, {
     surface: "memory",
     open: goto("/memory", '[data-testid="memory-view"]'),
     regions: {
@@ -66,32 +90,38 @@ test("triage: memory, Q7 row title with the strip open", async ({ page }, info) 
       await p.keyboard.press("Escape").catch(() => undefined);
     },
   });
+  assertCaps(rows, "memory");
 });
 
 test("triage: notes", async ({ page }, info) => {
-  await probeSurface(page, info, {
+  const rows = await probeSurface(page, info, {
     surface: "notes",
     open: goto("/notes", '[data-testid="notes-view"]'),
     regions: { spine: SPINE, page: { sel: '[data-testid="notes-view"]' }, head: { sel: ".kb-notes__head" }, filters: { sel: ".kb-notes__filters" }, search: { sel: ".kb-notes__search" }, "tab bar": TABBAR },
     keyboard: true,
     beforeKeyboard: async (p) => {
-      await p.locator(".kb-notes__search").first().focus().catch(() => undefined);
+      // On a phone the filter opens from a Search icon (and takes the caret itself).
+      await p.getByTestId("notes-filter-toggle").tap({ timeout: 3000 }).catch(() => undefined);
+      await p.locator(".kb-notes__search").first().focus({ timeout: 3000 }).catch(() => undefined);
     },
   });
+  assertCaps(rows, "notes");
 });
 
 test("triage: lists and a list detail", async ({ page }, info) => {
-  await probeSurface(page, info, {
+  const listRows = await probeSurface(page, info, {
     surface: "lists",
     open: goto("/lists", '[data-testid="lists-view"]'),
     regions: { spine: SPINE, page: { sel: '[data-testid="lists-view"]' }, rows: { sel: '[data-testid="lists-view"] li', all: true }, "tab bar": TABBAR },
   });
+  assertCaps(listRows, "lists");
   const path = seed?.list ? `/lists/${seed.list.kb}/${seed.list.id}` : "/lists/canon/phone2-no-list";
-  await probeSurface(page, info, {
+  const detailRows = await probeSurface(page, info, {
     surface: "list-detail",
     open: goto(path, ".kb-lists, [data-testid^=list]"),
     regions: { spine: SPINE, page: { sel: ".kb-lists, .kb-list" }, entries: { sel: ".kb-list__entry, .list-entry, [data-testid^=list-entry]", all: true }, "tab bar": TABBAR },
   });
+  assertCaps(detailRows, "list-detail");
 });
 
 test("triage: ambient and corkboard", async ({ page }, info) => {
