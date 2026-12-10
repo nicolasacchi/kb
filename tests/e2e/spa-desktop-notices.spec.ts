@@ -70,7 +70,7 @@ for (const size of SIZES) {
 
     test("terminal page", async ({ page, context }) => {
       await installFakeTerminal(page, { total: 300, seedLines: 100 });
-      const ident = await installIdentity(page);
+      const ident = await installIdentity(page, { terminal_admitted: true });
       await page.goto(`${BASE}/terminals/${TERM_ID}?sse=direct`);
       await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
       await withBanners(page, context, ident);
