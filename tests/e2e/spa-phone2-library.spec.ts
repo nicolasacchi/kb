@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { BASE } from "./helpers";
+import { BASE, installCloseWatcherStub } from "./helpers";
 import { SIZES, boxOf, keyboard, noHorizontalOverflow, probeSurface, type Region, type Row, type Size } from "./fixtures/phone2-probe";
 
 // PH2LIB (PHUI2 LIB) - the Library and Search on a phone. At 390x760 with touch: the Library bar is one 44 px
@@ -135,6 +135,59 @@ test.describe("library (390x760)", () => {
   });
 });
 
+test.describe("library chips and paging (390x760)", () => {
+  test.use({ viewport: { width: 390, height: 760 }, ...TOUCH });
+
+  test("filter chips are ONE scrollable row of 32 px chips, each remove button a 44 px hit", async ({ page }) => {
+    await page.goto(`${BASE}/?kb=canon&tags=pm,kitchen`);
+    const row = page.locator(".kb-gallery-viewbar__filters");
+    await expect(row).toBeVisible();
+    const css = await row.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { wrap: cs.flexWrap, ox: cs.overflowX };
+    });
+    expect(css.wrap).toBe("nowrap");
+    expect(css.ox).toBe("auto");
+    const chips = page.locator(".kb-fchip");
+    expect(await chips.count()).toBeGreaterThanOrEqual(1);
+    const tops = await chips.evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+    expect(new Set(tops).size).toBe(1);
+    const chip = chips.first();
+    expect(Math.round((await chip.boundingBox())!.height)).toBe(32);
+    // the remove button is 32 px drawn, 44 px to the hand (its ::after reaches 6 px past each edge)
+    const x = chip.locator(".kb-fchip__x");
+    const box = (await x.boundingBox())!;
+    expect(Math.round(box.height)).toBe(32);
+    const hit = await x.evaluate((el) => {
+      const a = getComputedStyle(el, "::after");
+      return { inset: a.top, pos: a.position };
+    });
+    expect(hit.pos).toBe("absolute");
+    expect(hit.inset).toBe("-6px");
+    // a tap 5 px outside the drawn button still lands on it
+    const hitEl = await page.evaluate(
+      ([cx, cy]) => document.elementFromPoint(cx, cy)?.closest(".kb-fchip__x") !== null,
+      [box.x + box.width + 5, box.y + box.height / 2] as [number, number],
+    );
+    expect(hitEl).toBe(true);
+  });
+
+  test("grouped Library 'load more' is full width and 44 px tall when the server has another page", async ({ page }) => {
+    await page.route(/\/api\/kb\/canon\/docs\?/, async (route) => {
+      const res = await route.fetch();
+      const json = await res.json();
+      await route.fulfill({ response: res, json: { ...json, has_more: true } });
+    });
+    await page.goto(`${BASE}/?kb=canon&group=folder`);
+    const more = page.locator(".gallery-load-more").first();
+    await expect(more).toBeVisible();
+    const b = (await more.boundingBox())!;
+    const parent = (await more.evaluate((el) => el.parentElement!.getBoundingClientRect().width)) as number;
+    expect(b.height).toBeGreaterThanOrEqual(43.5);
+    expect(Math.round(b.width)).toBe(Math.round(parent));
+  });
+});
+
 test.describe("search (390x760)", () => {
   test.use({ viewport: { width: 390, height: 760 }, ...TOUCH });
 
@@ -159,6 +212,81 @@ test.describe("search (390x760)", () => {
     await expect(filters).toHaveAttribute("aria-label", "open filters");
     // one chip (caps=code) -> a count badge on the filter icon
     await expect(page.locator(".kb-search__filters-badge")).toHaveText("1");
+  });
+
+  test("the active-filter chip row is one nowrap scroller; 'clear all' is a 44 px X icon", async ({ page }) => {
+    await page.goto(`${BASE}/search?kb=canon&caps=code&tags=pm`);
+    const row = page.locator(".kb-search-chips");
+    await expect(row).toBeVisible();
+    const css = await row.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { wrap: cs.flexWrap, ox: cs.overflowX };
+    });
+    expect(css.wrap).toBe("nowrap");
+    expect(css.ox).toBe("auto");
+    const chips = page.locator(".kb-search-chips__chip");
+    expect(await chips.count()).toBeGreaterThanOrEqual(2);
+    const tops = await chips.evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+    expect(new Set(tops).size).toBe(1);
+    expect(Math.round((await chips.first().boundingBox())!.height)).toBe(32);
+    const x = chips.first().locator(".kb-search-chips__x");
+    expect(await x.evaluate((el) => getComputedStyle(el, "::after").top)).toBe("-6px");
+    const clear = page.getByRole("button", { name: "clear all" });
+    await expect(clear).toBeVisible();
+    expect(await clear.innerText()).toBe("");
+    await expect(clear.locator("svg")).toHaveCount(1);
+    const cb = (await clear.boundingBox())!;
+    expect(cb.width).toBeGreaterThanOrEqual(43.5);
+    expect(cb.height).toBeGreaterThanOrEqual(43.5);
+  });
+
+  test("'show more' is full width and 44 px tall when a full page of hits came back", async ({ page }) => {
+    await page.route(/\/api\/search\?/, async (route) => {
+      const res = await route.fetch();
+      const json = await res.json();
+      const first = json.hits?.[0];
+      if (!first) return route.fulfill({ response: res, json });
+      const hits = Array.from({ length: 20 }, (_, i) => ({ ...first, id: `${first.id}-${i}`, chunk_id: `${first.chunk_id ?? first.id}-${i}` }));
+      return route.fulfill({ response: res, json: { ...json, hits } });
+    });
+    await page.goto(`${BASE}/search?kb=canon&limit=20&q=kitchen`);
+    const more = page.locator(".kb-search__more");
+    await more.scrollIntoViewIfNeeded();
+    await expect(more).toBeVisible();
+    const b = (await more.boundingBox())!;
+    const parent = (await more.evaluate((el) => el.parentElement!.getBoundingClientRect().width)) as number;
+    expect(b.height).toBeGreaterThanOrEqual(43.5);
+    expect(Math.round(b.width)).toBe(Math.round(parent));
+  });
+
+  test("the sort direction toggle is ONE 44 px icon button in the More sheet (no second glyph button)", async ({ page }) => {
+    await page.goto(`${BASE}/search?kb=canon&caps=code&sort=words`);
+    await page.locator("[data-kb-viewbar] [data-kb-viewbar-more]").click();
+    const sheet = page.getByRole("dialog", { name: "More" });
+    await expect(sheet.locator('[data-kb-viewbar-control="sort-dir"]')).toHaveCount(1);
+    await expect(sheet.locator(".sort-control__dir")).toHaveCount(0);
+    const b = (await sheet.locator('[data-kb-viewbar-control="sort-dir"]').boundingBox())!;
+    expect(b.height).toBeGreaterThanOrEqual(43.5);
+  });
+
+  test("a close request closes the filters sheet exactly once (one watcher made, none left)", async ({ page }) => {
+    await installCloseWatcherStub(page);
+    await page.goto(`${BASE}/search?kb=canon&folder=pm`);
+    const cw = () => page.evaluate(() => {
+      const c = (window as unknown as { __cw: { made: number; live: number } }).__cw;
+      return { made: c.made, live: c.live };
+    });
+    await page.locator(".kb-search__filters-btn").click();
+    await expect(page.getByRole("dialog", { name: "search filters" })).toBeVisible();
+    expect(await cw()).toEqual({ made: 1, live: 1 });
+    await page.evaluate(() =>
+      (window as unknown as { __cw: { instances: { alive: boolean; requestClose(): void }[] } }).__cw.instances
+        .filter((w) => w.alive)
+        .at(-1)!
+        .requestClose(),
+    );
+    await expect(page.getByRole("dialog", { name: "search filters" })).toHaveCount(0);
+    expect(await cw()).toEqual({ made: 1, live: 0 });
   });
 
   test("the filters button opens a Sheet named 'search filters'; Escape closes it once", async ({ page }) => {
@@ -190,6 +318,20 @@ test.describe("search (390x760)", () => {
     await expect(saved).toHaveCount(0);
     await page.locator(".kb-search__filters-btn").click();
     await expect(page.getByRole("dialog", { name: "search filters" })).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+  });
+
+  test("opening one sheet while the other is OPEN swaps them (driven by DOM click, past the scrim)", async ({ page }) => {
+    await page.goto(`${BASE}/search?kb=canon&caps=code`);
+    await page.locator(".kb-search__filters-btn").click();
+    await expect(page.getByRole("dialog", { name: "search filters" })).toBeVisible();
+    await page.locator(".kb-search-saved__btn").evaluate((el) => (el as HTMLElement).click());
+    await expect(page.getByRole("dialog", { name: "saved and recent searches" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "search filters" })).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    await page.locator(".kb-search__filters-btn").evaluate((el) => (el as HTMLElement).click());
+    await expect(page.getByRole("dialog", { name: "search filters" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "saved and recent searches" })).toHaveCount(0);
     await expect(page.getByRole("dialog")).toHaveCount(1);
   });
 
@@ -297,13 +439,30 @@ const SURFACES: { surface: string; qs: string; ready: string; regions: Record<st
   { surface: "search", qs: "&caps=code", ready: ".kb-search-card", regions: SEARCH, keyboard: true, path: "/search" },
 ];
 
+// Regions that MUST be measurable on a surface: a selector that stops matching (a rename, a removed node) would
+// otherwise skip its cap rows silently. Regions legitimately absent on a surface (cards in the Index view, rows in
+// the grid) are not listed.
+const MUST_EXIST: Record<string, string[]> = {
+  "library-grid": ["view bar", "view bar controls", "gallery body", "first card", "cards"],
+  "library-list": ["view bar", "view bar controls", "gallery body", "index rows", "index head"],
+  "library-press": ["view bar", "view bar controls", "gallery body"],
+  "library-projects": ["view bar", "view bar controls", "gallery body"],
+  search: ["search top bar", "search input", "filters button", "view bar", "first result"],
+};
+
 function judge(rows: Row[]): string[] {
   const bad: string[] = [];
+  const surface = rows[0]?.surface ?? "";
+  for (const region of MUST_EXIST[surface] ?? []) {
+    for (const size of SIZES) {
+      if (!boxOf(rows, surface, size, region)) bad.push(`${surface} ${size.width}x${size.height} ${region}: no measured box (selector matched nothing)`);
+    }
+  }
   for (const c of mine) {
     if (!c.cap || !c.enforced) continue;
     const box = boxOf(rows, c.surface, asSize(c.size), c.region, c.keyboard);
-    if (!box) continue;
     const at = `${c.surface} ${c.size} ${c.keyboard} ${c.region} [${c.kind}]`;
+    if (!box) continue;
     const lim = c.enforced;
     if (c.kind === "floor") {
       if (lim.w !== undefined && box.w < lim.w) bad.push(`${at}: w ${box.w} < floor ${lim.w}`);

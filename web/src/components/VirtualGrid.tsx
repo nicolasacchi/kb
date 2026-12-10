@@ -118,6 +118,12 @@ const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
     scrollMargin,
   });
 
+  // The stride is read through `estimateSize`, but tanstack's measurement memo does not depend on that closure:
+  // crossing the phone breakpoint while mounted (rotation, a window resize) must drop the cached offsets itself.
+  useEffect(() => {
+    rowVirtualizer.measure();
+  }, [isMobile, rowVirtualizer]);
+
   useImperativeHandle(
     handleRef,
     () => ({

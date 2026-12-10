@@ -213,7 +213,7 @@ export default function GalleryViewBar({
         maxVisible={isMobile ? 1 : 9}
         {...(isMobile ? { overflow: "sheet" as const, triggers } : {})}
         renderControl={(c, node) => {
-          if (c.id === "sort") return <SortControl sort={sort} dir={dir} onSort={onSort} />;
+          if (c.id === "sort") return <SortControl sort={sort} dir={dir} onSort={onSort} hideDir={isMobile} />;
           if (c.id === "notes")
             return (
               <button

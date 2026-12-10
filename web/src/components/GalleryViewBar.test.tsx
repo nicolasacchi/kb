@@ -173,6 +173,9 @@ describe("GalleryViewBar on a phone (PHUI2 LIB)", () => {
     fireEvent.click(trigger(c, "sort"));
     const dlg = c.getByRole("dialog");
     expect(dlg.querySelector('[data-kb-viewbar-control="sort"]')).not.toBeNull();
+    // ONE direction control in the sheet: the glyph button of SortControl is not drawn beside the icon toggle
+    expect(dlg.querySelector(".sort-control__dir")).toBeNull();
+    expect(dlg.querySelectorAll('[aria-label="descending"], [aria-label="ascending"]').length).toBe(1);
     fireEvent.click(dlg.querySelector('[data-kb-viewbar-control="sort-dir"]')!);
     expect(search(c)).toContain("dir=asc");
   });

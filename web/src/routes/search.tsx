@@ -485,6 +485,7 @@ export default function SearchRoute() {
             <SearchSortControl
               sort={sort}
               dir={dir}
+              hideDir={isMobile}
               onSort={(sk, d) =>
                 setMany({
                   sort: sk === "relevance" ? null : sk,
