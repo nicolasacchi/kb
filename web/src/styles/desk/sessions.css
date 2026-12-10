@@ -1,6 +1,6 @@
 /* DESKUI desktop stylesheet: sessions.
-   Owned by a later DESKUI unit (DK-SESS-A); unit DK-U0p created it empty so every
-   later unit edits a file that is already imported. Imported LAST in main.tsx,
+   Owned by DK-SESS-A (the sessions list, the session page, the Now band); unit
+   DK-U0p created it empty so every later unit edits a file that is already imported. Imported LAST in main.tsx,
    after the phone stylesheets.
 
    Convention (the cascade trap): every selector here is written
@@ -15,5 +15,305 @@
 @media (min-width: 861px) {
   :root:root {
     --desk-sessions: 1;
+  }
+
+  /* ── List page: one cap on the whole grid (list + rail), centred on a wide screen ──────────────────── */
+  :root:root .kb-ses {
+    grid-template-columns: minmax(0, 1fr) clamp(320px, 26vw, 440px);
+    max-width: var(--page-w-wide);
+    margin-inline: auto;
+  }
+
+  /* ── Head row: title + project pill left, Worklog tabs + Terminals door right ──────────────────────── */
+  :root:root .kb-ses__head {
+    display: block;
+    margin: 0;
+    padding: var(--pad-2) var(--pad-3) var(--pad-1);
+  }
+  :root:root .kb-ses__head .kb-pagehead__row {
+    flex-wrap: nowrap;
+    gap: var(--pad-3);
+  }
+  :root:root .kb-ses__head .kb-pagehead__titlewrap {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-2);
+  }
+  :root:root .kb-ses__head .kb-pagehead__meta {
+    margin: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  :root:root .kb-ses__head .kb-pagehead__actions {
+    gap: var(--pad-2);
+  }
+  :root:root .kb-ses__head .kb-sectiontabs {
+    margin: 0;
+  }
+
+  /* ── ONE view bar: icon-led, compact selects, search inline ────────────────────────────────────────── */
+  :root:root .kb-ses__viewbar {
+    padding: 0 var(--pad-3);
+  }
+  :root:root .kb-ses__viewbar .kb-viewbar {
+    flex-wrap: wrap;
+    min-height: 0;
+    padding: 0;
+    background: transparent;
+    border-bottom: 0;
+  }
+  :root:root .kb-ses__viewbar .kb-viewbar__clusters {
+    flex-wrap: wrap;
+    margin-left: 0;
+  }
+  :root:root .kb-ses__viewbar .kb-viewbar__select {
+    max-width: 14ch;
+    text-overflow: ellipsis;
+  }
+  :root:root .kb-ses__viewbar .kb-ses__search {
+    width: 16ch;
+    min-width: 0;
+  }
+
+  /* ── ONE meta line: count · presence · funnel · project rollup ─────────────────────────────────────── */
+  :root:root .kb-ses__metaline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    padding: var(--pad-1) var(--pad-3) var(--pad-2);
+    border-bottom: 1px solid var(--rule);
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-ses__metaline > * + *::before {
+    content: "\00b7";
+    margin: 0 var(--pad-2);
+    opacity: 0.6;
+  }
+  :root:root .kb-ses__metaline .kb-ses__presence-strip {
+    padding: 0;
+  }
+  :root:root .kb-ses__metaline .kb-ses__funnel {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0;
+    padding: 0;
+  }
+  :root:root .kb-ses__metaline .kb-ses__funnel-sep {
+    margin: 0 var(--pad-2);
+  }
+  :root:root .kb-ses__metaline .kb-ses__project {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--pad-2);
+    padding: 0;
+    background: transparent;
+    border-bottom: 0;
+  }
+
+  /* ── Rows: a presence mark, Follow revealed on demand, the cursor row marked ───────────────────────── */
+  :root:root .kb-ses__row {
+    position: relative;
+  }
+  :root:root .kb-ses__row.is-selected {
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  :root:root .kb-ses__row-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  :root:root .kb-ses__row-presence-mark {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+  }
+  :root:root .kb-ses__row-follow {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-mute);
+    opacity: 0;
+  }
+  :root:root .kb-ses__row-follow:hover {
+    color: var(--ink);
+  }
+  :root:root .kb-ses__row:hover .kb-ses__row-follow,
+  :root:root .kb-ses__row:focus-within .kb-ses__row-follow,
+  :root:root .kb-ses__row.is-selected .kb-ses__row-follow {
+    opacity: 1;
+  }
+  @media (pointer: coarse) {
+    :root:root .kb-ses__row-follow {
+      opacity: 1;
+    }
+  }
+
+  /* ── Rail: sticky head, an icon action strip ───────────────────────────────────────────────────────── */
+  :root:root .kb-ses__ins-head {
+    position: sticky;
+    top: calc(-1 * var(--pad-3));
+    margin: calc(-1 * var(--pad-3)) calc(-1 * var(--pad-3)) var(--pad-2);
+    padding: var(--pad-3) var(--pad-3) var(--pad-1);
+    background: var(--bg);
+  }
+  :root:root .kb-ses__ins-actions--desk {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  :root:root .kb-ses__ins-actions--desk .kb-ses__ins-dcell,
+  :root:root .kb-ses__ins-actions--desk .kb-ses__ins-cell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--pad-1);
+    min-width: var(--ctl-h);
+    height: var(--ctl-h);
+    padding: 0 var(--pad-1);
+    color: var(--ink-mute);
+    background: transparent;
+    border: 0;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-sm);
+    text-decoration: none;
+    cursor: pointer;
+  }
+  :root:root .kb-ses__ins-actions--desk .kb-ses__ins-dcell:hover,
+  :root:root .kb-ses__ins-actions--desk .kb-ses__ins-cell:hover {
+    background: var(--bg-card-hi);
+    color: var(--ink);
+  }
+  :root:root .kb-ses__resume-cmd .kb-ses__resume-copy svg {
+    display: block;
+  }
+
+  /* ── Now band: a mark and a 13px name on each lane head; the caption behind an info button ─────────── */
+  :root:root .kb-now__lane {
+    overflow: visible;
+  }
+  :root:root .kb-now__lane-head {
+    justify-content: flex-start;
+    align-items: center;
+    text-transform: none;
+    letter-spacing: normal;
+  }
+  :root:root .kb-now__lane-label {
+    font: 600 var(--fs-sm)/1.2 var(--font-sans, system-ui);
+  }
+  :root:root .kb-now__lane-head .kb-info {
+    margin-left: auto;
+  }
+  :root:root .kb-info {
+    position: relative;
+    display: inline-flex;
+  }
+  :root:root .kb-info__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
+    padding: 0;
+    color: var(--ink-mute);
+    background: transparent;
+    border: 0;
+    border-radius: var(--radius-sm);
+    cursor: help;
+  }
+  :root:root .kb-info__btn:hover,
+  :root:root .kb-info__btn:focus-visible {
+    color: var(--ink);
+  }
+  /* Hidden is a clip, never display:none: the words stay in the DOM and the button describes itself by them. */
+  :root:root .kb-info__tip {
+    position: absolute;
+    right: 0;
+    top: 100%;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    text-transform: none;
+    letter-spacing: normal;
+  }
+  :root:root .kb-info:hover .kb-info__tip,
+  :root:root .kb-info:focus-within .kb-info__tip {
+    z-index: var(--z-popover);
+    width: max-content;
+    max-width: 260px;
+    height: auto;
+    padding: var(--pad-1) var(--pad-2);
+    overflow: visible;
+    clip: auto;
+    white-space: normal;
+    color: var(--ink);
+    background: var(--bg-card);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-md);
+    font: 400 var(--fs-xs)/1.3 var(--font-sans, system-ui);
+  }
+
+  /* ── Session page: two columns from 1200 (main + a sticky side card), the old column below ─────────── */
+  :root:root .kb-sp__cols,
+  :root:root .kb-sp__main {
+    display: contents;
+  }
+  :root:root .kb-sp > .kb-sp__head {
+    order: -3;
+  }
+  :root:root .kb-sp__side {
+    order: -2;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: calc(4px - var(--pad-2));
+  }
+  :root:root .kb-sp > #sec-terminal {
+    order: -1;
+  }
+  @media (max-width: 1199px) {
+    :root:root .kb-sp:has(.kb-term) .kb-sp__side,
+    :root:root .kb-sp:has(.kb-term) .kb-sp__main > * {
+      width: 100%;
+      max-width: 860px;
+      align-self: center;
+    }
+  }
+  @media (min-width: 1200px) {
+    :root:root .kb-sp:not(:has(.kb-term)) {
+      max-width: 1200px;
+    }
+    :root:root .kb-sp > .kb-sp__head,
+    :root:root .kb-sp > #sec-terminal {
+      order: 0;
+    }
+    :root:root .kb-sp__cols {
+      display: grid;
+      grid-template-columns: minmax(0, 760px) minmax(260px, 340px);
+      gap: var(--pad-4);
+      align-items: start;
+    }
+    :root:root .kb-sp:has(.kb-term) > .kb-sp__cols {
+      width: 100%;
+      max-width: 1124px;
+    }
+    :root:root .kb-sp__main {
+      display: flex;
+      flex-direction: column;
+      gap: var(--pad-2);
+      min-width: 0;
+    }
+    :root:root .kb-sp__side {
+      order: 0;
+      position: sticky;
+      top: var(--pad-3);
+      margin-top: 0;
+      min-width: 0;
+    }
   }
 }

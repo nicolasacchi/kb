@@ -35,6 +35,7 @@ import { IconBtn } from "@kb/ui/IconBtn";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { IconLink } from "./sessions/IconLink";
+import { Info } from "./sessions/Info";
 import { relativeAge } from "../lib/time";
 import { harnessGlyph } from "../lib/sessionChips";
 import type { LiveStatusRow } from "../api/sessions";
@@ -68,6 +69,10 @@ const PHONE_MARK: Record<LaneKind, { state: StateMarkState } | { attention: "ask
   finished: { attention: "finished" },
 };
 
+const BLOCKED_CAPTION = "Agents waiting on a permission prompt or a question";
+const WAITING_CAPTION = "Across all projects, not just this list";
+const RESUMING_CAPTION = "Background agents still running; the session wakes itself when they report back";
+
 function LaneHead({
   kind,
   label,
@@ -76,6 +81,7 @@ function LaneHead({
   open,
   onToggle,
   bodyId,
+  caption,
 }: {
   kind: LaneKind;
   label: string;
@@ -84,16 +90,26 @@ function LaneHead({
   open: boolean;
   onToggle: () => void;
   bodyId: string;
+  /** DK-SESS-A - desktop: the lane's caption, behind an info button in the head (the text stays in the DOM). */
+  caption?: { text: string; testId?: string };
 }) {
+  const m = PHONE_MARK[kind];
   if (!phone) {
+    // DK-SESS-A - a mark (shape, never colour alone), the name, the count and, where the lane has one, the caption
+    // behind an info button.
     return (
       <h3 className="kb-now__lane-head">
-        {label}
+        {"state" in m ? <StateMark state={m.state} /> : <AttentionMark kind={m.attention} />}
+        <span className="kb-now__lane-label">{label}</span>
         <span className="kb-now__lane-count">{count}</span>
+        {caption && (
+          <Info label={`About ${label}`} captionTestId={caption.testId} captionClassName="kb-now__lane-caption">
+            {caption.text}
+          </Info>
+        )}
       </h3>
     );
   }
-  const m = PHONE_MARK[kind];
   return (
     <h3 className="kb-now__lane-head">
       <button
@@ -135,6 +151,13 @@ export default function LiveSessionsNowBand({
     lanes.finished.length === 0;
   // A quiet fleet costs zero visual noise — the whole band collapses.
   if (empty) return null;
+  const finishedCaption =
+    lanes.finishedTotal > FINISHED_LANE_CAP
+      ? {
+          text: `showing ${lanes.finished.length} most recent of ${lanes.finishedTotal} — the day-buckets below list the rest`,
+          testId: phone ? undefined : "now-lane-finished-caption",
+        }
+      : undefined;
   const isOpen = (k: LaneKind) => openLanes[k] === true;
   const toggle = (k: LaneKind) => setOpenLanes((o) => ({ ...o, [k]: !o[k] }));
   // Desktop: the body is the lane's own children, as always. Phone: one wrapper that can be `hidden`.
@@ -146,7 +169,7 @@ export default function LiveSessionsNowBand({
     ) : (
       children
     );
-  const head = (k: LaneKind, label: string, count: number) => (
+  const head = (k: LaneKind, label: string, count: number, caption?: { text: string; testId?: string }) => (
     <LaneHead
       kind={k}
       label={label}
@@ -155,8 +178,16 @@ export default function LiveSessionsNowBand({
       open={isOpen(k)}
       onToggle={() => toggle(k)}
       bodyId={`kb-now-body-${k}`}
+      caption={caption}
     />
   );
+  // The caption line, drawn in the lane body on a phone only: on a desktop it rides the head's info button.
+  const captionLine = (text: string, testId?: string) =>
+    phone ? (
+      <div className="kb-now__lane-caption" {...(testId ? { "data-testid": testId } : {})}>
+        {text}
+      </div>
+    ) : null;
   return (
     <div className="kb-now" data-testid="sessions-now-band" aria-label="live sessions">
       {lanes.blocked.length > 0 && (
@@ -165,13 +196,11 @@ export default function LiveSessionsNowBand({
           className="kb-now__lane kb-now__lane--blocked"
           data-testid="now-lane-blocked"
         >
-          {head("blocked", "Needs you", lanes.blocked.length)}
+          {head("blocked", "Needs you", lanes.blocked.length, { text: BLOCKED_CAPTION, testId: "now-lane-blocked-caption" })}
           {body(
             "blocked",
             <>
-              <div className="kb-now__lane-caption" data-testid="now-lane-blocked-caption">
-                Agents waiting on a permission prompt or a question
-              </div>
+              {captionLine(BLOCKED_CAPTION, "now-lane-blocked-caption")}
               <ol className="kb-now__rows">
                 {lanes.blocked.map((r) => (
                   <LiveRow
@@ -214,13 +243,11 @@ export default function LiveSessionsNowBand({
           className="kb-now__lane kb-now__lane--waiting"
           data-testid="now-lane-waiting"
         >
-          {head("waiting", "Waiting on you", lanes.waiting.length)}
+          {head("waiting", "Waiting on you", lanes.waiting.length, { text: WAITING_CAPTION, testId: "now-lane-waiting-caption" })}
           {body(
             "waiting",
             <>
-              <div className="kb-now__lane-caption" data-testid="now-lane-waiting-caption">
-                Across all projects, not just this list
-              </div>
+              {captionLine(WAITING_CAPTION, "now-lane-waiting-caption")}
               <ol className="kb-now__rows">
                 {lanes.waiting.map((r) => (
                   <LiveRow
@@ -243,13 +270,11 @@ export default function LiveSessionsNowBand({
           className="kb-now__lane kb-now__lane--resuming"
           data-testid="now-lane-resuming"
         >
-          {head("resuming", "Resuming on their own", lanes.resuming.length)}
+          {head("resuming", "Resuming on their own", lanes.resuming.length, { text: RESUMING_CAPTION, testId: "now-lane-resuming-caption" })}
           {body(
             "resuming",
             <>
-              <div className="kb-now__lane-caption" data-testid="now-lane-resuming-caption">
-                Background agents still running; the session wakes itself when they report back
-              </div>
+              {captionLine(RESUMING_CAPTION, "now-lane-resuming-caption")}
               <ol className="kb-now__rows">
                 {lanes.resuming.map((r) => (
                   <LiveRow
@@ -268,16 +293,11 @@ export default function LiveSessionsNowBand({
       )}
       {lanes.finished.length > 0 && (
         <section className="kb-now__lane kb-now__lane--finished" data-testid="now-lane-finished">
-          {head("finished", "Finished", lanes.finished.length)}
+          {head("finished", "Finished", lanes.finished.length, finishedCaption)}
           {body(
             "finished",
             <>
-              {lanes.finishedTotal > FINISHED_LANE_CAP && (
-                <div className="kb-now__lane-caption">
-                  showing {lanes.finished.length} most recent of {lanes.finishedTotal} — the day-buckets
-                  below list the rest
-                </div>
-              )}
+              {finishedCaption && captionLine(finishedCaption.text, finishedCaption.testId)}
               <ol className="kb-now__rows">
                 {lanes.finished.map((r) => (
                   <LiveRow
