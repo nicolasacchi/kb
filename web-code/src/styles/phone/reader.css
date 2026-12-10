@@ -230,6 +230,8 @@
     display: inline-flex;
     align-items: center;
     min-height: var(--touch-min);
+    min-width: var(--touch-min);
+    justify-content: center;
     padding: 0 var(--pad-1);
     margin: 0;
   }

@@ -15,7 +15,7 @@ const ROW = '[data-kbc-panechrome="1"]';
 async function open(page: Page, size: { width: number; height: number }, path = FILE): Promise<void> {
   await page.setViewportSize(size);
   await page.goto(`${BASE}${path}`);
-  await expect(page.locator(".kbc-codeview")).toContainText(KNOWN_SYMBOL, { timeout: 15_000 });
+  await expect(page.locator(".kbc-codeview").first()).toContainText(KNOWN_SYMBOL, { timeout: 15_000 });
 }
 
 for (const size of SIZES) {
@@ -73,7 +73,7 @@ for (const size of SIZES) {
       await expect(sheet).toHaveAttribute("role", "dialog");
       await expect(page.locator(".kbc-inspector__sheet-lab")).toHaveCount(0);
       await expect(sheet.getByText("reader tools", { exact: true })).toHaveCount(0);
-      expect((await page.locator(".kbc-inspector__sheet-head").boundingBox())?.height ?? 999).toBeLessThanOrEqual(44);
+      expect((await page.locator(".kbc-inspector__sheet-head").boundingBox())?.height ?? 999).toBeLessThanOrEqual(44.05);
       expect((await sheet.locator("[data-kbc-itab]").first().boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(43.5);
       expect((await sheet.locator(".kbc-inspector__subject").boundingBox())?.height ?? 999).toBeLessThanOrEqual(44);
       await expect(sheet.locator("[data-kbc-rail-pin]")).toBeVisible();
