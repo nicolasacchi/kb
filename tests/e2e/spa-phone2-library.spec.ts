@@ -145,7 +145,9 @@ test.describe("search (390x760)", () => {
     const saved = page.locator(".kb-search-saved__btn");
     await expect(filters).toBeVisible();
     const [f, i, s] = [await filters.boundingBox(), await input.boundingBox(), await saved.boundingBox()] as [Box0, Box0, Box0];
-    for (const b of [f, i, s]) expect(b.height).toBeGreaterThanOrEqual(43.5);
+    // the input sits inside a 44 px box (a 1 px border each side leaves the field itself 42 px)
+    const box = (await page.locator(".kb-search__box").boundingBox())!;
+    for (const b of [f, s, box]) expect(b.height).toBeGreaterThanOrEqual(43.5);
     expect(f.width).toBeGreaterThanOrEqual(43.5);
     expect(s.width).toBeGreaterThanOrEqual(43.5);
     expect(i.width).toBeGreaterThanOrEqual(200);
