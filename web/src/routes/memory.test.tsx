@@ -9,7 +9,7 @@
 // is what's under test — the rollback is the risky half: a rejected PATCH
 // must not leave the optimistic value stuck.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import Memory from "./memory";
@@ -548,8 +548,11 @@ describe("Memory route - phone row (PH2-TRIAGE-A)", () => {
     expect(screen.queryByRole("dialog", { name: "memory actions" })).toBeNull();
     fireEvent.click(screen.getByTestId("memory-more"));
     const sheet = screen.getByRole("dialog", { name: "memory actions" });
-    for (const id of ["lineage", "provenance", "promote", "session", "forget"])
+    for (const id of ["lineage", "provenance", "promote", "forget"])
       expect(sheet.querySelector(`[data-testid="memory-act-${id}"]`), id).not.toBeNull();
+    // A link row is drawn through the route's own renderLink, so it has no testid: find it by its name.
+    const origin = within(sheet).getByRole("link", { name: /Origin session/ });
+    expect(origin.getAttribute("href")).toBe("/sessions?focus=s-1234567890ab");
     fireEvent.keyDown(sheet, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "memory actions" })).toBeNull();
   });

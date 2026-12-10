@@ -188,8 +188,10 @@ test.describe("lists (390x760)", () => {
     await expect(page.locator(".kb-listd__foot")).toHaveCount(0);
     await page.getByTestId("listd-more").tap();
     const sheet = page.getByRole("dialog", { name: "list actions" });
-    for (const id of ["archive", "board", "export-md", "export-json", "share", "delete"])
-      await expect(sheet.getByTestId(`listd-${id}`)).toBeVisible();
+    for (const id of ["archive", "share", "delete"]) await expect(sheet.getByTestId(`listd-${id}`)).toBeVisible();
+    // Link rows are drawn through the route's renderLink (no testid): find them by name.
+    for (const name of ["Open as board", "Export markdown", "Export json"])
+      await expect(sheet.getByRole("link", { name })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
     // Delete asks first; cancelling keeps the list.

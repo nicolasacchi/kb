@@ -57,7 +57,7 @@
 
   /* ── Memory ─────────────────────────────────────────────────────────────────────────────────────────── */
   :root:root .kb-mem__main {
-    padding: var(--pad-2) var(--pad-2h) 0;
+    padding-top: var(--pad-2);
   }
   /* The head is one line: the title step, then the count, which ellipsises rather than wraps. */
   :root:root .kb-mem__head {
@@ -202,7 +202,7 @@
 
   /* ── A list's detail ────────────────────────────────────────────────────────────────────────────────── */
   :root:root .kb-listd {
-    padding: var(--pad-2) var(--pad-2h);
+    padding-block: var(--pad-2);
   }
   :root:root .kb-listd__titlerow--phone {
     align-items: center;
@@ -322,6 +322,28 @@
     min-height: var(--touch-min);
     box-sizing: border-box;
   }
+  /* The title (up to two lines in its 44 px box) and the chips stay on ONE line, so a row is not taller than
+   * its read mark and a long folder name ellipsises instead of wrapping under the title. */
+  :root:root .kb-listd__line {
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+  :root:root .kb-listd__row a.kb-listd__title,
+  :root:root .kb-listd__row span.kb-listd__title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  :root:root .kb-listd__folder {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 35%;
+    white-space: nowrap;
+  }
+  :root:root .kb-listd__min,
+  :root:root .kb-listd__stale {
+    flex: none;
+  }
   :root:root .kb-listd__note--static {
     display: block;
     padding-bottom: var(--pad-1);
@@ -344,7 +366,7 @@
     flex: none;
   }
   :root:root .kb-notes__head--phone .kb-notes__filters {
-    flex: 1 1 0;
+    flex: 0 1 auto;
     min-width: 0;
     flex-wrap: nowrap;
     overflow-x: auto;
@@ -353,6 +375,10 @@
   }
   :root:root .kb-notes__head--phone .kb-notes__filters::-webkit-scrollbar {
     display: none;
+  }
+  /* Search and New sit at the right edge. */
+  :root:root .kb-notes__head--phone .kb-notes__filters + .kb-triage-ibtn {
+    margin-left: auto;
   }
   :root:root .kb-notes__chip {
     flex: none;
