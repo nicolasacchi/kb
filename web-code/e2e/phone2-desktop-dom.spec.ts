@@ -15,8 +15,9 @@ import { createReview } from "./phone2-probe";
 // WHAT IS HASHED. Element names, `class`, `role`, `id` (React useId values `:r..:` removed), the NAMES of
 // `aria-*` and `data-*` attributes, and the VALUES of `data-testid` and `data-kb-act`. Dropped: text
 // nodes, `style`, `src`/`href`/`srcset`, every other attribute value, scripts, styles, links, meta,
-// templates, svg and canvas contents, anything inside an iframe, the focus class token `is-focused` (where
-// focus lands is timing), the lazily arriving breadcrumb symbol trail, the annotation threads of the reader rail (what earlier specs
+// templates, svg and canvas contents, anything inside an iframe, the focus class token `is-focused` and
+// CodeMirror's `cm-focused` (where focus lands is timing) and its generated style-mod class names (`\u037c`
+// plus base-36, e.g. `\u037c1`: they follow the extension set and mount order, not the page structure), the lazily arriving breadcrumb symbol trail, the annotation threads of the reader rail (what earlier specs
 // created), and the children of the entity
 // card's co-change partner list (`.kbc-entity__partners`) and of the branch rows (`.kbc-bviews__rows`, whose
 // chips follow the reviews earlier specs created). Every run prints the normalised markup as
@@ -108,7 +109,7 @@ async function normalised(page: Page): Promise<string> {
     const OPAQUE = new Set(["svg", "canvas", "iframe", "math"]);
     const KEEP_VALUE = new Set(["class", "role", "id", "data-testid", "data-kb-act"]);
     const clean = (name: string, v: string): string =>
-      name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.split(/\s+/).filter((t) => t && t !== "is-focused").join(" ") : v;
+      name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.split(/\s+/).filter((t) => t && t !== "is-focused" && t !== "cm-focused" && !/^\u037c[0-9a-z]+$/.test(t)).join(" ") : v;
     const walk = (el: Element): string => {
       const tag = el.tagName.toLowerCase();
       const attrs: string[] = [];
@@ -183,3 +184,17 @@ for (const r of ROUTES) {
     expect(line, `${r.slug}: the desktop DOM changed (hash,length)`).toBe(want);
   });
 }
+
+// DOMFLAKE2: CodeMirror adds `cm-focused` when the editor takes focus and generates `\u037c<n>` class names;
+// neither may move the hash.
+test("dom reader-split ignores editor focus and generated classes", async ({ page }) => {
+  const route = ROUTES.find((r) => r.slug === "reader-split")!;
+  const path = route.path(reviewId)!;
+  const before = await load(page, path, route);
+  await page.locator(".cm-content").first().focus();
+  await expect(page.locator(".cm-editor.cm-focused").first()).toBeVisible();
+  const after = await normalised(page);
+  expect(after, "editor focus changed the normalised markup").toBe(before);
+  expect(before).toContain("cm-editor");
+  expect(before).not.toMatch(/\u037c/);
+});

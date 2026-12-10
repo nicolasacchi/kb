@@ -55,7 +55,20 @@ test.beforeEach(async ({ page }) => {
 
 const DIR = join(__dirname, "__snapshots__", "phone2-desktop-dom");
 
-type Route = { slug: string; path: string; ready: string; act?: (page: Page) => Promise<void> };
+type Route = { slug: string; path: string; ready: string; act?: (page: Page) => Promise<void>; settle?: (page: Page) => Promise<void> };
+
+// DOMFLAKE2: the Versions panel reaches its terminal state in steps (timeline fetch, then the effect that
+// picks `from`, then the diff fetch). Wait for each by the element it produces, never a sleep.
+async function settleVersions(page: Page): Promise<void> {
+  const panel = page.locator(".versions-panel");
+  await expect(panel.locator(".vp__timeline li")).not.toHaveCount(0, { timeout: 15_000 });
+  await expect(panel.locator(".vp__timeline .vp__hint", { hasText: /^loading/ })).toHaveCount(0, { timeout: 15_000 });
+  // A selectable (non-working) version means the panel picks `from` and fetches a diff.
+  if ((await panel.locator(".vp__verbtn:not([disabled])").count()) > 0) {
+    await expect(panel.locator(".vp__diffhead")).toBeVisible({ timeout: 15_000 });
+  }
+  await expect(panel.locator(".vp__diff .vp__hint", { hasText: /^diffing/ })).toHaveCount(0, { timeout: 15_000 });
+}
 
 const SETTINGS_TABS = ["overview", "live", "slo", "errors", "quarantine", "excluded", "shares", "config", "users", "admin", "pipeline", "traffic", "preferences", "census"];
 
@@ -83,6 +96,7 @@ const ROUTES: Route[] = [
       await p.locator('[data-kb-act="dock-versions"]').click();
       await p.locator(".versions-panel").waitFor({ state: "visible" });
     },
+    settle: settleVersions,
   },
   { slug: "sessions", path: "/sessions", ready: '[data-testid="sessions-view"]' },
   { slug: "slates", path: "/slates", ready: ".slates-view" },
@@ -156,6 +170,7 @@ async function load(page: Page, r: Route): Promise<string> {
   await page.goto(`${BASE}${r.path}`);
   await page.locator(r.ready).first().waitFor({ state: "visible", timeout: 20_000 });
   if (r.act) await r.act(page);
+  if (r.settle) await r.settle(page);
   await page.waitForTimeout(1200);
   // Settle: late async decorations (gutters, highlight spans, counts) must not leak into the hash, so
   // wait until two reads 400 ms apart agree (bounded; a render that never settles fails the two-load check).
@@ -219,4 +234,18 @@ test("dom settings-live is stable when an SSE frame lands mid-load", async ({ pa
     await request.post(`${BASE}/api/kb/canon/sources/${src}/resume`);
   }
   await expect.poll(() => normalised(page), { message: "the desktop DOM changed after a frame landed" }).toBe(before);
+});
+
+// DOMFLAKE2: a diff that lands late (here held for 3 s, well past the 1200 ms + two-equal-reads window)
+// must not change what a load reports: load() waits for the panel's terminal state.
+test("dom reader-versions is stable when the diff lands late", async ({ page }) => {
+  const route = ROUTES.find((r) => r.slug === "reader-versions")!;
+  const settled = await load(page, route);
+  await page.route("**/api/kb/*/artifacts/*/diff*", async (rt) => {
+    await new Promise((res) => setTimeout(res, 3000));
+    await rt.continue().catch(() => undefined);
+  });
+  const late = await load(page, route);
+  await page.unroute("**/api/kb/*/artifacts/*/diff*");
+  expect(late, "a late diff changed the normalised Versions panel").toBe(settled);
 });
