@@ -52,6 +52,16 @@ export type GalleryControlsArgs = {
   notes?: { open: boolean; onToggle: () => void };
 };
 
+/// The short sort name the phone Library bar shows beside the Sort icon (the
+/// bar is one 44 px row, so the long option labels do not fit).
+export const SORT_CAPTION: Record<SortKey, string> = {
+  recent: "recent",
+  indexed: "indexed",
+  created: "created",
+  title: "title",
+  words: "words",
+};
+
 export const SORT_OPTIONS: { value: SortKey; label: string }[] = [
   { value: "recent", label: "recent (modified)" },
   { value: "indexed", label: "recent (indexed)" },

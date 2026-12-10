@@ -103,7 +103,8 @@ test.describe("close request: reader sheet and nav sheets (390x844)", () => {
     await installCloseWatcherStub(page);
     await page.goto(`${BASE}/search?q=kitchen`);
     await page.locator(".kb-search__filters-btn").click();
-    const drawer = page.locator('[role=dialog][aria-label="search filters"]');
+    // The filters body is a shared Sheet: its dialog is named by its (visually hidden) title.
+    const drawer = page.getByRole("dialog", { name: "search filters" });
     await expect(drawer).toBeVisible();
     expect(await live(page)).toBe(1);
     await requestClose(page);

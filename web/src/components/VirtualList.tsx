@@ -11,6 +11,7 @@ import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import ListRow from "./ListRow";
 import type { DocSummary } from "../api/client";
 import { useUrl } from "../hooks/useUrl";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { useCodeRefCounts } from "../hooks/useCodeRefs";
 import { galleryRefCount } from "../lib/codeRefCounts";
 import { parseSortParams } from "../lib/sort";
@@ -47,12 +48,17 @@ type Props = {
 };
 
 const ESTIMATED_ROW_HEIGHT = 32;
+/// PHUI2 LIB (probe Q3) — the phone Index row is two lines (title, then folder and age), painted 61 px tall by
+/// `mobile.css`, so the desktop 32 px stride made consecutive rows overlap. On a phone the rows are MEASURED
+/// (`measureElement`) and this is only the first-paint estimate.
+export const PHONE_LIST_ROW_ESTIMATE = 61;
 
 const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
   { docs, kb, onEnd, hasMore, focusedIndex },
   handleRef,
 ) {
   const parentRef = useRef<HTMLDivElement>(null);
+  const isMobile = useIsMobile();
   const { params, setMany } = useUrl();
   const { sort, dir } = parseSortParams(params);
   const [columns, setColumns] = useState<ListColumnId[]>(() =>
@@ -112,7 +118,7 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
 
   const rowVirtualizer = useWindowVirtualizer({
     count: docs.length,
-    estimateSize: () => ESTIMATED_ROW_HEIGHT,
+    estimateSize: () => (isMobile ? PHONE_LIST_ROW_ESTIMATE : ESTIMATED_ROW_HEIGHT),
     overscan: 12,
     scrollMargin,
   });
@@ -222,6 +228,8 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
           return (
             <div
               key={docKey(kb, d.id)}
+              ref={isMobile ? rowVirtualizer.measureElement : undefined}
+              data-index={isMobile ? row.index : undefined}
               className={isFocused ? "list-row--focused" : undefined}
               role="option"
               aria-selected={isFocused}
