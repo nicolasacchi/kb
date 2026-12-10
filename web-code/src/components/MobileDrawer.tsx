@@ -56,7 +56,8 @@ export default function MobileDrawer({
   useEffect(() => {
     if (!render) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      // A sheet opened from inside the drawer (the tree options) handles its own Esc: leave the drawer open.
+      if (e.key === "Escape" && !(e.target instanceof Element && e.target.closest("[data-kb-sheet]"))) {
         e.preventDefault();
         onClose();
       }

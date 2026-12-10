@@ -9,6 +9,8 @@ import {
 } from "../../hooks/useBookmarks";
 import { highlightSegments, speedFilterItems } from "../../lib/speedSearch";
 import { toast } from "../../lib/toast";
+import { Icon } from "../iconSet";
+import { useIsMobile } from "../../hooks/useIsMobile";
 
 export interface BookmarksPanelProps {
   repo: string;
@@ -24,6 +26,9 @@ export default function BookmarksPanel({ repo, onJump }: BookmarksPanelProps) {
   const patch = usePatchBookmark(repo);
   const del = useDeleteBookmark(repo);
   const confirm = useConfirm();
+  // PH2-CREAD-B: on a phone the row actions are 44 px icon buttons (Pen / Mark / Trash, Check / X); desktop
+  // keeps its text buttons, so the desktop DOM is unchanged.
+  const isMobile = useIsMobile();
   const [filter, setFilter] = useState("");
   const [editingNoteId, setEditingNoteId] = useState<number | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
@@ -162,10 +167,28 @@ export default function BookmarksPanel({ repo, onJump }: BookmarksPanelProps) {
                       data-kbc-bookmark-note-input
                       autoFocus
                     />
-                    <button type="submit">Save</button>
-                    <button type="button" onClick={() => setEditingNoteId(null)}>
-                      Cancel
-                    </button>
+                    {isMobile ? (
+                      <>
+                        <button type="submit" aria-label="Save" className="kbc-bookmarks__icon">
+                          <Icon.Check aria-hidden />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Cancel"
+                          className="kbc-bookmarks__icon"
+                          onClick={() => setEditingNoteId(null)}
+                        >
+                          <Icon.X aria-hidden />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="submit">Save</button>
+                        <button type="button" onClick={() => setEditingNoteId(null)}>
+                          Cancel
+                        </button>
+                      </>
+                    )}
                   </form>
                 ) : (
                   <button
@@ -176,8 +199,9 @@ export default function BookmarksPanel({ repo, onJump }: BookmarksPanelProps) {
                       setNoteDraft(b.note ?? "");
                     }}
                     data-kbc-bookmark-edit-note
+                    {...(isMobile ? { "aria-label": "Edit note" } : {})}
                   >
-                    note
+                    {isMobile ? <Icon.Pen aria-hidden /> : "note"}
                   </button>
                 )}
                 {editingMnemonicId === b.id ? (
@@ -197,10 +221,28 @@ export default function BookmarksPanel({ repo, onJump }: BookmarksPanelProps) {
                       placeholder="0-9a-z"
                       autoFocus
                     />
-                    <button type="submit">Set</button>
-                    <button type="button" onClick={() => setEditingMnemonicId(null)}>
-                      Cancel
-                    </button>
+                    {isMobile ? (
+                      <>
+                        <button type="submit" aria-label="Save" className="kbc-bookmarks__icon">
+                          <Icon.Check aria-hidden />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Cancel"
+                          className="kbc-bookmarks__icon"
+                          onClick={() => setEditingMnemonicId(null)}
+                        >
+                          <Icon.X aria-hidden />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="submit">Set</button>
+                        <button type="button" onClick={() => setEditingMnemonicId(null)}>
+                          Cancel
+                        </button>
+                      </>
+                    )}
                   </form>
                 ) : (
                   <button
@@ -211,8 +253,9 @@ export default function BookmarksPanel({ repo, onJump }: BookmarksPanelProps) {
                       setMnemonicDraft(b.mnemonic ?? "");
                     }}
                     data-kbc-bookmark-edit-mnemonic
+                    {...(isMobile ? { "aria-label": "Set mnemonic" } : {})}
                   >
-                    mark
+                    {isMobile ? <Icon.Mark aria-hidden /> : "mark"}
                   </button>
                 )}
                 <button
@@ -220,8 +263,9 @@ export default function BookmarksPanel({ repo, onJump }: BookmarksPanelProps) {
                   className="kbc-bookmarks__act kbc-bookmarks__act--danger"
                   onClick={() => void remove(b)}
                   data-kbc-bookmark-delete
+                  {...(isMobile ? { "aria-label": "Delete bookmark" } : {})}
                 >
-                  del
+                  {isMobile ? <Icon.Trash aria-hidden /> : "del"}
                 </button>
               </div>
             </li>

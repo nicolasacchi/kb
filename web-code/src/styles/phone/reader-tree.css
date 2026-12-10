@@ -11,8 +11,176 @@
 
    The one custom property is inert (nothing reads it). It exists so the
    minifier keeps the block and the probe can find this sheet. */
+
+   Sections: Files drawer + tree, presence label, working-set chips, peek, structure / mnemonic popups,
+   bookmarks, sticky context, annotation gutter. Every rule is scoped to its own component; the bare
+   `.kbc-omnibox*` rules belong to find.css and are never restyled here (a popup rule names its popup).
+   The drawer paints from a transformed ancestor, so the tree options sheet is portalled to <body> and
+   lifted over the drawer by the `[data-kbc-tree-options-sheet]` wrapper. */
 @media (max-width: 860px) {
   :root:root {
     --phone2-reader-tree: 1;
+  }
+
+  /* ── Files drawer ─────────────────────────────────────────────────────
+     Head is one 44 px row with a 44 px close cell; the tree head under it
+     is the filter plus the options icon. */
+  :root:root .kbc-drawer__head {
+    min-height: var(--touch-min);
+    padding: 0 0 0 var(--pad-3);
+  }
+  :root:root .kbc-drawer__head .kbc-drawer__close {
+    flex: 0 0 auto;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    border: 0;
+    border-radius: 0;
+  }
+  :root:root .kbc-drawer .kbc-tree__head {
+    gap: var(--pad-1);
+    padding: 0 0 0 var(--pad-2h);
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-drawer .kbc-tree__head .kbc-tree__filter {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: var(--touch-min);
+    margin: 0;
+    box-sizing: border-box;
+    border: 0;
+    background: transparent;
+    font-size: var(--fs-input);
+  }
+  :root:root .kbc-tree__options {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink-mute);
+    cursor: pointer;
+  }
+  :root:root .kbc-tree__filter-meta:empty {
+    display: none;
+  }
+  :root:root .kbc-tree__row {
+    min-height: var(--touch-min);
+  }
+  /* The options sheet sits over the drawer (both z-drawer; later in the DOM wins). */
+  :root:root [data-kbc-tree-options-sheet] .kb-sheet-scrim {
+    z-index: var(--z-drawer);
+  }
+
+  /* ── Presence: shape plus a word ──────────────────────────────────────
+     The Spark glyph is the shape; the visually hidden label is painted as text beside it. */
+  :root:root .kbc-tree__row [data-kbc-presence-label] {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0 0 0 var(--pad-1);
+    overflow: hidden;
+    clip: auto;
+    text-overflow: ellipsis;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 45%;
+    font-size: var(--fs-xs);
+    color: var(--ink-mute);
+  }
+
+  /* ── Working-set chips: pin and remove are always there ───────────── */
+  :root:root .kbc-ws .kbc-ws-chip__pin,
+  :root:root .kbc-ws .kbc-ws-chip__x {
+    display: inline-flex;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+  }
+
+  /* ── Peek: docked, with 44 px cells ───────────────────────────────── */
+  :root:root .kbc-peek--dock {
+    max-height: 60dvh;
+  }
+  :root:root .kbc-peek .kbc-peek__close,
+  :root:root .kbc-peek .kbc-peek__keep {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+
+  /* ── Structure and mnemonic popups: a bottom panel, at most 70dvh ─── */
+  :root:root .kbc-omnibox-backdrop[data-kbc-structure-popup],
+  :root:root .kbc-omnibox-backdrop[data-kbc-mnemonic-popup] {
+    align-items: flex-end;
+  }
+  :root:root .kbc-omnibox.kbc-structure-popup,
+  :root:root .kbc-omnibox.kbc-mnemonic-popup {
+    height: auto;
+    max-height: 70dvh;
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+  }
+  :root:root .kbc-structure-popup .kbc-omnibox__body,
+  :root:root .kbc-mnemonic-popup .kbc-omnibox__body {
+    min-height: 0;
+    overflow-y: auto;
+  }
+  :root:root .kbc-structure-popup .kbc-structure-popup__row-wrap,
+  :root:root .kbc-structure-popup .kbc-structure-popup__row-btn,
+  :root:root .kbc-mnemonic-popup [data-kbc-mnemonic-row] {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-structure-popup .kbc-structure-popup__row-btn {
+    display: flex;
+    align-items: center;
+  }
+  :root:root .kbc-structure-popup .kbc-structure-popup__copy-sym {
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+  }
+  :root:root .kbc-mnemonic-popup [data-kbc-mnemonic-row] {
+    justify-content: center;
+  }
+
+  /* ── Bookmarks: 44 px icon actions ────────────────────────────────── */
+  :root:root .kbc-bookmarks .kbc-bookmarks__jump {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-bookmarks .kbc-bookmarks__act,
+  :root:root .kbc-bookmarks .kbc-bookmarks__edit button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+  }
+  :root:root .kbc-bookmarks .kbc-bookmarks__edit input {
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+
+  /* ── Sticky context: follows the real gutter width ────────────────── */
+  :root:root .kbc-sticky-context {
+    left: var(--kbc-sticky-left, 72px);
+  }
+  :root:root .kbc-sticky-context .kbc-sticky-context__row {
+    min-height: var(--touch-min);
+  }
+
+  /* ── Annotation gutter: the whole cell is the tap target ──────────── */
+  :root:root .cm-gutter.kbc-annot-gutter {
+    width: var(--touch-min);
+    min-width: var(--touch-min);
+  }
+  :root:root .cm-gutter.kbc-annot-gutter .cm-gutterElement {
+    min-width: var(--touch-min);
   }
 }
