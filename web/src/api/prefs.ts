@@ -135,7 +135,11 @@ function loadFamilyFrom(family: unknown): string {
 
 export function savePrefs(prefs: Prefs) {
   localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  // Same-tab listeners (the Spine theme icon) cannot hear `storage`, which only fires in OTHER tabs.
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(PREFS_CHANGED_EVENT));
 }
+
+export const PREFS_CHANGED_EVENT = "kb:prefs-changed";
 
 // K1 — last-corpus persistence. saveLastKb is a no-op when unchanged so the
 // per-active-kb-change writer doesn't thrash localStorage.

@@ -8,10 +8,13 @@ import { useKbs } from "../../hooks/useKbs";
 import { useActiveKb, useExplicitKb } from "../../hooks/useActiveKb";
 import { useSavedQueries } from "../../hooks/useSavedQueries";
 import { useUrl } from "../../hooks/useUrl";
-import { cycleTheme, loadPrefs } from "../../api/prefs";
+import { cycleTheme, loadPrefs, PREFS_CHANGED_EVENT } from "../../api/prefs";
 import { Icon } from "@kb/ui/icons";
 import { iconFor } from "@kb/ui/iconVerbs";
-import { IconBtn } from "@kb/ui/IconBtn";
+import { IconBtn, iconBtnClass } from "@kb/ui/IconBtn";
+import { Menu, type MenuItem } from "@kb/ui/Menu";
+import { SearchLauncher } from "@kb/ui/SearchLauncher";
+import { InlineNameField } from "@kb/ui/InlineNameField";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { SlimSheet } from "./NavPanels";
 import { withKb } from "../../lib/navItems";
@@ -82,7 +85,9 @@ export default function Header({
     !!matchPath({ path: "/a/:kb/*" }, loc.pathname) ||
     !!matchPath({ path: "/lists/:kb/:id" }, loc.pathname);
 
-  const captureButton = (
+  // The phone's Capture node is frozen markup (`Header.phone.dom.test`): a plain `.kb-iconbtn`. The desktop
+  // one is an `IconBtn` in the right cluster (DKSHELLA).
+  const phoneCaptureButton = (
     <button
       type="button"
       className="kb-iconbtn"
@@ -94,17 +99,25 @@ export default function Header({
       <Icon.Plus />
     </button>
   );
+  const deskCaptureButton = (
+    <IconBtn
+      className={iconBtnClass({ look: true })}
+      label="capture"
+      titleText="Capture files or text"
+      attrs={{ "data-kb-act": "capture" }}
+      icon={<Icon.Plus aria-hidden />}
+      onClick={() => window.dispatchEvent(new CustomEvent("kb:capture.open"))}
+    />
+  );
   const keyhelpButton = (
-    <button
-      type="button"
-      className="kb-iconbtn"
-      data-kb-act="keyhelp"
-      title="keyboard shortcuts (?)"
-      aria-label="keyboard shortcuts"
+    <IconBtn
+      className={iconBtnClass({ look: true })}
+      label="keyboard shortcuts"
+      titleText="keyboard shortcuts (?)"
+      attrs={{ "data-kb-act": "keyhelp" }}
+      icon={<Icon.Keyboard aria-hidden />}
       onClick={() => window.dispatchEvent(new CustomEvent("kb:keyhelp.toggle"))}
-    >
-      ?
-    </button>
+    />
   );
 
   // OL-L1 — the bar is `@kb/ui/Spine` (44px). `div.kb-head` is a wrapper, not a
@@ -147,16 +160,14 @@ export default function Header({
                 onClick={onOpenCmdk}
               />
             ) : (
-              <button
+              <SearchLauncher
                 className="kb-search-mini"
+                label={<span className="kb-search-mini__placeholder">Search artifacts…</span>}
+                ariaLabel="open search (cmd-k)"
+                title="search (Ctrl K)"
+                keys="Ctrl K"
                 onClick={onOpenCmdk}
-                aria-label="open search (cmd-k)"
-                title="search (⌘K)"
-              >
-                <Icon.Search />
-                <span className="kb-search-mini__placeholder">Search artifacts…</span>
-                <kbd className="kbd">⌘K</kbd>
-              </button>
+              />
             )
           ) : undefined
         }
@@ -173,18 +184,19 @@ export default function Header({
             {/* C2 — first-class capture entry point (event `kb:capture.open`;
                 App.tsx owns the CaptureSheet). The right slot is hidden
                 <=860px, so on a phone this same node renders in `crossing`. */}
-            {!isMobile && captureButton}
+            {!isMobile && deskCaptureButton}
             <SavedQueriesButton />
             {/* SH.D.4 — the keyboard system's UI entry point; not rendered on a phone. */}
             {!isMobile && keyhelpButton}
             <ThemeToggle />
             <Link
               to="/settings"
-              className={`kb-iconbtn ${loc.pathname === "/settings" ? "on" : ""}`}
+              className={iconBtnClass({ look: true, className: loc.pathname === "/settings" ? "on" : "" })}
+              aria-current={loc.pathname === "/settings" ? "page" : undefined}
               title="Settings"
               aria-label="Settings"
             >
-              <Icon.Settings />
+              <Icon.Settings aria-hidden />
             </Link>
             <DaemonStatus warnings={warnings} />
           </>
@@ -193,7 +205,7 @@ export default function Header({
           isMobile ? (
             <>
               {siblingChip ? <SiblingChip model={siblingChip} /> : null}
-              {captureButton}
+              {phoneCaptureButton}
             </>
           ) : siblingChip ? (
             <SiblingChip model={siblingChip} />
@@ -227,26 +239,30 @@ function IdentityChip() {
   );
 }
 
-// Anchor pill — warm-amber chip with ⚓ + count. Wired to the
+// Anchor pill — a ghost chip with ⚓ + count (ink-mute). Wired to the
 // corkboard count via useAnchors (live-synced through anchor.added /
 // anchor.removed SSE). The /anchors view's "Stale" tab handles stale
 // comment anchors as a secondary concern; we no longer surface them
-// in the Header to avoid the warm-amber pill flickering on indexer
-// activity that the user doesn't need to react to right now.
+// in the Header to avoid the pill flickering on indexer activity that the
+// user doesn't need to react to right now. Hidden at zero (no node).
 function AnchorPill() {
   const { count } = useAnchors();
   // Carry the active space so the corkboard keeps the workspace pill put,
   // even though /anchors itself renders the cross-kb count.
   const kb = useExplicitKb();
   if (count === 0) return null;
+  const text = `${count} anchored artifact${count === 1 ? "" : "s"}`;
   return (
     <Link
       to={withKb("/anchors", kb)}
-      className="kb-anchor"
-      title={`${count} anchored artifact${count === 1 ? "" : "s"}`}
+      className={iconBtnClass({ badge: count, className: "kb-anchor" })}
+      title={text}
+      aria-label={text}
     >
-      <Icon.Anchor />
-      <span>{count}</span>
+      <Icon.Anchor aria-hidden />
+      <span className="kb-ibtn__badge" aria-hidden="true">
+        {count}
+      </span>
     </Link>
   );
 }
@@ -262,136 +278,173 @@ function InboxPill() {
   return (
     <Link
       to="/inbox"
-      className="kb-inbox"
+      className={iconBtnClass({ tone: "accent", badge: totalOpen, className: "kb-inbox" })}
       data-testid="header-inbox"
       title={`${totalOpen} open comment${totalOpen === 1 ? "" : "s"} across the fleet`}
       aria-label={`comments inbox: ${totalOpen} open`}
     >
-      <Icon.Comment />
-      <span>{totalOpen}</span>
+      <Icon.Comment aria-hidden />
+      <span className="kb-ibtn__badge" aria-hidden="true">
+        {totalOpen}
+      </span>
     </Link>
   );
 }
 
-// v0.12 Q4 — saved-queries bookmark button + drop-down. Click the
-// icon to open a popover: lists every saved query with a click-to-
-// restore link + remove ✕; bottom row "+ save current" prompts for
-// a name and stores the active URL.
+// v0.12 Q4 — saved-queries bookmark button + menu. Each saved query is a menu
+// row that restores it; each has a remove row; "Save current query" opens an
+// inline name field (DKSHELLA: it replaces the browser's name dialog). Menu holds only
+// items, so the name field is its own small surface beside the menu.
 function SavedQueriesButton() {
   const { queries, save, remove, matchesCurrent } = useSavedQueries();
-  const [open, setOpen] = useState(false);
+  const [naming, setNaming] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const here = matchesCurrent();
 
   useEffect(() => {
-    if (!open) return;
-    function onDocClick(e: MouseEvent) {
-      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    if (!naming) return;
+    function onDown(e: PointerEvent) {
+      if (!wrapRef.current?.contains(e.target as Node)) setNaming(false);
     }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [naming]);
 
-  const promptSave = () => {
-    const name = window.prompt("Name this query:");
-    if (name && save(name)) setOpen(false);
-  };
+  const items: MenuItem[] = [{ heading: "Saved queries" }];
+  if (queries.length === 0) {
+    items.push({ id: "none", label: "none yet", disabled: true, onSelect: () => {} });
+  }
+  for (const q of queries) {
+    items.push({
+      id: `open:${q.name}`,
+      label: q.name,
+      attrs: { title: `${q.path}${q.search}` },
+      onSelect: () => navigate(q.path + q.search),
+    });
+  }
+  if (queries.length > 0) {
+    items.push({ rule: true }, { heading: "Remove" });
+    for (const q of queries) {
+      items.push({
+        id: `rm:${q.name}`,
+        label: `Remove ${q.name}`,
+        icon: <Icon.X aria-hidden />,
+        tone: "danger",
+        onSelect: () => remove(q.name),
+      });
+    }
+  }
+  items.push({ rule: true });
+  items.push({
+    id: "save",
+    label: "Save current query…",
+    icon: <Icon.Plus aria-hidden />,
+    attrs: { "data-testid": "saved-save-current-desk" },
+    onSelect: () => setNaming(true),
+  });
 
   return (
-    <div className="kb-saved-wrap" ref={wrapRef}>
-      <button
-        className={`kb-iconbtn ${here ? "on" : ""}`}
-        title={
-          here
+    <div
+      className="kb-saved-wrap"
+      ref={wrapRef}
+      onBlur={(e) => {
+        // Tab out of the wrapper closes the name field (the Menu handles its own focus-out). A null
+        // relatedTarget (the menu item unmounting as the field opens) is not a departure.
+        const to = e.relatedTarget as Node | null;
+        if (naming && to && !e.currentTarget.contains(to)) setNaming(false);
+      }}
+    >
+      <Menu
+        align="end"
+        items={items}
+        trigger={{
+          label: "saved queries",
+          titleText: here
             ? `saved query: ${here.name}`
             : queries.length
               ? `${queries.length} saved query${queries.length === 1 ? "" : "ies"}`
-              : "saved queries"
-        }
-        aria-label="saved queries"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-      >
-        <Icon.Bookmark />
-      </button>
-      {open && (
-        <div className="kb-saved-pop" role="dialog" aria-label="saved queries">
-          <div className="kb-saved-pop__head">Saved queries</div>
-          {queries.length === 0 ? (
-            <div className="kb-saved-pop__empty">none yet</div>
-          ) : (
-            <ul className="kb-saved-pop__list">
-              {queries.map((q) => (
-                <li key={q.name} className="kb-saved-pop__row">
-                  <button
-                    type="button"
-                    className="kb-saved-pop__open"
-                    onClick={() => {
-                      navigate(q.path + q.search);
-                      setOpen(false);
-                    }}
-                    title={`${q.path}${q.search}`}
-                  >
-                    {q.name}
-                  </button>
-                  <button
-                    type="button"
-                    className="kb-saved-pop__x"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      remove(q.name);
-                    }}
-                    title="remove"
-                    aria-label={`remove ${q.name}`}
-                  >
-                    <Icon.X />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <button
-            type="button"
-            className="kb-saved-pop__add"
-            onClick={promptSave}
-          >
-            + save current query
-          </button>
-          <div className="kb-saved-pop__hint">
-            Browser-local (localStorage). Daemon-side sync is v0.13.
-          </div>
+              : "saved queries",
+          icon: <Icon.Bookmark aria-hidden />,
+          className: iconBtnClass({ look: true, className: here ? "on" : "" }),
+        }}
+      />
+      {naming && (
+        <div className="kb-menu__surface kb-menu__surface--end kb-saved-name" role="dialog" aria-label="save query">
+          <InlineNameField
+            label="Name this query"
+            placeholder="Name this query"
+            onConfirm={(name) => {
+              if (save(name)) setNaming(false);
+            }}
+            onCancel={() => {
+              setNaming(false);
+              wrapRef.current?.querySelector<HTMLElement>(".kb-menu > button")?.focus();
+            }}
+          />
         </div>
       )}
     </div>
   );
 }
 
+// One click cycles dark -> light -> system. The icon follows the CURRENT
+// appearance; the title names the NEXT one; the accessible name stays
+// "cycle theme".
+const NEXT_THEME: Record<string, string> = { dark: "light", light: "system", system: "dark" };
+
 function ThemeToggle() {
   const [theme, setTheme] = useState<string>(() => loadPrefs().theme);
+  // Cmdk and Settings change the theme through the same prefs store; re-read on its change signal (and on
+  // `storage` for another tab) so the icon and title never go stale.
+  useEffect(() => {
+    const sync = () => setTheme(loadPrefs().theme);
+    window.addEventListener(PREFS_CHANGED_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(PREFS_CHANGED_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+  const ThemeIcon = Icon[iconFor(theme === "light" ? "themeLight" : theme === "system" ? "themeAuto" : "themeDark")];
   return (
-    <button
-      className="kb-iconbtn"
+    <IconBtn
+      className={iconBtnClass({ look: true })}
+      label="cycle theme"
+      titleText={`theme: ${theme} — click for ${NEXT_THEME[theme] ?? "dark"}`}
+      icon={<ThemeIcon aria-hidden />}
       onClick={() => {
         const next = cycleTheme();
         setTheme(next);
       }}
-      title={`theme: ${theme} — click to cycle`}
-      aria-label="cycle theme"
-    >
-      <Icon.Sun />
-    </button>
+    />
   );
 }
 
-function KbSelector({
+function KbSelector(props: {
+  kb: string;
+  kbs: KbSummary[];
+  // K1 — false on a section view with no explicit kb: the pill is showing the
+  // DEFAULT corpus, not a hard selection. Render it dashed + "click to pin" so
+  // the selector is honest about where you are, instead of silently implying
+  // you picked the first kb. The displayed name stays the fallback (unchanged).
+  scoped: boolean;
+  onChange: (name: string) => void;
+}) {
+  // PH2SHELLA - on a phone the picker is a slim sheet, not an anchored popover.
+  // The pick still goes through `onChange` (the URL stays the one source of
+  // truth, #33); only the surface differs.
+  const isMobile = useIsMobile();
+  return isMobile ? <PhoneKbSelector {...props} /> : <DeskKbSelector {...props} />;
+}
+
+function useSortedKbs(kbs: KbSummary[]) {
+  return useMemo(() => [...kbs].sort((a, b) => a.name.localeCompare(b.name)), [kbs]);
+}
+
+// Desktop: the shared Menu (listbox variant). Arrow keys move, Enter picks, Esc
+// closes and returns focus to the pill. The `.kb-popover` class stays as a hook.
+function DeskKbSelector({
   kb,
   kbs,
   scoped,
@@ -399,44 +452,69 @@ function KbSelector({
 }: {
   kb: string;
   kbs: KbSummary[];
-  // K1 — false on a section view with no explicit kb: the pill is showing the
-  // DEFAULT corpus, not a hard selection. Render it dimmed + "click to pin" so
-  // the selector is honest about where you are, instead of silently implying
-  // you picked the first kb. The displayed name stays the fallback (unchanged).
+  scoped: boolean;
+  onChange: (name: string) => void;
+}) {
+  const sorted = useSortedKbs(kbs);
+  const Check = Icon[iconFor("resolve")];
+  const items: MenuItem[] =
+    sorted.length > 0
+      ? sorted.map((k) => ({
+          id: k.name,
+          label: k.name,
+          icon: k.name === kb ? <Check aria-hidden /> : <span className="kb-menu__nocheck" aria-hidden="true" />,
+          ...(k.name === kb ? { className: "is-on" } : {}),
+          attrs: { "aria-selected": String(k.name === kb), title: `${k.doc_count} artifacts` },
+          onSelect: () => onChange(k.name),
+        }))
+      : [{ id: "none", label: "no knowledge bases", disabled: true, onSelect: () => {} }];
+  return (
+    <div className="kb-selector-wrap">
+      <Menu
+        variant="listbox"
+        className="kb-popover"
+        items={items}
+        trigger={({ toggle, ref, aria, triggerId }) => (
+          <button
+            ref={ref}
+            id={triggerId}
+            type="button"
+            className={`kb-ws${scoped ? "" : " kb-ws--unscoped"}`}
+            data-scope={scoped ? "one" : "unscoped"}
+            onClick={toggle}
+            {...aria}
+            title={scoped ? undefined : "default scope — click to pin a corpus"}
+          >
+            <span className="kb-ws-k" aria-hidden="true">
+              K
+            </span>
+            <span className="kb-ws-name">{kb}</span>
+            <Icon.ChevDown />
+          </button>
+        )}
+      />
+    </div>
+  );
+}
+
+// Phone: the slim sheet. Frozen markup (`Header.phone.dom.test`).
+function PhoneKbSelector({
+  kb,
+  kbs,
+  scoped,
+  onChange,
+}: {
+  kb: string;
+  kbs: KbSummary[];
   scoped: boolean;
   onChange: (name: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
-  // PH2SHELLA - on a phone the picker is a slim sheet, not an anchored popover.
-  // The pick still goes through `onChange` (the URL stays the one source of
-  // truth, #33); only the surface differs.
-  const isMobile = useIsMobile();
-  const sorted = useMemo(
-    () => [...kbs].sort((a, b) => a.name.localeCompare(b.name)),
-    [kbs],
-  );
-
-  useEffect(() => {
-    if (!open || isMobile) return;
-    function onDocClick(e: MouseEvent) {
-      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open, isMobile]);
-
+  const sorted = useSortedKbs(kbs);
   const Check = Icon[iconFor("resolve")];
 
   return (
-    <div className="kb-selector-wrap" ref={wrapRef}>
+    <div className="kb-selector-wrap">
       <button
         className={`kb-ws${scoped ? "" : " kb-ws--unscoped"}`}
         data-scope={scoped ? "one" : "unscoped"}
@@ -451,7 +529,7 @@ function KbSelector({
         <span className="kb-ws-name">{kb}</span>
         <Icon.ChevDown />
       </button>
-      {open && isMobile && (
+      {open && (
         <SlimSheet title="Knowledge base" id="kb-picker" onClose={() => setOpen(false)}>
           {!scoped && (
             <p className="kb-picker__caption" data-testid="kb-picker-caption">
@@ -481,26 +559,6 @@ function KbSelector({
             ))}
           </ul>
         </SlimSheet>
-      )}
-      {open && !isMobile && sorted.length > 0 && (
-        <ul className="kb-popover" role="listbox">
-          {sorted.map((k) => (
-            <li key={k.name}>
-              <button
-                role="option"
-                aria-selected={k.name === kb}
-                className={`kb-popover__item ${k.name === kb ? "is-on" : ""}`}
-                onClick={() => {
-                  onChange(k.name);
-                  setOpen(false);
-                }}
-              >
-                <span className="kb-popover__name">{k.name}</span>
-                <span className="kb-popover__count">{k.doc_count}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
       )}
     </div>
   );

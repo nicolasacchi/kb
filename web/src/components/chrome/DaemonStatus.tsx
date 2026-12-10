@@ -3,6 +3,7 @@ import { fetchCrossStats, type CrossStats } from "../../api/client";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { sse } from "../../api/sse";
 import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
 import { useDaemonStatus } from "../../hooks/useDaemonStatus";
 import DaemonDetail from "../DaemonDetail";
 
@@ -103,13 +104,19 @@ export default function DaemonStatus({ warnings }: { warnings: string[] }) {
 
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
     };
+    // Esc closes and hands focus back to the trigger (the Menu contract; the surface here carries the
+    // `DaemonDetail` dialog, which a Menu's item list cannot hold).
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        setOpen(false);
+        btnRef.current?.focus();
+      }
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -121,23 +128,26 @@ export default function DaemonStatus({ warnings }: { warnings: string[] }) {
 
   return (
     <div className="kb-statusind" ref={wrapRef}>
-      <button
-        type="button"
-        className="kb-statusind__btn"
-        data-kb-act="daemon-status"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        title={`${daemonName}: ${statusLabel}`}
-        aria-label={`daemon status ${short}${
+      <IconBtn
+        ref={btnRef}
+        className="kb-ibtn kb-statusind__btn"
+        label={`daemon status ${short}${
           warnings.length > 0
             ? `; ${warnings.length} environment warning${warnings.length === 1 ? "" : "s"}`
             : ""
         }; click for detail`}
+        titleText={`${daemonName}: ${statusLabel}`}
+        attrs={{ "data-kb-act": "daemon-status" }}
+        aria-haspopup="dialog"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-      >
-        <span className={`kb-status-pulse ${dotClass}`} aria-hidden="true" />
-        <span className="kb-statusind__label">{short}</span>
-      </button>
+        icon={
+          <>
+            <span className={`kb-status-pulse ${dotClass}`} aria-hidden="true" />
+            <span className="kb-statusind__label">{short}</span>
+          </>
+        }
+      />
       {open && (
         <div className="kb-statusind__pop" role="dialog" aria-label="daemon status">
           <div className="kb-status-cell">
