@@ -1,7 +1,9 @@
-import { test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
 import { BASE, REPO_NAME } from "./helpers";
 import { FEATURE_BRANCH, FEATURE_FILE, KNOWN_FILE } from "./fixture-repo";
-import { SIZES, answer, attachAggregate, cornerSamples, cornerSummary, noHorizontalOverflow, probeSurface, sweepTargets, type Region } from "./phone2-probe";
+import { SIZES, answer, attachAggregate, cornerSamples, cornerSummary, noHorizontalOverflow, probeSurface, sweepTargets, type Region, type Row, type Size } from "./phone2-probe";
 
 // PHUI2 unit 0b - reader probe (kb-code): the file reader, a two-pane split, the tree drawer and the rail
 // sheet. Answers Q4 (do the tree rows overlap: stride 24, painted 40?) and Q15 (do corner samples hit the
@@ -9,9 +11,28 @@ import { SIZES, answer, attachAggregate, cornerSamples, cornerSummary, noHorizon
 
 test.use({ hasTouch: true, isMobile: true, viewport: SIZES[0] });
 
+// PH2CREADA: the CREAD-A rows of phone2-caps.json become assertions. Only CHROME rows (a header, a button,
+// a tab, a sheet head) are held at `enforced`: the area rows (code view, panes, sheet, scrim) are what the
+// chrome savings give back, so a taller code view is the point, not a regression.
+type CapRow = { surface: string; size: string; region: string; owner: string; enforced: { h?: number; w?: number } | null };
+const CAPS: CapRow[] = (JSON.parse(readFileSync(resolve(__dirname, "phone2-caps.json"), "utf8")) as { rows: CapRow[] }).rows;
+const CHROME = new Set(["burger", "inspector toggle", "pane header", "sheet head", "rail tabs"]);
+function holdChrome(rows: Row[], surface: string, size: Size): void {
+  const sz = `${size.width}x${size.height}`;
+  for (const cap of CAPS.filter((c) => c.surface === surface && c.size === sz && c.owner === "CREAD-A" && CHROME.has(c.region) && c.enforced)) {
+    const row = rows.find((r) => r.surface === surface && r.size === sz && r.keyboard === "closed" && r.region === cap.region);
+    const boxes = row?.boxes ?? (row?.box ? [row.box] : []);
+    for (const b of boxes) {
+      if (cap.enforced?.h !== undefined) expect(b.h, `${surface} ${sz} ${cap.region} h`).toBeLessThanOrEqual(cap.enforced.h);
+      if (cap.enforced?.w !== undefined) expect(b.w, `${surface} ${sz} ${cap.region} w`).toBeLessThanOrEqual(cap.enforced.w);
+    }
+  }
+}
+
 const FILE = `/r/${REPO_NAME}/${KNOWN_FILE}`;
 const READER: Record<string, Region> = {
   topbar: { sel: ".kbc-topbar" },
+  "pane header": { sel: '[data-kbc-panechrome="1"]' },
   burger: { sel: "[data-kbc-burger]" },
   "inspector toggle": { sel: "[data-kbc-inspector-toggle]" },
   "code view": { sel: ".kbc-codeview" },
@@ -39,12 +60,25 @@ test("reader: file", async ({ page }, info) => {
       console.log(`PHUI2-PROBE sweep c-reader-file ${sz} ${small.length} boxes under 44: ${small.map((s) => `${s.sel} ${s.w}x${s.h}`).join("; ") || "none"}`);
       console.log(`PHUI2-PROBE overflow c-reader-file ${sz} ${await noHorizontalOverflow(p)}`);
     },
+  }).then((rows) => {
+    for (const size of SIZES) holdChrome(rows, "c-reader-file", size);
   });
 });
 
 test("reader: pane2 split", async ({ page }, info) => {
   const pane2 = encodeURIComponent(`${FEATURE_FILE}@${FEATURE_BRANCH}:`);
-  await probeSurface(page, info, { surface: "c-reader-pane2", open: goto(`${FILE}?pane2=${pane2}`), regions: { ...READER, "pane group": { sel: ".kbc-reader__panes" } } });
+  const rows = await probeSurface(page, info, {
+    surface: "c-reader-pane2",
+    open: goto(`${FILE}?pane2=${pane2}`),
+    regions: { ...READER, "pane group": { sel: ".kbc-reader__panes" }, "pane 2 header": { sel: '[data-kbc-panechrome="2"]' } },
+  });
+  for (const size of SIZES) {
+    holdChrome(rows, "c-reader-pane2", size);
+    const sz = `${size.width}x${size.height}`;
+    const h2 = rows.find((r) => r.size === sz && r.region === "pane 2 header" && r.keyboard === "closed")?.box?.h ?? null;
+    expect(h2, `pane 2 header ${sz} is one row of at most 44`).not.toBeNull();
+    expect(h2 as number).toBeLessThanOrEqual(44);
+  }
 });
 
 test("reader: tree drawer, Q4 tree rows", async ({ page }, info) => {
@@ -95,6 +129,8 @@ test("reader: rail sheet, Q15 rail corners", async ({ page }, info) => {
       const small = await sweepTargets(p, "#kbc-reader-sheet");
       console.log(`PHUI2-PROBE sweep c-reader-sheet ${sz} ${small.length} boxes under 44: ${small.map((s) => `${s.sel} ${s.w}x${s.h}`).join("; ") || "none"}`);
     },
+  }).then((rows) => {
+    for (const size of SIZES) holdChrome(rows, "c-reader-sheet", size);
   });
 });
 

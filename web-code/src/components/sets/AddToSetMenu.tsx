@@ -4,6 +4,7 @@ import { useAppendSetSpan, useCreateSet, useSets } from "../../hooks/useSets";
 import { setUrl } from "../../lib/setsUrl";
 import { toast } from "../../lib/toast";
 import { StateCard } from "@kb/ui/StateCard";
+import { Icon } from "../iconSet";
 
 export interface AddToSetMenuProps {
   repo: string;
@@ -16,6 +17,12 @@ export interface AddToSetMenuProps {
   /// grabbing a live CM6 fact off a ref rather than re-rendering on every
   /// keystroke for a menu that isn't even open most of the time.
   getSelection: () => { start: number; end: number } | null;
+  /// PH2CREADA — `"row"` draws the trigger as a More-sheet row ("Add to set",
+  /// plus icon, 48 px) and keeps the same popover, hooks and handlers. Absent:
+  /// the toolbar button, byte-identical to before.
+  variant?: "row";
+  /// Called after a set was appended to or created (the More sheet closes).
+  onDone?: () => void;
 }
 
 function currentSpanInput(path: string, getSelection: () => { start: number; end: number } | null): SetSpanInput {
@@ -32,7 +39,7 @@ function currentSpanInput(path: string, getSelection: () => { start: number; end
 /// to an EXISTING reading set, or creates a brand-new one carrying that
 /// first span. Never navigates on its own — a toast (with a link to the
 /// set) confirms the capture, so the operator stays put in the reader.
-export default function AddToSetMenu({ repo, path, getSelection }: AddToSetMenuProps) {
+export default function AddToSetMenu({ repo, path, getSelection, variant, onDone }: AddToSetMenuProps) {
   const [open, setOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const sets = useSets(repo);
@@ -44,6 +51,7 @@ export default function AddToSetMenu({ repo, path, getSelection }: AddToSetMenuP
     try {
       await appendSpan.mutateAsync({ id: setId, input: currentSpanInput(path, getSelection) });
       toast.ok(`Added to "${setName}"`, { to: setUrl(repo, setId), label: "View set" });
+      onDone?.();
     } catch (e) {
       toast.err(`couldn't add to set: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -61,6 +69,7 @@ export default function AddToSetMenu({ repo, path, getSelection }: AddToSetMenuP
       });
       setNewName("");
       toast.ok(`Created "${created.name}"`, { to: setUrl(repo, created.id), label: "View set" });
+      onDone?.();
     } catch (e) {
       toast.err(`couldn't create set: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -69,17 +78,28 @@ export default function AddToSetMenu({ repo, path, getSelection }: AddToSetMenuP
   const list = sets.data?.sets ?? [];
 
   return (
-    <div className="kbc-addset">
+    <div className={variant === "row" ? "kbc-addset kbc-addset--row" : "kbc-addset"}>
       <button
         type="button"
-        className="kbc-addset__trigger"
+        className={variant === "row" ? "kbc-addset__trigger kb-more__row" : "kbc-addset__trigger"}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         title="Add this file (or the current selection) to a reading set"
         data-kbc-addset-trigger
       >
-        + Set
+        {variant === "row" ? (
+          <>
+            <span className="kb-more__ico" aria-hidden="true">
+              <Icon.Plus />
+            </span>
+            <span className="kb-more__txt">
+              <span className="kb-more__label">Add to set</span>
+            </span>
+          </>
+        ) : (
+          "+ Set"
+        )}
       </button>
       {open && (
         <div className="kbc-addset__menu" role="menu" data-kbc-addset-menu>

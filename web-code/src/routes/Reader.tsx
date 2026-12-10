@@ -268,6 +268,9 @@ import { useLenses } from "../hooks/useLenses";
 import { useLoopback } from "../hooks/useLoopback";
 import TrailRail from "../components/trail/TrailRail";
 import { ViewBar } from "@kb/ui/ViewBar";
+import { MoreSheet } from "@kb/ui/MoreSheet";
+import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { paneHeaderPlan, readerMoreRows, type PaneHeaderPlan } from "./readerPhone";
 import {
   TRAIL_FOCUS_EVENT,
   type TrailFocusDetail,
@@ -407,6 +410,7 @@ function PaneChrome({
   onForward,
   onPin,
   children,
+  phone,
 }: {
   pane: 1 | 2;
   /// The pane's open path — rendered as its basename (full path on hover).
@@ -416,37 +420,96 @@ function PaneChrome({
   onBack(): void;
   onForward(): void;
   onPin(): void;
+  /// PH2CREADA — phone-only header parts, passed ONLY under `useIsMobile()`
+  /// (desktop passes nothing, so its DOM is byte-identical): the burger
+  /// (`lead`), the reader-tools toggle (`trail`), the basename's path sheet
+  /// (`onOpenPath`) and pane 2's close.
+  phone?: {
+    plan: PaneHeaderPlan;
+    lead?: ReactNode;
+    trail?: ReactNode;
+    onOpenPath?: () => void;
+    onClose?: () => void;
+  };
 }) {
   const mods = paneModifiers(provisional ? ["provisional"] : []);
+  const items = phone?.plan.items;
+  const showForward = !items || items.includes("history-forward");
+  const basename = file ? file.slice(file.lastIndexOf("/") + 1) : "";
   return (
     <div
-      className={"kbc-panechrome" + (provisional ? " kbc-panechrome--provisional" : "")}
+      className={"kbc-panechrome" + (provisional ? " kbc-panechrome--provisional" : "") + (phone ? " kbc-panechrome--phone" : "")}
       data-kbc-panechrome={pane}
     >
-      <PaneHistoryNav pane={pane} onBack={onBack} onForward={onForward} />
+      {phone?.lead}
+      <PaneHistoryNav pane={pane} onBack={onBack} onForward={onForward} showForward={showForward} />
       {file ? (
-        <span className="kbc-panechrome__file" data-kbc-panechrome-file title={file}>
-          {file.slice(file.lastIndexOf("/") + 1)}
-        </span>
+        phone?.onOpenPath ? (
+          <button
+            type="button"
+            className="kbc-panechrome__file kbc-panechrome__file--btn"
+            data-kbc-panechrome-file
+            data-kbc-pathsheet-open
+            title={file}
+            aria-label={`path of ${basename}`}
+            aria-haspopup="dialog"
+            aria-controls="kbc-pathsheet"
+            onClick={phone.onOpenPath}
+          >
+            {basename}
+          </button>
+        ) : (
+          <span className="kbc-panechrome__file" data-kbc-panechrome-file title={file}>
+            {basename}
+          </span>
+        )
       ) : null}
       <span className="kbc-panechrome__mods">
         {mods.map((m) =>
           m === "provisional" ? (
-            <button
-              key={m}
-              type="button"
-              className="kbc-panechrome__chip"
-              data-cmd="pane.pin"
-              data-kbc-pane-provisional
-              title="this pane was promoted from a peek — pin it to keep it"
-              onClick={onPin}
-            >
-              provisional — <kbd>p</kbd> to pin
-            </button>
+            phone ? (
+              <button
+                key={m}
+                type="button"
+                className="kbc-panechrome__chip kbc-panechrome__chip--icon"
+                data-cmd="pane.pin"
+                data-kbc-pane-provisional
+                title="this pane was promoted from a peek — pin it to keep it"
+                aria-label="provisional pane, pin it to keep it"
+                onClick={onPin}
+              >
+                <Icon.Pin aria-hidden />
+              </button>
+            ) : (
+              <button
+                key={m}
+                type="button"
+                className="kbc-panechrome__chip"
+                data-cmd="pane.pin"
+                data-kbc-pane-provisional
+                title="this pane was promoted from a peek — pin it to keep it"
+                onClick={onPin}
+              >
+                provisional — <kbd>p</kbd> to pin
+              </button>
+            )
           ) : null,
         )}
       </span>
       {children ? <div className="kbc-panechrome__tools">{children}</div> : null}
+      {phone?.onClose ? (
+        <button
+          type="button"
+          className="kbc-panechrome__close"
+          data-kbc-pane-close={pane}
+          aria-label={`close pane ${pane}`}
+          title={`close pane ${pane}`}
+          onClick={phone.onClose}
+        >
+          <Icon.X aria-hidden />
+        </button>
+      ) : null}
+      {phone?.trail}
     </div>
   );
 }
@@ -609,6 +672,14 @@ export default function Reader() {
   // reset on breakpoint change, since a `!isMobile` guard already keeps the
   // CSS + `asSheet` prop inert regardless of this flag's value.
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  // PH2CREADA — the phone's two own sheets: the More menu (text size,
+  // provenance, wrap, hints, lenses, sticky, Add to set) and the path sheet
+  // (breadcrumbs + permalink + other pane). Both are menus/readouts, never a
+  // second navigation sheet, and mutually exclusive with the rail sheet and the
+  // tree drawer (effect + openers below).
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [pathOpen, setPathOpen] = useState(false);
+  const [pathDetent, setPathDetent] = useState<Detent>("peek");
   const [refOverlayOpen, setRefOverlayOpen] = useState(false);
   const [gotoSel1, setGotoSel1] = useState<GotoSel | null>(null);
   const [gotoSel2, setGotoSel2] = useState<GotoSel | null>(null);
@@ -3772,6 +3843,33 @@ export default function Reader() {
     ignoreEscape: (e) =>
       e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target) || isInsideBuffer(e.target),
   });
+  // PH2CREADA — one modal at a time: the rail sheet or the tree drawer opening
+  // (a command, the crossing chip, a tap) dismisses the More and path sheets,
+  // and a phone that grows past the breakpoint drops them. Each sheet answers
+  // Back / CloseWatcher itself (`Sheet` -> `useCloseRequest`).
+  useEffect(() => {
+    if (inspectorOpen || treeVisible || !isMobile) {
+      setMoreOpen(false);
+      setPathOpen(false);
+    }
+  }, [inspectorOpen, treeVisible, isMobile]);
+  // A crumb or "open in other pane" navigates: the path sheet never outlives its file.
+  useEffect(() => {
+    setPathOpen(false);
+  }, [path, gitRef]);
+  function openMoreSheet() {
+    setInspectorOpen(false);
+    setTreeVisible(false);
+    setPathOpen(false);
+    setMoreOpen(true);
+  }
+  function openPathSheet() {
+    setInspectorOpen(false);
+    setTreeVisible(false);
+    setMoreOpen(false);
+    setPathDetent("peek");
+    setPathOpen(true);
+  }
 
 
   // ── V71-E2 — the three POINTER doors to the action menu ───────────────
@@ -4034,9 +4132,94 @@ export default function Reader() {
   // drives is carried by `attrs` or by the `renderControl` markup. The Ref
   // group stays outside the bar at the row's right end.
   const toolbarInPane = !diffMode && !storyMode && !historySentinelMode;
+  // PH2CREADA — the phone's pane header (see `readerPhone.ts`): pane 1 folds the
+  // old top row into itself, hides the pane's ref picker (the Spine RefChip is
+  // the one ref control) and moves the rare verbs into the More sheet.
+  const plan1 = paneHeaderPlan(isMobile, 1, toolbarInPane);
+  const plan2 = paneHeaderPlan(isMobile, 2, toolbarInPane);
+  const phoneFold = isMobile && toolbarInPane;
+  const moreRows = readerMoreRows(
+    {
+      codeFontSize,
+      fontSizeMin: CODE_FONT_SIZE_MIN,
+      fontSizeMax: CODE_FONT_SIZE_MAX,
+      provenanceMode,
+      wrap: wrapEnabled,
+      paramHints: paramHintsEnabled,
+      lenses: codeLensesEnabled,
+      sticky: stickyEnabled,
+    },
+    {
+      setFontSize: (n) => setCodeFontSize(saveCodeFontSize(n)),
+      setProvenance: setProvenanceMode,
+      setWrap: (next) => {
+        setWrapEnabled(next);
+        saveWrap(next);
+      },
+      setParamHints: (next) => {
+        setParamHintsEnabled(next);
+        saveParamHints(next);
+      },
+      setLenses: (next) => {
+        setCodeLensesEnabled(next);
+        saveCodeLenses(next);
+      },
+      setSticky: (next) => {
+        setStickyEnabled(next);
+        saveStickyContext(next);
+      },
+    },
+    {
+      provenanceIcon: <Icon.Anchor />,
+      wrapIcon: <Icon.Wrap />,
+      addToSet:
+        focusedPath !== undefined ? (
+          <AddToSetMenu
+            repo={repo}
+            path={focusedPath}
+            getSelection={currentPaneSelection}
+            variant="row"
+            onDone={() => setMoreOpen(false)}
+          />
+        ) : null,
+    },
+  );
   const readerToolbar = (
     <div className="kbc-reader-toolbar" data-kbc-reader-toolbar>
-      {isFile && !diffMode && !storyMode && (
+      {isFile && !diffMode && !storyMode && phoneFold && (
+        <ViewBar
+          ariaLabel="Reader view"
+          maxVisible={2}
+          iconOnly
+          hideLegends
+          overflow="sheet"
+          clusters={[
+            {
+              label: "Gutter",
+              controls: [
+                {
+                  id: "comments",
+                  label: `Comments: ${commentGutterMode}`,
+                  key: "Space C c",
+                  kind: "button",
+                  icon: <Icon.Comment />,
+                  attrs: { "data-kbc-comment-gutter-mode": commentGutterMode },
+                  onSelect: cycleCommentGutterMode,
+                },
+                {
+                  id: "more",
+                  label: "More",
+                  kind: "button",
+                  icon: <Icon.More />,
+                  attrs: { "data-kbc-more-trigger": "", "aria-haspopup": "dialog" },
+                  onSelect: openMoreSheet,
+                },
+              ],
+            },
+          ]}
+        />
+      )}
+      {isFile && !diffMode && !storyMode && !phoneFold && (
         <ViewBar
           ariaLabel="Reader view"
           maxVisible={3}
@@ -4191,6 +4374,7 @@ export default function Reader() {
           }}
         />
       )}
+      {!plan1.hideRefPicker && (
       <div className="kbc-toolbar-group" role="group" aria-label="Ref">
         <RefPicker repo={repo} path={path} activeRef={gitRef} pane2={pane2Loc ?? undefined} />
         {/* Phase E4 — capture the FOCUSED pane's open file (or its
@@ -4199,26 +4383,54 @@ export default function Reader() {
           <AddToSetMenu repo={repo} path={focusedPath} getSelection={currentPaneSelection} />
         )}
       </div>
+      )}
     </div>
   );
 
+  // The two phone-entry buttons. Desktop mounts them (CSS-hidden) in the top
+  // row exactly as before; a phone whose pane carries its own header mounts
+  // them in pane 1's header instead — never in both places.
+  const burgerButton = (
+    <button
+      type="button"
+      className="kbc-burger"
+      onClick={toggleDock}
+      aria-label={treeVisible ? "close file tree" : "open file tree"}
+      aria-expanded={treeVisible}
+      data-kbc-burger
+    >
+      <Icon.List />
+    </button>
+  );
+  const toolsToggle = (icon: ReactNode) =>
+    hasInspector ? (
+      <button
+        type="button"
+        className="kbc-inspector-toggle"
+        onClick={() => setInspectorOpen((v) => !v)}
+        aria-label="reader tools"
+        aria-controls="kbc-reader-sheet"
+        aria-expanded={inspectorOpen}
+        data-kbc-inspector-toggle
+      >
+        {icon}
+        {unresolvedAnnotationsCount > 0 && (
+          <span className="kbc-inspector-toggle__badge" data-kbc-inspector-toggle-badge>
+            {unresolvedAnnotationsCount}
+          </span>
+        )}
+      </button>
+    ) : null;
+
   const readerHeader = (
     <>
+      {plan1.topRow && (
       <header className={"kbc-reader__top" + (toolbarInPane ? " kbc-reader__top--bare" : "")}>
         {/* F5 — mobile-only hamburger (CSS-hidden ≥861px): promotes the tree
             aside to an overlay `MobileDrawer` below. Reuses `Icon.List`'s
             3-line glyph, which already reads as a hamburger — see
             `icons.tsx`'s own doc on why no separate Menu icon was added. */}
-        <button
-          type="button"
-          className="kbc-burger"
-          onClick={toggleDock}
-          aria-label={treeVisible ? "close file tree" : "open file tree"}
-          aria-expanded={treeVisible}
-          data-kbc-burger
-        >
-          <Icon.List />
-        </button>
+        {burgerButton}
         {/* OL-C11 — the path crumbs live in the top bar's scope slot. */}
         <ScopePortal>
           <Breadcrumbs
@@ -4240,25 +4452,9 @@ export default function Reader() {
         {/* F5 — mobile-only "reader tools" sheet entry button (CSS-hidden
             ≥861px). Badged with the unresolved-annotation count so an
             operator knows there's something to look at before opening it. */}
-        {hasInspector && (
-          <button
-            type="button"
-            className="kbc-inspector-toggle"
-            onClick={() => setInspectorOpen((v) => !v)}
-            aria-label="reader tools"
-            aria-controls="kbc-reader-sheet"
-            aria-expanded={inspectorOpen}
-            data-kbc-inspector-toggle
-          >
-            <Icon.Panel />
-            {unresolvedAnnotationsCount > 0 && (
-              <span className="kbc-inspector-toggle__badge" data-kbc-inspector-toggle-badge>
-                {unresolvedAnnotationsCount}
-              </span>
-            )}
-          </button>
-        )}
+        {toolsToggle(<Icon.Panel />)}
       </header>
+      )}
       {/* OL-C11 — a one-file working set is the pane header's own filename; the
           strip only earns a row when there is more than one chip, a pinned
           chip to unpin, or a workspace chip. */}
@@ -4382,6 +4578,16 @@ export default function Reader() {
                   onBack={() => handleJumpBack(1)}
                   onForward={() => handleJumpForward(1)}
                   onPin={() => setProvisional((st) => pinPane(st, 1))}
+                  phone={
+                    isMobile
+                      ? {
+                          plan: plan1,
+                          lead: burgerButton,
+                          trail: toolsToggle(<Icon.Tools />),
+                          onOpenPath: openPathSheet,
+                        }
+                      : undefined
+                  }
                 >
                   {readerToolbar}
                 </PaneChrome>
@@ -4498,6 +4704,7 @@ export default function Reader() {
                       onBack={() => handleJumpBack(2)}
                       onForward={() => handleJumpForward(2)}
                       onPin={() => setProvisional((st) => pinPane(st, 2))}
+                      phone={isMobile ? { plan: plan2, onClose: () => handleClosePane(2) } : undefined}
                     />
                     {liveMirror2.fileChangedOnDisk && (
                       <FileChangedToast
@@ -5092,6 +5299,81 @@ export default function Reader() {
           aria-hidden
           data-kbc-sheet-scrim
         />
+      )}
+      {/* PH2CREADA — the phone's More menu and path sheet. Mounted only while
+          open (each `Sheet` answers Back / CloseWatcher itself, once), phone only,
+          so the desktop DOM is unchanged. */}
+      {isMobile && moreOpen && (
+        <div data-kbc-more-sheet>
+          <MoreSheet
+            open
+            onClose={() => setMoreOpen(false)}
+            title="Reader options"
+            rows={moreRows}
+            id="kbc-more-sheet"
+          />
+        </div>
+      )}
+      {isMobile && pathOpen && (
+        <div data-kbc-pathsheet>
+          <Sheet
+            open
+            detent={pathDetent}
+            onDetentChange={setPathDetent}
+            onClose={() => setPathOpen(false)}
+            title="File path"
+            titleHidden
+            slim
+            peek="fit"
+            full="92dvh"
+            id="kbc-pathsheet"
+          >
+            <div className="kbc-pathsheet">
+              <Breadcrumbs
+                repo={repo}
+                path={path}
+                gitRef={gitRef}
+                symbols={focusedSymbols}
+                cursorLine={cursorLineUi}
+                pane2={pane2Loc}
+                onJumpSymbol={(line) => {
+                  setPathOpen(false);
+                  jumpToLine(focusedPane, line);
+                }}
+              />
+              <div className="kb-more">
+                <button
+                  type="button"
+                  className="kb-more__row"
+                  data-kbc-pathsheet-permalink
+                  disabled={!activeFile}
+                  onClick={() => {
+                    handlePermalinkForPane(1, { line: cursorLineRef1.current });
+                    setPathOpen(false);
+                  }}
+                >
+                  <span className="kb-more__txt">
+                    <span className="kb-more__label">Copy permalink</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="kb-more__row"
+                  data-kbc-pathsheet-split
+                  disabled={!activeFile}
+                  onClick={() => {
+                    setPathOpen(false);
+                    handleSplitSelf(1);
+                  }}
+                >
+                  <span className="kb-more__txt">
+                    <span className="kb-more__label">Open in other pane</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+          </Sheet>
+        </div>
       )}
       <KeyboardHelp open={helpOpen} onClose={() => setHelpOpen(false)} context="reader" />
       {coach.show && <GdCoachMark onClose={coach.close} />}
