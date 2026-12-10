@@ -1,6 +1,8 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
-import { SIZES, noHorizontalOverflow, sweepTargets } from "./fixtures/phone2-probe";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { SIZES, boxOf, noHorizontalOverflow, probeSurface, sweepTargets, type Region, type Size } from "./fixtures/phone2-probe";
 import { kitchenSinkId } from "./fixtures/phone2-fixtures";
 
 // PH2-TRIAGE-B - the inbox, the capture sheet and the ambient page on a phone (390x760, touch) plus the desktop
@@ -90,9 +92,14 @@ test.describe("inbox (390x760)", () => {
   });
 
   test("the swipe hint toast shows once and not again after a reload", async ({ page }) => {
+    // Clear the flag on the FIRST load only (sessionStorage survives the reloads below).
+    await page.addInitScript((k) => {
+      if (!sessionStorage.getItem("triageb-init")) {
+        sessionStorage.setItem("triageb-init", "1");
+        localStorage.removeItem(k);
+      }
+    }, HINT);
     await page.goto(`${BASE}/inbox`);
-    await page.evaluate((k) => localStorage.removeItem(k), HINT);
-    await page.reload();
     await expect(page.locator(".kb-toast", { hasText: "Swipe a row right to resolve, left to reply." })).toHaveCount(1);
     expect(await page.evaluate((k) => localStorage.getItem(k), HINT)).toBe("1");
     await page.reload();
@@ -192,5 +199,89 @@ test.describe("desktop (1280x800)", () => {
     await expect(page.locator(".inbox-comment__act").first()).toBeVisible();
     await expect(page.locator(".kb-toast", { hasText: "Swipe a row" })).toHaveCount(0);
     await expect(page.locator(".kb-attmark")).toHaveCount(0);
+  });
+});
+
+// ---- caps (phone2-caps.json, owner TRIAGE-B) -----------------------------------------------------------------
+// The caps file is the one place the numbers live; `enforced` is what CI holds. The ambient grid, page and panels
+// rows and the inbox items row are not asserted: the ambient page now scrolls as a document (its height is its
+// content, by design) and the inbox list height follows however many comments the run left open.
+
+type Dim = { h?: number; w?: number };
+type CapRow = { surface: string; size: string; keyboard: string; region: string; owner: string; kind: string; cap: Dim | null; enforced: Dim | null };
+const CAPS = JSON.parse(readFileSync(join(__dirname, "fixtures", "phone2-caps.json"), "utf8")) as { rows: CapRow[] };
+const mine = CAPS.rows.filter((r) => r.owner === "TRIAGE-B" && r.cap && r.enforced);
+const asSize = (s: string): Size => {
+  const [width, height] = s.split("x").map(Number);
+  return { width, height };
+};
+const NOT_ASSERTED = new Set(["ambient grid", "ambient page", "ambient panels", "inbox items"]);
+
+function judge(rows: Parameters<typeof boxOf>[0], surface: string): string[] {
+  const bad: string[] = [];
+  for (const c of mine.filter((r) => r.surface === surface && !NOT_ASSERTED.has(`${r.surface} ${r.region}`))) {
+    const box = boxOf(rows, c.surface, asSize(c.size), c.region, c.keyboard);
+    const at = `${c.surface} ${c.size} ${c.keyboard} ${c.region}`;
+    if (!box) {
+      bad.push(`${at}: no measured box (selector matched nothing)`);
+      continue;
+    }
+    const lim = c.enforced!;
+    if (lim.h !== undefined && box.h > lim.h) bad.push(`${at}: h ${box.h} > ${lim.h}`);
+    if (lim.w !== undefined && box.w > lim.w) bad.push(`${at}: w ${box.w} > ${lim.w}`);
+  }
+  return bad;
+}
+
+test.describe("PH2TRIAGEB caps (phone2-caps.json, owner TRIAGE-B)", () => {
+  test.use({ ...TOUCH, viewport: SIZES[0] });
+  test.setTimeout(240_000);
+
+  const SPINE: Region = { sel: ".kb-head" };
+
+  test("caps: inbox", async ({ page }, info) => {
+    const rows = await probeSurface(page, info, {
+      surface: "inbox",
+      open: async (p) => {
+        await p.goto(`${BASE}/inbox`);
+        await p.locator(".inbox-view").first().waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
+      },
+      regions: { spine: SPINE, page: { sel: ".inbox-view" }, head: { sel: ".inbox-view__head" } },
+    });
+    for (const line of judge(rows, "inbox")) expect.soft(false, line).toBe(true);
+  });
+
+  test("caps: ambient", async ({ page }, info) => {
+    const rows = await probeSurface(page, info, {
+      surface: "ambient",
+      open: async (p) => {
+        await p.goto(`${BASE}/ambient`);
+        await p.locator('[data-testid="ambient-view"]').first().waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
+      },
+      regions: { head: { sel: ".kb-ambient__head" } },
+    });
+    for (const line of judge(rows, "ambient")) expect.soft(false, line).toBe(true);
+  });
+
+  test("caps: capture-sheet", async ({ page }, info) => {
+    const rows = await probeSurface(page, info, {
+      surface: "capture-sheet",
+      open: async (p) => {
+        await p.goto(`${BASE}/`);
+        await p.locator('.kb-head [data-kb-act="capture"]').click();
+        await p.locator("[data-kb-sheet]").waitFor({ state: "visible", timeout: 20_000 });
+      },
+      regions: {
+        dialog: { sel: "[data-kb-sheet]" },
+        "dialog fields": { sel: "[data-kb-sheet] input:not([type=file]):not([type=hidden]), [data-kb-sheet] textarea, [data-kb-sheet] select", all: true },
+        "dialog buttons": { sel: "[data-kb-sheet] .capture-phone button", all: true },
+        "close button": { sel: ".capture-phone__x" },
+      },
+      keyboard: true,
+      beforeKeyboard: async (p) => {
+        await p.locator('[data-testid="capture-text"]').focus().catch(() => undefined);
+      },
+    });
+    for (const line of judge(rows, "capture-sheet")) expect.soft(false, line).toBe(true);
   });
 });
