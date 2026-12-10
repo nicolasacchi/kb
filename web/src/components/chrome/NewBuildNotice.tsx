@@ -5,7 +5,7 @@ import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { pageActions, useNewBuild } from "../../hooks/useNewBuild";
 import { useIsMobile } from "../../hooks/useIsMobile";
-import { useBannerAttr, useDaemonDown } from "./DaemonDownBanner";
+import { useDaemonDown, useNoticeRef } from "./DaemonDownBanner";
 import "../../styles/newBuild.css";
 
 const TERM_PAGE = /^\/(terminals|term)\/[^/]+/;
@@ -27,7 +27,7 @@ export default function NewBuildNotice() {
   const phone = useIsMobile();
   const daemonDown = useDaemonDown();
   const phoneRow = phone && !slot;
-  useBannerAttr(visible && phoneRow && !daemonDown);
+  const noticeRef = useNoticeRef("build");
   // The terminal route is lazy: its slot may mount after this component renders. Resolve it
   // in a layout effect and, when absent on a terminal path, watch the DOM until it appears.
   useLayoutEffect(() => {
@@ -53,6 +53,7 @@ export default function NewBuildNotice() {
   if (phoneRow && daemonDown) return null;
   const node = phoneRow ? (
     <div
+      ref={noticeRef}
       className="kb-newbuild"
       data-slot="app"
       role="status"
@@ -77,6 +78,7 @@ export default function NewBuildNotice() {
     </div>
   ) : (
     <div
+      ref={slot ? undefined : noticeRef}
       className="kb-newbuild"
       data-slot={slot ? "term" : "app"}
       role="status"
@@ -95,9 +97,19 @@ export default function NewBuildNotice() {
       >
         Reload
       </button>
-      <button type="button" className="kb-newbuild__btn" data-testid="new-build-dismiss" onClick={dismiss}>
-        Dismiss
-      </button>
+      {slot || phone ? (
+        <button type="button" className="kb-newbuild__btn" data-testid="new-build-dismiss" onClick={dismiss}>
+          Dismiss
+        </button>
+      ) : (
+        <IconBtn
+          className="kb-newbuild__ibtn"
+          icon={<Icon.X />}
+          label="Dismiss"
+          testId="new-build-dismiss"
+          onClick={dismiss}
+        />
+      )}
     </div>
   );
   return slot ? createPortal(node, slot) : node;

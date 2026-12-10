@@ -15,7 +15,8 @@
   position: fixed;
   left: 0;
   right: 0;
-  top: var(--topbar-h);
+  /* DKSHELLB: stacks under the daemon-down banner (0px when it is not showing). */
+  top: calc(var(--topbar-h) + var(--notices-daemon-h, 0px));
   z-index: var(--z-bar);
 }
 .kb-newbuild__sub {
