@@ -14,7 +14,7 @@
   display: block;
 }
 
-/* Collapsed: the column costs no width. Only a slim tab stays, in its OWN narrow
+/* Collapsed: the column costs no width. Only an icon handle stays, in its OWN narrow
    first column (never laid over the shell), so nothing sits under it. */
 .kb-hubframe[data-open="0"] {
   grid-template-columns: auto minmax(0, 1fr);
@@ -22,12 +22,6 @@
 }
 .kb-hubframe[data-open="0"] > .kb-hubframe__side {
   padding: var(--pad-2) 0 0;
-}
-.kb-hubframe[data-open="0"] .kb-hubframe__toggle {
-  min-height: 0;
-  padding: var(--pad-2) var(--pad-1);
-  writing-mode: vertical-rl;
-  opacity: 0.85;
 }
 /* The tab's own column already gives the shell its left gutter; the shell's
    side padding next to it shrinks so a wide grid keeps its room. */
@@ -54,17 +48,25 @@
 .kb-hubframe__main {
   min-width: 0;
 }
+/* The handle is an icon button in every mode (never rotated text). It is exactly as wide as the rotated
+   tab it replaced (25 px), so the shell keeps the room it had: the terminal-page caps in the desktop
+   probe and the panel's "Fit to window" grid at 1440 wide are both functions of that width. */
 .kb-hubframe__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   align-self: flex-start;
+  width: 25px;
+  height: 32px;
   min-height: 32px;
-  padding: 0 var(--pad-3);
+  padding: 0;
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
   background: var(--bg-panel);
   color: var(--ink);
-  font-size: var(--fs-sm);
   cursor: pointer;
 }
+
 .kb-hubframe__toggle:focus-visible,
 .kb-hubsw__row:focus-visible {
   outline: 1px solid var(--accent);
@@ -164,19 +166,19 @@
   gap: var(--pad-1) var(--pad-2);
   min-width: 0;
 }
+.kb-hubsw__lead {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+/* A word only where the state asks for the operator's eye (needs you) or is final (ended). */
 .kb-hubsw__tier {
-  padding: 0 var(--pad-2);
-  border-radius: var(--radius-pill);
-  background: var(--bg-card-hi);
   color: var(--ink-mute);
   font-size: var(--fs-xs);
+  font-weight: 600;
 }
 .kb-hubsw__tier[data-tier="needs"] {
-  background: color-mix(in oklab, var(--warn) 18%, transparent);
   color: var(--warn);
-}
-.kb-hubsw__tier[data-tier="working"] {
-  color: var(--accent-soft);
 }
 .kb-hubsw__meta,
 .kb-hubsw__line {

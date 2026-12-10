@@ -249,11 +249,9 @@ function Switcher({
                   data-active={activeRow?.id === r.id ? "true" : undefined}
                   onClick={() => latest.current.go(r.id)}
                 >
-                  {sheet ? (
-                    <span className="kb-term-switcher__lead" aria-hidden="true">
-                      <StateMark state={r.asks ? "needs" : r.tier} />
-                    </span>
-                  ) : null}
+                  <span className="kb-term-switcher__lead" aria-hidden="true">
+                    <StateMark state={r.asks ? "needs" : r.tier} />
+                  </span>
                   <span className="kb-term-switcher__title">{r.title}</span>
                   <span className="kb-term-switcher__meta">
                     {r.harness}

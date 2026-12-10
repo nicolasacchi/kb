@@ -213,7 +213,9 @@ describe("/terminals", () => {
     const ended = screen.getByTestId("hub-ended") as HTMLDetailsElement;
     expect(ended.open).toBe(false);
     expect(within(ended).getAllByTestId("hub-row").map((r) => r.getAttribute("data-term"))).toEqual(["dead"]);
-    expect(screen.getByTestId("hub-needs-count").textContent).toBe("2 need you");
+    // DK-HUB: ONE Needs pill carries the count in its name; no separate "N need you" text.
+    expect(screen.queryByTestId("hub-needs-count")).toBeNull();
+    expect(screen.getByTestId("hub-needs-filter").getAttribute("aria-label")).toBe("Needs you, 2");
     expect(screen.getAllByTestId("hub-row")[0].getAttribute("data-tier")).toBe("needs");
   });
 
@@ -253,9 +255,120 @@ describe("/terminals", () => {
     mount();
     const chips = screen.getAllByTestId("hub-chip");
     const hrefs = chips.map((c) => c.getAttribute("href"));
-    expect(hrefs).toContain("/terminals?needs=1");
     expect(hrefs).toContain("/terminals?project=alpha");
     expect(hrefs).toContain("/terminals?harness=claude");
+  });
+
+  describe("DK-HUB desktop rows and header", () => {
+    it("a row leads with a StateMark, has no tier pill, and its accessible name starts with the state", () => {
+      m.terms = {
+        isLoading: false,
+        isError: false,
+        terms: [term("a", { blocked: true }), term("b"), term("c", { pane_dead: true })],
+      };
+      mount();
+      for (const r of screen.getAllByTestId("hub-row")) {
+        expect(r.querySelector(".kb-hub__tier")).toBeNull();
+        expect(r.querySelector(".kb-hub__lead .kb-statemark")).not.toBeNull();
+        expect(r.getAttribute("aria-label")).toMatch(new RegExp(`^${r.getAttribute("data-tier") === "needs" ? "needs you" : r.getAttribute("data-tier")}, `));
+      }
+      const needs = screen.getAllByTestId("hub-row")[0];
+      expect(needs.querySelector(".kb-hub__state")?.textContent).toBe("needs you");
+      // A word only for needs and ended: an idle row has none.
+      const idle = screen.getAllByTestId("hub-row").find((r) => r.getAttribute("data-tier") === "idle")!;
+      expect(idle.querySelector(".kb-hub__state")).toBeNull();
+    });
+
+    it("Pin, End and More render at rest, with their ids", () => {
+      m.terms = { isLoading: false, isError: false, terms: [term("a")] };
+      mount();
+      const item = screen.getByTestId("hub-item");
+      expect(within(item).getByTestId("hub-pin")).toBeTruthy();
+      expect(within(item).getByTestId("kb-term-end").textContent).toBe("End");
+      expect(within(item).getByTestId("hub-actions-menu")).toBeTruthy();
+    });
+
+    it("one pressed Needs pill toggles the filter; there is no hub-needs-count node", () => {
+      m.terms = { isLoading: false, isError: false, terms: [term("a", { blocked: true }), term("b")] };
+      mount();
+      expect(screen.queryByTestId("hub-needs-count")).toBeNull();
+      const pill = screen.getByTestId("hub-needs-filter");
+      expect(pill.getAttribute("aria-pressed")).toBe("false");
+      expect(pill.getAttribute("aria-label")).toBe("Needs you, 1");
+      fireEvent.click(pill);
+      expect(screen.getByTestId("where").textContent).toBe("/terminals?needs=1");
+      expect(screen.getByTestId("hub-needs-filter").getAttribute("aria-pressed")).toBe("true");
+      expect(ids()).toEqual(["a"]);
+    });
+
+    const nine = (): TermRow[] => "abcdefghi".split("").map((c) => term(c, { cwd: `/w/proj-${c}` }));
+
+    it("nine projects: six chips inline and a +3 menu whose items navigate", () => {
+      m.terms = { isLoading: false, isError: false, terms: nine() };
+      mount();
+      const projects = screen
+        .getAllByTestId("hub-chip")
+        .filter((c) => (c.getAttribute("href") ?? "").includes("project="));
+      expect(projects).toHaveLength(6);
+      const more = screen.getByTestId("hub-chip-more");
+      expect(more.textContent).toBe("+3");
+      fireEvent.click(more);
+      const items = screen.getAllByRole("menuitem");
+      expect(items.map((i) => i.textContent)).toEqual(["proj-g", "proj-h", "proj-i"]);
+      fireEvent.click(items[1]);
+      expect(screen.getByTestId("where").textContent).toBe("/terminals?project=proj-h");
+    });
+
+    it("the active project is never hidden behind the +N menu", () => {
+      m.terms = { isLoading: false, isError: false, terms: nine() };
+      mount("/terminals?project=proj-i");
+      const hrefs = screen.getAllByTestId("hub-chip").map((c) => c.getAttribute("href"));
+      expect(hrefs.some((h) => h?.includes("project=proj-i"))).toBe(true);
+      const on = screen.getAllByTestId("hub-chip").find((c) => c.getAttribute("aria-current") === "true");
+      expect(on?.textContent).toBe("proj-i");
+    });
+
+    it("six projects or fewer: no +N menu", () => {
+      m.terms = { isLoading: false, isError: false, terms: nine().slice(0, 6) };
+      mount();
+      expect(screen.queryByTestId("hub-chip-more")).toBeNull();
+    });
+
+    const withEnded = () => ({
+      isLoading: false,
+      isError: false,
+      terms: [term("live1"), term("dead1", { pane_dead: true })],
+    });
+
+    it("Clear ended stays disabled while its confirm is open", async () => {
+      m.terms = withEnded();
+      let answer: (v: boolean) => void = () => {};
+      confirmMock.mockImplementationOnce(() => new Promise<boolean>((r) => (answer = r)));
+      mount();
+      const clear = screen.getByTestId("hub-clear-ended") as HTMLButtonElement;
+      expect(clear.disabled).toBe(false);
+      fireEvent.click(clear);
+      await waitFor(() => expect((screen.getByTestId("hub-clear-ended") as HTMLButtonElement).disabled).toBe(true));
+      await act(async () => answer(false));
+      await waitFor(() => expect((screen.getByTestId("hub-clear-ended") as HTMLButtonElement).disabled).toBe(false));
+    });
+
+    it("End and Remove keep their words", () => {
+      m.terms = withEnded();
+      mount();
+      const labels = screen.getAllByTestId("kb-term-end").map((b) => b.textContent);
+      expect(labels).toEqual(["End", "Remove"]);
+    });
+
+    it("Clear ended is a Trash icon button named Clear ended, same id", () => {
+      m.terms = withEnded();
+      mount();
+      const clear = screen.getByTestId("hub-clear-ended");
+      expect(clear.getAttribute("aria-label")).toBe("Clear ended");
+      expect(clear.getAttribute("title")).toBe("Clear ended");
+      expect(clear.textContent).toBe("");
+      expect(clear.querySelector("svg")).not.toBeNull();
+    });
   });
 
   it("live-status loading or empty never blocks the list; a bound live row adds its title and last line", () => {
@@ -280,7 +393,7 @@ describe("/terminals", () => {
     m.live = { rows: [liveRow("s1", { blocked: true, blocked_since_unix: 5 })], loading: false };
     mount();
     expect(ids()).toEqual(["a", "b"]);
-    expect(screen.getByTestId("hub-needs-count").textContent).toBe("1 need you");
+    expect(screen.getByTestId("hub-needs-filter").getAttribute("aria-label")).toBe("Needs you, 1");
   });
 });
 

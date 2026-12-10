@@ -38,14 +38,21 @@
   overflow-y: auto;
   background: var(--bg-card);
   color: var(--ink);
-  border: 1px solid var(--rule-hi);
-  border-radius: var(--radius-md);
+  /* One surface look with Menu: its border, radius and padding. */
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-card-hover);
   padding: var(--pad-1);
 }
 
 .kb-term-switcher__list {
   outline: none;
+}
+
+.kb-term-switcher__lead {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
 }
 
 .kb-term-switcher__group {
