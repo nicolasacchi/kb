@@ -162,7 +162,8 @@ test("sessions: session page (subagent child)", async ({ page }, info) => {
       spine: { sel: ".kb-head" },
       page: { sel: '[data-testid="session-page"]' },
       "title bar": { sel: '[data-testid="session-titlebar"]' },
-      sections: { sel: '[data-testid^="session-sec-"]', all: true },
+      // Closed sections only: Outcome is open by default now and is measured as "open sections".
+      sections: { sel: '[data-testid^="session-sec-"]:not([open])', all: true },
       "open sections": { sel: '[data-testid^="session-sec-"][open]', all: true },
     },
     after: async (p, size, rs) => {

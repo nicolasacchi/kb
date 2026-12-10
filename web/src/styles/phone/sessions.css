@@ -493,7 +493,7 @@
     display: list-item;
     box-sizing: border-box;
     min-height: var(--touch-min);
-    padding-block: var(--pad-2h);
+    padding-block: var(--pad-2);
   }
   :root:root .kb-sp__more {
     min-height: var(--touch-min);
