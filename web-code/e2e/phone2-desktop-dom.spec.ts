@@ -194,6 +194,13 @@ test("dom reader-split ignores editor focus and generated classes", async ({ pag
   await page.locator(".cm-content").first().focus();
   await expect(page.locator(".cm-editor.cm-focused").first()).toBeVisible();
   const after = await normalised(page);
+  if (after !== before) {
+    const ta = before.split(/(?=<)/);
+    const tb = after.split(/(?=<)/);
+    let i = 0;
+    while (i < ta.length && ta[i] === tb[i]) i++;
+    console.log(`PHUI2-DOM-FOCUS-DIFF at tag ${i}: before=${JSON.stringify(ta.slice(Math.max(0, i - 2), i + 3).join("")).slice(0, 600)} after=${JSON.stringify(tb.slice(Math.max(0, i - 2), i + 3).join("")).slice(0, 600)}`);
+  }
   expect(after, "editor focus changed the normalised markup").toBe(before);
   expect(before).toContain("cm-editor");
   expect(before).not.toMatch(/\u037c/);
