@@ -347,7 +347,11 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
     fireEvent.click(btn());
     expect(document.querySelector("[data-kb-sheet]")).toBeNull();
     expect(screen.getByTestId("kb-term-switcher-pop").className).toBe("kb-term-switcher__pop");
-    expect(container.querySelector(".kb-term-switcher__lead")).toBeNull();
+    // DK-HUB: the desktop popover rows lead with the same StateMark the sheet uses.
+    expect(container.querySelectorAll(".kb-term-switcher__lead .kb-statemark").length).toBe(
+      container.querySelectorAll('[data-testid="kb-term-switcher-row"]').length,
+    );
+    expect(container.querySelectorAll(".kb-term-switcher__lead").length).toBeGreaterThan(0);
   });
 
   it("explicit false props equal the defaults", () => {

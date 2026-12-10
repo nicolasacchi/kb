@@ -353,12 +353,22 @@ for (const n of [1, 8, 20]) {
       surface: `terminals-${n}`,
       open: goto("/terminals", '[data-testid="hub-row"]'),
       regions: { ...SPINE, ...TERM_HUB },
-      known: "hub overflows the 1280 viewport by 48-80px (a later DESKUI unit fixes it)",
+      known: "the Spine is wider than 1280 on this route: six doors; the measured slots (switcher 612, search 226, right 450 = 1288) plus gaps overflow 1280 (owner: DK-SHELL-A, not the hub)",
       controlsRoot: CHROME,
       after: async (p, size) => {
         const ys = await p.evaluate(() => [...document.querySelectorAll('[data-testid="hub-row"]')].map((e) => Math.round(e.getBoundingClientRect().top * 10) / 10));
         const pitch = ys.slice(1).map((y, i) => Math.round((y - ys[i]) * 10) / 10);
         console.log(`${PREFIX} pitch terminals-${n} ${sizeLabel(size)} rows=${ys.length} pitch=${pitch.join("/") || "none"}`);
+        // DKHUB: nothing the hub page draws reaches past the viewport (the Spine, which is not the hub's, is
+        // the known defect above and is not read here).
+        const past = await p.evaluate(() => {
+          const hub = document.querySelector('[data-testid="hub-page"]');
+          if (!hub) return ["no hub page"];
+          return [hub, ...hub.querySelectorAll("*")]
+            .filter((e) => e.getBoundingClientRect().right > window.innerWidth + 0.5)
+            .map((e) => `${e.tagName.toLowerCase()}.${String(e.className).slice(0, 40)}`);
+        });
+        expect(past, `terminals-${n} ${sizeLabel(size)} hub elements past the viewport`).toEqual([]);
       },
     });
   });

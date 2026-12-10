@@ -93,7 +93,24 @@ describe("HubSwitcher", () => {
     expect(row.textContent).toContain("Fix the thing");
     expect(row.textContent).toContain("p9 · omp");
     expect(row.textContent).toContain("running tests");
-    expect(row.textContent).toContain("working");
+    // DK-HUB: the state is a StateMark (named for assistive tech), with no tier word for a working row.
+    expect(row.querySelector(".kb-hubsw__tier")).toBeNull();
+    expect(within(row).getByRole("img", { name: "working" })).toBeTruthy();
+  });
+
+  it("a needs-you row keeps its word beside the mark; an ended row too", () => {
+    m.terms = {
+      terms: [mkTerm("n", { blocked: true }), mkTerm("e", { pane_dead: true })],
+      isLoading: false,
+      isError: false,
+    };
+    m.live = { rows: [], loading: false };
+    mount("n");
+    const n = document.querySelector('[data-switch-row][data-term="n"]') as HTMLElement;
+    expect(n.querySelector(".kb-hubsw__tier")?.textContent).toBe("needs you");
+    expect(within(n).getByRole("img", { name: "needs you" })).toBeTruthy();
+    const e = document.querySelector('[data-switch-row][data-term="e"]') as HTMLElement;
+    expect(e.querySelector(".kb-hubsw__tier")?.textContent).toBe("ended");
   });
 
   it("asks and finished marks carry different text and test ids", () => {

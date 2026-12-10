@@ -7,6 +7,7 @@
 
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Link } from "react-router-dom";
+import { StateMark } from "@kb/ui/StateMark";
 import { useNowTick } from "../../hooks/useNowTick";
 import { relativeAge } from "../../lib/time";
 import { buildHubUrl, type HubRow, type HubTier } from "./termHub";
@@ -22,6 +23,9 @@ const TIER_LABEL: Record<HubTier, string> = {
   idle: "idle",
   ended: "ended",
 };
+
+/** States the row spells out in words; the rest rely on the mark's shape. */
+const STATE_WORD: ReadonlySet<HubTier> = new Set<HubTier>(["needs", "ended"]);
 
 function SwitchRow({
   row,
@@ -56,9 +60,14 @@ function SwitchRow({
           <span className="kb-hubsw__age">{age}</span>
         </span>
         <span className="kb-hubsw__sub">
-          <span className="kb-hubsw__tier" data-tier={tier}>
-            {TIER_LABEL[tier]}
+          <span className="kb-hubsw__lead">
+            <StateMark state={tier} />
           </span>
+          {STATE_WORD.has(tier) ? (
+            <span className="kb-hubsw__tier" data-tier={tier}>
+              {TIER_LABEL[tier]}
+            </span>
+          ) : null}
           <AttentionMarks termId={term.id} />
           <span className="kb-hubsw__meta">
             {row.project} · {term.harness}
