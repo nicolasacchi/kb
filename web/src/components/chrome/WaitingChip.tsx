@@ -14,6 +14,7 @@
 
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { iconBtnClass } from "@kb/ui/IconBtn";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { blockedCount, waitingCount } from "../../lib/liveSessionLanes";
 
@@ -38,27 +39,31 @@ export default function WaitingChip() {
     return (
       <Link
         to="/sessions#kb-now-blocked"
-        className="kb-waiting kb-waiting--blocked"
+        className={iconBtnClass({ tone: "warn", word: text, className: "kb-waiting kb-waiting--blocked" })}
         data-testid="header-waiting"
         data-kb-blocked=""
         title={title}
         aria-label={label}
       >
         <Icon.Terminal aria-hidden />
-        <span className="kb-waiting__text">{text}</span>
+        {/* DKSHELLA: the word stays in the DOM (textContent is exactly the text) and is clipped below 1500px by
+            `.kb-ibtn__word`; the danger ink comes from `.kb-waiting--blocked` in desk/shell.css. */}
+        <span className="kb-ibtn__word">{text}</span>
       </Link>
     );
   }
   return (
     <Link
       to="/sessions#kb-now-waiting"
-      className="kb-waiting"
+      className={iconBtnClass({ tone: "warn", badge: count, className: "kb-waiting" })}
       data-testid="header-waiting"
       title={`${count} session${count === 1 ? "" : "s"} waiting on you`}
       aria-label={`${count} session${count === 1 ? "" : "s"} waiting on you`}
     >
       <Icon.Terminal aria-hidden />
-      <span>{count}</span>
+      <span className="kb-ibtn__badge" aria-hidden="true">
+        {count}
+      </span>
     </Link>
   );
 }
