@@ -36,7 +36,7 @@ test.describe("mobile library landing (OL L6)", () => {
     if (main && cov) expect(cov.y).toBeGreaterThanOrEqual(main.y + main.height - 1);
   });
 
-  test("ViewBar controls and Front Page tools are >=44px; the bar wraps at most two rows", async ({ page }) => {
+  test("ViewBar controls and Front Page tools are >=44px; the bar is one row", async ({ page }) => {
     await page.goto(`${base()}/?kb=canon`);
     await expect(page.locator("[data-kb-viewbar]").first()).toBeVisible();
     const targets = [
@@ -65,7 +65,7 @@ test.describe("mobile library landing (OL L6)", () => {
       }
       return tops.size;
     });
-    expect(rows).toBeLessThanOrEqual(2);
+    expect(rows).toBeLessThanOrEqual(1);
   });
 
   test("touch cards carry no action buttons; Download lives in the reader More menu", async ({ page }) => {
@@ -85,7 +85,8 @@ test.describe("mobile library landing (OL L6)", () => {
     }
     await page.goto(`${base()}${ARTIFACT}`);
     await page.locator('[data-kb-act="more"]').click();
-    await expect(page.locator('[role="menu"] [data-kb-act="download"]')).toBeVisible();
+    // PH2-BAR: on a phone More is a sheet, not a role=menu popover.
+    await expect(page.locator('[data-kb-sheet] [data-kb-act="download"]')).toBeVisible();
   });
 
 });

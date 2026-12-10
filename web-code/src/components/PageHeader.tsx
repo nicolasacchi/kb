@@ -31,6 +31,11 @@ export interface PageHeaderProps {
   /// Extra class(es) for the outer element, so a caller can still hang
   /// its own `data-kbc-*`/layout hook off the header element itself.
   className?: string;
+  /// DK-CODE-A — `"hero"` (the default, 28 px) is every page's header today.
+  /// `"title"` is the quieter 20 px step the shell pages opt into on desktop;
+  /// it only adds a modifier class (the CSS does the rest, desktop-gated), so
+  /// the markup of a page that does not pass it is byte-identical.
+  size?: "hero" | "title";
 }
 
 // The outer element is a `<div>`, not a `<header>`: a top-level `<header>`
@@ -42,9 +47,13 @@ export default function PageHeader({
   actions,
   kicker,
   className,
+  size,
 }: PageHeaderProps) {
+  const cls = ["kbc-page-head", size === "title" ? "kbc-page-head--title" : "", className ?? ""]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <div className={className ? `kbc-page-head ${className}` : "kbc-page-head"}>
+    <div className={cls}>
       <div className="kbc-page-head__row">
         <div className="kbc-page-head__titlewrap">
           {kicker !== undefined && kicker !== null && (

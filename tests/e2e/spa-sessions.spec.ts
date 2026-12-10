@@ -646,7 +646,7 @@ test.describe("W3.D/S2 — mobile sessions bottom sheet", () => {
     // most reliable "this is the right session's sheet" signal (title/outcome
     // placement inside the sheet isn't pinned by this spec).
     await expect(sheet).toContainText(`claude -r ${sid}`);
-    const scrim = page.locator(".kb-pinsp-scrim.is-open");
+    const scrim = page.locator(".kb-sheet-scrim");
     await expect(scrim).toBeVisible();
 
     // ✕ dismisses — URL loses ?focus=, sheet unmounts.

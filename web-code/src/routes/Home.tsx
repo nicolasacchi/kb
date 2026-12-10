@@ -62,6 +62,12 @@ export default function Home() {
             <Link to="/~inbox" className="kbc-home__inbox-link" data-kbc-home-inbox>
               <Icon.Inbox width={13} height={13} aria-hidden />
               Inbox
+              {/* DK-CODE-A — the one counted Inbox link: the cached count (never fetched here). */}
+              {attention !== null && attention > 0 && (
+                <span className="kbc-home__inbox-count" data-kbc-home-inbox-count>
+                  {attention}
+                </span>
+              )}
             </Link>
           )
         }

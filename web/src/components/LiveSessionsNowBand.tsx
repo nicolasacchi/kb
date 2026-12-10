@@ -27,9 +27,14 @@
 // terminal panel is mounted on this list (T14: the panel mounts after an
 // explicit click on the session page).
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { AttentionMark } from "@kb/ui/AttentionMark";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
+import { useIsMobile } from "../hooks/useIsMobile";
+import { IconLink } from "./sessions/IconLink";
 import { relativeAge } from "../lib/time";
 import { harnessGlyph } from "../lib/sessionChips";
 import type { LiveStatusRow } from "../api/sessions";
@@ -50,6 +55,64 @@ import {
   FINISHED_LANE_CAP,
 } from "../lib/liveSessionLanes";
 
+type LaneKind = "blocked" | "progress" | "waiting" | "resuming" | "finished";
+
+// PH2-SES-A - on a phone each lane is a collapsible 44 px header (a button inside the lane's `<h3>`) with a
+// mark and a count. "Needs you" (blocked) starts open, the rest closed; the body stays MOUNTED while closed
+// (`hidden`), so a lane's rows keep their state and a test can still address them. Desktop markup is untouched.
+const PHONE_MARK: Record<LaneKind, { state: StateMarkState } | { attention: "asks" | "finished" }> = {
+  blocked: { attention: "asks" },
+  progress: { state: "working" },
+  waiting: { state: "idle" },
+  resuming: { state: "idle" },
+  finished: { attention: "finished" },
+};
+
+function LaneHead({
+  kind,
+  label,
+  count,
+  phone,
+  open,
+  onToggle,
+  bodyId,
+}: {
+  kind: LaneKind;
+  label: string;
+  count: number;
+  phone: boolean;
+  open: boolean;
+  onToggle: () => void;
+  bodyId: string;
+}) {
+  if (!phone) {
+    return (
+      <h3 className="kb-now__lane-head">
+        {label}
+        <span className="kb-now__lane-count">{count}</span>
+      </h3>
+    );
+  }
+  const m = PHONE_MARK[kind];
+  return (
+    <h3 className="kb-now__lane-head">
+      <button
+        type="button"
+        className="kb-now__lane-toggle"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        data-testid={`now-lane-${kind}-toggle`}
+        onClick={onToggle}
+      >
+        {"state" in m ? <StateMark state={m.state} /> : <AttentionMark kind={m.attention} />}
+        <span className="kb-now__lane-label">{label}</span>
+        <span className="kb-now__lane-count">{count}</span>
+        <Icon.Chevron aria-hidden="true" className="kb-now__lane-chev" />
+      </button>
+    </h3>
+  );
+}
+
 export default function LiveSessionsNowBand({
   rows,
   now,
@@ -61,6 +124,8 @@ export default function LiveSessionsNowBand({
   /// terminal" link (a row's `term` alone grants nothing).
   terminalAdmitted?: boolean;
 }) {
+  const phone = useIsMobile();
+  const [openLanes, setOpenLanes] = useState<Partial<Record<LaneKind, boolean>>>({ blocked: true });
   const lanes = bucketLiveSessions(rows);
   const empty =
     lanes.blocked.length === 0 &&
@@ -70,6 +135,28 @@ export default function LiveSessionsNowBand({
     lanes.finished.length === 0;
   // A quiet fleet costs zero visual noise — the whole band collapses.
   if (empty) return null;
+  const isOpen = (k: LaneKind) => openLanes[k] === true;
+  const toggle = (k: LaneKind) => setOpenLanes((o) => ({ ...o, [k]: !o[k] }));
+  // Desktop: the body is the lane's own children, as always. Phone: one wrapper that can be `hidden`.
+  const body = (k: LaneKind, children: ReactNode) =>
+    phone ? (
+      <div id={`kb-now-body-${k}`} className="kb-now__lane-body" hidden={!isOpen(k)}>
+        {children}
+      </div>
+    ) : (
+      children
+    );
+  const head = (k: LaneKind, label: string, count: number) => (
+    <LaneHead
+      kind={k}
+      label={label}
+      count={count}
+      phone={phone}
+      open={isOpen(k)}
+      onToggle={() => toggle(k)}
+      bodyId={`kb-now-body-${k}`}
+    />
+  );
   return (
     <div className="kb-now" data-testid="sessions-now-band" aria-label="live sessions">
       {lanes.blocked.length > 0 && (
@@ -78,43 +165,47 @@ export default function LiveSessionsNowBand({
           className="kb-now__lane kb-now__lane--blocked"
           data-testid="now-lane-blocked"
         >
-          <h3 className="kb-now__lane-head">
-            Needs you
-            <span className="kb-now__lane-count">{lanes.blocked.length}</span>
-          </h3>
-          <div className="kb-now__lane-caption" data-testid="now-lane-blocked-caption">
-            Agents waiting on a permission prompt or a question
-          </div>
-          <ol className="kb-now__rows">
-            {lanes.blocked.map((r) => (
-              <LiveRow
-                key={r.session_id}
-                row={r}
-                now={now}
-                kind="blocked"
-                terminalAdmitted={terminalAdmitted}
-              />
-            ))}
-          </ol>
+          {head("blocked", "Needs you", lanes.blocked.length)}
+          {body(
+            "blocked",
+            <>
+              <div className="kb-now__lane-caption" data-testid="now-lane-blocked-caption">
+                Agents waiting on a permission prompt or a question
+              </div>
+              <ol className="kb-now__rows">
+                {lanes.blocked.map((r) => (
+                  <LiveRow
+                    key={r.session_id}
+                    row={r}
+                    now={now}
+                    kind="blocked"
+                    terminalAdmitted={terminalAdmitted}
+                    phone={phone}
+                  />
+                ))}
+              </ol>
+            </>,
+          )}
         </section>
       )}
       {lanes.inProgress.length > 0 && (
         <section className="kb-now__lane kb-now__lane--progress" data-testid="now-lane-progress">
-          <h3 className="kb-now__lane-head">
-            In progress
-            <span className="kb-now__lane-count">{lanes.inProgress.length}</span>
-          </h3>
-          <ol className="kb-now__rows">
-            {lanes.inProgress.map((r) => (
-              <LiveRow
-                key={r.session_id}
-                row={r}
-                now={now}
-                kind="progress"
-                terminalAdmitted={terminalAdmitted}
-              />
-            ))}
-          </ol>
+          {head("progress", "In progress", lanes.inProgress.length)}
+          {body(
+            "progress",
+            <ol className="kb-now__rows">
+              {lanes.inProgress.map((r) => (
+                <LiveRow
+                  key={r.session_id}
+                  row={r}
+                  now={now}
+                  kind="progress"
+                  terminalAdmitted={terminalAdmitted}
+                  phone={phone}
+                />
+              ))}
+            </ol>,
+          )}
         </section>
       )}
       {lanes.waiting.length > 0 && (
@@ -123,24 +214,27 @@ export default function LiveSessionsNowBand({
           className="kb-now__lane kb-now__lane--waiting"
           data-testid="now-lane-waiting"
         >
-          <h3 className="kb-now__lane-head">
-            Waiting on you
-            <span className="kb-now__lane-count">{lanes.waiting.length}</span>
-          </h3>
-          <div className="kb-now__lane-caption" data-testid="now-lane-waiting-caption">
-            Across all projects, not just this list
-          </div>
-          <ol className="kb-now__rows">
-            {lanes.waiting.map((r) => (
-              <LiveRow
-                key={r.session_id}
-                row={r}
-                now={now}
-                kind="waiting"
-                terminalAdmitted={terminalAdmitted}
-              />
-            ))}
-          </ol>
+          {head("waiting", "Waiting on you", lanes.waiting.length)}
+          {body(
+            "waiting",
+            <>
+              <div className="kb-now__lane-caption" data-testid="now-lane-waiting-caption">
+                Across all projects, not just this list
+              </div>
+              <ol className="kb-now__rows">
+                {lanes.waiting.map((r) => (
+                  <LiveRow
+                    key={r.session_id}
+                    row={r}
+                    now={now}
+                    kind="waiting"
+                    terminalAdmitted={terminalAdmitted}
+                    phone={phone}
+                  />
+                ))}
+              </ol>
+            </>,
+          )}
         </section>
       )}
       {lanes.resuming.length > 0 && (
@@ -149,49 +243,55 @@ export default function LiveSessionsNowBand({
           className="kb-now__lane kb-now__lane--resuming"
           data-testid="now-lane-resuming"
         >
-          <h3 className="kb-now__lane-head">
-            Resuming on their own
-            <span className="kb-now__lane-count">{lanes.resuming.length}</span>
-          </h3>
-          <div className="kb-now__lane-caption" data-testid="now-lane-resuming-caption">
-            Background agents still running; the session wakes itself when they report back
-          </div>
-          <ol className="kb-now__rows">
-            {lanes.resuming.map((r) => (
-              <LiveRow
-                key={r.session_id}
-                row={r}
-                now={now}
-                kind="resuming"
-                terminalAdmitted={terminalAdmitted}
-              />
-            ))}
-          </ol>
+          {head("resuming", "Resuming on their own", lanes.resuming.length)}
+          {body(
+            "resuming",
+            <>
+              <div className="kb-now__lane-caption" data-testid="now-lane-resuming-caption">
+                Background agents still running; the session wakes itself when they report back
+              </div>
+              <ol className="kb-now__rows">
+                {lanes.resuming.map((r) => (
+                  <LiveRow
+                    key={r.session_id}
+                    row={r}
+                    now={now}
+                    kind="resuming"
+                    terminalAdmitted={terminalAdmitted}
+                    phone={phone}
+                  />
+                ))}
+              </ol>
+            </>,
+          )}
         </section>
       )}
       {lanes.finished.length > 0 && (
         <section className="kb-now__lane kb-now__lane--finished" data-testid="now-lane-finished">
-          <h3 className="kb-now__lane-head">
-            Finished
-            <span className="kb-now__lane-count">{lanes.finished.length}</span>
-          </h3>
-          {lanes.finishedTotal > FINISHED_LANE_CAP && (
-            <div className="kb-now__lane-caption">
-              showing {lanes.finished.length} most recent of {lanes.finishedTotal} — the day-buckets
-              below list the rest
-            </div>
+          {head("finished", "Finished", lanes.finished.length)}
+          {body(
+            "finished",
+            <>
+              {lanes.finishedTotal > FINISHED_LANE_CAP && (
+                <div className="kb-now__lane-caption">
+                  showing {lanes.finished.length} most recent of {lanes.finishedTotal} — the day-buckets
+                  below list the rest
+                </div>
+              )}
+              <ol className="kb-now__rows">
+                {lanes.finished.map((r) => (
+                  <LiveRow
+                    key={r.session_id}
+                    row={r}
+                    now={now}
+                    kind="finished"
+                    terminalAdmitted={terminalAdmitted}
+                    phone={phone}
+                  />
+                ))}
+              </ol>
+            </>,
           )}
-          <ol className="kb-now__rows">
-            {lanes.finished.map((r) => (
-              <LiveRow
-                key={r.session_id}
-                row={r}
-                now={now}
-                kind="finished"
-                terminalAdmitted={terminalAdmitted}
-              />
-            ))}
-          </ol>
         </section>
       )}
     </div>
@@ -203,11 +303,13 @@ function LiveRow({
   now,
   kind,
   terminalAdmitted,
+  phone,
 }: {
   row: LiveStatusRow;
   now: number;
-  kind: "blocked" | "progress" | "waiting" | "resuming" | "finished";
+  kind: LaneKind;
   terminalAdmitted: boolean;
+  phone: boolean;
 }) {
   const location = useLocation();
   const pageTo = `/sessions/${encodeURIComponent(row.session_id)}`;
@@ -294,7 +396,7 @@ function LiveRow({
               {background}
             </span>
           )}
-          {row.term && terminalAdmitted && (
+          {row.term && terminalAdmitted && !phone && (
             <Link
               to={`${pageTo}#sec-terminal`}
               state={{ from }}
@@ -330,7 +432,23 @@ function LiveRow({
           </span>
         )}
       </span>
-      <CopyResumeButton resume={row.resume} />
+      {phone ? (
+        <span className="kb-now__row-actions">
+          {row.term && terminalAdmitted && (
+            <IconLink
+              to={`${pageTo}#sec-terminal`}
+              state={{ from }}
+              className="kb-now__row-cell kb-now__row-term"
+              label="Open terminal"
+              icon={<Icon.TerminalHub aria-hidden="true" />}
+              testId="now-row-open-terminal"
+            />
+          )}
+          <CopyResumeIcon resume={row.resume} />
+        </span>
+      ) : (
+        <CopyResumeButton resume={row.resume} />
+      )}
     </li>
   );
 }
@@ -363,5 +481,31 @@ function CopyResumeButton({ resume }: { resume: string }) {
       {copied ? <Icon.Check aria-hidden /> : <Icon.Copy aria-hidden />}
       {copied ? "copied" : "resume"}
     </button>
+  );
+}
+
+/// PH2-SES-A - the phone's copy action: an icon cell (44 px) with a stable name and a long-press label. The
+/// confirmation is the glyph flipping to a check, as in the desktop button; the copied string is the row's own
+/// precomputed `resume`, exactly as there.
+function CopyResumeIcon({ resume }: { resume: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void navigator.clipboard?.writeText(resume).then(
+      () => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      },
+      () => {},
+    );
+  };
+  return (
+    <IconBtn
+      label={copied ? "copied" : "copy resume command"}
+      titleText={resume}
+      icon={copied ? <Icon.Check aria-hidden="true" /> : <Icon.Copy aria-hidden="true" />}
+      className="kb-now__row-cell kb-now__row-resume"
+      testId="now-row-resume-copy"
+      onClick={copy}
+    />
   );
 }

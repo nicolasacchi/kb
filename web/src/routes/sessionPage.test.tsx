@@ -4,7 +4,7 @@
 // lane does not exist yet, so the terminal slot is only exercised by its
 // invariant test). Each behaviour must fail without the change it pins.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import SessionPage, { ChildrenSection } from "./sessionPage";
@@ -1047,5 +1047,80 @@ describe("SessionPage resume in a kb terminal", () => {
     await screen.findByTestId("session-sec-resume");
     await detailSettled(f);
     expect(screen.queryByTestId("continue-in-terminal")).toBeNull();
+  });
+});
+
+// PH2-SES-A - the phone page: ONE title bar, lineage + replay + transcript behind More, Outcome open by default.
+describe("SessionPage - phone", () => {
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", (q: string) => ({
+      matches: true,
+      media: q,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+    }));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const lineageCard = () => {
+    const base = fullCard();
+    return fullCard({
+      summary: {
+        ...(base.summary as Record<string, unknown>),
+        root_session_id: "root-0001",
+        continued_from: { session_id: "prev-0001", harness: "omp" },
+        continued_in: [{ session_id: "next-0001", harness: "claude" }],
+      },
+    });
+  };
+
+  it("draws one title bar [back][title][mark][copy][More] and no desktop back paragraph", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    const { container } = renderPage();
+    const bar = await screen.findByTestId("session-titlebar");
+    expect(bar.querySelectorAll("h1").length).toBe(1);
+    expect(container.querySelectorAll("h1").length).toBe(1);
+    const back = screen.getByTestId("session-back");
+    expect(bar.contains(back)).toBe(true);
+    expect(back.getAttribute("aria-label")).toBe("back");
+    expect(bar.querySelector('[role="img"]')).not.toBeNull();
+    expect(screen.getByTestId("session-copy-resume").getAttribute("aria-label")).toBe("copy resume command");
+    expect(screen.getByTestId("session-more").getAttribute("aria-label")).toBe("More");
+    expect(container.querySelector(".kb-sp__back")).toBeNull();
+  });
+
+  it("Outcome is open by default; Files and the other sections stay closed; the Transcript section is gone", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    renderPage();
+    const outcome = (await screen.findByTestId("session-sec-outcome")) as HTMLDetailsElement;
+    expect(outcome.open).toBe(true);
+    expect((screen.getByTestId("session-sec-files") as HTMLDetailsElement).open).toBe(false);
+    expect((screen.getByTestId("session-sec-resume") as HTMLDetailsElement).open).toBe(false);
+    expect(screen.queryByTestId("session-sec-transcript")).toBeNull();
+  });
+
+  it("More lists the lineage, replay and transcript links", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: lineageCard() }));
+    renderPage();
+    fireEvent.click(await screen.findByTestId("session-more"));
+    const tree = await screen.findByTestId("session-tree-link");
+    expect(tree.getAttribute("href")).toBe("/sessions/root-0001");
+    expect(screen.getByTestId("session-continued-from").getAttribute("href")).toBe("/sessions/prev-0001");
+    expect(screen.getByTestId("session-continued-in").getAttribute("href")).toBe("/sessions/next-0001");
+    expect(screen.getByTestId("session-transcript-replay").getAttribute("href")).toContain(`/replay/demo/${SID}`);
+    await waitFor(() => expect(screen.getByTestId("session-transcript-reader")).toBeTruthy());
+  });
+});
+
+describe("SessionPage - desktop is unchanged", () => {
+  it("keeps the back paragraph, the Transcript section and an open Outcome", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    const { container } = renderPage();
+    await screen.findByTestId("session-sec-transcript");
+    expect(container.querySelector(".kb-sp__back")).not.toBeNull();
+    expect(screen.queryByTestId("session-titlebar")).toBeNull();
+    expect((screen.getByTestId("session-sec-outcome") as HTMLDetailsElement).open).toBe(true);
   });
 });

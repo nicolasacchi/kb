@@ -265,12 +265,48 @@ function SubjectChip({
   caretSubject,
   pinned,
   onTogglePin,
+  compact = false,
 }: {
   subject: RailSubject | null;
   caretSubject: RailSubject | null;
   pinned: boolean;
   onTogglePin?: () => void;
+  /// PH2CREADA — the phone sheet's one-row chip (kind icon, name, pin). False
+  /// (default) on desktop, whose markup is unchanged.
+  compact?: boolean;
 }) {
+  if (compact && subject) {
+    const KindIcon = subject.kind === "symbol" ? Icon.Entity : subject.kind === "line" ? Icon.Code : Icon.File;
+    const name = pinned ? pinnedHeaderText(subject, caretSubject) : subjectLabel(subject);
+    return (
+      <div
+        className="kbc-inspector__subject kbc-inspector__subject--phone"
+        data-kbc-rail-subject={subject.kind}
+        title={subject.caption ?? undefined}
+      >
+        <span className="kbc-inspector__subject-kind" data-kbc-rail-seg={subject.kind} title={subject.kind}>
+          <KindIcon aria-hidden />
+        </span>
+        <span className="kbc-inspector__subject-name" data-kbc-rail-subject-name>
+          {name}
+        </span>
+        {onTogglePin && (
+          <button
+            type="button"
+            className={"kbc-inspector__pin" + (pinned ? " is-on" : "")}
+            aria-pressed={pinned}
+            title={pinned ? "unpin — follow the caret again" : "pin the rail to this subject"}
+            aria-label={pinned ? "unpin the rail" : "pin the rail"}
+            data-cmd="rail.pin"
+            data-kbc-rail-pin={pinned ? "1" : "0"}
+            onClick={onTogglePin}
+          >
+            <Icon.Pin />
+          </button>
+        )}
+      </div>
+    );
+  }
   if (!subject) {
     return (
       <div className="kbc-inspector__subject" data-kbc-rail-subject="none">
@@ -495,7 +531,7 @@ const InspectorRail = forwardRef<InspectorRailHandle, InspectorRailProps>(functi
           {/* Grab pill — reads as a native bottom sheet; centred at the top
               via CSS. Decorative (dismiss is the ✕ / scrim / Esc). */}
           <span className="kbc-inspector__grab" aria-hidden />
-          <span className="kbc-inspector__sheet-lab">reader tools</span>
+          {!asSheet && <span className="kbc-inspector__sheet-lab">reader tools</span>}
           <button
             type="button"
             className="kbc-inspector__sheet-x"
@@ -540,6 +576,7 @@ const InspectorRail = forwardRef<InspectorRailHandle, InspectorRailProps>(functi
         caretSubject={caretSubject}
         pinned={pinned}
         onTogglePin={onTogglePin}
+        compact={asSheet}
       />
       {citedBy}
       {frameworkCard}

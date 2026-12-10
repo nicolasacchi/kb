@@ -25,4 +25,17 @@ describe("PageHeader", () => {
     expect(bare).not.toContain("kbc-page-head__lede");
     expect(bare.match(/<h1\b/g)).toHaveLength(1);
   });
+
+  // DK-CODE-A - `size="title"` is an opt-in modifier; the default markup is
+  // exactly what it was, and the element stays a div with one h1.
+  it("size=title adds only the modifier class; the default is byte-identical", () => {
+    const base = renderToString(createElement(PageHeader, { title: "T", lede: "l", className: "x" }));
+    const hero = renderToString(createElement(PageHeader, { title: "T", lede: "l", className: "x", size: "hero" }));
+    expect(hero).toBe(base);
+    const title = renderToString(createElement(PageHeader, { title: "T", lede: "l", className: "x", size: "title" }));
+    expect(title).toContain('class="kbc-page-head kbc-page-head--title x"');
+    expect(title.replace(" kbc-page-head--title", "")).toBe(base);
+    expect(title).not.toContain("<header");
+    expect(title.match(/<h1\b/g)).toHaveLength(1);
+  });
 });

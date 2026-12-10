@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { useIsMobile } from "../../hooks/useIsMobile";
 import type { ListEntry } from "../../api/client";
 import { useListDetail } from "../../hooks/useLists";
 import { entryTrailHref, nextReadToggle } from "../../lib/listTrail";
@@ -41,6 +42,10 @@ export default function QueueBar({
   entryId: string | null;
 }) {
   const navigate = useNavigate();
+  // PH2-BAR - phone: one 44 px row. The words give way to glyphs (each button
+  // keeps its title and gains an aria-label); the n/p key listener below is
+  // unchanged and stays mounted.
+  const isMobile = useIsMobile();
   const [, setSearchParams] = useSearchParams();
   const { list, entries, loading, setReadOverride } = useListDetail(
     kb,
@@ -95,6 +100,73 @@ export default function QueueBar({
   }, [prev?.id, next?.id, kb, listId]);
 
   if (loading || !list) return null;
+
+  if (isMobile) {
+    return (
+      <div className="kb-queuebar kb-queuebar--phone" data-testid="queue-bar">
+        <Link
+          className="kb-queuebar__list"
+          to={`/lists/${encodeURIComponent(kb)}/${encodeURIComponent(listId)}`}
+        >
+          ≡ {list.title}
+        </Link>
+        {current ? (
+          <>
+            <span className="kb-queuebar__pos">
+              {idx + 1}/{entries.length}
+            </span>
+            <button
+              type="button"
+              className={`kb-queuebar__mark is-${current.read_state} ${current.read_override ? "is-override" : ""}`}
+              onClick={() =>
+                void setReadOverride(current.id, nextReadToggle(current))
+              }
+              title={current.read_state === "read" ? "mark unread" : "mark read"}
+              aria-label={
+                current.read_state === "read" ? "mark unread" : "mark read"
+              }
+            >
+              {READ_DOT[current.read_state] ?? "○"}
+            </button>
+          </>
+        ) : (
+          <span className="kb-queuebar__pos kb-queuebar__gone">
+            entry removed
+          </span>
+        )}
+        <button
+          type="button"
+          className="kb-queuebar__nav"
+          onClick={() => go(prev)}
+          disabled={!prev}
+          title="previous entry (p)"
+          aria-label="previous entry"
+        >
+          <Icon.ArrowLeft aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="kb-queuebar__nav"
+          onClick={() => go(next)}
+          disabled={!next}
+          title="next entry (n)"
+          aria-label="next entry"
+          data-testid="queue-next"
+        >
+          <Icon.Arrow aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="kb-queuebar__exit"
+          onClick={exitTrail}
+          title="leave the reading trail"
+          aria-label="exit trail"
+        >
+          <Icon.X />
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="kb-queuebar" data-testid="queue-bar">

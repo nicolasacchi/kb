@@ -358,70 +358,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kb-search-mini .kbd {
-  margin-left: auto;
-  padding: 1px 7px;
-  border: 1px solid var(--rule);
-  border-radius: 5px;
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  font-family: var(--font-mono);
-  background: transparent;
-}
+/* OL-L2 - the doors (strip, link, active mark, badge, sr text) are `@kb/ui/DoorStrip`'s own sheet
+ * (ui/doorstrip.css); a second copy here beat its tablet padding on load order (DKSHELLA). */
 
-/* OL-L2 — the five doors in the Spine's switcher slot: icon + label, the
- * active door marked by an inset underline so the bar's height never shifts. */
-.kb-doors {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
-  align-self: stretch;
-}
-.kb-door {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  color: var(--ink-mute);
-  text-decoration: none;
-  font-size: var(--fs-sm);
-  white-space: nowrap;
-  border-radius: var(--radius-md);
-}
-.kb-door:hover {
-  color: var(--ink);
-}
-.kb-door.is-active,
-.kb-door[aria-current="page"] {
-  color: var(--ink);
-  box-shadow: inset 0 -2px 0 var(--accent);
-}
-.kb-door:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-}
-
-/* FUSPINE - at tablet widths the doors collapse to their icons (the label
- * stays in the accessibility tree and as the link's title), the search
- * launcher drops its key hint and ellipsizes, and the identity chip is
- * narrower, so the 44px bar fits the window with the Now chip showing. */
+/* FUSPINE - at tablet widths the search launcher ellipsizes and the identity chip is narrower, so the 44px
+ * bar fits the window with the Now chip showing. (DKSHELLA: the door-label collapse lives in ui/doorstrip.css,
+ * the blocked chip's word clips in ui/iconbtn.css, and the key hint is a Keycap hidden below 1280px by desk/shell.css (the
+ * one retained fit rule), so the former per-width hacks that existed only to make the bar fit are gone.) */
 @media (min-width: 861px) and (max-width: 1200px) {
-  /* HUBDOOR - six doors (Terminals, when admitted) must still fit at 861px:
-   * tighter side padding recovers the width the sixth icon takes. */
-  .kb-door {
-    padding: 0 var(--pad-1);
-  }
-  .kb-door__label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-  .kb-search-mini .kbd {
-    display: none;
-  }
   .kb-search-mini__placeholder {
     min-width: 0;
     overflow: hidden;
@@ -430,48 +374,6 @@
   }
   .kb-identity {
     max-width: 6em;
-  }
-}
-/* The blocked chip's long text ("N blocked · M waiting") collapses to its
- * icon below 1000px; the danger colour, the title and the aria-label keep it
- * distinct and named. */
-@media (min-width: 861px) and (max-width: 1000px) {
-  .kb-waiting__text {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-}
-
-/* 1201-1280px with a BLOCKED chip showing: the bar's rigid clusters plus the
- * chip's text are wider than the window, which widened the whole app grid and
- * clipped the page at the right. Only while that chip is present, its text
- * collapses to the icon (title and aria-label keep it named) and the doors
- * take the tablet padding. Without the chip nothing here applies. */
-@media (min-width: 1201px) and (max-width: 1280px) {
-  .kb-waiting--blocked .kb-waiting__text {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-  .kb-spine:has(.kb-waiting--blocked) .kb-door {
-    padding: 0 var(--pad-1);
-  }
-  /* TOUCHUP1: at 1201px that still left the bar ~12px wider than the window (six doors +
-   * the blocked chip + the search floor), so the page scrolled sideways. The search launcher
-   * drops its key hint (as it already does at <=1200px) and its slot floor is lowered, the
-   * same way the tablet band gives the search slot up first. */
-  .kb-spine:has(.kb-waiting--blocked) .kb-search-mini .kbd {
-    display: none;
-  }
-  .kb-spine:has(.kb-waiting--blocked) .kb-spine__search {
-    min-width: 4rem;
   }
 }
 
@@ -3557,7 +3459,7 @@ a.kb-idschip:hover {
   top: calc(var(--topbar-h) + var(--ribbon-h) + 24px);
   right: 14px;
   width: 168px;
-  max-height: calc(100vh - var(--topbar-h) - var(--ribbon-h) - 56px);
+  max-height: calc(100vh - var(--topbar-h) - var(--notices-h) - var(--ribbon-h) - 56px);
   overflow-y: auto;
   z-index: 4;
   font-family: var(--font-mono);
@@ -6027,10 +5929,19 @@ a.proposal-row__chip:hover {
   background: none;
   color: inherit;
   cursor: pointer;
-  opacity: 0.6;
+  color: var(--ink-mute);
 }
 .kb-toast__x:hover {
-  opacity: 1;
+  color: var(--ink);
+}
+.kb-toast__icon {
+  flex: none;
+}
+.kb-toast--ok .kb-toast__icon {
+  color: var(--ok);
+}
+.kb-toast--err .kb-toast__icon {
+  color: var(--err);
 }
 .kb-toast--ok {
   border-color: color-mix(in oklab, var(--ok) 50%, var(--rule));
@@ -6052,7 +5963,8 @@ a.proposal-row__chip:hover {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .kb-toast {
+  .kb-toast,
+  .kb-toasts {
     animation: none;
   }
 }

@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { FolderNode } from "../api/client";
+import { Icon } from "@kb/ui/icons";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 // FolderTree — recursive expandable list used by LeftRail's folder
 // filter section (v0.8 G1). Each node renders a row with chevron +
@@ -19,6 +21,8 @@ type Props = {
 };
 
 export default function FolderTree({ nodes, active, onSelect }: Props) {
+  // PHUI2 LIB: on a phone the chevrons are icons (one hook for the whole tree, not one per row).
+  const phone = useIsMobile();
   if (nodes.length === 0) {
     return (
       <div className="rail-empty" role="status">
@@ -29,7 +33,7 @@ export default function FolderTree({ nodes, active, onSelect }: Props) {
   return (
     <ul className="rail-folders">
       {nodes.map((n) => (
-        <FolderRow key={n.path} node={n} depth={0} active={active} onSelect={onSelect} />
+        <FolderRow key={n.path} node={n} depth={0} active={active} onSelect={onSelect} phone={phone} />
       ))}
     </ul>
   );
@@ -40,9 +44,10 @@ type RowProps = {
   depth: number;
   active: string | null;
   onSelect: (path: string | null) => void;
+  phone: boolean;
 };
 
-function FolderRow({ node, depth, active, onSelect }: RowProps) {
+function FolderRow({ node, depth, active, onSelect, phone }: RowProps) {
   // Default-expanded for the active branch so a deep-linked filter
   // shows its container open; otherwise collapsed for browsability.
   const isActive = active === node.path;
@@ -83,7 +88,7 @@ function FolderRow({ node, depth, active, onSelect }: RowProps) {
               setOpen((v) => !v);
             }}
           >
-            {open ? "▾" : "▸"}
+            {chevron(open, phone)}
           </button>
         ) : (
           <span className="rail-folder-chev rail-folder-chev--leaf" aria-hidden>
@@ -109,12 +114,19 @@ function FolderRow({ node, depth, active, onSelect }: RowProps) {
               depth={depth + 1}
               active={active}
               onSelect={onSelect}
+              phone={phone}
             />
           ))}
         </ul>
       )}
     </li>
   );
+}
+
+// Desktop keeps its unicode glyphs byte for byte; a phone draws the shared icons.
+function chevron(open: boolean, phone: boolean): ReactNode {
+  if (!phone) return open ? "▾" : "▸";
+  return open ? <Icon.ChevDown aria-hidden="true" /> : <Icon.Chevron aria-hidden="true" />;
 }
 
 function labelOf(path: string): string {

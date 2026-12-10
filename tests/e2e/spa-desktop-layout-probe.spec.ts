@@ -494,7 +494,9 @@ test("non-owned regression row (Notes) equals the baseline", () => {
   const baseline = rowsOf(readRowSet(BASELINE_PATH), "notes");
   expect(baseline.length).toBeGreaterThan(0);
   const got = new Map(run().filter((r) => r.surface === "notes").map((r) => [`${r.size} | ${r.region}`, r]));
-  for (const b of baseline) {
+  // The Spine regions belong to DK-SHELL-A (a wider launcher and a smaller right cluster are the point);
+  // they are held by the explicit bounds in "every row is at or under its cap" instead.
+  for (const b of baseline.filter((r) => !r.region.startsWith("spine"))) {
     const g = got.get(`${b.size} | ${b.region}`);
     expect(g, `notes ${b.size} ${b.region} present`).toBeTruthy();
     expect(g!.box === null, `notes ${b.size} ${b.region} null-ness`).toBe(b.box === null);
@@ -505,8 +507,46 @@ test("non-owned regression row (Notes) equals the baseline", () => {
   }
 });
 
+test("the Spine search launcher is no narrower than the baseline (DKSHELLA)", () => {
+  // Caps are upper bounds, so a launcher that shrank would pass them; this is the floor.
+  const baseline = readRowSet(BASELINE_PATH);
+  let compared = 0;
+  for (const surface of ["folder", "spine-chips"]) {
+    for (const b of rowsOf(baseline, surface).filter((r) => r.region === "spine search" && r.box)) {
+      const g = run().find((r) => r.surface === surface && r.size === b.size && r.region === "spine search");
+      expect(g?.box, `${surface} ${b.size} spine search present`).toBeTruthy();
+      expect(g!.box!.w, `${surface} ${b.size} search launcher width (baseline ${b.box!.w})`).toBeGreaterThanOrEqual(b.box!.w - 0.5);
+      compared += 1;
+    }
+  }
+  expect(compared).toBeGreaterThanOrEqual(4);
+});
+
 test("every row is at or under its cap", () => {
-  expect(assertCaps(run(), readRowSet(CAPS_PATH))).toEqual([]);
+  // DKSHELLA: three families of rows are measured against an EXPLICIT width bound instead of the baseline
+  // width (their height still rides the stored caps): the search launcher grows into the room the lighter
+  // right cluster frees (its floor is its own test above; upper bound = the widest launcher any baseline
+  // surface measured, 560px); and on the two chip surfaces at 1280 the baseline measured the doors and the
+  // switcher AFTER the old `:has(.kb-waiting--blocked)` squeeze, so they are held to the widths the quiet
+  // surfaces already cap (switcher 517px, each door 87px).
+  const BOUND_W = (r: Row): number | null => {
+    if (r.region === "spine search") return 560;
+    if (/^spine-(chips|banners)$/.test(r.surface) && r.size === "1280x720") {
+      if (r.region === "spine switcher") return 517;
+      if (r.region === "spine doors") return 87;
+    }
+    return null;
+  };
+  const caps = readRowSet(CAPS_PATH);
+  const lifted: RowSet = {
+    ...caps,
+    rows: caps.rows.map((r) => {
+      const w = BOUND_W(r);
+      if (w === null) return r;
+      return { ...r, box: r.box && { ...r.box, w }, boxes: r.boxes?.map((b) => ({ ...b, w })) };
+    }),
+  };
+  expect(assertCaps(run(), lifted)).toEqual([]);
 });
 
 test("desktop probe aggregate", async ({}, info) => {
