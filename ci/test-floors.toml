@@ -11,7 +11,7 @@
 # raising it is a one-line PR.
 #
 [e2e]
-executed = 1056 # kbt2 DKU0P: witness 1061 executed, floor 5 under (was 1020 at PH2-0B)
+executed = 1097 # kbt2 PH2LIB: witness 1102 executed, floor 5 under (was 1056)
 
 [code-e2e]
 executed = 387 # kbt2 DKU0P: witness 392 executed, floor 5 under (was 360 at PH2-0B)
@@ -20,7 +20,7 @@ executed = 387 # kbt2 DKU0P: witness 392 executed, floor 5 under (was 360 at PH2
 executed = 6254 # kbt2 FLOORS5: witness 6260 executed, floor 6 under (was 6241)
 
 [web-vitest]
-executed = 5949 # kbt2 RELNOTES058: witness 5955 executed, floor 6 under (was 5587)
+executed = 6221 # kbt2 PH2LIB: witness 6227 executed, floor 6 under (was 5949)
 
 [web-code-vitest]
 executed = 3629 # kbt2 RELNOTES058: witness 3635 executed, floor 6 under (was 3575)
