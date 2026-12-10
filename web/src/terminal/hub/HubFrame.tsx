@@ -5,6 +5,7 @@
 // (and its scroll position) while the shell remounts.
 
 import { useCallback, useId, useState, type ReactElement, type ReactNode } from "react";
+import { Icon } from "@kb/ui/icons";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { HubSwitcher } from "./HubSwitcher";
 import { SWITCH_OPEN_KEY } from "./switchModel";
@@ -15,7 +16,7 @@ import "../../styles/hubSwitcher.css";
 /**
  * The column opens by default only on a wide window: beside the shell's own
  * rail it would otherwise crowd the header and crop wide grids. A stored
- * choice ("1" open, "0" closed) always wins.
+ * choice ("1" open, "0" closed) always wins. Closed, it is an icon handle.
  */
 export const SWITCH_AUTO_OPEN_MIN_WIDTH = 1600;
 
@@ -75,9 +76,11 @@ export function HubFrame({ termId, children }: { termId: string | null; children
             data-testid="hub-switch-toggle"
             aria-expanded={open}
             aria-controls={panelId}
+            aria-label={open ? "Hide terminals" : "Terminals"}
+            title={open ? "Hide terminals" : "Terminals"}
             onClick={toggle}
           >
-            {open ? "Hide terminals" : "Terminals"}
+            <Icon.TerminalHub aria-hidden="true" />
           </button>
           <div id={panelId} className="kb-hubframe__panel" hidden={!open}>
             {open ? <HubSwitcher currentId={termId} /> : null}

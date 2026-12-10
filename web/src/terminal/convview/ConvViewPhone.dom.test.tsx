@@ -345,21 +345,30 @@ describe("the phone footer", () => {
 });
 
 describe("the desktop view is as it was", () => {
-  it("keeps the labelled text toolbar, the private raw icon, the tail row with its hint and the whole footer sentence", async () => {
+  it("DK-TERM-B: draws icon chips with count badges, the private raw icon, the tail row with its hint and the whole footer sentence", async () => {
     h.rows = [workingRow];
     const r = mount({ phone: false });
-    await waitFor(() => expect(r.getByTestId("convview-kind-tools").textContent).toContain("130"));
+    await waitFor(() => expect(r.getByTestId("convview-kind-tools").querySelector(".kb-convview__count")?.getAttribute("data-count")).toBe("99+"));
     const view = r.getByTestId("convview");
     expect(view.hasAttribute("data-phone")).toBe(false);
-    // Text chips, no aria-label of their own, Back to live as text and last.
-    expect(r.getByTestId("convview-kind-mine").textContent).toBe("Mine 6");
-    expect(r.getByTestId("convview-kind-mine").hasAttribute("aria-label")).toBe(false);
+    // Icon chips: the kind word stays in the DOM (visually hidden), the badge is aria-hidden and adds no
+    // text, the name carries the count and state; Back to live stays text and last.
+    const mine = r.getByTestId("convview-kind-mine");
+    expect(mine.textContent).toBe("Mine");
+    expect(mine.querySelector("svg")).not.toBeNull();
+    expect(mine.querySelector(".kb-convview__sr")?.textContent).toBe("Mine");
+    expect(mine.querySelector(".kb-convview__count")?.getAttribute("aria-hidden")).toBe("true");
+    expect(mine.querySelector(".kb-convview__count")?.getAttribute("data-count")).toBe("6");
+    expect(mine.getAttribute("aria-label")).toMatch(/^Mine, 6, (shown|folded)$/);
+    expect(mine.getAttribute("title")).toMatch(/^Mine: (open|folded)\. Click to (fold|open) them all\.$/);
     expect(r.getByTestId("convview-back").textContent).toBe("Back to live");
     expect(r.getByTestId("convview-bar").lastElementChild).toBe(r.getByTestId("convview-back"));
-    // The private raw glyph and its visible label, not a shared icon.
+    // The private raw glyph, icon only: its words stay in the DOM, visually hidden.
     const raw = r.getByTestId("convview-raw-scrollback");
     expect(raw.querySelector("svg.kb-convview__ico")).not.toBeNull();
     expect(raw.querySelector(".kb-convview__lbl")?.textContent).toBe("Raw scrollback");
+    expect(raw.querySelector(".kb-convview__lbl")?.classList.contains("kb-convview__sr")).toBe(true);
+    expect(raw.getAttribute("aria-label")).toBe("Raw scrollback");
     // Find stays the bare field (the narrow-width CSS draws its magnifier mask), never a button.
     expect(r.getByTestId("convview-find-input")).not.toBeNull();
     expect(r.queryByTestId("convview-find-open")).toBeNull();
@@ -375,7 +384,7 @@ describe("the desktop view is as it was", () => {
     cleanup();
     h.rows = [];
     const idle = mount({ phone: false });
-    await waitFor(() => expect(idle.getByTestId("convview-kind-tools").textContent).toContain("130"));
+    await waitFor(() => expect(idle.getByTestId("convview-kind-tools").querySelector(".kb-convview__count")?.getAttribute("data-count")).toBe("99+"));
     expect(idle.getByTestId("convview-footer").querySelector(".kb-convview__hintcap")?.textContent).toContain("Live capture may be off");
     expect(idle.getByTestId("convview-hint").textContent).toBe("keep scrolling to return to live");
     expect(idle.queryByTestId("convview-footer-info")).toBeNull();

@@ -57,6 +57,34 @@ describe("HubFrame", () => {
     expect(document.getElementById(t.getAttribute("aria-controls") ?? "")).toBeTruthy();
   });
 
+  it("the handle is an icon button in every state: no text, no vertical-text class, a name that follows the state", () => {
+    const { unmount } = render(frame("t1", <Child tag="x" />));
+    let t = screen.getByTestId("hub-switch-toggle");
+    expect(t.textContent).toBe("");
+    expect(t.querySelector("svg")).not.toBeNull();
+    expect(t.className).toBe("kb-hubframe__toggle");
+    expect(t.getAttribute("aria-label")).toBe("Hide terminals");
+    expect(t.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(t);
+    t = screen.getByTestId("hub-switch-toggle");
+    expect(t.getAttribute("aria-label")).toBe("Terminals");
+    expect(t.getAttribute("aria-expanded")).toBe("false");
+    expect(t.textContent).toBe("");
+    unmount();
+  });
+
+  it("a stored 0 at 1920 stays closed and a stored 1 below 1600 opens", () => {
+    setWidth(1920);
+    window.localStorage.setItem(SWITCH_OPEN_KEY, "0");
+    const a = render(frame("t1", <Child tag="x" />));
+    expect(screen.queryByTestId("hub-switcher")).toBeNull();
+    a.unmount();
+    setWidth(1280);
+    window.localStorage.setItem(SWITCH_OPEN_KEY, "1");
+    render(frame("t1", <Child tag="x" />));
+    expect(screen.getByTestId("hub-switcher")).toBeTruthy();
+  });
+
   it("the toggle collapses the column and persists to kb-term-switch-open", () => {
     const { unmount } = render(frame("t1", <Child tag="x" />));
     fireEvent.click(screen.getByTestId("hub-switch-toggle"));
