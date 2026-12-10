@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FEATURE_BRANCH, TEXT_NEEDLE } from "./fixture-repo";
 import { BASE, REPO_NAME } from "./helpers";
-import { LONG_PATH, MOCK_SID, SESSION_DIFF_PATH, mockSessionDiff } from "./phone2-find-mocks";
+import { LONG_PATH, LONG_PATH_NOBREAK, MOCK_SID, SESSION_DIFF_PATH, mockSessionDiff } from "./phone2-find-mocks";
 import {
   cwLive,
   cwMade,
@@ -58,6 +58,21 @@ for (const size of [
       await page.goto(`${BASE}/search?q=fixture`);
       const row = page.locator(".kbc-searchpage__head--phone");
       await expect(row).toBeVisible({ timeout: 15_000 });
+      // Chrome above the first result stays within the enforced cap of phone2-caps.json (c-search-first-row-top).
+      const resultRow = page.locator(".kbc-search__row").first();
+      await expect(resultRow).toBeVisible();
+      const firstY = (await resultRow.boundingBox())!.y;
+      expect(firstY, "first result row y").toBeLessThanOrEqual(224);
+      // The active-row accent is a keyboard cursor: not painted under a coarse pointer.
+      const shadow = await resultRow.evaluate((el) => {
+        el.classList.add("is-active");
+        const cs = getComputedStyle(el);
+        const r = { shadow: cs.boxShadow, bg: cs.backgroundColor };
+        el.classList.remove("is-active");
+        return r;
+      });
+      expect(shadow.shadow).toBe("none");
+      expect(shadow.bg).toBe("rgba(0, 0, 0, 0)");
       await expectTapHeight(page, ".kbc-searchpage__input");
       await expectTapHeight(page, "[data-kbc-search-filter]");
       await expectTapHeight(page, "[data-kbc-search-more]");
@@ -173,6 +188,7 @@ for (const size of [
 
     test("Session diff: a 120-char path neither overflows nor shrinks a target", async ({ page }) => {
       expect(LONG_PATH.length).toBeGreaterThanOrEqual(120);
+      expect(LONG_PATH_NOBREAK.length).toBeGreaterThanOrEqual(120);
       await mockSessionDiff(page);
       await page.goto(`${BASE}${SESSION_DIFF_PATH}`);
       await expect(page.locator(".kbc-sessiondiff__files li").first()).toBeVisible({ timeout: 15_000 });
@@ -256,5 +272,8 @@ test.describe("Omnibox on a phone", () => {
     expect(rows).toBeGreaterThanOrEqual(2);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: "search" })).toBeHidden();
+    // Closed once: the overlay is gone and a reopen shows exactly one dialog, not a stacked leftover.
+    await open(page, false);
+    await expect(page.getByRole("dialog", { name: "search" })).toHaveCount(1);
   });
 });

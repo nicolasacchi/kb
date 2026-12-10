@@ -657,7 +657,7 @@ export default function Search() {
         items={[
           countLine && <span data-kbc-role="result-count">{countLine}</span>,
           isMobile && !!repo && <span className="kbc-searchpage__scope">scoped to {repo}</span>,
-          !isMobile && response?.stale && (
+          response?.stale && (
             <span
               className="kbc-searchpage__generation"
               title="The daemon's index generation this answer was computed from. It rises each time the index changes; two answers with the same number saw the same files."

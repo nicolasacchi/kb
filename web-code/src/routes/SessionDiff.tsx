@@ -117,7 +117,7 @@ export default function SessionDiff() {
                         {(c.files ?? []).map((f) => (
                           <li key={f.path}>
                             {c.repo ? (
-                              <Link to={readerUrl(c.repo, f.path)} title={f.path}>
+                              <Link to={readerUrl(c.repo, f.path)} title={isMobile ? f.path : undefined}>
                                 {isMobile ? <bdi dir="ltr">{f.path}</bdi> : f.path}
                               </Link>
                             ) : (
@@ -140,7 +140,15 @@ export default function SessionDiff() {
               <div className="kbc-sessiondiff__uncommitted-label">Uncommitted</div>
               <ul className="kbc-sessiondiff__files">
                 {seg.files.map((f) => (
-                  <li key={f}>{f}</li>
+                  <li key={f}>
+                    {isMobile ? (
+                      <span className="kbc-sessiondiff__uncommitted-path">
+                        <bdi dir="ltr">{f}</bdi>
+                      </span>
+                    ) : (
+                      f
+                    )}
+                  </li>
                 ))}
               </ul>
             </div>

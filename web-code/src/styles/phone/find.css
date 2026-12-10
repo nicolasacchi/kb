@@ -178,11 +178,13 @@
     margin-top: 0;
   }
   /* Touch has no hover or cursor, so the active-row accent (a keyboard cursor) is not painted. */
-  :root:root .kbc-search__row.is-active,
-  :root:root .kbc-search__header.is-active {
-    box-shadow: none;
-    background: transparent;
-    color: inherit;
+  @media (pointer: coarse) {
+    :root:root .kbc-search__row.is-active,
+    :root:root .kbc-search__header.is-active {
+      box-shadow: none;
+      background: transparent;
+      color: inherit;
+    }
   }
   /* Inside the Filter sheet. */
   :root:root .kbc-searchpage__refine {
@@ -435,6 +437,7 @@
   /* A path keeps its END visible: the box is rtl so the ellipsis lands at the start, the inner bdi is ltr
      so the characters read in order. */
   :root:root .kbc-sessiondiff__files li > a,
+  :root:root .kbc-sessiondiff__uncommitted-path,
   :root:root .kbc-filechange__path {
     display: block;
     flex: 1 1 0;

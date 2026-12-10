@@ -9,6 +9,9 @@ export const MOCK_SID = "pf-session-0001";
 /** A 120-char path: the Session diff must not scroll sideways because of it. */
 export const LONG_PATH = `${"deeply-nested-directory/".repeat(4)}${"x".repeat(24)}.rb`;
 
+/** 130 chars with no break opportunity at all. */
+export const LONG_PATH_NOBREAK = `${"y".repeat(127)}.rb`;
+
 export const SESSION_DIFF_PATH = `/session/${MOCK_SID}/diff?repo=${REPO_NAME}`;
 
 export async function mockSessionDiff(page: Page, mode: "ok" | "refused" = "ok"): Promise<void> {
@@ -38,7 +41,7 @@ export async function mockSessionDiff(page: Page, mode: "ok" | "refused" = "ok")
             },
           ],
         },
-        { kind: "uncommitted", files: [LONG_PATH], turns: [] },
+        { kind: "uncommitted", files: [LONG_PATH_NOBREAK], turns: [] },
       ],
       repos_touched: [REPO_NAME],
       totals: { commits: 1, commits_diffed: 1, files: 2, insertions: 3, deletions: 1 },
