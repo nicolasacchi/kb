@@ -328,8 +328,8 @@ test.describe("spa move / rename-folder UI (F4)", () => {
         .filter({ hasText: /renamed folder/ }),
     ).toBeVisible({ timeout: 5_000 });
 
-    // Breadcrumb / h1 reflects the new folder path.
-    await expect(page.locator("h1")).toContainText(TO);
+    // The folder header is the breadcrumb in the Library bar's lead (the h1 is tag-only now).
+    await expect(page.locator(".kb-gallery-viewbar .kb-viewbar__lead")).toContainText(TO);
 
     const after = await waitIndexed(request, newRel);
     expect(after.id).not.toBe(before.id);

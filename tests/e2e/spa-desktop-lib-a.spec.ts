@@ -76,25 +76,28 @@ test.describe("Library bar (1280x720)", () => {
     const measure = () =>
       bar.evaluate(
         (el) =>
-          new Promise<{ h: number; tops: number }>((resolve) => {
+          new Promise<{ h: number; offRow: number }>((resolve) => {
             // one animation frame later, so a layout that is still settling has settled
             requestAnimationFrame(() =>
               requestAnimationFrame(() => {
-                const tops = new Set(
-                  Array.from(el.querySelectorAll<HTMLElement>(".kb-viewbar__lead, .kb-viewbar__clusters")).map((c) =>
-                    Math.round(c.getBoundingClientRect().top),
-                  ),
-                );
-                resolve({ h: Math.round(el.getBoundingClientRect().height), tops: tops.size });
+                const r = el.getBoundingClientRect();
+                const mid = r.top + r.height / 2;
+                // one row: the lead and the clusters both straddle the bar's own centre line; a wrapped
+                // second row would put one of them wholly below it
+                const offRow = Array.from(el.querySelectorAll<HTMLElement>(".kb-viewbar__lead, .kb-viewbar__clusters")).filter((c) => {
+                  const b = c.getBoundingClientRect();
+                  return !(b.top <= mid && b.bottom >= mid);
+                }).length;
+                resolve({ h: Math.round(r.height), offRow });
               }),
             );
           }),
       );
-    const seen: { h: number; tops: number }[] = [];
+    const seen: { h: number; offRow: number }[] = [];
     for (let i = 0; i < 5; i++) seen.push(await measure());
     expect(new Set(seen.map((s) => s.h)).size, JSON.stringify(seen)).toBe(1);
     expect(seen[0].h).toBeLessThanOrEqual(40);
-    expect(seen[0].tops).toBe(1);
+    expect(seen[0].offRow).toBe(0);
   });
 
   test("quiet: the legends are not painted, the breadcrumb is in the lead, the verbs are where the unit says", async ({ page }) => {
