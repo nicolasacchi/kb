@@ -45,9 +45,12 @@ export interface PaneHistoryNavProps {
   pane: PaneId;
   onBack(): void;
   onForward(): void;
+  /// PH2CREADA — pane 2's phone header is back, basename, close only. Default
+  /// true: every other caller (and the whole desktop) renders both arrows.
+  showForward?: boolean;
 }
 
-export default function PaneHistoryNav({ pane, onBack, onForward }: PaneHistoryNavProps) {
+export default function PaneHistoryNav({ pane, onBack, onForward, showForward = true }: PaneHistoryNavProps) {
   // The ring is a module singleton, not React state, and it changes from
   // three places (a jump here, a jump in the other pane, another tab's merge
   // landing through the `storage` listener). One subscription keeps the
@@ -79,6 +82,7 @@ export default function PaneHistoryNav({ pane, onBack, onForward }: PaneHistoryN
         <Icon.ArrowLeft width={13} height={13} aria-hidden />
         {back > 0 && <span className="kbc-panehist__count">{back}</span>}
       </button>
+      {showForward && (
       <button
         type="button"
         className="kbc-panehist__btn kbc-panehist__btn--fwd"
@@ -92,6 +96,7 @@ export default function PaneHistoryNav({ pane, onBack, onForward }: PaneHistoryN
         <Icon.ArrowLeft width={13} height={13} aria-hidden />
         {fwd > 0 && <span className="kbc-panehist__count">{fwd}</span>}
       </button>
+      )}
     </span>
   );
 }
