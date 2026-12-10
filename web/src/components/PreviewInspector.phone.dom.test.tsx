@@ -9,6 +9,7 @@ import { cleanup, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import PreviewInspector from "./PreviewInspector";
+import { LiveTailPortalProvider } from "../context/LiveTailPortalContext";
 import { artifactOrigin, deriveArtifactHostSuffix } from "../lib/artifactHost";
 import type { DocSummary } from "../api/client";
 
@@ -41,6 +42,7 @@ function mount(props: Partial<React.ComponentProps<typeof PreviewInspector>> = {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
+        <LiveTailPortalProvider>
         <PreviewInspector
           kb="docs"
           doc={DOC}
@@ -50,6 +52,7 @@ function mount(props: Partial<React.ComponentProps<typeof PreviewInspector>> = {
           onVersions={() => undefined}
           {...props}
         />
+        </LiveTailPortalProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
