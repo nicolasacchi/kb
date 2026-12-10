@@ -198,6 +198,30 @@ async function openTerm(
     tailText: BOX,
   })) as Stats;
   await mockView(page, st);
+  await page.addInitScript(() => {
+    // TEMP-DIAG (DKTERMA): a per-frame timeline of what could still move after the fit seam says settled.
+    const log: string[] = [];
+    (window as unknown as { __dkLog: string[] }).__dkLog = log;
+    let last = "";
+    const r = (sel: string): string => {
+      const e = document.querySelector(sel);
+      if (!e) return "-";
+      const b = e.getBoundingClientRect();
+      return `${Math.round(b.top)},${Math.round(b.height)},${Math.round(b.width)}`;
+    };
+    const tick = (): void => {
+      const h = document.querySelector("[data-kb-term]") as unknown as { __kbTerm?: { rows: number; options: { fontSize?: number }; buffer: { active: { viewportY: number; baseY: number } } } } | null;
+      const t = h?.__kbTerm;
+      const vp = document.querySelector(".xterm-viewport") as HTMLElement | null;
+      const s = `fit=${h?.getAttribute("data-kb-term-fit")} view=${r(".kb-term__view")} screen=${r(".xterm-screen")} bar=${r('[data-testid="kb-term-bar"]')} pane=${r(".kb-term__pane")} rows=${t?.rows} font=${t?.options.fontSize} vy=${t?.buffer.active.viewportY}/${t?.buffer.active.baseY} vp=${vp ? `${vp.scrollTop}/${vp.scrollHeight}/${vp.clientHeight}` : "-"} win=${window.scrollY}`;
+      if (s !== last && log.length < 400) {
+        last = s;
+        log.push(`${Math.round(performance.now())} ${s}`);
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
   await page.goto(`${BASE}/${opts.shell ? "terminals" : "term"}/${TERM_ID}`);
   await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   // The whole stream, box included, is on screen.
@@ -302,7 +326,9 @@ async function openByWheel(page: Page): Promise<void> {
         vp: [window.innerWidth, window.innerHeight, window.scrollY],
       };
     });
+    const tl = await page.evaluate(() => (window as unknown as { __dkLog?: string[] }).__dkLog ?? []);
     console.log(`DKTERMA-DIAG ${JSON.stringify({ d, seen })}`);
+    console.log(`DKTERMA-TL ${tl.join("\n")}`);
     throw e;
   }
 }
