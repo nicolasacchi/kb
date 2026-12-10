@@ -17,7 +17,7 @@ import { createReview } from "./phone2-probe";
 // nodes, `style`, `src`/`href`/`srcset`, every other attribute value, scripts, styles, links, meta,
 // templates, svg and canvas contents, anything inside an iframe, the focus class token `is-focused` and
 // CodeMirror's `cm-focused` (where focus lands is timing) and its generated style-mod class names (`\u037c`
-// plus base-36, e.g. `\u037c1`: they follow the extension set and mount order, not the page structure), the lazily arriving breadcrumb symbol trail, the annotation threads of the reader rail (what earlier specs
+// plus base-36, e.g. `\u037c1`: they follow the extension set and mount order, not the page structure), the lazily arriving breadcrumb symbol trail, the line-gutter dots (the active line grows one when the editor takes focus), the annotation threads of the reader rail (what earlier specs
 // created), and the children of the entity
 // card's co-change partner list (`.kbc-entity__partners`) and of the branch rows (`.kbc-bviews__rows`, whose
 // chips follow the reviews earlier specs created). Every run prints the normalised markup as
@@ -105,7 +105,7 @@ async function normalised(page: Page): Promise<string> {
   return page.evaluate(() => {
     const SKIP = new Set(["script", "style", "link", "meta", "noscript", "template", "title", "head"]);
     // Async breadcrumb symbol trail: it appears once the symbol lookup answers, so its PRESENCE varies.
-    const skipEl = (e: Element) => SKIP.has(e.tagName.toLowerCase()) || e.hasAttribute("data-kbc-breadcrumbs-symbols") || e.hasAttribute("data-kbc-annot-id");
+    const skipEl = (e: Element) => SKIP.has(e.tagName.toLowerCase()) || e.hasAttribute("data-kbc-breadcrumbs-symbols") || e.hasAttribute("data-kbc-annot-id") || e.classList.contains("kbc-linegutter-dot");
     const OPAQUE = new Set(["svg", "canvas", "iframe", "math"]);
     const KEEP_VALUE = new Set(["class", "role", "id", "data-testid", "data-kb-act"]);
     const clean = (name: string, v: string): string =>
