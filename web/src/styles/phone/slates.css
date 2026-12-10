@@ -15,4 +15,169 @@
   :root:root {
     --phone2-slates: 1;
   }
+
+  /* ── PH2-SESB: the board ─────────────────────────────────────────────── */
+
+  /* Now band: ONE 44 px row [Now n][filter][history][post]. */
+  :root:root .slate-now__bar--phone {
+    flex-wrap: nowrap;
+    gap: 4px;
+    min-height: var(--touch-min);
+  }
+  :root:root .slate-now__bar--phone .slate-now__title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  :root:root .slate-now__n {
+    padding: 0 7px;
+    border: 1px solid var(--rule-hi);
+    border-radius: var(--radius-pill);
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+    font-weight: 500;
+  }
+  :root:root .slate-now__act--cell {
+    flex: none;
+    justify-content: center;
+    width: var(--touch-min);
+    min-width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+  }
+  :root:root .slate-now__act--cell.is-on {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  :root:root .slate-now__act--primary.slate-now__act--cell {
+    color: var(--accent-fill-fg);
+  }
+  :root:root .slate-now {
+    padding-top: 0;
+    padding-bottom: 6px;
+  }
+  :root:root .slate-now__rows {
+    margin-top: 2px;
+  }
+
+  /* Topic chips in the slim sheet (and on the list page): 44 px targets. */
+  :root:root .slate-topic {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+    padding: 0 14px;
+  }
+  :root:root .kb-sheet .slate-now__topics {
+    gap: 8px;
+    padding-bottom: 8px;
+  }
+
+  /* Column accordion headers. */
+  :root:root .slate-col__accbtn {
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+
+  /* Card actions: icon cells on ONE line. */
+  :root:root .slate-card__acts {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  :root:root .slate-card__act--cell {
+    justify-content: center;
+    width: var(--touch-min);
+    min-width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+  }
+  :root:root .slate-card__bodytoggle {
+    min-height: var(--touch-min);
+  }
+
+  /* ── composer + history inside the shared Sheet ─────────────────────── */
+
+  /* The legacy fixed-sheet geometry (mobile.css) is neutralised: the Sheet owns it. */
+  :root:root .kb-sheet .slate-composer,
+  :root:root .kb-sheet .slate-hist {
+    position: static;
+    inset: auto;
+    width: auto;
+    height: auto;
+    max-height: none;
+    z-index: auto;
+    padding: 0 0 env(safe-area-inset-bottom);
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    overflow: visible;
+  }
+  :root:root .kb-sheet .slate-composer__close,
+  :root:root .kb-sheet .slate-hist__close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    margin-left: auto;
+    padding: 0;
+  }
+  :root:root .kb-sheet .slate-composer__row input,
+  :root:root .kb-sheet .slate-composer__row select {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-sheet .slate-composer__kinds {
+    display: flex;
+    flex: 1 1 auto;
+    gap: 6px;
+    min-width: 0;
+    overflow-x: auto;
+    padding: 2px 0;
+  }
+  :root:root .kb-sheet .slate-composer__kindchip {
+    flex: none;
+    min-height: var(--touch-min);
+    padding: 0 14px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--ink-mute);
+    font: inherit;
+    font-size: var(--fs-sm);
+    cursor: pointer;
+  }
+  :root:root .kb-sheet .slate-composer__kindchip.is-on {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  :root:root .kb-sheet .slate-composer__kindchip:disabled {
+    opacity: 0.5;
+  }
+  /* The primary stays visible when the keyboard shrinks the sheet: it sticks to the body's bottom. */
+  :root:root .kb-sheet .slate-composer__acts {
+    position: sticky;
+    bottom: 0;
+    padding: 8px 0;
+    background: var(--bg-panel);
+  }
+  :root:root .kb-sheet .slate-composer__cancel,
+  :root:root .kb-sheet .slate-composer__go {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: var(--touch-min);
+    padding: 0 18px;
+  }
+
+  /* ── the list page ───────────────────────────────────────────────────── */
+  :root:root .slates-row__link {
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+  :root:root .slates-row__foryou {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
 }

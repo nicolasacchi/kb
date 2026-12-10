@@ -373,11 +373,11 @@ test.describe("slate board — pin, composer, refusals, drawings", () => {
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
 
-    // The composer is a bottom sheet with a scrim; ✕ / scrim / Esc dismiss.
+    // The composer is a slim shared Sheet with a scrim; Back / scrim / Esc dismiss.
     await page.locator('[data-act="compose"]').click();
     const composer = page.locator("#slate-composer");
-    await expect(composer).toHaveAttribute("role", "dialog");
-    await expect(page.locator(".kb-pinsp-scrim.is-open")).toBeVisible();
+    await expect(page.locator('.kb-sheet--slim[role="dialog"]:has(#slate-composer)')).toBeVisible();
+    await expect(page.locator(".kb-sheet-scrim")).toBeVisible();
     // No body editor on mobile — a reader with a capture slot.
     await expect(page.getByLabel("slate post body")).toHaveCount(0);
     await page.keyboard.press("Escape");
@@ -385,7 +385,8 @@ test.describe("slate board — pin, composer, refusals, drawings", () => {
 
     // Card actions on mobile are mark / drop / done, plus answer on an ask (D35).
     const card = page.locator(`#slate-post-${s.found}`);
-    await expect(card.locator('[data-act="mark"]')).toBeVisible();
+    await expect(card.getByRole("button", { name: "mark" })).toBeVisible();
+    await expect(card.locator('[data-act="drop"]')).toHaveCount(0);
     await expect(card.locator('[data-act="edit"]')).toHaveCount(0);
     await expect(card.locator('[data-act="pin"]')).toHaveCount(0);
     await expect(card.locator('[data-act="answer"]')).toHaveCount(0);
@@ -393,6 +394,24 @@ test.describe("slate board — pin, composer, refusals, drawings", () => {
     await expect(askCard.locator('[data-act="answer"]')).toBeVisible();
     await askCard.locator('[data-act="answer"]').click();
     await expect(composer.getByRole("heading", { name: `Answer #${s.ask}` })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(composer).toBeHidden();
+
+    // Drop lives behind the card's More sheet and ALWAYS asks first.
+    await card.locator('[data-act="more"]').click();
+    await page.locator('.kb-more [data-act="drop"]').click();
+    await page.locator(".confirm__cancel").click();
+    await expect(card).toHaveCount(1);
+    await card.locator('[data-act="more"]').click();
+    await page.locator('.kb-more [data-act="drop"]').click();
+    await page.locator(".confirm__go").click();
+    await expect(page.locator(`#slate-post-${s.found}`)).toHaveCount(0);
+
+    // History opens as a sheet too, and Esc closes it.
+    await page.locator('[data-act="history"]').click();
+    await expect(page.locator('.kb-sheet:has(#slate-history)')).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#slate-history")).toBeHidden();
   });
 });
 

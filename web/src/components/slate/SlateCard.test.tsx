@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import SlateCard from "./SlateCard";
+import SlateCard, { type SlateCardActions } from "./SlateCard";
+import ConfirmProvider from "../ConfirmProvider";
 import type { SlateBoardCard, SlateWho } from "../../api/slateTypes";
 
 const agent: SlateWho = {
@@ -152,5 +153,102 @@ describe("SlateCard addressed asks", () => {
   it("the addressee chip has an accessible name", () => {
     mount(ask({ to: "omp" }));
     expect(screen.getByLabelText("addressed to omp")).toBeTruthy();
+  });
+});
+
+function mountWith(card: SlateBoardCard, mobile: boolean, actions: SlateCardActions) {
+  const qc = new QueryClient();
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter>
+        <ConfirmProvider>
+          <SlateCard card={card} mobile={mobile} isOperator actions={actions} />
+        </ConfirmProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe("SlateCard phone actions (PH2-SESB)", () => {
+  const acts = () => ({
+    onMark: vi.fn(),
+    onDrop: vi.fn(),
+    onDone: vi.fn(),
+    onAnswer: vi.fn(),
+    onEdit: vi.fn(),
+    onPin: vi.fn(),
+    onTake: vi.fn(),
+  });
+
+  it("done, answer and mark are icon-only buttons named by aria-label, with no glyph text", () => {
+    const a = acts();
+    mountWith(ask(), true, a);
+    for (const name of ["mark", "done", "answer"]) {
+      const b = screen.getByRole("button", { name });
+      expect(b.querySelector("svg")).not.toBeNull();
+      expect(b.textContent).toBe("");
+      expect(b.classList.contains("slate-card__act--cell")).toBe(true);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "mark" }));
+    expect(a.onMark).toHaveBeenCalledTimes(1);
+    const foot = document.querySelector(".slate-card__acts")!;
+    expect(foot.textContent).toBe("");
+    expect(document.querySelector(".slate-card__glyph")).toBeNull();
+  });
+
+  it("drop leaves the footer; More opens a sheet; cancelling the confirm posts nothing", async () => {
+    const a = acts();
+    mountWith(ask(), true, a);
+    expect(document.querySelector(".slate-card__acts [data-act='drop']")).toBeNull();
+    expect(document.querySelector('[data-act="edit"]')).toBeNull();
+    expect(document.querySelector('[data-act="pin"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "more actions" }));
+    fireEvent.click(document.querySelector('[data-act="drop"]')!);
+    const cancel = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(".confirm__cancel");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    fireEvent.click(cancel);
+    await Promise.resolve();
+    expect(a.onDrop).not.toHaveBeenCalled();
+  });
+
+  it("confirming the drop calls onDrop once, marked confirmed", async () => {
+    const a = acts();
+    mountWith(ask(), true, a);
+    fireEvent.click(screen.getByRole("button", { name: "more actions" }));
+    fireEvent.click(document.querySelector('[data-act="drop"]')!);
+    const go = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(".confirm__go");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(document.body.textContent).toContain("Drop #7?");
+    fireEvent.click(go);
+    await waitFor(() => expect(a.onDrop).toHaveBeenCalledTimes(1));
+    expect(a.onDrop.mock.calls[0][1]).toEqual({ confirmed: true });
+  });
+
+  it("a live agent's coordination post folds its warning into the ONE confirm", async () => {
+    const a = acts();
+    mountWith(ask({ kind: "take", liveness: "live" }), true, a);
+    fireEvent.click(screen.getByRole("button", { name: "more actions" }));
+    fireEvent.click(document.querySelector('[data-act="drop"]')!);
+    await waitFor(() => expect(document.body.textContent).toContain("Drop anyway?"));
+    expect(document.body.textContent).toContain("is live and holds this take");
+  });
+
+  it("desktop is unchanged: direct drop, edit, pin and take, with glyph text", () => {
+    const a = acts();
+    mountWith(ask({ kind: "hand" }), false, a);
+    for (const act of ["mark", "drop", "edit", "pin", "take"]) {
+      expect(document.querySelector(`[data-act="${act}"]`)).not.toBeNull();
+    }
+    expect(document.querySelector('[data-act="more"]')).toBeNull();
+    expect(document.querySelector('[data-act="mark"]')!.textContent).toMatch(/mark$/);
+    expect(document.querySelector(".slate-card__glyph")).not.toBeNull();
+    fireEvent.click(document.querySelector('[data-act="drop"]')!);
+    expect(a.onDrop).toHaveBeenCalledTimes(1);
   });
 });
