@@ -87,6 +87,8 @@ test.describe("/sessions work view", () => {
       await page.setViewportSize({ width, height });
       await stubWork(page);
       await page.goto(`${BASE}/sessions`);
+      // PH2-SES-A: on a phone the view toggles live in the Filter sheet.
+      if (width === 390) await page.locator("[data-kb-viewbar-more]").click();
       await page.getByTestId("sessions-view-work").click();
       await expect(page).toHaveURL(/view=work/);
       const groups = page.getByTestId("work-group");

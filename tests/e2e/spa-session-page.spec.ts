@@ -119,7 +119,7 @@ test.describe("A4 — session page + collapsed list", () => {
     await expect(page).toHaveURL(new RegExp(`/sessions\\?focus=${sid}$`));
   });
 
-  test("session page at 390: sections collapsed by default, no horizontal overflow", async ({
+  test("session page at 390: Outcome open, other sections collapsed, no horizontal overflow", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -137,9 +137,9 @@ test.describe("A4 — session page + collapsed list", () => {
     );
     await page.goto(`${base}/sessions/${sid}`);
     await expect(page.locator('[data-testid="session-page"]')).toBeVisible();
-    await expect(
-      page.locator('[data-testid="session-sec-outcome"]'),
-    ).not.toHaveAttribute("open", /.+/);
+    // PH2-SES-A: the outcome is the point of the page, so it is open on a phone; the rest start closed.
+    await expect(page.locator('[data-testid="session-sec-outcome"]')).toHaveAttribute("open", /.*/);
+    await expect(page.locator('[data-testid="session-sec-files"]')).not.toHaveAttribute("open", /.+/);
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth,
     );

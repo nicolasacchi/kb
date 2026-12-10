@@ -495,3 +495,84 @@ describe("LiveSessionsNowBand — links to the session page", () => {
     expect(screen.getByTestId("landing").textContent).toBe("/sessions/t1|#sec-terminal|/sessions?x=1");
   });
 });
+
+// PH2-SES-A - the phone Now band: collapsible 44 px lane headers, icon actions; desktop markup is unchanged.
+function phoneMedia() {
+  vi.stubGlobal("matchMedia", (q: string) => ({
+    matches: true,
+    media: q,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+  }));
+}
+
+describe("LiveSessionsNowBand - phone lanes", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const rows = () => [
+    row({ session_id: "b", state: "working", blocked: true }),
+    row({ session_id: "p", state: "working" }),
+    row({ session_id: "w", state: "waiting" }),
+    row({ session_id: "f", state: "finished" }),
+  ];
+
+  it("each lane header is a button; the blocked lane starts open, the others closed, bodies stay mounted", () => {
+    phoneMedia();
+    render(<LiveSessionsNowBand rows={rows()} now={NOW_MS} />);
+    for (const k of ["blocked", "progress", "waiting", "finished"]) {
+      const t = screen.getByTestId(`now-lane-${k}-toggle`);
+      expect(t.tagName).toBe("BUTTON");
+      expect(t.closest("h3")).not.toBeNull();
+      expect(t.getAttribute("aria-expanded")).toBe(k === "blocked" ? "true" : "false");
+    }
+    const blocked = screen.getByTestId("now-lane-blocked").querySelector(".kb-now__lane-body") as HTMLElement;
+    const progress = screen.getByTestId("now-lane-progress").querySelector(".kb-now__lane-body") as HTMLElement;
+    expect(blocked.hidden).toBe(false);
+    expect(progress.hidden).toBe(true);
+    // Still mounted: the row is in the DOM while its lane is closed.
+    expect(progress.querySelectorAll('[data-testid="now-row"]').length).toBe(1);
+  });
+
+  it("a header toggles its lane", () => {
+    phoneMedia();
+    render(<LiveSessionsNowBand rows={rows()} now={NOW_MS} />);
+    const t = screen.getByTestId("now-lane-progress-toggle");
+    fireEvent.click(t);
+    expect(t.getAttribute("aria-expanded")).toBe("true");
+    expect((screen.getByTestId("now-lane-progress").querySelector(".kb-now__lane-body") as HTMLElement).hidden).toBe(false);
+    fireEvent.click(t);
+    expect(t.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("the header carries the mark and the count, the row actions are named icon buttons", () => {
+    phoneMedia();
+    render(
+      <LiveSessionsNowBand
+        rows={[row({ session_id: "t", term: "abc123", state: "working", blocked: true })]}
+        now={NOW_MS}
+        terminalAdmitted
+      />,
+    );
+    const head = screen.getByTestId("now-lane-blocked-toggle");
+    expect(head.querySelector('[role="img"]')).not.toBeNull();
+    expect(head.textContent).toContain("1");
+    const copy = screen.getByTestId("now-row-resume-copy");
+    expect(copy.getAttribute("aria-label")).toBe("copy resume command");
+    expect((copy.textContent ?? "").trim()).toBe("");
+    const term = screen.getByTestId("now-row-open-terminal");
+    expect(term.getAttribute("aria-label")).toBe("Open terminal");
+    expect((term.textContent ?? "").trim()).toBe("");
+    expect(term.getAttribute("href")).toBe("/sessions/t#sec-terminal");
+  });
+});
+
+describe("LiveSessionsNowBand - desktop lanes are unchanged", () => {
+  it("renders a plain heading, no toggle, no body wrapper", () => {
+    render(<LiveSessionsNowBand rows={[row({ session_id: "p", state: "working" })]} now={NOW_MS} />);
+    const h = screen.getByTestId("now-lane-progress").querySelector("h3")!;
+    expect(h.outerHTML).toBe('<h3 class="kb-now__lane-head">In progress<span class="kb-now__lane-count">1</span></h3>');
+    expect(document.querySelector(".kb-now__lane-toggle")).toBeNull();
+    expect(document.querySelector(".kb-now__lane-body")).toBeNull();
+  });
+});
