@@ -121,7 +121,7 @@ test.describe("phone guard (390 px)", () => {
     await page.goto(URL_QUERY);
     await expect(page.locator(".kb-search__input")).toBeVisible();
     await expect(page.getByRole("button", { name: "clear search" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Recent searches" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Recent searches", exact: true })).toHaveCount(0);
     await expect(page.locator(".kb-search-saved__btn")).toHaveCount(1);
     await expect(page.getByRole("button", { name: "saved and recent searches" })).toBeVisible();
     expect(await page.locator(".kb-search__main").evaluate((el) => getComputedStyle(el).maxWidth)).not.toBe("1100px");
