@@ -119,15 +119,20 @@
   :root:root .slate-card--whole .slate-card__acts {
     margin-bottom: -12px;
   }
-  :root:root .slate-card__line {
-    margin-top: 2px;
-  }
-  :root:root .slate-card__meta {
-    margin-top: 4px;
-  }
   :root:root .slate-col--acc .slate-col__cards {
     gap: 6px;
-    padding-bottom: 6px;
+    padding-bottom: 0;
+  }
+  /* The 44 px accordion headers carry the vertical rhythm between columns, so the grid gap goes
+     (the column rule stays): this holds the columns region inside its cap. */
+  :root:root .slate-board__cols {
+    gap: 0;
+  }
+  :root:root .slate-card__line {
+    margin-top: 0;
+  }
+  :root:root .slate-card__meta {
+    margin-top: 2px;
   }
 
   /* ── composer + history inside the shared Sheet ─────────────────────── */
@@ -210,6 +215,16 @@
   /* The page title says what this is; the explainer paragraph is desktop reading. */
   :root:root .slates-view__sub {
     display: none;
+  }
+  :root:root .slates-view {
+    padding-top: 16px;
+  }
+  :root:root .slates-list {
+    gap: 8px;
+  }
+  :root:root .slates-row {
+    padding-top: 10px;
+    padding-bottom: 10px;
   }
   :root:root .slates-row__link {
     align-items: center;
