@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -170,6 +170,16 @@ function mountWith(card: SlateBoardCard, mobile: boolean, actions: SlateCardActi
 }
 
 describe("SlateCard phone actions (PH2-SESB)", () => {
+  // jsdom has no <dialog> modal API; the confirm host calls showModal on mount.
+  beforeAll(() => {
+    const proto = HTMLDialogElement.prototype as unknown as Record<string, unknown>;
+    proto.showModal = function (this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    };
+    proto.close = function (this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    };
+  });
   const acts = () => ({
     onMark: vi.fn(),
     onDrop: vi.fn(),
