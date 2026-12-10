@@ -280,9 +280,16 @@ export function TerminalPanel(props: TerminalPanelProps) {
   // renderer has painted (`fitter.ts`); only a refit of the same situation keeps
   // a font that already fits.
   const fitterRef = useRef<Fitter<Terminal, HTMLElement> | null>(null);
+  // `data-kb-term-fit` on the host: "pending" from the moment a refit is armed (a resize, the font
+  // gate, the fitter's own verification passes) until the last pass ran; "settled" after. Written to
+  // the DOM, not React state, so a mark never re-renders the panel. The e2e reads it.
+  const markFit = (v: "pending" | "settled"): void => hostRef.current?.setAttribute("data-kb-term-fit", v);
   const lastFitFontRef = useRef<number | null>(null);
   const fitDesktop = (term: Terminal, host: HTMLElement): void => {
-    if (!gridRef.current) return;
+    if (!gridRef.current) {
+      markFit("settled"); // nothing to fit yet, so nothing can move
+      return;
+    }
     if (!fitterRef.current) {
       const bounds = (): { min: number; max: number } =>
         fullRef.current ? { min: FIT_MIN_FULL, max: FIT_MAX_FULL } : { min: FIT_MIN_INLINE, max: FIT_MAX_INLINE };
@@ -298,6 +305,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
         },
         schedule: (fn) => window.setTimeout(fn, FIT_SETTLE_MS),
         cancel: (handle) => window.clearTimeout(handle as number),
+        onPending: () => markFit("pending"),
+        onSettled: () => markFit("settled"),
         onResult: (r) => {
           // A new font moves every cell: the picture layer re-lays out (the
           // renderer hears no event for a late font change on its own).
@@ -719,6 +728,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       if (dead) return;
       session.start();
       if (inTime) return;
+      markFit("pending");
       void gate.done.then(() => {
         const term = termRef.current;
         if (dead || !term) return;
@@ -785,6 +795,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     refitRef.current = refit;
     refit();
     const observer = new ResizeObserver(() => {
+      markFit("pending");
       if (fitTimer !== null) window.clearTimeout(fitTimer);
       fitTimer = window.setTimeout(refit, 100);
     });
