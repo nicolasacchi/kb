@@ -119,6 +119,35 @@ test.describe("A4 — session page + collapsed list", () => {
     await expect(page).toHaveURL(new RegExp(`/sessions\\?focus=${sid}$`));
   });
 
+  // DK-SESS-A: from 1200px the page is two columns (the sections, and a sticky side card with the id line and
+  // chips); below it the old single column, with the card between the title and the sections as before.
+  test("session page: two columns at 1280, one column at 1100", async ({ page }) => {
+    const base = `http://127.0.0.1:${PORT}`;
+    const sid = "spec-dksessa-cols-0001";
+    await seedSession(page, base, sid, { prompt: "columns walkthrough", closing: "Done." });
+    await waitForList(page, base, (sessions) => sessions.some((s) => s.session_id === sid), "session must surface");
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(`${base}/sessions/${sid}`);
+    await expect(page.locator('[data-testid="session-page"]')).toBeVisible();
+    const side = page.locator('[data-testid="session-side-card"]');
+    const outcome = page.locator('[data-testid="session-sec-outcome"]');
+    await expect(side).toBeVisible();
+    const wide = { side: await side.boundingBox(), outcome: await outcome.boundingBox() };
+    expect(wide.side && wide.outcome).toBeTruthy();
+    // Beside, not above: the card starts to the right of the section column and its top is not below the first section's.
+    expect(wide.side!.x).toBeGreaterThan(wide.outcome!.x + wide.outcome!.width - 1);
+    expect(wide.side!.y).toBeLessThanOrEqual(wide.outcome!.y + 1);
+
+    await page.setViewportSize({ width: 1100, height: 720 });
+    await expect(side).toBeVisible();
+    const narrow = { side: await side.boundingBox(), outcome: await outcome.boundingBox() };
+    expect(narrow.side && narrow.outcome).toBeTruthy();
+    // One column: the card sits above the sections, on the same left edge.
+    expect(Math.abs(narrow.side!.x - narrow.outcome!.x)).toBeLessThan(2);
+    expect(narrow.side!.y).toBeLessThan(narrow.outcome!.y);
+  });
+
   test("session page at 390: Outcome open, other sections collapsed, no horizontal overflow", async ({
     page,
   }) => {

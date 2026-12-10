@@ -376,3 +376,80 @@ describe("SessionListRow (desktop is unchanged)", () => {
     expect(row.querySelector(".kb-statemark")).toBeNull();
   });
 });
+
+// DK-SESS-A - the desktop row: the presence is a StateMark, Follow is a named icon link kept in the DOM, Continue
+// stays, and the subagents chip does not select the row.
+describe("SessionListRow (desktop)", () => {
+  afterEach(() => {
+    identity.value = { terminal_admitted: true };
+  });
+
+  it("draws the presence as a StateMark inside the chip, keeping the testid and the status", () => {
+    renderRow(mk({ cwd: "/srv/w" }));
+    const chip = screen.getByTestId("session-presence-chip");
+    expect(chip.getAttribute("data-presence-status")).toBe("idle");
+    const mark = chip.querySelector('[role="img"]') as HTMLElement;
+    expect(mark.getAttribute("aria-label")).toBe("ended");
+    // No unicode dot.
+    expect(chip.textContent).toBe("");
+  });
+
+  it("a live row is `working`; Follow is a named icon link in the DOM that does not select the row", () => {
+    const onSelect = vi.fn();
+    const live = new Set(["abcdef0123456789"]);
+    render(
+      <MemoryRouter>
+        <ul>
+          <SessionListRow
+            row={mk({})}
+            isSelected={false}
+            onSelect={onSelect}
+            onPrefetch={() => {}}
+            onCancelPrefetch={() => {}}
+            presenceSet={live}
+            now={1_800_000_000_000}
+          />
+        </ul>
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("session-presence-chip").querySelector('[role="img"]')!.getAttribute("aria-label")).toBe(
+      "working",
+    );
+    const follow = screen.getByTestId("session-live-badge-link");
+    expect(follow.getAttribute("aria-label")).toBe("follow live session");
+    expect(follow.classList.contains("kb-ses__row-follow")).toBe(true);
+    expect(follow.querySelector("svg")).not.toBeNull();
+    fireEvent.click(follow);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("a recently captured row is `idle`", () => {
+    renderRow(mk({ ended_at: 1_800_000_000 - 60 }));
+    expect(screen.getByTestId("session-presence-chip").querySelector('[role="img"]')!.getAttribute("aria-label")).toBe(
+      "idle",
+    );
+    expect(screen.queryByTestId("session-live-badge-link")).toBeNull();
+  });
+
+  it("keeps Continue in the DOM and a subagents click does not select", () => {
+    const onSelect = vi.fn();
+    render(
+      <MemoryRouter>
+        <ul>
+          <SessionListRow
+            row={mk({ child_count: 2, cwd: "/srv/w" })}
+            isSelected={false}
+            onSelect={onSelect}
+            onPrefetch={() => {}}
+            onCancelPrefetch={() => {}}
+            presenceSet={new Set()}
+            now={1_800_000_000_000}
+          />
+        </ul>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByTestId("session-subagents-chip"));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByTestId("session-row").querySelector(".kb-ses__row-continue")).not.toBeNull();
+  });
+});

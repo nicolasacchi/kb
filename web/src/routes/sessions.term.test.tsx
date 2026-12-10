@@ -166,7 +166,9 @@ describe("/sessions terminals trim (HUBHOST)", () => {
     stubTerms([TERM, { ...TERM, id: "t2", blocked: true }, { ...TERM, id: "t3", pane_dead: true }]);
     mountAt(["/sessions"]);
     const link = await screen.findByTestId("sessions-terminals-link");
-    await waitFor(() => expect(link.textContent).toBe("Terminals (2 running, 1 need you)"));
+    // DK-SESS-A: an icon button now; the sentence is its accessible name, the number that needs you its badge.
+    await waitFor(() => expect(link.getAttribute("aria-label")).toBe("Terminals (2 running, 1 need you)"));
+    expect(link.textContent).toBe("1");
     expect(link.getAttribute("href")).toBe("/terminals");
     expect(screen.queryByTestId("term-list")).toBeNull();
     expect(screen.queryByTestId("term-row")).toBeNull();
@@ -177,7 +179,7 @@ describe("/sessions terminals trim (HUBHOST)", () => {
   it("with zero terminals the link reads plain Terminals", async () => {
     stubTerms([]);
     mountAt(["/sessions"]);
-    await waitFor(() => expect(screen.getByTestId("sessions-terminals-link").textContent).toBe("Terminals"));
+    await waitFor(() => expect(screen.getByTestId("sessions-terminals-link").getAttribute("aria-label")).toBe("Terminals"));
   });
 
   it("not admitted or identity not loaded: no link at all (fail closed)", () => {

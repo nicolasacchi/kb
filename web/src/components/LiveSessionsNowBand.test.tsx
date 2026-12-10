@@ -576,3 +576,47 @@ describe("LiveSessionsNowBand - desktop lanes are unchanged", () => {
     expect(document.querySelector(".kb-now__lane-body")).toBeNull();
   });
 });
+
+// DK-SESS-A - the desktop lane head: a mark (a shape, never colour alone), the name, the count, and the caption
+// behind an info button that describes itself by it. The caption words stay in the DOM.
+describe("LiveSessionsNowBand - desktop lane heads", () => {
+  it("each lane head carries a StateMark or an AttentionMark", () => {
+    render(
+      <LiveSessionsNowBand
+        rows={[
+          row({ session_id: "a", state: "working" }),
+          row({ session_id: "b", state: "waiting", holder: "human" }),
+          row({ session_id: "c", state: "finished" }),
+        ]}
+        now={NOW_MS}
+      />,
+    );
+    const progress = screen.getByTestId("now-lane-progress").querySelector(".kb-now__lane-head")!;
+    expect(progress.querySelector('.kb-statemark[data-state="working"]')).not.toBeNull();
+    const waiting = screen.getByTestId("now-lane-waiting").querySelector(".kb-now__lane-head")!;
+    expect(waiting.querySelector(".kb-statemark--idle")).not.toBeNull();
+    const finished = screen.getByTestId("now-lane-finished").querySelector(".kb-now__lane-head")!;
+    expect(finished.querySelector(".kb-attmark")).not.toBeNull();
+  });
+
+  it("keeps the caption in the DOM behind an info button that points at it", () => {
+    render(<LiveSessionsNowBand rows={[row({ session_id: "b", state: "waiting", holder: "human" })]} now={NOW_MS} />);
+    const caption = screen.getByTestId("now-lane-waiting-caption");
+    expect(caption.textContent).toBe("Across all projects, not just this list");
+    const info = screen.getByTestId("now-lane-waiting").querySelector(".kb-now__lane-head .kb-info__btn") as HTMLElement;
+    expect(info).not.toBeNull();
+    expect(info.getAttribute("aria-label")).toBe("About Waiting on you");
+    expect(info.getAttribute("aria-describedby")).toBe(caption.id);
+    expect(caption.id).not.toBe("");
+    expect(caption.getAttribute("role")).toBe("tooltip");
+  });
+
+  it("captions the finished cap through the same info button", () => {
+    const rows = Array.from({ length: 8 }, (_, i) =>
+      row({ session_id: `f${i}`, state: "finished", since_unix: NOW_SECS - i }),
+    );
+    render(<LiveSessionsNowBand rows={rows} now={NOW_MS} />);
+    expect(screen.getByTestId("now-lane-finished-caption").textContent).toContain("showing 5 most recent of 8");
+    expect(screen.getByTestId("now-lane-finished").querySelector(".kb-info__btn")).not.toBeNull();
+  });
+});
