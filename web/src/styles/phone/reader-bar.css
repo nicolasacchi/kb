@@ -9,10 +9,289 @@
    Never edit a shared rule from here: override it, in this file, inside the
    phone media query below.
 
+   PH2-BAR: the reader title bar and the strips under it. The phone ContextBar
+   is ONE 44 px row (back, title, full screen, comments, tools, More) with
+   nothing to scroll; the since-visit / as-of / queue / session strips are
+   44 px rows. The markup these rules style only exists on a phone (the TSX
+   branches sit under `useIsMobile()`), so each rule is scoped to a `--phone`
+   modifier and cannot reach the desktop tree.
+
    The one custom property is inert (nothing reads it). It exists so the
    minifier keeps the block and the probe can find this sheet. */
 @media (max-width: 860px) {
   :root:root {
     --phone2-reader-bar: 1;
+  }
+
+  /* ── the bar ─────────────────────────────────────────────────────────
+     Height is the token, exactly. The bottom rule is an inset shadow, not a
+     border, so the 44 px box is all content and `scrollHeight` equals
+     `clientHeight`. The scroll/mask/snap recipe of the old strip is switched
+     off (a mask would also clip the sheets that render inside the bar). */
+  :root:root .kb-ctxbar--phone {
+    box-sizing: border-box;
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+    gap: 0;
+    padding: 0 var(--pad-1);
+    overflow: visible;
+    overscroll-behavior-x: auto;
+    -webkit-mask-image: none;
+    mask-image: none;
+    scroll-snap-type: none;
+    border-bottom: 0;
+    box-shadow: inset 0 -1px 0 var(--rule);
+  }
+  :root:root .kb-ctxbar--phone > button {
+    box-sizing: border-box;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--pad-1);
+    min-width: var(--touch-min);
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-1);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink-mute);
+    scroll-snap-align: none;
+    touch-action: manipulation;
+  }
+  :root:root .kb-ctxbar--phone > button.kb-ctxbar__back {
+    color: var(--ink);
+  }
+  :root:root .kb-ctxbar--phone > button.is-on,
+  :root:root .kb-ctxbar--phone > button[aria-pressed="true"] {
+    color: var(--accent);
+  }
+  :root:root .kb-ctxbar--phone > button svg {
+    width: var(--pad-3);
+    height: var(--pad-3);
+  }
+  :root:root .kb-ctxbar--phone > button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  /* The comment count rides the glyph (never over a neighbour). */
+  :root:root .kb-ctxbar--phone .kb-ibtn__badge {
+    min-width: 1.4em;
+    padding: 0 var(--pad-1);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+  }
+  /* The title takes every pixel the controls leave; it ellipsizes. */
+  :root:root .kb-ctxbar--phone .kb-ctxbar__title {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 var(--pad-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-sans);
+    font-size: var(--fs-md);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  /* ── strips: one 44 px row each ───────────────────────────────────── */
+  :root:root .kb-since-visit--phone {
+    box-sizing: border-box;
+    flex-wrap: nowrap;
+    gap: 0;
+    height: var(--touch-min);
+    padding: 0 0 0 var(--pad-2h);
+    overflow: hidden;
+  }
+  :root:root .kb-since-visit--phone .kb-since-visit__row {
+    flex: 1 1 0;
+    min-width: 0;
+    height: var(--touch-min);
+    display: flex;
+    align-items: center;
+    gap: var(--pad-2);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    touch-action: manipulation;
+  }
+  :root:root .kb-since-visit--phone .kb-since-visit__msg {
+    flex: 1 1 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kb-since-visit--phone .kb-since-visit__count {
+    white-space: nowrap;
+  }
+  :root:root .kb-since-visit--phone .kb-since-visit__x {
+    width: var(--touch-min);
+    height: var(--touch-min);
+    margin-left: 0;
+    border-radius: 0;
+  }
+  :root:root .kb-since-visit__sheet-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pad-1) var(--pad-2);
+    padding: var(--pad-2h) var(--pad-3);
+    font-size: var(--fs-md);
+  }
+  :root:root .kb-since-visit__sheet-chips .kb-since-visit__chip {
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-pill);
+  }
+
+  :root:root .asof-bar--phone {
+    box-sizing: border-box;
+    flex-wrap: nowrap;
+    gap: 0;
+    height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+    overflow: hidden;
+  }
+  :root:root .asof-bar--phone .asof-bar__row {
+    flex: 1 1 0;
+    min-width: 0;
+    height: var(--touch-min);
+    display: flex;
+    align-items: center;
+    gap: var(--pad-2);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    touch-action: manipulation;
+  }
+  :root:root .asof-bar--phone .asof-bar__msg {
+    flex: 1 1 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  :root:root .kb-queuebar--phone {
+    box-sizing: border-box;
+    flex-wrap: nowrap;
+    gap: 0;
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0 0 0 var(--pad-2h);
+    overflow: hidden;
+  }
+  :root:root .kb-queuebar--phone .kb-queuebar__list {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+  }
+  :root:root .kb-queuebar--phone .kb-queuebar__pos {
+    flex: none;
+    padding: 0 var(--pad-2);
+  }
+  :root:root .kb-queuebar--phone .kb-queuebar__mark,
+  :root:root .kb-queuebar--phone .kb-queuebar__nav,
+  :root:root .kb-queuebar--phone .kb-queuebar__exit {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    font-size: var(--fs-md);
+    touch-action: manipulation;
+  }
+
+  :root:root .kb-sesctx--phone {
+    box-sizing: border-box;
+    padding: 0;
+  }
+  :root:root .kb-sesctx--phone .kb-sesctx__row {
+    height: var(--touch-min);
+    padding: 0 var(--pad-2h) 0 0;
+    overflow: hidden;
+  }
+  :root:root .kb-sesctx--phone .kb-sesctx__toggle {
+    width: var(--touch-min);
+    height: var(--touch-min);
+    touch-action: manipulation;
+  }
+  :root:root .kb-sesctx--phone .kb-sesctx__name {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+    font-size: var(--fs-md);
+  }
+  :root:root .kb-sesctx--phone .kb-sesctx__more {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pad-1);
+    padding: 0 var(--pad-2h) var(--pad-2h);
+  }
+  :root:root .kb-sesctx--phone .kb-sesctx__outcome {
+    white-space: normal;
+  }
+  :root:root .kb-sesctx--phone .kb-sesctx__chips,
+  :root:root .kb-sesctx--phone .kb-sesctx__actions {
+    flex-wrap: wrap;
+    gap: var(--pad-1) var(--pad-2h);
+  }
+  :root:root .kb-sesctx--phone .kb-sesctx__act {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+    font-size: var(--fs-sm);
+  }
+  :root:root .kb-sesctx--phone .kb-sesctx__full {
+    padding: 0;
+  }
+
+  /* ── add to list: a slim sheet, 44 px rows ────────────────────────── */
+  :root:root .kb-atl__sheet {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  :root:root .kb-atl__sheet .kb-atl__row {
+    min-height: var(--touch-min);
+    gap: var(--pad-2h);
+    padding: 0 var(--pad-3);
+    font-size: var(--fs-md);
+  }
+  :root:root .kb-atl__sheet .kb-atl__row input[type="checkbox"] {
+    width: var(--pad-3);
+    height: var(--pad-3);
+  }
+  :root:root .kb-atl__sheet .kb-atl__scope,
+  :root:root .kb-atl__sheet .kb-atl__empty {
+    padding: var(--pad-2h) var(--pad-3);
+    font-size: var(--fs-sm);
+  }
+  :root:root .kb-atl__sheet .kb-atl__new {
+    gap: var(--pad-2);
+    padding: var(--pad-2) var(--pad-3);
+  }
+  :root:root .kb-atl__sheet .kb-atl__new input {
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+    font-size: var(--fs-input);
+  }
+  :root:root .kb-atl__sheet .kb-atl__new button {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    font-size: var(--fs-md);
   }
 }

@@ -214,6 +214,9 @@ export type ArtifactPaneProps = {
   onToggleFolio: () => void;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
+  /// PH2-BAR (phone) - the bar's Comment icon: raises the reader-tools sheet on
+  /// its comments tab. Only the focused-review pane passes it.
+  onOpenComments?: () => void;
   /// W3.P-b — the pane's own split verb, rendered in ITS ContextBar (which
   /// is per-artifact chrome; the inspector rail is not — invariant #30).
   /// `"open"` on the primary pane, `"close"` on the second. Undefined ⇒ the
@@ -540,6 +543,7 @@ export default function ArtifactPane({
   onToggleFolio,
   inspectorOpen,
   onToggleInspector,
+  onOpenComments,
   splitMode,
   onSplit,
   reviewActive,
@@ -1810,6 +1814,7 @@ export default function ArtifactPane({
             commentCount={commentCount}
             inspectorOpen={inspectorOpen}
             onToggleInspector={onToggleInspector}
+            onOpenComments={onOpenComments}
             folio={folio}
             onToggleFolio={onToggleFolio}
             reading={

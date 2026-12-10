@@ -35,7 +35,9 @@ test.describe("mobile layout", () => {
     // v0.23 — exactly ONE reader-verb --mobile toggle survives (reader tools);
     // the standalone comments/versions mobile toggles were removed.
     await expect(page.locator('[data-kb-act="inspect"]')).toBeVisible();
-    await expect(page.locator('[data-kb-act="comments"]')).toHaveCount(0);
+    // PH2-BAR: the bar's Comment icon (one tap to the sheet's comments tab) is the
+    // one comments entry; the standalone panel toggles stay gone.
+    await expect(page.locator('.kb-ctxbar [data-kb-act="comments"]')).toHaveCount(1);
     await expect(page.locator('[data-kb-act="versions"]')).toHaveCount(0);
 
     const detail = page.locator(".detail");

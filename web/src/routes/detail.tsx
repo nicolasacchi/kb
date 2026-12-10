@@ -1249,6 +1249,13 @@ export default function Detail() {
     }
     if (!next) setAnnotateMode(false);
   };
+  // PH2-BAR (phone) - the bar's Comment icon: the sheet opens on its comments
+  // tab, i.e. the same state `handleTogglePanel` + the inspector toggle set.
+  const openCommentsSheet = () => {
+    setPanelOpen(true);
+    setVersionsOpen(false);
+    setInspectorOpen(true);
+  };
   // Track V — versions panel toggle; mutually exclusive with comments.
   const handleToggleVersions = () => {
     const next = !versionsOpen;
@@ -1456,6 +1463,7 @@ export default function Detail() {
               commentCount={openCount}
               inspectorOpen={inspectorOpen}
               onToggleInspector={() => setInspectorOpen((v) => !v)}
+              onOpenComments={reviewActive ? openCommentsSheet : undefined}
               folio={folio}
               onToggleFolio={() => setFolio(!folio)}
               // link-flow — a note is an ordinary step in a link descent
@@ -1629,6 +1637,7 @@ export default function Detail() {
       onToggleFolio={() => setFolio(!folio)}
       inspectorOpen={inspectorOpen}
       onToggleInspector={() => setInspectorOpen((v) => !v)}
+      onOpenComments={reviewActive ? openCommentsSheet : undefined}
       // "Open beside" lives on the PRIMARY pane only, and only when there is
       // a sibling to open on a viewport wide enough to show it.
       splitMode={canSplit ? "open" : undefined}

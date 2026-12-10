@@ -85,7 +85,8 @@ test.describe("mobile library landing (OL L6)", () => {
     }
     await page.goto(`${base()}${ARTIFACT}`);
     await page.locator('[data-kb-act="more"]').click();
-    await expect(page.locator('[role="menu"] [data-kb-act="download"]')).toBeVisible();
+    // PH2-BAR: on a phone More is a sheet, not a role=menu popover.
+    await expect(page.locator('[data-kb-sheet] [data-kb-act="download"]')).toBeVisible();
   });
 
 });

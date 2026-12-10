@@ -13,6 +13,8 @@ import {
 import type { Anchor } from "../../api/generated/Anchor";
 import { useLists } from "../../hooks/useLists";
 import { Icon } from "@kb/ui/icons";
+import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { useIsMobile } from "../../hooks/useIsMobile";
 
 // RL-track — the "add to reading list" affordance. Two faces:
 //   bar   the ContextBar / inspector action (Icon.Tasks + "list"); also
@@ -76,6 +78,12 @@ export default function AddToListButton({
   const [open, setOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  // PH2-BAR - on a phone the bar variant has no button and no popover: the
+  // list is a slim sheet, opened from the More sheet's row or the Cmdk event,
+  // so the component stays mounted (headless) and the listener below lives.
+  const isMobile = useIsMobile();
+  const phoneSheet = isMobile && variant === "bar";
+  const [detent, setDetent] = useState<Detent>("peek");
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const queryClient = useQueryClient();
   const { lists, create } = useLists();
@@ -98,7 +106,8 @@ export default function AddToListButton({
   const knownCount = details.filter((_, i) => memberIn(i)).length;
 
   useEffect(() => {
-    if (!open) return;
+    // The phone sheet owns outside-tap and Escape (Sheet + useCloseRequest).
+    if (!open || phoneSheet) return;
     const onDoc = (e: MouseEvent) => {
       if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -111,7 +120,7 @@ export default function AddToListButton({
       document.removeEventListener("mousedown", onDoc);
       window.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [open, phoneSheet]);
 
   // Cmdk bridge — the palette's "add to a reading list…" command
   // dispatches globally; only the detail route's bar-variant listens.
@@ -167,6 +176,76 @@ export default function AddToListButton({
     }
   };
 
+  const listBody = (
+    <>
+      {anchor?.kind === "section" && (
+        <div className="kb-atl__scope">§{anchor.id}</div>
+      )}
+      {anchor?.kind === "selection" && (
+        <div className="kb-atl__scope">
+          “{anchor.snippet.slice(0, 40)}
+          {anchor.snippet.length > 40 ? "…" : ""}”
+        </div>
+      )}
+      {kbLists.length === 0 && (
+        <div className="kb-atl__empty">no lists in {kb} yet</div>
+      )}
+      {kbLists.map((l, i) => {
+        const d = details[i];
+        const entry = memberIn(i);
+        return (
+          <label key={l.id} className="kb-atl__row">
+            <input
+              type="checkbox"
+              checked={!!entry}
+              disabled={busy === l.id || d?.isPending}
+              onChange={() => void toggle(l, i)}
+            />
+            <span className="kb-atl__name">{l.title}</span>
+            <span className="kb-atl__count">{l.entry_count}</span>
+          </label>
+        );
+      })}
+      <div className="kb-atl__new">
+        <input
+          type="text"
+          placeholder="New list…"
+          value={newTitle}
+          onChange={(e) => setNewTitle(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void createAndAdd();
+          }}
+          aria-label="new list title"
+        />
+        <button
+          type="button"
+          onClick={() => void createAndAdd()}
+          disabled={!newTitle.trim() || busy !== null}
+        >
+          add
+        </button>
+      </div>
+    </>
+  );
+
+  if (phoneSheet) {
+    return (
+      <Sheet
+        open={open}
+        detent={detent}
+        onDetentChange={setDetent}
+        onClose={() => setOpen(false)}
+        title="reading lists"
+        titleHidden
+        slim
+        peek="fit"
+        full="92dvh"
+      >
+        <div className="kb-atl__sheet">{listBody}</div>
+      </Sheet>
+    );
+  }
+
   return (
     <div className="kb-atl" ref={wrapRef}>
       {variant === "bar" ? (
@@ -202,53 +281,7 @@ export default function AddToListButton({
       )}
       {open && (
         <div className="kb-atl__pop" role="dialog" aria-label="reading lists">
-          {anchor?.kind === "section" && (
-            <div className="kb-atl__scope">§{anchor.id}</div>
-          )}
-          {anchor?.kind === "selection" && (
-            <div className="kb-atl__scope">
-              “{anchor.snippet.slice(0, 40)}
-              {anchor.snippet.length > 40 ? "…" : ""}”
-            </div>
-          )}
-          {kbLists.length === 0 && (
-            <div className="kb-atl__empty">no lists in {kb} yet</div>
-          )}
-          {kbLists.map((l, i) => {
-            const d = details[i];
-            const entry = memberIn(i);
-            return (
-              <label key={l.id} className="kb-atl__row">
-                <input
-                  type="checkbox"
-                  checked={!!entry}
-                  disabled={busy === l.id || d?.isPending}
-                  onChange={() => void toggle(l, i)}
-                />
-                <span className="kb-atl__name">{l.title}</span>
-                <span className="kb-atl__count">{l.entry_count}</span>
-              </label>
-            );
-          })}
-          <div className="kb-atl__new">
-            <input
-              type="text"
-              placeholder="New list…"
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void createAndAdd();
-              }}
-              aria-label="new list title"
-            />
-            <button
-              type="button"
-              onClick={() => void createAndAdd()}
-              disabled={!newTitle.trim() || busy !== null}
-            >
-              add
-            </button>
-          </div>
+          {listBody}
         </div>
       )}
     </div>

@@ -32,10 +32,9 @@ test.describe("mobile layout", () => {
     await expect(page.locator(".kb-ctxbar")).toBeVisible();
     await expectNoHorizontalScroll(page);
 
-    // Action labels collapse to icons on a phone (tooltip carries meaning).
-    await expect(
-      page.locator('[data-kb-act="share"] .kb-ctxbar__lbl'),
-    ).toBeHidden();
+    // PH2-BAR: the phone bar is icons only; Share lives in the More sheet.
+    await expect(page.locator('.kb-ctxbar [data-kb-act="share"]')).toHaveCount(0);
+    await expect(page.locator(".kb-ctxbar .kb-ctxbar__lbl")).toHaveCount(0);
 
     // Immersive mode hides all chrome; Esc restores it.
     const toggle = page.locator(".kb-immersive-toggle");
@@ -54,31 +53,30 @@ test.describe("mobile layout", () => {
 test.describe("mobile library landing (OL L6)", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  test("reader strip at 390: crumb and position label give way, More inside the viewport", async ({ page }) => {
+  test("reader strip at 390: the title bar, More inside the viewport, no crumb or position label", async ({ page }) => {
     await page.goto(`${base()}${ARTIFACT}`);
     const more = page.locator('[data-kb-act="more"]');
     await expect(more).toBeVisible();
     const b = (await more.boundingBox())!;
     expect(b.x + b.width).toBeLessThanOrEqual(390.5);
-    await expect(page.locator(".kb-ctxbar__crumb")).toBeHidden();
-    await expect(page.locator(".kb-ctxbar__pos")).toBeHidden();
+    await expect(page.locator(".kb-ctxbar__crumb")).toHaveCount(0);
+    await expect(page.locator(".kb-ctxbar__pos")).toHaveCount(0);
+    await expect(page.locator(".kb-ctxbar__title")).toBeVisible();
     await expect(page.locator('[data-kb-act="inspect"]')).toBeAttached();
   });
 
-  test("reader strip at 600: crumb visible, >=48px, ellipsized; position label on one line", async ({ page }) => {
+  test("reader strip at 600: still the one 44 px title bar (the crumb gave way, the title ellipsizes)", async ({ page }) => {
     await page.setViewportSize({ width: 600, height: 844 });
     await page.goto(`${base()}${ARTIFACT}`);
-    const crumb = page.locator(".kb-ctxbar__crumb");
-    await expect(crumb).toBeVisible();
-    expect((await crumb.boundingBox())!.width).toBeGreaterThanOrEqual(47.5);
-    const css = await crumb.evaluate((el) => {
+    const title = page.locator(".kb-ctxbar__title");
+    await expect(title).toBeVisible();
+    await expect(page.locator(".kb-ctxbar__crumb")).toHaveCount(0);
+    await expect(page.locator(".kb-ctxbar__pos")).toHaveCount(0);
+    const css = await title.evaluate((el) => {
       const c = getComputedStyle(el);
       return [c.overflow, c.textOverflow, c.whiteSpace];
     });
     expect(css).toEqual(["hidden", "ellipsis", "nowrap"]);
-    const pos = page.locator(".kb-ctxbar__pos");
-    await expect(pos).toBeVisible();
-    const lh = await pos.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight) || 14);
-    expect((await pos.boundingBox())!.height).toBeLessThan(lh * 1.6);
+    expect((await page.locator(".kb-ctxbar").boundingBox())!.height).toBeCloseTo(44, 0);
   });
 });

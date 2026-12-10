@@ -12,6 +12,9 @@ import { toast } from "../../lib/toast";
 import { artifactDownloadUrl, triggerDownload } from "../../lib/download";
 import { useConfirm } from "../ConfirmProvider";
 import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { useIsMobile } from "../../hooks/useIsMobile";
 import { useAnchors } from "../../hooks/useAnchors";
 import { artifactHref } from "../../lib/artifactHref";
 import { withKb } from "../../lib/navItems";
@@ -55,6 +58,7 @@ export default function ContextBar({
   inspectorOpen = false,
   onToggleInspector,
   onFullscreen,
+  onOpenComments,
   bareUrl,
   folio = false,
   onToggleFolio,
@@ -97,6 +101,10 @@ export default function ContextBar({
   /// old ↗ open-in-tab primary slot). The raw cross-origin tab returns as a
   /// demoted link in the inspector "About" sub-panel (I1).
   onFullscreen?: () => void;
+  /// PH2-BAR (phone only) - the Comment icon of the one-row phone bar: raises
+  /// the reader-tools sheet on its comments tab. Absent => no icon (no active
+  /// review means no comments panel to open). Desktop ignores it.
+  onOpenComments?: () => void;
   /// v0.22 — the BARE artifact origin (`<id>.artifacts.<suffix>/…`), opened in
   /// a new tab next to fullscreen: no SPA chrome, just the scrubbed artifact.
   /// `rel=noreferrer` makes the daemon's referrer-gated bounce skip so it
@@ -179,6 +187,10 @@ export default function ContextBar({
   // (or fail) silently. "ok" swaps the icon to a check + label to "copied";
   // "fail" surfaces the denied-clipboard case instead of mystifying the user.
   const [copyState, setCopyState] = useState<"idle" | "ok" | "fail">("idle");
+  // PH2-BAR - phone: the More sheet's own open state, and the branch switch.
+  // The desktop tree below is untouched; only `isMobile` picks the phone bar.
+  const isMobile = useIsMobile();
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const copyLink = async () => {
     try {
@@ -196,6 +208,247 @@ export default function ContextBar({
     const t = setTimeout(() => setCopyState("idle"), 1500);
     return () => clearTimeout(t);
   }, [copyState]);
+
+  if (isMobile) {
+    const unsuitable = reading?.unsuitable ?? undefined;
+    const navCaption = (hint: string) =>
+      position !== undefined && total !== undefined
+        ? `${hint} \u00b7 ${position} of ${total.toLocaleString()}`
+        : hint;
+    const act = (a: string) => ({ "data-kb-act": a });
+    const rows: MoreRow[] = [];
+    if (onPrev)
+      rows.push({
+        label: "Previous artifact",
+        icon: <Icon.ArrowUp aria-hidden="true" />,
+        caption: navCaption("j"),
+        attrs: act("prev"),
+        onSelect: onPrev,
+      });
+    if (onNext)
+      rows.push({
+        label: "Next artifact",
+        icon: <Icon.ArrowDown aria-hidden="true" />,
+        caption: navCaption("k"),
+        attrs: act("next"),
+        onSelect: onNext,
+      });
+    if (reviewActive && onToggleAnnotate)
+      rows.push({
+        label: annotateMode ? "Stop annotating" : "Annotate",
+        icon: <Icon.Pen aria-hidden="true" />,
+        pressed: annotateMode,
+        attrs: act("annotate"),
+        onSelect: onToggleAnnotate,
+      });
+    if (reading)
+      rows.push({
+        label: "Reading mode",
+        icon: <Icon.Type aria-hidden="true" />,
+        caption: unsuitable ?? "r",
+        pressed: reading.pressed,
+        disabled: !!unsuitable,
+        attrs: act("reading"),
+        onSelect: reading.onToggle,
+      });
+    rows.push(
+      {
+        label: "Add to list",
+        icon: <Icon.Tasks aria-hidden="true" />,
+        attrs: act("add-to-list"),
+        // The list sheet is AddToListButton's own (headless on a phone); the
+        // More sheet closes in the same tick, so the two never stack.
+        onSelect: () => window.dispatchEvent(new Event("kb:add-to-list.open")),
+      },
+      {
+        label: "Share",
+        icon: <Icon.Share aria-hidden="true" />,
+        attrs: act("share"),
+        onSelect: () => setShareOpen(true),
+      },
+      {
+        label: anchored ? "Anchored" : "Anchor",
+        icon: <Icon.Anchor aria-hidden="true" />,
+        caption: "a",
+        pressed: anchored,
+        attrs: act("anchor"),
+        onSelect: () => toggle(kb, id),
+      },
+      {
+        label:
+          copyState === "ok"
+            ? "Copied"
+            : copyState === "fail"
+              ? "Copy failed"
+              : "Copy link",
+        icon:
+          copyState === "ok" ? (
+            <Icon.Check aria-hidden="true" />
+          ) : (
+            <Icon.Copy aria-hidden="true" />
+          ),
+        attrs: act("copy-link"),
+        // Stays open so the "Copied" / "Copy failed" feedback is readable.
+        keepOpen: true,
+        onSelect: () => void copyLink(),
+      },
+    );
+    if (onToggleFolio)
+      rows.push({
+        label: "Folio reading",
+        icon: <Icon.BookOpen aria-hidden="true" />,
+        pressed: folio,
+        attrs: act("folio"),
+        onSelect: onToggleFolio,
+      });
+    rows.push({
+      label: "Full screen",
+      icon: <Icon.Expand aria-hidden="true" />,
+      caption: "o",
+      attrs: act("fullscreen"),
+      onSelect: () => onFullscreen?.(),
+    });
+    if (bareUrl)
+      rows.push({
+        label: "Open bare",
+        icon: <Icon.External aria-hidden="true" />,
+        caption: "b",
+        href: bareUrl,
+        attrs: act("bare"),
+      });
+    rows.push(
+      {
+        label: "Download",
+        icon: <Icon.Download aria-hidden="true" />,
+        attrs: act("download"),
+        onSelect: () => triggerDownload(artifactDownloadUrl(kb, id)),
+      },
+      {
+        label: excluding ? "Excluding\u2026" : "Exclude from index",
+        icon: <Icon.X aria-hidden="true" />,
+        danger: true,
+        attrs: act("exclude"),
+        onSelect: () => void onExclude(),
+      },
+    );
+    if (flow && flow.entries.length > 0) {
+      const newestFirst = [...flow.entries].reverse();
+      rows.push({
+        label: `Return to ${truncateLabel(flowLabel(newestFirst[0]))}`,
+        icon: <Icon.Undo aria-hidden="true" />,
+        caption: "u",
+        attrs: act("flow-back"),
+        onSelect: flow.onBack,
+      });
+      newestFirst.forEach((e, i) =>
+        rows.push({
+          label: flowLabel(e),
+          icon: <Icon.ArrowLeft aria-hidden="true" />,
+          caption: e.sec ? `\u00a7 ${e.sec}` : undefined,
+          attrs: act(`flow-jump-${i}`),
+          onSelect: () => flow.onJump(i),
+        }),
+      );
+    }
+    const toolsLabel = `reader tools${
+      commentCount > 0
+        ? `, ${commentCount} open comment${commentCount === 1 ? "" : "s"}`
+        : ""
+    }`;
+    return (
+      <div
+        className="kb-ctxbar kb-ctxbar--phone"
+        role="navigation"
+        aria-label="artifact context"
+      >
+        <IconBtn
+          className="kb-ctxbar__back"
+          label="back to recent"
+          titleText="back to recent (Esc)"
+          icon={<Icon.ArrowLeft aria-hidden="true" />}
+          onClick={() => {
+            const last = getLastGalleryUrl();
+            navigate(last && last.kb === kb ? last.url : withKb("/", kb));
+          }}
+        />
+        <span className="kb-ctxbar__title" title={title || filename}>
+          {title || filename}
+        </span>
+        <IconBtn
+          className="kb-ctxbar__act kb-ctxbar__act--icon"
+          label="full screen"
+          titleText="read full screen (o)"
+          icon={<Icon.Expand aria-hidden="true" />}
+          attrs={act("fullscreen")}
+          onClick={() => onFullscreen?.()}
+        />
+        {onOpenComments && (
+          <IconBtn
+            className="kb-ctxbar__act kb-ctxbar__act--icon"
+            label={
+              commentCount > 0 ? `comments, ${commentCount} open` : "comments"
+            }
+            icon={<Icon.Comment aria-hidden="true" />}
+            badge={commentCount > 0 ? commentCount : undefined}
+            attrs={act("comments")}
+            onClick={onOpenComments}
+          />
+        )}
+        {onToggleInspector && (
+          <IconBtn
+            className={`kb-ctxbar__act kb-ctxbar__act--icon kb-ctxbar__act--mobile${inspectorOpen ? " is-on" : ""}`}
+            label={toolsLabel}
+            titleText={inspectorOpen ? "hide reader tools" : "reader tools"}
+            icon={<Icon.Tools aria-hidden="true" />}
+            attrs={act("inspect")}
+            aria-pressed={inspectorOpen}
+            aria-expanded={inspectorOpen}
+            aria-haspopup="dialog"
+            aria-controls="kb-reader-sheet"
+            onClick={onToggleInspector}
+          />
+        )}
+        <IconBtn
+          className={`kb-ctxbar__act kb-ctxbar__act--icon${moreOpen ? " is-on" : ""}`}
+          label="more actions"
+          icon={<Icon.More aria-hidden="true" />}
+          attrs={act("more")}
+          aria-haspopup="dialog"
+          aria-expanded={moreOpen}
+          onClick={() => setMoreOpen(true)}
+        />
+        {/* Headless on a phone: owns the list sheet and the Cmdk event. */}
+        <AddToListButton kb={kb} artifactId={id} />
+        <MoreSheet
+          open={moreOpen}
+          onClose={() => setMoreOpen(false)}
+          title="more actions"
+          rows={rows}
+          renderLink={(href, children, className, onNavigate) => (
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={className}
+              data-kb-act="bare"
+              onClick={onNavigate}
+            >
+              {children}
+            </a>
+          )}
+        />
+        {shareOpen && (
+          <ShareModal
+            kb={kb}
+            target={sourceRelative}
+            folder={folder}
+            allowPage
+            onClose={() => setShareOpen(false)}
+          />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="kb-ctxbar" role="navigation" aria-label="artifact context">
