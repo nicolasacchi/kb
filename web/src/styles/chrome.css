@@ -3557,7 +3557,7 @@ a.kb-idschip:hover {
   top: calc(var(--topbar-h) + var(--ribbon-h) + 24px);
   right: 14px;
   width: 168px;
-  max-height: calc(100vh - var(--topbar-h) - var(--ribbon-h) - 56px);
+  max-height: calc(100vh - var(--topbar-h) - var(--notices-h) - var(--ribbon-h) - 56px);
   overflow-y: auto;
   z-index: 4;
   font-family: var(--font-mono);
