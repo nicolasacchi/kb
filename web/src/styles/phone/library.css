@@ -112,6 +112,7 @@
     scrollbar-width: none;
     min-height: var(--touch-min);
     box-sizing: border-box;
+    align-items: center;
   }
   :root:root .kb-gallery-viewbar__filters > *,
   :root:root .kb-search-chips > * {
@@ -120,21 +121,21 @@
   :root:root .kb-fchip,
   :root:root .kb-search-chips__chip {
     box-sizing: border-box;
-    min-height: 32px;
+    height: 32px;
     align-items: center;
   }
-  /* A 32 px chip keeps a 44 px hit: the remove button's target reaches past its box. */
+  /* A 32 px chip keeps a 44 px hit: the 24 px remove button's target reaches 10 px past its box on every side. */
   :root:root .kb-fchip__x,
   :root:root .kb-search-chips__x {
     position: relative;
-    width: 32px;
-    height: 32px;
+    width: 24px;
+    height: 24px;
   }
   :root:root .kb-fchip__x::after,
   :root:root .kb-search-chips__x::after {
     content: "";
     position: absolute;
-    inset: -6px;
+    inset: -10px;
   }
   :root:root .kb-search-chips__clear {
     display: inline-flex;

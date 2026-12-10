@@ -154,16 +154,16 @@ test.describe("library chips and paging (390x760)", () => {
     expect(new Set(tops).size).toBe(1);
     const chip = chips.first();
     expect(Math.round((await chip.boundingBox())!.height)).toBe(32);
-    // the remove button is 32 px drawn, 44 px to the hand (its ::after reaches 6 px past each edge)
+    // the remove button is 24 px drawn, 44 px to the hand (its ::after reaches 10 px past each edge)
     const x = chip.locator(".kb-fchip__x");
     const box = (await x.boundingBox())!;
-    expect(Math.round(box.height)).toBe(32);
+    expect(Math.round(box.height)).toBe(24);
     const hit = await x.evaluate((el) => {
       const a = getComputedStyle(el, "::after");
       return { inset: a.top, pos: a.position };
     });
     expect(hit.pos).toBe("absolute");
-    expect(hit.inset).toBe("-6px");
+    expect(hit.inset).toBe("-10px");
     // a tap 5 px outside the drawn button still lands on it
     const hitEl = await page.evaluate(
       ([cx, cy]) => document.elementFromPoint(cx, cy)?.closest(".kb-fchip__x") !== null,
@@ -230,7 +230,7 @@ test.describe("search (390x760)", () => {
     expect(new Set(tops).size).toBe(1);
     expect(Math.round((await chips.first().boundingBox())!.height)).toBe(32);
     const x = chips.first().locator(".kb-search-chips__x");
-    expect(await x.evaluate((el) => getComputedStyle(el, "::after").top)).toBe("-6px");
+    expect(await x.evaluate((el) => getComputedStyle(el, "::after").top)).toBe("-10px");
     const clear = page.getByRole("button", { name: "clear all" });
     await expect(clear).toBeVisible();
     expect(await clear.innerText()).toBe("");
@@ -245,11 +245,11 @@ test.describe("search (390x760)", () => {
       const res = await route.fetch();
       const json = await res.json();
       const first = json.hits?.[0];
-      if (!first) return route.fulfill({ response: res, json });
+      if (!first) throw new Error("the canon search returned no hit to replicate");
       const hits = Array.from({ length: 20 }, (_, i) => ({ ...first, id: `${first.id}-${i}`, chunk_id: `${first.chunk_id ?? first.id}-${i}` }));
       return route.fulfill({ response: res, json: { ...json, hits } });
     });
-    await page.goto(`${BASE}/search?kb=canon&limit=20&q=kitchen`);
+    await page.goto(`${BASE}/search?kb=canon&caps=code&limit=20`);
     const more = page.locator(".kb-search__more");
     await more.scrollIntoViewIfNeeded();
     await expect(more).toBeVisible();
