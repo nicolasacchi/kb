@@ -22,6 +22,10 @@ import type { BranchesHandlers } from "../../routes/branchesCommands";
 import BranchFactRow from "./BranchFactRow";
 import ConflictRadarPanel from "./ConflictRadarPanel";
 import { StateCard } from "@kb/ui/StateCard";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { Icon } from "../iconSet";
 
 // V75-M3 (D15) — `~branches` as VIEWS, not tabs.
 //
@@ -54,6 +58,9 @@ export default function BranchViews({ repo }: BranchViewsProps) {
   const urlState = useMemo(() => parseBranchesSearch(searchParams), [searchParams]);
   const loopback = useLoopback();
   useCommandScope("branches");
+  // PH2-CFIND - phone: the star filter is an icon, density and the conflict radar move into a More sheet.
+  const isMobile = useIsMobile();
+  const [moreOpen, setMoreOpen] = useState(false);
 
   // The filter box is DEBOUNCED into the URL: every keystroke would
   // otherwise be a history entry and a fetch. The input's own value is
@@ -182,6 +189,29 @@ export default function BranchViews({ repo }: BranchViewsProps) {
   const counts = facts.data?.view_counts ?? {};
   const rules = facts.data?.rules;
 
+  const radarTarget = facts.data?.default ?? undefined;
+  const moreRows: MoreRow[] = [
+    {
+      kind: "switch",
+      label: "Compact rows",
+      checked: density === "compact",
+      onToggle: () => setDensity(density === "compact" ? "comfortable" : "compact"),
+      attrs: { "data-kbc-bviews-density": "" },
+    },
+    {
+      kind: "switch",
+      label: "Conflict radar",
+      caption: radarTarget ? `Merge every candidate against ${radarTarget}` : "Needs a default branch",
+      checked: !!urlState.radar,
+      disabled: !urlState.radar && !radarTarget,
+      onToggle: () => {
+        go({ radar: urlState.radar ? undefined : radarTarget });
+        setMoreOpen(false);
+      },
+      attrs: { "data-kbc-bviews-radar": "" },
+    },
+  ];
+
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <section
@@ -246,38 +276,64 @@ export default function BranchViews({ repo }: BranchViewsProps) {
             }}
             onBlur={() => go({ q: draftQuery })}
           />
-          <button
-            type="button"
-            className={`kbc-bviews__toggle ${urlState.fav ? "kbc-bviews__toggle--on" : ""}`}
-            aria-pressed={urlState.fav}
-            data-kbc-bviews-fav
-            onClick={() => go({ fav: !urlState.fav })}
-          >
-            ★ starred
-          </button>
-          <button
-            type="button"
-            className="kbc-bviews__toggle"
-            data-kbc-bviews-density
-            onClick={() => setDensity(density === "compact" ? "comfortable" : "compact")}
-          >
-            {density === "compact" ? "Comfortable" : "Compact"}
-          </button>
-          <button
-            type="button"
-            className={`kbc-bviews__toggle ${urlState.radar ? "kbc-bviews__toggle--on" : ""}`}
-            aria-pressed={!!urlState.radar}
-            // The radar merges every candidate against the DEFAULT branch,
-            // which is a fact off the wire. Before it arrives there is no
-            // target, so the button is disabled rather than clickable-and-
-            // inert — a control that silently does nothing is the worse of
-            // the two honest answers.
-            disabled={!urlState.radar && !facts.data?.default}
-            data-kbc-bviews-radar
-            onClick={() => go({ radar: urlState.radar ? undefined : (facts.data?.default ?? undefined) })}
-          >
-            Conflict radar
-          </button>
+          {isMobile ? (
+            <>
+              <button
+                type="button"
+                className={`kbc-bviews__toggle kbc-bviews__toggle--icon ${urlState.fav ? "kbc-bviews__toggle--on" : ""}`}
+                aria-pressed={urlState.fav}
+                aria-label="Starred only"
+                title="Starred only"
+                data-kbc-bviews-fav
+                onClick={() => go({ fav: !urlState.fav })}
+              >
+                <Icon.Star aria-hidden />
+              </button>
+              <IconBtn
+                label="More"
+                icon={<Icon.More aria-hidden />}
+                className="kbc-bviews__more"
+                aria-haspopup="dialog"
+                data-kbc-bviews-more
+                onClick={() => setMoreOpen(true)}
+              />
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={`kbc-bviews__toggle ${urlState.fav ? "kbc-bviews__toggle--on" : ""}`}
+                aria-pressed={urlState.fav}
+                data-kbc-bviews-fav
+                onClick={() => go({ fav: !urlState.fav })}
+              >
+                ★ starred
+              </button>
+              <button
+                type="button"
+                className="kbc-bviews__toggle"
+                data-kbc-bviews-density
+                onClick={() => setDensity(density === "compact" ? "comfortable" : "compact")}
+              >
+                {density === "compact" ? "Comfortable" : "Compact"}
+              </button>
+              <button
+                type="button"
+                className={`kbc-bviews__toggle ${urlState.radar ? "kbc-bviews__toggle--on" : ""}`}
+                aria-pressed={!!urlState.radar}
+                // The radar merges every candidate against the DEFAULT branch,
+                // which is a fact off the wire. Before it arrives there is no
+                // target, so the button is disabled rather than clickable-and-
+                // inert — a control that silently does nothing is the worse of
+                // the two honest answers.
+                disabled={!urlState.radar && !facts.data?.default}
+                data-kbc-bviews-radar
+                onClick={() => go({ radar: urlState.radar ? undefined : (facts.data?.default ?? undefined) })}
+              >
+                Conflict radar
+              </button>
+            </>
+          )}
         </div>
 
         {facts.data && facts.data.prefixes.length > 0 && (
@@ -301,6 +357,15 @@ export default function BranchViews({ repo }: BranchViewsProps) {
           </div>
         )}
       </div>
+
+      {isMobile && (
+        <MoreSheet
+          open={moreOpen}
+          onClose={() => setMoreOpen(false)}
+          title="Branch view options"
+          rows={moreRows}
+        />
+      )}
 
       {facts.data?.diagnostics.map((d) => (
         <p key={`${d.token}:${d.message}`} className="kbc-bviews__diag" data-kbc-bviews-diag role="status">

@@ -5,6 +5,8 @@ import { compareUrl, reviewUrl } from "../../lib/codeUrl";
 import { shortSha } from "../../lib/format";
 import { provHueStyle } from "../../lib/provHue";
 import { BASE_CLASS_LABELS } from "../../lib/branchViews";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { Icon } from "../iconSet";
 
 // V75-M3 (D15) — ONE row of `branch-facts/1`.
 //
@@ -49,6 +51,7 @@ export default function BranchFactRow({
   onToggleFavourite,
   onFocus,
 }: BranchFactRowProps) {
+  const isMobile = useIsMobile();
   const agent = row.agent.class !== "none";
   // The provenance rail keys on the SESSION when the trailer named one, and
   // otherwise on the branch's own ref — so two branches from one agent run
@@ -86,7 +89,7 @@ export default function BranchFactRow({
           data-kbc-bfact-star={row.name}
           onClick={() => onToggleFavourite(row)}
         >
-          {row.favourite ? "★" : "☆"}
+          {isMobile ? <Icon.Star aria-hidden /> : row.favourite ? "★" : "☆"}
         </button>
         <Link
           className="kbc-bfact__name"

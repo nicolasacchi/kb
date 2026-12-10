@@ -14,7 +14,7 @@
 executed = 1106 # kbt2 PH2LIB: witness 1111 executed, floor 5 under (was 1076 at DKTERMB)
 
 [code-e2e]
-executed = 387 # kbt2 DKU0P: witness 392 executed, floor 5 under (was 360 at PH2-0B)
+executed = 425 # kbt2 PH2CFIND: witness 432 executed, floor 7 under (was 387)
 
 [nextest]
 executed = 6254 # kbt2 FLOORS5: witness 6260 executed, floor 6 under (was 6241)
@@ -23,7 +23,7 @@ executed = 6254 # kbt2 FLOORS5: witness 6260 executed, floor 6 under (was 6241)
 executed = 6263 # kbt2 PH2LIB: witness 6269 executed, floor 6 under (was 6213 at DKTERMB)
 
 [web-code-vitest]
-executed = 3629 # kbt2 RELNOTES058: witness 3635 executed, floor 6 under (was 3575)
+executed = 3830 # kbt2 PH2CFIND: witness 3839 executed, floor 9 under (was 3629)
 
 # kb-code-server + kb-code-cli + kb-lip under nextest (the code-test lane).
 # Seeded from PR #228's first run: 3918 executed (3920 run, 2 then-missing

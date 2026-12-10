@@ -27,6 +27,8 @@ import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useRamp } from "../nav/ramp";
 import { useNavigate, useSearchParams } from "react-router";
 import type { TranscriptHit } from "../api/types";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import { StateCard } from "@kb/ui/StateCard";
 import { ViewBar, type Cluster } from "@kb/ui/ViewBar";
 import EmptyState from "../components/EmptyState";
@@ -35,6 +37,7 @@ import { Icon } from "../components/iconSet";
 import SearchSection from "../components/search/SearchSection";
 import FacetRail from "../components/search/FacetRail";
 import SearchPreview from "../components/search/SearchPreview";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { useOmniSearch } from "../hooks/useOmniSearch";
 import { useReviewFiles } from "../hooks/useReviews";
 import { useScopes } from "../hooks/useScopes";
@@ -44,6 +47,7 @@ import { sectionsToRowCounts } from "../lib/omniSearch";
 import { initialPaletteState, paletteReducer } from "../lib/paletteReducer";
 import { loadKeyPreset, loadSearchPreviewOpen, saveSearchPreviewOpen } from "../lib/prefs";
 import { applyPrefixChip, PREFIX_CHIPS, stripLeadingPrefix } from "../lib/prefixChips";
+import { searchFilterCount } from "../lib/searchFilterCount";
 import { resolveSearchTarget } from "../lib/searchTargets";
 import { buildPageView, laneCounts } from "../lib/searchPage";
 import { displayKey, tokenOf, resolve as resolveCommand } from "../commands/dispatch";
@@ -141,6 +145,11 @@ export default function Search() {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const refineRef = useRef<HTMLInputElement | null>(null);
   const navigate = useNavigate();
+  // PH2-CFIND - the phone layout (<=860px). Every phone branch is a JSX/TSX branch here, never a second
+  // component tree, so the desktop DOM is untouched. The two phone sheets hold NO state of their own: each
+  // row calls the same handler a key or a ViewBar control runs, and every filter writes the query box.
+  const isMobile = useIsMobile();
+  const [phoneSheet, setPhoneSheet] = useState<"filter" | "more" | null>(null);
 
   const { sections, loading, error, response } = useOmniSearch(q, repo, LIMIT);
   const scopes = useScopes();
@@ -201,14 +210,14 @@ export default function Search() {
   );
   const [previewAt, setPreviewAt] = useState<{ repo: string; path: string; line?: number } | null>(null);
   useEffect(() => {
-    if (!previewOn || !focusedTarget || focusedTarget.kind !== "reader") {
+    if (isMobile || !previewOn || !focusedTarget || focusedTarget.kind !== "reader") {
       setPreviewAt(null);
       return;
     }
     const { repo: r, path, line } = focusedTarget;
     const t = setTimeout(() => setPreviewAt({ repo: r, path, line }), PREVIEW_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [focusedTarget, previewOn]);
+  }, [focusedTarget, previewOn, isMobile]);
 
   function activate(target: ReturnType<typeof resolveSearchTarget>) {
     if (!target) return;
@@ -253,7 +262,7 @@ export default function Search() {
         rows,
       },
     });
-    toast.ok(`Kept ${rows.length} row(s) — Alt-[ / Alt-] walk the stack`);
+    toast.ok(isMobile ? `Kept ${rows.length} row(s)` : `Kept ${rows.length} row(s) — Alt-[ / Alt-] walk the stack`);
   }
 
   const group = parseKbcq(q).group;
@@ -392,9 +401,11 @@ export default function Search() {
         ? "Searching…"
         : page.total === 0
           ? "No results"
-          : `${page.total} ${page.total === 1 ? "result" : "results"} · lanes: ${counts
-              .map((c) => `${c.label} ${c.count}`)
-              .join(", ")}`;
+          : isMobile
+            ? `${page.total} ${page.total === 1 ? "result" : "results"}`
+            : `${page.total} ${page.total === 1 ? "result" : "results"} · lanes: ${counts
+                .map((c) => `${c.label} ${c.count}`)
+                .join(", ")}`;
 
   /// ONE keyboard door for the whole page: canonicalise the event to a
   /// kbc-cmd/1 token, ask the SAME resolver `CommandRoot` uses which
@@ -431,68 +442,212 @@ export default function Search() {
   // `EmptyState` right beside this page's OWN "Search everywhere"
   // `EmptyState` — one empty-state per view, never two competing for the
   // same explanation.
-  const previewPaneVisible = previewOn && trimmedQ !== "";
+  const previewPaneVisible = previewOn && !isMobile && trimmedQ !== "";
 
-  return (
-    <div className="kbc-searchpage" id="main" onKeyDown={onKeyDown}>
-      <header className="kbc-searchpage__head">
-        <h1 className="kbc-searchpage__title">Search</h1>
-        <input
-          ref={inputRef}
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search files, symbols, text… (@symbol  #file  /regex/  ?question  ~session)"
-          className="kbc-searchpage__input"
-          aria-label="search query"
-          autoFocus
-        />
-        <span className="kbc-searchpage__syntax">
-          <button
-            type="button"
-            className="kbc-searchpage__syntax-btn"
-            aria-expanded={syntaxOpen}
-            aria-controls="kbc-search-syntax"
-            onClick={() => setSyntaxOpen((v) => !v)}
-          >
-            Syntax
-          </button>
-          {syntaxOpen && (
-            <div id="kbc-search-syntax" className="kbc-searchpage__syntax-pop" role="group" aria-label="search prefixes">
-              {PREFIX_CHIPS.map((chip) => (
-                <button
-                  key={chip.label}
-                  type="button"
-                  className="kbc-searchpage__syntax-row"
-                  aria-label={`${chip.hint} prefix (${chip.label})`}
-                  title={`${chip.hint} - inserts "${chip.label}"`}
-                  onClick={() => {
-                    setQ((cur) => applyPrefixChip(cur, chip));
-                    setSyntaxOpen(false);
-                    inputRef.current?.focus();
-                  }}
-                >
-                  <code>{chip.label}</code>
-                  <span>{chip.hint}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </span>
+  // --- phone sheets (PH2-CFIND) -------------------------------------------
+  // Filter: facets switch + the facet rail when facets are on, refine, and the
+  // prefix grammar. More: the verbs the desktop ViewBar's Query/Set clusters
+  // carry. Both are `MoreSheet`s over the SAME handlers; `initialFocus="none"`
+  // so a caret already in the query box keeps the soft keyboard.
+  const facetsOn = parseKbcq(q).facets;
+  const filterRows: MoreRow[] = [
+    {
+      kind: "switch",
+      label: "Facets",
+      caption: "Show counts and write filters into the query",
+      checked: facetsOn,
+      onToggle: () => handlers["search.facets"](),
+      testId: "search-facets-switch",
+    },
+    ...(facetsOn
+      ? [
+          {
+            kind: "custom" as const,
+            id: "facets",
+            node: <FacetRail query={q} facets={response?.facets} scopes={scopes.data} onQuery={setQ} />,
+          },
+        ]
+      : []),
+    { kind: "heading", label: "Refine" },
+    {
+      kind: "custom",
+      id: "refine",
+      node: (
         <input
           ref={refineRef}
           value={refineText}
           onChange={(e) => setRefineText(e.target.value)}
-          placeholder="refine (Alt-r) — orderless, !excludes"
+          placeholder="Refine results, !excludes"
           className="kbc-searchpage__refine"
           aria-label="refine within results"
+          enterKeyHint="search"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
         />
-        {repo && <span className="kbc-searchpage__scope">scoped to {repo}</span>}
-        {loading && (
-          <span className="kbc-searchpage__status" aria-live="polite">
-            searching…
+      ),
+    },
+    { kind: "heading", label: "Syntax" },
+    {
+      kind: "custom",
+      id: "syntax",
+      node: (
+        <div className="kbc-searchpage__syntax-list" role="group" aria-label="search prefixes">
+          {PREFIX_CHIPS.map((chip) => (
+            <button
+              key={chip.label}
+              type="button"
+              className="kbc-searchpage__syntax-row"
+              aria-label={`${chip.hint} prefix (${chip.label})`}
+              title={`${chip.hint} - inserts "${chip.label}"`}
+              onClick={() => {
+                setQ((cur) => applyPrefixChip(cur, chip));
+                setPhoneSheet(null);
+                inputRef.current?.focus();
+              }}
+            >
+              <code>{chip.label}</code>
+              <span>{chip.hint}</span>
+            </button>
+          ))}
+        </div>
+      ),
+    },
+  ];
+  const moreRows: MoreRow[] = [
+    { icon: <Icon.Bookmark />, label: "Save search", onSelect: handlers["search.save"], testId: "search-more-save" },
+    {
+      icon: <Icon.History />,
+      label: historyOpen ? "Hide history" : "History",
+      onSelect: handlers["search.history"],
+      testId: "search-more-history",
+    },
+    { icon: <Icon.Copy />, label: "Copy CLI command", onSelect: handlers["search.copy-cli"], testId: "search-more-copy-cli" },
+    { icon: <Icon.Pin />, label: "Keep as set", onSelect: handlers["search.keep"], testId: "search-more-keep" },
+  ];
+  const filterCount = searchFilterCount(q);
+
+  return (
+    <div className="kbc-searchpage" id="main" onKeyDown={onKeyDown}>
+      {isMobile ? (
+        <header className="kbc-searchpage__head kbc-searchpage__head--phone" data-kbc-search-phone>
+          {/* The h1 stays in the DOM (the ARIA goldens and the heading outline name the page) but is visually hidden on phone. */}
+          <h1 className="kbc-searchpage__title">Search</h1>
+          <div className="kbc-searchpage__qrow">
+            <input
+              ref={inputRef}
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Search, @ symbols, # files"
+              className="kbc-searchpage__input"
+              aria-label="search query"
+              enterKeyHint="search"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              autoFocus
+            />
+            <IconBtn
+              label="Filter"
+              icon={<Icon.Filter aria-hidden />}
+              badge={filterCount > 0 ? filterCount : undefined}
+              className="kbc-searchpage__qbtn"
+              aria-haspopup="dialog"
+              data-kbc-search-filter
+              onClick={() => setPhoneSheet("filter")}
+            />
+            <IconBtn
+              label="More"
+              icon={<Icon.More aria-hidden />}
+              className="kbc-searchpage__qbtn"
+              aria-haspopup="dialog"
+              data-kbc-search-more
+              onClick={() => setPhoneSheet("more")}
+            />
+          </div>
+          <label className="kbc-searchpage__groupchip">
+            <span className="kbc-searchpage__groupchip-label">Group by</span>
+            <select
+              className="kbc-searchpage__groupchip-select"
+              data-kb-viewbar-control="search.group"
+              aria-label="Group by"
+              value={group ?? ""}
+              onChange={(e) => setQ((cur) => setGroup(cur, e.target.value ? (e.target.value as GroupKey) : null))}
+            >
+              <option value="">Default</option>
+              {GROUP_KEYS.map((k) => (
+                <option key={k} value={k}>
+                  {GROUP_LABELS[k]}
+                </option>
+              ))}
+            </select>
+          </label>
+          {loading && (
+            <span className="kbc-searchpage__status" aria-live="polite">
+              searching…
+            </span>
+          )}
+        </header>
+      ) : (
+        <header className="kbc-searchpage__head">
+          <h1 className="kbc-searchpage__title">Search</h1>
+          <input
+            ref={inputRef}
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Search files, symbols, text… (@symbol  #file  /regex/  ?question  ~session)"
+            className="kbc-searchpage__input"
+            aria-label="search query"
+            autoFocus
+          />
+          <span className="kbc-searchpage__syntax">
+            <button
+              type="button"
+              className="kbc-searchpage__syntax-btn"
+              aria-expanded={syntaxOpen}
+              aria-controls="kbc-search-syntax"
+              onClick={() => setSyntaxOpen((v) => !v)}
+            >
+              Syntax
+            </button>
+            {syntaxOpen && (
+              <div id="kbc-search-syntax" className="kbc-searchpage__syntax-pop" role="group" aria-label="search prefixes">
+                {PREFIX_CHIPS.map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    className="kbc-searchpage__syntax-row"
+                    aria-label={`${chip.hint} prefix (${chip.label})`}
+                    title={`${chip.hint} - inserts "${chip.label}"`}
+                    onClick={() => {
+                      setQ((cur) => applyPrefixChip(cur, chip));
+                      setSyntaxOpen(false);
+                      inputRef.current?.focus();
+                    }}
+                  >
+                    <code>{chip.label}</code>
+                    <span>{chip.hint}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </span>
-        )}
-      </header>
+          <input
+            ref={refineRef}
+            value={refineText}
+            onChange={(e) => setRefineText(e.target.value)}
+            placeholder="refine (Alt-r) — orderless, !excludes"
+            className="kbc-searchpage__refine"
+            aria-label="refine within results"
+          />
+          {repo && <span className="kbc-searchpage__scope">scoped to {repo}</span>}
+          {loading && (
+            <span className="kbc-searchpage__status" aria-live="polite">
+              searching…
+            </span>
+          )}
+        </header>
+      )}
 
       {/* V80-R1 — "index generation N" moved here, right under the header,
           as a MetaLine (was a standalone `<p>` further down the page, past
@@ -501,6 +656,7 @@ export default function Search() {
         className="kbc-searchpage__meta"
         items={[
           countLine && <span data-kbc-role="result-count">{countLine}</span>,
+          isMobile && !!repo && <span className="kbc-searchpage__scope">scoped to {repo}</span>,
           response?.stale && (
             <span
               className="kbc-searchpage__generation"
@@ -512,7 +668,7 @@ export default function Search() {
         ]}
       />
 
-      <ViewBar clusters={clusters} maxVisible={5} />
+      {!isMobile && <ViewBar clusters={clusters} maxVisible={5} />}
 
       {/* The query that actually RAN, plus every token the parser could not
           honour — the same two lines `kb-code search` prints. */}
@@ -527,14 +683,14 @@ export default function Search() {
       ))}
       {page.refined && (
         <p className="kbc-searchpage__refined">
-          {page.shown} of {page.total} shown — refined within these results (Escape clears)
+          {page.shown} of {page.total} shown — refined within these results{isMobile ? "" : " (Escape clears)"}
         </p>
       )}
 
       {historyOpen && (
         <section className="kbc-searchpage__history" aria-label="recent and saved searches">
           <h2 className="kbc-facets__label">Saved (this browser only)</h2>
-          {saved.length === 0 && <p className="kbc-facets__empty">Nothing saved yet — Alt-s saves this query.</p>}
+          {saved.length === 0 && <p className="kbc-facets__empty">{isMobile ? "Nothing saved yet." : "Nothing saved yet — Alt-s saves this query."}</p>}
           {saved.map((s) => (
             <button key={s.name} type="button" className="kbc-facets__row" onClick={() => setQ(s.query)}>
               <span className="kbc-facets__value">{s.name}</span>
@@ -566,32 +722,44 @@ export default function Search() {
           ))}
           {activeSet && (
             <span className="kbc-searchpage__status">
-              {activeSet.rows.length} row(s) kept · Alt-[ older · Alt-] newer
+              {activeSet.rows.length} row(s) kept{isMobile ? "" : " · Alt-[ older · Alt-] newer"}
             </span>
           )}
         </section>
       )}
 
       <div className={`kbc-searchpage__cols${previewPaneVisible ? "" : " kbc-searchpage__cols--no-preview"}`}>
-        <FacetRail query={q} facets={response?.facets} scopes={scopes.data} onQuery={setQ} />
+        {!isMobile && <FacetRail query={q} facets={response?.facets} scopes={scopes.data} onQuery={setQ} />}
         <div className="kbc-searchpage__body" role="listbox" aria-label="search results">
           {error ? (
-            <div className="kbc-searchpage__error" role="alert">
-              {error}
-            </div>
+            isMobile ? (
+              <StateCard kind="degraded" title="Search is unavailable" reason={error} />
+            ) : (
+              <div className="kbc-searchpage__error" role="alert">
+                {error}
+              </div>
+            )
           ) : trimmedQ === "" ? (
-            <EmptyState
-              icon={<Icon.Search />}
-              title="Search everywhere"
-              hint="Type to search files, symbols, text, semantic, sessions, and transcripts. The Syntax button lists the prefixes that jump to one lane."
-            />
+            isMobile ? (
+              <StateCard
+                kind="empty"
+                title="Search everywhere"
+                reason="Type to search files, symbols, text, semantic, sessions, and transcripts. Filter lists the prefixes that jump to one lane."
+              />
+            ) : (
+              <EmptyState
+                icon={<Icon.Search />}
+                title="Search everywhere"
+                hint="Type to search files, symbols, text, semantic, sessions, and transcripts. The Syntax button lists the prefixes that jump to one lane."
+              />
+            )
           ) : noResults ? (
             <StateCard
               kind="empty"
               title={`No matches for “${q}”`}
               reason={
                 page.refined
-                  ? `The refinement "${refineText}" removed every row of this page. Escape clears it.`
+                  ? `The refinement "${refineText}" removed every row of this page.${isMobile ? "" : " Escape clears it."}`
                   : `Nothing in any lane of ${repo ? `repo ${repo}` : "any indexed repo"}.`
               }
               actions={
@@ -641,6 +809,23 @@ export default function Search() {
           <SearchPreview repo={previewAt?.repo ?? null} path={previewAt?.path ?? null} line={previewAt?.line} />
         )}
       </div>
+      {isMobile && (
+        <>
+          <MoreSheet
+            open={phoneSheet === "filter"}
+            onClose={() => setPhoneSheet(null)}
+            title="Filter and refine"
+            rows={filterRows}
+            initialFocus="none"
+          />
+          <MoreSheet
+            open={phoneSheet === "more"}
+            onClose={() => setPhoneSheet(null)}
+            title="Search actions"
+            rows={moreRows}
+          />
+        </>
+      )}
     </div>
   );
 }
