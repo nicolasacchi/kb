@@ -152,8 +152,10 @@ describe("Sidebar sections (DK-LIB-A)", () => {
   });
 
   it("keeps no fetch plumbing of its own: no local fetchers, AbortControllers or setState copies of server data", () => {
-    const fs = (globalThis as unknown as { process: { getBuiltinModule: (m: string) => { readFileSync(p: string, e: "utf8"): string } } }).process.getBuiltinModule("node:fs");
-    const src = fs.readFileSync(decodeURIComponent(new URL("./Sidebar.tsx", import.meta.url).pathname), "utf8");
+    const src = (
+      import.meta.glob("/src/components/chrome/Sidebar.tsx", { query: "?raw", import: "default", eager: true }) as Record<string, string>
+    )["/src/components/chrome/Sidebar.tsx"]!;
+    expect(src.length).toBeGreaterThan(0);
     for (const banned of ["fetchKbs", "fetchTags", "fetchFolders", "fetchFacets", "AbortController", "useEffect", "setKbs", "setTags", "setFolders", "setCategories"]) {
       expect(src, banned).not.toContain(banned);
     }

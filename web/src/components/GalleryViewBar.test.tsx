@@ -55,6 +55,22 @@ function mount(url: string, opts: { warn?: boolean; chromeless?: boolean; folder
 
 const search = (c: ReturnType<typeof render>) => c.getByTestId("loc").textContent;
 
+const withProps = (props: { shown?: number; notes?: boolean }, onToggle = vi.fn()) =>
+  render(
+    <MemoryRouter initialEntries={["/"]}>
+      <QueryStatsProvider>
+        <Report />
+        <GalleryViewBar
+          scope="canon"
+          chromeless={false}
+          notesOpen
+          onToggleNotes={props.notes === false ? undefined : onToggle}
+          shown={props.shown}
+        />
+      </QueryStatsProvider>
+    </MemoryRouter>,
+  );
+
 describe("GalleryViewBar", () => {
   it("names the scope, the match count and a labelled View choice", () => {
     const c = mount("/");
@@ -103,21 +119,6 @@ describe("GalleryViewBar", () => {
     expect(search(c)).not.toContain("tags=");
   });
 
-  const withProps = (props: { shown?: number; notes?: boolean }, onToggle = vi.fn()) =>
-    render(
-      <MemoryRouter initialEntries={["/"]}>
-        <QueryStatsProvider>
-          <Report />
-          <GalleryViewBar
-            scope="canon"
-            chromeless={false}
-            notesOpen
-            onToggleNotes={props.notes === false ? undefined : onToggle}
-            shown={props.shown}
-          />
-        </QueryStatsProvider>
-      </MemoryRouter>,
-    );
 
   it("carries Notes as a real ViewBar control: the last cluster, inside the toolbar, with its class and aria-pressed", () => {
     const onToggle = vi.fn();
@@ -194,7 +195,7 @@ describe("GalleryViewBar on desktop (DK-LIB-A)", () => {
 
   it("Notes is an icon toggle (no word) that keeps its class and aria-pressed", () => {
     setPhone(false);
-    const c = mount("/");
+    const c = withProps({});
     const btn = c.container.querySelector<HTMLButtonElement>(".gallery-notes-toggle")!;
     expect(btn.querySelector("svg")).not.toBeNull();
     expect(btn.textContent).toBe("");
