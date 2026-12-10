@@ -232,7 +232,26 @@ for (const size of SIZES) {
       // spacer element, which would make "the second cell" the first line.
       const lineTwo = await page.locator(".kbc-codeview .cm-line").nth(1).boundingBox();
       expect(lineTwo, "the second code line is laid out").not.toBeNull();
-      await page.touchscreen.tap(bb!.x + bb!.width / 2, lineTwo!.y + lineTwo!.height / 2);
+      const tapX = bb!.x + bb!.width / 2;
+      const tapY = lineTwo!.y + lineTwo!.height / 2;
+      // Record what the page sees so a miss names its cause (the hit element, and which events arrived).
+      await page.evaluate(([x, y]) => {
+        const w = window as unknown as { __tapLog: string[] };
+        w.__tapLog = [];
+        const hit = document.elementFromPoint(x, y);
+        w.__tapLog.push(`hit ${hit?.tagName}.${hit?.className} text=${(hit?.textContent ?? "").slice(0, 12)}`);
+        for (const t of ["touchstart", "touchend", "mousedown", "click"]) {
+          document.addEventListener(t, (e) => {
+            const el = e.target as HTMLElement;
+            w.__tapLog.push(`${t} ${el.tagName}.${el.className}`);
+          }, true);
+        }
+      }, [tapX, tapY]);
+      await page.touchscreen.tap(tapX, tapY);
+      await page.waitForTimeout(300);
+      const tapLog = await page.evaluate(() => (window as unknown as { __tapLog: string[] }).__tapLog.join(" | "));
+      const lineNow = await page.locator("[data-kbc-annot-line-input]").inputValue();
+      expect(lineNow, `tap log: ${tapLog}`).toBe("2");
       // The tap reaches the reader's handler, which selects line 2 and the annotations tab in the rail; the
       // phone rail is a sheet that the tools toggle opens (the reader owns that), so open it and read the composer.
       await page.locator("[data-kbc-inspector-toggle]").click();
