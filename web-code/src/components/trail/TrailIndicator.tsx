@@ -20,6 +20,7 @@
 //      caption, never a button that 403s.
 
 import { useCallback, useState } from "react";
+import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { Icon } from "../iconSet";
 import { useCommandHandlers } from "../../commands/CommandRoot";
 import { normalizeTrailMode, useSetTrailState, useTrailState } from "../../hooks/useTrails";
@@ -32,6 +33,14 @@ export const TRAIL_MODE_LABEL: Readonly<Record<string, string>> = {
   recording: "Recording",
   paused: "Trail paused",
 };
+
+/// DK-CODE-A — the bar draws the mode as an icon plus ONE state shape (never
+/// colour alone) instead of a text label: recording is a working mark, paused
+/// an idle ring, off no mark at all. The words stay in the DOM (visually
+/// hidden) as the button's text and in its name.
+export function trailMark(mode: string): StateMarkState | null {
+  return mode === "recording" ? "working" : mode === "paused" ? "idle" : null;
+}
 
 export default function TrailIndicator() {
   const state = useTrailState();
@@ -74,6 +83,7 @@ export default function TrailIndicator() {
   // rule 1. A read that has not landed yet renders nothing either, rather than
   // flashing a wrong posture.
   if (!data || !data.enabled) return null;
+  const mark = trailMark(mode);
 
   return (
     <div className="kbc-trailind" data-kbc-trail-indicator={mode}>
@@ -87,6 +97,7 @@ export default function TrailIndicator() {
         data-kbc-trail-toggle
       >
         {mode === "recording" ? <Icon.Record /> : mode === "paused" ? <Icon.Pause /> : <Icon.Dot />}
+        {mark && <StateMark state={mark} />}
         <span className="kbc-trailind__label">{TRAIL_MODE_LABEL[mode]}</span>
       </button>
       {open && (

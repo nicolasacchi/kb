@@ -68,11 +68,12 @@ export default function CurrentReviewChip({ variant = "bar", onNavigate }: Curre
   }
 
   return (
-    <span className="kbc-topbar__current-review" data-kbc-current-review-chip="bar">
+    <span className="kbc-spinechip kbc-topbar__current-review" data-kbc-current-review-chip="bar">
       <Link
         to={reviewUrl(repo, currentReview.id)}
-        className="kbc-topbar__chip kbc-topbar__current-review-link"
+        className="kbc-topbar__current-review-link"
         data-kbc-current-review-room-link
+        title={`Reviewing · ${label}`}
       >
         Reviewing · {label}
       </Link>
@@ -84,7 +85,7 @@ export default function CurrentReviewChip({ variant = "bar", onNavigate }: Curre
         aria-label="Stop working this review"
         data-kbc-current-review-clear
       >
-        <Icon.X />
+        <Icon.X aria-hidden />
       </button>
     </span>
   );

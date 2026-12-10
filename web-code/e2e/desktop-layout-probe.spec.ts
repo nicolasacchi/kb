@@ -195,7 +195,9 @@ test("spine with presence and trail-recording seeds", async ({ page }) => {
       expect(await visibleTopbarSeeds(p)).toBe(TOPBAR_SEEDS.length);
     },
     regions: SPINE,
-    known: "all presence and trail chips overflow the 1280 Spine by 36px (a later DESKUI unit fixes it)",
+    // DK-CODE-A: the 36 px overflow is fixed (the trail chip is an icon plus a state mark); the surface now
+    // holds the no-overflow / controls-inside checks. `doc` keeps the `document` row the caps ratchet reads.
+    doc: true,
     controlsRoot: CHROME,
   });
 });
@@ -318,8 +320,12 @@ test("stored files: caps never above the baseline; the baseline names every surf
   }
 });
 
+// DK-CODE-A re-scopes this to the PAGE: the Spine's own rows on Branches (repo pill, search, icon buttons) change
+// by design in this unit and are held by the caps (which may only go down). Every other row, the page frame
+// and the topbar box, still equals the baseline.
+const SPINE_ROWS_CHANGED_BY_DESIGN = new Set(["repo pill", "search", "icon buttons"]);
 test("non-owned regression row (Branches) equals the baseline", () => {
-  const baseline = rowsOf(readRowSet(BASELINE_PATH), "branches");
+  const baseline = rowsOf(readRowSet(BASELINE_PATH), "branches").filter((r) => !SPINE_ROWS_CHANGED_BY_DESIGN.has(r.region));
   expect(baseline.length).toBeGreaterThan(0);
   const got = new Map(run().filter((r) => r.surface === "branches").map((r) => [`${r.size} | ${r.region}`, r]));
   for (const b of baseline) {

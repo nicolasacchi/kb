@@ -12,6 +12,9 @@ import { useRepos } from "../hooks/useRepos";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { loadLastRepo, loadTheme, loadThemeFamily } from "../lib/prefs";
 import { AttentionMark } from "@kb/ui/AttentionMark";
+import { DoorStrip, type DoorItem } from "@kb/ui/DoorStrip";
+import { IconBtn, iconBtnClass } from "@kb/ui/IconBtn";
+import { SearchLauncher } from "@kb/ui/SearchLauncher";
 import { Spine } from "@kb/ui/Spine";
 import { useInboxAttention } from "../hooks/useInboxAttention";
 import { useCurrentReview } from "../lib/currentReview";
@@ -50,6 +53,9 @@ export default function TopBar() {
   // PH2-CSHELL — the phone menu carries an attention mark when the inbox cache
   // (never fetched from here) has items or a review is current.
   const inboxAttention = useInboxAttention();
+  // DK-CODE-A — the desktop Inbox icon carries the same cached count as a badge
+  // (never fetched from here; null = unknown draws nothing).
+  const inboxCount = inboxAttention ?? 0;
   const currentReview = useCurrentReview(explicitRepo ?? "");
   const menuMark = isMobile && menuNeedsAttention(inboxAttention, currentReview !== null);
 
@@ -85,12 +91,13 @@ export default function TopBar() {
 
   // OL-P5 — the Search page owns its own query field, so the Spine carries no
   // second one there (⌘K still opens the omnibox).
+  const openSearch = () => window.dispatchEvent(new CustomEvent("kbc:omnibox.open"));
   const searchButton =
-    pathname === "/search" ? undefined : (
+    pathname === "/search" ? undefined : isMobile ? (
       <button
         type="button"
         className="kbc-search-mini kbc-topbar__search"
-        onClick={() => window.dispatchEvent(new CustomEvent("kbc:omnibox.open"))}
+        onClick={openSearch}
         aria-label="open search (cmd-k)"
         title="search (⌘K)"
       >
@@ -102,7 +109,34 @@ export default function TopBar() {
         <span className="kbc-search-mini__label">Search…</span>
         <kbd>⌘K</kbd>
       </button>
+    ) : (
+      // DK-CODE-A — desktop: the shared launcher (same name, same title; the
+      // `.kbc-topbar__search` hook belongs to the Search DOOR, not to this).
+      <SearchLauncher
+        label="Search…"
+        ariaLabel="open search (cmd-k)"
+        title="search (⌘K)"
+        keys="⌘K"
+        className="kbc-topbar__launcher"
+        onClick={openSearch}
+      />
     );
+
+  // DK-CODE-A — the four doors as the shared `DoorStrip` (desktop only; the
+  // phone's doors live in the NavSheet).
+  const doorItems: DoorItem[] = doorRepo
+    ? NAV_ITEMS.map((item) => {
+        const ItemIcon = item.icon;
+        return {
+          id: item.key,
+          label: item.label,
+          icon: <ItemIcon aria-hidden />,
+          href: item.url(doorRepo),
+          active: active?.key === item.key,
+          attrs: { [navTestAttr(item.key)]: "true" },
+        };
+      })
+    : [];
 
   // OL-C1 — `<Spine>` is the one 44px bar. The `data-region="topbar"` wrapper
   // is what regions.spec / visual.spec settle on; the sheet is mounted OUTSIDE
@@ -117,29 +151,21 @@ export default function TopBar() {
               <RepoPill />
               <RefChip />
               {doorRepo && !isMobile && (
-                <nav className="kbc-topbar__doors" aria-label="Sections">
-                  {NAV_ITEMS.map((item) => {
-                    const on = active?.key === item.key;
-                    const ItemIcon = item.icon;
-                    return (
-                      <Link
-                        key={item.key}
-                        to={item.url(doorRepo)}
-                        className={
-                          "kbc-topbar__chip kbc-topbar__door kbc-topbar__" +
-                          item.key +
-                          (on ? " is-active" : "")
-                        }
-                        aria-current={on ? "page" : undefined}
-                        title={item.label}
-                        {...{ [navTestAttr(item.key)]: true }}
-                      >
-                        <ItemIcon aria-hidden />
-                        <span className="kbc-topbar__door-label">{item.label}</span>
-                      </Link>
-                    );
-                  })}
-                </nav>
+                <DoorStrip
+                  items={doorItems}
+                  ariaLabel="Sections"
+                  renderLink={(item, node, linkProps) => (
+                    // The `kbc-topbar__<key>` class is the door's long-standing hook (the
+                    // probes and the touch spec select on it); it rides beside `kb-door`.
+                    <Link
+                      to={item.href ?? "/"}
+                      {...linkProps}
+                      className={`${linkProps.className} kbc-topbar__${item.id}`}
+                    >
+                      {node}
+                    </Link>
+                  )}
+                />
               )}
             </>
           }
@@ -163,17 +189,33 @@ export default function TopBar() {
                 <TrailIndicator />
                 <Link
                   to={inboxUrl("")}
-                  className="kbc-iconbtn kbc-topbar__inbox"
+                  className={iconBtnClass({
+                    look: true,
+                    badge: inboxCount > 0 ? inboxCount : undefined,
+                    className: "kbc-iconbtn kbc-topbar__inbox",
+                  })}
                   aria-label="Inbox"
+                  aria-describedby={inboxCount > 0 ? "kbc-topbar-inbox-desc" : undefined}
                   title="Inbox"
                   aria-current={inboxOn ? "page" : undefined}
                   {...{ [navTestAttr("inbox")]: true }}
+                  data-kbc-topbar-inbox-count={inboxCount > 0 ? inboxCount : undefined}
                 >
                   <Icon.Inbox />
+                  {inboxCount > 0 && (
+                    <>
+                      <span className="kb-ibtn__badge" aria-hidden="true">
+                        {inboxCount}
+                      </span>
+                      <span className="kbc-topbar__sr" id="kbc-topbar-inbox-desc">
+                        {inboxCount === 1 ? "1 needs attention" : `${inboxCount} need attention`}
+                      </span>
+                    </>
+                  )}
                 </Link>
                 <Link
                   to={settingsUrl()}
-                  className="kbc-iconbtn kbc-topbar__settings"
+                  className={iconBtnClass({ look: true, className: "kbc-iconbtn kbc-topbar__settings" })}
                   aria-label="Settings"
                   title="Settings"
                   aria-current={settingsOn ? "page" : undefined}
@@ -246,19 +288,17 @@ function ThemeControl() {
 
   return (
     <div className="kbc-topbar__theme" ref={wrapRef}>
-      <button
-        type="button"
-        className="kbc-iconbtn"
-        data-kbc-theme-toggle
+      <IconBtn
+        className={iconBtnClass({ look: true, className: "kbc-iconbtn" })}
+        label="choose theme"
+        titleText={`theme: ${family} · ${theme} — click to choose`}
+        icon={<Glyph />}
+        attrs={{ "data-kbc-theme-toggle": "" }}
         onClick={() => setOpen((v) => !v)}
-        title={`theme: ${family} · ${theme} — click to choose`}
-        aria-label="choose theme"
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-pressed={open}
-      >
-        <Glyph />
-      </button>
+      />
       {open && (
         <Suspense fallback={null}>
           <ThemePicker onClose={() => setOpen(false)} />

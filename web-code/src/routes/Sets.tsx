@@ -82,8 +82,9 @@ export default function Sets() {
   const list = sets.data?.sets ?? [];
 
   return (
-    <div className="kbc-sets" id="main">
+    <div className="kbc-sets kbc-page" id="main">
       <PageHeader
+        size="title"
         title={`Reading sets — ${repo}`}
         lede={'Ordered file/span walkthroughs — build one from the reader\'s "+ Set" menu, or start here.'}
       />
