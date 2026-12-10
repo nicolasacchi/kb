@@ -194,7 +194,7 @@ describe("GalleryViewBar on desktop (DK-LIB-A)", () => {
 
   it("Notes is an icon toggle (no word) that keeps its class and aria-pressed", () => {
     setPhone(false);
-    const c = withProps({});
+    const c = mount("/");
     const btn = c.container.querySelector<HTMLButtonElement>(".gallery-notes-toggle")!;
     expect(btn.querySelector("svg")).not.toBeNull();
     expect(btn.textContent).toBe("");
