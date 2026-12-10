@@ -4,11 +4,14 @@
 // poll; nothing is read from terminal bytes. Text is rendered as text nodes.
 // The banner is state, not an event: it unmounts the moment the session is no
 // longer blocked. On a phone (PHONEMIN) it starts as ONE compact line and may be
-// dismissed for that one ask (browser memory only); desktop is unchanged and
-// cannot be dismissed. No xterm import.
+// dismissed for that one ask (browser memory only). DK-TERM-B: the desktop banner is
+// the same ONE line, drawn by the shared `Notice` ("Question - first line", Show,
+// Show in Conversation); Show opens the full card in flow below it. Desktop cannot
+// be dismissed. No xterm import.
 
 import { useState, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
+import { Notice } from "@kb/ui/Notice";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useConversation } from "../../hooks/useConversation";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
@@ -91,11 +94,43 @@ export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement
     </button>
   );
   if (!phone || !sid) {
+    const deskKey = needsKey(needs, sid ?? "");
+    const open = openKey === deskKey;
+    const deskLine = firstLine(needs.text);
     return (
-      <section className="kb-needs" {...common}>
-        <Body needs={needs} />
-        {jump}
-      </section>
+      <div className="kb-needs-desk">
+        <Notice
+          tone="warn"
+          className="kb-needs-desk__strip"
+          attrs={{ ...common, "data-expanded": open ? "1" : "0" }}
+          actions={
+            <>
+              <button
+                type="button"
+                className="kb-needs__dbtn"
+                data-testid="needs-you-toggle"
+                aria-expanded={open}
+                onClick={() => setOpenKey(open ? null : deskKey)}
+              >
+                {open ? "Hide" : "Show"}
+              </button>
+              <button type="button" className="kb-needs__dbtn kb-needs__dbtn--go" data-testid="needs-you-jump" onClick={onJump}>
+                Show in Conversation
+              </button>
+            </>
+          }
+        >
+          <span data-testid="needs-you-line">
+            <span className="kb-needs__line-kind">{KIND_LABEL[needs.kind]}</span>
+            {deskLine ? <span className="kb-needs__line-text"> · {deskLine}</span> : null}
+          </span>
+        </Notice>
+        {open ? (
+          <section className="kb-needs kb-needs--card" aria-label="Needs you, details">
+            <Body needs={needs} />
+          </section>
+        ) : null}
+      </div>
     );
   }
   const key = needsKey(needs, sid);

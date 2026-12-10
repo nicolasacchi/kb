@@ -203,3 +203,59 @@ describe("fitter: no ratchet, no stale passes", () => {
     expect(d.results.length).toBe(before);
   });
 });
+
+describe("the settled seam (onPending / onSettled)", () => {
+  function seamRig() {
+    const events: string[] = [];
+    const queue: Array<() => void> = [];
+    const r = rig({ w: 1200, h: 600 });
+    const grid = { cols: 201, rows: 48 };
+    const fitter = createFitter<typeof r.term, HTMLElement>({
+      run: (t, h, fresh) => fitHostNow(t, h, grid, { min: FIT_MIN_INLINE, max: FIT_MAX_INLINE, fresh }),
+      key: () => "k",
+      schedule: (fn) => queue.push(fn),
+      cancel: () => {
+        queue.length = 0;
+      },
+      onResult: () => events.push("result"),
+      onPending: () => events.push("pending"),
+      onSettled: () => events.push("settled"),
+    });
+    const frame = (): void => {
+      r.paint();
+      queue.shift()?.();
+    };
+    return { events, queue, r, fitter, frame };
+  }
+
+  it("is pending at the refit and settles exactly once, after the last pass and never between passes", () => {
+    const s = seamRig();
+    s.fitter.refit(s.r.term, s.r.host);
+    expect(s.events[0]).toBe("pending");
+    expect(s.events).not.toContain("settled");
+    for (let i = 0; i < 8; i += 1) s.frame();
+    expect(s.events.filter((e) => e === "settled")).toHaveLength(1);
+    expect(s.events[s.events.length - 1]).toBe("settled");
+    // Every result precedes the single settled call.
+    expect(s.events.lastIndexOf("result")).toBeLessThan(s.events.indexOf("settled"));
+  });
+
+  it("a new refit while a verification is pending cancels the earlier settle", () => {
+    const s = seamRig();
+    s.fitter.refit(s.r.term, s.r.host);
+    expect(s.queue.length).toBe(1);
+    s.fitter.refit(s.r.term, s.r.host);
+    expect(s.events.filter((e) => e === "pending")).toHaveLength(2);
+    expect(s.events).not.toContain("settled");
+    for (let i = 0; i < 8; i += 1) s.frame();
+    expect(s.events.filter((e) => e === "settled")).toHaveLength(1);
+  });
+
+  it("dispose while pending never settles", () => {
+    const s = seamRig();
+    s.fitter.refit(s.r.term, s.r.host);
+    s.fitter.dispose();
+    for (let i = 0; i < 4; i += 1) s.frame();
+    expect(s.events).not.toContain("settled");
+  });
+});

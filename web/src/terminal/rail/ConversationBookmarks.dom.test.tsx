@@ -88,6 +88,41 @@ describe("CONV2 compact header", () => {
     expect(screen.getByTestId("conv-search-toggle").getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("DK-TERM-B desktop filter row: icon tabs in equal cells, Mine as a User icon, the names kept", async () => {
+    serverFetch(mkRows(3));
+    const { container } = mount();
+    await screen.findAllByTestId("conv-row");
+    const row1 = container.querySelector(".kb-convrail__row1") as HTMLElement;
+    expect(row1.querySelectorAll(".kb-convrail__row1").length).toBe(0);
+    const group = row1.querySelector('[role="radiogroup"]') as HTMLElement;
+    expect(group.classList.contains("kb-convrail__filters--cells")).toBe(true);
+    for (const [f, name] of [
+      ["all", "All"],
+      ["questions", "Questions"],
+      ["answers", "Answers"],
+    ] as const) {
+      const tab = screen.getByTestId(`conv-filter-${f}`);
+      expect(tab.getAttribute("role")).toBe("radio");
+      expect(tab.classList.contains("kb-convrail__tab--cell")).toBe(true);
+      expect(tab.querySelector("svg")).not.toBeNull();
+      expect(tab.getAttribute("aria-label")).toBe(name);
+      // The word stays in the DOM (shown only on the selected tab, by CSS).
+      expect(tab.querySelector(".kb-convrail__tabname")?.textContent).toBe(name);
+    }
+    expect(screen.getByTestId("conv-filter-all").getAttribute("aria-checked")).toBe("true");
+    const mine = screen.getByTestId("conv-filter-mine");
+    expect(mine.textContent).toBe("");
+    expect(mine.querySelector("svg")).not.toBeNull();
+    expect(mine.getAttribute("aria-label")).toBe("Mine only");
+    expect(mine.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(mine);
+    expect(mine.getAttribute("aria-pressed")).toBe("true");
+    // Opening search adds a row below; row 1 keeps its four tabs, Mine and the toggle.
+    fireEvent.click(screen.getByTestId("conv-search-toggle"));
+    expect(container.querySelectorAll(".kb-convrail__row1").length).toBe(1);
+    expect(row1.querySelectorAll("button").length).toBe(row1.querySelectorAll('[role="radio"]').length + 2);
+  });
+
   it("the compact buttons keep their full names in aria-label and title", async () => {
     serverFetch(mkRows(130));
     mount();

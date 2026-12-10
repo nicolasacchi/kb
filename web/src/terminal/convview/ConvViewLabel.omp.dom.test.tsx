@@ -76,6 +76,9 @@ describe("omp", () => {
     const { getByTestId, container } = mount("omp");
     const chip = getByTestId("convview-kind-claude");
     expect(chip.textContent?.startsWith("omp")).toBe(true);
+    // DK-TERM-B: the desktop chip is an icon plus a badge; the name rides aria-label and a hidden word.
+    expect(chip.getAttribute("aria-label")).toMatch(/^omp, \d+, (shown|folded)$/);
+    expect(chip.querySelector(".kb-convview__sr")?.textContent).toBe("omp");
     expect(chip.getAttribute("title")?.startsWith("omp: open")).toBe(true);
     expect(getByTestId("convview-footer").textContent).toBe("omp is waiting for you in the terminal");
     expect(getByTestId("convview-copy-answer").getAttribute("title")).toBe(COPY("omp"));
@@ -96,6 +99,7 @@ describe("claude (control)", () => {
     fake.blocked = true;
     const { getByTestId } = mount("claude");
     expect(getByTestId("convview-kind-claude").textContent?.startsWith("Claude")).toBe(true);
+    expect(getByTestId("convview-kind-claude").getAttribute("aria-label")).toMatch(/^Claude, \d+, (shown|folded)$/);
     expect(getByTestId("convview-footer").textContent).toBe("Claude is waiting for you in the terminal");
     expect(getByTestId("convview-copy-answer").getAttribute("title")).toBe(COPY("Claude"));
   });

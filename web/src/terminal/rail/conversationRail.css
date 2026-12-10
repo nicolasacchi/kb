@@ -431,3 +431,49 @@
 .kb-convrail__tab .kb-convrail__bmcount[data-count]::after {
   content: attr(data-count);
 }
+
+/* DK-TERM-B: the desktop filter row. Four icon tabs in EQUAL cells (a grid of 1fr columns, so no tab ever
+   grows when it is selected), Mine as a User icon, search as before; one row at the 280 px rail minimum.
+   The selected tab names itself under its icon, and its width never depends on it.
+   Classes are emitted by the desktop branch only; the phone tabs above are untouched. */
+.kb-convrail__filters--cells {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.kb-convrail__tab--cell {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 28px;
+  padding: var(--pad-1);
+  overflow: hidden;
+  flex-direction: column;
+  gap: 0;
+}
+/* The name line is laid out in EVERY cell (visibility, not display), so selecting a tab changes neither
+   its width nor the row height; only the selected cell paints it. A cell is about 54 to 67 px wide in the
+   280 to 360 px rail, so a long name ellipsizes rather than widening the cell. */
+.kb-convrail__tab--cell .kb-convrail__tabname {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  line-height: 1.2;
+  visibility: hidden;
+}
+.kb-convrail__tab--cell[aria-checked="true"] .kb-convrail__tabname {
+  visibility: visible;
+}
+.kb-convrail__tab--cell .kb-convrail__bmcount[data-count]::after {
+  content: attr(data-count);
+}
+.kb-convrail__mine {
+  min-width: 28px;
+  min-height: 28px;
+}

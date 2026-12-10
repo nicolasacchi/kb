@@ -416,6 +416,51 @@ describe("fit", () => {
   });
 });
 
+describe("the fit seam (data-kb-term-fit)", () => {
+  const fitAttr = (): string | null => host!.querySelector("[data-kb-term]")!.getAttribute("data-kb-term-fit");
+  const until = async (want: string): Promise<void> => {
+    for (let i = 0; i < 40 && fitAttr() !== want; i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+      await settle(1);
+    }
+  };
+
+  it("is pending the moment a resize is observed and settled only after the last verification pass", async () => {
+    await mountPanel();
+    await profile();
+    await until("settled");
+    expect(fitAttr()).toBe("settled");
+    box = { w: 1900, h: 1000 };
+    act(() => roCallbacks.forEach((cb) => cb()));
+    // Armed but not yet run (the 100 ms debounce): the box may still move.
+    expect(fitAttr()).toBe("pending");
+    await new Promise((r) => setTimeout(r, 110));
+    await settle(1);
+    expect(fitAttr()).toBe("pending");
+    await until("settled");
+    expect(fitAttr()).toBe("settled");
+  });
+
+  it("stays pending from a late font face until the refit that face causes has verified", async () => {
+    let finish: () => void = () => {};
+    gate = {
+      ready: Promise.resolve(false),
+      done: new Promise<void>((r) => {
+        finish = r;
+      }),
+    };
+    await mountPanel();
+    await profile();
+    await until("settled");
+    expect(fitAttr()).toBe("settled");
+    finish();
+    await settle(2);
+    expect(fitAttr()).toBe("pending");
+    await until("settled");
+    expect(fitAttr()).toBe("settled");
+  });
+});
+
 describe("chip and controls", () => {
   it("names the owner in the chip: web, local attach, another owner", async () => {
     await mountPanel();
