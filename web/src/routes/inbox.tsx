@@ -21,6 +21,7 @@ import {
   ArchiveArtifactButton,
   InboxActionRail,
   InboxCommentRow,
+  showSwipeHintOnce,
   type InboxTarget,
 } from "../components/InboxTriage";
 
@@ -132,6 +133,13 @@ export default function InboxRoute() {
     }
   };
 
+  // PH2-TRIAGE-B — the one-time swipe hint, on the first phone open of the
+  // inbox that has a comment row to swipe (browser-local flag, never desktop).
+  const hasRows = items.length > 0;
+  useEffect(() => {
+    if (isMobile && hasRows) showSwipeHintOnce();
+  }, [isMobile, hasRows]);
+
   // Which comment row is "active" (tapped, mobile-only) — the rail's sole
   // target. Self-clears the moment it stops appearing in `items` (resolved,
   // or its artifact archived) so a successful action always dismisses the
@@ -164,10 +172,12 @@ export default function InboxRoute() {
             Proposals
             <span className="inbox-view__count">{proposals.length}</span>
           </h2>
-          <p className="proposals-section__sub">
-            Memory candidates awaiting review — approve writes a memory,
-            reject discards it.
-          </p>
+          {!isMobile && (
+            <p className="proposals-section__sub">
+              Memory candidates awaiting review — approve writes a memory,
+              reject discards it.
+            </p>
+          )}
           <ul className="proposal-list">
             {proposals.map((p) => (
               <ProposalRow
@@ -188,9 +198,11 @@ export default function InboxRoute() {
             <span className="inbox-view__count">{totalOpen}</span>
           )}
         </h1>
-        <p className="inbox-view__sub">
-          Every open comment across every corpus, newest activity first.
-        </p>
+        {!isMobile && (
+          <p className="inbox-view__sub">
+            Every open comment across every corpus, newest activity first.
+          </p>
+        )}
       </header>
 
       {error && (
@@ -275,13 +287,15 @@ function InboxGroupCard({
           </span>
         )}
         <span className="inbox-card__age">{relativeAge(group.latest)}</span>
-        <ArchiveArtifactButton
-          kb={group.kb}
-          artifactId={group.artifactId}
-          sourceRelative={group.sourceRelative}
-          title={title}
-          onArchive={onArchive}
-        />
+        {!swipeEnabled && (
+          <ArchiveArtifactButton
+            kb={group.kb}
+            artifactId={group.artifactId}
+            sourceRelative={group.sourceRelative}
+            title={title}
+            onArchive={onArchive}
+          />
+        )}
       </div>
       <ul className="inbox-card__comments">
         {group.items.map((it) => (
