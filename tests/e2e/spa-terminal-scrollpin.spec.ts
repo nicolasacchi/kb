@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { awaitFitSettled } from "./fixtures/term-fit";
 import { touchDrag as drag } from "./fixtures/touch-drag";
 
 // SCROLLPIN - the terminal route never scrolls the page; a wheel (desktop) or a one-finger drag
@@ -48,6 +49,7 @@ test.describe("SCROLLPIN desktop 1280x720", () => {
     await admit(page);
     await page.goto(`${BASE}/term/${TERM_ID}`);
     await expect(page.locator(VIEW)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await awaitFitSettled(page, VIEW);
     const bar = page.locator('[data-testid="kb-term-bar"]');
     const panel = page.locator('[data-testid="kb-terminal"]');
     await expect(bar).toBeVisible();

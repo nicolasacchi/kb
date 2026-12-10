@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { awaitFitSettled } from "./fixtures/term-fit";
 
 // CVPERF - the Conversation view opens on a small newest window and loads older turns when the
 // operator scrolls toward the top. A LONG synthetic session (400 turns) is served by a mocked
@@ -142,6 +143,7 @@ test.describe("CVPERF desktop 1280x720", () => {
     await page.goto(`${BASE}/term/${TERM_ID}`);
     await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     await expect.poll(() => lastLine(page), { timeout: 20_000 }).toContain("mode line");
+    await awaitFitSettled(page);
     await openByWheel(page);
 
     // The first paint needs only the newest small window.

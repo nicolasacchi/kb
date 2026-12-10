@@ -172,6 +172,13 @@ describe("DK-TERM-A title bar css contract", () => {
     expect(rule(".kb-term__view")).toContain("var(--pad-3) * 8");
   });
 
+  it("the switcher's icon trigger is one control high inside the desktop bar, so the bar never changes height", () => {
+    const r = rule(".kb-term__bar .kb-term-switcher__btn--icon");
+    expect(r).toContain("height: var(--ctl-h)");
+    expect(r).toContain("min-height: var(--ctl-h)");
+    expect(r).not.toContain("--touch-min");
+  });
+
   it("the old Find row is gone as a layout row of the panel (Find lives in the bar)", () => {
     expect(read("./TerminalPanel.tsx")).not.toContain("kb-term__findbar");
   });

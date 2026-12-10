@@ -563,6 +563,22 @@
   }
 }
 
+/* The switcher's icon trigger is a 44 px phone target; in the desktop bar it is one more icon verb, so the bar
+ * is the same height whether the switcher is there or not. */
+.kb-term__bar .kb-term-switcher__btn--icon {
+  width: var(--ctl-h);
+  height: var(--ctl-h);
+  min-width: var(--ctl-h);
+  min-height: var(--ctl-h);
+}
+
+@media (pointer: coarse) {
+  .kb-term__bar .kb-term-switcher__btn--icon {
+    min-height: 40px;
+    min-width: 40px;
+  }
+}
+
 .kb-term__state-word {
   font-size: var(--fs-xs);
 }
