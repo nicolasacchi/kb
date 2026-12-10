@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// PH2SHELLB - a toast leads with a status icon on a phone only; the contract attributes stay.
+// PH2SHELLB / DKSHELLB - a toast leads with a status icon on every width; the contract attributes stay.
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import Toasts from "./Toasts";
@@ -58,14 +58,22 @@ describe("Toasts", () => {
     expect(icon.getAttribute("aria-hidden")).toBe("true");
   });
 
-  it("has no icon on a desktop width", () => {
+  it("leads each toast with the same aria-hidden icon on a desktop width", () => {
     stubMedia(false);
     const { container } = render(<Toasts />);
     act(() => {
       toast.ok("saved");
+      toast.err("failed");
+      toast.info("fyi");
     });
-    const t = container.querySelector(".kb-toast")!;
-    expect(t.firstElementChild?.classList.contains("kb-toast__msg")).toBe(true);
-    expect(container.querySelector(".kb-toast__icon")).toBeNull();
+    const toasts = [...container.querySelectorAll(".kb-toast")];
+    expect(toasts).toHaveLength(3);
+    for (const t of toasts) {
+      const icon = t.firstElementChild!;
+      expect(icon.tagName.toLowerCase()).toBe("svg");
+      expect(icon.getAttribute("aria-hidden")).toBe("true");
+      expect(icon.classList.contains("kb-toast__icon")).toBe(true);
+      expect(t.querySelector(".kb-toast__x")?.getAttribute("aria-label")).toBe("dismiss");
+    }
   });
 });
