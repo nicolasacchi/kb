@@ -1468,5 +1468,33 @@ test.describe("DK-SESS-A - desktop /sessions chrome", () => {
     const rail = await page.locator(".kb-ses__rail").boundingBox();
     expect(rail!.width).toBeGreaterThanOrEqual(319);
     expect(rail!.width).toBeLessThanOrEqual(441);
+
+    // Follow reveal, against the real stylesheet. A live-presence row cannot be seeded here, so the same link the
+    // live row renders is appended to a row, and the cascade is what is under test: hidden at rest, revealed by
+    // keyboard focus (Tab, no mouse) and on the cursor row, and never removed from the tab order.
+    await page.mouse.move(0, 0);
+    await page.evaluate((id) => {
+      const r = document.querySelector(`[data-session-id="${id}"]`)!;
+      const a = document.createElement("a");
+      a.className = "kb-ses__row-presence-link kb-ses__row-follow";
+      a.setAttribute("href", "#follow");
+      a.setAttribute("aria-label", "follow live session");
+      r.appendChild(a);
+      (document.activeElement as HTMLElement | null)?.blur();
+    }, sid);
+    const follow = row.locator(".kb-ses__row-follow");
+    // The row is the cursor row (clicked above), so it is revealed by .is-selected; drop that to test focus alone.
+    await page.evaluate((id) => document.querySelector(`[data-session-id="${id}"]`)!.classList.remove("is-selected"), sid);
+    await expect(follow).toHaveCSS("opacity", "0");
+    await row.locator(".kb-ses__row-btn").focus();
+    await expect(follow).toHaveCSS("opacity", "1");
+    await page.keyboard.press("Tab");
+    await expect(follow).toBeFocused();
+    await expect(follow).toHaveCSS("opacity", "1");
+    await page.evaluate((id) => {
+      (document.activeElement as HTMLElement).blur();
+      document.querySelector(`[data-session-id="${id}"]`)!.classList.add("is-selected");
+    }, sid);
+    await expect(follow).toHaveCSS("opacity", "1");
   });
 });

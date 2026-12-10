@@ -619,4 +619,17 @@ describe("LiveSessionsNowBand - desktop lane heads", () => {
     expect(screen.getByTestId("now-lane-finished-caption").textContent).toContain("showing 5 most recent of 8");
     expect(screen.getByTestId("now-lane-finished").querySelector(".kb-info__btn")).not.toBeNull();
   });
+
+  it("keeps the caption out of the heading's accessible name and dismisses it on Esc", () => {
+    render(<LiveSessionsNowBand rows={[row({ session_id: "b", state: "waiting", holder: "human" })]} now={NOW_MS} />);
+    const h3 = screen.getByTestId("now-lane-waiting").querySelector("h3")!;
+    expect(h3.textContent).not.toContain("Across all projects");
+    expect(h3.querySelector(".kb-info")).toBeNull();
+    const info = screen.getByTestId("now-lane-waiting").querySelector(".kb-info") as HTMLElement;
+    expect(info.getAttribute("data-dismissed")).toBeNull();
+    fireEvent.keyDown(info.querySelector("button")!, { key: "Escape" });
+    expect(info.getAttribute("data-dismissed")).toBe("true");
+    fireEvent.mouseLeave(info);
+    expect(info.getAttribute("data-dismissed")).toBeNull();
+  });
 });

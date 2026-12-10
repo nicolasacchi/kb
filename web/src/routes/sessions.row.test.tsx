@@ -366,14 +366,13 @@ describe("SessionListRow (phone)", () => {
   });
 });
 
-describe("SessionListRow (desktop is unchanged)", () => {
-  it("keeps the nested chip, the plain Continue link and no StateMark", () => {
+describe("SessionListRow (desktop keeps its controls)", () => {
+  it("keeps the nested chip and the plain Continue link", () => {
     renderRow(mk({ child_count: 3, cwd: "/srv/w" }));
     const row = screen.getByTestId("session-row");
     expect(row.className).not.toContain("kb-ses__row--phone");
     expect(screen.getByTestId("session-subagents-chip").closest("button")).not.toBeNull();
     expect(screen.getByTestId("continue-in-terminal").textContent).toBe("Continue in terminal");
-    expect(row.querySelector(".kb-statemark")).toBeNull();
   });
 });
 

@@ -98,16 +98,18 @@ function LaneHead({
     // DK-SESS-A - a mark (shape, never colour alone), the name, the count and, where the lane has one, the caption
     // behind an info button.
     return (
-      <h3 className="kb-now__lane-head">
-        {"state" in m ? <StateMark state={m.state} /> : <AttentionMark kind={m.attention} />}
-        <span className="kb-now__lane-label">{label}</span>
-        <span className="kb-now__lane-count">{count}</span>
+      <div className="kb-now__lane-head">
+        <h3 className="kb-now__lane-title">
+          {"state" in m ? <StateMark state={m.state} /> : <AttentionMark kind={m.attention} />}
+          <span className="kb-now__lane-label">{label}</span>
+          <span className="kb-now__lane-count">{count}</span>
+        </h3>
         {caption && (
           <Info label={`About ${label}`} captionTestId={caption.testId} captionClassName="kb-now__lane-caption">
             {caption.text}
           </Info>
         )}
-      </h3>
+      </div>
     );
   }
   return (
