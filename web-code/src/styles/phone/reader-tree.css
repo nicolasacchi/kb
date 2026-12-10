@@ -10,7 +10,7 @@
    phone media query below.
 
    The one custom property is inert (nothing reads it). It exists so the
-   minifier keeps the block and the probe can find this sheet. */
+   minifier keeps the block and the probe can find this sheet.
 
    Sections: Files drawer + tree, presence label, working-set chips, peek, structure / mnemonic popups,
    bookmarks, sticky context, annotation gutter. Every rule is scoped to its own component; the bare
