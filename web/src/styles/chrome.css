@@ -363,8 +363,8 @@
 
 /* FUSPINE - at tablet widths the search launcher ellipsizes and the identity chip is narrower, so the 44px
  * bar fits the window with the Now chip showing. (DKSHELLA: the door-label collapse lives in ui/doorstrip.css,
- * the blocked chip's word clips in ui/iconbtn.css, and the key hint is a Keycap that shrinks with the slot, so
- * the former per-width hacks that existed only to make the bar fit are gone.) */
+ * the blocked chip's word clips in ui/iconbtn.css, and the key hint is a Keycap hidden below 1280px by desk/shell.css (the
+ * one retained fit rule), so the former per-width hacks that existed only to make the bar fit are gone.) */
 @media (min-width: 861px) and (max-width: 1200px) {
   .kb-search-mini__placeholder {
     min-width: 0;

@@ -156,3 +156,22 @@ for (const w of [861, 1024, 1280]) {
     await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();
   });
 }
+
+test("prefers-reduced-motion turns the active status dot's pulse off", async ({ page }) => {
+  await page.goto(`${BASE}/?kb=canon`);
+  await page.locator(".kb-head").waitFor();
+  // The dot only pulses while the daemon reports live traffic; paint one directly (the rule is global).
+  const anim = () =>
+    page.evaluate(() => {
+      document.getElementById("pulse-probe")?.remove();
+      const el = document.createElement("span");
+      el.id = "pulse-probe";
+      el.className = "kb-status-pulse is-active";
+      document.body.appendChild(el);
+      return getComputedStyle(el).animationName;
+    });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  expect(await anim(), "the pulse animates without the preference").not.toBe("none");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await anim(), "reduced motion switches it off").toBe("none");
+});

@@ -139,6 +139,17 @@ describe("Header desktop (DKSHELLA)", () => {
     expect(after.innerHTML).not.toBe(before);
   });
 
+  it("the theme icon follows a change made elsewhere (Cmdk, Settings) via the prefs signal", () => {
+    mount();
+    const btn = screen.getByRole("button", { name: "cycle theme" });
+    expect(btn.getAttribute("title")).toBe("theme: dark — click for light");
+    h.theme = "system";
+    act(() => {
+      window.dispatchEvent(new Event("kb:prefs-changed"));
+    });
+    expect(screen.getByRole("button", { name: "cycle theme" }).getAttribute("title")).toBe("theme: system — click for dark");
+  });
+
   it("Header.tsx has no window.prompt", () => {
     const src = fs.readFileSync("src/components/chrome/Header.tsx", "utf8");
     expect(src).not.toMatch(/window\.prompt|\bprompt\(/);
@@ -210,6 +221,21 @@ describe("saved queries Menu (DKSHELLA)", () => {
     expect(screen.queryByRole("textbox", { name: "Name this query" })).toBeNull();
     expect(prompt).not.toHaveBeenCalled();
     prompt.mockRestore();
+  });
+
+  it("Tab out of the saved-query surface closes the inline field", () => {
+    mount();
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: /Save current query/ }));
+    const input = screen.getByRole("textbox", { name: "Name this query" });
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    act(() => {
+      fireEvent.blur(input, { relatedTarget: outside });
+    });
+    expect(screen.queryByRole("textbox", { name: "Name this query" })).toBeNull();
+    expect(h.save).not.toHaveBeenCalled();
+    outside.remove();
   });
 
   it("Esc cancels the inline field without saving", () => {

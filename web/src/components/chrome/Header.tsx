@@ -8,7 +8,7 @@ import { useKbs } from "../../hooks/useKbs";
 import { useActiveKb, useExplicitKb } from "../../hooks/useActiveKb";
 import { useSavedQueries } from "../../hooks/useSavedQueries";
 import { useUrl } from "../../hooks/useUrl";
-import { cycleTheme, loadPrefs } from "../../api/prefs";
+import { cycleTheme, loadPrefs, PREFS_CHANGED_EVENT } from "../../api/prefs";
 import { Icon } from "@kb/ui/icons";
 import { iconFor } from "@kb/ui/iconVerbs";
 import { IconBtn, iconBtnClass } from "@kb/ui/IconBtn";
@@ -345,7 +345,16 @@ function SavedQueriesButton() {
   });
 
   return (
-    <div className="kb-saved-wrap" ref={wrapRef}>
+    <div
+      className="kb-saved-wrap"
+      ref={wrapRef}
+      onBlur={(e) => {
+        // Tab out of the wrapper closes the name field (the Menu handles its own focus-out). A null
+        // relatedTarget (the menu item unmounting as the field opens) is not a departure.
+        const to = e.relatedTarget as Node | null;
+        if (naming && to && !e.currentTarget.contains(to)) setNaming(false);
+      }}
+    >
       <Menu
         align="end"
         items={items}
@@ -386,6 +395,17 @@ const NEXT_THEME: Record<string, string> = { dark: "light", light: "system", sys
 
 function ThemeToggle() {
   const [theme, setTheme] = useState<string>(() => loadPrefs().theme);
+  // Cmdk and Settings change the theme through the same prefs store; re-read on its change signal (and on
+  // `storage` for another tab) so the icon and title never go stale.
+  useEffect(() => {
+    const sync = () => setTheme(loadPrefs().theme);
+    window.addEventListener(PREFS_CHANGED_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(PREFS_CHANGED_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
   const ThemeIcon = Icon[iconFor(theme === "light" ? "themeLight" : theme === "system" ? "themeAuto" : "themeDark")];
   return (
     <IconBtn

@@ -465,7 +465,8 @@ test("non-owned regression row (Notes) equals the baseline", () => {
   const baseline = rowsOf(readRowSet(BASELINE_PATH), "notes");
   expect(baseline.length).toBeGreaterThan(0);
   const got = new Map(run().filter((r) => r.surface === "notes").map((r) => [`${r.size} | ${r.region}`, r]));
-  // The Spine regions belong to DK-SHELL-A (a wider launcher and a smaller right cluster are the point).
+  // The Spine regions belong to DK-SHELL-A (a wider launcher and a smaller right cluster are the point);
+  // they are held by the explicit bounds in "every row is at or under its cap" instead.
   for (const b of baseline.filter((r) => !r.region.startsWith("spine"))) {
     const g = got.get(`${b.size} | ${b.region}`);
     expect(g, `notes ${b.size} ${b.region} present`).toBeTruthy();
@@ -493,14 +494,30 @@ test("the Spine search launcher is no narrower than the baseline (DKSHELLA)", ()
 });
 
 test("every row is at or under its cap", () => {
-  // DKSHELLA: the launcher grows into the room the lighter right cluster frees (its floor is its own test
-  // above), and on the two chip surfaces the baseline measured the door/switcher widths AFTER the old
-  // `:has(.kb-waiting--blocked)` squeeze; without it the doors are the same width the quiet surfaces already
-  // cap (87px / 517px). Those rows are exempt; every other row is held to its cap.
-  const exempt = (m: string) =>
-    /\| spine search: /.test(m) ||
-    (/^spine-(chips|banners) \| 1280x720 \| spine (switcher|doors): /.test(m));
-  expect(assertCaps(run(), readRowSet(CAPS_PATH)).filter((m) => !exempt(m))).toEqual([]);
+  // DKSHELLA: three families of rows are measured against an EXPLICIT width bound instead of the baseline
+  // width (their height still rides the stored caps): the search launcher grows into the room the lighter
+  // right cluster frees (its floor is its own test above; upper bound = the widest launcher any baseline
+  // surface measured, 560px); and on the two chip surfaces at 1280 the baseline measured the doors and the
+  // switcher AFTER the old `:has(.kb-waiting--blocked)` squeeze, so they are held to the widths the quiet
+  // surfaces already cap (switcher 517px, each door 87px).
+  const BOUND_W = (r: Row): number | null => {
+    if (r.region === "spine search") return 560;
+    if (/^spine-(chips|banners)$/.test(r.surface) && r.size === "1280x720") {
+      if (r.region === "spine switcher") return 517;
+      if (r.region === "spine doors") return 87;
+    }
+    return null;
+  };
+  const caps = readRowSet(CAPS_PATH);
+  const lifted: RowSet = {
+    ...caps,
+    rows: caps.rows.map((r) => {
+      const w = BOUND_W(r);
+      if (w === null) return r;
+      return { ...r, box: r.box && { ...r.box, w }, boxes: r.boxes?.map((b) => ({ ...b, w })) };
+    }),
+  };
+  expect(assertCaps(run(), lifted)).toEqual([]);
 });
 
 test("desktop probe aggregate", async ({}, info) => {
