@@ -140,7 +140,6 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   };
 
   const closeConv = (why: ConvCloseWhy): void => {
-    if ((window as unknown as { __dkdiag?: boolean }).__dkdiag) console.log("DKDIAG", "closeConv", why, convOpenRef.current);
     if (!convOpenRef.current) return;
     convOpenRef.current = false;
     setConvOpen(false);
@@ -160,10 +159,8 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   /** Open the view; false = declined (no geometry, no session, already open). */
   const openConv = (): boolean => {
     const term = termRef.current;
-    if ((window as unknown as { __dkdiag?: boolean }).__dkdiag) console.log("DKDIAG", "openConv", { term: !!term, isMobile, convSid, open: convOpenRef.current });
     if (!term || isMobile || !convSid || convOpenRef.current) return false;
     const geo = measureConv();
-    if ((window as unknown as { __dkdiag?: boolean }).__dkdiag) console.log("DKDIAG", "openConv geo", JSON.stringify(geo));
     if (!geo) return false;
     convOpenRef.current = true;
     setConvGeo(geo);

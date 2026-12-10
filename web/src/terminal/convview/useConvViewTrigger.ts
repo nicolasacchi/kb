@@ -135,27 +135,20 @@ export function attachConvViewTrigger(o: ConvTriggerOptions): ConvViewTrigger {
     isOpen = true;
     openedAtMs = now();
     undoArmed = true;
-    const r = o.onOpen();
-    dk("tryOpen", r);
-    if (r === false) {
+    if (o.onOpen() === false) {
       isOpen = false;
       openedAtMs = null;
       undoArmed = false;
     }
   };
 
-  const dk = (...a: unknown[]): void => {
-    if ((window as unknown as { __dkdiag?: boolean }).__dkdiag) console.log("DKDIAG", ...a);
-  };
   const evaluate = (term: ConvTerm): void => {
-    dk("eval", { isOpen, needBottom, enabled: o.enabled, vy: term.buffer.active.viewportY, by: term.buffer.active.baseY, intentY });
     if (isOpen || needBottom || !o.enabled) return;
     const b = term.buffer.active;
     const k = openThreshold(term.rows);
     if (b.type !== "normal" || b.baseY < k || b.viewportY > b.baseY - k) return;
     if (intentY === null || b.viewportY >= intentY) return;
     const g = gates();
-    dk("gates", g);
     if (!gatesAllowAutoOpen(g)) {
       if (g.harnessOk) o.onRefuse?.(g.raw ? "raw" : g.ineligible ? "ineligible" : g.blocked ? "blocked" : "stale");
       deferredAt = g.ineligible && !g.raw && !g.blocked && !g.stale && g.harnessOk && intentWheels !== 1 ? intentStartedAt : null;

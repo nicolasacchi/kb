@@ -179,6 +179,13 @@ describe("DK-TERM-A title bar css contract", () => {
     expect(r).not.toContain("--touch-min");
   });
 
+  it("Jump to latest is an overlay: no row appears under the view when the terminal scrolls up", () => {
+    const r = rule(".kb-term__jump");
+    expect(r).toContain("position: absolute");
+    expect(r).toContain("z-index: var(--z-float)");
+    expect(r).not.toContain("align-self");
+  });
+
   it("the old Find row is gone as a layout row of the panel (Find lives in the bar)", () => {
     expect(read("./TerminalPanel.tsx")).not.toContain("kb-term__findbar");
   });

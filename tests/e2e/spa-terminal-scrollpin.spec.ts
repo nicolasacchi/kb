@@ -60,6 +60,7 @@ test.describe("SCROLLPIN desktop 1280x720", () => {
     expect(before.viewOver).toBe(false);
     const barBox = (await bar.boundingBox())!;
     const panelBox = (await panel.boundingBox())!;
+    const viewBox0 = (await page.locator(VIEW).boundingBox())!;
     const startY = await viewportY(page);
     expect(startY).toBeGreaterThan(0);
 
@@ -86,6 +87,9 @@ test.describe("SCROLLPIN desktop 1280x720", () => {
     expect(after.view).toBe(0);
     expect(await bar.boundingBox()).toEqual(barBox);
     expect(await panel.boundingBox()).toEqual(panelBox);
+    // Scrolling up shows "Jump to latest": it is an overlay, so the view keeps its box (no refit under the wheel).
+    await expect(page.locator('[data-testid="kb-term-jump"]')).toBeVisible();
+    expect(await page.locator(VIEW).boundingBox()).toEqual(viewBox0);
   });
 
   test("a rail list with its own overflow scrolls alone: not the page, not the terminal", async ({ page }) => {

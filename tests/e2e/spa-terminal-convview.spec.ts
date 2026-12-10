@@ -198,30 +198,6 @@ async function openTerm(
     tailText: BOX,
   })) as Stats;
   await mockView(page, st);
-  await page.addInitScript(() => {
-    // TEMP-DIAG (DKTERMA): a per-frame timeline of what could still move after the fit seam says settled.
-    const log: string[] = [];
-    (window as unknown as { __dkLog: string[] }).__dkLog = log;
-    let last = "";
-    const r = (sel: string): string => {
-      const e = document.querySelector(sel);
-      if (!e) return "-";
-      const b = e.getBoundingClientRect();
-      return `${Math.round(b.top)},${Math.round(b.height)},${Math.round(b.width)}`;
-    };
-    const tick = (): void => {
-      const h = document.querySelector("[data-kb-term]") as unknown as { __kbTerm?: { rows: number; options: { fontSize?: number }; buffer: { active: { viewportY: number; baseY: number } } } } | null;
-      const t = h?.__kbTerm;
-      const vp = document.querySelector(".xterm-viewport") as HTMLElement | null;
-      const s = `fit=${h?.getAttribute("data-kb-term-fit")} view=${r(".kb-term__view")} screen=${r(".xterm-screen")} bar=${r('[data-testid="kb-term-bar"]')} pane=${r(".kb-term__pane")} rows=${t?.rows} font=${t?.options.fontSize} vy=${t?.buffer.active.viewportY}/${t?.buffer.active.baseY} vp=${vp ? `${vp.scrollTop}/${vp.scrollHeight}/${vp.clientHeight}` : "-"} win=${window.scrollY}`;
-      if (s !== last && log.length < 400) {
-        last = s;
-        log.push(`${Math.round(performance.now())} ${s}`);
-      }
-      requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  });
   await page.goto(`${BASE}/${opts.shell ? "terminals" : "term"}/${TERM_ID}`);
   await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   // The whole stream, box included, is on screen.
@@ -284,53 +260,11 @@ async function wheelOverTerm(page: Page, deltaY: number, rep = 1): Promise<void>
 
 /** One notch starts the lazy eligibility read; the long wheel after it opens the view. */
 async function openByWheel(page: Page): Promise<void> {
-  // TEMP-DIAG (DKTERMA): name why the view did not open.
-  const seen: string[] = [];
-  const t0 = Date.now();
-  await page.evaluate(() => ((window as unknown as { __dkdiag: boolean }).__dkdiag = true));
-  page.on("console", (m) => {
-    if (m.text().startsWith("DKDIAG")) seen.push(`${Date.now() - t0}ms ${m.text().slice(0, 300)}`);
-  });
-  page.on("request", (r) => {
-    if (r.url().includes("/view")) seen.push(`${Date.now() - t0}ms ${r.url().slice(-60)}`);
-  });
   await wheelOverTerm(page, -30);
   // The mocked read is local; give the eligibility answer time to land before the long wheel.
   await page.waitForTimeout(600);
   await wheelOverTerm(page, -300, 4);
-  try {
-    await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
-  } catch (e) {
-    const d = await page.evaluate(() => {
-      const t = (document.querySelector("[data-kb-term]") as unknown as { __kbTerm: { rows: number; buffer: { active: { viewportY: number; baseY: number; cursorY: number; type: string } } } }).__kbTerm;
-      const b = t.buffer.active;
-      return {
-        rows: t.rows,
-        viewportY: b.viewportY,
-        baseY: b.baseY,
-        cursorY: b.cursorY,
-        type: b.type,
-        status: document.querySelector('[data-testid="kb-term-status"]')?.textContent,
-        toasts: Array.from(document.querySelectorAll('[role="status"],[role="alert"]')).map((n) => n.textContent).join(" | ").slice(0, 300),
-        state: document.querySelector('[data-testid="kb-term-state"]')?.getAttribute("data-mark"),
-        raw: document.querySelector('[data-kb-convview]') !== null,
-        pane: (() => { const r = document.querySelector(".kb-term__pane")!.getBoundingClientRect(); return [r.top, r.height, r.width].map(Math.round); })(),
-        screen: (() => { const r = document.querySelector(".xterm-screen")!.getBoundingClientRect(); return [r.top, r.height, r.width].map(Math.round); })(),
-        rule: (() => {
-          const bb = t.buffer.active as unknown as { getLine(y: number): { translateToString(t: boolean): string } | undefined };
-          const out: number[] = [];
-          for (let r = 0; r < t.rows; r += 1) if ((bb.getLine(266 + r)?.translateToString(true) ?? "").split("\u2500").length - 1 >= 20) out.push(r);
-          return out;
-        })(),
-        ls: Object.keys(localStorage).filter((k) => /conv|term/i.test(k)).map((k) => `${k}=${(localStorage.getItem(k) ?? "").slice(0, 80)}`),
-        vp: [window.innerWidth, window.innerHeight, window.scrollY],
-      };
-    });
-    const tl = await page.evaluate(() => (window as unknown as { __dkLog?: string[] }).__dkLog ?? []);
-    console.log(`DKTERMA-DIAG ${JSON.stringify({ d, seen })}`);
-    console.log(`DKTERMA-TL ${tl.join("\n")}`);
-    throw e;
-  }
+  await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
 }
 
 test.describe("CVVIEW desktop 1280x720", () => {

@@ -200,7 +200,13 @@
 }
 
 .kb-term__jump {
-  align-self: flex-end;
+  /* DK-TERM-A: an overlay, not a row. The desktop view takes the whole window below the title bar, so a row
+   * appearing under it (the first scroll up) would shrink the view, refit the font and move the grid under
+   * the reader's wheel. Over the pane's bottom-right corner it costs no height. */
+  position: absolute;
+  right: var(--pad-3);
+  bottom: var(--pad-3);
+  z-index: var(--z-float);
 }
 
 /* FUTERMFULL — full screen: native fullscreen or the maximised overlay (one
