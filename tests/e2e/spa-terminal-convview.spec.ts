@@ -263,6 +263,10 @@ async function openByWheel(page: Page): Promise<void> {
   // TEMP-DIAG (DKTERMA): name why the view did not open.
   const seen: string[] = [];
   const t0 = Date.now();
+  await page.evaluate(() => ((window as unknown as { __dkdiag: boolean }).__dkdiag = true));
+  page.on("console", (m) => {
+    if (m.text().startsWith("DKDIAG")) seen.push(`${Date.now() - t0}ms ${m.text().slice(0, 300)}`);
+  });
   page.on("request", (r) => {
     if (r.url().includes("/view")) seen.push(`${Date.now() - t0}ms ${r.url().slice(-60)}`);
   });
