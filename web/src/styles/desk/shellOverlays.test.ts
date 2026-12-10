@@ -72,8 +72,9 @@ describe("app.css Confirm", () => {
   const css = strip(read("../app.css"));
   it("uses the large radius and no hex literal on the danger button", () => {
     expect(css).toMatch(/\.confirm\s*\{[^}]*border-radius: var\(--radius-lg\)/);
-    expect(css).toMatch(/\.confirm__go\.is-danger\s*\{[^}]*color: var\(--accent-fill-fg\)/);
-    expect(css).not.toMatch(/#fff\b/i);
+    const danger = css.match(/\.confirm__go\.is-danger\s*\{[^}]*\}/)![0];
+    expect(danger).toContain("color: var(--accent-fill-fg)");
+    expect(danger).not.toMatch(/#[0-9a-f]{3,8}\b/i);
   });
   it("keeps every .confirm__* name", () => {
     for (const n of ["title", "body", "input", "cancel", "go", "actions", "field", "hint"]) {
