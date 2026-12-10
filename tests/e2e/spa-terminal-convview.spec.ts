@@ -286,6 +286,16 @@ async function openByWheel(page: Page): Promise<void> {
         toasts: Array.from(document.querySelectorAll('[role="status"],[role="alert"]')).map((n) => n.textContent).join(" | ").slice(0, 300),
         state: document.querySelector('[data-testid="kb-term-state"]')?.getAttribute("data-mark"),
         raw: document.querySelector('[data-kb-convview]') !== null,
+        pane: (() => { const r = document.querySelector(".kb-term__pane")!.getBoundingClientRect(); return [r.top, r.height, r.width].map(Math.round); })(),
+        screen: (() => { const r = document.querySelector(".xterm-screen")!.getBoundingClientRect(); return [r.top, r.height, r.width].map(Math.round); })(),
+        rule: (() => {
+          const bb = t.buffer.active as unknown as { getLine(y: number): { translateToString(t: boolean): string } | undefined };
+          const out: number[] = [];
+          for (let r = 0; r < t.rows; r += 1) if ((bb.getLine(266 + r)?.translateToString(true) ?? "").split("\u2500").length - 1 >= 20) out.push(r);
+          return out;
+        })(),
+        ls: Object.keys(localStorage).filter((k) => /conv|term/i.test(k)).map((k) => `${k}=${(localStorage.getItem(k) ?? "").slice(0, 80)}`),
+        vp: [window.innerWidth, window.innerHeight, window.scrollY],
       };
     });
     console.log(`DKTERMA-DIAG ${JSON.stringify({ d, seen })}`);
