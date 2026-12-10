@@ -91,7 +91,8 @@ for (const size of SIZES) {
       await openRoom(page, size);
       const back = await box(page, ".kbc-review__back");
       const title = await box(page, "[data-kbc-review-title]");
-      expect(Math.abs(title.y - back.y), "title top = back top").toBeLessThanOrEqual(2);
+      // Same row: the title is centred on the 44 px back button.
+      expect(Math.abs(title.y + title.height / 2 - (back.y + back.height / 2)), "title centre = back centre").toBeLessThanOrEqual(3);
       const row = await box(page, ".kbc-review__head-row");
       expect(row.height).toBeLessThanOrEqual(48);
       expect(await sweepTargets(page, ".kbc-review__head-row")).toEqual([]);
@@ -137,11 +138,9 @@ for (const size of SIZES) {
       expect(await sweepTargets(page, ".kb-more")).toEqual([]);
       expect(await cwLive(page)).toBe(1);
 
-      // Work this review: the sheet closes, and the row reads as already current next time.
-      await page.locator(".kb-more [data-kbc-review-work-this]").click();
-      await expect(page.locator(".kb-more")).toHaveCount(0);
-      await page.locator("[data-kbc-review-more]").click();
+      // Entering the Room already made it the current review, so the row reads as such and is inert.
       await expect(page.locator(".kb-more [data-kbc-review-work-this]")).toBeDisabled();
+      await expect(page.locator(".kb-more [data-kbc-review-work-this]")).toContainText("Working this review");
 
       // Delete goes through useConfirm; Cancel leaves the review in place.
       await page.locator(".kb-more [data-kbc-review-delete]").click();
