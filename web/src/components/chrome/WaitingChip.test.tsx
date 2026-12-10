@@ -89,7 +89,7 @@ describe("WaitingChip", () => {
     const chip = screen.getByTestId("header-waiting");
     expect(chip.textContent).toBe("1 blocked");
     expect(chip.getAttribute("href")).toBe("/sessions#kb-now-blocked");
-    expect(chip.className).toBe("kb-waiting kb-waiting--blocked");
+    expect(chip.className).toBe("kb-ibtn kb-ibtn--warn kb-ibtn--word kb-waiting kb-waiting--blocked");
     expect(chip.hasAttribute("data-kb-blocked")).toBe(true);
     expect(chip.getAttribute("aria-label")).toBe("1 blocked: 1 session blocked on you");
   });
@@ -110,12 +110,33 @@ describe("WaitingChip", () => {
     );
   });
 
+  it("DKSHELLA: the blocked word is a clippable span, so textContent is the text and the chip is warn-toned", async () => {
+    vi.mocked(fetchLiveStatus).mockResolvedValueOnce([
+      row({ session_id: "a", state: "working", holder: "agent", blocked: true }),
+    ]);
+    renderChip();
+    await waitFor(() => expect(screen.getByTestId("header-waiting")).toBeTruthy());
+    const chip = screen.getByTestId("header-waiting");
+    expect(chip.querySelector(".kb-ibtn__word")?.textContent).toBe("1 blocked");
+    expect(chip.querySelector(".kb-ibtn__badge")).toBeNull();
+    expect(chip.textContent).toBe("1 blocked");
+  });
+
+  it("DKSHELLA: the waiting-only chip carries a hidden-from-AT count badge", async () => {
+    vi.mocked(fetchLiveStatus).mockResolvedValueOnce([row({ session_id: "a", state: "waiting" })]);
+    renderChip();
+    await waitFor(() => expect(screen.getByTestId("header-waiting")).toBeTruthy());
+    const badge = screen.getByTestId("header-waiting").querySelector(".kb-ibtn__badge")!;
+    expect(badge.textContent).toBe("1");
+    expect(badge.getAttribute("aria-hidden")).toBe("true");
+  });
+
   it("OL IDEA1: with no blocked rows the chip is the plain waiting chip", async () => {
     vi.mocked(fetchLiveStatus).mockResolvedValueOnce([row({ session_id: "a", state: "waiting" })]);
     renderChip();
     await waitFor(() => expect(screen.getByTestId("header-waiting")).toBeTruthy());
     const chip = screen.getByTestId("header-waiting");
-    expect(chip.className).toBe("kb-waiting");
+    expect(chip.className).toBe("kb-ibtn kb-ibtn--warn kb-ibtn--badge kb-waiting");
     expect(chip.hasAttribute("data-kb-blocked")).toBe(false);
   });
 });

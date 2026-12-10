@@ -67,6 +67,19 @@ describe("DaemonStatus (the footer bar folded into the Spine)", () => {
     expect(screen.queryByRole("dialog", { name: "daemon status" })).toBeNull();
   });
 
+  it("DKSHELLA: the trigger is an IconBtn (name + title + act hook); Escape returns focus to it", async () => {
+    render(<DaemonStatus warnings={[]} />);
+    const btn = await screen.findByRole("button", { name: /idle/ });
+    expect(btn.getAttribute("data-kb-act")).toBe("daemon-status");
+    expect(btn.getAttribute("title")).toMatch(/: idle$/);
+    expect(btn.className).toContain("kb-statusind__btn");
+    fireEvent.click(btn);
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "daemon status" })).toBeNull();
+    expect(document.activeElement).toBe(btn);
+  });
+
   it("is the one desktop status home: the popover carries per-daemon rows and fleet metrics", async () => {
     fleet.status.daemons = [
       { url: "http://127.0.0.1:4001", phase: "idle", inFlight: 0, openErrors: 2, openComments: 0 },
