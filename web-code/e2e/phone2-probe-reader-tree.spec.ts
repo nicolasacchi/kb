@@ -228,7 +228,11 @@ for (const size of SIZES) {
       await expect(cell).toBeVisible();
       const bb = await cell.boundingBox();
       expect(bb?.width ?? 0).toBeGreaterThanOrEqual(43.5);
-      await page.touchscreen.tap(bb!.x + bb!.width / 2, bb!.y + bb!.height / 2);
+      // Aim at the second CODE line by its own box, not a gutter child index: the gutter may carry a leading
+      // spacer element, which would make "the second cell" the first line.
+      const lineTwo = await page.locator(".kbc-codeview .cm-line").nth(1).boundingBox();
+      expect(lineTwo, "the second code line is laid out").not.toBeNull();
+      await page.touchscreen.tap(bb!.x + bb!.width / 2, lineTwo!.y + lineTwo!.height / 2);
       // The tap reaches the reader's handler, which selects line 2 and the annotations tab in the rail; the
       // phone rail is a sheet that the tools toggle opens (the reader owns that), so open it and read the composer.
       await page.locator("[data-kbc-inspector-toggle]").click();

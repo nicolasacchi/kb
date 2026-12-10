@@ -57,7 +57,13 @@ export default function MobileDrawer({
     if (!render) return;
     const onKey = (e: KeyboardEvent) => {
       // A sheet opened from inside the drawer (the tree options) handles its own Esc: leave the drawer open.
-      if (e.key === "Escape" && !(e.target instanceof Element && e.target.closest("[data-kb-sheet]"))) {
+      // Focus can sit on the body (a re-rendered row dropped it), so the target alone is not enough: a sheet
+      // that is up, or that already consumed this Esc (preventDefault), also keeps the drawer open.
+      const sheetOwnsEsc =
+        e.defaultPrevented ||
+        (e.target instanceof Element && e.target.closest("[data-kb-sheet]") !== null) ||
+        document.querySelector("[data-kb-sheet]") !== null;
+      if (e.key === "Escape" && !sheetOwnsEsc) {
         e.preventDefault();
         onClose();
       }
