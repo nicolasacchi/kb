@@ -11,6 +11,7 @@
 import { Link } from "react-router";
 import type { ReviewDetailPr, ReviewFileRow, ReviewFinding, ReviewReport } from "../../api/types";
 import type { FindingSeverity } from "../../api/types";
+import { useIsMobile } from "../../hooks/useIsMobile";
 import { Icon } from "../iconSet";
 import {
   filesViewedOf,
@@ -82,6 +83,68 @@ export default function ReportHero({
   const prUrl = prExternalUrl(review.pr_repo_slug, review.pr_number);
   const title = review.title?.trim() || review.head_ref;
   const ps = heroPsOf(review);
+  const isMobile = useIsMobile();
+
+  const severitySeg = (
+    <div className="kbc-room-hero__severity-seg" role="group" aria-label="finding severity">
+      <button
+        type="button"
+        className="kbc-room-chip kbc-room-chip--btn"
+        style={{ ["--kbc-room-chip-color" as string]: "var(--red)" }}
+        onClick={() => onFilterFindings("blocker")}
+        title="filter the findings rail to blockers"
+        aria-pressed={activeSeverity === "blocker"}
+        data-kbc-room-hero-count="blocker"
+      >
+        <Icon.Warn />
+        <span className="cell b">
+          <span className="v">{counts.blockers}</span>{" "}
+          <span className="l">blocker{counts.blockers === 1 ? "" : "s"}</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className="kbc-room-chip kbc-room-chip--btn"
+        style={{ ["--kbc-room-chip-color" as string]: "var(--warn)" }}
+        onClick={() => onFilterFindings("concern")}
+        title="filter the findings rail to concerns"
+        aria-pressed={activeSeverity === "concern"}
+        data-kbc-room-hero-count="concern"
+      >
+        <Icon.Warn />
+        <span className="cell c">
+          <span className="v">{counts.concerns}</span>{" "}
+          <span className="l">concern{counts.concerns === 1 ? "" : "s"}</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className="kbc-room-chip kbc-room-chip--btn"
+        style={{ ["--kbc-room-chip-color" as string]: "var(--green)" }}
+        onClick={() => onFilterFindings("ok")}
+        title="filter the findings rail to verified-ok findings"
+        aria-pressed={activeSeverity === "ok"}
+        data-kbc-room-hero-count="ok"
+      >
+        <Icon.Check />
+        <span className="cell o">
+          <span className="v">{counts.verified}</span> <span className="l">verified</span>
+        </span>
+      </button>
+    </div>
+  );
+
+  // PH2CREVROOM - on a phone the hero is just the three count chips (they stay the rail filter buttons):
+  // the title, ref chips, risk dial, lede and the peer counts repeat what the header and the verdict card say.
+  if (isMobile) {
+    return (
+      <section className="kbc-room-hero kbc-room-hero--phone" data-kbc-room-hero>
+        <div className="kbc-room-hero__counts kbc-stats" data-kbc-room-hero-counts data-kbc-report-stats>
+          {severitySeg}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section className="kbc-room-hero" data-kbc-room-hero>
@@ -193,52 +256,7 @@ export default function ReportHero({
             (when the rail's filter is threaded through) the currently
             active segment is pressed — still the SAME `onFilterFindings`
             call and the SAME `data-kbc-room-hero-count` hooks. */}
-        <div className="kbc-room-hero__severity-seg" role="group" aria-label="finding severity">
-          <button
-            type="button"
-            className="kbc-room-chip kbc-room-chip--btn"
-            style={{ ["--kbc-room-chip-color" as string]: "var(--red)" }}
-            onClick={() => onFilterFindings("blocker")}
-            title="filter the findings rail to blockers"
-            aria-pressed={activeSeverity === "blocker"}
-            data-kbc-room-hero-count="blocker"
-          >
-            <Icon.Warn />
-            <span className="cell b">
-              <span className="v">{counts.blockers}</span>{" "}
-              <span className="l">blocker{counts.blockers === 1 ? "" : "s"}</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            className="kbc-room-chip kbc-room-chip--btn"
-            style={{ ["--kbc-room-chip-color" as string]: "var(--warn)" }}
-            onClick={() => onFilterFindings("concern")}
-            title="filter the findings rail to concerns"
-            aria-pressed={activeSeverity === "concern"}
-            data-kbc-room-hero-count="concern"
-          >
-            <Icon.Warn />
-            <span className="cell c">
-              <span className="v">{counts.concerns}</span>{" "}
-              <span className="l">concern{counts.concerns === 1 ? "" : "s"}</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            className="kbc-room-chip kbc-room-chip--btn"
-            style={{ ["--kbc-room-chip-color" as string]: "var(--green)" }}
-            onClick={() => onFilterFindings("ok")}
-            title="filter the findings rail to verified-ok findings"
-            aria-pressed={activeSeverity === "ok"}
-            data-kbc-room-hero-count="ok"
-          >
-            <Icon.Check />
-            <span className="cell o">
-              <span className="v">{counts.verified}</span> <span className="l">verified</span>
-            </span>
-          </button>
-        </div>
+        {severitySeg}
         <span
           className="kbc-room-chip"
           style={{ ["--kbc-room-chip-color" as string]: "var(--ink-mute)" }}

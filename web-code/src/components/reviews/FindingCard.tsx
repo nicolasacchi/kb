@@ -4,6 +4,7 @@
 // IS an annotation with severity/category/slug — this card is a projection
 // over `ReviewFinding`, not a second comment component.
 import type { FindingLocation, FindingSeverity, ReviewFinding } from "../../api/types";
+import { useIsMobile } from "../../hooks/useIsMobile";
 import { Icon } from "../iconSet";
 import RefCard from "./RefCard";
 import { actChipClass, findingCites, findingTombstoneText } from "../../lib/reviewDoc";
@@ -210,6 +211,7 @@ export interface FindingCardProps {
 /// are surfaced as a compact affordance instead).
 export default function FindingCard({ repo, reviewId, finding, ps }: FindingCardProps) {
   const href = findingDiffHref(repo, reviewId, finding, ps);
+  const isMobile = useIsMobile();
   return (
     <div
       className={`kbc-finding ${severityStripeClass(finding.severity)}`}
@@ -300,9 +302,22 @@ export default function FindingCard({ repo, reviewId, finding, ps }: FindingCard
             {finding.unresolved_count > 0 ? ` · ${finding.unresolved_count} open` : ""}
           </span>
         )}
-        <a className="kbc-btn kbc-btn--ghost" href={href} data-kbc-finding-view-in-diff={finding.slug}>
-          view in diff →
-        </a>
+        {isMobile ? (
+          // PH2CREVROOM - "view in diff" is an icon on a phone; same hook, same href.
+          <a
+            className="kbc-btn kbc-btn--ghost kbc-finding__diff-icon"
+            href={href}
+            aria-label="View in diff"
+            title="View in diff"
+            data-kbc-finding-view-in-diff={finding.slug}
+          >
+            <Icon.OpenInReader />
+          </a>
+        ) : (
+          <a className="kbc-btn kbc-btn--ghost" href={href} data-kbc-finding-view-in-diff={finding.slug}>
+            view in diff →
+          </a>
+        )}
       </div>
     </div>
   );
