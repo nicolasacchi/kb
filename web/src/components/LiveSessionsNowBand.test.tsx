@@ -567,11 +567,16 @@ describe("LiveSessionsNowBand - phone lanes", () => {
   });
 });
 
-describe("LiveSessionsNowBand - desktop lanes are unchanged", () => {
-  it("renders a plain heading, no toggle, no body wrapper", () => {
+describe("LiveSessionsNowBand - desktop lanes keep a plain heading", () => {
+  it("renders a plain heading (mark, name, count), no toggle, no body wrapper", () => {
     render(<LiveSessionsNowBand rows={[row({ session_id: "p", state: "working" })]} now={NOW_MS} />);
     const h = screen.getByTestId("now-lane-progress").querySelector("h3")!;
-    expect(h.outerHTML).toBe('<h3 class="kb-now__lane-head">In progress<span class="kb-now__lane-count">1</span></h3>');
+    // DK-SESS-A deliberately gave the desktop head a mark and a named label span; it is still a bare h3.
+    expect(h.className).toBe("kb-now__lane-title");
+    expect(h.querySelector('[role="img"][data-state="working"]')).not.toBeNull();
+    expect(h.querySelector(".kb-now__lane-label")!.textContent).toBe("In progress");
+    expect(h.querySelector(".kb-now__lane-count")!.textContent).toBe("1");
+    expect(h.textContent).toBe("In progress1");
     expect(document.querySelector(".kb-now__lane-toggle")).toBeNull();
     expect(document.querySelector(".kb-now__lane-body")).toBeNull();
   });

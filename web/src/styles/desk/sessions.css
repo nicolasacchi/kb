@@ -28,7 +28,7 @@
   :root:root .kb-ses__head {
     display: block;
     margin: 0;
-    padding: var(--pad-2) var(--pad-3) var(--pad-1);
+    padding: var(--pad-1) var(--pad-3) 0;
   }
   :root:root .kb-ses__head .kb-pagehead__row {
     flex-wrap: nowrap;
@@ -50,6 +50,11 @@
   }
   :root:root .kb-ses__head .kb-sectiontabs {
     margin: 0;
+  }
+  /* The head row holds the tabs now, so it is held to the height the plain title row had (the desk caps): a
+     32 px tab, 4 px above, nothing below (the tab strip's own rule closes the row). */
+  :root:root .kb-ses__head .kb-sectiontabs__tab {
+    min-height: 32px;
   }
 
   /* ── ONE view bar: icon-led, compact selects, search inline ────────────────────────────────────────── */
@@ -74,6 +79,8 @@
   :root:root .kb-ses__viewbar .kb-ses__search {
     width: 16ch;
     min-width: 0;
+    height: 24px;
+    box-sizing: border-box;
   }
 
   /* ── ONE meta line: count · presence · funnel · project rollup ─────────────────────────────────────── */
