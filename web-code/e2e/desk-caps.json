@@ -1113,18 +1113,6 @@
     {
       "surface": "omnibox",
       "size": "1280x720",
-      "region": "repo chip",
-      "box": null
-    },
-    {
-      "surface": "omnibox",
-      "size": "1280x720",
-      "region": "key legend",
-      "box": null
-    },
-    {
-      "surface": "omnibox",
-      "size": "1280x720",
       "region": "first row",
       "box": null
     },
@@ -1245,18 +1233,6 @@
       "surface": "omnibox",
       "size": "1920x1080",
       "region": "input",
-      "box": null
-    },
-    {
-      "surface": "omnibox",
-      "size": "1920x1080",
-      "region": "repo chip",
-      "box": null
-    },
-    {
-      "surface": "omnibox",
-      "size": "1920x1080",
-      "region": "key legend",
       "box": null
     },
     {
