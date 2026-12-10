@@ -178,9 +178,15 @@ for (const size of SIZES) {
     test("bookmark actions are named 44 px icons and delete asks to confirm", async ({ page }) => {
       await openFile(page, size);
       await page.locator(".kbc-codeview .cm-line").first().click();
+      // `gm` toggles, and the daemon keeps the bookmark between sizes: press again if the first press removed it.
       await page.keyboard.press("g");
       await page.keyboard.press("m");
-      await expect(page.locator(".kbc-toast--ok")).toContainText(/bookmark/i, { timeout: 5_000 });
+      await expect(page.locator(".kbc-toast--ok").filter({ hasText: /bookmark (added|removed)/i }).first()).toBeVisible({ timeout: 5_000 });
+      if ((await page.locator(".kbc-toast--ok").filter({ hasText: /bookmark removed/i }).count()) > 0) {
+        await page.waitForTimeout(500);
+        await page.keyboard.press("g");
+        await page.keyboard.press("m");
+      }
       await page.locator("[data-kbc-inspector-toggle]").click();
       await page.locator('#kbc-reader-sheet [data-kbc-itab="notes"]').click();
       const row = page.locator("[data-kbc-bookmark-row]").first();
@@ -223,7 +229,11 @@ for (const size of SIZES) {
       const bb = await cell.boundingBox();
       expect(bb?.width ?? 0).toBeGreaterThanOrEqual(43.5);
       await page.touchscreen.tap(bb!.x + bb!.width / 2, bb!.y + bb!.height / 2);
+      // The tap reaches the reader's handler, which selects line 2 and the annotations tab in the rail; the
+      // phone rail is a sheet that the tools toggle opens (the reader owns that), so open it and read the composer.
+      await page.locator("[data-kbc-inspector-toggle]").click();
       await expect(page.locator("[data-kbc-annot-body-input]")).toBeVisible({ timeout: 10_000 });
+      await expect(page.locator("[data-kbc-annot-line-input]")).toHaveValue("2");
     });
 
     test("the sticky stack starts at the real gutter edge", async ({ page }) => {

@@ -72,7 +72,11 @@ export default function MobileDrawer({
   }, [render, onClose]);
 
   // Android Back closes it too (`open`, not `render`: the exit transition holds no watcher).
-  useCloseRequest(open, onClose);
+  // A sheet opened from inside the drawer owns the close request while it is up.
+  useCloseRequest(open, () => {
+    if (document.querySelector("[data-kb-sheet]")) return;
+    onClose();
+  });
 
   // Move focus into the panel once it has slid in.
   useEffect(() => {

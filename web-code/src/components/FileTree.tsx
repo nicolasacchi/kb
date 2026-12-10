@@ -601,15 +601,16 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
     },
     { kind: "heading", label: "Filter" },
     {
-      label: `Filter mode: ${mode}`,
-      caption: "Highlight keeps every row; filter prunes non-matches",
+      // Labels stay fixed: MoreSheet keys rows by label, and a changed key would remount the focused button.
+      label: "Filter mode",
+      caption: `${mode} - highlight keeps every row, filter prunes non-matches`,
       keepOpen: true,
       attrs: { "data-kbc-tree-mode-btn": "" },
       onSelect: () => setMode((m) => (m === "filter" ? "highlight" : "filter")),
     },
     {
-      label: `Decorations: ${lanes.id}`,
-      caption: lanes.title,
+      label: "Decorations",
+      caption: `${lanes.id} - ${lanes.title}`,
       keepOpen: true,
       attrs: { "data-kbc-tree-lanes": lanes.id },
       onSelect: () => setLanePreset((p) => (p + 1) % LANE_PRESETS.length),
