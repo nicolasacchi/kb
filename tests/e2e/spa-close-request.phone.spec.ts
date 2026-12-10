@@ -33,7 +33,7 @@ test.describe("close request: reader sheet and nav sheets (390x844)", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
   // invariant:30
-  test("reader sheet: Back closes it, no history entry; X and scrim release the watcher", async ({
+  test("reader sheet: Back closes it, no history entry; Esc and scrim release the watcher", async ({
     page,
   }) => {
     await installCloseWatcherStub(page);
@@ -53,10 +53,12 @@ test.describe("close request: reader sheet and nav sheets (390x844)", () => {
     expect(await live(page)).toBe(0);
     expect(await page.evaluate(() => history.length)).toBe(len);
 
-    // X
+    // PH2-TOOLS-A: the phone sheet has no head, so no X; Back, Esc and the scrim are the ways out.
     await page.locator('[data-kb-act="inspect"]').click();
     await expect(detail).toHaveClass(/detail--inspector-open/);
-    await page.locator(".kb-pinsp__sheet-x").click();
+    await expect(page.locator(".kb-pinsp__sheet-x")).toHaveCount(0);
+    await expect(page.locator(".kb-pinsp__sheet-head")).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await expect(detail).not.toHaveClass(/detail--inspector-open/);
     expect(await live(page)).toBe(0);
 
