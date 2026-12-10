@@ -117,7 +117,8 @@ export interface Prefs {
   themeFamilyChosen?: boolean;
   /// V70-A7 — contrast slider, clamped to [-2, 2] (default 0 = untouched).
   contrast?: number;
-  /// V70-A7 — reading-contract density (default `"comfortable"`).
+  /// V70-A7 — reading-contract density. Absent = nothing chosen: the phone
+  /// reads `compact`, everything else `comfortable` (`effectiveDensity`).
   density?: Density;
   /// V70-A5 — the kbc-cmd/1 key preset (default `"vim"`). Browser-local by
   /// the same D16 ruling the theme follows: a keymap is a body memory, not
@@ -180,7 +181,9 @@ const DEFAULT_PREFS: Prefs = {
   codeFontSize: CODE_FONT_SIZE_DEFAULT,
   themeFamily: BUILTIN_FAMILY,
   contrast: 0,
-  density: "comfortable",
+  // PH2-CSHELL: no stored density. `loadDensity` computes the default at read
+  // time (compact on a phone), and `savePrefs` must never write one for the
+  // user, so the key is absent here rather than "comfortable".
   keyPreset: KBC_DEFAULT_PRESET,
   coachGd: 0,
   learnToasts: {},
@@ -297,8 +300,32 @@ export function loadContrast(): number {
   return Math.max(CONTRAST_MIN, Math.min(CONTRAST_MAX, Math.round(v)));
 }
 
+/// PH2-CSHELL — the density in force. A stored choice always wins; with none,
+/// a phone viewport reads `compact` and everything else `comfortable`.
+/// Pure, so the table is unit-tested without a DOM.
+export function effectiveDensity(stored: Density | undefined, phoneMatches: boolean): Density {
+  if (stored === "compact" || stored === "comfortable") return stored;
+  return phoneMatches ? "compact" : "comfortable";
+}
+
+/// The phone query, the same literal as `MOBILE_MAX_WIDTH` in `useIsMobile.ts`
+/// (kept as a string here: prefs.ts must not import a React hook module).
+const PHONE_QUERY = "(max-width: 860px)";
+
+function phoneMatches(): boolean {
+  try {
+    return typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(PHONE_QUERY).matches
+      : false;
+  } catch {
+    return false;
+  }
+}
+
+/// Reads only; nothing is written, so a stored choice is never overridden and
+/// the default follows the viewport the next time it is read.
 export function loadDensity(): Density {
-  return loadPrefs().density === "compact" ? "compact" : "comfortable";
+  return effectiveDensity(loadPrefs().density, phoneMatches());
 }
 
 /// The shared engine's host knob: kb-code paints its built-in `kbc` family

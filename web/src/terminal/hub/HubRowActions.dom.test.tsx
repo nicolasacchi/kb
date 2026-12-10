@@ -76,6 +76,28 @@ function mount(r: HubRow, onPrefs: () => void = () => {}) {
   );
 }
 
+// DK-HUB: no hover-only reveal. The three controls are in the DOM at rest, with no class that
+// hides them, no hidden/aria-hidden/inert and no opacity from a hover or focus-within scope.
+describe("at rest (DK-HUB)", () => {
+  it("Pin, End and More render at rest with their test ids and no reveal class", () => {
+    mount(rowOf(term("t1")));
+    for (const id of ["hub-pin", "kb-term-end", "hub-actions-menu"]) {
+      const el = screen.getByTestId(id);
+      expect(el.hasAttribute("hidden")).toBe(false);
+      expect(el.getAttribute("aria-hidden")).toBeNull();
+      expect(el.className).not.toMatch(/hover|reveal|is-hidden|focus-within/);
+    }
+    const root = screen.getByTestId("hub-actions");
+    expect(root.className).toBe("kb-hubact");
+    expect(screen.getByTestId("kb-term-end").textContent).toBe("End");
+  });
+
+  it("an ended row shows Remove at rest", () => {
+    mount(rowOf(term("t2", { pane_dead: true })));
+    expect(screen.getByTestId("kb-term-end").textContent).toBe("Remove");
+  });
+});
+
 let clipboard: { writeText: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {

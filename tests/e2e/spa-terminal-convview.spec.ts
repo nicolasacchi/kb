@@ -187,7 +187,7 @@ async function mockView(page: Page, st: State): Promise<void> {
 
 async function openTerm(
   page: Page,
-  opts: { turns?: number; missing?: boolean; rich?: boolean } = {},
+  opts: { turns?: number; missing?: boolean; rich?: boolean; shell?: boolean } = {},
 ): Promise<{ stats: Stats; st: State }> {
   const turns = opts.rich ? makeRichTurns() : makeTurns(opts.turns ?? 24);
   const st: State = { turns, gen: freshGen(turns.length), missing: opts.missing ?? false, turns40Bytes: null };
@@ -198,10 +198,19 @@ async function openTerm(
     tailText: BOX,
   })) as Stats;
   await mockView(page, st);
-  await page.goto(`${BASE}/term/${TERM_ID}`);
+  await page.goto(`${BASE}/${opts.shell ? "terminals" : "term"}/${TERM_ID}`);
   await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   // The whole stream, box included, is on screen.
   await expect.poll(() => lastLine(page), { timeout: 20_000 }).toContain("mode line");
+  // The font may still step (the webfont gate, the debounced resize refit and the fitter's own
+  // verification passes): the host says when the last of them has run, so a box read after this
+  // line is the box the panel keeps.
+  await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-fit", "settled", { timeout: 20_000 });
+  // ResizeObserver callbacks run after layout on the next frame, so an initial "settled" can be read
+  // before the host's first observer callback marks "pending". Cross two frames (the observer has run
+  // by then; no timer) and require "settled" again before any box is read.
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-fit", "settled", { timeout: 20_000 });
   return { stats, st };
 }
 
@@ -441,6 +450,37 @@ test.describe("CVVIEW desktop 1280x720", () => {
     await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
     await page.locator('[data-testid="convview-raw-scrollback"]').click();
     await expect(page.locator(VIEW)).toHaveCount(0);
+  });
+
+  test("DK-TERM-B the toolbar: icon chips with count badges, Raw as an icon, Back to live in words, no sideways scroll with the rail open", async ({ page }) => {
+    await openTerm(page, { rich: true, shell: true });
+    await expect(page.locator(".kb-termshell__rail")).toBeVisible();
+    await openByWheel(page);
+    const m = await page.locator('[data-testid="convview-bar"]').evaluate((bar) => {
+      const chips = bar.querySelector(".kb-convview__chips") as HTMLElement;
+      const visibleWords = (el: Element): string =>
+        Array.from(el.querySelectorAll("span"))
+          .filter((s) => s.getBoundingClientRect().width > 2)
+          .map((s) => (s.textContent ?? "").trim())
+          .filter(Boolean)
+          .join("|");
+      return {
+        barOverflow: bar.scrollWidth - bar.clientWidth,
+        chipsOverflow: chips.scrollWidth - chips.clientWidth,
+        chipWords: visibleWords(chips),
+        badges: Array.from(chips.querySelectorAll(".kb-convview__count")).map((c) => getComputedStyle(c, "::after").content),
+        rawWords: visibleWords(bar.querySelector('[data-testid="convview-raw-scrollback"]')!),
+        backText: (bar.querySelector('[data-testid="convview-back"]') as HTMLElement).innerText,
+      };
+    });
+    expect(m.barOverflow).toBeLessThanOrEqual(0);
+    expect(m.chipsOverflow).toBeLessThanOrEqual(0);
+    expect(m.chipWords).toBe("");
+    expect(m.badges.length).toBeGreaterThan(0);
+    expect(m.badges.every((b) => b !== "none" && b !== "normal" && b !== '""')).toBe(true);
+    expect(m.rawWords).toBe("");
+    expect(m.backText).toBe("Back to live");
+    await expect(page.locator('[data-testid="convview-kind-claude"]')).toHaveAttribute("aria-label", /^Claude, \d+, (shown|folded)$/);
   });
 
   test("the open view, golden", async ({ page }) => {

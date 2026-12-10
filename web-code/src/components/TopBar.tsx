@@ -11,11 +11,15 @@ import { useExplicitRepo } from "../hooks/useActiveRepo";
 import { useRepos } from "../hooks/useRepos";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { loadLastRepo, loadTheme, loadThemeFamily } from "../lib/prefs";
+import { AttentionMark } from "@kb/ui/AttentionMark";
 import { Spine } from "@kb/ui/Spine";
+import { useInboxAttention } from "../hooks/useInboxAttention";
+import { useCurrentReview } from "../lib/currentReview";
 import {
   NAV_ITEMS,
   inboxUrl,
   matchActiveNavItem,
+  menuNeedsAttention,
   navTestAttr,
   resolveDoorRepo,
 } from "../lib/navItems";
@@ -43,6 +47,11 @@ export default function TopBar() {
   const isMobile = useIsMobile();
   const { pathname } = useLocation();
   const [sheetOpen, setSheetOpen] = useState(false);
+  // PH2-CSHELL — the phone menu carries an attention mark when the inbox cache
+  // (never fetched from here) has items or a review is current.
+  const inboxAttention = useInboxAttention();
+  const currentReview = useCurrentReview(explicitRepo ?? "");
+  const menuMark = isMobile && menuNeedsAttention(inboxAttention, currentReview !== null);
 
   // OL-SIBL1 - on a reader FILE route the open file's citing doc crosses to kb
   // from the Spine's `crossing` slot. `useDocRefs` is the query CitedBy uses
@@ -180,7 +189,16 @@ export default function TopBar() {
           menuOpen={sheetOpen}
           menuLabel="Open navigation"
           menuControls="kbc-navsheet"
-          menuIcon={<Icon.List aria-hidden />}
+          menuIcon={
+            <>
+              <Icon.List aria-hidden />
+              {menuMark && (
+                <span className="kbc-topbar__menumark" data-kbc-menu-attention>
+                  <AttentionMark kind="asks" />
+                </span>
+              )}
+            </>
+          }
         />
       </div>
       {isMobile && (

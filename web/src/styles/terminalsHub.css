@@ -17,13 +17,6 @@
   margin: 0;
   font-size: var(--fs-title);
 }
-.kb-hub__count {
-  color: var(--ink-mute);
-  font-size: var(--fs-sm);
-}
-.kb-hub__count.is-needs {
-  color: var(--warn);
-}
 .kb-hub__filters {
   display: flex;
   flex-wrap: wrap;
@@ -86,22 +79,6 @@
 }
 .kb-hub__row[data-tier="ended"] {
   color: var(--ink-mute);
-}
-.kb-hub__tier {
-  min-width: 5.5em;
-  padding: 0 var(--pad-2);
-  border-radius: var(--radius-pill);
-  background: var(--bg-card-hi);
-  color: var(--ink-mute);
-  font-size: var(--fs-xs);
-  text-align: center;
-}
-.kb-hub__tier[data-tier="needs"] {
-  background: color-mix(in oklab, var(--warn) 18%, transparent);
-  color: var(--warn);
-}
-.kb-hub__tier[data-tier="working"] {
-  color: var(--accent-soft);
 }
 .kb-hub__main {
   display: flex;
