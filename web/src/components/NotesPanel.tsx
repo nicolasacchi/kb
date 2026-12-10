@@ -2,6 +2,8 @@ import { useState } from "react";
 import { useNotes, useScopeNotes } from "../hooks/useNotes";
 import type { NoteSummary } from "../api/notes";
 import { Icon } from "@kb/ui/icons";
+import { StateCard } from "@kb/ui/StateCard";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 // N-track — contextual "Notes for <scope>" panel. Shown in the gallery
 // right rail (scoped to the active folder filter) and reused in the /notes
@@ -25,11 +27,16 @@ export default function NotesPanel({ kb, folder, onOpenNote }: Props) {
   const { create } = useNotes();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const isMobile = useIsMobile();
 
   if (!kb) {
     return (
       <aside className="kb-notes-panel">
-        <div className="kb-notes-panel__empty">Pick a kb to see its notes.</div>
+        {isMobile ? (
+          <StateCard kind="empty" title="Pick a kb to see its notes." size="inline" />
+        ) : (
+          <div className="kb-notes-panel__empty">Pick a kb to see its notes.</div>
+        )}
       </aside>
     );
   }
@@ -68,7 +75,12 @@ export default function NotesPanel({ kb, folder, onOpenNote }: Props) {
       </header>
 
       {err && <div className="kb-notes-panel__err">{err}</div>}
-      {loading && <div className="kb-notes-panel__empty">loading…</div>}
+      {loading &&
+        (isMobile ? (
+          <StateCard kind="loading" title="loading…" size="inline" />
+        ) : (
+          <div className="kb-notes-panel__empty">loading…</div>
+        ))}
 
       <div className="kb-notes-panel__notepad">
         {notepad ? (

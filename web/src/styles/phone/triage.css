@@ -9,10 +9,405 @@
    Never edit a shared rule from here: override it, in this file, inside the
    phone media query below.
 
-   The one custom property is inert (nothing reads it). It exists so the
-   minifier keeps the block and the probe can find this sheet. */
+   PH2-TRIAGE-A (PHUI2): Memory, Lists, a list's detail and Notes on a phone.
+   Icon buttons are 44 px (`--touch-min`), inputs are `--fs-input` (16 px, so iOS never zooms), no control hides
+   behind `:hover` or `opacity: 0`. The one custom property is inert (nothing reads it); it exists so the minifier
+   keeps the block and the probe can find this sheet. Every `var()` resolves (`lint:css-vars`). */
 @media (max-width: 860px) {
   :root:root {
     --phone2-triage: 1;
+  }
+
+  /* ── One icon button for all four pages ──────────────────────────────────────────────────────────────
+   * `IconBtn` (and the back `Link` that wears the same class) at 44 x 44. A pressed or pinned one is accent
+   * tinted AND underlined (never colour alone). */
+  :root:root .kb-triage-ibtn {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: var(--radius-sm);
+    color: var(--ink-mute);
+    text-decoration: none;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  :root:root .kb-triage-ibtn.is-on,
+  :root:root .kb-triage-ibtn[aria-pressed="true"] {
+    color: var(--accent-soft);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  :root:root .kb-triage-ibtn:disabled {
+    opacity: 0.45;
+  }
+  :root:root .kb-triage-wordbtn {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-3);
+  }
+
+  /* ── Memory ─────────────────────────────────────────────────────────────────────────────────────────── */
+  :root:root .kb-mem__main {
+    padding: var(--pad-2) var(--pad-2h) 0;
+  }
+  /* The head is one line: the title step, then the count, which ellipsises rather than wraps. */
+  :root:root .kb-mem__head {
+    flex-wrap: nowrap;
+    align-items: baseline;
+    gap: var(--pad-2);
+    margin-bottom: var(--pad-2);
+    min-width: 0;
+  }
+  :root:root .kb-mem__head h1 {
+    flex: none;
+    font-size: var(--fs-title);
+  }
+  :root:root .kb-mem__head-meta {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kb-mem__halflife {
+    margin-left: var(--pad-2);
+  }
+  /* Scope tabs scroll sideways in one 44 px row beside the filter and sort icons. */
+  :root:root .kb-mem__bar {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-1);
+    margin-bottom: var(--pad-2);
+  }
+  :root:root .kb-mem__bar .kb-mem__scope {
+    flex: 1 1 0;
+    min-width: 0;
+    flex-wrap: nowrap;
+    margin: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  :root:root .kb-mem__bar .kb-mem__scope::-webkit-scrollbar {
+    display: none;
+  }
+  :root:root .kb-mem__bar .kb-mem__scope button {
+    flex: none;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-3);
+  }
+  :root:root .kb-mem__search {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: none;
+    min-height: var(--touch-min);
+    margin-bottom: var(--pad-2);
+    font-size: var(--fs-input);
+    text-align: left;
+  }
+  :root:root .kb-mem__lens-clear {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-mem__empty--phone {
+    padding: 0;
+  }
+  /* A row: the memory leads and is NOT squeezed by a strip; Pin and More are two 44 px icons at its right. */
+  :root:root .kb-mem__row {
+    padding: var(--pad-2h);
+    column-gap: var(--pad-1);
+  }
+  :root:root .kb-mem__actions--phone {
+    display: flex;
+    align-items: flex-start;
+    gap: 0;
+  }
+  :root:root .kb-mem__row .kb-mem__title {
+    min-height: var(--touch-min);
+    box-sizing: border-box;
+    align-content: center;
+  }
+  :root:root .kb-mem__decay-ctl button,
+  :root:root .kb-mem__rollup a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+    box-sizing: border-box;
+  }
+
+  /* ── Lists index ────────────────────────────────────────────────────────────────────────────────────── */
+  :root:root .kb-lists__head {
+    flex-wrap: nowrap;
+    gap: var(--pad-1);
+    margin-bottom: var(--pad-2);
+  }
+  :root:root .kb-lists__title {
+    font-size: var(--fs-title);
+  }
+  :root:root .kb-lists__new {
+    flex-wrap: wrap;
+    margin-bottom: var(--pad-2);
+  }
+  :root:root .kb-lists__new-title {
+    box-sizing: border-box;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kb-lists__new-kb {
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kb-lists__new-btn {
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-3);
+  }
+  :root:root .kb-lists__archived > summary {
+    display: flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-list-card--phone {
+    padding: 0 var(--pad-2h);
+    gap: 0;
+  }
+  :root:root .kb-list-card--phone .kb-list-card__head {
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  :root:root .kb-list-card--phone .kb-list-card__title {
+    display: block;
+    min-width: 0;
+    line-height: var(--touch-min);
+  }
+  :root:root .kb-list-card--phone .kb-list-card__desc {
+    margin-bottom: var(--pad-1);
+  }
+  :root:root .kb-list-card--phone .kb-list-card__foot {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-list-card__continue.kb-triage-ibtn {
+    border: 1px solid var(--accent-bor);
+    color: var(--accent-soft);
+  }
+
+  /* ── A list's detail ────────────────────────────────────────────────────────────────────────────────── */
+  :root:root .kb-listd {
+    padding: var(--pad-2) var(--pad-2h);
+  }
+  :root:root .kb-listd__titlerow--phone {
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  :root:root .kb-listd__back.kb-triage-ibtn {
+    font-size: inherit;
+  }
+  :root:root .kb-listd__title-h {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: 0;
+    font-size: inherit;
+    font-weight: inherit;
+  }
+  :root:root .kb-listd__title-btn {
+    display: flex;
+    box-sizing: border-box;
+    width: 100%;
+    align-items: center;
+    gap: var(--pad-2);
+    min-width: 0;
+    min-height: var(--touch-min);
+    padding: 0;
+    background: none;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+  }
+  :root:root .kb-listd__title-btn .kb-listd__title {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  :root:root .kb-listd__pen {
+    flex: none;
+    color: var(--ink-mute);
+  }
+  :root:root .kb-listd__title-edit,
+  :root:root .kb-listd__desc-edit {
+    box-sizing: border-box;
+    flex: 1 1 0;
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kb-listd__desc-edit {
+    width: 100%;
+  }
+  :root:root .kb-listd__desc {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-2);
+    min-height: var(--touch-min);
+    width: 100%;
+  }
+  /* An empty field is said in words, not by lowering its opacity. */
+  :root:root .kb-listd__desc.is-empty {
+    opacity: 1;
+    color: var(--ink-mute);
+  }
+  :root:root .kb-listd__progressrow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pad-1) var(--pad-2);
+  }
+  :root:root .kb-listd__progressrow .kb-list-progress {
+    flex: 1 1 100%;
+  }
+  :root:root .kb-listd__progressrow .kb-list-card__stats {
+    flex: 1 1 auto;
+  }
+  :root:root .kb-listd__progressrow a.kb-list-card__continue {
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-3);
+  }
+  :root:root .kb-listd__add-input {
+    box-sizing: border-box;
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kb-listd__add-btn,
+  :root:root .kb-listd__add-cand {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-listd__note-edit {
+    font-size: var(--fs-input);
+  }
+  /* An entry: the read mark is a visible 44 px target that opens the entry sheet; there is no hover strip and
+   * no hidden note affordance. */
+  :root:root .kb-listd__row {
+    grid-template-columns: 22px var(--touch-min) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0 var(--pad-1);
+    padding: var(--pad-1) 0;
+  }
+  :root:root .kb-listd__idx {
+    padding-top: 0;
+  }
+  :root:root .kb-listd__dot {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+  }
+  :root:root .kb-listd__row a.kb-listd__title,
+  :root:root .kb-listd__row span.kb-listd__title {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+    box-sizing: border-box;
+  }
+  :root:root .kb-listd__note--static {
+    display: block;
+    padding-bottom: var(--pad-1);
+    line-height: var(--lh-tight);
+  }
+  :root:root .kb-listd__acts--phone {
+    opacity: 1;
+  }
+
+  /* ── Notes ──────────────────────────────────────────────────────────────────────────────────────────── */
+  /* ONE 44 px row: title, the status chips (they scroll sideways inside the space left), Search, New. The
+   * filter input opens on its own row under it. */
+  :root:root .kb-notes__head--phone {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pad-1);
+    padding: var(--pad-2) var(--pad-2h);
+  }
+  :root:root .kb-notes__head--phone .kb-notes__title {
+    flex: none;
+  }
+  :root:root .kb-notes__head--phone .kb-notes__filters {
+    flex: 1 1 0;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: var(--pad-1);
+  }
+  :root:root .kb-notes__head--phone .kb-notes__filters::-webkit-scrollbar {
+    display: none;
+  }
+  :root:root .kb-notes__chip {
+    flex: none;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-3);
+  }
+  :root:root .kb-notes__search {
+    box-sizing: border-box;
+    flex: 1 1 100%;
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kb-notes__new.kb-triage-ibtn {
+    padding: 0;
+    background: transparent;
+    border: 0;
+    color: var(--accent-soft);
+  }
+  :root:root .kb-note-row {
+    min-height: var(--touch-min);
+    box-sizing: border-box;
+  }
+  :root:root .kb-notes-panel__new,
+  :root:root .kb-notes-panel__start {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-notes__back {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-2);
+    box-sizing: border-box;
+    width: 100%;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--rule);
+    color: var(--ink-mute);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  :root:root .kb-note__actions--phone {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  :root:root .kb-note__title-input,
+  :root:root .kb-note__add-input {
+    box-sizing: border-box;
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kb-note__add .kb-note__btn {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
   }
 }

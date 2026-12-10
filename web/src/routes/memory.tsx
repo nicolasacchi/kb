@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { StateCard } from "@kb/ui/StateCard";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { artifactHref } from "../lib/artifactHref";
 import { useMemories } from "../hooks/useMemories";
 import { useMemoryPolicy } from "../hooks/useMemoryPolicy";
 import { useMemoryTriage } from "../hooks/useMemoryTriage";
-import MemoryActions from "../components/MemoryActions";
+import MemoryActions, { useForgetMemory } from "../components/MemoryActions";
 import MemoryLinkChips from "../components/MemoryLinkChips";
 import MemoryPromoteModal from "../components/MemoryPromoteModal";
 import DecaySparkline from "../components/DecaySparkline";
@@ -56,8 +60,12 @@ const ROLLUP_SIZE = 5;
 // modal + dest kb picker). Pin toggle is optimistic; an SSE refetch
 // reconciles.
 export default function Memory() {
+  const isMobile = useIsMobile();
   const [scope, setScope] = useState<MemoryScope>("all");
   const [q, setQ] = useState("");
+  // PH2-TRIAGE-A - phone only: the filter input expands from a Search icon. A non-empty filter keeps it shown.
+  const [searchOpen, setSearchOpen] = useState(false);
+  const filterShown = searchOpen || q !== "";
   // Debounce the filter input so each keystroke doesn't fire a recall
   // fetch (and an embed) against the daemon — 250ms after typing settles.
   const [debouncedQ, setDebouncedQ] = useState("");
@@ -279,58 +287,136 @@ export default function Memory() {
           </div>
         )}
 
-        <div className="kb-mem__scope" role="tablist" aria-label="memory scope">
-          {SCOPES.map((s) => (
+        {isMobile ? (
+          <>
+            <div className="kb-mem__bar">
+              <div className="kb-mem__scope" role="tablist" aria-label="memory scope">
+                {SCOPES.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    role="tab"
+                    aria-selected={scope === s}
+                    className={scope === s ? "is-on" : ""}
+                    data-testid={`memory-scope-${s}`}
+                    onClick={() => setScope(s)}
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+              <IconBtn
+                label={filterShown ? "close filter" : "filter memories"}
+                icon={filterShown ? <Icon.X aria-hidden="true" /> : <Icon.Search aria-hidden="true" />}
+                testId="memory-filter-toggle"
+                className="kb-triage-ibtn"
+                aria-expanded={filterShown}
+                onClick={() => {
+                  if (filterShown) {
+                    setQ("");
+                    setSearchOpen(false);
+                  } else setSearchOpen(true);
+                }}
+              />
+              <IconBtn
+                label="unverified first"
+                icon={<Icon.Sort aria-hidden="true" />}
+                testId="memory-sort-unverified"
+                className={`kb-triage-ibtn ${unverifiedSort ? "is-on" : ""}`}
+                aria-pressed={unverifiedSort}
+                titleText="agent-hot-human-cold first: recalled by agents, never opened by you (?sort=unverified)"
+                onClick={toggleUnverifiedSort}
+              />
+            </div>
+            {filterShown && (
+              <input
+                className="kb-mem__search"
+                placeholder="filter memories…"
+                value={q}
+                aria-label="filter memories"
+                autoFocus
+                onChange={(e) => setQ(e.target.value)}
+              />
+            )}
+          </>
+        ) : (
+          <div className="kb-mem__scope" role="tablist" aria-label="memory scope">
+            {SCOPES.map((s) => (
+              <button
+                key={s}
+                type="button"
+                role="tab"
+                aria-selected={scope === s}
+                className={scope === s ? "is-on" : ""}
+                data-testid={`memory-scope-${s}`}
+                onClick={() => setScope(s)}
+              >
+                {s}
+              </button>
+            ))}
+            <input
+              className="kb-mem__search"
+              placeholder="filter memories…"
+              value={q}
+              aria-label="filter memories"
+              onChange={(e) => setQ(e.target.value)}
+            />
             <button
-              key={s}
               type="button"
-              role="tab"
-              aria-selected={scope === s}
-              className={scope === s ? "is-on" : ""}
-              data-testid={`memory-scope-${s}`}
-              onClick={() => setScope(s)}
+              className={`kb-mem__sortbtn ${unverifiedSort ? "is-on" : ""}`}
+              data-testid="memory-sort-unverified"
+              aria-pressed={unverifiedSort}
+              onClick={toggleUnverifiedSort}
+              title="agent-hot-human-cold first: recalled by agents, never opened by you (?sort=unverified)"
             >
-              {s}
+              unverified first
             </button>
-          ))}
-          <input
-            className="kb-mem__search"
-            placeholder="filter memories…"
-            value={q}
-            aria-label="filter memories"
-            onChange={(e) => setQ(e.target.value)}
-          />
-          <button
-            type="button"
-            className={`kb-mem__sortbtn ${unverifiedSort ? "is-on" : ""}`}
-            data-testid="memory-sort-unverified"
-            aria-pressed={unverifiedSort}
-            onClick={toggleUnverifiedSort}
-            title="agent-hot-human-cold first: recalled by agents, never opened by you (?sort=unverified)"
-          >
-            unverified first
-          </button>
-        </div>
-
-        {error && <div className="kb-mem__empty">recall failed: {error}</div>}
-        {!error && loading && hits.length === 0 && (
-          <div className="kb-mem__empty">loading…</div>
+          </div>
         )}
+
+        {error &&
+          (isMobile ? (
+            <div className="kb-mem__empty kb-mem__empty--phone">
+              <StateCard kind="degraded" title="recall failed" reason={error} />
+            </div>
+          ) : (
+            <div className="kb-mem__empty">recall failed: {error}</div>
+          ))}
+        {!error && loading && hits.length === 0 &&
+          (isMobile ? (
+            <div className="kb-mem__empty kb-mem__empty--phone">
+              <StateCard kind="loading" title="loading…" />
+            </div>
+          ) : (
+            <div className="kb-mem__empty">loading…</div>
+          ))}
         {!error && !loading && hits.length === 0 && (
           // D6 — the salience histogram + table header used to render
           // unconditionally here, so a zero-result scope/filter combo showed
           // a flatlined chart and an empty table header above the "No
           // memories yet" line. Show ONLY the empty state instead.
           <div data-testid="memory-empty">
-            <EmptyState
-              icon={<Icon.Brain />}
-              title="no memories yet"
-              hint={
-                q || sessionId || forKb
-                  ? "Nothing matches the current filter — clear the query or lens above."
-                  : "Memories are written by kb-memory's capture hooks and /kb-remember, not authored here."
-              }
-            />
+            {isMobile ? (
+              <StateCard
+                kind="empty"
+                title="no memories yet"
+                reason={
+                  q || sessionId || forKb
+                    ? "Nothing matches the current filter. Clear the query or lens above."
+                    : "Memories are written by kb-memory's capture hooks and /kb-remember, not authored here."
+                }
+              />
+            ) : (
+              <EmptyState
+                icon={<Icon.Brain />}
+                title="no memories yet"
+                hint={
+                  q || sessionId || forKb
+                    ? "Nothing matches the current filter — clear the query or lens above."
+                    : "Memories are written by kb-memory's capture hooks and /kb-remember, not authored here."
+                }
+              />
+            )}
           </div>
         )}
 
@@ -498,6 +584,9 @@ function MemoryRow({
   // Actions show on hover / focus-within; the ⋯ button pins the strip open
   // so it is reachable without hover (keyboard, touch).
   const [menuOpen, setMenuOpen] = useState(false);
+  // PH2-TRIAGE-A - phone: no hover strip. Pin + More are two 44 px icons; More opens a sheet holding the rare verbs.
+  const isMobile = useIsMobile();
+  const [sheetOpen, setSheetOpen] = useState(false);
   const oddBucket =
     typeof h.decay_k === "number" && commonDecayK != null && h.decay_k !== commonDecayK;
   return (
@@ -527,7 +616,13 @@ function MemoryRow({
           <span className="kb-mem__scope-tag">{h.kb}</span>
           <span aria-hidden>·</span>
           <span className="kb-mem__metaitem">
-            salience <SalienceEdit value={salience} onCommit={onSalienceChange} />
+            salience {isMobile ? (
+              <span className="kb-mem__salnum" data-testid="memory-salience-value">
+                {salience.toFixed(2)}
+              </span>
+            ) : (
+              <SalienceEdit value={salience} onCommit={onSalienceChange} />
+            )}
           </span>
           {oddBucket && (
             <>
@@ -547,7 +642,7 @@ function MemoryRow({
             {tensionLabel(h.recall_count)}
           </span>
         )}
-        {h.session_id && (
+        {h.session_id && !isMobile && (
           <Link
             className="kb-mem__from-session"
             to={`/sessions?focus=${encodeURIComponent(h.session_id)}`}
@@ -582,64 +677,191 @@ function MemoryRow({
         )}
       </span>
       )}
-      <span
-        className={`kb-mem__actions ${menuOpen ? "is-open" : ""}`}
-        onKeyDown={(e) => {
-          if (e.key === "Escape" && menuOpen) setMenuOpen(false);
-        }}
-      >
-        <span className="kb-mem__strip" id={`kb-mem-strip-${h.id}`}>
-          <button
-            type="button"
-            className={`kb-mem__act ${pinned ? "is-on" : ""}`}
-            onClick={onTogglePin}
-            title={pinned ? "unpin" : "pin"}
+      {isMobile ? (
+        <span className="kb-mem__actions kb-mem__actions--phone">
+          <IconBtn
+            label={pinned ? "unpin" : "pin"}
+            icon={<Icon.Pin aria-hidden="true" />}
+            testId="memory-pin"
+            className={`kb-triage-ibtn ${pinned ? "is-on" : ""}`}
             aria-pressed={pinned}
-          >
-            <Icon.Bookmark />
-          </button>
-          <button
-            type="button"
-            className="kb-mem__act"
-            onClick={onOpenLineage}
-            title="view supersede lineage"
-          >
-            lineage
-          </button>
-          <button
-            type="button"
-            className="kb-mem__act"
-            onClick={onOpenProvenance}
-            title="open this memory's provenance dossier — origin, currency, attention, and the session chain when one exists"
-          >
-            provenance
-          </button>
-          <button
-            type="button"
-            className="kb-mem__act"
-            onClick={onPromote}
-            title="promote to a regular kb"
-          >
-            ↗ promote
-          </button>
-          <MemoryActions kb={h.kb} id={h.id} onForgotten={onForgotten} />
+            onClick={onTogglePin}
+          />
+          <IconBtn
+            label="more actions"
+            icon={<Icon.More aria-hidden="true" />}
+            testId="memory-more"
+            className="kb-triage-ibtn"
+            aria-haspopup="dialog"
+            aria-expanded={sheetOpen}
+            onClick={() => setSheetOpen(true)}
+          />
+          <PhoneMemorySheet
+            open={sheetOpen}
+            onClose={() => setSheetOpen(false)}
+            h={h}
+            salience={salience}
+            onSalienceChange={onSalienceChange}
+            onForgotten={onForgotten}
+            onPromote={onPromote}
+            onOpenLineage={onOpenLineage}
+            onOpenProvenance={onOpenProvenance}
+          />
         </span>
-        <button
-          type="button"
-          className="kb-mem__act kb-mem__more"
-          data-testid="memory-more"
-          aria-label="more actions"
-          aria-haspopup="true"
-          aria-expanded={menuOpen}
-          aria-controls={`kb-mem-strip-${h.id}`}
-          title="actions"
-          onClick={() => setMenuOpen((v) => !v)}
+      ) : (
+        <span
+          className={`kb-mem__actions ${menuOpen ? "is-open" : ""}`}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && menuOpen) setMenuOpen(false);
+          }}
         >
-          <Icon.More />
-        </button>
-      </span>
+          <span className="kb-mem__strip" id={`kb-mem-strip-${h.id}`}>
+            <button
+              type="button"
+              className={`kb-mem__act ${pinned ? "is-on" : ""}`}
+              onClick={onTogglePin}
+              title={pinned ? "unpin" : "pin"}
+              aria-pressed={pinned}
+            >
+              <Icon.Bookmark />
+            </button>
+            <button
+              type="button"
+              className="kb-mem__act"
+              onClick={onOpenLineage}
+              title="view supersede lineage"
+            >
+              lineage
+            </button>
+            <button
+              type="button"
+              className="kb-mem__act"
+              onClick={onOpenProvenance}
+              title="open this memory's provenance dossier — origin, currency, attention, and the session chain when one exists"
+            >
+              provenance
+            </button>
+            <button
+              type="button"
+              className="kb-mem__act"
+              onClick={onPromote}
+              title="promote to a regular kb"
+            >
+              ↗ promote
+            </button>
+            <MemoryActions kb={h.kb} id={h.id} onForgotten={onForgotten} />
+          </span>
+          <button
+            type="button"
+            className="kb-mem__act kb-mem__more"
+            data-testid="memory-more"
+            aria-label="more actions"
+            aria-haspopup="true"
+            aria-expanded={menuOpen}
+            aria-controls={`kb-mem-strip-${h.id}`}
+            title="actions"
+            onClick={() => setMenuOpen((v) => !v)}
+          >
+            <Icon.More />
+          </button>
+        </span>
+      )}
     </div>
   );
+}
+
+// A router link drawn as a sheet row (ui/ imports no router): closes the sheet through `onNavigate`.
+const sheetLink = (href: string, children: ReactNode, className: string, onNavigate: () => void): ReactNode => (
+  <Link to={href} className={className} onClick={onNavigate}>
+    {children}
+  </Link>
+);
+
+// Run a row's action after the sheet has closed: the sheet hands focus back to its opener on close, which would
+// otherwise land on top of the dialog or confirm the action opens.
+const afterSheet = (fn: () => void) => () => {
+  setTimeout(fn, 0);
+};
+
+const SALIENCE_STEP = 0.05;
+const clampSalience = (v: number) => Math.min(1, Math.max(0, Math.round(v * 100) / 100));
+
+/** PH2-TRIAGE-A - the phone's row menu: the verbs the hover strip carries on a desktop. One phone home each. */
+function PhoneMemorySheet({
+  open,
+  onClose,
+  h,
+  salience,
+  onSalienceChange,
+  onForgotten,
+  onPromote,
+  onOpenLineage,
+  onOpenProvenance,
+}: {
+  open: boolean;
+  onClose: () => void;
+  h: RecallHit;
+  salience: number;
+  onSalienceChange: (next: number) => void;
+  onForgotten: () => void;
+  onPromote: () => void;
+  onOpenLineage: () => void;
+  onOpenProvenance: () => void;
+}) {
+  const forget = useForgetMemory(h.kb, h.id, h.title, onForgotten);
+  const rows: MoreRow[] = [
+    {
+      kind: "stepper",
+      label: "Salience",
+      value: salience.toFixed(2),
+      testId: "memory-salience-step",
+      decreaseLabel: "lower salience",
+      increaseLabel: "raise salience",
+      canDecrease: salience > 0,
+      canIncrease: salience < 1,
+      onDecrease: () => onSalienceChange(clampSalience(salience - SALIENCE_STEP)),
+      onIncrease: () => onSalienceChange(clampSalience(salience + SALIENCE_STEP)),
+    },
+    {
+      icon: <Icon.Branch />,
+      label: "Lineage",
+      caption: "supersede chain",
+      testId: "memory-act-lineage",
+      onSelect: afterSheet(onOpenLineage),
+    },
+    {
+      icon: <Icon.Anchor />,
+      label: "Provenance",
+      caption: "origin, currency, attention",
+      testId: "memory-act-provenance",
+      onSelect: afterSheet(onOpenProvenance),
+    },
+    {
+      icon: <Icon.Arrow />,
+      label: "Promote",
+      caption: "to a regular kb",
+      testId: "memory-act-promote",
+      onSelect: afterSheet(onPromote),
+    },
+    ...(h.session_id
+      ? [
+          {
+            icon: <Icon.History />,
+            label: "Origin session",
+            testId: "memory-act-session",
+            href: `/sessions?focus=${encodeURIComponent(h.session_id)}`,
+          } satisfies MoreRow,
+        ]
+      : []),
+    {
+      icon: <Icon.Trash />,
+      label: "Forget",
+      danger: true,
+      testId: "memory-act-forget",
+      onSelect: afterSheet(() => void forget()),
+    },
+  ];
+  return <MoreSheet open={open} onClose={onClose} title="memory actions" rows={rows} renderLink={sheetLink} />;
 }
 
 // MI-W3.2b — a minimal editable salience control: renders the number as a
