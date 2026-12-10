@@ -58,6 +58,24 @@
   }
   :root:root .slate-now__rows {
     margin-top: 2px;
+    gap: 2px;
+  }
+  /* Each NOW/WARN row is two short lines: the post first, then who/where in one muted line. */
+  :root:root .slate-now__row {
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 6px;
+    font-size: var(--fs-sm);
+  }
+  :root:root .slate-now__line {
+    order: -1;
+    flex: 1 1 100%;
+  }
+  :root:root .slate-now__kind,
+  :root:root .slate-now__lane,
+  :root:root .slate-now__seq,
+  :root:root .slate-now__who {
+    font-size: var(--fs-xs);
   }
 
   /* Topic chips in the slim sheet (and on the list page): 44 px targets. */
@@ -92,6 +110,24 @@
   }
   :root:root .slate-card__bodytoggle {
     min-height: var(--touch-min);
+  }
+  /* The 44 px cells are transparent, so they overlap the card's own bottom padding instead of adding to it. */
+  :root:root .slate-card__acts {
+    margin-top: 0;
+    margin-bottom: -10px;
+  }
+  :root:root .slate-card--whole .slate-card__acts {
+    margin-bottom: -12px;
+  }
+  :root:root .slate-card__line {
+    margin-top: 2px;
+  }
+  :root:root .slate-card__meta {
+    margin-top: 4px;
+  }
+  :root:root .slate-col--acc .slate-col__cards {
+    gap: 6px;
+    padding-bottom: 6px;
   }
 
   /* ── composer + history inside the shared Sheet ─────────────────────── */
@@ -171,6 +207,10 @@
   }
 
   /* ── the list page ───────────────────────────────────────────────────── */
+  /* The page title says what this is; the explainer paragraph is desktop reading. */
+  :root:root .slates-view__sub {
+    display: none;
+  }
   :root:root .slates-row__link {
     align-items: center;
     min-height: var(--touch-min);
