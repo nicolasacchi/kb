@@ -45,7 +45,7 @@
 @media (min-width: 1201px) {
   .kbc-topbar .kb-door {
     padding: 0 var(--pad-2);
-    gap: var(--pad-2);
+    gap: var(--pad-1);
   }
 }
 .kbc-topbar .kbc-search-mini__label {
