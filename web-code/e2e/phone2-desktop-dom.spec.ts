@@ -17,7 +17,7 @@ import { createReview } from "./phone2-probe";
 // nodes, `style`, `src`/`href`/`srcset`, every other attribute value, scripts, styles, links, meta,
 // templates, svg and canvas contents, anything inside an iframe, the focus class token `is-focused` and
 // CodeMirror's `cm-focused` (where focus lands is timing) and its generated style-mod class names (`\u037c`
-// plus base-36, e.g. `\u037c1`: they follow the extension set and mount order, not the page structure), the lazily arriving breadcrumb symbol trail, the line-gutter dots (the active line grows one when the editor takes focus), the annotation threads of the reader rail (what earlier specs
+// plus base-36, e.g. `\u037c1`: they follow the extension set and mount order, not the page structure), the lazily arriving breadcrumb symbol trail, the `is-on` token of the pane selector in the inspector (it follows which editor holds focus, which is timing), the line-gutter dots (the active line grows one when the editor takes focus), the annotation threads of the reader rail (what earlier specs
 // created), and the children of the entity
 // card's co-change partner list (`.kbc-entity__partners`) and of the branch rows (`.kbc-bviews__rows`, whose
 // chips follow the reviews earlier specs created). Every run prints the normalised markup as
@@ -108,13 +108,13 @@ async function normalised(page: Page): Promise<string> {
     const skipEl = (e: Element) => SKIP.has(e.tagName.toLowerCase()) || e.hasAttribute("data-kbc-breadcrumbs-symbols") || e.hasAttribute("data-kbc-annot-id") || e.classList.contains("kbc-linegutter-dot");
     const OPAQUE = new Set(["svg", "canvas", "iframe", "math"]);
     const KEEP_VALUE = new Set(["class", "role", "id", "data-testid", "data-kb-act"]);
-    const clean = (name: string, v: string): string =>
-      name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.split(/\s+/).filter((t) => t && t !== "is-focused" && t !== "cm-focused" && !/^\u037c[0-9a-z]+$/.test(t)).join(" ") : v;
+    const clean = (name: string, v: string, el: Element): string =>
+      name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.split(/\s+/).filter((t) => t && t !== "is-focused" && t !== "cm-focused" && !(t === "is-on" && el.hasAttribute("data-kbc-rail-seg")) && !/^\u037c[0-9a-z]+$/.test(t)).join(" ") : v;
     const walk = (el: Element): string => {
       const tag = el.tagName.toLowerCase();
       const attrs: string[] = [];
       for (const a of [...el.attributes].sort((x, y) => (x.name < y.name ? -1 : 1))) {
-        if (KEEP_VALUE.has(a.name)) attrs.push(`${a.name}="${clean(a.name, a.value)}"`);
+        if (KEEP_VALUE.has(a.name)) attrs.push(`${a.name}="${clean(a.name, a.value, el)}"`);
         else if (a.name.startsWith("aria-") || a.name.startsWith("data-")) attrs.push(a.name);
       }
       const open = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}>`;
