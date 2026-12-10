@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useRamp } from "../nav/ramp";
 import { useMatch, useNavigate } from "react-router";
+import { useCloseRequest } from "@kb/ui/useCloseRequest";
+import { Icon } from "./iconSet";
+import { useIsMobile } from "../hooks/useIsMobile";
 import type { TranscriptHit } from "../api/types";
 import { readerUrl } from "../lib/breadcrumbs";
 import { recordJump } from "../lib/navHistory";
@@ -40,6 +43,29 @@ export interface OmniboxProps {
   initialQuery?: string;
 }
 
+/// PH2-CFIND - the visual viewport's height, in CSS px, tracked while the box is open on a phone: the soft keyboard
+/// shrinks the VISUAL viewport on Android Chrome without moving the layout viewport, so `100dvh` alone can
+/// leave result rows under the keyboard. `null` off phone (no style is written, desktop DOM unchanged).
+function useVisualViewportHeight(enabled: boolean): number | null {
+  const [h, setH] = useState<number | null>(null);
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined") {
+      setH(null);
+      return;
+    }
+    const vv = window.visualViewport;
+    const read = () => setH(Math.round(vv?.height ?? window.innerHeight));
+    read();
+    vv?.addEventListener("resize", read);
+    window.addEventListener("resize", read);
+    return () => {
+      vv?.removeEventListener("resize", read);
+      window.removeEventListener("resize", read);
+    };
+  }, [enabled]);
+  return h;
+}
+
 /// The Search-Everywhere box's full-screen overlay (W4.3) - the SPA's front
 /// door, opened by Cmd/Ctrl+K anywhere (`app.tsx`'s global keydown
 /// listener) or the `kbc:omnibox.open` CustomEvent every visible "Search…"
@@ -64,6 +90,12 @@ export interface OmniboxProps {
 /// route itself; opened from Home (or anywhere else), it searches every
 /// configured repo.
 export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
+  const isMobile = useIsMobile();
+  const vvh = useVisualViewportHeight(isMobile);
+  // PH2-CFIND - the platform close request (Android Back / swipe-back, CloseWatcher) closes the box once.
+  // Escape keeps its own handler on the dialog (it also closes a transcript popover first); the hook never
+  // prevents or stops a keydown, and `onClose` is idempotent.
+  useCloseRequest(true, onClose);
   // V70-A6 — the Ramp (§P7): the omnibox is a result surface, so its rows
   // take the same five rungs as every other one.
   const ramp = useRamp({ focusedPane: 1, onNavigated: () => onClose() });
@@ -294,6 +326,7 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
     <div
       className="kbc-omnibox-backdrop"
       role="presentation"
+      style={isMobile && vvh !== null ? ({ "--kbc-omni-vvh": `${vvh}px` } as React.CSSProperties) : undefined}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -313,15 +346,26 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
             placeholder={
               commandMode
                 ? "Run a command…"
-                : "Search files, symbols, text, semantic, sessions, transcripts…  (> for commands)"
+                : isMobile
+                  ? "Search, @ symbols, # files"
+                  : "Search files, symbols, text, semantic, sessions, transcripts…  (> for commands)"
             }
             className="kbc-omnibox__input"
             aria-label={commandMode ? "command query" : "search query"}
+            enterKeyHint={commandMode ? "go" : "search"}
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
           />
           {loading && (
             <span className="kbc-omnibox__status" aria-live="polite">
               searching…
             </span>
+          )}
+          {isMobile && (
+            <button type="button" className="kbc-omnibox__close" aria-label="Close" title="Close" onClick={onClose}>
+              <Icon.X aria-hidden />
+            </button>
           )}
         </div>
         {!commandMode && (

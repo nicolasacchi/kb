@@ -8,6 +8,8 @@ import { readerUrl } from "../../lib/breadcrumbs";
 import { reviewUrl } from "../../lib/codeUrl";
 import { branchHasOpenReview, reasonChips, sortByAuthorTimeDesc } from "../../lib/branchReasons";
 import { workspacesUrl } from "../../lib/setsUrl";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { Icon } from "../iconSet";
 import { BranchAhead, BranchBehind } from "../history/BranchAheadBehind";
 import MergeCheckButton from "../history/MergeCheckButton";
 import StartReviewDialog from "../reviews/StartReviewDialog";
@@ -35,6 +37,10 @@ export default function RankedBranchList({
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState(false);
   const [startFor, setStartFor] = useState<string | null>(null);
+  // PH2-CFIND - on a phone "Suggested" is a disclosure, closed by default (the DOM stays: the rows are
+  // mounted inside the closed <details>), so the eight views are the first thing under the hero.
+  const isMobile = useIsMobile();
+  const [foldOpen, setFoldOpen] = useState(false);
 
   const reviews = openReviews.data?.reviews ?? [];
   const prByHead = useMemo(() => {
@@ -57,49 +63,77 @@ export default function RankedBranchList({
   const ranked = hasSuggest ? all : sortByAuthorTimeDesc(all);
   const visible = expanded || ranked.length <= RANKED_CAP ? ranked : ranked.slice(0, RANKED_CAP);
 
+  const list = (
+    <ul className="kbc-ranked__list">
+      {visible.map((b) => (
+        <RankedRow
+          key={b.name}
+          repo={repo}
+          defaultBranch={defaultBranch}
+          branch={b}
+          openReviewId={
+            branchHasOpenReview(b, reviews)
+              ? reviews.find((r) => r.head_ref === b.name)?.id
+              : undefined
+          }
+          pr={prByHead.get(b.name)}
+          onStart={() => setStartFor(b.name)}
+          workspaceCount={workspaceCountsByRef[b.name]}
+          iconCta={isMobile}
+        />
+      ))}
+    </ul>
+  );
+  const more =
+    !expanded && ranked.length > RANKED_CAP ? (
+      <button
+        type="button"
+        className="kbc-ranked__more"
+        onClick={() => setExpanded(true)}
+        data-kbc-ranked-more
+      >
+        Show all {ranked.length}
+      </button>
+    ) : null;
+  const dialog = startFor ? (
+    <StartReviewDialog
+      repo={repo}
+      initialHead={startFor}
+      initialBase={defaultBranch ?? undefined}
+      onClose={() => setStartFor(null)}
+      onCreated={(id) => {
+        setStartFor(null);
+        navigate(reviewUrl(repo, id));
+      }}
+    />
+  ) : null;
+
+  if (isMobile) {
+    return (
+      <section className="kbc-ranked kbc-ranked--phone" data-kbc-ranked>
+        <details
+          className="kbc-ranked__fold"
+          data-kbc-ranked-fold
+          open={foldOpen}
+          onToggle={(e) => setFoldOpen((e.target as HTMLDetailsElement).open)}
+        >
+          <summary className="kbc-ranked__summary">
+            <h2 className="kbc-ranked__title">Suggested ({ranked.length})</h2>
+          </summary>
+          {list}
+          {more}
+        </details>
+        {dialog}
+      </section>
+    );
+  }
+
   return (
     <section className="kbc-ranked" data-kbc-ranked>
       <h2 className="kbc-ranked__title">Suggested</h2>
-      <ul className="kbc-ranked__list">
-        {visible.map((b) => (
-          <RankedRow
-            key={b.name}
-            repo={repo}
-            defaultBranch={defaultBranch}
-            branch={b}
-            openReviewId={
-              branchHasOpenReview(b, reviews)
-                ? reviews.find((r) => r.head_ref === b.name)?.id
-                : undefined
-            }
-            pr={prByHead.get(b.name)}
-            onStart={() => setStartFor(b.name)}
-            workspaceCount={workspaceCountsByRef[b.name]}
-          />
-        ))}
-      </ul>
-      {!expanded && ranked.length > RANKED_CAP && (
-        <button
-          type="button"
-          className="kbc-ranked__more"
-          onClick={() => setExpanded(true)}
-          data-kbc-ranked-more
-        >
-          Show all {ranked.length}
-        </button>
-      )}
-      {startFor && (
-        <StartReviewDialog
-          repo={repo}
-          initialHead={startFor}
-          initialBase={defaultBranch ?? undefined}
-          onClose={() => setStartFor(null)}
-          onCreated={(id) => {
-            setStartFor(null);
-            navigate(reviewUrl(repo, id));
-          }}
-        />
-      )}
+      {list}
+      {more}
+      {dialog}
     </section>
   );
 }
@@ -112,6 +146,7 @@ function RankedRow({
   pr,
   onStart,
   workspaceCount,
+  iconCta = false,
 }: {
   repo: string;
   defaultBranch: string | null;
@@ -120,6 +155,8 @@ function RankedRow({
   pr: { number: number; title: string } | undefined;
   onStart: () => void;
   workspaceCount?: number;
+  /// Phone: the review CTA is an icon at the end of line 1 (its `aria-label` and hooks are unchanged).
+  iconCta?: boolean;
 }) {
   const chips = reasonChips(branch);
   return (
@@ -172,8 +209,9 @@ function RankedRow({
             to={reviewUrl(repo, openReviewId)}
             className="kbc-ranked__cta-link"
             data-kbc-ranked-open={branch.name}
+            {...(iconCta ? { "aria-label": "Open review", title: "Open review" } : {})}
           >
-            Open review
+            {iconCta ? <Icon.OpenInReader aria-hidden /> : "Open review"}
           </Link>
         ) : (
           <button
@@ -181,8 +219,9 @@ function RankedRow({
             className="kbc-ranked__cta-btn"
             onClick={onStart}
             data-kbc-ranked-start={branch.name}
+            {...(iconCta ? { "aria-label": "Start review", title: "Start review" } : {})}
           >
-            Start review
+            {iconCta ? <Icon.Play aria-hidden /> : "Start review"}
           </button>
         )}
       </div>
