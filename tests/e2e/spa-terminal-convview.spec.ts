@@ -260,11 +260,37 @@ async function wheelOverTerm(page: Page, deltaY: number, rep = 1): Promise<void>
 
 /** One notch starts the lazy eligibility read; the long wheel after it opens the view. */
 async function openByWheel(page: Page): Promise<void> {
+  // TEMP-DIAG (DKTERMA): name why the view did not open.
+  const seen: string[] = [];
+  const t0 = Date.now();
+  page.on("request", (r) => {
+    if (r.url().includes("/view")) seen.push(`${Date.now() - t0}ms ${r.url().slice(-60)}`);
+  });
   await wheelOverTerm(page, -30);
   // The mocked read is local; give the eligibility answer time to land before the long wheel.
   await page.waitForTimeout(600);
   await wheelOverTerm(page, -300, 4);
-  await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
+  try {
+    await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
+  } catch (e) {
+    const d = await page.evaluate(() => {
+      const t = (document.querySelector("[data-kb-term]") as unknown as { __kbTerm: { rows: number; buffer: { active: { viewportY: number; baseY: number; cursorY: number; type: string } } } }).__kbTerm;
+      const b = t.buffer.active;
+      return {
+        rows: t.rows,
+        viewportY: b.viewportY,
+        baseY: b.baseY,
+        cursorY: b.cursorY,
+        type: b.type,
+        status: document.querySelector('[data-testid="kb-term-status"]')?.textContent,
+        toasts: Array.from(document.querySelectorAll('[role="status"],[role="alert"]')).map((n) => n.textContent).join(" | ").slice(0, 300),
+        state: document.querySelector('[data-testid="kb-term-state"]')?.getAttribute("data-mark"),
+        raw: document.querySelector('[data-kb-convview]') !== null,
+      };
+    });
+    console.log(`DKTERMA-DIAG ${JSON.stringify({ d, seen })}`);
+    throw e;
+  }
 }
 
 test.describe("CVVIEW desktop 1280x720", () => {
