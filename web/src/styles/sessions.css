@@ -90,6 +90,12 @@
   letter-spacing: 0.06em;
   border-bottom: 1px solid var(--rule);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-now__lane-head {
+    font: 650 10.5px/1.2 var(--font-mono, ui-monospace);
+  }
+}
 /* In progress = accent (the agent is actively working); waiting = warn
    (the "you are the bottleneck" color, matching the design doc's own
    mockup); finished = muted — the same three-color grammar the design's
@@ -118,10 +124,22 @@
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   opacity: 0.75;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-now__lane-count {
+    font: 500 10px/1 var(--font-mono, ui-monospace);
+  }
+}
 .kb-now__lane-caption {
   padding: 4px 10px 0;
   font: 400 var(--fs-xs)/1.3 var(--font-sans, system-ui);
   color: var(--ink-dim);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-now__lane-caption {
+    font: 400 10.5px/1.3 var(--font-sans, system-ui);
+  }
 }
 .kb-now__rows {
   list-style: none;
@@ -165,11 +183,23 @@
   color: var(--ink);
   flex: none;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-now__row-time {
+    font: 600 11px/1.2 var(--font-mono, ui-monospace);
+  }
+}
 .kb-now__row-project {
   font: 500 var(--fs-xs)/1.3 var(--font-sans, system-ui);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-now__row-project {
+    font: 500 11.5px/1.3 var(--font-sans, system-ui);
+  }
 }
 .kb-now__row-link {
   color: inherit;
@@ -184,12 +214,24 @@
   color: var(--accent);
   white-space: nowrap;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-now__row-term {
+    font: 500 11px/1.3 var(--font-sans, system-ui);
+  }
+}
 .kb-now__row-line2 {
   font: 400 var(--fs-xs)/1.35 var(--font-sans, system-ui);
   color: var(--ink-mute);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-now__row-line2 {
+    font: 400 11px/1.35 var(--font-sans, system-ui);
+  }
 }
 /* Doubt markers (stalled? / long wait / presumed ended) — decoration on
    the SECOND axis (design §3), never a lane change. */
@@ -203,6 +245,12 @@
   padding: 1px 4px;
   white-space: nowrap;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-now__row-doubt {
+    font: 600 9.5px/1 var(--font-mono, ui-monospace);
+  }
+}
 /* CT-E3 idiom — the honest-staleness marker for a presumed-confidence or
    capture-sourced row: never rendered indistinguishably from a hook-
    observed one. Dashed border reads as "unconfirmed", distinct from the
@@ -214,6 +262,12 @@
   border-radius: 3px;
   padding: 1px 4px;
   white-space: nowrap;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-now__row-honesty {
+    font: 500 9.5px/1 var(--font-mono, ui-monospace);
+  }
 }
 /* OL IDEA4 — `last: Bash · 38m`, what a quiet agent-held row last started.
    Same quiet-evidence shape as the honesty marker above; tokens only. */
@@ -252,6 +306,12 @@
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   cursor: pointer;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-now__row-resume {
+    font: 500 10.5px/1 var(--font-mono, ui-monospace);
+  }
+}
 .kb-now__row-resume:hover {
   color: var(--ink);
   border-color: var(--accent);
@@ -283,10 +343,22 @@
   color: var(--ink-mute);
   border-bottom: 1px solid var(--rule);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__bucket-head {
+    font: 600 11px/1.2 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__bucket-count {
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
   opacity: 0.7;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__bucket-count {
+    font: 500 10px/1 var(--font-mono, ui-monospace);
+  }
 }
 
 .kb-ses__list {
@@ -307,6 +379,12 @@
   padding: 6px 14px;
   border-radius: 3px;
   cursor: pointer;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__more-btn {
+    font: 500 11px/1 var(--font-mono, ui-monospace);
+  }
 }
 .kb-ses__more-btn:hover:not(:disabled) {
   color: var(--ink);
@@ -431,11 +509,23 @@
   font: 600 var(--fs-xs)/1.4 var(--font-mono, ui-monospace);
   color: var(--ok);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__commit-sha {
+    font: 600 11px/1.4 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__commit-kind {
   flex: none;
   font: 500 var(--fs-xs)/1.4 var(--font-mono, ui-monospace);
   text-transform: uppercase;
   color: var(--ink-mute);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__commit-kind {
+    font: 500 10px/1.4 var(--font-mono, ui-monospace);
+  }
 }
 .kb-ses__commit-subject {
   font: 400 12px/1.4 var(--font-sans, system-ui);
@@ -459,6 +549,12 @@
   font: 500 var(--fs-xs)/1.4 var(--font-mono, ui-monospace);
   text-transform: uppercase;
   color: var(--accent);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__research-kind {
+    font: 500 10px/1.4 var(--font-mono, ui-monospace);
+  }
 }
 .kb-ses__research-q {
   font: 400 12px/1.4 var(--font-sans, system-ui);
@@ -485,6 +581,12 @@
   text-transform: uppercase;
   color: var(--ink-mute);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__cmt-act {
+    font: 500 10px/1.4 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__cmt {
   display: flex;
   gap: 8px;
@@ -498,6 +600,12 @@
   text-transform: uppercase;
   color: var(--ink-mute);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__cmt-author {
+    font: 500 10px/1.4 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__cmt-body {
   font: 400 12px/1.4 var(--font-sans, system-ui);
   overflow: hidden;
@@ -509,6 +617,12 @@
   flex: none;
   font: 400 var(--fs-xs)/1.4 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__cmt-file {
+    font: 400 10.5px/1.4 var(--font-mono, ui-monospace);
+  }
 }
 
 /* S10 — resume-context block. */
@@ -525,6 +639,12 @@
   overflow: auto;
   color: var(--ink);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__resume {
+    font: 400 11.5px/1.5 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__resume-copy {
   float: right;
   font: 600 var(--fs-xs)/1 var(--font-mono, ui-monospace);
@@ -536,6 +656,12 @@
   border-radius: 3px;
   padding: 2px 7px;
   cursor: pointer;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__resume-copy {
+    font: 600 10px/1 var(--font-mono, ui-monospace);
+  }
 }
 .kb-ses__resume-copy:hover {
   color: var(--accent);
@@ -703,6 +829,12 @@
   color: var(--ink-mute);
   margin: 8px 0 2px;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__ins-grouplabel {
+    font: 600 10.5px/1.4 var(--font-mono, ui-monospace);
+  }
+}
 /* CT-B3 — the files-touched / memories-recalled gallery-pivot chip row
    (`.kb-idschip`, `components/IdsGalleryChip.tsx`). */
 .kb-ses__pivot-row {
@@ -741,6 +873,12 @@
   font: 700 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   color: var(--bg);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__file-act {
+    font: 700 10px/1 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__file-act--edit {
   background: var(--warn);
 }
@@ -768,6 +906,12 @@
   border-bottom: 1px dotted currentColor;
   text-decoration: none;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__file > a.kb-ses__file-asof {
+    font: 500 10px/1 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__file > a.kb-ses__file-asof:hover {
   color: var(--ink);
 }
@@ -793,9 +937,21 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__thread-title {
+    font: 650 13.5px/1.3 var(--font-sans, system-ui);
+  }
+}
 .kb-ses__thread-meta {
   font: 500 var(--fs-xs)/1.3 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__thread-meta {
+    font: 500 11px/1.3 var(--font-mono, ui-monospace);
+  }
 }
 .kb-ses__thread-save {
   margin-left: 8px;
@@ -808,6 +964,12 @@
   border-radius: 3px;
   padding: 2px 7px;
   cursor: pointer;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__thread-save {
+    font: 600 10px/1 var(--font-mono, ui-monospace);
+  }
 }
 .kb-ses__thread-save:hover:not([disabled]) {
   color: var(--accent);
@@ -842,9 +1004,21 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__work-title {
+    font: 650 13.5px/1.3 var(--font-sans);
+  }
+}
 .kb-ses__work-meta {
   font: 500 var(--fs-xs)/1.3 var(--font-mono);
   color: var(--ink-mute);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__work-meta {
+    font: 500 11px/1.3 var(--font-mono);
+  }
 }
 .kb-ses__work-members {
   margin: 0;
@@ -863,10 +1037,22 @@
   font: 500 var(--fs-xs)/1.3 var(--font-mono);
   color: var(--ink-mute);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__work-more {
+    font: 500 11px/1.3 var(--font-mono);
+  }
+}
 .kb-ses__work-skipped {
   padding: 8px 16px;
   font: 500 var(--fs-xs)/1.3 var(--font-mono);
   color: var(--ink-mute);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__work-skipped {
+    font: 500 11px/1.3 var(--font-mono);
+  }
 }
 
 /* P6 — sessions search input + per-project timeline header. */
@@ -878,6 +1064,12 @@
   border-radius: var(--radius-sm);
   padding: 3px 8px;
   min-width: 16ch;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__search {
+    font: 400 12.5px/1.3 var(--font-sans, system-ui);
+  }
 }
 /* A-w2 — the activity-funnel + research-rollup header strip (R9, wired but
    never rendered before). One quiet mono line, same rhythm as
@@ -925,9 +1117,21 @@
 .kb-ses__project-name {
   font: 650 var(--fs-md)/1.3 var(--font-sans, system-ui);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__project-name {
+    font: 650 13.5px/1.3 var(--font-sans, system-ui);
+  }
+}
 .kb-ses__project-stats {
   font: 500 var(--fs-xs)/1.3 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__project-stats {
+    font: 500 11.5px/1.3 var(--font-mono, ui-monospace);
+  }
 }
 
 /* A1 — folder facet dropdown in the header. */
@@ -941,6 +1145,12 @@
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   text-transform: uppercase;
   letter-spacing: 0.05em;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__folder-facet-label {
+    font: 500 11px/1 var(--font-mono, ui-monospace);
+  }
 }
 .kb-ses__folder-select {
   font: 500 12px/1.2 var(--font-sans, system-ui);
@@ -963,6 +1173,12 @@
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   text-transform: uppercase;
   letter-spacing: 0.05em;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__harness-facet-label {
+    font: 500 11px/1 var(--font-mono, ui-monospace);
+  }
 }
 .kb-ses__harness-select {
   font: 500 12px/1.2 var(--font-sans, system-ui);
@@ -1024,6 +1240,12 @@
   color: var(--ink-mute);
   font: 500 var(--fs-xs)/1.4 var(--font-mono, ui-monospace);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__ins-subagents {
+    font: 500 11px/1.4 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__ins-sid code {
   color: var(--ink);
   font-size: var(--fs-xs);
@@ -1058,6 +1280,12 @@
   color: var(--ink-mute);
   margin: 0 0 6px;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__ins-section h3 {
+    font: 600 11px/1.2 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__ins-loading,
 .kb-ses__ins-empty,
 .kb-ses__ins-note {
@@ -1091,9 +1319,21 @@
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__ins-list code {
+    font: 500 11px/1 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__ins-list-meta {
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__ins-list-meta {
+    font: 500 10px/1 var(--font-mono, ui-monospace);
+  }
 }
 
 .kb-ses__ins-confidence {
@@ -1106,6 +1346,12 @@
   border-radius: 2px;
   font: 500 var(--fs-xs)/1.2 var(--font-mono, ui-monospace);
   text-transform: uppercase;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__conf {
+    font: 500 10px/1.2 var(--font-mono, ui-monospace);
+  }
 }
 .kb-ses__conf--exact {
   color: var(--ok);
@@ -1131,6 +1377,12 @@
   border-radius: 3px;
   width: max-content;
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-mem__lens {
+    font: 500 11px/1 var(--font-mono, ui-monospace);
+  }
 }
 .kb-mem__lens-label {
   color: var(--ink-mute);
@@ -1183,10 +1435,22 @@
   font: 500 var(--fs-xs)/1.2 var(--font-mono, ui-monospace);
   color: var(--warn);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-mem__tension {
+    font: 500 10.5px/1.2 var(--font-mono, ui-monospace);
+  }
+}
 .kb-mem__from-session {
   font: 500 var(--fs-xs)/1.2 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
   text-decoration: none;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-mem__from-session {
+    font: 500 10px/1.2 var(--font-mono, ui-monospace);
+  }
 }
 .kb-mem__from-session:hover {
   color: var(--accent);
@@ -1208,6 +1472,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-mem__provchip {
+    font: 500 10px/1.2 var(--font-mono, ui-monospace);
+  }
 }
 .kb-mem__provchip:hover {
   color: var(--accent);
@@ -1239,6 +1509,12 @@
   cursor: help;
   white-space: nowrap;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .atlas-sessions-legend__note {
+    font: 500 10px/1 var(--font-mono);
+  }
+}
 .atlas-sessions-legend__chip {
   display: inline-flex;
   align-items: center;
@@ -1252,6 +1528,12 @@
   cursor: pointer;
   white-space: nowrap;
   max-width: 220px;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .atlas-sessions-legend__chip {
+    font: 500 11px/1 var(--font-mono);
+  }
 }
 .atlas-sessions-legend__chip:hover {
   border-color: var(--ses-color, var(--accent));
@@ -1322,6 +1604,12 @@
   text-decoration: none;
   white-space: nowrap;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__project-pill {
+    font: 500 11px/1 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__project-pill:hover {
   color: var(--ink);
   border-color: var(--accent);
@@ -1338,6 +1626,12 @@
   padding: 2px 4px;
   cursor: pointer;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__project-pill-clear {
+    font: 500 11px/1 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__project-pill-clear:hover {
   color: var(--ink);
 }
@@ -1351,6 +1645,12 @@
   color: var(--ink-mute);
   cursor: pointer;
   white-space: nowrap;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__hide-trivial {
+    font: 500 11px/1 var(--font-mono, ui-monospace);
+  }
 }
 
 /* W3.C/S1 — the row-1 harness glyph + chip cluster (sessionChips.ts's ONE
@@ -1369,6 +1669,12 @@
   font: 600 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
   margin-left: auto;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__row-chips {
+    font: 600 11px/1 var(--font-mono, ui-monospace);
+  }
 }
 .kb-ses__row-husk-badge {
   opacity: 0.6;
@@ -1438,6 +1744,12 @@
   letter-spacing: 0.05em;
   color: var(--ink-mute);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__project-card-src {
+    font: 500 9.5px/1 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__project-card-src--registry {
   color: var(--accent);
 }
@@ -1448,11 +1760,23 @@
   font: 500 var(--fs-xs)/1.4 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__project-card-stats {
+    font: 500 11px/1.4 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__project-card-harness {
   display: flex;
   gap: 8px;
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__project-card-harness {
+    font: 500 11px/1 var(--font-mono, ui-monospace);
+  }
 }
 
 /* W6 (moonshots M4) — the per-project ledger disclosure. */
@@ -1469,6 +1793,12 @@
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
   cursor: pointer;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__project-ledger-toggle {
+    font: 500 10.5px/1 var(--font-mono, ui-monospace);
+  }
 }
 .kb-ses__project-ledger-toggle:hover { color: var(--accent); }
 .kb-ses__project-ledger-body {
@@ -1491,6 +1821,12 @@
 .kb-ses__project-ledger-date {
   font: 600 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__project-ledger-date {
+    font: 600 10px/1 var(--font-mono, ui-monospace);
+  }
 }
 .kb-ses__project-ledger-sessions {
   display: flex;
@@ -1526,6 +1862,12 @@
   letter-spacing: 0.06em;
   color: var(--ink-mute);
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__deep-head {
+    font: 600 11px/1 var(--font-mono, ui-monospace);
+  }
+}
 .kb-ses__row-stale {
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   text-transform: uppercase;
@@ -1534,6 +1876,12 @@
   border-radius: 3px;
   padding: 1px 4px;
 }
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__row-stale {
+    font: 500 10px/1 var(--font-mono, ui-monospace);
+  }
+}
 
 /* W3.C/S1 — the inspector's outcome block. */
 .kb-ses__ins-outcome-text {
@@ -1541,6 +1889,12 @@
   font: 400 var(--fs-sm)/1.5 var(--font-sans, system-ui);
   color: var(--ink);
   white-space: pre-wrap;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__ins-outcome-text {
+    font: 400 12.5px/1.5 var(--font-sans, system-ui);
+  }
 }
 
 /* W3.D/S2 — mobile sessions rules moved OUT of this file and into
@@ -1571,6 +1925,12 @@
   color: var(--ink-mute);
   text-decoration: none;
   border-bottom: 1px dotted var(--ink-mute);
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-ses__row-subagents {
+    font: 600 11px/1 var(--font-mono, ui-monospace);
+  }
 }
 
 /* A4 — one session's page at /sessions/:sid. One column at every width;
@@ -1615,6 +1975,12 @@
   border: 1px solid var(--rule);
   border-radius: 999px;
   padding: 2px 8px;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-sp__chip {
+    font: 600 11px/1.4 var(--font-mono, ui-monospace);
+  }
 }
 .kb-sp__lead {
   margin: 0;
@@ -1714,6 +2080,12 @@
   font: 600 var(--fs-xs)/1.4 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
   margin: 0;
+}
+/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
+@media (max-width: 860px) {
+  .kb-sp__entry-kind {
+    font: 600 11px/1.4 var(--font-mono, ui-monospace);
+  }
 }
 .kb-sp__marker {
   color: var(--accent);
