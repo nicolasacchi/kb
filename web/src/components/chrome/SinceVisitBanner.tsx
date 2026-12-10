@@ -9,6 +9,8 @@
 
 import { useCallback, useState } from "react";
 import { Icon } from "@kb/ui/icons";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { useIsMobile } from "../../hooks/useIsMobile";
 import { useSinceVisit } from "../../hooks/useSinceVisit";
 import type { ChangedSection, SinceVisitResponse } from "../../api/versions";
 import { compactDate, formatHistoryTime } from "../../lib/time";
@@ -114,6 +116,9 @@ export function SinceVisitBannerView({
   // Local latch so a click re-renders without waiting for a storage event;
   // compared against `key` so a newer working_ts_unix re-shows.
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  // PH2-BAR - phone: one 44 px row that opens a slim sheet with the chips.
+  const isMobile = useIsMobile();
+  const [sheetOpen, setSheetOpen] = useState(false);
   const dismissed = key !== "" && (dismissedKey === key || readDismissed(key));
   const onDismiss = useCallback(() => {
     if (!key) return;
@@ -135,6 +140,88 @@ export function SinceVisitBannerView({
   const shown = sections.slice(0, MAX_CHIPS);
   const more = sections.length - shown.length;
   const ref = data.memento?.version?.ref ?? null;
+
+  if (isMobile) {
+    const noVersion =
+      data.state === "changed_no_delta" && data.reason === "no_version";
+    const chip = (
+      <div className="kb-since-visit__sheet-chips">
+        {sections.map((s, i) => (
+          <SectionChip
+            key={`${s.id ?? "opening"}-${s.change}-${i}`}
+            s={s}
+            onJumpSection={
+              onJumpSection
+                ? (sid) => {
+                    setSheetOpen(false);
+                    onJumpSection(sid);
+                  }
+                : undefined
+            }
+          />
+        ))}
+        {data.state === "changed_no_delta" && (
+          <span className="kb-since-visit__plain">
+            {data.reason === "mode_off"
+              ? "this kb keeps no version history"
+              : "the version you saw is no longer kept"}
+          </span>
+        )}
+      </div>
+    );
+    const rows: MoreRow[] = [{ kind: "custom", id: "chips", node: chip }];
+    if (data.state === "changed" && onViewChanges && ref)
+      rows.push({
+        label: "View changes",
+        icon: <Icon.History aria-hidden="true" />,
+        onSelect: () => onViewChanges(ref),
+      });
+    if (noVersion && onViewChanges)
+      rows.push({
+        label: "History",
+        icon: <Icon.History aria-hidden="true" />,
+        onSelect: () => onViewChanges(null),
+      });
+    return (
+      <div
+        className="kb-since-visit kb-since-visit--phone"
+        role="status"
+        data-testid="since-visit-banner"
+      >
+        <button
+          type="button"
+          className="kb-since-visit__row"
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          onClick={() => setSheetOpen(true)}
+          title={at === undefined ? undefined : fullLocal(at)}
+        >
+          <span className="kb-since-visit__msg">{headline}</span>
+          {data.state === "changed" && (
+            <span className="kb-since-visit__count">
+              {sections.length} section{sections.length === 1 ? "" : "s"}
+            </span>
+          )}
+          <Icon.Chevron aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="kb-since-visit__x"
+          aria-label="dismiss"
+          title="dismiss"
+          onClick={onDismiss}
+        >
+          <Icon.X aria-hidden />
+        </button>
+        <MoreSheet
+          open={sheetOpen}
+          onClose={() => setSheetOpen(false)}
+          title="changes since your last visit"
+          rows={rows}
+        />
+      </div>
+    );
+  }
 
   return (
     <div
