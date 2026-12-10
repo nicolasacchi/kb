@@ -39,6 +39,9 @@ export type SearchControlsArgs = {
   onScope: (s: SearchScope) => void;
   onLimit: (n: number) => void;
   onSort: (s: SearchSort) => void;
+  /** Phone only: the sort sheet has no inline direction toggle, so it gets one row for the axes where it reads
+   *  (words, reading progress). Absent: the clusters are exactly what they were. */
+  dirToggle?: { dir: "asc" | "desc"; onToggle: () => void };
 };
 
 // The search page's controls as ONE ViewBar: Mode, Scope, Results, Sort.
@@ -125,6 +128,16 @@ export function buildSearchClusters(a: SearchControlsArgs): Cluster[] {
           options: SEARCH_SORTS.map((o) => ({ value: o.key, label: o.label })),
           onSelect: (v) => v && a.onSort(v as SearchSort),
         },
+        ...(a.dirToggle && (a.sort === "words" || a.sort === "progress")
+          ? [
+              {
+                id: "sort-dir",
+                label: a.dirToggle.dir === "desc" ? "descending" : "ascending",
+                kind: "button" as const,
+                onSelect: () => a.dirToggle?.onToggle(),
+              },
+            ]
+          : []),
       ],
     },
   ];

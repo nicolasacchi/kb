@@ -1,5 +1,7 @@
-import { useState } from "react";
-import { ViewBar } from "@kb/ui/ViewBar";
+import { useState, type CSSProperties } from "react";
+import { ViewBar, type Cluster, type ViewBarTrigger } from "@kb/ui/ViewBar";
+import { MoreSheet } from "@kb/ui/MoreSheet";
+import { IconBtn } from "@kb/ui/IconBtn";
 import { useUrl } from "../hooks/useUrl";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useQueryStats } from "./chrome/queryStats";
@@ -9,10 +11,98 @@ import ZoomIndicator from "./ZoomIndicator";
 import FilterChips, { type FilterToken } from "./FilterChips";
 import { Icon } from "@kb/ui/icons";
 import { cycleDensity, loadPrefs } from "../api/prefs";
-import { buildGalleryClusters, parseGalleryView, viewToParam } from "../lib/galleryControls";
+import { buildGalleryClusters, hasArrange, parseGalleryView, SORT_CAPTION, viewToParam } from "../lib/galleryControls";
 import { defaultDir, parseSortParams, type GroupKey, type SortDir, type SortKey } from "../lib/sort";
 
 const csv = (v: string | null) => (v || "").split(",").filter(Boolean);
+
+/// The folder verbs the phone moves out of the page header and into the View sheet.
+export type PhoneFolderVerbs = {
+  exact: boolean;
+  onExact: () => void;
+  onRename: () => void;
+  onDownload: () => void;
+};
+
+/// Phone only: the Library's clusters regrouped for the two sheets. "Arrange" splits into "Sort" (the sort key
+/// and its direction) and "Group", and a "Folder" cluster carries the folder verbs while a `?folder=` is active.
+/// Every control keeps its `data-kb-viewbar-control` id; the folder verbs keep the `data-kb-act` values the page
+/// header gave them. Desktop never calls this, so its clusters (and legends) stay as they were.
+export function phoneGalleryClusters(
+  base: Cluster[],
+  a: { sort: SortKey; dir: SortDir; onSort: (s: SortKey, d: SortDir) => void; folder?: PhoneFolderVerbs },
+): Cluster[] {
+  const out: Cluster[] = [];
+  for (const cl of base) {
+    if (cl.label !== "Arrange") {
+      out.push(cl);
+      continue;
+    }
+    const sort = cl.controls.filter((c) => c.id === "sort");
+    const group = cl.controls.filter((c) => c.id === "group");
+    out.push({
+      label: "Sort",
+      controls: [
+        ...sort,
+        {
+          id: "sort-dir",
+          label: a.dir === "desc" ? "descending" : "ascending",
+          kind: "button",
+          icon: a.dir === "desc" ? <Icon.ArrowDown /> : <Icon.ArrowUp />,
+          onSelect: () => a.onSort(a.sort, a.dir === "desc" ? "asc" : "desc"),
+        },
+      ],
+    });
+    out.push({ label: "Group", controls: group.map((c) => ({ ...c, icon: <Icon.Folder /> })) });
+  }
+  if (a.folder) {
+    const f = a.folder;
+    out.push({
+      label: "Folder",
+      controls: [
+        {
+          id: "folder-exact",
+          label: "this folder only",
+          kind: "toggle",
+          active: f.exact,
+          attrs: { "data-kb-act": "folder-exact" },
+          icon: <Icon.Folder />,
+          onSelect: f.onExact,
+        },
+        {
+          id: "folder-rename",
+          label: "rename folder",
+          kind: "button",
+          attrs: { "data-kb-act": "rename-folder" },
+          onSelect: f.onRename,
+        },
+        {
+          id: "folder-zip",
+          label: "download folder as zip",
+          kind: "button",
+          attrs: { "data-kb-act": "folder-zip" },
+          icon: <Icon.Download />,
+          onSelect: f.onDownload,
+        },
+      ],
+    });
+  }
+  return out;
+}
+
+/// The two phone triggers (PHUI2 LIB): Sort (icon plus the current sort as a caption) and View.
+export function phoneGalleryTriggers(clusters: Cluster[]): ViewBarTrigger[] {
+  const has = (label: string) => clusters.some((c) => c.label === label);
+  const out: ViewBarTrigger[] = [];
+  if (has("Sort")) out.push({ id: "sort", icon: <Icon.Sort />, label: "Sort", clusters: ["Sort"] });
+  out.push({
+    id: "view",
+    icon: <Icon.Density />,
+    label: "View",
+    clusters: ["View", "Group", "Density", "Folder", "Panel"].filter(has),
+  });
+  return out;
+}
 
 // The Library's one quiet row under the Spine: where you are (scope, match
 // count), the labelled View choice, and this view's controls. Active filters
@@ -23,6 +113,7 @@ export default function GalleryViewBar({
   notesOpen = false,
   onToggleNotes,
   shown,
+  folder,
 }: {
   scope: string | null;
   chromeless: boolean;
@@ -31,6 +122,8 @@ export default function GalleryViewBar({
   onToggleNotes?: () => void;
   /** Rows the Library actually lists; the count reads "N of M" when it differs from the query's total. */
   shown?: number;
+  /** Phone only: the folder verbs for the View sheet (the page header keeps them on desktop). */
+  folder?: PhoneFolderVerbs;
 }) {
   const { params, set, setMany } = useUrl();
   const isMobile = useIsMobile();
@@ -71,7 +164,7 @@ export default function GalleryViewBar({
     setMany({ sort: s === "recent" ? null : s, dir: d === defaultDir(s) ? null : d });
   const onGroup = (g: GroupKey) => set("group", g === "none" ? null : g);
 
-  const clusters = buildGalleryClusters({
+  const baseClusters = buildGalleryClusters({
     view,
     sort,
     dir,
@@ -85,18 +178,32 @@ export default function GalleryViewBar({
     notes: onToggleNotes && !chromeless ? { open: notesOpen, onToggle: onToggleNotes } : undefined,
   });
 
+  const clusters = isMobile
+    ? phoneGalleryClusters(baseClusters, { sort, dir, onSort, folder: chromeless ? undefined : folder })
+    : baseClusters;
+  const triggers = isMobile ? phoneGalleryTriggers(clusters) : undefined;
+  const [warnOpen, setWarnOpen] = useState(false);
+
   const showStats = !chromeless && stats !== undefined;
   const count = showStats
     ? `${
         shown !== undefined && shown !== stats.total
           ? `showing ${shown.toLocaleString()} of ${stats.total.toLocaleString()}`
           : `${stats.total.toLocaleString()} match${stats.total === 1 ? "" : "es"}`
-      } · ${stats.ms} ms`
+      }${isMobile ? "" : ` · ${stats.ms} ms`}`
     : undefined;
   const warnings = showStats ? stats.warnings : [];
 
   return (
-    <div className="kb-gallery-viewbar" role="search">
+    <div
+      className="kb-gallery-viewbar"
+      role="search"
+      style={
+        isMobile && hasArrange(view)
+          ? ({ "--kb-sort-caption": JSON.stringify(SORT_CAPTION[sort]) } as CSSProperties)
+          : undefined
+      }
+    >
       <ViewBar
         title={scope || "all corpora"}
         ariaLabel="Library view"
@@ -104,8 +211,9 @@ export default function GalleryViewBar({
         clusters={clusters}
         // Phones show the View choice and fold the rest behind More.
         maxVisible={isMobile ? 1 : 9}
+        {...(isMobile ? { overflow: "sheet" as const, triggers } : {})}
         renderControl={(c, node) => {
-          if (c.id === "sort") return <SortControl sort={sort} dir={dir} onSort={onSort} />;
+          if (c.id === "sort") return <SortControl sort={sort} dir={dir} onSort={onSort} hideDir={isMobile} />;
           if (c.id === "notes")
             return (
               <button
@@ -132,11 +240,31 @@ export default function GalleryViewBar({
       {(tokens.length > 0 || warnings.length > 0) && !chromeless && (
         <div className="kb-gallery-viewbar__filters">
           <FilterChips tokens={tokens} />
-          {warnings.length > 0 && (
-            <span className="kb-gallery-viewbar__warn" title={warnings.join("\n")} role="status">
-              query warnings
-            </span>
-          )}
+          {warnings.length > 0 &&
+            (isMobile ? (
+              <>
+                <IconBtn
+                  label="query warnings"
+                  icon={<Icon.Warn />}
+                  tone="warn"
+                  badge={warnings.length}
+                  className="kb-gallery-viewbar__warn"
+                  aria-haspopup="dialog"
+                  aria-expanded={warnOpen}
+                  onClick={() => setWarnOpen(true)}
+                />
+                <MoreSheet
+                  open={warnOpen}
+                  onClose={() => setWarnOpen(false)}
+                  title="query warnings"
+                  rows={warnings.map((w) => ({ kind: "action" as const, label: w, icon: <Icon.Warn /> }))}
+                />
+              </>
+            ) : (
+              <span className="kb-gallery-viewbar__warn" title={warnings.join("\n")} role="status">
+                query warnings
+              </span>
+            ))}
         </div>
       )}
     </div>

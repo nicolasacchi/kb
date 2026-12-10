@@ -17,9 +17,11 @@ type Props = {
   sort: SearchSort;
   dir: SortDir;
   onSort: (sort: SearchSort, dir: SortDir) => void;
+  /// Phone: the More sheet carries its own icon direction toggle (`sort-dir`), so the glyph button is not drawn twice.
+  hideDir?: boolean;
 };
 
-export default function SearchSortControl({ sort, dir, onSort }: Props) {
+export default function SearchSortControl({ sort, dir, onSort, hideDir }: Props) {
   return (
     <div className="sort-control" role="group" aria-label="sort">
       <select
@@ -37,7 +39,7 @@ export default function SearchSortControl({ sort, dir, onSort }: Props) {
           </option>
         ))}
       </select>
-      {(sort === "words" || sort === "progress") && (
+      {(sort === "words" || sort === "progress") && !hideDir && (
         <button
           type="button"
           className="sort-control__dir"

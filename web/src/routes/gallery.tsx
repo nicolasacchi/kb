@@ -33,7 +33,7 @@ import VirtualList, { type VirtualListHandle } from "../components/VirtualList";
 import FolderBreadcrumb from "../components/FolderBreadcrumb";
 import RenameFolderModal from "../components/RenameFolderModal";
 import { Icon } from "@kb/ui/icons";
-import { folderDownloadUrl } from "../lib/download";
+import { folderDownloadUrl, triggerDownload } from "../lib/download";
 import { folderIndexNote } from "../lib/folderIndexNote";
 import { galleryUrl, type GallerySort } from "../lib/galleryUrl";
 import { useDocs } from "../hooks/useDocs";
@@ -663,6 +663,16 @@ export default function Gallery() {
         notesOpen={notesOpen}
         onToggleNotes={() => setNotesOpen((o) => !o)}
         shown={filtered.length}
+        folder={
+          isMobile && !chromelessView && activeFolder && activeKb
+            ? {
+                exact: folderExact,
+                onExact: () => set("folder_exact", folderExact ? null : "1"),
+                onRename: () => setRenameFolderOpen(true),
+                onDownload: () => triggerDownload(folderDownloadUrl(activeKb, activeFolder)),
+              }
+            : undefined
+        }
       />
       {/* The unfiltered Library has no header of its own: the Front Page
           masthead is the title and the ViewBar carries the count. */}
@@ -705,7 +715,7 @@ export default function Gallery() {
             ) : null}
           </Link>
         )}
-        {!chromelessView && activeFolder && activeKb && (
+        {!isMobile && !chromelessView && activeFolder && activeKb && (
           <div className="gallery__controls">
               <>
                 <button
