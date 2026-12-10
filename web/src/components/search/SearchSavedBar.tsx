@@ -232,3 +232,6 @@ export default function SearchSavedBar({ kb, onApplyQuery, sheetOpen, onSheetOpe
       >
         <div className="kb-search-saved__panel kb-search-saved__panel--sheet">{panel}</div>
       </Sheet>
+    </div>
+  );
+}
