@@ -1,9 +1,9 @@
+import { Icon } from "@kb/ui/icons";
 import { defaultDir, type SortKey, type SortDir } from "../lib/sort";
 
-// SortControl — gallery header dropdown for the sort key + an
-// optional direction toggle for word-count (time and title sorts use
-// implicit directions). URL state lives on the route; this is a
-// controlled component.
+// SortControl — the Library bar's sort key dropdown plus an always-visible
+// direction toggle (an arrow icon; every key sorts both ways). URL state lives
+// on the route; this is a controlled component.
 
 type Props = {
   sort: SortKey;
@@ -31,8 +31,8 @@ export default function SortControl({ sort, dir, onSort, hideDir }: Props) {
         onChange={(e) => {
           // Changing the key resets direction to that key's default
           // (title→asc, others→desc) so the dropdown matches a deep
-          // link to the same sort. The words-only ↓/↑ button below
-          // owns explicit direction flips.
+          // link to the same sort. The arrow button below owns explicit
+          // direction flips.
           const key = e.target.value as SortKey;
           onSort(key, defaultDir(key));
         }}
@@ -43,13 +43,15 @@ export default function SortControl({ sort, dir, onSort, hideDir }: Props) {
           </option>
         ))}
       </select>
-      {sort === "words" && !hideDir && (
+      {!hideDir && (
         <button
+          type="button"
           className="sort-control__dir"
           aria-label={dir === "desc" ? "descending" : "ascending"}
+          title={dir === "desc" ? "descending: click for ascending" : "ascending: click for descending"}
           onClick={() => onSort(sort, dir === "desc" ? "asc" : "desc")}
         >
-          {dir === "desc" ? "↓" : "↑"}
+          {dir === "desc" ? <Icon.ArrowDown /> : <Icon.ArrowUp />}
         </button>
       )}
     </div>

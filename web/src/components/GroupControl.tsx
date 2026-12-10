@@ -13,6 +13,9 @@ type Props = {
 export default function GroupControl({ group, onGroup }: Props) {
   return (
     <div className="group-control" role="group" aria-label="group by">
+      <span className="group-control__label" aria-hidden="true">
+        Group
+      </span>
       <div className="group-control__opts">
         <button
           className={`group-control__opt ${group === "none" ? "is-on" : ""}`}

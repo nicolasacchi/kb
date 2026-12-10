@@ -293,13 +293,14 @@ test.describe("spa move / rename-folder UI (F4)", () => {
     await page.goto(
       `http://127.0.0.1:${PORT}/?kb=canon&folder=${encodeURIComponent(FROM)}`,
     );
-    // Folder-scoped gallery shows the rename control.
-    await expect(page.locator('[data-kb-act="rename-folder"]')).toBeVisible({
-      timeout: 15_000,
-    });
+    // Folder-scoped gallery: the ViewBar's More holds the rename verb (DK-LIB-A).
     await expect(
       page.getByRole("link", { name: new RegExp(TITLE) }),
     ).toBeVisible({ timeout: 15_000 });
+    await page.locator("[data-kb-viewbar-more]").click();
+    await expect(page.locator('[data-kb-act="rename-folder"]')).toBeVisible({
+      timeout: 15_000,
+    });
 
     await page.locator('[data-kb-act="rename-folder"]').click();
     const dlg = page.locator("dialog.kb-move");

@@ -663,8 +663,9 @@ export default function Gallery() {
         notesOpen={notesOpen}
         onToggleNotes={() => setNotesOpen((o) => !o)}
         shown={filtered.length}
+        folderPath={isMobile ? null : activeFolder}
         folder={
-          isMobile && !chromelessView && activeFolder && activeKb
+          !chromelessView && activeFolder && activeKb
             ? {
                 exact: folderExact,
                 onExact: () => set("folder_exact", folderExact ? null : "1"),
@@ -676,8 +677,15 @@ export default function Gallery() {
       />
       {/* The unfiltered Library has no header of its own: the Front Page
           masthead is the title and the ViewBar carries the count. */}
-      {(activeFolder || activeTags.size > 0) && (
+      {/* Desktop (DK-LIB-A): the folder breadcrumb and its verbs live in the ViewBar above (breadcrumb in the lead,
+          "this folder only" a toggle, rename and download in More), so this header exists only for what the bar
+          cannot say: the tag-only title and the folder-note strip. A phone keeps the whole header as it was
+          (its verbs ride the View sheet). */}
+      {(isMobile
+        ? !!activeFolder || activeTags.size > 0
+        : (!activeFolder && activeTags.size > 0) || (!!activeFolder && !!folderNote && !!activeKb)) && (
       <header className="gallery__header">
+        {(isMobile || !activeFolder) && (
         <h1 className="gallery-h1">
           {activeFolder ? (
             <>
@@ -696,6 +704,7 @@ export default function Gallery() {
             </>
           )}
         </h1>
+        )}
         {/* v0.33 Y4 — compact folder-note strip (title + summary → artifact). */}
         {activeFolder && folderNote && activeKb && (
           <Link
@@ -714,47 +723,6 @@ export default function Gallery() {
               </span>
             ) : null}
           </Link>
-        )}
-        {!isMobile && !chromelessView && activeFolder && activeKb && (
-          <div className="gallery__controls">
-              <>
-                <button
-                  type="button"
-                  className={`gallery-folder-exact ${folderExact ? "is-on" : ""}`}
-                  onClick={() =>
-                    set("folder_exact", folderExact ? null : "1")
-                  }
-                  aria-pressed={folderExact}
-                  title={
-                    folderExact
-                      ? "showing this folder only — click to include subfolders"
-                      : "include subfolders — click for this folder only"
-                  }
-                  data-kb-act="folder-exact"
-                >
-                  this folder only
-                </button>
-                <button
-                  type="button"
-                  className="gallery-folder-rename"
-                  onClick={() => setRenameFolderOpen(true)}
-                  title={`rename folder ${activeFolder}`}
-                  aria-label="rename folder"
-                  data-kb-act="rename-folder"
-                >
-                  rename
-                </button>
-                <a
-                  className="gallery-download"
-                  href={folderDownloadUrl(activeKb, activeFolder)}
-                  download
-                  title={`download all files in ${activeFolder} (.zip)`}
-                  aria-label="download folder as zip"
-                >
-                  <Icon.Download />
-                </a>
-              </>
-          </div>
         )}
       </header>
       )}

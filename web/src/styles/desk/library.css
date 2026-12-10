@@ -1,6 +1,6 @@
 /* DESKUI desktop stylesheet: library.
-   Owned by a later DESKUI unit (DK-LIB-A); unit DK-U0p created it empty so every
-   later unit edits a file that is already imported. Imported LAST in main.tsx,
+   The Library regions are DK-LIB-A's (the search regions are DK-LIB-B's); unit DK-U0p
+   created the file empty so every later unit edits a file that is already imported. Imported LAST in main.tsx,
    after the phone stylesheets.
 
    Convention (the cascade trap): every selector here is written
@@ -15,5 +15,102 @@
 @media (min-width: 861px) {
   :root:root {
     --desk-library: 1;
+  }
+
+  /* ── The Library bar: one quiet row (DK-LIB-A) ─────────────────────────
+   * Legends are not painted (`hideLegends`, they stay for assistive tech); every control in the bar shares ONE
+   * height, `--ctl-h`. The lead (scope, count, folder breadcrumb) is the part that gives way when the row is
+   * tight: it shrinks and clips, the controls never wrap under it. */
+  :root:root .kb-gallery-viewbar .kb-viewbar__lead {
+    align-items: center;
+    flex-wrap: nowrap;
+  }
+  :root:root .kb-gallery-viewbar .kb-viewbar__title,
+  :root:root .kb-gallery-viewbar .kb-viewbar__count {
+    flex: none;
+    white-space: nowrap;
+  }
+  :root:root .kb-gallery-viewbar .kb-viewbar__clusters {
+    flex: none;
+  }
+  :root:root .kb-gallery-viewbar .kb-viewbar__cluster {
+    align-items: center;
+  }
+  :root:root .kb-gallery-viewbar .kb-viewbar__select,
+  :root:root .kb-gallery-viewbar .sort-control__select,
+  :root:root .kb-gallery-viewbar .sort-control__dir,
+  :root:root .kb-gallery-viewbar .group-control__opt,
+  :root:root .kb-gallery-viewbar .kb-viewbar__btn,
+  :root:root .kb-gallery-viewbar .gallery-notes-toggle {
+    box-sizing: border-box;
+    height: var(--ctl-h);
+  }
+  :root:root .kb-gallery-viewbar .kb-viewbar__btn--icon,
+  :root:root .kb-gallery-viewbar .sort-control__dir {
+    min-width: var(--ctl-h);
+    justify-content: center;
+  }
+  :root:root .kb-gallery-viewbar .sort-control__dir {
+    display: inline-flex;
+    align-items: center;
+  }
+  :root:root .kb-gallery-viewbar .group-control__label {
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: var(--fs-sm);
+    color: var(--ink-mute);
+  }
+  /* The notes toggle is an icon button now; its pressed look is the accent tint the class always had. */
+  :root:root .kb-gallery-viewbar .gallery-notes-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--ctl-h);
+    padding: 0 var(--pad-1);
+  }
+  /* Folder breadcrumb in the lead: `recent > ideas > leaf`, the same face as the count, the leaf in accent. */
+  :root:root .gallery-crumbs {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  :root:root .gallery-crumbs .gallery-crumb,
+  :root:root .gallery-crumbs .gallery-h1-accent {
+    font-size: var(--fs-sm);
+    flex: none;
+  }
+  :root:root .gallery-crumbs .gallery-h1-accent {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  :root:root .gallery-crumbs .gallery-crumb-sep {
+    display: inline-flex;
+    flex: none;
+    color: var(--ink-dim);
+  }
+
+  /* ── Cards: the action cluster reserves room, so a title never runs under it ──
+   * Three 28 px buttons, two gaps and the 10 px inset. Fine pointers only: a touch screen has no cluster at all. */
+  @media (pointer: fine) {
+    :root:root .kb-card .kb-card__title {
+      padding-right: 96px;
+    }
+  }
+}
+
+/* The bar is one row down to 1100 px; below that (a narrow desktop window) it may wrap rather than clip a control. */
+@media (min-width: 1100px) {
+  :root:root .kb-gallery-viewbar .kb-viewbar {
+    flex-wrap: nowrap;
+  }
+  :root:root .kb-gallery-viewbar .kb-viewbar__lead {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
   }
 }
