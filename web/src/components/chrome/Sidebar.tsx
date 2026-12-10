@@ -121,7 +121,7 @@ export default function Sidebar() {
   const indexOnly = params.get("index") === "1";
   const activeRead = params.get("read") || "";
   // W2.8 — capture-to-draft (zero-daemon version; lib/draft.ts). The rail
-  // already fetches every tag's count via `fetchTags`; the draft chip just
+  // already fetches every tag's count through the shared tags hook; the draft chip just
   // reads the one bucket named `draft`, so it costs no extra request.
   const draftTag = tags.find((t) => t.name === DRAFT_TAG);
 
