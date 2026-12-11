@@ -35,6 +35,11 @@
     max-width: 100%;
   }
 
+  /* A sparkline a pixel wider than its cell widens the whole panel. */
+  :root:root .dash__spark {
+    max-width: 100%;
+  }
+
   /* Hit sizes. */
   :root:root .settings__btn,
   :root:root .settings__btn--sm,
