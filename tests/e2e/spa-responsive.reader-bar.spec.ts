@@ -37,9 +37,11 @@ test.describe("mobile layout", () => {
     await expect(page.locator(".kb-ctxbar .kb-ctxbar__lbl")).toHaveCount(0);
 
     // Immersive mode hides all chrome; Esc restores it.
+    // PH2-TOOLS-A: the floating control exists only while immersive; entering is the bar's icon.
     const toggle = page.locator(".kb-immersive-toggle");
+    await expect(toggle).toHaveCount(0);
+    await page.locator('.kb-ctxbar [data-kb-act="fullscreen"]').click();
     await expect(toggle).toBeVisible();
-    await toggle.click();
     await expect(page.locator("body.kb-immersive")).toHaveCount(1);
     await expect(page.locator(".kb-head")).toBeHidden();
 

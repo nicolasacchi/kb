@@ -1,4 +1,6 @@
-import { test, type Page } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { BASE } from "./helpers";
 import { SIZES, answer, attachAggregate, cornerSamples, cornerSummary, probeSurface, sweepTargets, type Region } from "./fixtures/phone2-probe";
 import { ARTIFACT, cleanupPhone2, seedPhone2, type Phone2Seed } from "./fixtures/phone2-fixtures";
@@ -23,7 +25,6 @@ test.afterAll(async ({ playwright }) => {
 
 const SHEET: Record<string, Region> = {
   sheet: { sel: ".kb-pinsp" },
-  "sheet head": { sel: ".kb-pinsp__sheet-head" },
   "rail icons": { sel: ".kb-pinsp__icons" },
   "rail buttons": { sel: ".kb-pinsp__icons button, .kb-pinsp [data-kb-act^=dock-]", all: true },
   "sheet body": { sel: ".kb-pinsp__body, .kb-pinsp > :last-child" },
@@ -113,6 +114,94 @@ test("Q11: comments reachability and the Desk pill", async ({ page }) => {
     11,
     `web 390x760 no review active: annotate button visible=${before.annotate}, standalone comments toggle count=${before.standaloneComments}, reader-tools button visible=${before.inspect}, dock-comments in sheet visible=${dockVisible}, comments panel visible after tap=${panel} (cards ${cards}, seeded ${seed?.commentIds.length ?? "null"}) | Desk pill visible=${before.desk} box=${before.deskBox} wrap=${before.deskWrap}`,
   );
+});
+
+// PH2-TOOLS-A - the sheet, rail and immersive control against the caps in phone2-caps.json (owner TOOLS-A).
+type CapRow = { surface: string; size: string; keyboard: string; region: string; owner: string; enforced: { h?: number; w?: number } | null };
+const CAPS = (JSON.parse(readFileSync(join(__dirname, "fixtures", "phone2-caps.json"), "utf8")) as { rows: CapRow[] }).rows.filter(
+  (r) => r.owner === "TOOLS-A" && r.surface === "reader-sheet" && r.keyboard === "closed",
+);
+const capOf = (size: { width: number; height: number }, region: string) =>
+  CAPS.find((r) => r.size === `${size.width}x${size.height}` && r.region === region)?.enforced ?? null;
+
+test.describe("PH2-TOOLS-A caps", () => {
+  for (const size of SIZES) {
+    test(`${size.width}x${size.height}: peek sheet, 44 px rail, no head, no FAB at rest, no shelf`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await openSheet(page);
+      const m = await page.evaluate(() => {
+        const box = (sel: string) => {
+          const e = document.querySelector<HTMLElement>(sel);
+          if (!e) return null;
+          const r = e.getBoundingClientRect();
+          return { h: r.height, w: r.width };
+        };
+        return {
+          sheet: box(".kb-pinsp"),
+          icons: box(".kb-pinsp__icons"),
+          body: box(".kb-pinsp__body"),
+          head: document.querySelectorAll(".kb-pinsp__sheet-head, .kb-pinsp__grab, .kb-pinsp__sheet-x").length,
+          tabs: [...document.querySelectorAll<HTMLElement>(".kb-pinsp__icons button")].map((b) => b.getBoundingClientRect().height),
+          fab: document.querySelectorAll(".kb-immersive-toggle").length,
+          shelf: getComputedStyle(document.querySelector(".detail__main")!).paddingBottom,
+          scrollW: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      });
+      expect(m.head).toBe(0);
+      expect(m.fab).toBe(0);
+      expect(m.shelf).toBe("0px");
+      expect(m.sheet!.h).toBeLessThanOrEqual(size.height * 0.46);
+      expect(m.sheet!.h).toBeLessThanOrEqual(capOf(size, "sheet")!.h!);
+      expect(m.icons!.h).toBeLessThanOrEqual(capOf(size, "rail icons")!.h!);
+      expect(m.body!.h).toBeLessThanOrEqual(capOf(size, "sheet body")!.h!);
+      expect(m.tabs.length).toBeGreaterThanOrEqual(8);
+      for (const h of m.tabs) expect(h).toBeGreaterThanOrEqual(capOf(size, "rail buttons")!.h!);
+      expect(m.scrollW).toBeLessThanOrEqual(0);
+    });
+  }
+
+  test("390x760: the caption names the tab (not About), and Contents is not a seventh tab", async ({ page }) => {
+    await page.setViewportSize(SIZES[0]);
+    await openSheet(page);
+    await expect(page.locator(".kb-pinsp__rail-cap")).toHaveCount(0);
+    await expect(page.locator("[data-kb-itab]")).toHaveCount(6);
+    await page.locator('.kb-pinsp [data-kb-act="dock-versions"]').click();
+    await expect(page.locator(".kb-pinsp__rail-cap")).toHaveText("versions");
+    await page.locator('.kb-pinsp [data-kb-itab="links"]').click();
+    await expect(page.locator(".kb-pinsp__rail-cap")).toHaveText("Links");
+    const cap = await page.locator(".kb-pinsp__rail-cap").evaluate((e) => getComputedStyle(e).fontSize);
+    expect(cap).toBe("12px");
+  });
+
+  test("390x760: full screen control exists only while immersive, 44 px, and the shelf stays 0", async ({ page }) => {
+    await page.setViewportSize(SIZES[0]);
+    await page.goto(`${BASE}${ARTIFACT}`);
+    await page.locator(".kb-ctxbar").waitFor({ state: "visible", timeout: 20_000 });
+    await expect(page.locator(".kb-immersive-toggle")).toHaveCount(0);
+    await page.locator('.kb-ctxbar [data-kb-act="fullscreen"]').click();
+    const fab = page.locator(".kb-immersive-toggle");
+    await expect(fab).toBeVisible();
+    const b = (await fab.boundingBox())!;
+    expect(b.width).toBeGreaterThanOrEqual(44);
+    expect(b.height).toBeGreaterThanOrEqual(44);
+    expect(await page.locator(".detail__main").evaluate((e) => getComputedStyle(e).paddingBottom)).toBe("0px");
+    await fab.click();
+    await expect(page.locator("body.kb-immersive")).toHaveCount(0);
+    await expect(page.locator(".kb-immersive-toggle")).toHaveCount(0);
+  });
+
+  test("the .pages switcher does not use the hardcoded cream", async ({ page }) => {
+    await page.setViewportSize(SIZES[0]);
+    await page.goto(`${BASE}${ARTIFACT}`);
+    await page.evaluate(() => {
+      const d = document.createElement("div");
+      d.className = "pages";
+      d.id = "probe-pages";
+      document.body.appendChild(d);
+    });
+    const bg = await page.locator("#probe-pages").evaluate((e) => getComputedStyle(e).backgroundColor);
+    expect(bg).not.toMatch(/^rgba\(253, 246, 227/);
+  });
 });
 
 test("reader tools probe aggregate", async ({}, info) => {

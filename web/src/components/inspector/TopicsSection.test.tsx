@@ -54,4 +54,14 @@ describe("TopicsSection", () => {
     );
     expect(container.querySelector(".kb-pinsp__toc")).not.toBeNull();
   });
+
+  it("starts open with defaultOpen, ignoring the stored state (phone sheet)", () => {
+    const { container } = render(
+      <TopicsSection items={items} activeId={null} onJump={() => {}} defaultOpen />,
+    );
+    expect(container.querySelector(".kb-pinsp__toc")).not.toBeNull();
+    expect(
+      container.querySelector("[data-kb-act=topics-toggle]")!.getAttribute("aria-expanded"),
+    ).toBe("true");
+  });
 });

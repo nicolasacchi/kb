@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
+import { useIsMobile } from "../hooks/useIsMobile";
 import {
   fetchDoc,
   fetchTags,
@@ -246,6 +249,11 @@ export default function PreviewInspector({
   // I1 — which sub-panel is showing; persisted so re-opening an artifact
   // restores the last tab. `show(t)` (below) also matches the "All" overview.
   const { tab, setTab } = useInspectorTab("detail");
+  // PH2-TOOLS-A - the phone sheet: no head or grab pill, long-press labels on the rail and an active-tab caption.
+  // Desktop (docked rail) renders exactly today's tree.
+  const isMobile = useIsMobile();
+  const phoneSheet = asSheet && isMobile;
+  const { bind: railPress, label: railLabel } = useLongPressLabel();
   // v0.22 — rail badge counts. Both ride the persistent rail (mounted
   // regardless of the active sub-tab), so the counts are always current.
   // `useRelatedMemories` is the SAME query the Sessions-tab panel reads
@@ -725,6 +733,15 @@ export default function PreviewInspector({
       : panelMode === "versions"
         ? "versions"
         : "reader tools";
+  // PH2-TOOLS-A - the active tab's name under the rail (phone sheet only; About needs none).
+  const railCaption =
+    panelMode === "comments"
+      ? "comments"
+      : panelMode === "versions"
+        ? "versions"
+        : tab === "all"
+          ? ""
+          : TAB_META[tab].label;
   return (
     <aside
       className="kb-pinsp"
@@ -737,7 +754,7 @@ export default function PreviewInspector({
           }
         : { "aria-label": "artifact inspector" })}
     >
-      {onMobileClose && (
+      {onMobileClose && !phoneSheet && (
         <header className="kb-pinsp__sheet-head">
           {/* Grab pill — reads as a native bottom sheet; centred at the top
               via CSS. Decorative (dismiss is the ✕ / scrim / Esc). */}
@@ -790,6 +807,7 @@ export default function PreviewInspector({
               }}
               title={TAB_META[t].label}
               aria-label={TAB_META[t].label}
+              {...(phoneSheet ? railPress : {})}
             >
               <span className="kb-pinsp__itab-ico">
                 {TAB_META[t].icon}
@@ -830,6 +848,7 @@ export default function PreviewInspector({
             onClick={onComments}
             title={panelMode === "comments" ? "hide comments" : "comments"}
             aria-label={`comments${commentCount > 0 ? ` (${commentCount})` : ""}`}
+            {...(phoneSheet ? railPress : {})}
           >
             <span className="kb-pinsp__itab-ico">
               <Icon.Note />
@@ -854,6 +873,7 @@ export default function PreviewInspector({
             onClick={onVersions}
             title={panelMode === "versions" ? "hide versions" : "versions"}
             aria-label={`versions${versionCount > 0 ? ` (${versionCount})` : ""}`}
+            {...(phoneSheet ? railPress : {})}
           >
             <span className="kb-pinsp__itab-ico">
               <Icon.History />
@@ -869,12 +889,29 @@ export default function PreviewInspector({
           </button>
         )}
       </nav>
+      {phoneSheet && railCaption && (
+        <div className="kb-pinsp__rail-cap" data-kb-act="rail-caption">
+          {railCaption}
+        </div>
+      )}
+      {phoneSheet && railLabel && typeof document !== "undefined"
+        ? createPortal(<LongPressLabelView label={railLabel} />, document.body)
+        : null}
       {panelMode !== "inspect" ? (
         panelSlot
       ) : (
       <div className="kb-pinsp__body">
         {show("all") && (
           <>
+        {/* PH2-TOOLS-A - on the phone sheet Contents leads the About stack, open by default. */}
+        {phoneSheet && (
+          <TopicsSection
+            items={tocItems}
+            activeId={activeSection}
+            onJump={jumpToSection}
+            defaultOpen
+          />
+        )}
         {exploreChips.length > 0 && (
           <>
             <h4>Explore from here</h4>
@@ -902,11 +939,13 @@ export default function PreviewInspector({
         <h4>Passport</h4>
         <Passport kb={kb} doc={doc} />
         <ReadingLine readMin={readMin} progress={progress} summary={summary} />
-        <TopicsSection
-          items={tocItems}
-          activeId={activeSection}
-          onJump={jumpToSection}
-        />
+        {!phoneSheet && (
+          <TopicsSection
+            items={tocItems}
+            activeId={activeSection}
+            onJump={jumpToSection}
+          />
+        )}
           </>
         )}
 

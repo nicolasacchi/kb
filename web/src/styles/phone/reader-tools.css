@@ -15,4 +15,66 @@
   :root:root {
     --phone2-reader-tools: 1;
   }
+
+  /* PH2-TOOLS-A: the open sheet is a peek, about 45vh. The base rules (mobile.css, 85vh) stay for SHELL-2 to sweep. */
+  :root:root .detail--with-inspector .kb-pinsp,
+  :root:root .detail--with-panel .kb-pinsp,
+  :root:root .detail--with-versions .kb-pinsp {
+    height: 45vh;
+    height: 45dvh;
+  }
+
+  /* The rail is a 44 px icon instrument. */
+  :root:root .kb-pinsp__icons {
+    padding: 0;
+    gap: 0;
+    border-bottom: 0;
+    box-shadow: inset 0 -1px 0 var(--rule);
+  }
+  :root:root .kb-pinsp__rail-gap {
+    margin: 0;
+  }
+  :root:root .kb-pinsp__itab {
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+    min-width: var(--touch-min);
+    touch-action: manipulation;
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+  :root:root .kb-pinsp__rail-cap {
+    flex: none;
+    padding: 0 var(--pad-3);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+    color: var(--ink-mute);
+  }
+
+  /* Contents leads About: topics rows are 44 px targets. */
+  :root:root .kb-pinsp__toc-row,
+  :root:root .kb-pinsp__topics-toggle {
+    min-height: var(--touch-min);
+  }
+
+  /* The full-screen control exists only while immersive (TSX); a 44 px exit control at today's position, and
+     the blank shelf the old always-on FAB reserved no longer applies. */
+  :root:root .kb-immersive-toggle {
+    width: var(--touch-min);
+    height: var(--touch-min);
+  }
+  :root:root .kb-immersive-toggle svg {
+    width: 1.2em;
+    height: 1.2em;
+  }
+  :root:root .detail:has(> .kb-immersive-toggle) .detail__main {
+    padding-bottom: 0;
+  }
+
+  /* Multi-page artifacts: the page switcher follows the theme and has 44 px items. */
+  :root:root .pages {
+    background: var(--bg-panel);
+  }
+  :root:root .pages__item {
+    min-height: var(--touch-min);
+  }
 }
