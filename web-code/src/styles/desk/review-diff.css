@@ -27,15 +27,20 @@
   :root:root .kbc-rdiff__toolbar {
     flex-wrap: wrap;
   }
+  /* Back, title, the bar, then the help key: DOM order, no visual reorder. The
+     title gives way first (down to 8ch, the full text stays in its `title`); the
+     bar takes everything else, and its clusters wrap INSIDE the bar only when
+     they do not fit, so the toolbar stays one row wherever the controls fit and
+     never overflows where they do not. */
   :root:root .kbc-rdiff__toolbar .kbc-rdiff__title {
-    flex: 1 1 0;
-    min-width: 12ch;
-    max-width: 40ch;
+    flex: 0 1 14ch;
+    min-width: 8ch;
+    max-width: 14ch;
   }
-  /* Back, title, the bar, then the help key: DOM order, no visual reorder. */
   :root:root .kbc-rdiff__toolbar .kb-viewbar {
     order: 0;
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    min-width: 0;
   }
   :root:root .kbc-rdiff__toolbar .kbc-rdiff__help {
     order: 0;
@@ -44,12 +49,28 @@
     justify-content: center;
   }
   :root:root .kbc-rdiff__toolbar .kb-viewbar__clusters {
-    flex-wrap: nowrap;
-    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--pad-1);
   }
   :root:root .kbc-rdiff__toolbar .kb-viewbar__cluster {
-    flex: 0 0 auto;
+    padding: 0 var(--pad-1);
     min-width: 0;
+  }
+  :root:root .kbc-rdiff__toolbar .kbc-review__progress {
+    min-width: 56px;
+  }
+  :root:root .kbc-rdiff__toolbar .kbc-rdiff__jump {
+    flex: 0 1 120px;
+  }
+  /* The census sentence stays in the DOM (and its `title`), as hidden text. */
+  :root:root .kbc-rdiff__toolbar .kbc-rdiff__noise-census {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    max-width: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
   }
   :root:root .kbc-rdiff__toolbar .kbc-rdiff__ps-note {
     display: inline-flex;

@@ -36,6 +36,19 @@ test.describe("desktop review diff (DK-CODEREV-B)", () => {
     await open(page);
     const bar = page.locator("[data-kbc-rdiff-toolbar]");
     const box = await bar.boundingBox();
+    // Diagnostics for the next round: where every direct child and cluster sits.
+    const rects = await bar.evaluate((el) => {
+      const r = (e: Element) => {
+        const b = e.getBoundingClientRect();
+        return `${Math.round(b.x)},${Math.round(b.y)} ${Math.round(b.width)}x${Math.round(b.height)}`;
+      };
+      return [
+        `toolbar ${r(el)}`,
+        ...Array.from(el.children).map((c) => `${c.className || c.tagName} ${r(c)}`),
+        ...Array.from(el.querySelectorAll("[data-kb-viewbar-cluster]")).map((c) => `cluster ${r(c)}`),
+      ];
+    });
+    console.log(`DKCODEREVB-TOOLBAR ${rects.join(" | ")}`);
     // One row: the 44 px app-bar row plus its rule. Two rows would be about 90 px.
     expect(box?.height ?? 999, "toolbar is one row").toBeLessThanOrEqual(60);
     for (const legend of ["Patchset", "Navigate", "View", "Unsent"]) {
