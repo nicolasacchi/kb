@@ -9,7 +9,7 @@ type Props = {
   noModel: boolean;
   /** Draws the Sort control (it owns the direction toggle). */
   renderSort: () => ReactNode;
-  /** Phone only: the result count, folded into the left of the bar's one row (the page's meta line). */
+  /** The page's meta line, folded into the left of the bar's one row (phone: the count; desktop: the full line). */
   lead?: ReactNode;
 };
 
@@ -53,7 +53,11 @@ export default function SearchViewBar({ clusters, noModel, renderSort, lead }: P
         ariaLabel="Search view"
         clusters={clusters}
         renderControl={renderControl}
-        {...(phone ? { maxVisible: PHONE_MAX_VISIBLE, overflow: "sheet" as const, lead } : {})}
+        {...(phone
+          ? { maxVisible: PHONE_MAX_VISIBLE, overflow: "sheet" as const, lead }
+          : // DKLIBB: the desktop bar is one quiet row. The cluster legends stay in the DOM for assistive tech but
+            // are not painted, and the page's meta line rides the lead (the one `.kb-search__meta`).
+            { hideLegends: true, lead })}
       />
       {noModel ? (
         <p className="kb-search__viewbar-note" role="status">
