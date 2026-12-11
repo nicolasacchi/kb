@@ -42,7 +42,7 @@
     justify-content: center;
     flex: none;
     min-width: var(--ctl-h);
-    height: var(--ctl-h);
+    padding-block: var(--pad-1);
     border-radius: var(--radius-sm);
     color: var(--ink-mute);
   }
@@ -228,7 +228,7 @@
     padding-bottom: var(--pad-1);
   }
   :root:root .kbc-reviews__start {
-    padding: var(--pad-1) var(--pad-3);
+    padding-block: var(--pad-1);
   }
 
   /* Inbox rows: a StateMark instead of a dot, a chevron instead of the "Open room" pill. */

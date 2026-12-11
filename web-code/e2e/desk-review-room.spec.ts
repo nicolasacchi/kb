@@ -11,7 +11,10 @@ test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
 let reviewId: number | null = null;
 
 test.describe("desktop Room (DK-CODEREV-A)", () => {
-  test.skip(!REPO_DIR, "KB_CODE_E2E_REPO_DIR not set — global-setup didn't run");
+  // beforeEach, not describe-level: REPO_DIR is only set once global-setup has run.
+  test.beforeEach(() => {
+    test.skip(!REPO_DIR, "KB_CODE_E2E_REPO_DIR not set — global-setup didn't run");
+  });
 
   test.beforeAll(async ({ playwright }) => {
     const request = await playwright.request.newContext();
