@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import type { FindingDispositionState, FindingSeverity, ReviewComment, ReviewFinding } from "../../api/types";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { Icon } from "../iconSet";
 import { useReviewComments } from "../../hooks/useReviewComments";
 import { useGithubThreads, useReviewFindings } from "../../hooks/useReviews";
 import { appendReviewParam, codeUrl } from "../../lib/codeUrl";
@@ -157,6 +159,8 @@ export default function ReviewThreadsCard({
   tipSha,
 }: ReviewThreadsCardProps) {
   const q = useReviewComments(repo, reviewId, ps, true);
+  const isMobile = useIsMobile();
+  const [filterOpen, setFilterOpen] = useState(false);
   const [filter, setFilter] = useState<ThreadFilter>("all");
   const indexed = useMemo(() => (q.data ? indexThreads(q.data) : null), [q.data]);
 
@@ -339,91 +343,65 @@ export default function ReviewThreadsCard({
     );
   }
 
-  return (
-    <section className="kbc-review__card" data-kbc-review-annotations data-kbc-review-threads>
-      {findingTotal > 0 && (
-        <div className="kbc-review__findings" data-kbc-review-findings>
-          <h2 className="kbc-review__card-title">
-            Findings <span className="n">{findingTotal}</span>
-          </h2>
-          {/* V80-R3 — two LABELLED segmented controls on one line (was two
-              unlabelled chip rows stacked with no indication of what either
-              was filtering) — wraps to its own second group when the rail
-              is too narrow for both, never overlapping or clipping. */}
-          <div className="kbc-finding-filters">
-            <div className="kbc-finding-filters__group">
-              <span className="kbc-finding-filters__label" id="kbc-sevfilter-label">
-                Severity
-              </span>
-              <div
-                className="kbc-filters"
-                role="group"
-                aria-label="finding severity filter"
-                aria-labelledby="kbc-sevfilter-label"
+  const findingFilters = (
+    <>
+      <div className="kbc-finding-filters">
+        <div className="kbc-finding-filters__group">
+          <span className="kbc-finding-filters__label" id="kbc-sevfilter-label">
+            Severity
+          </span>
+          <div
+            className="kbc-filters"
+            role="group"
+            aria-label="finding severity filter"
+            aria-labelledby="kbc-sevfilter-label"
+          >
+            {(["all", "blocker", "concern", "ok"] as FindingSeverityFilter[]).map((s) => (
+              <button
+                key={s}
+                type="button"
+                className={sevFilter === s ? "is-on" : ""}
+                aria-pressed={sevFilter === s}
+                onClick={() => setSevFilter(s)}
+                data-kbc-finding-filter-severity={s}
               >
-                {(["all", "blocker", "concern", "ok"] as FindingSeverityFilter[]).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    className={sevFilter === s ? "is-on" : ""}
-                    aria-pressed={sevFilter === s}
-                    onClick={() => setSevFilter(s)}
-                    data-kbc-finding-filter-severity={s}
-                  >
-                    {s === "all" ? "All" : s}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="kbc-finding-filters__group">
-              <span className="kbc-finding-filters__label" id="kbc-dispofilter-label">
-                Disposition
-              </span>
-              <div
-                className="kbc-filters"
-                role="group"
-                aria-label="finding disposition filter"
-                aria-labelledby="kbc-dispofilter-label"
-              >
-                {(["all", "open", "agree", "dispute", "waive", "fix-later"] as FindingDispositionFilter[]).map(
-                  (d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      className={dispoFilter === d ? "is-on" : ""}
-                      aria-pressed={dispoFilter === d}
-                      onClick={() => setDispoFilter(d)}
-                      data-kbc-finding-filter-disposition={d}
-                    >
-                      {d === "all" ? "All" : d}
-                    </button>
-                  ),
-                )}
-              </div>
-            </div>
+                {s === "all" ? "All" : s}
+              </button>
+            ))}
           </div>
-          {findings.length === 0 ? (
-            <p className="kbc-review__card-empty">No findings match this filter.</p>
-          ) : (
-            findings.map((f) => <FindingRow key={f.slug} repo={repo} reviewId={reviewId} finding={f} ps={ps} />)
-          )}
         </div>
-      )}
-      <h2 className="kbc-review__card-title">Threads</h2>
-      {/* V80-M4 — the section count line ALWAYS names all three counts,
-          even at zero — a filter names what it hides (this codebase's own
-          honesty rule), and a reader must be able to tell "0 outside the
-          diff" apart from "the count is simply not shown here." Counts
-          COMMENTS (post-filter), not groups, matching what actually
-          renders below. */}
-      <p className="kbc-rthreads__section-counts" data-kbc-review-threads-section-counts>
-        {sectionCounts.inDiff} in the diff · {sectionCounts.outsideDiff} outside · {sectionCounts.general} general
-      </p>
-      {/* V80-R3 — ONE segmented state control (All/Open/Resolved/Orphaned,
-          mutually exclusive) plus the "awaiting" + GitHub toggles as a
-          second, separate group — the "Why"'s third overcrowded chip row,
-          split for scanability. Still ONE `filter`/`setFilter` state; every
-          button keeps its `data-kbc-review-threads-filter` hook. */}
+        <div className="kbc-finding-filters__group">
+          <span className="kbc-finding-filters__label" id="kbc-dispofilter-label">
+            Disposition
+          </span>
+          <div
+            className="kbc-filters"
+            role="group"
+            aria-label="finding disposition filter"
+            aria-labelledby="kbc-dispofilter-label"
+          >
+            {(["all", "open", "agree", "dispute", "waive", "fix-later"] as FindingDispositionFilter[]).map(
+              (d) => (
+                <button
+                  key={d}
+                  type="button"
+                  className={dispoFilter === d ? "is-on" : ""}
+                  aria-pressed={dispoFilter === d}
+                  onClick={() => setDispoFilter(d)}
+                  data-kbc-finding-filter-disposition={d}
+                >
+                  {d === "all" ? "All" : d}
+                </button>
+              ),
+            )}
+          </div>
+        </div>
+      </div>
+    </>
+  );
+
+  const threadFilters = (
+    <>
       <div className="kbc-rthreads__filters" role="group" aria-label="thread state">
         {STATE_FILTERS.map((f) => (
           <button
@@ -454,6 +432,76 @@ export default function ReviewThreadsCard({
           </button>
         ))}
       </div>
+    </>
+  );
+
+  // PH2CREVROOM - on a phone the four filter rows collapse behind ONE Filter button with a count of the
+  // non-default filters; the same buttons (same hooks) sit in a panel under it. An inline panel, not a nested
+  // sheet: this card lives inside the findings sheet, whose transform would trap a second fixed sheet.
+  const activeFilters = (sevFilter !== "all" ? 1 : 0) + (dispoFilter !== "all" ? 1 : 0) + (filter !== "all" ? 1 : 0);
+  const filterControl = (
+    <div className="kbc-review__filter-wrap" data-kbc-review-filter-wrap>
+      <button
+        type="button"
+        className="kbc-review__filter-btn"
+        aria-expanded={filterOpen}
+        aria-label={activeFilters > 0 ? `Filter, ${activeFilters} active` : "Filter"}
+        onClick={() => setFilterOpen((v) => !v)}
+        data-kbc-review-filter
+      >
+        <Icon.Filter />
+        Filter
+        {activeFilters > 0 && (
+          <span className="kbc-review__filter-count" data-kbc-review-filter-count>
+            {activeFilters}
+          </span>
+        )}
+      </button>
+      {filterOpen && (
+        <div className="kbc-review__filter-panel" data-kbc-review-filter-panel>
+          {findingTotal > 0 && findingFilters}
+          {threadFilters}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <section className="kbc-review__card" data-kbc-review-annotations data-kbc-review-threads>
+      {isMobile && filterControl}
+      {findingTotal > 0 && (
+        <div className="kbc-review__findings" data-kbc-review-findings>
+          <h2 className="kbc-review__card-title">
+            Findings <span className="n">{findingTotal}</span>
+          </h2>
+          {/* V80-R3 — two LABELLED segmented controls on one line (was two
+              unlabelled chip rows stacked with no indication of what either
+              was filtering) — wraps to its own second group when the rail
+              is too narrow for both, never overlapping or clipping. */}
+          {!isMobile && findingFilters}
+          {findings.length === 0 ? (
+            <p className="kbc-review__card-empty">No findings match this filter.</p>
+          ) : (
+            findings.map((f) => <FindingRow key={f.slug} repo={repo} reviewId={reviewId} finding={f} ps={ps} />)
+          )}
+        </div>
+      )}
+      <h2 className="kbc-review__card-title">Threads</h2>
+      {/* V80-M4 — the section count line ALWAYS names all three counts,
+          even at zero — a filter names what it hides (this codebase's own
+          honesty rule), and a reader must be able to tell "0 outside the
+          diff" apart from "the count is simply not shown here." Counts
+          COMMENTS (post-filter), not groups, matching what actually
+          renders below. */}
+      <p className="kbc-rthreads__section-counts" data-kbc-review-threads-section-counts>
+        {sectionCounts.inDiff} in the diff · {sectionCounts.outsideDiff} outside · {sectionCounts.general} general
+      </p>
+      {/* V80-R3 — ONE segmented state control (All/Open/Resolved/Orphaned,
+          mutually exclusive) plus the "awaiting" + GitHub toggles as a
+          second, separate group — the "Why"'s third overcrowded chip row,
+          split for scanability. Still ONE `filter`/`setFilter` state; every
+          button keeps its `data-kbc-review-threads-filter` hook. */}
+      {!isMobile && threadFilters}
       {filter === "github" ? (
         githubQ.isLoading ? (
           <StateCard size="inline" kind="loading" title="Loading…" />

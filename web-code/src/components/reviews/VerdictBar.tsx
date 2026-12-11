@@ -7,13 +7,15 @@ import {
 } from "../../hooks/useReviewMutationsAdmitted";
 import { usePutReviewVerdict, useReviewSince } from "../../hooks/useReviews";
 import { canReaffirm, reaffirmLabel, sinceApplies } from "../../lib/reviewSince";
+import { useIsMobile } from "../../hooks/useIsMobile";
 import { Icon } from "../iconSet";
 import { isLoopbackRefusal } from "./ReviewHeader";
+import { verdictCaption } from "./reviewPhone";
 
-const STATES: { key: ReviewVerdictState; label: string }[] = [
-  { key: "comment", label: "Comment" },
-  { key: "approve", label: "Approve" },
-  { key: "request-changes", label: "Request changes" },
+const STATES: { key: ReviewVerdictState; label: string; short: string }[] = [
+  { key: "comment", label: "Comment", short: "Comment" },
+  { key: "approve", label: "Approve", short: "Approve" },
+  { key: "request-changes", label: "Request changes", short: "Changes" },
 ];
 
 function stateLabel(state: ReviewVerdictState): string {
@@ -83,6 +85,9 @@ export default function VerdictBar({ repo, reviewId, review }: VerdictBarProps) 
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState(review.verdict?.note ?? "");
   const [refused, setRefused] = useState(false);
+  const isMobile = useIsMobile();
+  // PH2CREVROOM - on a phone the stale hint, the re-affirm and the note composer sit behind ONE button.
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const disabled = !admitted || refused;
   const latestPs = review.patchsets.length > 0 ? review.patchsets[review.patchsets.length - 1].ps_number : null;
 
@@ -112,6 +117,117 @@ export default function VerdictBar({ repo, reviewId, review }: VerdictBarProps) 
         setRefused(true);
       }
     }
+  }
+
+  if (isMobile) {
+    const caption = verdictCaption(admitted, refused, REVIEW_MUTATIONS_ADMITTED_HINT);
+    const hasDetails = !!(review.verdict_stale && review.verdict) || !!reaffirm || !!review.verdict;
+    return (
+      <div className="kbc-verdict kbc-verdict--phone" data-kbc-review-verdict-bar>
+        <div className="kbc-verdict__seg" role="group" aria-label="review verdict">
+          {STATES.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              className={"kbc-verdict__btn" + (review.verdict?.state === s.key ? " is-active" : "")}
+              aria-pressed={review.verdict?.state === s.key}
+              aria-label={s.label}
+              disabled={disabled || put.isPending}
+              title={disabled ? REVIEW_MUTATIONS_ADMITTED_HINT : s.label}
+              onClick={() => void choose(s.key)}
+              data-kbc-review-verdict={s.key}
+            >
+              <StateGlyph state={s.key} />
+              <span className="kbc-verdict__word" aria-hidden="true">
+                {s.short}
+              </span>
+            </button>
+          ))}
+          {hasDetails && (
+            <button
+              type="button"
+              className={
+                "kbc-verdict__details-toggle" + (review.verdict_stale && review.verdict ? " is-stale" : "")
+              }
+              aria-label="Verdict details"
+              aria-expanded={detailsOpen}
+              onClick={() => setDetailsOpen((v) => !v)}
+              data-kbc-review-verdict-details
+            >
+              <Icon.Info />
+            </button>
+          )}
+        </div>
+        {caption && (
+          <p className="kbc-verdict__loopback" data-kbc-review-verdict-loopback title={caption}>
+            {caption}
+          </p>
+        )}
+        {detailsOpen && hasDetails && (
+          <div className="kbc-verdict__details" data-kbc-review-verdict-details-panel>
+            <VerdictChip verdict={review.verdict} stale={review.verdict_stale} latestPs={latestPs} />
+            {review.verdict_stale && review.verdict && (
+              <span className="kbc-verdict__hint" data-kbc-review-verdict-stale-hint>
+                {stateLabel(review.verdict.state)} at ps{review.verdict.ps ?? "?"}
+                {latestPs != null ? ` — ps${latestPs} landed` : " — newer patchset landed"}
+              </span>
+            )}
+            {reaffirm && !disabled && (
+              <button
+                type="button"
+                className="kbc-verdict__reaffirm"
+                disabled={put.isPending}
+                onClick={() => void choose(reaffirm.state, reaffirm.note ?? "")}
+                data-kbc-review-verdict-reaffirm={reaffirm.ps}
+              >
+                <Icon.Check />
+                {reaffirmLabel(reaffirm.state, reaffirm.ps)}
+              </button>
+            )}
+            {review.verdict && !disabled && (
+              <button
+                type="button"
+                className="kbc-verdict__note-toggle"
+                onClick={() => {
+                  setNote(review.verdict?.note ?? "");
+                  setNoteOpen((v) => !v);
+                }}
+                data-kbc-review-verdict-note-toggle
+              >
+                <Icon.Pen />
+                Note
+              </button>
+            )}
+            {noteOpen && review.verdict && !disabled && (
+              <div className="kbc-verdict__popover" role="dialog" aria-label="verdict note">
+                <input
+                  type="text"
+                  className="kbc-verdict__note"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Optional note"
+                  aria-label="verdict note"
+                  data-kbc-review-verdict-note
+                />
+                <div className="kbc-verdict__popover-actions">
+                  <button type="button" onClick={() => setNoteOpen(false)}>
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void choose(review.verdict!.state, note)}
+                    disabled={put.isPending}
+                    data-kbc-review-verdict-confirm
+                  >
+                    {put.isPending ? "Saving…" : "Save note"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
   }
 
   return (

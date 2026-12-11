@@ -10,9 +10,383 @@
    phone media query below.
 
    The one custom property is inert (nothing reads it). It exists so the
-   minifier keeps the block and the probe can find this sheet. */
+   minifier keeps the block and the probe can find this sheet.
+
+   PH2CREVROOM: the phone Review Room (one-row header, More sheet, one verdict card, 44 px verdict
+   segments, one patchset chip, tabs + findings toggle on one row, the findings sheet restyled in place, the
+   Filter button), the reviews landing, the inbox row and the dialog contents. Sizes are tokens
+   (`--touch-min`, `--pad-*`, `--fs-*`), never literals. */
 @media (max-width: 860px) {
   :root:root {
     --phone2-review-room: 1;
+  }
+
+  /* ── Room page frame ───────────────────────────────────────────────── */
+  :root:root .kbc-review {
+    padding: var(--pad-2) var(--pad-3) var(--pad-4);
+  }
+
+  /* ── Room header: [back][title][state][open full page][More] on ONE 44 px row ── */
+  :root:root .kbc-review__head--phone {
+    margin-bottom: var(--pad-2);
+  }
+  :root:root .kbc-review__head--phone .kbc-review__head-row {
+    flex-wrap: nowrap;
+    gap: 0;
+    min-height: var(--touch-min);
+    align-items: center;
+  }
+  :root:root .kbc-review__head--phone .kbc-review__back {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+    margin: 0;
+    color: var(--ink-mute);
+  }
+  :root:root .kbc-review__head--phone .kbc-review__title {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: 0;
+    padding: 0 var(--pad-1);
+    font-size: var(--fs-body);
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  :root:root .kbc-review__statemark {
+    flex: none;
+    width: var(--pad-2h);
+    height: var(--pad-2h);
+    margin: 0 var(--pad-2);
+    box-sizing: border-box;
+    border-radius: var(--radius-pill);
+    border: 2px solid var(--accent);
+    background: var(--accent);
+  }
+  :root:root .kbc-review__statemark--closed {
+    border-color: var(--ink-mute);
+    background: transparent;
+  }
+  :root:root .kbc-review__iconbtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink-mute);
+    cursor: pointer;
+  }
+  /* the 3 px progress bar replaces the 80 px pill */
+  :root:root .kbc-review__head--phone .kbc-review__progress {
+    display: block;
+    min-width: 0;
+    width: 100%;
+    height: 3px;
+    border: 0;
+    border-radius: 0;
+    background: var(--rule);
+  }
+  :root:root .kbc-review__head--phone .kbc-review__progress-bar {
+    background: var(--accent);
+  }
+  :root:root .kbc-review__meta {
+    margin: var(--pad-1) 0 0;
+    font-size: var(--fs-xs);
+  }
+  :root:root .kbc-review__meta .kbc-review__refs {
+    margin-top: 0;
+    font-size: var(--fs-xs);
+  }
+  :root:root .kbc-review__status {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pad-1);
+    margin-top: var(--pad-1);
+  }
+  :root:root .kbc-review__status .kbc-review__base-warnings,
+  :root:root .kbc-review__status .kbc-prchip-row,
+  :root:root .kbc-review__status .kbc-stale-banner {
+    margin: 0;
+  }
+
+  /* ── Verdict bar: three 44 px segments + one details button ─────────── */
+  :root:root .kbc-verdict--phone {
+    margin-top: var(--pad-2);
+    padding-top: var(--pad-2);
+    gap: var(--pad-1);
+  }
+  :root:root .kbc-verdict--phone .kbc-verdict__seg {
+    display: flex;
+    width: 100%;
+    gap: 0;
+  }
+  :root:root .kbc-verdict--phone .kbc-verdict__btn {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: var(--touch-min);
+    justify-content: center;
+    padding: 0 var(--pad-1);
+  }
+  :root:root .kbc-verdict--phone .kbc-verdict__details-toggle {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    border: 0;
+    border-left: 1px solid var(--rule);
+    background: transparent;
+    color: var(--ink-mute);
+    cursor: pointer;
+  }
+  :root:root .kbc-verdict--phone .kbc-verdict__details-toggle.is-stale {
+    color: var(--warn);
+  }
+  :root:root .kbc-verdict--phone .kbc-verdict__loopback {
+    font-size: var(--fs-xs);
+  }
+  :root:root .kbc-verdict--phone .kbc-verdict__details {
+    flex: 1 1 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pad-2);
+  }
+  :root:root .kbc-verdict--phone .kbc-verdict__reaffirm,
+  :root:root .kbc-verdict--phone .kbc-verdict__note-toggle,
+  :root:root .kbc-verdict--phone .kbc-verdict__popover-actions button {
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+  }
+  :root:root .kbc-verdict--phone .kbc-verdict__note {
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+
+  /* ── One patchset chip ─────────────────────────────────────────────── */
+  :root:root .kbc-review__ps-strip--phone {
+    flex-wrap: nowrap;
+    gap: var(--pad-2);
+    margin: 0 0 var(--pad-1);
+  }
+  :root:root .kbc-review__ps-strip--phone .kbc-review__ps-chip,
+  :root:root .kbc-review__ps-strip--phone .kbc-review__compare-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+    margin: 0;
+  }
+
+  /* ── Tabs and the findings toggle share ONE row ────────────────────── */
+  :root:root .kbc-review__tabrow {
+    display: flex;
+    align-items: center;
+    margin: 0 0 var(--pad-2);
+    border-bottom: 1px solid var(--rule);
+  }
+  :root:root .kbc-review__tabrow .kbc-review__view-tabs {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: 0;
+    border-bottom: 0;
+  }
+  :root:root .kbc-review__view-tabs--phone .kbc-review__view-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--pad-1);
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2);
+    margin-bottom: 0;
+  }
+  :root:root .kbc-review__tabrow .kbc-review-sheet-toggle {
+    flex: none;
+    margin: 0 0 0 var(--pad-1);
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-review__tabrow .kbc-review-sheet-toggle__badge {
+    top: var(--pad-1);
+    right: var(--pad-1);
+    min-width: var(--pad-3);
+    height: var(--pad-3);
+    font-size: var(--fs-xs);
+  }
+
+  /* ── Report hero: just the three count chips ───────────────────────── */
+  :root:root .kbc-room-hero--phone {
+    padding: 0;
+    margin: 0 0 var(--pad-2);
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  :root:root .kbc-room-hero--phone .kbc-room-hero__counts {
+    margin: 0;
+  }
+  :root:root .kbc-room-hero--phone .kbc-room-hero__severity-seg {
+    display: flex;
+    width: 100%;
+  }
+  :root:root .kbc-room-hero--phone .kbc-room-chip--btn {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: var(--touch-min);
+    justify-content: center;
+  }
+  :root:root .kbc-verdicts {
+    margin: var(--pad-2) 0;
+  }
+
+  /* ── The findings sheet, restyled in place (id, role, scrim, close request stay) ── */
+  :root:root .kbc-review__sheet-head {
+    min-height: var(--touch-min);
+    padding-bottom: 0;
+    margin-bottom: 0;
+  }
+  :root:root .kbc-review__sheet-lab {
+    font-size: var(--fs-md);
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--ink);
+  }
+  :root:root .kbc-review__sheet-x {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-review__filter-wrap {
+    margin-bottom: var(--pad-2);
+  }
+  :root:root .kbc-review__filter-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-sm);
+    background: var(--bg-card);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-sm);
+    cursor: pointer;
+  }
+  :root:root .kbc-review__filter-count {
+    display: inline-grid;
+    place-items: center;
+    min-width: var(--pad-3);
+    height: var(--pad-3);
+    padding: 0 var(--pad-1);
+    border-radius: var(--radius-pill);
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kbc-review__filter-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pad-2);
+    margin-top: var(--pad-2);
+    padding: var(--pad-2);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-md);
+  }
+  :root:root .kbc-review__filter-panel .kbc-filters,
+  :root:root .kbc-review__filter-panel .kbc-rthreads__filters,
+  :root:root .kbc-review__filter-panel .kbc-rthreads__awaiting {
+    flex-wrap: wrap;
+    gap: var(--pad-1);
+  }
+  :root:root .kbc-review__filter-panel button {
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+  }
+  :root:root .kbc-dispo--phone {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+  }
+  :root:root .kbc-finding__diff-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+  }
+
+  /* ── Reviews landing + tabs + inbox ────────────────────────────────── */
+  :root:root .kbc-reviews {
+    padding-top: var(--pad-2);
+  }
+  :root:root .kbc-reviews .kbc-page-head__row {
+    min-height: var(--touch-min);
+    align-items: center;
+  }
+  :root:root .kbc-reviews .kbc-page-head__title {
+    font-size: var(--fs-title);
+  }
+  :root:root .kbc-reviews__start {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-reviews__start--phone {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    padding: 0;
+  }
+  :root:root .kbc-reviewtabs {
+    margin-bottom: var(--pad-2);
+  }
+  :root:root .kbc-reviewtabs__tab {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-inbox__row--phone {
+    grid-template-columns: auto 1fr;
+    min-height: var(--touch-min);
+    padding: var(--pad-2h) var(--pad-3);
+  }
+  :root:root .kbc-inbox__reason {
+    font-size: var(--fs-xs);
+    color: var(--warn);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  :root:root .kbc-inbox__reason[data-kbc-inbox-reason="head_drift"],
+  :root:root .kbc-inbox__reason[data-kbc-inbox-reason="verdict_stale"] {
+    color: var(--red);
+  }
+  :root:root .kbc-inbox__reason[data-kbc-inbox-reason="awaiting"] {
+    color: var(--accent-soft);
+  }
+
+  /* ── Dialog contents (placement is CSHELL's `.confirm` rule) ───────── */
+  :root:root .kbc-start-review__field input,
+  :root:root .kbc-start-review__field select,
+  :root:root .kbc-publish-preview input[type="text"] {
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kbc-publish-preview__toggle,
+  :root:root .kbc-publish-preview .confirm__actions button,
+  :root:root .kbc-start-review .confirm__actions button {
+    min-height: var(--touch-min);
   }
 }

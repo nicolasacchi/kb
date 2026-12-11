@@ -22,6 +22,7 @@ import "../styles/review-inbox.css";
 // pulls it in here rather than duplicating the rule set.
 import "../styles/review-room.css";
 import "../styles/review-analytics.css";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
 import { StateCard } from "@kb/ui/StateCard";
 
@@ -52,6 +53,7 @@ export default function Reviews() {
   const navigate = useNavigate();
   const [showClosed, setShowClosed] = useState(false);
   const [startOpen, setStartOpen] = useState(false);
+  const isMobile = useIsMobile();
 
   // The demoted table respects the "Show closed" toggle; the ALL-state list
   // below is a separate query (its own cache key) used purely for joins —
@@ -86,21 +88,36 @@ export default function Reviews() {
       <ReviewTabs />
       <PageHeader
         title={`Review Room — ${repo}`}
-        lede="Local Gerrit-lite review sessions — patchset snapshots, viewed-file tracking, annotations."
+        // PH2CREVROOM - a phone drops the lede and the all-PRs link (the tab row above already names the
+        // family) and shows Start review as an icon button in the title row.
+        lede={isMobile ? undefined : "Local Gerrit-lite review sessions — patchset snapshots, viewed-file tracking, annotations."}
         actions={
-          <>
-            <Link to={prsUrl(repo)} className="kbc-reviews__all-prs" data-kbc-reviews-all-prs>
-              all PRs →
-            </Link>
+          isMobile ? (
             <button
               type="button"
-              className="kbc-reviews__start"
+              className="kbc-reviews__start kbc-reviews__start--phone"
               onClick={() => setStartOpen(true)}
+              aria-label="Start review"
+              title="Start review"
               data-kbc-reviews-start
             >
-              Start review
+              <Icon.Plus />
             </button>
-          </>
+          ) : (
+            <>
+              <Link to={prsUrl(repo)} className="kbc-reviews__all-prs" data-kbc-reviews-all-prs>
+                all PRs →
+              </Link>
+              <button
+                type="button"
+                className="kbc-reviews__start"
+                onClick={() => setStartOpen(true)}
+                data-kbc-reviews-start
+              >
+                Start review
+              </button>
+            </>
+          )
         }
       />
 
@@ -109,14 +126,26 @@ export default function Reviews() {
         {inboxQ.isLoading ? (
           <StateCard kind="loading" title="Loading inbox…" />
         ) : inboxQ.error ? (
-          <div className="kbc-reader__hint kbc-reader__hint--error">{(inboxQ.error as Error).message}</div>
+          isMobile ? (
+            <StateCard kind="degraded" title="Couldn't load the inbox" reason={(inboxQ.error as Error).message} />
+          ) : (
+            <div className="kbc-reader__hint kbc-reader__hint--error">{(inboxQ.error as Error).message}</div>
+          )
         ) : inboxRows.length === 0 ? (
-          <EmptyState
-            icon={<Icon.ClipboardCheck />}
-            title="Nothing needs you"
-            hint={`${openCount} open session${openCount === 1 ? "" : "s"} below.`}
-            variant="inline"
-          />
+          isMobile ? (
+            <StateCard
+              kind="empty"
+              title="Nothing needs you"
+              reason={`${openCount} open session${openCount === 1 ? "" : "s"} below.`}
+            />
+          ) : (
+            <EmptyState
+              icon={<Icon.ClipboardCheck />}
+              title="Nothing needs you"
+              hint={`${openCount} open session${openCount === 1 ? "" : "s"} below.`}
+              variant="inline"
+            />
+          )
         ) : (
           <InboxList repo={repo} rows={inboxRows} />
         )}
@@ -141,13 +170,25 @@ export default function Reviews() {
         {reviews.isLoading ? (
           <StateCard kind="loading" title="Loading reviews…" />
         ) : reviews.error ? (
-          <div className="kbc-reader__hint kbc-reader__hint--error">{(reviews.error as Error).message}</div>
+          isMobile ? (
+            <StateCard kind="degraded" title="Couldn't load the reviews" reason={(reviews.error as Error).message} />
+          ) : (
+            <div className="kbc-reader__hint kbc-reader__hint--error">{(reviews.error as Error).message}</div>
+          )
         ) : list.length === 0 ? (
-          <EmptyState
-            icon={<Icon.List />}
-            title={showClosed ? "No reviews yet" : "No open reviews"}
-            hint='Click "Start review" to open a local review session against a branch tip.'
-          />
+          isMobile ? (
+            <StateCard
+              kind="empty"
+              title={showClosed ? "No reviews yet" : "No open reviews"}
+              reason='Tap + to open a local review session against a branch tip.'
+            />
+          ) : (
+            <EmptyState
+              icon={<Icon.List />}
+              title={showClosed ? "No reviews yet" : "No open reviews"}
+              hint='Click "Start review" to open a local review session against a branch tip.'
+            />
+          )
         ) : (
           <ul className="kbc-reviews__list" data-kbc-reviews-list>
             {list.map((r) => (
