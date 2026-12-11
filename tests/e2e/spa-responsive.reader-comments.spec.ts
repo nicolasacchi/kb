@@ -55,3 +55,18 @@ test("phone: add, reply, resolve, reopen and delete (with the confirm modal) a c
   await page.locator(".confirm__go").click();
   await expect(panel.getByText(body)).toHaveCount(0, { timeout: 5_000 });
 });
+
+test("phone: Esc over the head More sheet closes only that sheet, the reader sheet stays open", async ({ page }) => {
+  await page.goto(`${BASE}${ARTIFACT}`);
+  await page.locator(".kb-ctxbar").waitFor({ state: "visible", timeout: 20_000 });
+  await page.locator('[data-kb-act="inspect"]').click();
+  await page.locator('.kb-pinsp [data-kb-act="dock-comments"]').click();
+  await page.getByLabel("more comment actions").click();
+  const more = page.getByRole("dialog", { name: "comment actions" });
+  await expect(more).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(more).toHaveCount(0);
+  await expect(page.locator(".kb-pinsp")).toBeVisible();
+  await expect(page.locator(".detail--inspector-open")).toHaveCount(1);
+  expect(await page.evaluate(() => document.body.style.overflow)).toBe("hidden");
+});

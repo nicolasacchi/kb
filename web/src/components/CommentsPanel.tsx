@@ -257,6 +257,12 @@ function ComposeNoteMeta({
   );
 }
 
+/** Esc inside a text field (the verdict note) belongs to the field, not the More sheet around it. */
+const ignoreFieldEscape = (e: KeyboardEvent): boolean => {
+  const t = e.target as HTMLElement | null;
+  return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+};
+
 /// PH2-TOOLS-B - a modal sheet drawn into <body>. The reader sheet (`.kb-pinsp`) is a
 /// transformed box, which would make a `position: fixed` sheet nested inside it anchor to the
 /// reader sheet instead of the screen; a portal into <body> in its own stacking context
@@ -728,7 +734,7 @@ export default function CommentsPanel({
               label="toggle annotate mode"
               icon={<Icon.Pen aria-hidden="true" />}
               attrs={{ "data-cp-act": "annotate" }}
-              aria-pressed={annotateMode}
+              aria-pressed={!!annotateMode}
               onClick={onToggleAnnotate}
             />
           )}
@@ -1110,6 +1116,7 @@ export default function CommentsPanel({
             open
             onClose={() => setPanelMoreOpen(false)}
             title="comment actions"
+            ignoreEscape={ignoreFieldEscape}
             rows={[
               ...(onToggleErrata
                 ? [

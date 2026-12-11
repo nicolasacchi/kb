@@ -311,12 +311,35 @@
     flex: 1 1 0;
     min-width: 0;
   }
+  /* One line, and the honesty qualifier ("exact match" / "nearest prior
+     version", invariant #14) is the part that never clips: the label, date and
+     version shrink with an ellipsis instead. The full text is the title. */
   :root:root .versions-panel .vp__memento {
+    display: flex;
+    align-items: baseline;
+    gap: 0.35em;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  :root:root .versions-panel .vp__memento > * {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
+  }
+  :root:root .versions-panel .vp__memento > .vp__memento-rel {
+    flex: none;
+    overflow: visible;
   }
   :root:root .versions-panel .vp__timeline > li.vp__hint {
     padding: 0;
+  }
+  /* The composer needs room: with the keyboard up (a short layout viewport) a
+     comments sheet grows past the 45dvh peek so the editor, the tools row and
+     Send stay inside the visual viewport. */
+  @media (max-height: 520px) {
+    :root:root .detail--with-panel .kb-pinsp:has(.cp__file-scope) {
+      height: 72vh;
+      height: 72dvh;
+    }
   }
 }

@@ -219,6 +219,21 @@ describe("CommentsPanel on a phone - More sheets", () => {
     expect(screen.queryByRole("dialog", { name: "comment actions" })).toBeNull();
   });
 
+  it("Esc in the verdict note belongs to the field; Esc elsewhere in the sheet still closes it", () => {
+    render(<CommentsPanel {...props()} />);
+    fireEvent.click(screen.getByLabelText("more comment actions"));
+    const dlg = screen.getByRole("dialog", { name: "comment actions" });
+    fireEvent.click(dlg.querySelector('[data-kb-act="verdict-approve"]')!);
+    const note = within(dlg).getByRole("dialog", { name: "verdict note" }).querySelector("textarea")!;
+    fireEvent.keyDown(note, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "comment actions" })).not.toBeNull();
+    expect(within(dlg).queryByRole("dialog", { name: "verdict note" })).not.toBeNull();
+    fireEvent.click(within(dlg).getByRole("button", { name: "cancel" }));
+    expect(within(dlg).queryByRole("dialog", { name: "verdict note" })).toBeNull();
+    fireEvent.keyDown(dlg, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "comment actions" })).toBeNull();
+  });
+
   it("the row More sheet keeps every verb: expand, cite, tags, private, keep, delete", () => {
     render(<CommentsPanel {...props()} />);
     const row = document.querySelector('[data-comment-id="c1"]') as HTMLElement;

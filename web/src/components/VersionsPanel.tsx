@@ -306,6 +306,17 @@ export default function VersionsPanel({
         <p
           className={`vp__memento${memento.version ? "" : " vp__memento--miss"}`}
           data-testid="versions-memento"
+          title={
+            isMobile
+              ? `as it stood ${fmtTs(memento.atUnix)}${
+                  memento.version
+                    ? ` -> ${memento.version.short} (${memento.exact ? "exact match" : "nearest prior version"}, ${fmtTs(memento.version.ts_unix)})`
+                    : memento.oldestTsUnix === null
+                      ? " - no recorded versions to resolve against"
+                      : ` - no version is that old; the oldest is ${fmtTs(memento.oldestTsUnix)}`
+                }`
+              : undefined
+          }
         >
           <span className="vp__memento-lab">as it stood</span>{" "}
           <time dateTime={new Date(memento.atUnix * 1000).toISOString()}>
