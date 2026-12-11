@@ -114,6 +114,8 @@ const TERM_PAGE: Record<string, Region> = {
   "title bar": { sel: '[data-testid="kb-term-bar"]' },
   "xterm view": { sel: "[data-kb-term]", must: true },
   "conv toolbar": { sel: '[data-testid="convview-bar"]' },
+  // DK-HUB-2: the side column's own box: 44 px (the rail) at 1920 with no stored choice, the handle column below 1600.
+  "hub rail": { sel: ".kb-hubframe__side" },
 };
 
 const goto = (path: string, ready: string) => async (page: Page): Promise<void> => {
@@ -378,14 +380,13 @@ for (const n of [1, 8, 20]) {
       surface: `terminals-${n}`,
       open: goto("/terminals", '[data-testid="hub-row"]'),
       regions: { ...SPINE, ...TERM_HUB },
-      known: "the Spine is wider than 1280 on this route: six doors; the measured slots (switcher 612, search 226, right 450 = 1288) plus gaps overflow 1280 (owner: DK-SHELL-A, not the hub)",
+      doc: true,
       controlsRoot: CHROME,
-      after: async (p, size) => {
+      after: async (p, size, rows) => {
         const ys = await p.evaluate(() => [...document.querySelectorAll('[data-testid="hub-row"]')].map((e) => Math.round(e.getBoundingClientRect().top * 10) / 10));
         const pitch = ys.slice(1).map((y, i) => Math.round((y - ys[i]) * 10) / 10);
         console.log(`${PREFIX} pitch terminals-${n} ${sizeLabel(size)} rows=${ys.length} pitch=${pitch.join("/") || "none"}`);
-        // DKHUB: nothing the hub page draws reaches past the viewport (the Spine, which is not the hub's, is
-        // the known defect above and is not read here).
+        // DKHUB: nothing the hub page draws reaches past the viewport.
         const past = await p.evaluate(() => {
           const hub = document.querySelector('[data-testid="hub-page"]');
           if (!hub) return ["no hub page"];
@@ -394,6 +395,29 @@ for (const n of [1, 8, 20]) {
             .map((e) => `${e.tagName.toLowerCase()}.${String(e.className).slice(0, 40)}`);
         });
         expect(past, `terminals-${n} ${sizeLabel(size)} hub elements past the viewport`).toEqual([]);
+        // DK-HUB-2: the page is 72rem wide with two columns of rows from 1600. The stored caps no longer hold the
+        // header, filter row and rows to the old 752 / 598 px widths (they were removed with this change), so the
+        // new widths are asserted here: a lower bound, the 72rem ceiling, no sideways scroll; heights stay at the
+        // old caps (they only ever go down).
+        const at = (region: string) => rows.find((r) => r.size === sizeLabel(size) && r.region === region);
+        const hdr = at("hub header")?.box;
+        const filt = at("hub filter row")?.box;
+        // Rows inside a closed Ended group have no box (0 wide); only the drawn ones are read.
+        const rowBoxes = (at("hub rows")?.boxes ?? []).filter((b) => b.w > 0);
+        expect(hdr, `terminals-${n} ${sizeLabel(size)} hub header`).toBeTruthy();
+        expect(hdr!.w, `terminals-${n} ${sizeLabel(size)} hub header width`).toBeLessThanOrEqual(1152.5);
+        expect(hdr!.w, `terminals-${n} ${sizeLabel(size)} hub header width floor`).toBeGreaterThanOrEqual(size.width >= 1600 ? 960 : 900);
+        expect(hdr!.h, `terminals-${n} ${sizeLabel(size)} hub header height`).toBeLessThanOrEqual(36);
+        expect(filt?.w ?? 0, `terminals-${n} ${sizeLabel(size)} filter row width`).toBeGreaterThanOrEqual(size.width >= 1600 ? 960 : 900);
+        expect(filt?.h ?? 0, `terminals-${n} ${sizeLabel(size)} filter row height`).toBeLessThanOrEqual(25.4);
+        expect(rowBoxes.length, `terminals-${n} ${sizeLabel(size)} drawn rows`).toBeGreaterThan(0);
+        expect(Math.max(0, ...rowBoxes.map((b) => b.h)), `terminals-${n} ${sizeLabel(size)} row height`).toBeLessThanOrEqual(57);
+        const cols = new Set(rowBoxes.map((b) => Math.round(b.x)));
+        expect(cols.size, `terminals-${n} ${sizeLabel(size)} row columns`).toBe(size.width >= 1600 && n > 1 ? 2 : 1);
+        // hub-row is the link inside the list item (the item holds the actions beside it), so a 28rem column holds a link of 300 to 330 px.
+        for (const b of rowBoxes) expect(b.w, `terminals-${n} ${sizeLabel(size)} row width`).toBeGreaterThanOrEqual(size.width >= 1600 ? 280 : 560);
+        const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        expect(over, `terminals-${n} ${sizeLabel(size)} horizontal overflow`).toBeLessThanOrEqual(0);
       },
     });
   });
@@ -413,6 +437,21 @@ test("terminal page", async ({ page }) => {
     // The shell bar is gone on desktop (the rail toggle lives in the title bar). The title bar is the chrome root:
     // the shell's own rail column is still laid out past the 1280 edge by the Spine's width (DK-SHELL's to fix).
     controlsRoot: '[data-testid="kb-term-bar"]',
+    // DK-HUB-2: at 1920 with no stored choice the side column is the 44 px rail (not the 288 px list), so the
+    // xterm view is at least as wide as it was beside the list; at both sizes nothing overflows.
+    after: async (p, size, rows) => {
+      const at = (region: string) => rows.find((r) => r.size === sizeLabel(size) && r.region === region)?.box;
+      // At 1920 the view was 1254 px wide beside the 288 px list; the 44 px rail only widens it. (At 1280 the column
+      // is the closed handle, unchanged by this unit.)
+      if (size.width >= 1600) expect(at("xterm view")?.w ?? 0, "terminal-page 1920 xterm view width").toBeGreaterThanOrEqual(1254 - 0.5);
+      if (size.width >= 1600) {
+        expect(await p.locator('[data-testid="hub-rail"]').count(), "terminal-page 1920 rail present").toBe(1);
+        expect(await p.locator('[data-testid="hub-switcher"]').count(), "terminal-page 1920 list absent").toBe(0);
+        expect(Math.abs((at("hub rail")?.w ?? 0) - 44), "terminal-page 1920 rail width").toBeLessThanOrEqual(1);
+      }
+      const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(over, `terminal-page ${sizeLabel(size)} horizontal overflow`).toBeLessThanOrEqual(0);
+    },
   });
 });
 
