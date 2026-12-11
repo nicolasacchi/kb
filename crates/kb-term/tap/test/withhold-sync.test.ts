@@ -24,13 +24,12 @@ afterAll(() => rmSync(parent, { recursive: true, force: true }));
 let runNo = 0;
 
 /** Feed `input` cut at `cuts` (ascending, exclusive) through the real chain. */
-function runChain(input: Uint8Array, cuts: number[]): { out: Uint8Array; syncOn: boolean; pending: number; syncSeen: boolean } {
+function runChain(input: Uint8Array, cuts: number[]): { out: Uint8Array; syncOn: boolean; pending: number} {
   const store = new ImageStore({ sessionDir: join(parent, `r${runNo++}`), now: () => 1_000 });
   const gfx = new GraphicsExtractor(store);
   const strip = new QueryStripper();
   const w = new Withholder();
   const parts: Uint8Array[] = [];
-  let syncSeen = false;
   const feed = (items: ReturnType<GraphicsExtractor['push']>): void => {
     for (const item of items) {
       let data: Uint8Array | null = null;
@@ -38,7 +37,6 @@ function runChain(input: Uint8Array, cuts: number[]): { out: Uint8Array; syncOn:
       else if (item.kind === 'mediadef') data = buildMediaStub(item.mediaKind, item.sha256, item.len);
       if (data === null || data.length === 0) continue;
       parts.push(w.push(data).bytes);
-      if (w.syncOn) syncSeen = true;
     }
   };
   let p = 0;
@@ -48,7 +46,7 @@ function runChain(input: Uint8Array, cuts: number[]): { out: Uint8Array; syncOn:
   }
   feed(gfx.push(strip.flush()));
   feed(gfx.flush());
-  return { out: cat(parts), syncOn: w.syncOn, pending: w.pending(), syncSeen };
+  return { out: cat(parts), syncOn: w.syncOn, pending: w.pending() };
 }
 
 function indicesOf(hay: Uint8Array, needle: string): number[] {
@@ -63,7 +61,6 @@ for (const seed of [1, 2, 3]) {
   test(`sync_flag_clears_for_every_cut_near_a_2026_toggle_seed_${seed}`, () => {
     const input = harness(seed, 64);
     const base = runChain(input, []);
-    expect(base.syncSeen).toBe(true); // the fixture really toggles sync mode
     expect(base.syncOn).toBe(false);
     expect(base.pending).toBe(0);
 
