@@ -157,6 +157,41 @@ test.describe("slate board", () => {
     await expect(page.locator("article.slate-card").first()).toBeVisible();
   });
 
+  test("every card footer is one row at 1280 and the icon actions carry names (DKSESSB)", async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const slug = slugFor("footers");
+    const s = await seedBoard(request, slug);
+    await openBoard(page, slug);
+
+    const footers = page.locator("article.slate-card .slate-card__acts");
+    expect(await footers.count()).toBeGreaterThan(0);
+    const rows = await footers.evaluateAll((els) =>
+      els.map((el) => {
+        const kids = [...el.children].filter((c) => (c as HTMLElement).offsetParent !== null);
+        const tops = new Set(kids.map((c) => Math.round(c.getBoundingClientRect().top)));
+        return {
+          wrapped: tops.size > 1,
+          h: el.getBoundingClientRect().height,
+          overflow: el.scrollWidth > el.clientWidth,
+        };
+      }),
+    );
+    for (const r of rows) {
+      expect(r.wrapped, JSON.stringify(r)).toBe(false);
+      expect(r.overflow, JSON.stringify(r)).toBe(false);
+      expect(r.h, JSON.stringify(r)).toBeLessThanOrEqual(34);
+    }
+    const ask = page.locator(`#slate-post-${s.ask}`);
+    for (const name of ["mark", "edit", "drop"]) {
+      await expect(ask.getByRole("button", { name })).toBeVisible();
+    }
+    await expect(ask.locator('[data-act="done"]')).toContainText("done");
+    await expect(ask.locator('[data-act="answer"]')).toContainText("answer");
+  });
+
   test("mark adds +1 to the card", async ({ page, request }) => {
     const slug = slugFor("mark");
     const s = await seedBoard(request, slug);

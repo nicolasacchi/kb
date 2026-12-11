@@ -16,4 +16,62 @@
   :root:root {
     --desk-slates: 1;
   }
+
+  /* DK-SESS-B: columns reflow to the room (the base rule is a fixed five). */
+  :root:root .slate-board__cols {
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  }
+
+  /* The card footer is ONE row: the primary verb (done / answer / take) keeps
+     its word and may shrink with an ellipsis; mark, edit, pin and drop are
+     icon cells that never shrink or wrap. */
+  :root:root .slate-card__acts {
+    flex-wrap: nowrap;
+    align-items: center;
+    min-width: 0;
+  }
+  :root:root .slate-card__acts-spacer {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  :root:root .slate-card__act--verb {
+    flex: 0 1 auto;
+    min-width: 0;
+    height: var(--ctl-h);
+    white-space: nowrap;
+  }
+  :root:root .slate-card__act--verb > svg,
+  :root:root .slate-card__act--verb > span[aria-hidden] {
+    flex: 0 0 auto;
+  }
+  :root:root .slate-card__act-word {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .slate-card__act--icon {
+    flex: 0 0 auto;
+    justify-content: center;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
+    padding: 0;
+  }
+  :root:root .slate-card__act--icon[aria-pressed="true"] {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  /* Now band: swimlanes and history are an icon toggle pair; Post is the one
+     accent button. */
+  :root:root .slate-now__act--icon {
+    justify-content: center;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
+    padding: 0;
+  }
+  :root:root .slate-now__act--icon[aria-pressed="true"] {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
 }
