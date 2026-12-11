@@ -16,6 +16,8 @@ import DiffLineComposer from "../annotations/DiffLineComposer";
 import DiffLineComposerV2 from "./DiffLineComposerV2";
 import DiffThread from "./DiffThread";
 import GithubDiffCard from "../reviews/GithubDiffCard";
+import { Icon } from "../iconSet";
+import { useIsMobile } from "../../hooks/useIsMobile";
 
 function useCoarsePointer(): boolean {
   const query = "(pointer: coarse)";
@@ -206,6 +208,7 @@ export default function UnifiedHunks({
   const [compose, setCompose] = useState<ComposeAt | null>(null);
   const [picked, setPicked] = useState<{ hi: number; li: number } | null>(null);
   const coarse = useCoarsePointer();
+  const isMobile = useIsMobile();
   const rowTap = coarse && reviewMode;
   const seenComposeToken = useRef<number | undefined>(undefined);
 
@@ -316,7 +319,9 @@ export default function UnifiedHunks({
                 >
                   {rowTap && isPicked && (canOld || canNew) && (
                     <div
-                      className="kbc-diff-pill"
+                      className={
+                        "kbc-diff-pill" + (isMobile && li === 0 ? " kbc-diff-pill--below" : "")
+                      }
                       data-kbc-diff-pill
                       onClick={(e) => e.stopPropagation()}
                     >
@@ -324,24 +329,38 @@ export default function UnifiedHunks({
                         <button
                           type="button"
                           data-kbc-diff-pill-side="new"
+                          {...(isMobile ? { "aria-label": "Comment (new side)" } : {})}
                           onClick={() => {
                             setCompose({ side: "new", line: line.newLine as number });
                             setPicked(null);
                           }}
                         >
-                          Comment (new side)
+                          {isMobile ? (
+                            <>
+                              <Icon.Comment aria-hidden="true" /> New
+                            </>
+                          ) : (
+                            "Comment (new side)"
+                          )}
                         </button>
                       )}
                       {canOld && (
                         <button
                           type="button"
                           data-kbc-diff-pill-side="old"
+                          {...(isMobile ? { "aria-label": "Comment (old side)" } : {})}
                           onClick={() => {
                             setCompose({ side: "old", line: line.oldLine as number });
                             setPicked(null);
                           }}
                         >
-                          Comment (old side)
+                          {isMobile ? (
+                            <>
+                              <Icon.Comment aria-hidden="true" /> Old
+                            </>
+                          ) : (
+                            "Comment (old side)"
+                          )}
                         </button>
                       )}
                     </div>

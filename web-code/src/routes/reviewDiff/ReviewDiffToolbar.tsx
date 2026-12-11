@@ -14,7 +14,9 @@
 // `renderControl` so every `data-kbc-*` hook sits where the specs find it.
 import { Link } from "react-router";
 import { ViewBar, type Cluster, type Control } from "@kb/ui/ViewBar";
-import type { ReactNode } from "react";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { useState, type ReactNode } from "react";
 import type { ReviewPatchset } from "../../api/types";
 import { Icon } from "../../components/iconSet";
 import PatchsetSwitcher from "../../components/reviews/PatchsetSwitcher";
@@ -146,6 +148,8 @@ export default function ReviewDiffToolbar({
   onSetFilesMode: setFilesMode,
 }: ReviewDiffToolbarProps) {
   const noop = () => {};
+  // PH2-CREV-DIFF: the phone More sheet (never mounted on desktop).
+  const [moreOpen, setMoreOpen] = useState(false);
   // Order is the visible-budget order: the first nine controls are drawn in
   // the bar, the rest (Lanes, Show map) land in More. Drafts sits BEFORE the
   // overlay cluster so unpublished human comments can never be the control
@@ -261,50 +265,78 @@ export default function ReviewDiffToolbar({
     },
   ];
 
+  // Shared by the desktop bar (via `renderControl`) and the phone More sheet,
+  // so the two draw byte-identical markup for these two bespoke controls.
+  const patchsetBlock = (
+    <div className="kbc-rdiff__ps">
+      <span className="kbc-review__ps-chip kbc-review__ps-chip--active" data-kbc-rdiff-ps>
+        {psRange
+          ? `ps${psRange.from}→ps${psRange.to}`
+          : psSel === null && activePsNum != null
+            ? `ps${activePsNum}`
+            : `ps${psQuery}`}
+      </span>
+      {/* The patchset switcher: base -> latest as one pair. */}
+      <PatchsetSwitcher
+        patchsets={patchsets}
+        value={psSel}
+        latestPs={activePsNum ?? null}
+        onChange={setPs}
+      />
+      {psRange && since && (
+        <label className="kbc-review__since-toggle" data-kbc-rdiff-author-only>
+          <input
+            type="checkbox"
+            checked={authorOnly}
+            onChange={(e) => onSetAuthorOnly(e.target.checked)}
+          />
+          Author changes only
+          <span className="kbc-review__since" data-kbc-rdiff-author-count>
+            {authorOnlyCaption(since)}
+          </span>
+        </label>
+      )}
+      {psRange && (
+        <span
+          className="kbc-rdiff__ps-note"
+          data-kbc-rdiff-ps-note
+          title="interdiff — the interdiff wire carries no viewed or comment counts, so those columns are absent here, not zero"
+        >
+          interdiff — the interdiff wire carries no viewed or comment counts, so those
+          columns are absent here, not zero
+        </span>
+      )}
+    </div>
+  );
+  const filesModeBlock = (
+    <span className="kbc-rdiff__files-mode" role="group" aria-label="File list">
+      <button
+        type="button"
+        className={"kbc-rdiff__files-mode-btn" + (filesMode === "changed" ? " is-active" : "")}
+        aria-pressed={filesMode === "changed"}
+        onClick={() => setFilesMode("changed")}
+        title={`List only files_changed (${filesCount})`}
+        data-kbc-rdiff-files-mode="changed"
+      >
+        Changed
+      </button>
+      <button
+        type="button"
+        className={"kbc-rdiff__files-mode-btn" + (filesMode === "all" ? " is-active" : "")}
+        aria-pressed={filesMode === "all"}
+        onClick={() => setFilesMode("all")}
+        title="List the tip sha's whole tree — unchanged files render plain"
+        data-kbc-rdiff-files-mode="all"
+      >
+        All
+      </button>
+    </span>
+  );
+
   function renderControl(c: Control, node: ReactNode): ReactNode {
     switch (c.id) {
       case "patchset":
-        return (
-          <div className="kbc-rdiff__ps">
-            <span className="kbc-review__ps-chip kbc-review__ps-chip--active" data-kbc-rdiff-ps>
-              {psRange
-                ? `ps${psRange.from}→ps${psRange.to}`
-                : psSel === null && activePsNum != null
-                  ? `ps${activePsNum}`
-                  : `ps${psQuery}`}
-            </span>
-            {/* The patchset switcher: base -> latest as one pair. */}
-            <PatchsetSwitcher
-              patchsets={patchsets}
-              value={psSel}
-              latestPs={activePsNum ?? null}
-              onChange={setPs}
-            />
-            {psRange && since && (
-              <label className="kbc-review__since-toggle" data-kbc-rdiff-author-only>
-                <input
-                  type="checkbox"
-                  checked={authorOnly}
-                  onChange={(e) => onSetAuthorOnly(e.target.checked)}
-                />
-                Author changes only
-                <span className="kbc-review__since" data-kbc-rdiff-author-count>
-                  {authorOnlyCaption(since)}
-                </span>
-              </label>
-            )}
-            {psRange && (
-              <span
-                className="kbc-rdiff__ps-note"
-                data-kbc-rdiff-ps-note
-                title="interdiff — the interdiff wire carries no viewed or comment counts, so those columns are absent here, not zero"
-              >
-                interdiff — the interdiff wire carries no viewed or comment counts, so those
-                columns are absent here, not zero
-              </span>
-            )}
-          </div>
-        );
+        return patchsetBlock;
       case "files-step":
         return (
           <div className="kbc-rdiff__step">
@@ -462,30 +494,7 @@ export default function ReviewDiffToolbar({
           </div>
         );
       case "files-mode":
-        return (
-          <span className="kbc-rdiff__files-mode" role="group" aria-label="File list">
-            <button
-              type="button"
-              className={"kbc-rdiff__files-mode-btn" + (filesMode === "changed" ? " is-active" : "")}
-              aria-pressed={filesMode === "changed"}
-              onClick={() => setFilesMode("changed")}
-              title={`List only files_changed (${filesCount})`}
-              data-kbc-rdiff-files-mode="changed"
-            >
-              Changed
-            </button>
-            <button
-              type="button"
-              className={"kbc-rdiff__files-mode-btn" + (filesMode === "all" ? " is-active" : "")}
-              aria-pressed={filesMode === "all"}
-              onClick={() => setFilesMode("all")}
-              title="List the tip sha's whole tree — unchanged files render plain"
-              data-kbc-rdiff-files-mode="all"
-            >
-              All
-            </button>
-          </span>
-        );
+        return filesModeBlock;
       case "noise":
         return (
           <>
@@ -502,6 +511,189 @@ export default function ReviewDiffToolbar({
       default:
         return node;
     }
+  }
+
+  if (isMobile) {
+    // PH2-CREV-DIFF — ONE 44 px row that never scrolls sideways:
+    // [back][title][files n/m][prev][next][More]. The Layout segment and the
+    // jump input are not rendered (the files toggle is the file picker, and a
+    // phone always draws unified). Everything else lives in the More sheet,
+    // which draws the SAME patchset / files-mode markup as the desktop bar so
+    // every `data-kbc-rdiff-*` hook is unchanged. `ViewBar`'s own sheet cannot
+    // host these two bespoke controls (its sheet rows skip `renderControl`),
+    // so the sheet is a `MoreSheet` fed directly.
+    const field = (label: string, control: ReactNode) => (
+      <label className="kbc-rdiff__sheet-field">
+        <span>{label}</span>
+        {control}
+      </label>
+    );
+    const rows: MoreRow[] = [
+      { kind: "heading", label: "Patchset" },
+      { kind: "custom", id: "patchset", node: <div className="kbc-rdiff__sheet-ps">{patchsetBlock}</div> },
+      { kind: "heading", label: "View" },
+      {
+        kind: "custom",
+        id: "files-mode",
+        node: <div className="kbc-rdiff__sheet-fm">{filesModeBlock}</div>,
+      },
+      {
+        kind: "custom",
+        id: "context",
+        node: field(
+          "Context",
+          <select
+            value={String(ctxDial)}
+            onChange={(e) => setCtx(parseDiffCtx(e.target.value))}
+            data-kbc-rdiff-ctx=""
+          >
+            {["3", "10", "full"].map((v) => (
+              <option key={v} value={v}>
+                {v}
+              </option>
+            ))}
+          </select>,
+        ),
+      },
+      {
+        kind: "action",
+        label: "Hide noise",
+        caption: noiseCensusText(noiseStats),
+        pressed: noiseMode === "collapsed",
+        attrs: { "data-kbc-rdiff-noise": noiseMode },
+        keepOpen: true,
+        onSelect: () => setNoiseMode(noiseMode === "collapsed" ? "shown" : "collapsed"),
+      },
+      {
+        kind: "custom",
+        id: "lanes",
+        node: field(
+          "Lanes",
+          <select
+            value={overlay}
+            onChange={(e) => setOverlay(parseOverlayParam(e.target.value))}
+            data-kbc-rdiff-overlay-select=""
+          >
+            {(
+              [
+                ["all", "All"],
+                ["findings", "Findings"],
+                ["comments", "Comments"],
+                ["diagnostics", "Diagnostics"],
+                ["github", "GitHub"],
+                ["none", "None"],
+              ] as const
+            ).map(([v, l]) => (
+              <option key={v} value={v}>
+                {l}
+              </option>
+            ))}
+          </select>,
+        ),
+      },
+      { kind: "heading", label: "Unsent" },
+      {
+        kind: "action",
+        label: `Drafts ${drafts.drafts.length}`,
+        pressed: draftsOpen,
+        attrs: { "data-kbc-rdiff-drafts-toggle": String(drafts.drafts.length) },
+        onSelect: () => setDraftsOpen((v) => !v),
+      },
+      { kind: "heading", label: "More" },
+      tourOn
+        ? {
+            kind: "action",
+            label: "Exit guided tour",
+            caption: `Tour ${tourStops.length === 0 ? 0 : tourStepIdx + 1}/${tourStops.length}`,
+            attrs: { "data-kbc-rdiff-tour-exit": "" },
+            onSelect: exitTour,
+          }
+        : {
+            kind: "action",
+            label: "Tour",
+            caption:
+              tourStops.length > 0
+                ? `Guided tour, ${tourStops.length} stop${tourStops.length === 1 ? "" : "s"}`
+                : "No files to tour",
+            disabled: tourStops.length === 0,
+            attrs: { "data-kbc-rdiff-tour-start": "" },
+            onSelect: startTour,
+          },
+      {
+        kind: "action",
+        label: "Keyboard shortcuts",
+        attrs: { "data-kbc-rdiff-help": "" },
+        onSelect: () => setHelpOpen(true),
+      },
+    ];
+    return (
+      <header
+        className="kbc-rdiff__toolbar kbc-rdiff__toolbar--phone"
+        data-kbc-rdiff-toolbar
+        data-kbc-rdiff-phone
+      >
+        <Link
+          to={reviewUrl(repo, id)}
+          className="kbc-rdiff__back"
+          aria-label="Review"
+          data-kbc-rdiff-back
+        >
+          <Icon.ArrowLeft />
+        </Link>
+        <h1 className="kbc-rdiff__title" data-kbc-rdiff-title title={title}>
+          {title}
+        </h1>
+        <button
+          type="button"
+          className="kbc-rdiff__files-toggle"
+          onClick={() => setFilesOpen(true)}
+          aria-label="jump to file"
+          aria-expanded={filesOpen}
+          title={`${viewedCount}/${filesCount} viewed`}
+          data-kbc-rdiff-files-toggle
+          data-kbc-review-progress={`${viewedCount}/${filesCount}`}
+        >
+          <Icon.List />
+          <span className="kbc-rdiff__files-badge" aria-hidden="true">
+            {viewedCount}/{filesCount}
+          </span>
+        </button>
+        <div className="kbc-rdiff__nav">
+          <button
+            type="button"
+            className="kbc-review__action kbc-review__action--icon"
+            disabled={!hasPrev}
+            onClick={() => goFile(cursorIdx - 1)}
+            aria-label="Previous file"
+            title="Previous file"
+            data-kbc-rdiff-prev-file
+          >
+            <Icon.ChevDown className="kbc-rdiff__chevron--up" />
+          </button>
+          <button
+            type="button"
+            className="kbc-review__action kbc-review__action--icon"
+            disabled={!hasNext}
+            onClick={() => goFile(cursorIdx + 1)}
+            aria-label="Next file"
+            title="Next file"
+            data-kbc-rdiff-next-file
+          >
+            <Icon.ChevDown />
+          </button>
+        </div>
+        <IconBtn
+          label="More"
+          icon={<Icon.More />}
+          className="kbc-rdiff__more"
+          aria-haspopup="dialog"
+          aria-expanded={moreOpen}
+          attrs={{ "data-kbc-rdiff-more": "" }}
+          onClick={() => setMoreOpen((v) => !v)}
+        />
+        <MoreSheet open={moreOpen} onClose={() => setMoreOpen(false)} title="Review diff options" rows={rows} />
+      </header>
+    );
   }
 
   return (

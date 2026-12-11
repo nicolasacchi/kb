@@ -8,6 +8,8 @@ import { INTENT_OPTIONS, intentLabel } from "../../lib/annotations";
 import { SEVERITIES, severityLabel, type FindingSeverity } from "../../lib/diffFindings";
 import type { DiffSide } from "../../lib/reviewComments";
 import { toast } from "../../lib/toast";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { Icon } from "../iconSet";
 
 /// PRR-U3 (addendum §E) — the composer's finding-mode draft. `path`/`side`/
 /// `line` are already known to the caller (the composer is always opened at
@@ -76,6 +78,10 @@ export default function DiffLineComposerV2({
   /// unless the daemon explicitly said `false` — an absent probe (older
   /// daemon) must never disable this button.
   const { admitted: findingWritesAdmitted } = useReviewMutationsAdmitted();
+  // PH2-CREV-DIFF: phone-only icon lead on the action buttons (the words stay).
+  const isMobile = useIsMobile();
+  const sendIcon = isMobile ? <Icon.Send aria-hidden="true" /> : null;
+  const cancelIcon = isMobile ? <Icon.X aria-hidden="true" /> : null;
 
   async function saveComment() {
     const trimmed = body.trim();
@@ -192,9 +198,11 @@ export default function DiffLineComposerV2({
                 disabled={!body.trim() || busy}
                 data-kbc-review-composer-submit-question
               >
+                {sendIcon}
                 {busy ? "Asking…" : "Ask"}
               </button>
               <button type="button" onClick={onDone} data-kbc-review-composer-cancel>
+                {cancelIcon}
                 Cancel
               </button>
             </div>
@@ -277,9 +285,11 @@ export default function DiffLineComposerV2({
                 title={!findingWritesAdmitted ? REVIEW_MUTATIONS_ADMITTED_HINT : undefined}
                 data-kbc-review-composer-submit-finding
               >
+                {sendIcon}
                 {busy ? "Saving…" : "Create finding"}
               </button>
               <button type="button" onClick={onDone} data-kbc-review-composer-cancel>
+                {cancelIcon}
                 Cancel
               </button>
             </div>
@@ -320,9 +330,11 @@ export default function DiffLineComposerV2({
                 disabled={!body.trim() || busy}
                 data-kbc-review-composer-submit
               >
+                {sendIcon}
                 {busy ? "Saving…" : "Submit"}
               </button>
               <button type="button" onClick={onDone} data-kbc-review-composer-cancel>
+                {cancelIcon}
                 Cancel
               </button>
             </div>
