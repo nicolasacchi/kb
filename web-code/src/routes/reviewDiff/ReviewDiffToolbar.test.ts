@@ -172,7 +172,7 @@ describe("ReviewDiffToolbar (OL C5)", () => {
     const css = readFileSync(fileURLToPath(new URL("../../styles/desk/review-diff.css", import.meta.url)), "utf8");
     expect(css).toMatch(/--rdiff-toolbar-h:\s*var\(--rdiff-stick-top/);
     expect(css).toMatch(/\.kb-viewbar\s*\{[^}]*order:\s*0;[^}]*flex:\s*1 1 0/);
-    expect(css).toMatch(/\.kbc-rdiff__title\s*\{[^}]*flex:\s*0 1 14ch/);
+    expect(css).toMatch(/\.kbc-rdiff__title\s*\{[^}]*flex:\s*0 1 16ch/);
   });
 
   it("draws ONE phone row: back, title, files toggle, prev/next and More (PH2-CREV-DIFF)", () => {

@@ -28,14 +28,15 @@
     flex-wrap: wrap;
   }
   /* Back, title, the bar, then the help key: DOM order, no visual reorder. The
-     title gives way first (down to 8ch, the full text stays in its `title`); the
+     title gives way first (down to 8ch, at the large body size, the full text stays in its `title`); the
      bar takes everything else, and its clusters wrap INSIDE the bar only when
      they do not fit, so the toolbar stays one row wherever the controls fit and
      never overflows where they do not. */
   :root:root .kbc-rdiff__toolbar .kbc-rdiff__title {
-    flex: 0 1 14ch;
+    flex: 0 1 16ch;
     min-width: 8ch;
-    max-width: 14ch;
+    max-width: 16ch;
+    font-size: var(--fs-lg);
   }
   :root:root .kbc-rdiff__toolbar .kb-viewbar {
     order: 0;
