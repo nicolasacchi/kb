@@ -2,6 +2,7 @@
 // footer's state, the stale-capture rule, the copy texts and the bounded raw
 // result. No React, no DOM, no xterm.
 
+import type { CaptureNote } from "../../api/generated/CaptureNote";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { Turn } from "../../api/generated/Turn";
 import { agentName } from "../harnessCaps";
@@ -28,7 +29,12 @@ export const CONV_COMPACT_MIN_PX = CONV_COMPACT_BAR_PX + CONV_COMPACT_LIST_PAD_P
 /** "Show full result" never mounts more than this many characters. */
 export const RAW_CAP_CHARS = 200_000;
 
-type LiveLike = Pick<LiveStatusRow, "holder" | "since_unix" | "blocked"> & { last_line?: string; state?: LiveStatusRow["state"] };
+type LiveLike = Pick<LiveStatusRow, "holder" | "since_unix" | "blocked"> & {
+  last_line?: string;
+  state?: LiveStatusRow["state"];
+  /** CAPFIX: only `status.capture` is read. */
+  status?: { capture?: CaptureNote };
+};
 
 /**
  * Stale = the live row is human-held (the turn ended) and the last capture is
@@ -41,10 +47,22 @@ export function isStaleCapture(row: LiveLike | undefined, captureGen: string | u
   return t !== null && row.since_unix - t > STALE_CAPTURE_SECS;
 }
 
-export type FooterKind = "blocked" | "working" | "stalled" | "stale" | "idle";
+export type FooterKind = "blocked" | "capture-refused" | "working" | "stalled" | "stale" | "idle";
+
+/** CAPFIX: the note when the daemon says the newest capture was refused or failed (an `ok` note is none). */
+export function captureFailure(row: LiveLike | undefined): CaptureNote | undefined {
+  const c = row?.status?.capture;
+  return c && (c.state === "refused" || c.state === "failed") ? c : undefined;
+}
+
+/** The agent holds the turn and is working (an absent state keeps the pre-state behaviour). */
+export function isWorkingRow(row: LiveLike | undefined): boolean {
+  return row?.holder === "agent" && (row.state === undefined || row.state === "working");
+}
 
 export function footerKind(row: LiveLike | undefined, captureGen: string | undefined): FooterKind {
   if (row?.blocked) return "blocked";
+  if (captureFailure(row)) return "capture-refused";
   if (row?.holder === "agent") {
     // "In progress" only for a row that is actually working; an absent state keeps the
     // pre-state behaviour. A presumed-ended row is not live: it reads like an idle one.

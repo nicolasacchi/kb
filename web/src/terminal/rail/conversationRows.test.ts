@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { ConvRow } from "../../api/generated/ConvRow";
 import {
+  captureFailureText,
   captureMtime,
   copyText,
   excerpt,
   filterRows,
   freshnessText,
   jumpHref,
+  lastCaptureAgo,
   loadedCaption,
 } from "./conversationRows";
 
@@ -90,5 +92,27 @@ describe("loadedCaption / copyText / jumpHref", () => {
     expect(jumpHref("kb one", "sessions/a b/x.html", "t-0123456789ab")).toBe(
       "/a/kb%20one/sessions/a%20b/x.html?turn=t-0123456789ab",
     );
+  });
+});
+
+describe("CAPFIX failure footer texts", () => {
+  const T0 = 1_700_000_000;
+  const nowAt = (secs: number) => (T0 + secs) * 1000;
+  it("lastCaptureAgo scales like the freshness text and says so when unparsable", () => {
+    expect(lastCaptureAgo(`${T0}-3`, nowAt(10))).toBe("Last capture just now");
+    expect(lastCaptureAgo(`${T0}-3`, nowAt(720))).toBe("Last capture 12 min ago");
+    expect(lastCaptureAgo(`${T0}-3`, nowAt(7300))).toBe("Last capture 2 h ago");
+    expect(lastCaptureAgo("nope", nowAt(0))).toBe("Last capture time unknown");
+  });
+  it("names the over-cap refusal, any other refusal and a failure", () => {
+    const gen = `${T0}-3`;
+    expect(captureFailureText({ state: "refused", reason: "over_cap" }, gen, nowAt(720))).toBe(
+      "Capture refused: transcript over the cap. Last capture 12 min ago",
+    );
+    expect(captureFailureText({ state: "refused" }, gen, nowAt(720))).toBe("Capture refused. Last capture 12 min ago");
+    expect(captureFailureText({ state: "failed", reason: "timeout" }, gen, nowAt(60))).toBe("Capture failed. Last capture 1 min ago");
+  });
+  it("freshnessText itself is unchanged", () => {
+    expect(freshnessText(`${T0}-3`, nowAt(120))).toBe("As of last capture, 2 min ago");
   });
 });
