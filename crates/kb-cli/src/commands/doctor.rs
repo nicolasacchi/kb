@@ -52,6 +52,7 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
+mod capture;
 mod term;
 mod term_files;
 
@@ -2782,6 +2783,8 @@ pub async fn hooks(
     checks.push(slate_marker_gc_check(cache_dir.as_deref(), now, removed));
     // i) queued remember writes + spooled captures (v0.44 X6).
     checks.push(outbox_check(cache_dir.as_deref()));
+    // CAPFIX: refused / failed / lagging captures, from the hook's host-local markers.
+    checks.extend(capture::capture_checks(cache_dir.as_deref(), now));
 
     // j) terminal status lane: host-side tee/extension installed + current,
     // and whether live sessions carry a status. Read-only; prints the fix.
