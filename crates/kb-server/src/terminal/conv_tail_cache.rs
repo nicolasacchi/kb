@@ -498,7 +498,7 @@ mod tests {
             vec![
                 (tid(1), false, true),
                 (tid(2), false, true),
-                (tid(3), true, true)
+                (tid(3), false, true)
             ]
         );
     }
@@ -527,7 +527,8 @@ mod tests {
         // The capture is fully caught up with a closed last turn: nothing.
         e.ingest(&user(5, "q3"));
         let a = e.compose(Some(tid(5).as_str()));
-        assert_eq!(ids(&a), vec![(tid(5), true, true)]);
+        assert!(!a.gap);
+        assert!(a.turns.is_empty(), "{:?}", ids(&a));
         // An id the window does not contain is a gap, never invented turns.
         let a = e.compose(Some("t-deadbeef0000"));
         assert!(a.gap);

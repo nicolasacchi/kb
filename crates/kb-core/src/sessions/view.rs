@@ -6978,6 +6978,7 @@ mod tailcore_tests {
                 // equals the whole-document constructor (the equivalence
                 // golden, extended to the mid-turn snapshot).
                 all_closed.extend(view_snapshot(&carry));
+                all_closed.sort_by_key(|t| t.ordinal);
                 let whole = session_view(
                     &lines.join("\n"),
                     &TailBlocks::default(),
@@ -7034,16 +7035,17 @@ mod tailcore_tests {
             assert!(!stab.is_stable(&t.id), "{} must be unstable", t.id);
         }
         // The same last turn seen through a carry that bootstrapped from the
-        // second half of the file has a different (ordinal-restarted) id.
-        let mut late = view_bootstrap(&lines[..2].join("\n"));
-        let late_turns = {
-            let mut t = closed(late.ingest(&lines[2..].join("\n")));
-            t.extend(view_snapshot(&late));
-            t
-        };
+        // second half of the file only: its ordinals restart, so the id moves.
+        let late = view_bootstrap(&lines[2..].join("\n"));
+        let late_turns = view_snapshot(&late);
+        assert_eq!(
+            late_turns.len(),
+            1,
+            "only the open turn survives a bootstrap"
+        );
         assert_ne!(
-            ids(&turns).last(),
-            ids(&late_turns).last(),
+            late_turns.last().map(|t| &t.id),
+            turns.last().map(|t| &t.id),
             "an ordinal-based id is only meaningful inside one carry"
         );
     }
@@ -7078,11 +7080,14 @@ mod tailcore_tests {
         // The first uuid line arrives: the new turn is uuid-derived.
         let rec = user(1, "hello");
         stab.observe(&rec);
-        let _ = carry.ingest(&rec);
-        let snap = view_snapshot(&carry);
-        let last = snap.last().unwrap();
+        let landed = closed(carry.ingest(&rec));
+        let last = landed.last().expect("a human record lands closed");
         assert_eq!(last.id, turn_id_from_uuid(&uu(1)));
         assert!(stab.is_stable(&last.id));
+        assert!(
+            landed.len() >= 2 && !stab.is_stable(&landed[0].id),
+            "the fallback turn that was open closes first, still unstable"
+        );
     }
 
     #[test]

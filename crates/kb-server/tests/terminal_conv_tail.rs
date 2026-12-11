@@ -573,7 +573,7 @@ async fn the_open_turn_is_provisional_and_closes_with_the_same_id() {
     assert_eq!(v["next_from"].as_u64().unwrap(), size);
     // The turn text is the same Turn JSON /view emits.
     assert_eq!(v["turns"][1]["role"], "assistant");
-    assert_eq!(v["turns"][1]["items"][0]["item"], "prose");
+    assert_eq!(v["turns"][1]["items"][0]["item"], "Prose");
 
     // The turn closes: the next human record arrives.
     past_the_read_interval().await;
@@ -584,7 +584,7 @@ async fn the_open_turn_is_provisional_and_closes_with_the_same_id() {
         vec![
             (tid(1), false, true),
             (tid(2), false, true),
-            (tid(3), true, true)
+            (tid(3), false, true)
         ],
         "same id, no longer provisional: {v}"
     );
