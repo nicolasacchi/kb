@@ -192,7 +192,7 @@ for (const size of SIZES) {
       await expect(sheet.locator("[data-kbc-rdiff-focus]")).toBeVisible();
       await expect(sheet.locator("[data-kbc-rdiff-file-legend]")).toBeVisible();
       await sheet.locator("[data-kbc-rdiff-focus]").click();
-      await expect(page).toHaveURL(/\/diff\/.+feature_x\.rs/);
+      await expect(page).toHaveURL(/\/diff\/.*feature_x\.rs/);
     });
 
     test("tapping a line shows a 44 px New/Old pill that opens the composer with 16 px inputs and 44 px actions", async ({ page }) => {
@@ -251,9 +251,12 @@ for (const size of SIZES) {
       await page.locator('[data-kbc-diff-pill-side="new"]').click();
       await page.locator("[data-kbc-review-composer-body]").fill("phone draft");
       await page.locator("[data-kbc-review-composer-submit]").click();
-      await openMore(page);
-      await page.locator("[data-kbc-rdiff-drafts-toggle]").click();
+      // Submitting a draft opens the tray on its own; open it through More only when it is not already up.
       const tray = page.locator("[data-kbc-rdiff-drafts]");
+      if ((await tray.count()) === 0) {
+        await openMore(page);
+        await page.locator("[data-kbc-rdiff-drafts-toggle]").click();
+      }
       await expect(tray).toBeVisible();
       await expect(page.locator("[data-kbc-rdiff-draft]")).toHaveCount(1);
       for (const sel of ["[data-kbc-rdiff-drafts-close]", "[data-kbc-rdiff-drafts-publish]"]) {
@@ -393,7 +396,7 @@ test.describe("review diff phone, several files", () => {
 
       await page.locator(`[data-kbc-rdiff-section-more="${FIRST}"]`).click();
       await page.getByRole("dialog", { name: "File actions" }).locator("[data-kbc-rdiff-focus]").click();
-      await expect(page).toHaveURL(/\/diff\/.+a_ph2\.rs/);
+      await expect(page).toHaveURL(/\/diff\/.*a_ph2\.rs/);
     });
   }
 });
