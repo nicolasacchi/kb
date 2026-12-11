@@ -53,7 +53,7 @@ async function openDiff(page: Page, size: Size): Promise<void> {
   // viewed is collapsed and has no diff lines. Put it back to unviewed so each test starts from the same page.
   const section = page.locator('[data-kbc-rdiff-file="feature_x.rs"]');
   if ((await section.getAttribute("data-kbc-rdiff-collapsed")) === "1") {
-    await section.locator("[data-kbc-review-viewed]").uncheck();
+    await section.locator("[data-kbc-review-viewed]").click();
     await expect(section).toHaveAttribute("data-kbc-rdiff-collapsed", "0");
   }
 }
@@ -170,6 +170,7 @@ for (const size of SIZES) {
       await openMore(page);
       await page.locator("[data-kbc-rdiff-help]").click();
       await expect(page.getByRole("dialog", { name: "keyboard shortcuts" })).toBeVisible();
+      console.log(`PH2CREVDIFF-STATE after More test: ${await diffState(page)}`);
     });
 
     test("file head is one row with the path tail visible; collapse, viewed and More are 44 px cells", async ({ page }) => {
