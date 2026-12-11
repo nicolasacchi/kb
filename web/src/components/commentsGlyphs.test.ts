@@ -44,6 +44,12 @@ describe("desk/comments.css", () => {
     expect(css).not.toMatch(/opacity:\s*0?\.\d/);
   });
 
+  it("draws the resolved mark as a real element, not generated text, and keeps a private draft's meta visible", () => {
+    expect(css).not.toMatch(/content:\s*"[^"]*resolved/);
+    expect(css).toMatch(/\.cp__row-resolved \{/);
+    expect(css).toMatch(/\.cp__compose-meta:not\(:has\(\.cp__compose-note\.is-active/);
+  });
+
   it("has no raw hex colour and no raw font-size", () => {
     expect(css.match(/#[0-9a-fA-F]{3,8}\b/g)).toBeNull();
     expect(css.match(/font-size:\s*[0-9.]+(px|rem|em)/g)).toBeNull();

@@ -772,7 +772,7 @@ export default function CommentsPanel({
           {onToggleAnnotate && (
             <IconBtn
               className={`cp__annot ${annotateMode ? "is-active" : ""}`}
-              label={annotateMode ? "annotate on" : "annotate"}
+              label="annotate"
               titleText="toggle annotate mode"
               icon={<Icon.Pen aria-hidden="true" />}
               aria-pressed={!!annotateMode}
@@ -1267,13 +1267,20 @@ function VerdictStrip({
   if (desk) {
     const stateWord = verdict ? (verdict.state === "request_changes" ? "changes requested" : verdict.state) : "";
     const mustFix = verdict?.state === "request_changes" && openCount > 0;
-    const items: MenuItem[] = VERDICT_STATES.map((s) => ({
+    const items: MenuItem[] = [];
+    // The state, its age and the note stay readable in the menu (not only in a tooltip).
+    if (verdict) {
+      items.push({
+        heading: `${stateWord} · ${relTime(verdict.at)}${verdict.note ? ` — ${verdict.note}` : ""}`,
+      });
+    }
+    items.push(...VERDICT_STATES.map((s) => ({
       id: s.act,
       label: s.label,
       icon: verdict?.state === s.key ? <Icon.Check aria-hidden="true" /> : undefined,
       attrs: { "data-kb-act": `verdict-${s.act}` },
       onSelect: () => choose(s.key),
-    }));
+    })));
     if (mustFix) {
       items.push({ rule: true });
       items.push({
@@ -1636,6 +1643,11 @@ function CommentRow({
         <UserChip user={comment.user} me={me} className="cp__row-user" />
         <span className="cp__row-time">{relTime(comment.createdAt)}</span>
         {comment.editedAt && <span className="cp__row-edited">edited</span>}
+        {!isMobile && comment.status === "resolved" && (
+          <span className="cp__row-resolved">
+            <Icon.Check aria-hidden="true" /> resolved
+          </span>
+        )}
         <span className="cp__row-anchor">{anchorLabel(comment)}</span>
         {stale && (
           <span

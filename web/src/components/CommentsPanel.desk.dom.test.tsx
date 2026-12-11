@@ -11,6 +11,7 @@ import { emptyReview } from "../api/client";
 import { __resetDraftsForTests } from "../lib/drafts";
 
 const confirmMock = vi.fn<(o: unknown) => Promise<boolean>>();
+const setVerdictMock = vi.hoisted(() => vi.fn());
 
 vi.mock("./ConfirmProvider", () => ({
   default: ({ children }: { children: React.ReactNode }) => children,
@@ -32,7 +33,7 @@ vi.mock("./CommentBody", () => ({
 }));
 
 vi.mock("../hooks/useReview", () => ({
-  useReview: () => ({ setVerdict: vi.fn() }),
+  useReview: () => ({ setVerdict: setVerdictMock }),
 }));
 
 vi.mock("../api/reviewNotes", async (importOriginal) => ({
@@ -119,6 +120,8 @@ beforeEach(() => {
   stubLocalStorage();
   stubDesktop();
   confirmMock.mockReset();
+  setVerdictMock.mockReset();
+  setVerdictMock.mockResolvedValue(undefined);
   // jsdom has no <dialog>.show(); the export modal opens through it.
   if (!HTMLDialogElement.prototype.show) {
     HTMLDialogElement.prototype.show = function (this: HTMLDialogElement) {
@@ -309,5 +312,41 @@ describe("CommentsPanel on desktop - composer and glyphs", () => {
       for (const n of names()) expect(n).not.toMatch(GLYPHS);
       fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     }
+  });
+});
+
+describe("CommentsPanel on desktop - review fixes", () => {
+  it("marks a resolved comment with a Check icon in its meta, never on its replies", () => {
+    const p = props();
+    p.file.comments = [
+      comment("c2", "resolved", {
+        replies: [{ id: "r1", author: "claude", body: "answer", createdAt: "2026-01-02T00:00:00Z", attachments: [] }],
+      }),
+    ] as never;
+    render(<CommentsPanel {...p} />);
+    const marks = row("c2").querySelectorAll(".cp__row-resolved");
+    expect(marks).toHaveLength(1);
+    expect(marks[0].querySelector("svg")).not.toBeNull();
+    expect(marks[0].textContent?.trim()).toBe("resolved");
+    expect(marks[0].closest(".cp__reply")).toBeNull();
+    expect(row("c2").querySelector(".cp__reply .cp__row-resolved")).toBeNull();
+  });
+
+  it("keeps a constant annotate name and reports the state through aria-pressed", () => {
+    render(<CommentsPanel {...props({ onToggleAnnotate: () => undefined, annotateMode: true })} />);
+    expect(screen.getByRole("button", { name: "annotate" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("shows the verdict state, age and note in the menu; choosing a state opens the note popover and confirm sets it", () => {
+    const p = props();
+    p.file.verdict = { state: "approve", at: "2026-01-02T00:00:00Z", note: "ship it" } as never;
+    render(<CommentsPanel {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: /^verdict: approve/ }));
+    expect(document.querySelector(".kb-menu__heading")?.textContent).toMatch(/^approve · .* — ship it$/);
+    fireEvent.click(screen.getByRole("menuitem", { name: "request changes" }));
+    const dlg = screen.getByRole("dialog", { name: "verdict note" });
+    fireEvent.change(within(dlg).getByPlaceholderText("optional note…"), { target: { value: "fix x" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: /^set request changes/ }));
+    expect(setVerdictMock).toHaveBeenCalledWith({ state: "request_changes", note: "fix x" });
   });
 });

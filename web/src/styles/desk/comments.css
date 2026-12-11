@@ -36,7 +36,10 @@
     gap: 1px;
   }
   :root:root .comments-panel .cp__filter-btn {
-    padding: var(--pad-1) var(--pad-2);
+    padding: var(--pad-1);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
     border: 0;
     border-radius: var(--radius-sm);
@@ -139,8 +142,9 @@
     gap: var(--pad-1);
     padding: var(--pad-1) var(--pad-2);
   }
-  :root:root .comments-panel .cp__file-scope:not(:focus-within) .cp__compose-meta,
-  :root:root .comments-panel .cp__compose:not(:focus-within) .cp__compose-meta {
+  /* A draft marked private, or carrying tags, keeps its meta row visible: the operator must see it. */
+  :root:root .comments-panel .cp__file-scope:not(:focus-within) .cp__compose-meta:not(:has(.cp__compose-note.is-active, .cp__compose-tags:not(:placeholder-shown))),
+  :root:root .comments-panel .cp__compose:not(:focus-within) .cp__compose-meta:not(:has(.cp__compose-note.is-active, .cp__compose-tags:not(:placeholder-shown))) {
     display: none;
   }
   :root:root .comments-panel .cp__file-scope:not(:focus-within) .cme__body,
@@ -167,10 +171,15 @@
   :root:root .comments-panel .cp__row--resolved .cp__reply {
     color: var(--ink-mute);
   }
-  :root:root .comments-panel .cp__row--resolved .cp__row-author::after {
-    content: " · resolved";
-    font-weight: 400;
+  :root:root .comments-panel .cp__row-resolved {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
     color: var(--ink-mute);
+  }
+  :root:root .comments-panel .cp__row-resolved svg {
+    width: 12px;
+    height: 12px;
   }
   :root:root .comments-panel .cp__note-lock svg {
     width: 12px;

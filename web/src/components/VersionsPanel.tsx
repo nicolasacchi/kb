@@ -336,7 +336,7 @@ export default function VersionsPanel({
             onClick={() => setOpenAsOfShown((o) => !o)}
           />
         )}
-        {onOpenAsOf && openAsOfShown && <div className="vp__openas-pop">{openAsOfForm}</div>}
+        {onOpenAsOf && openAsOfShown && <div className="vp__openas-pop" role="dialog" aria-label="open as of">{openAsOfForm}</div>}
         {/* v0.22 — the redundant ✕ is gone: the rail's versions icon toggles
             the panel (click again to close). */}
       </header>
