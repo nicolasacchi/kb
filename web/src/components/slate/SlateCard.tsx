@@ -509,103 +509,137 @@ export default function SlateCard({
           wider, but offering `done` on a found would be a button whose
           meaning nobody can state. */}
       <footer className="slate-card__acts">
-        {actions.onMark && (
-          <button
-            type="button"
-            className={mobile ? "slate-card__act slate-card__act--cell" : "slate-card__act"}
-            data-act="mark"
-            onClick={() => actions.onMark!(card)}
-            title="Circle it — +1, once per session, never your own post"
-            {...(mobile ? { "aria-label": "mark" } : {})}
-          >
-            {mobile ? (
-              <Icon.Flag aria-hidden="true" />
-            ) : (
-              <>
-                <span aria-hidden="true">{STATE_GLYPHS.mark.glyph}</span> mark
-              </>
+        {mobile ? (
+          <>
+            {actions.onMark && (
+              <button
+                type="button"
+                className="slate-card__act slate-card__act--cell"
+                data-act="mark"
+                onClick={() => actions.onMark!(card)}
+                title="Circle it — +1, once per session, never your own post"
+                aria-label="mark"
+              >
+                <Icon.Flag aria-hidden="true" />
+              </button>
             )}
-          </button>
-        )}
-        {actions.onDrop && !mobile && (
-          <button
-            type="button"
-            className="slate-card__act"
-            data-act="drop"
-            onClick={() => actions.onDrop!(card)}
-            title="Wipe it off the board (the record keeps who and why)"
-          >
-            <Icon.Trash /> drop
-          </button>
-        )}
-        {actions.onDone && ["take", "ask", "hand"].includes(card.kind) && (
-          <button
-            type="button"
-            className={mobile ? "slate-card__act slate-card__act--cell" : "slate-card__act"}
-            data-act="done"
-            onClick={() => actions.onDone!(card)}
-            {...(mobile ? { "aria-label": "done", title: "done" } : {})}
-          >
-            {mobile ? (
-              <Icon.Check aria-hidden="true" />
-            ) : (
-              <>
-                <Icon.Check /> done
-              </>
+            {actions.onDone && ["take", "ask", "hand"].includes(card.kind) && (
+              <button
+                type="button"
+                className="slate-card__act slate-card__act--cell"
+                data-act="done"
+                onClick={() => actions.onDone!(card)}
+                aria-label="done"
+                title="done"
+              >
+                <Icon.Check aria-hidden="true" />
+              </button>
             )}
-          </button>
-        )}
-        {!mobile && actions.onEdit && (
-          <button
-            type="button"
-            className="slate-card__act"
-            data-act="edit"
-            onClick={() => actions.onEdit!(card)}
-            title="Rub out and rewrite — a new post that supersedes this one"
-          >
-            <Icon.Pen /> edit
-          </button>
-        )}
-        {!mobile && isOperator && actions.onPin && (
-          <button
-            type="button"
-            className="slate-card__act"
-            data-act="pin"
-            aria-pressed={card.pinned}
-            onClick={() => actions.onPin!(card, !card.pinned)}
-          >
-            <Icon.Pin /> {card.pinned ? "unpin" : "pin"}
-          </button>
-        )}
-        {actions.onAnswer && card.kind === "ask" && (
-          <button
-            type="button"
-            className={mobile ? "slate-card__act slate-card__act--cell" : "slate-card__act"}
-            data-act="answer"
-            onClick={() => actions.onAnswer!(card)}
-            {...(mobile ? { "aria-label": "answer", title: "answer" } : {})}
-          >
-            {mobile ? (
-              <Icon.Reply aria-hidden="true" />
-            ) : (
-              <>
-                <span aria-hidden="true">{glyphForKind("answer").glyph}</span> answer
-              </>
+            {actions.onAnswer && card.kind === "ask" && (
+              <button
+                type="button"
+                className="slate-card__act slate-card__act--cell"
+                data-act="answer"
+                onClick={() => actions.onAnswer!(card)}
+                aria-label="answer"
+                title="answer"
+              >
+                <Icon.Reply aria-hidden="true" />
+              </button>
             )}
-          </button>
+            {actions.onDrop && <PhoneMore card={card} onDrop={actions.onDrop} />}
+          </>
+        ) : (
+          <>
+            {/* DK-SESS-B: the kind's primary verb keeps its word; mark, edit,
+                pin and drop are icon buttons (name = aria-label, tooltip =
+                title), so the footer is one row at any column width. */}
+            {actions.onDone && ["take", "ask", "hand"].includes(card.kind) && (
+              <button
+                type="button"
+                className="slate-card__act slate-card__act--verb"
+                data-act="done"
+                onClick={() => actions.onDone!(card)}
+              >
+                <Icon.Check aria-hidden="true" />
+                <span className="slate-card__act-word">done</span>
+              </button>
+            )}
+            {actions.onAnswer && card.kind === "ask" && (
+              <button
+                type="button"
+                className="slate-card__act slate-card__act--verb"
+                data-act="answer"
+                onClick={() => actions.onAnswer!(card)}
+              >
+                <Icon.Reply aria-hidden="true" />
+                <span className="slate-card__act-word">answer</span>
+              </button>
+            )}
+            {actions.onTake && card.kind === "hand" && (
+              <button
+                type="button"
+                className="slate-card__act slate-card__act--verb"
+                data-act="take"
+                onClick={() => actions.onTake!(card)}
+                title="Accept the handoff — copies the subject and acknowledges the hand"
+              >
+                <span aria-hidden="true">{glyphForKind("take").glyph}</span>
+                <span className="slate-card__act-word">take</span>
+              </button>
+            )}
+            <span className="slate-card__acts-spacer" />
+            {actions.onMark && (
+              <button
+                type="button"
+                className="slate-card__act slate-card__act--icon"
+                data-act="mark"
+                onClick={() => actions.onMark!(card)}
+                title="Circle it — +1, once per session, never your own post"
+                aria-label="mark"
+              >
+                <Icon.Flag aria-hidden="true" />
+              </button>
+            )}
+            {actions.onEdit && (
+              <button
+                type="button"
+                className="slate-card__act slate-card__act--icon"
+                data-act="edit"
+                onClick={() => actions.onEdit!(card)}
+                title="Rub out and rewrite — a new post that supersedes this one"
+                aria-label="edit"
+              >
+                <Icon.Pen aria-hidden="true" />
+              </button>
+            )}
+            {isOperator && actions.onPin && (
+              <button
+                type="button"
+                className="slate-card__act slate-card__act--icon"
+                data-act="pin"
+                aria-pressed={card.pinned}
+                onClick={() => actions.onPin!(card, !card.pinned)}
+                title={card.pinned ? "unpin" : "pin"}
+                aria-label={card.pinned ? "unpin" : "pin"}
+              >
+                <Icon.Pin aria-hidden="true" />
+              </button>
+            )}
+            {actions.onDrop && (
+              <button
+                type="button"
+                className="slate-card__act slate-card__act--icon"
+                data-act="drop"
+                onClick={() => actions.onDrop!(card)}
+                title="Wipe it off the board (the record keeps who and why)"
+                aria-label="drop"
+              >
+                <Icon.Trash aria-hidden="true" />
+              </button>
+            )}
+          </>
         )}
-        {!mobile && actions.onTake && card.kind === "hand" && (
-          <button
-            type="button"
-            className="slate-card__act"
-            data-act="take"
-            onClick={() => actions.onTake!(card)}
-            title="Accept the handoff — copies the subject and acknowledges the hand"
-          >
-            <span aria-hidden="true">{glyphForKind("take").glyph}</span> take
-          </button>
-        )}
-        {mobile && actions.onDrop && <PhoneMore card={card} onDrop={actions.onDrop} />}
       </footer>
     </article>
   );

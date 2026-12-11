@@ -249,16 +249,47 @@ describe("SlateCard phone actions (PH2-SESB)", () => {
     expect(document.body.textContent).toContain("is live and holds this take");
   });
 
-  it("desktop is unchanged: direct drop, edit, pin and take, with glyph text", () => {
+  it("desktop (DK-SESS-B): primary verb keeps its word, mark/edit/pin/drop are icon-only buttons", () => {
     const a = acts();
-    mountWith(ask({ kind: "hand" }), false, a);
-    for (const act of ["mark", "drop", "edit", "pin", "take"]) {
-      expect(document.querySelector(`[data-act="${act}"]`)).not.toBeNull();
+    mountWith(ask(), false, a);
+    for (const act of ["done", "answer"]) {
+      const b = document.querySelector(`[data-act="${act}"]`)!;
+      expect(b.textContent).toBe(act);
     }
+    for (const [act, name] of [
+      ["mark", "mark"],
+      ["edit", "edit"],
+      ["pin", "pin"],
+      ["drop", "drop"],
+    ] as const) {
+      const b = screen.getByRole("button", { name });
+      expect(b.getAttribute("data-act")).toBe(act);
+      expect(b.textContent).toBe("");
+      expect(b.querySelector("svg")).not.toBeNull();
+      expect(b.getAttribute("title")).toBeTruthy();
+    }
+    const foot = document.querySelector(".slate-card__acts")!;
+    expect(foot.textContent).toBe("doneanswer");
+    expect(foot.textContent).not.toContain("\u2B55");
     expect(document.querySelector('[data-act="more"]')).toBeNull();
-    expect(document.querySelector('[data-act="mark"]')!.textContent).toMatch(/mark$/);
-    expect(document.querySelector(".slate-card__glyph")).not.toBeNull();
-    fireEvent.click(document.querySelector('[data-act="drop"]')!);
+    fireEvent.click(screen.getByRole("button", { name: "mark" }));
+    fireEvent.click(screen.getByRole("button", { name: "edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "drop" }));
+    expect(a.onMark).toHaveBeenCalledTimes(1);
+    expect(a.onEdit).toHaveBeenCalledTimes(1);
     expect(a.onDrop).toHaveBeenCalledTimes(1);
+  });
+
+  it("desktop pin flips its label and aria-pressed; take keeps its word on a hand", () => {
+    const a = acts();
+    mountWith(ask({ kind: "hand", pinned: true }), false, a);
+    const pin = screen.getByRole("button", { name: "unpin" });
+    expect(pin.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(pin);
+    expect(a.onPin).toHaveBeenCalledWith(expect.anything(), false);
+    expect(document.querySelector('[data-act="take"]')!.textContent).toContain("take");
+    cleanup();
+    mountWith(ask({ kind: "hand" }), false, a);
+    expect(screen.getByRole("button", { name: "pin" }).getAttribute("aria-pressed")).toBe("false");
   });
 });
