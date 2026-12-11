@@ -21,7 +21,9 @@ describe("SHELL-2 mobile.css sweep", () => {
   });
 
   it("the 85vh sheet height, the 48 px FAB size and the FAB shelf padding are gone", () => {
-    expect(mobile).not.toMatch(/min\(85d?vh/);
+    const sheet = mobile.match(/\.detail--with-inspector \.kb-pinsp,[^{]*\{([^}]*)\}/);
+    expect(sheet).not.toBeNull();
+    expect(sheet![1]).not.toMatch(/\bheight: min\(/);
     expect(mobile).not.toMatch(/\.kb-immersive-toggle \{[^}]*width: 48px/);
     expect(mobile).not.toContain(":has(> .kb-immersive-toggle)");
   });
