@@ -53,11 +53,23 @@ describe("NowBand phone (PH2-SESB)", () => {
     expect(document.querySelector("[data-kb-sheet]")).toBeNull();
   });
 
-  it("desktop markup keeps inline chips, swimlanes and text labels", () => {
+  it("desktop (DK-SESS-B): swimlanes and history are icon toggles, Post the one accent button", () => {
     band(false);
     expect(document.querySelector(".slate-now__bar .slate-now__topics")).not.toBeNull();
-    expect(document.querySelector('[data-act="swimlanes"]')).not.toBeNull();
-    expect(document.querySelector('[data-act="history"]')!.textContent).toContain("history");
+    const sw = screen.getByRole("button", { name: "swimlanes" });
+    expect(sw.getAttribute("data-act")).toBe("swimlanes");
+    expect(sw.getAttribute("aria-pressed")).toBe("false");
+    expect(sw.textContent).toBe("");
+    expect(sw.querySelector("svg")).not.toBeNull();
+    const hist = screen.getByRole("button", { name: "history" });
+    expect(hist.getAttribute("data-act")).toBe("history");
+    expect(hist.textContent).toBe("");
+    const primary = document.querySelectorAll(".slate-now__act--primary");
+    expect(primary.length).toBe(1);
+    expect(primary[0].getAttribute("data-act")).toBe("compose");
+    expect(primary[0].textContent).toContain("post");
+    expect(screen.getByRole("status", { name: "Now and warnings" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Filter by topic" })).toBeTruthy();
     expect(document.querySelector("[data-kb-sheet]")).toBeNull();
     expect(document.querySelector(".slate-now__title")!.textContent).toContain(glyphForKind("now").glyph);
   });

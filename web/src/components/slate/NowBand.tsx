@@ -62,7 +62,6 @@ export default function NowBand({
   mobile = false,
 }: Props) {
   const now = glyphForKind("now");
-  const warn = glyphForKind("warn");
   const [topicsOpen, setTopicsOpen] = useState(false);
   const [detent, setDetent] = useState<Detent>("peek");
 
@@ -155,22 +154,26 @@ export default function NowBand({
         {onToggleSwimlanes && (
           <button
             type="button"
-            className="slate-now__act"
+            className={`slate-now__act slate-now__act--icon${swimlanes ? " is-on" : ""}`}
             aria-pressed={swimlanes}
+            aria-label="swimlanes"
+            title="swimlanes"
             data-act="swimlanes"
             onClick={onToggleSwimlanes}
           >
-            <Icon.Table /> swimlanes
+            <Icon.Table aria-hidden="true" />
           </button>
         )}
         {onOpenHistory && (
           <button
             type="button"
-            className="slate-now__act"
+            className="slate-now__act slate-now__act--icon"
             data-act="history"
+            aria-label="history"
+            title="history"
             onClick={onOpenHistory}
           >
-            <Icon.History /> history
+            <Icon.History aria-hidden="true" />
           </button>
         )}
         {onCompose && (
@@ -180,7 +183,7 @@ export default function NowBand({
             data-act="compose"
             onClick={onCompose}
           >
-            <Icon.Plus /> post
+            <Icon.Plus aria-hidden="true" /> post
           </button>
         )}
       </div>
@@ -230,7 +233,7 @@ export default function NowBand({
               style={{ opacity: opacityForAge(w.age_secs) }}
             >
               <span className="slate-now__kind">
-                {!mobile && <span aria-hidden="true">{warn.glyph}</span>}
+                {!mobile && <Icon.Warn aria-hidden="true" />}
                 {!mobile && " "}WARN
               </span>
               <span className="slate-now__lane">{w.topic ?? GENERAL_LANE}</span>
