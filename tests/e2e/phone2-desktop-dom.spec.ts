@@ -20,7 +20,7 @@ import { ARTIFACT } from "./fixtures/phone2-fixtures";
 // Also dropped: the reading-progress bar, read-by line and folder reading chip of the inspector (they follow what
 // earlier specs opened), the token `is-stop`, the contents of `.history__list`, `.activity-calendar__cells` and `.cfg__form` (data lists in the
 // history and config views, whose rows and order follow the corpus and config earlier specs left), the whole `.live__tail` of Settings > Live (kept as an empty element: it shows a hint until the first SSE frame of any daemon event lands and a table after it, so hint-vs-table follows timing, not structure; the chrome and the tail element itself stay hashed). And, because they follow scroll or reading state, not the page's structure: the class tokens
-// `is-on` and `kb-toc-spy__item--skim`. Browser storage is cleared before every load, and the read waits
+// `is-on` and `kb-toc-spy__item--skim`/`--read` (whether an earlier load of the route already recorded reading progress is what moved `reader-versions` by 23 bytes between two loads). Browser storage is cleared before every load, and the read waits
 // until two reads 400 ms apart agree. Every run prints the normalised markup as `PHUI2-DOM-NORM-LINE`
 // lines, so two runs can be diffed from their logs to see WHY a hash moved.
 // Each route loads twice in one test and the two hashes must agree before the compare, which catches a
@@ -55,7 +55,20 @@ test.beforeEach(async ({ page }) => {
 
 const DIR = join(__dirname, "__snapshots__", "phone2-desktop-dom");
 
-type Route = { slug: string; path: string; ready: string; act?: (page: Page) => Promise<void> };
+type Route = { slug: string; path: string; ready: string; act?: (page: Page) => Promise<void>; settle?: (page: Page) => Promise<void> };
+
+// DOMFLAKE2: the Versions panel reaches its terminal state in steps (timeline fetch, then the effect that
+// picks `from`, then the diff fetch). Wait for each by the element it produces, never a sleep.
+async function settleVersions(page: Page): Promise<void> {
+  const panel = page.locator(".versions-panel");
+  await expect(panel.locator(".vp__timeline li")).not.toHaveCount(0, { timeout: 15_000 });
+  await expect(panel.locator(".vp__timeline .vp__hint", { hasText: /^loading/ })).toHaveCount(0, { timeout: 15_000 });
+  // A selectable (non-working) version means the panel picks `from` and fetches a diff.
+  if ((await panel.locator(".vp__verbtn:not([disabled])").count()) > 0) {
+    await expect(panel.locator(".vp__diffhead")).toBeVisible({ timeout: 15_000 });
+  }
+  await expect(panel.locator(".vp__diff .vp__hint", { hasText: /^diffing/ })).toHaveCount(0, { timeout: 15_000 });
+}
 
 const SETTINGS_TABS = ["overview", "live", "slo", "errors", "quarantine", "excluded", "shares", "config", "users", "admin", "pipeline", "traffic", "preferences", "census"];
 
@@ -83,6 +96,7 @@ const ROUTES: Route[] = [
       await p.locator('[data-kb-act="dock-versions"]').click();
       await p.locator(".versions-panel").waitFor({ state: "visible" });
     },
+    settle: settleVersions,
   },
   { slug: "sessions", path: "/sessions", ready: '[data-testid="sessions-view"]' },
   { slug: "slates", path: "/slates", ready: ".slates-view" },
@@ -124,7 +138,7 @@ async function normalised(page: Page): Promise<string> {
     const OPAQUE = new Set(["svg", "canvas", "iframe", "math"]);
     const KEEP_VALUE = new Set(["class", "role", "id", "data-testid", "data-kb-act"]);
     const clean = (name: string, v: string): string =>
-      name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.split(/\s+/).filter((t) => t && t !== "is-on" && t !== "is-stop" && !/^kb-toc-spy__item--(skim|unseen|seen)$/.test(t)).join(" ") : v;
+      name === "id" ? v.replace(/:r[0-9a-z]+:|_r_[0-9a-z]+_/gi, ":r:") : name === "class" ? v.split(/\s+/).filter((t) => t && t !== "is-on" && t !== "is-stop" && !/^kb-toc-spy__item--(skim|unseen|seen|read)$/.test(t)).join(" ") : v;
     // The Live tab's event rows follow whatever the daemon logged lately: leave them out.
     // Data lists whose rows and order follow what earlier specs left behind: kept as an empty element.
     // `.live__tail` swaps an empty hint for a table shell on the first SSE frame, so it is volatile too.
@@ -156,6 +170,7 @@ async function load(page: Page, r: Route): Promise<string> {
   await page.goto(`${BASE}${r.path}`);
   await page.locator(r.ready).first().waitFor({ state: "visible", timeout: 20_000 });
   if (r.act) await r.act(page);
+  if (r.settle) await r.settle(page);
   await page.waitForTimeout(1200);
   // Settle: late async decorations (gutters, highlight spans, counts) must not leak into the hash, so
   // wait until two reads 400 ms apart agree (bounded; a render that never settles fails the two-load check).
@@ -219,4 +234,18 @@ test("dom settings-live is stable when an SSE frame lands mid-load", async ({ pa
     await request.post(`${BASE}/api/kb/canon/sources/${src}/resume`);
   }
   await expect.poll(() => normalised(page), { message: "the desktop DOM changed after a frame landed" }).toBe(before);
+});
+
+// DOMFLAKE2: a diff that lands late (here held for 3 s, well past the 1200 ms + two-equal-reads window)
+// must not change what a load reports: load() waits for the panel's terminal state.
+test("dom reader-versions is stable when the diff lands late", async ({ page }) => {
+  const route = ROUTES.find((r) => r.slug === "reader-versions")!;
+  const settled = await load(page, route);
+  await page.route("**/api/kb/*/artifacts/*/diff*", async (rt) => {
+    await new Promise((res) => setTimeout(res, 3000));
+    await rt.continue().catch(() => undefined);
+  });
+  const late = await load(page, route);
+  await page.unroute("**/api/kb/*/artifacts/*/diff*");
+  expect(late, "a late diff changed the normalised Versions panel").toBe(settled);
 });
