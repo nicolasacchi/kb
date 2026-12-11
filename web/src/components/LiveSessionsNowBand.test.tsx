@@ -567,12 +567,74 @@ describe("LiveSessionsNowBand - phone lanes", () => {
   });
 });
 
-describe("LiveSessionsNowBand - desktop lanes are unchanged", () => {
-  it("renders a plain heading, no toggle, no body wrapper", () => {
+describe("LiveSessionsNowBand - desktop lanes keep a plain heading", () => {
+  it("renders a plain heading (mark, name, count), no toggle, no body wrapper", () => {
     render(<LiveSessionsNowBand rows={[row({ session_id: "p", state: "working" })]} now={NOW_MS} />);
     const h = screen.getByTestId("now-lane-progress").querySelector("h3")!;
-    expect(h.outerHTML).toBe('<h3 class="kb-now__lane-head">In progress<span class="kb-now__lane-count">1</span></h3>');
+    // DK-SESS-A deliberately gave the desktop head a mark and a named label span; it is still a bare h3.
+    expect(h.className).toBe("kb-now__lane-title");
+    expect(h.querySelector('[role="img"][data-state="working"]')).not.toBeNull();
+    expect(h.querySelector(".kb-now__lane-label")!.textContent).toBe("In progress");
+    expect(h.querySelector(".kb-now__lane-count")!.textContent).toBe("1");
+    expect(h.textContent).toBe("In progress1");
     expect(document.querySelector(".kb-now__lane-toggle")).toBeNull();
     expect(document.querySelector(".kb-now__lane-body")).toBeNull();
+  });
+});
+
+// DK-SESS-A - the desktop lane head: a mark (a shape, never colour alone), the name, the count, and the caption
+// behind an info button that describes itself by it. The caption words stay in the DOM.
+describe("LiveSessionsNowBand - desktop lane heads", () => {
+  it("each lane head carries a StateMark or an AttentionMark", () => {
+    render(
+      <LiveSessionsNowBand
+        rows={[
+          row({ session_id: "a", state: "working" }),
+          row({ session_id: "b", state: "waiting", holder: "human" }),
+          row({ session_id: "c", state: "finished" }),
+        ]}
+        now={NOW_MS}
+      />,
+    );
+    const progress = screen.getByTestId("now-lane-progress").querySelector(".kb-now__lane-head")!;
+    expect(progress.querySelector('.kb-statemark[data-state="working"]')).not.toBeNull();
+    const waiting = screen.getByTestId("now-lane-waiting").querySelector(".kb-now__lane-head")!;
+    expect(waiting.querySelector(".kb-statemark--idle")).not.toBeNull();
+    const finished = screen.getByTestId("now-lane-finished").querySelector(".kb-now__lane-head")!;
+    expect(finished.querySelector(".kb-attmark")).not.toBeNull();
+  });
+
+  it("keeps the caption in the DOM behind an info button that points at it", () => {
+    render(<LiveSessionsNowBand rows={[row({ session_id: "b", state: "waiting", holder: "human" })]} now={NOW_MS} />);
+    const caption = screen.getByTestId("now-lane-waiting-caption");
+    expect(caption.textContent).toBe("Across all projects, not just this list");
+    const info = screen.getByTestId("now-lane-waiting").querySelector(".kb-now__lane-head .kb-info__btn") as HTMLElement;
+    expect(info).not.toBeNull();
+    expect(info.getAttribute("aria-label")).toBe("About Waiting on you");
+    expect(info.getAttribute("aria-describedby")).toBe(caption.id);
+    expect(caption.id).not.toBe("");
+    expect(caption.getAttribute("role")).toBe("tooltip");
+  });
+
+  it("captions the finished cap through the same info button", () => {
+    const rows = Array.from({ length: 8 }, (_, i) =>
+      row({ session_id: `f${i}`, state: "finished", since_unix: NOW_SECS - i }),
+    );
+    render(<LiveSessionsNowBand rows={rows} now={NOW_MS} />);
+    expect(screen.getByTestId("now-lane-finished-caption").textContent).toContain("showing 5 most recent of 8");
+    expect(screen.getByTestId("now-lane-finished").querySelector(".kb-info__btn")).not.toBeNull();
+  });
+
+  it("keeps the caption out of the heading's accessible name and dismisses it on Esc", () => {
+    render(<LiveSessionsNowBand rows={[row({ session_id: "b", state: "waiting", holder: "human" })]} now={NOW_MS} />);
+    const h3 = screen.getByTestId("now-lane-waiting").querySelector("h3")!;
+    expect(h3.textContent).not.toContain("Across all projects");
+    expect(h3.querySelector(".kb-info")).toBeNull();
+    const info = screen.getByTestId("now-lane-waiting").querySelector(".kb-info") as HTMLElement;
+    expect(info.getAttribute("data-dismissed")).toBeNull();
+    fireEvent.keyDown(info.querySelector("button")!, { key: "Escape" });
+    expect(info.getAttribute("data-dismissed")).toBe("true");
+    fireEvent.mouseLeave(info);
+    expect(info.getAttribute("data-dismissed")).toBeNull();
   });
 });

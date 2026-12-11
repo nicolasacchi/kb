@@ -4,6 +4,8 @@ import { fetchDoc, type ProposalItem } from "../api/client";
 import { relativeAge } from "../lib/time";
 import { useConfirm } from "./ConfirmProvider";
 import { toast } from "../lib/toast";
+import { useIsMobile } from "../hooks/useIsMobile";
+import { Icon } from "@kb/ui/icons";
 
 // W2.15b — one row in the /inbox "Proposals" section: a queued memory
 // CANDIDATE (agent-authored, `kb propose`). Approve/reject are the only
@@ -31,6 +33,8 @@ export default function ProposalRow({
   onReject,
 }: { item: ProposalItem } & ProposalRowActions) {
   const confirm = useConfirm();
+  // PH2-TRIAGE-B — phone: 44 px Check / X plus the word (desktop markup unchanged).
+  const isMobile = useIsMobile();
 
   // MI-W3.2a — a proposal that carries `supersedes` would retire an
   // EXISTING memory on approve; a reviewer clicking Approve blind to that
@@ -129,7 +133,8 @@ export default function ProposalRow({
           data-kb-act="proposal-approve"
           onClick={() => void approve()}
         >
-          Approve
+          {isMobile && <Icon.Check />}
+          {isMobile ? <span>Approve</span> : "Approve"}
         </button>
         <button
           type="button"
@@ -137,7 +142,8 @@ export default function ProposalRow({
           data-kb-act="proposal-reject"
           onClick={() => void reject()}
         >
-          Reject
+          {isMobile && <Icon.X />}
+          {isMobile ? <span>Reject</span> : "Reject"}
         </button>
       </div>
     </li>

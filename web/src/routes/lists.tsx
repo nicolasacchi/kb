@@ -8,6 +8,9 @@ import ListCard from "../components/lists/ListCard";
 import EmptyState from "../components/EmptyState";
 import Loading from "../components/Loading";
 import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { StateCard } from "@kb/ui/StateCard";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 // RL-track (v0.18) — /lists index: every reading list across the fleet's
 // kbs, pinned first, archived collapsed. Lives entirely on the ["lists"]
@@ -15,8 +18,11 @@ import { Icon } from "@kb/ui/icons";
 
 function NewListForm({
   onCreate,
+  autoFocus = false,
 }: {
   onCreate: (kb: string, title: string) => Promise<void>;
+  /** Phone: the row opens from the header Plus, so the field takes the caret. Absent on desktop (markup unchanged). */
+  autoFocus?: boolean;
 }) {
   const [title, setTitle] = useState("");
   const [kb, setKb] = useState<string>("");
@@ -58,6 +64,7 @@ function NewListForm({
           if (e.key === "Enter") void submit();
         }}
         aria-label="new list title"
+        {...(autoFocus ? { autoFocus: true } : {})}
       />
       {kbs.length > 1 && (
         <select
@@ -119,6 +126,8 @@ export default function ListsRoute() {
   const { pinned, active, archived, loading, error, create, setPinned, setArchived } =
     useLists();
   useDocumentTitle("Reading lists");
+  const isMobile = useIsMobile();
+  const [newOpen, setNewOpen] = useState(false);
 
   const onPin = (l: ListSummary, v: boolean) => void setPinned(l, v);
   const onArchive = (l: ListSummary, v: boolean) => void setArchived(l, v);
@@ -128,26 +137,56 @@ export default function ListsRoute() {
       <ListsTabs />
       <header className="kb-lists__head">
         <h1 className="kb-lists__title">Reading lists</h1>
+        {isMobile ? (
+          <IconBtn
+            label={newOpen ? "close new list" : "New reading list"}
+            icon={newOpen ? <Icon.X aria-hidden="true" /> : <Icon.Plus aria-hidden="true" />}
+            testId="lists-new-toggle"
+            className="kb-triage-ibtn"
+            aria-expanded={newOpen}
+            onClick={() => setNewOpen((v) => !v)}
+          />
+        ) : (
+          <NewListForm
+            onCreate={async (kb, title) => {
+              await create(kb, title);
+            }}
+          />
+        )}
+      </header>
+      {isMobile && newOpen && (
         <NewListForm
+          autoFocus
           onCreate={async (kb, title) => {
             await create(kb, title);
+            setNewOpen(false);
           }}
         />
-      </header>
+      )}
       {error && (
         <div className="kb-lists__error" role="alert">
           {error}
         </div>
       )}
-      {loading && <Loading icon={<Icon.Tasks />} />}
-      {!loading && pinned.length + active.length + archived.length === 0 && (
-        <EmptyState
-          icon={<Icon.Tasks />}
-          title="no reading lists yet"
-          hint="Build an ordered, section-aware reading queue with derived read-state — create one above, or from the CLI."
-          cli={'kb list create "Title"'}
-        />
-      )}
+      {loading &&
+        (isMobile ? <StateCard kind="loading" title="loading…" /> : <Loading icon={<Icon.Tasks />} />)}
+      {!loading &&
+        pinned.length + active.length + archived.length === 0 &&
+        (isMobile ? (
+          <StateCard
+            kind="empty"
+            title="no reading lists yet"
+            reason="Build an ordered, section-aware reading queue with derived read-state. Create one with the plus above, or from the CLI."
+            cli={'kb list create "Title"'}
+          />
+        ) : (
+          <EmptyState
+            icon={<Icon.Tasks />}
+            title="no reading lists yet"
+            hint="Build an ordered, section-aware reading queue with derived read-state — create one above, or from the CLI."
+            cli={'kb list create "Title"'}
+          />
+        ))}
       <Section title="Pinned" lists={pinned} onPin={onPin} onArchive={onArchive} />
       <Section
         title={pinned.length > 0 ? "Lists" : ""}

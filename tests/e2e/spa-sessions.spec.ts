@@ -1422,3 +1422,79 @@ test.describe("MI-W4.2c — 'Memories recalled' (the pull side of 'Memories prod
   });
 });
 
+
+// DK-SESS-A - the desktop list chrome and rail, at 1280x720.
+test.describe("DK-SESS-A - desktop /sessions chrome", () => {
+  test("one head row, one view bar, one meta line; the cursor row has the accent bar; the rail clamps", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const base = `http://127.0.0.1:${PORT}`;
+    const sid = "spec-dksessa-list-0001";
+    const seed = await page.request.post(`${base}/api/kb/mem/artifacts`, {
+      data: {
+        title: `Session transcript 20260524T100100Z`,
+        body_html: seedTranscriptBody(),
+        category: "memory-session",
+        session_id: sid,
+      },
+    });
+    expect(seed.ok()).toBeTruthy();
+    await page.goto(`${base}/sessions`);
+    const row = page.locator(`[data-session-id="${sid}"]`);
+    await expect(row).toBeVisible({ timeout: 15_000 });
+
+    // One head row: the title, the pill and the Worklog tabs share a line.
+    const head = page.locator(".kb-ses__head");
+    const h1 = await head.locator("h1").boundingBox();
+    const pill = await page.locator('[data-testid="sessions-project-pill"]').boundingBox();
+    const tabs = await head.locator("nav.kb-sectiontabs").boundingBox();
+    expect(h1 && pill && tabs).toBeTruthy();
+    expect(Math.abs((pill!.y + pill!.height / 2) - (h1!.y + h1!.height / 2))).toBeLessThan(h1!.height);
+    expect(Math.abs((tabs!.y + tabs!.height / 2) - (h1!.y + h1!.height / 2))).toBeLessThan(h1!.height);
+
+    // One bar, one meta line, in that order, the meta line holding the count.
+    await expect(page.locator("[data-kb-viewbar]")).toHaveCount(1);
+    await expect(page.locator(".kb-ses__metaline")).toHaveCount(1);
+    await expect(page.locator('[data-testid="sessions-meta-line"] [data-testid="sessions-count"]')).toContainText("session");
+    const bar = await page.locator(".kb-ses__viewbar").boundingBox();
+    const meta = await page.locator(".kb-ses__metaline").boundingBox();
+    expect(meta!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height - 1);
+
+    // Selecting the row marks it with a 2px accent bar and opens the rail at its clamped width.
+    await row.locator(".kb-ses__row-btn").click();
+    await expect(row).toHaveClass(/is-selected/);
+    await expect(row).toHaveCSS("box-shadow", /inset/);
+    const rail = await page.locator(".kb-ses__rail").boundingBox();
+    expect(rail!.width).toBeGreaterThanOrEqual(319);
+    expect(rail!.width).toBeLessThanOrEqual(441);
+
+    // Follow reveal, against the real stylesheet. A live-presence row cannot be seeded here, so the same link the
+    // live row renders is appended to a row, and the cascade is what is under test: hidden at rest, revealed by
+    // keyboard focus (Tab, no mouse) and on the cursor row, and never removed from the tab order.
+    await page.mouse.move(0, 0);
+    await page.evaluate((id) => {
+      const r = document.querySelector(`[data-session-id="${id}"]`)!;
+      const a = document.createElement("a");
+      a.className = "kb-ses__row-presence-link kb-ses__row-follow";
+      a.setAttribute("href", "#follow");
+      a.setAttribute("aria-label", "follow live session");
+      r.appendChild(a);
+      (document.activeElement as HTMLElement | null)?.blur();
+    }, sid);
+    const follow = row.locator(".kb-ses__row-follow");
+    // The row is the cursor row (clicked above), so it is revealed by .is-selected; drop that to test focus alone.
+    await page.evaluate((id) => document.querySelector(`[data-session-id="${id}"]`)!.classList.remove("is-selected"), sid);
+    await expect(follow).toHaveCSS("opacity", "0");
+    await row.locator(".kb-ses__row-btn").focus();
+    await expect(follow).toHaveCSS("opacity", "1");
+    await page.keyboard.press("Tab");
+    await expect(follow).toBeFocused();
+    await expect(follow).toHaveCSS("opacity", "1");
+    await page.evaluate((id) => {
+      (document.activeElement as HTMLElement).blur();
+      document.querySelector(`[data-session-id="${id}"]`)!.classList.add("is-selected");
+    }, sid);
+    await expect(follow).toHaveCSS("opacity", "1");
+  });
+});

@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { openTermMore } from "./fixtures/term-more";
 
 // VIS2 -- the second visual pass on the web terminal. The BSNAP goldens pin the
 // pixels; these geometry and DOM assertions pin each defect those goldens
@@ -178,21 +179,23 @@ test.describe("VIS2 header (desktop 1280x720, rail open)", () => {
       )
       .toEqual([]);
     await expect(page.locator('.kb-term__schip[data-chip="context"]')).toHaveText("ctx 42%");
-    await page.locator(`${id("kb-term-more")} > summary`).click();
-    const body = page.locator(".kb-term__more-body");
-    for (const t of ["kb-term-fit", "kb-term-find-toggle", "kb-term-fullscreen"]) {
+    // DK-TERM-A: the menu always has these verbs as rows (the bar's copy folds away under width pressure).
+    await openTermMore(page);
+    const body = page.locator(".kb-menu__surface");
+    for (const t of ["kb-term-more-fit", "kb-term-more-find", "kb-term-more-fullscreen"]) {
       await expect(body.locator(id(t))).toBeVisible();
-      await expect(page.locator(id(t))).toHaveCount(1);
     }
-    await body.locator(id("kb-term-fullscreen")).click();
+    await body.locator(id("kb-term-more-fullscreen")).click();
     await expect(page.locator("[data-kb-term-fullscreen]")).toHaveCount(1);
   });
 
   // V7: one "live" word in the header, and a real caption still shows.
-  test("V7 the bar says live once; a reconnect caption still shows", async ({ page }) => {
+  test("V7 the bar never repeats live as a word; a reconnect caption still shows", async ({ page }) => {
     const stats = await openShell(page, "desktop");
+    // DK-TERM-A: the state is a mark with a name, not a word: a live terminal says "live" nowhere in text.
     const live = await page.locator(id("kb-term-bar")).innerText();
-    expect(live.match(/\blive\b/gi) ?? [], `bar text ${JSON.stringify(live)}`).toHaveLength(1);
+    expect(live.match(/\blive\b/gi) ?? [], `bar text ${JSON.stringify(live)}`).toHaveLength(0);
+    await expect(page.locator(`${id("kb-term-state")} [role="img"]`)).toBeVisible();
     await expect(page.locator(id("kb-term-caption"))).toHaveCount(0);
     stats.refuse(503);
     stats.dropNow();

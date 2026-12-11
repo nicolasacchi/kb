@@ -16,7 +16,7 @@
   color: var(--ink-mute);
   padding: 5px 10px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 .kbc-search-mini:hover {
   color: var(--ink);
@@ -24,7 +24,7 @@
 }
 .kbc-search-mini kbd {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   padding: 1px 5px;
   border: 1px solid var(--rule);
   border-radius: 3px;
@@ -70,7 +70,7 @@
   border: none;
   outline: none;
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: var(--fs-input);
   background: transparent;
   color: var(--ink);
   padding: 6px 0;
@@ -79,7 +79,7 @@
   color: var(--ink-dim);
 }
 .kbc-omnibox__status {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--ink-dim);
   white-space: nowrap;
 }
@@ -92,7 +92,7 @@
 .kbc-omnibox__error {
   padding: 14px;
   color: var(--ink-mute);
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 .kbc-omnibox__error {
   color: var(--red);
@@ -103,12 +103,12 @@
   padding: 6px 14px;
   border-top: 1px solid var(--rule);
   background: var(--bg-panel-2);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--ink-dim);
 }
 .kbc-omnibox__keys kbd {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   padding: 1px 5px;
   margin: 0 2px;
   border: 1px solid var(--rule);

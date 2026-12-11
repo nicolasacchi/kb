@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import {
   forwardRef,
   type CSSProperties,
@@ -42,6 +43,8 @@ import { rowPresence } from "../lib/presenceRow";
 import { usePresenceView } from "../hooks/usePresence";
 import { markOpened, setCurrentFile } from "../lib/presenceStore";
 import { PresenceGlyph } from "./PresenceGlyph";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 export interface FileTreeHandle {
   /// `/` — jump focus into the quick-filter input.
@@ -131,6 +134,13 @@ export interface FileTreeProps {
 }
 
 const ROW_HEIGHT = 24;
+/// PH2-CREAD-B: a phone row is a real 44 px touch target. The virtualizer stride (`estimateSize`) and the
+/// painted height are the same number, so rows never overlap (they were 24 px apart and 40 px tall).
+const ROW_HEIGHT_PHONE = 44;
+
+export function treeRowHeight(isMobile: boolean): number {
+  return isMobile ? ROW_HEIGHT_PHONE : ROW_HEIGHT;
+}
 
 /// Rows one request asks for. Well under the daemon's own
 /// `MAX_TREE_ROWS`; the daemon reports `truncated` either way and this
@@ -268,6 +278,9 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
   const hotspotsMap = useHotspotsMap(repo, attentionOn);
   // OL PRES3 - rows the live mirror named, attributed by kb's presence relay.
   const presence = usePresenceView(repo);
+  const isMobile = useIsMobile();
+  const rowH = treeRowHeight(isMobile);
+  const [optionsOpen, setOptionsOpen] = useState(false);
 
   // Opening a file clears its presence mark (the seen-set): only a touch
   // AFTER this instant lights the row again.
@@ -373,9 +386,13 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollParentRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowH,
     overscan: 12,
   });
+  // The stride follows the viewport class (a rotation / resize across 860 px): drop cached sizes.
+  useEffect(() => {
+    virtualizer.measure();
+  }, [rowH, virtualizer]);
 
   const virtualItems = virtualizer.getVirtualItems();
   useEffect(() => {
@@ -505,6 +522,101 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
     decorate: lanes.lanes,
   });
 
+  const filterInput = (
+    <input
+      ref={filterInputRef}
+      className="kbc-tree__filter"
+      type="text"
+      placeholder={mode === "filter" ? "Filter files…" : "Highlight files…"}
+      aria-label="Filter files"
+      value={box}
+      onChange={(e) => setBox(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setBox("");
+          (e.target as HTMLInputElement).blur();
+          return;
+        }
+        if (e.key === "f" && e.ctrlKey && e.altKey) {
+          e.preventDefault();
+          setMode((m) => (m === "filter" ? "highlight" : "filter"));
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const row = rows[focusedIndex] ?? rows[0];
+          if (row) activate(row, e.shiftKey ? "pane2" : undefined);
+          return;
+        }
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setFocusedIndex((i) => Math.max(0, Math.min(i + 1, rows.length - 1)));
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setFocusedIndex((i) => Math.max(0, i - 1));
+        }
+      }}
+    />
+  );
+
+  const optionsRows: MoreRow[] = [
+    { kind: "heading", label: "View" },
+    ...(response?.views_available ?? ["physical"]).map(
+      (v): MoreRow => ({
+        label: v,
+        pressed: v === view,
+        keepOpen: true,
+        attrs: { "data-kbc-tree-view-btn": v },
+        onSelect: () => {
+          setView(v);
+          setFocusedIndex(0);
+        },
+      }),
+    ),
+    { kind: "heading", label: "Overlays" },
+    {
+      kind: "switch",
+      label: "Attention overlay",
+      caption: "Tint files by hotspot attention score",
+      checked: attentionOn,
+      attrs: { "data-kbc-attention-toggle": "" },
+      onToggle: (on) => {
+        setAttentionOn(on);
+        saveAttentionOverlay(on);
+      },
+    },
+    {
+      label: "Presence",
+      caption: presence.caption ? `unavailable: ${presence.caption}` : "Mark files agents just changed",
+      pressed: presence.pref,
+      keepOpen: true,
+      attrs: {
+        "data-kbc-presence-toggle": "",
+        ...(presence.caption ? { "data-kbc-presence-caption": presence.caption } : {}),
+      },
+      onSelect: () => savePresenceOverlay(!presence.pref),
+    },
+    { kind: "heading", label: "Filter" },
+    {
+      // Labels stay fixed: MoreSheet keys rows by label, and a changed key would remount the focused button.
+      label: "Filter mode",
+      caption: `${mode} - highlight keeps every row, filter prunes non-matches`,
+      keepOpen: true,
+      attrs: { "data-kbc-tree-mode-btn": "" },
+      onSelect: () => setMode((m) => (m === "filter" ? "highlight" : "filter")),
+    },
+    {
+      label: "Decorations",
+      caption: `${lanes.id} - ${lanes.title}`,
+      keepOpen: true,
+      attrs: { "data-kbc-tree-lanes": lanes.id },
+      onSelect: () => setLanePreset((p) => (p + 1) % LANE_PRESETS.length),
+    },
+  ];
+
   return (
     <div
       className={"kbc-tree" + (presence.reduced ? " kbc-tree--reduced-motion" : "")}
@@ -514,6 +626,21 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
       data-kbc-attention-overlay={attentionOn ? "on" : "off"}
       data-kbc-presence-overlay={presence.pref ? "on" : "off"}
     >
+      {isMobile ? (
+        <div className="kbc-tree__head">
+          {filterInput}
+          <button
+            type="button"
+            className="kbc-tree__options"
+            aria-label="Tree options"
+            aria-haspopup="dialog"
+            data-kbc-tree-options
+            onClick={() => setOptionsOpen(true)}
+          >
+            <Icon.More aria-hidden />
+          </button>
+        </div>
+      ) : (
       <div className="kbc-tree__head">
         <div className="kbc-tree__views" role="group" aria-label="Tree projection">
           {(response?.views_available ?? ["physical"]).map((v) => (
@@ -562,44 +689,11 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
           <span>presence</span>
         </button>
       </div>
-      <input
-        ref={filterInputRef}
-        className="kbc-tree__filter"
-        type="text"
-        placeholder={mode === "filter" ? "Filter files…" : "Highlight files…"}
-        aria-label="Filter files"
-        value={box}
-        onChange={(e) => setBox(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            setBox("");
-            (e.target as HTMLInputElement).blur();
-            return;
-          }
-          if (e.key === "f" && e.ctrlKey && e.altKey) {
-            e.preventDefault();
-            setMode((m) => (m === "filter" ? "highlight" : "filter"));
-            return;
-          }
-          if (e.key === "Enter") {
-            e.preventDefault();
-            const row = rows[focusedIndex] ?? rows[0];
-            if (row) activate(row, e.shiftKey ? "pane2" : undefined);
-            return;
-          }
-          if (e.key === "ArrowDown") {
-            e.preventDefault();
-            setFocusedIndex((i) => Math.max(0, Math.min(i + 1, rows.length - 1)));
-            return;
-          }
-          if (e.key === "ArrowUp") {
-            e.preventDefault();
-            setFocusedIndex((i) => Math.max(0, i - 1));
-          }
-        }}
-      />
+      )}
+      {isMobile ? null : filterInput}
       <div className="kbc-tree__filter-meta">
+        {isMobile ? null : (
+        <>
         <button
           type="button"
           className="kbc-tree__mode"
@@ -619,6 +713,8 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
         >
           {lanes.id}
         </button>
+        </>
+        )}
         {response?.counts.matched !== undefined && response?.counts.matched !== null ? (
           <span className="kbc-tree__count">{response.counts.matched} matched</span>
         ) : null}
@@ -690,7 +786,7 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
             <div
               key={r.id}
               className="kbc-tree__sticky-row"
-              style={{ paddingLeft: `${8 + r.depth * 14}px`, height: ROW_HEIGHT }}
+              style={{ paddingLeft: `${8 + r.depth * 14}px`, height: rowH }}
             >
               <span className="kbc-tree__twisty" aria-hidden>
                 <Icon.Chevron className="kbc-twisty is-open" />
@@ -743,7 +839,7 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
                   top: 0,
                   left: 0,
                   width: "100%",
-                  height: ROW_HEIGHT,
+                  height: rowH,
                   transform: `translateY(${vi.start}px)`,
                   paddingLeft: `${8 + row.depth * 14}px`,
                   ...(tint ?? {}),
@@ -868,6 +964,15 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
         <summary>CLI</summary>
         <code>{cliLine}</code>
       </details>
+      {isMobile && optionsOpen
+        ? // Portalled out of the drawer: a transformed ancestor would make the sheet's fixed box relative to it.
+          createPortal(
+            <div data-kbc-tree-options-sheet>
+              <MoreSheet open onClose={() => setOptionsOpen(false)} title="Tree options" rows={optionsRows} />
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 });

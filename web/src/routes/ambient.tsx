@@ -296,7 +296,7 @@ export default function AmbientRoute() {
 
       {fleet && (
         <p className="kb-ambient__status" data-testid="ambient-fleet">
-          while you were away: {fleet.since_unix} → {fleet.to_unix}
+          while you were away: {formatSinceRange(fleet.since_unix, fleet.to_unix)}
           {unavailable ? ` · unavailable: ${unavailable}` : ""}
         </p>
       )}
@@ -561,6 +561,25 @@ function CommentList({
       {truncated ? <p className="kb-ambient__sub">More than shown.</p> : null}
     </>
   );
+}
+
+/// PH2-TRIAGE-B — the "while you were away" range as local dates, never raw
+/// unix seconds. Same local day: the date once, then the end time. Equal
+/// endpoints: one stamp. A zero/invalid endpoint reads as open-ended.
+export function formatSinceRange(sinceUnix: number, toUnix: number, locale?: string): string {
+  const ok = (n: number) => Number.isFinite(n) && n > 0;
+  const full = (n: number) =>
+    new Date(n * 1000).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+  const time = (n: number) => new Date(n * 1000).toLocaleTimeString(locale, { timeStyle: "short" });
+  if (!ok(sinceUnix) && !ok(toUnix)) return "—";
+  if (!ok(sinceUnix)) return `until ${full(toUnix)}`;
+  if (!ok(toUnix)) return `since ${full(sinceUnix)}`;
+  if (sinceUnix === toUnix) return full(sinceUnix);
+  const a = new Date(sinceUnix * 1000);
+  const b = new Date(toUnix * 1000);
+  const sameDay =
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  return sameDay ? `${full(sinceUnix)} → ${time(toUnix)}` : `${full(sinceUnix)} → ${full(toUnix)}`;
 }
 
 function formatClock(d: Date): string {

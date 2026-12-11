@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   exportListShareBundle,
@@ -16,12 +16,33 @@ import EntryRow from "../components/lists/EntryRow";
 import { useConfirm } from "../components/ConfirmProvider";
 import { saveBlob } from "../lib/download";
 import { toast } from "../lib/toast";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { Icon } from "@kb/ui/icons";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { StateCard } from "@kb/ui/StateCard";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 // RL-track (v0.18) — /lists/:kb/:id: one reading list. Ordered entries
 // with derived read state, click-to-edit header + notes, ↑/↓ + drag
 // reorder, add-by-path (resolved via /lookup with an inline ambiguity
 // picker), md/json export links. All server state rides the
 // ["list", kb, id] cache entry; SSE reconciles every mutation.
+
+const later = (fn: () => void) => {
+  setTimeout(fn, 0);
+};
+
+// ui/ imports no router: an internal href is a router Link, an export URL is a plain download anchor. Either closes the sheet.
+const sheetLink = (href: string, children: ReactNode, className: string, onNavigate: () => void): ReactNode =>
+  href.startsWith("/board/") ? (
+    <Link to={href} className={className} onClick={onNavigate}>
+      {children}
+    </Link>
+  ) : (
+    <a href={href} download className={className} onClick={onNavigate}>
+      {children}
+    </a>
+  );
 
 function AddEntryRow({
   kb,
@@ -145,6 +166,9 @@ export default function ListDetailRoute() {
   const [descDraft, setDescDraft] = useState("");
   const [, setDragging] = useState<string | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
+  // PH2-TRIAGE-A - phone: the rare verbs live in one More sheet (the footer and the row of text buttons are gone).
+  const isMobile = useIsMobile();
+  const [moreOpen, setMoreOpen] = useState(false);
   useDocumentTitle(list?.title ?? null);
 
   if (!kb || !id) return <div className="empty">missing list address</div>;
@@ -155,7 +179,12 @@ export default function ListDetailRoute() {
       </div>
     );
   }
-  if (loading || !list) return <div className="empty">loading…</div>;
+  if (loading || !list)
+    return isMobile ? (
+      <StateCard kind="loading" title="loading…" />
+    ) : (
+      <div className="empty">loading…</div>
+    );
 
   const saveTitle = () => {
     setEditingTitle(false);
@@ -209,78 +238,219 @@ export default function ListDetailRoute() {
     }
   };
 
+  const onShare = () => {
+    if (!id || shareBusy) return;
+    setShareBusy(true);
+    exportListShareBundle(kb, id)
+      .then((r) => {
+        saveBlob(r.filename, r.blob);
+        if (r.skipped.length > 0) {
+          toast.info(
+            `Shared ${r.files} file(s); skipped ${r.skipped.length} tombstoned/unresolvable entr${r.skipped.length === 1 ? "y" : "ies"}`,
+          );
+        } else if (r.danglers.length > 0) {
+          toast.info(
+            `Shared ${r.files} file(s); ${r.danglers.length} out-of-list link(s) left as-is`,
+          );
+        } else {
+          toast.ok(`Shared ${r.files} file(s) as ${r.filename}`);
+        }
+      })
+      .catch((e) => {
+        toast.err(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => setShareBusy(false));
+  };
+
+  const moreRows: MoreRow[] = [
+    {
+      icon: <Icon.Archive />,
+      label: list.archived ? "Unarchive" : "Archive",
+      testId: "listd-archive",
+      pressed: list.archived,
+      onSelect: () => void patchHeader({ archived: !list.archived }),
+    },
+    ...(tombstoneCount > 0
+      ? [
+          {
+            icon: <Icon.Unlink />,
+            label: tombstoneCount === 1 ? "Clean up 1 missing" : `Clean up ${tombstoneCount} missing`,
+            testId: "listd-prune",
+            attrs: { "data-kb-act": "list-prune" },
+            onSelect: () => later(() => void onPrune()),
+          } satisfies MoreRow,
+        ]
+      : []),
+    {
+      icon: <Icon.Grid />,
+      label: "Open as board",
+      testId: "listd-board",
+      href: `/board/${kb}/${id}`,
+    },
+    {
+      icon: <Icon.Download />,
+      label: "Export markdown",
+      testId: "listd-export-md",
+      href: listExportUrl(kb, id, "md"),
+    },
+    {
+      icon: <Icon.Download />,
+      label: "Export json",
+      testId: "listd-export-json",
+      href: listExportUrl(kb, id, "json"),
+    },
+    {
+      icon: <Icon.Share />,
+      label: shareBusy ? "Sharing\u2026" : "Share (.zip)",
+      testId: "listd-share",
+      disabled: shareBusy,
+      onSelect: onShare,
+    },
+    {
+      icon: <Icon.Trash />,
+      label: "Delete list",
+      danger: true,
+      testId: "listd-delete",
+      onSelect: () => later(() => void onDelete()),
+    },
+  ];
+
   return (
     <div className="kb-listd" data-testid="list-detail">
       <header className="kb-listd__head">
-        <Link className="kb-listd__back" to="/lists">
-          ← All lists
-        </Link>
-        <div className="kb-listd__titlerow">
-          {editingTitle ? (
-            <input
-              type="text"
-              className="kb-listd__title-edit"
-              value={titleDraft}
-              autoFocus
-              onChange={(e) => setTitleDraft(e.target.value)}
-              onBlur={saveTitle}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") saveTitle();
-                if (e.key === "Escape") setEditingTitle(false);
-              }}
-              aria-label="list title"
+        {isMobile ? (
+          <div className="kb-listd__titlerow kb-listd__titlerow--phone">
+            <Link className="kb-listd__back kb-triage-ibtn" to="/lists" aria-label="All lists" title="All lists">
+              <Icon.ArrowLeft aria-hidden="true" />
+            </Link>
+            {editingTitle ? (
+              <input
+                type="text"
+                className="kb-listd__title-edit"
+                value={titleDraft}
+                autoFocus
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={saveTitle}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") saveTitle();
+                  if (e.key === "Escape") setEditingTitle(false);
+                }}
+                aria-label="list title"
+              />
+            ) : (
+              <h1 className="kb-listd__title-h">
+                <button
+                  type="button"
+                  className="kb-listd__title-btn"
+                  title="rename"
+                  onClick={() => {
+                    setTitleDraft(list.title);
+                    setEditingTitle(true);
+                  }}
+                >
+                  <span className="kb-listd__title">{list.title}</span>
+                  <Icon.Pen className="kb-listd__pen" aria-hidden="true" />
+                </button>
+              </h1>
+            )}
+            <IconBtn
+              label={list.pinned ? "unpin" : "pin"}
+              icon={<Icon.Pin aria-hidden="true" />}
+              testId="listd-pin"
+              className={`kb-triage-ibtn ${list.pinned ? "is-on" : ""}`}
+              aria-pressed={list.pinned}
+              onClick={() => void patchHeader({ pinned: !list.pinned })}
             />
-          ) : (
-            <h1
-              className="kb-listd__title"
-              title="click to rename"
-              onClick={() => {
-                setTitleDraft(list.title);
-                setEditingTitle(true);
-              }}
-            >
-              {list.title}
-            </h1>
-          )}
-          <span className="kb-list-card__kb">{list.kb}</span>
-          <span className="kb-list-card__spacer" />
-          <button
-            type="button"
-            className={`kb-list-card__act ${list.pinned ? "is-on" : ""}`}
-            onClick={() => void patchHeader({ pinned: !list.pinned })}
-            aria-pressed={list.pinned}
-          >
-            {list.pinned ? "unpin" : "pin"}
-          </button>
-          <button
-            type="button"
-            className={`kb-list-card__act ${list.archived ? "is-on" : ""}`}
-            onClick={() => void patchHeader({ archived: !list.archived })}
-            aria-pressed={list.archived}
-          >
-            {list.archived ? "unarchive" : "archive"}
-          </button>
-          {tombstoneCount > 0 && (
+            <IconBtn
+              label="more actions"
+              icon={<Icon.More aria-hidden="true" />}
+              testId="listd-more"
+              className="kb-triage-ibtn"
+              aria-haspopup="dialog"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen(true)}
+            />
+            <MoreSheet
+              open={moreOpen}
+              onClose={() => setMoreOpen(false)}
+              title="list actions"
+              rows={moreRows}
+              renderLink={sheetLink}
+            />
+          </div>
+        ) : (
+          <>
+          <Link className="kb-listd__back" to="/lists">
+            ← All lists
+          </Link>
+          <div className="kb-listd__titlerow">
+            {editingTitle ? (
+              <input
+                type="text"
+                className="kb-listd__title-edit"
+                value={titleDraft}
+                autoFocus
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={saveTitle}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") saveTitle();
+                  if (e.key === "Escape") setEditingTitle(false);
+                }}
+                aria-label="list title"
+              />
+            ) : (
+              <h1
+                className="kb-listd__title"
+                title="click to rename"
+                onClick={() => {
+                  setTitleDraft(list.title);
+                  setEditingTitle(true);
+                }}
+              >
+                {list.title}
+              </h1>
+            )}
+            <span className="kb-list-card__kb">{list.kb}</span>
+            <span className="kb-list-card__spacer" />
             <button
               type="button"
-              className="kb-list-card__act kb-listd__prune"
-              onClick={() => void onPrune()}
-              data-kb-act="list-prune"
-              title={`remove ${tombstoneCount} tombstoned entr${tombstoneCount === 1 ? "y" : "ies"}`}
+              className={`kb-list-card__act ${list.pinned ? "is-on" : ""}`}
+              onClick={() => void patchHeader({ pinned: !list.pinned })}
+              aria-pressed={list.pinned}
             >
-              {tombstoneCount === 1
-                ? "Clean up 1 missing"
-                : `Clean up ${tombstoneCount} missing`}
+              {list.pinned ? "unpin" : "pin"}
             </button>
-          )}
-          <button
-            type="button"
-            className="kb-list-card__act kb-listd__delete"
-            onClick={onDelete}
-          >
-            delete
-          </button>
-        </div>
+            <button
+              type="button"
+              className={`kb-list-card__act ${list.archived ? "is-on" : ""}`}
+              onClick={() => void patchHeader({ archived: !list.archived })}
+              aria-pressed={list.archived}
+            >
+              {list.archived ? "unarchive" : "archive"}
+            </button>
+            {tombstoneCount > 0 && (
+              <button
+                type="button"
+                className="kb-list-card__act kb-listd__prune"
+                onClick={() => void onPrune()}
+                data-kb-act="list-prune"
+                title={`remove ${tombstoneCount} tombstoned entr${tombstoneCount === 1 ? "y" : "ies"}`}
+              >
+                {tombstoneCount === 1
+                  ? "Clean up 1 missing"
+                  : `Clean up ${tombstoneCount} missing`}
+              </button>
+            )}
+            <button
+              type="button"
+              className="kb-list-card__act kb-listd__delete"
+              onClick={onDelete}
+            >
+              delete
+            </button>
+          </div>
+          </>
+        )}
         {editingDesc ? (
           <input
             type="text"
@@ -306,10 +476,12 @@ export default function ListDetailRoute() {
             title="edit description"
           >
             {list.description ?? "add a description…"}
+            {isMobile && <Icon.Pen className="kb-listd__pen" aria-hidden="true" />}
           </button>
         )}
         <div className="kb-listd__progressrow">
           <ListProgressBar list={list} />
+          {isMobile && <span className="kb-list-card__kb">{list.kb}</span>}
           <span className="kb-list-card__stats">{listStatsLine(list)}</span>
           {contHref && (
             <Link className="kb-list-card__continue" to={contHref}>
@@ -318,9 +490,11 @@ export default function ListDetailRoute() {
           )}
           {/* W2.4 — quiet: no board is created here, the GET route's
               empty default makes it implicit on first visit. */}
-          <Link className="kb-listd__board-link" to={`/board/${kb}/${id}`}>
-            open as board
-          </Link>
+          {!isMobile && (
+            <Link className="kb-listd__board-link" to={`/board/${kb}/${id}`}>
+              open as board
+            </Link>
+          )}
         </div>
       </header>
 
@@ -332,10 +506,19 @@ export default function ListDetailRoute() {
       />
 
       {entries.length === 0 ? (
-        <div className="empty">
-          No entries yet — add one above, or from the CLI:
-          <code> kb list add "{list.title}" &lt;path&gt;</code>
-        </div>
+        isMobile ? (
+          <StateCard
+            kind="empty"
+            title="No entries yet"
+            reason="Add one above, or from the CLI."
+            cli={`kb list add "${list.title}" <path>`}
+          />
+        ) : (
+          <div className="empty">
+            No entries yet — add one above, or from the CLI:
+            <code> kb list add "{list.title}" &lt;path&gt;</code>
+          </div>
+        )
       ) : (
         <ol className="kb-listd__entries">
           {entries.map((e) => (
@@ -357,45 +540,25 @@ export default function ListDetailRoute() {
         </ol>
       )}
 
-      <footer className="kb-listd__foot">
-        <span className="kb-listd__export-lbl">export:</span>
-        <a href={listExportUrl(kb, id, "md")} download className="kb-listd__export">
-          markdown
-        </a>
-        <a href={listExportUrl(kb, id, "json")} download className="kb-listd__export">
-          json
-        </a>
-        <button
-          type="button"
-          className="kb-listd__export"
-          disabled={shareBusy}
-          onClick={() => {
-            if (!id || shareBusy) return;
-            setShareBusy(true);
-            exportListShareBundle(kb, id)
-              .then((r) => {
-                saveBlob(r.filename, r.blob);
-                if (r.skipped.length > 0) {
-                  toast.info(
-                    `Shared ${r.files} file(s); skipped ${r.skipped.length} tombstoned/unresolvable entr${r.skipped.length === 1 ? "y" : "ies"}`,
-                  );
-                } else if (r.danglers.length > 0) {
-                  toast.info(
-                    `Shared ${r.files} file(s); ${r.danglers.length} out-of-list link(s) left as-is`,
-                  );
-                } else {
-                  toast.ok(`Shared ${r.files} file(s) as ${r.filename}`);
-                }
-              })
-              .catch((e) => {
-                toast.err(e instanceof Error ? e.message : String(e));
-              })
-              .finally(() => setShareBusy(false));
-          }}
-        >
-          {shareBusy ? "sharing…" : "Share (.zip)"}
-        </button>
-      </footer>
+      {!isMobile && (
+        <footer className="kb-listd__foot">
+          <span className="kb-listd__export-lbl">export:</span>
+          <a href={listExportUrl(kb, id, "md")} download className="kb-listd__export">
+            markdown
+          </a>
+          <a href={listExportUrl(kb, id, "json")} download className="kb-listd__export">
+            json
+          </a>
+          <button
+            type="button"
+            className="kb-listd__export"
+            disabled={shareBusy}
+            onClick={onShare}
+          >
+            {shareBusy ? "sharing…" : "Share (.zip)"}
+          </button>
+        </footer>
+      )}
     </div>
   );
 }
