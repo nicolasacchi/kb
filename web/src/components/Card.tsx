@@ -41,8 +41,8 @@ const PREFETCH_DELAY_MS = 300;
 // W2.12 — the `<Illumination>` ornament (✦ above) is pinned top-LEFT,
 // z-index 0 (gallery.css `.kb-illum`), deliberately NOT top-right: the
 // read-state corner marks (unseen/updated dots, gallery.css
-// `.kb-card__readmark`) and the hover-revealed peek/download/exclude
-// actions (chrome.css `.kb-card__action`, z-index 3) already own that
+// `.kb-card__readmark`) and the revealed open/download/exclude
+// cluster (chrome.css `.kb-card__actions`, z-index 3) already own that
 // corner. Top-left has its own occupants — the "new" dot (chrome.css
 // `.kb-card__new`, z-index 2) and, on index pages only, the "⌂ index"
 // badge (`.kb-card__badge`, z-index 2) — but the illumination sits BELOW
@@ -157,94 +157,69 @@ function Card({ doc, kb, progress, session }: CardProps) {
           aria-label="changed since you last opened it"
         />
       )}
-      <button
-        type="button"
-        className="kb-card__action kb-card__peek"
-        aria-label={`Preview ${doc.title || doc.id}`}
-        title="preview (p)"
-        onClick={(e) => {
-          // Now that this button is a sibling of the card link (not nested
-          // inside it), the click no longer bubbles to the anchor — wire the
-          // navigation explicitly so the affordance still opens the artifact.
-          e.preventDefault();
-          e.stopPropagation();
-          navigate(artifactHref(kb, doc.source_relative));
-        }}
-      >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden
+      {/* One action cluster (DK-LIB-A): open, download, exclude. Hidden until the card is hovered, holds focus, or is
+          the roving-cursor card (`[data-kb-cursor]` on the wrapper VirtualGrid/VirtualList draw). It is a sibling of
+          the card link, so a click never bubbles into the navigation. */}
+      <div className="kb-card__actions">
+        <button
+          type="button"
+          className="kb-card__action kb-card__peek"
+          aria-label={`Open ${doc.title || doc.id} in the reader`}
+          title="open in the reader"
+          onClick={(e) => {
+            // The control navigates, and its label says so: the Alt-hover PeekCard is opened by the app-level
+            // delegate in HotkeyRoot (not from a card), so this button must not promise a preview.
+            e.preventDefault();
+            e.stopPropagation();
+            navigate(artifactHref(kb, doc.source_relative));
+          }}
         >
-          <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" />
-          <circle cx="12" cy="12" r="3" />
-        </svg>
-      </button>
-      <button
-        type="button"
-        className="kb-card__action kb-card__download"
-        aria-label={`Download ${doc.title || doc.id}`}
-        title="download (raw source)"
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          triggerDownload(artifactDownloadUrl(kb, doc.id));
-        }}
-      >
-        <Icon.Download />
-      </button>
-      <button
-        type="button"
-        className="kb-card__action kb-card__exclude"
-        aria-label={`Exclude ${doc.title || doc.id} from the index`}
-        title="exclude from index (comments + history survive; re-include from Settings → Excluded)"
-        onClick={(e) => {
-          // Sibling of the card link (like peek/download) so the click never
-          // navigates; the confirm is the invariant-#32 destructive prompt and
-          // the card's disappearance rides SSE (artifact.removed → docsGate).
-          e.preventDefault();
-          e.stopPropagation();
-          void (async () => {
-            const ok = await confirm({
-              title: "Exclude from index?",
-              body: `Exclude “${doc.title || doc.source_relative}” from search and the gallery? The file stays on disk and its comments + reading history survive — re-include it any time from Settings → Excluded.`,
-              confirmLabel: "Exclude",
-            });
-            if (!ok) return;
-            excludeArtifact(kb, doc.source_relative)
-              .then(() => toast.ok("excluded from index"))
-              .catch((err) =>
-                toast.err(
-                  `exclude failed: ${err instanceof Error ? err.message : String(err)}`,
-                ),
-              );
-          })();
-        }}
-      >
-        {/* eye-off — the peek eye's counterpart: "hide this from the index" */}
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden
+          <Icon.OpenInReader />
+        </button>
+        <button
+          type="button"
+          className="kb-card__action kb-card__download"
+          aria-label={`Download ${doc.title || doc.id}`}
+          title="download (raw source)"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            triggerDownload(artifactDownloadUrl(kb, doc.id));
+          }}
         >
-          <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-          <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-          <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
-          <line x1="1" y1="1" x2="23" y2="23" />
-        </svg>
-      </button>
+          <Icon.Download />
+        </button>
+        <button
+          type="button"
+          className="kb-card__action kb-card__exclude"
+          aria-label={`Exclude ${doc.title || doc.id} from the index`}
+          title="exclude from index (comments + history survive; re-include from Settings → Excluded)"
+          onClick={(e) => {
+            // The confirm is the invariant-#32 destructive prompt and the card's disappearance rides SSE
+            // (artifact.removed → docsGate).
+            e.preventDefault();
+            e.stopPropagation();
+            void (async () => {
+              const ok = await confirm({
+                title: "Exclude from index?",
+                body: `Exclude “${doc.title || doc.source_relative}” from search and the gallery? The file stays on disk and its comments + reading history survive — re-include it any time from Settings → Excluded.`,
+                confirmLabel: "Exclude",
+              });
+              if (!ok) return;
+              excludeArtifact(kb, doc.source_relative)
+                .then(() => toast.ok("excluded from index"))
+                .catch((err) =>
+                  toast.err(
+                    `exclude failed: ${err instanceof Error ? err.message : String(err)}`,
+                  ),
+                );
+            })();
+          }}
+        >
+          {/* the peek's counterpart: "hide this from the index" */}
+          <Icon.EyeOff />
+        </button>
+      </div>
 
       <Link
         to={artifactHref(kb, doc.source_relative)}

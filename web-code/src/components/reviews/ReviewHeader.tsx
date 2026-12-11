@@ -1,4 +1,6 @@
+import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import { ApiError } from "../../api/client";
 import type { ReviewDetail, ReviewDetailPr, ReviewFileRow, ReviewPatchset, ReviewReport } from "../../api/types";
 import { useConfirm } from "../ConfirmProvider";
@@ -13,6 +15,10 @@ import { setCurrentReview, useCurrentReview } from "../../lib/currentReview";
 import { shortSha } from "../../lib/format";
 import { forgeUnverified, type StoreCardFailure } from "../../lib/reviewBase";
 import { toast } from "../../lib/toast";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import MetaLine from "../MetaLine";
+import { Icon } from "../iconSet";
+import { moreRows, roomHeaderPlan } from "./reviewPhone";
 import AgentVerdictCard from "./AgentVerdictCard";
 import BaseChip, { BaseWarningChips, ForgeUnverifiedChip, StoreUnknownChip } from "./BaseChip";
 import DialecticLedger from "./DialecticLedger";
@@ -58,6 +64,8 @@ export interface ReviewHeaderProps {
 
 export default function ReviewHeader({ repo, id, review, activePs, files, report }: ReviewHeaderProps) {
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const [moreOpen, setMoreOpen] = useState(false);
   const confirm = useConfirm();
   const snapshot = useSnapshotReview(repo);
   const patch = usePatchReview(repo);
@@ -138,6 +146,135 @@ export default function ReviewHeader({ repo, id, review, activePs, files, report
     } catch (e) {
       toast.err(isLoopbackRefusal(e) ? LOOPBACK_HINT : `couldn't delete: ${msg(e)}`);
     }
+  }
+
+  if (isMobile) {
+    const warningChips =
+      (showForgeUnverified ? 1 : 0) + (storeCardFailure ? 1 : 0) + review.warnings.length;
+    const plan = roomHeaderPlan(true, reviewPr, report !== undefined, warningChips, latestPs);
+    const specs = moreRows(review, isWorkingThis, {
+      snapshot: snapshot.isPending,
+      patch: patch.isPending,
+      del: del.isPending,
+    });
+    const handlers: Record<string, () => void> = {
+      "work-this": onWorkThis,
+      snapshot: () => void onSnapshot(),
+      "toggle-state": () => void onToggleState(),
+      delete: () => void onDelete(),
+    };
+    const icons: Record<string, ReactNode> = {
+      "work-this": <Icon.Target />,
+      tour: <Icon.Route />,
+      snapshot: <Icon.Camera />,
+      "toggle-state": <Icon.Archive />,
+      delete: <Icon.Trash />,
+    };
+    const rows: MoreRow[] = specs.map((r) => ({
+      icon: icons[r.key],
+      label: r.label,
+      danger: r.danger,
+      disabled: r.disabled,
+      attrs: { [r.hook]: "" },
+      ...(r.key === "tour"
+        ? { href: `${reviewDiffHref(repo, id)}?tour=1` }
+        : { onSelect: handlers[r.key] }),
+    }));
+    return (
+      <header className="kbc-review__head kbc-review__head--phone" data-kbc-review-head-phone>
+        <div className="kbc-review__head-row">
+          <Link
+            to={reviewsUrl(repo)}
+            className="kbc-review__back"
+            data-kbc-review-back
+            aria-label="Reviews"
+            title="Reviews"
+          >
+            <Icon.ArrowLeft />
+          </Link>
+          <h1 className="kbc-review__title" data-kbc-review-title>
+            {title}
+          </h1>
+          <span
+            className={`kbc-review__statemark kbc-review__statemark--${review.state}`}
+            role="img"
+            aria-label={`review ${review.state}`}
+            title={review.state}
+            data-kbc-review-state
+          />
+          <Link
+            to={reviewDiffHref(repo, id)}
+            className="kbc-review__iconbtn"
+            aria-label="Open full page"
+            title="Open full page"
+            data-kbc-rdiff-open
+          >
+            <Icon.OpenInReader />
+          </Link>
+          <button
+            type="button"
+            className="kbc-review__iconbtn"
+            aria-label="More review actions"
+            title="More"
+            aria-haspopup="dialog"
+            onClick={() => setMoreOpen(true)}
+            data-kbc-review-more
+          >
+            <Icon.More />
+          </button>
+        </div>
+        <div
+          className="kbc-review__progress"
+          role="progressbar"
+          aria-label={`${viewedCount} of ${filesCount} files viewed`}
+          aria-valuemin={0}
+          aria-valuemax={filesCount}
+          aria-valuenow={viewedCount}
+          title={`${viewedCount}/${filesCount} viewed`}
+          data-kbc-review-progress={`${viewedCount}/${filesCount}`}
+        >
+          <div className="kbc-review__progress-bar" style={{ width: `${pct}%` }} />
+        </div>
+        <MetaLine
+          className="kbc-review__meta"
+          items={[
+            <span key="refs" className="kbc-review__refs">
+              <code>{review.head_ref}</code>
+              <span aria-hidden="true">→</span>
+              <BaseChip reviewId={id} base={review.base} />
+            </span>,
+            activePs && `ps${activePs.ps_number}`,
+            `${viewedCount}/${filesCount} viewed`,
+          ]}
+        />
+        {plan.statusLine !== null && (
+          <div className="kbc-review__status" title={plan.statusLine} data-kbc-review-status>
+            {plan.showWarnings && (
+              <div className="kbc-review__base-warnings" data-kbc-review-base-warnings>
+                {showForgeUnverified && <ForgeUnverifiedChip />}
+                {storeCardFailure && <StoreUnknownChip failure={storeCardFailure} detail={msg(storeQ.error)} />}
+                <BaseWarningChips warnings={review.warnings} />
+              </div>
+            )}
+            {plan.showPr && <PrChip repo={repo} reviewId={id} review={reviewPr} />}
+            {plan.showStaleness && <StalenessBanner review={review} latestPs={latestPs} />}
+          </div>
+        )}
+        <VerdictBar repo={repo} reviewId={id} review={review} />
+        {report && <DialecticLedger repo={repo} reviewId={id} review={review} report={report} />}
+        <MoreSheet
+          open={moreOpen}
+          onClose={() => setMoreOpen(false)}
+          title="Review actions"
+          rows={rows}
+          renderLink={(href, children, className, onNavigate) => (
+            <Link to={href} className={className} onClick={onNavigate} data-kbc-review-tour-start>
+              {children}
+            </Link>
+          )}
+        />
+      </header>
+    );
   }
 
   return (

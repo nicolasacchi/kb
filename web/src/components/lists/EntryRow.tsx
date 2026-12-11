@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import type { ListEntry } from "../../api/client";
-import { entryTrailHref } from "../../lib/listTrail";
+import { entryTrailHref, nextReadToggle } from "../../lib/listTrail";
+import { useIsMobile } from "../../hooks/useIsMobile";
 
 // RL-track — one ordered entry on the list detail page.
 //
@@ -19,6 +22,31 @@ export const READ_DOT: Record<string, string> = {
   in_progress: "◐",
   read: "●",
 };
+
+// PH2-TRIAGE-A - the phone's read mark: a ring (unread), a half disc (in progress) or a disc with a check (read).
+// A shape, never colour alone; the unicode glyphs above stay for the desktop dot.
+function ReadMark({ state }: { state: string }) {
+  const common = { viewBox: "0 0 16 16", width: 20, height: 20, "aria-hidden": true as const, focusable: false as const };
+  if (state === "read")
+    return (
+      <svg {...common}>
+        <circle cx="8" cy="8" r="7" fill="currentColor" />
+        <path d="M4.8 8.2l2.2 2.2 4.2-4.4" fill="none" stroke="var(--bg)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  if (state === "in_progress")
+    return (
+      <svg {...common}>
+        <circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
+        <path d="M8 1.6a6.4 6.4 0 0 1 0 12.8z" fill="currentColor" />
+      </svg>
+    );
+  return (
+    <svg {...common}>
+      <circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
+    </svg>
+  );
+}
 
 function anchorChip(e: ListEntry): { label: string; title: string } | null {
   const a = e.anchor;
@@ -61,6 +89,8 @@ export default function EntryRow({
   onRemove: (eid: string) => void;
   onDragState: (dragging: string | null) => void;
 }) {
+  const isMobile = useIsMobile();
+  const [sheetOpen, setSheetOpen] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState(entry.note ?? "");
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
@@ -81,13 +111,56 @@ export default function EntryRow({
     onNote(entry.id, next === "" ? null : next);
   };
 
+  const toggle = nextReadToggle(entry);
+  const sheetRows: MoreRow[] = [
+    ...(!entry.is_session && toggle
+      ? [
+          {
+            icon: <Icon.Eye />,
+            label: toggle === "read" ? "Mark as read" : "Mark as unread",
+            testId: "entry-act-read",
+            onSelect: () => onToggleRead(entry),
+          } satisfies MoreRow,
+        ]
+      : []),
+    {
+      icon: <Icon.ArrowUp />,
+      label: "Move up",
+      testId: "entry-act-up",
+      onSelect: () => onMoveBy(entry.id, -1),
+    },
+    {
+      icon: <Icon.ArrowDown />,
+      label: "Move down",
+      testId: "entry-act-down",
+      onSelect: () => onMoveBy(entry.id, 1),
+    },
+    {
+      icon: <Icon.Pen />,
+      label: entry.note ? "Edit note" : "Add a note",
+      testId: "entry-act-note",
+      onSelect: () => {
+        setNoteDraft(entry.note ?? "");
+        setEditingNote(true);
+      },
+    },
+    {
+      icon: <Icon.Trash />,
+      label: "Remove from list",
+      danger: true,
+      testId: "entry-act-remove",
+      onSelect: () => onRemove(entry.id),
+    },
+  ];
+
   return (
     <li
       className={`kb-listd__row ${entry.tombstone ? "is-tombstone" : ""}`}
       data-testid="list-entry"
       data-entry-id={entry.id}
       tabIndex={0}
-      draggable
+      // HTML5 drag has no touch path: a phone reorders from the entry sheet.
+      draggable={isMobile ? undefined : true}
       onDragStart={(ev) => {
         ev.dataTransfer.setData("text/kb-entry-id", entry.id);
         ev.dataTransfer.effectAllowed = "move";
@@ -128,11 +201,12 @@ export default function EntryRow({
         <button
           type="button"
           className={`kb-listd__dot is-${entry.read_state} ${entry.read_override ? "is-override" : ""}`}
-          onClick={() => onToggleRead(entry)}
-          title={dotTitle}
+          onClick={() => (isMobile ? setSheetOpen(true) : onToggleRead(entry))}
+          title={isMobile ? "entry actions" : dotTitle}
           aria-label={`read state: ${entry.read_state}`}
+          {...(isMobile ? { "aria-haspopup": "dialog" as const, "aria-expanded": sheetOpen } : {})}
         >
-          {READ_DOT[entry.read_state] ?? "○"}
+          {isMobile ? <ReadMark state={entry.read_state} /> : (READ_DOT[entry.read_state] ?? "○")}
         </button>
       )}
       <div className="kb-listd__body">
@@ -183,6 +257,8 @@ export default function EntryRow({
             }}
             aria-label="entry note"
           />
+        ) : isMobile ? (
+          entry.note ? <span className="kb-listd__note kb-listd__note--static">{entry.note}</span> : null
         ) : (
           <button
             type="button"
@@ -197,35 +273,53 @@ export default function EntryRow({
           </button>
         )}
       </div>
-      <span className="kb-listd__acts">
-        <button
-          type="button"
-          className="kb-listd__act"
-          onClick={() => onMoveBy(entry.id, -1)}
-          title="move up (Alt+↑)"
-          aria-label="move up"
-        >
-          ↑
-        </button>
-        <button
-          type="button"
-          className="kb-listd__act"
-          onClick={() => onMoveBy(entry.id, 1)}
-          title="move down (Alt+↓)"
-          aria-label="move down"
-        >
-          ↓
-        </button>
-        <button
-          type="button"
-          className="kb-listd__act kb-listd__act--rm"
-          onClick={() => onRemove(entry.id)}
-          title="remove from list"
-          aria-label="remove entry"
-        >
-          <Icon.X />
-        </button>
-      </span>
+      {isMobile ? (
+        <>
+          {entry.is_session && (
+            <span className="kb-listd__acts kb-listd__acts--phone">
+              <IconBtn
+                label="entry actions"
+                icon={<Icon.More aria-hidden="true" />}
+                className="kb-triage-ibtn"
+                aria-haspopup="dialog"
+                aria-expanded={sheetOpen}
+                onClick={() => setSheetOpen(true)}
+              />
+            </span>
+          )}
+          <MoreSheet open={sheetOpen} onClose={() => setSheetOpen(false)} title="entry actions" rows={sheetRows} />
+        </>
+      ) : (
+        <span className="kb-listd__acts">
+          <button
+            type="button"
+            className="kb-listd__act"
+            onClick={() => onMoveBy(entry.id, -1)}
+            title="move up (Alt+↑)"
+            aria-label="move up"
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            className="kb-listd__act"
+            onClick={() => onMoveBy(entry.id, 1)}
+            title="move down (Alt+↓)"
+            aria-label="move down"
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            className="kb-listd__act kb-listd__act--rm"
+            onClick={() => onRemove(entry.id)}
+            title="remove from list"
+            aria-label="remove entry"
+          >
+            <Icon.X />
+          </button>
+        </span>
+      )}
     </li>
   );
 }

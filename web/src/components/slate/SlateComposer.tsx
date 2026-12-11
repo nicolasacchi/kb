@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import LazyMarkdownEditor from "../LazyMarkdownEditor";
 import { Icon } from "@kb/ui/icons";
-import { useCloseRequest } from "@kb/ui/useCloseRequest";
+import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { glyphForKind } from "../../lib/slateGlyphs";
 import type { SlateKind, SlatePostBody } from "../../api/slateTypes";
 import { SPA_PROV } from "../../hooks/useSlates";
@@ -106,6 +106,7 @@ export default function SlateComposer({
   const [to, setTo] = useState(seed?.to ?? "any");
   const [busy, setBusy] = useState(false);
   const lineRef = useRef<HTMLInputElement>(null);
+  const [detent, setDetent] = useState<Detent>("peek");
 
   // Re-seed on every OPEN (an edit of a different card must not inherit the
   // last one's text). Keyed on the seed identity, not its fields, so typing
@@ -126,8 +127,9 @@ export default function SlateComposer({
     return () => clearTimeout(t);
   }, [open, seed, mobile]);
 
+  // Phone: the Sheet owns Esc, Back and CloseWatcher (one close request).
   useEffect(() => {
-    if (!open) return;
+    if (!open || mobile) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
@@ -136,10 +138,11 @@ export default function SlateComposer({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, mobile, onClose]);
 
-  // Android Back closes the mobile sheet.
-  useCloseRequest(mobile && open, onClose);
+  useEffect(() => {
+    if (open) setDetent("peek");
+  }, [open]);
 
   const refs = useMemo(
     () => refsText.split(/\s+/).map((s) => s.trim()).filter(Boolean),
@@ -201,21 +204,14 @@ export default function SlateComposer({
   const editing = seed?.supersedes !== undefined;
   const answering = !editing && seed?.re !== undefined && kind === "answer";
 
-  return (
-    <>
-      {mobile && (
-        <div
-          className={`kb-pinsp-scrim${open ? " is-open" : ""}`}
-          onClick={onClose}
-          aria-hidden="true"
-        />
-      )}
+  const kindOptions = mobile ? COMPOSER_KINDS.filter((k) => k !== "found") : COMPOSER_KINDS;
+
+  const form = (
       <form
         className={`slate-composer${open ? " is-open" : ""}`}
         id="slate-composer"
         hidden={!open}
         onSubmit={submit}
-        {...(mobile ? { role: "dialog" as const, "aria-modal": true } : {})}
         aria-labelledby={`${uid}-title`}
         aria-describedby={answering ? `${uid}-re` : undefined}
       >
@@ -250,9 +246,37 @@ export default function SlateComposer({
         )}
 
         <div className="slate-composer__row">
-          <label className="slate-composer__lbl" htmlFor={`${uid}-kind`}>
-            Kind
-          </label>
+          {mobile ? (
+            <span className="slate-composer__lbl" id={`${uid}-kind-lbl`}>
+              Kind
+            </span>
+          ) : (
+            <label className="slate-composer__lbl" htmlFor={`${uid}-kind`}>
+              Kind
+            </label>
+          )}
+          {mobile ? (
+            <div
+              className="slate-composer__kinds"
+              role="radiogroup"
+              aria-labelledby={`${uid}-kind-lbl`}
+            >
+              {kindOptions.map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="radio"
+                  aria-checked={kind === k}
+                  className={`slate-composer__kindchip${kind === k ? " is-on" : ""}`}
+                  data-kind={k}
+                  disabled={editing}
+                  onClick={() => setKind(k)}
+                >
+                  {glyphForKind(k).word.toLowerCase()}
+                </button>
+              ))}
+            </div>
+          ) : (
           <select
             id={`${uid}-kind`}
             className="slate-composer__kind"
@@ -261,7 +285,7 @@ export default function SlateComposer({
             disabled={editing}
             onChange={(e) => setKind(e.target.value as SlateKind)}
           >
-            {(mobile ? COMPOSER_KINDS.filter((k) => k !== "found") : COMPOSER_KINDS).map((k) => {
+            {kindOptions.map((k) => {
               const g = glyphForKind(k);
               return (
                 <option key={k} value={k}>
@@ -270,6 +294,7 @@ export default function SlateComposer({
               );
             })}
           </select>
+          )}
         </div>
 
         <div className="slate-composer__row">
@@ -432,10 +457,28 @@ export default function SlateComposer({
             className="slate-composer__go"
             disabled={!canSubmit}
           >
+            {mobile && <Icon.Send aria-hidden="true" />}
             {editing ? "Rewrite" : "Post"}
           </button>
         </footer>
       </form>
-    </>
+  );
+
+  if (!mobile) return form;
+  return (
+    <Sheet
+      open={open}
+      detent={detent}
+      onDetentChange={setDetent}
+      onClose={onClose}
+      title="Slate composer"
+      titleHidden
+      slim
+      peek="fit"
+      full="85dvh"
+      initialFocus={lineRef}
+    >
+      {form}
+    </Sheet>
   );
 }

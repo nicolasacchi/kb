@@ -6,6 +6,7 @@ import {
   liveFindingCounts,
   statDriftCaption,
 } from "./ReportPanel";
+import { roomHeaderPlan } from "./reviewPhone";
 
 function finding(overrides: Partial<ReviewFinding> = {}): ReviewFinding {
   return {
@@ -115,5 +116,17 @@ describe("importCliCommands", () => {
     const cmds = importCliCommands(42);
     expect(cmds[0]).toBe("kb-code review findings import 42 --stdin --json");
     expect(cmds[1]).toBe("kb-code review report 42 --set --from-file report.json --json");
+  });
+});
+
+// PH2CREVROOM - exactly one verdict card per Room. The Report panel owns it; the phone header does not
+// render the agent card (the desktop header keeps today's strip).
+describe("verdict card once", () => {
+  const review = { state: "open" as const, verdict: null, verdict_stale: false, pr_number: null };
+  it("the phone header does not render the agent verdict card the Report panel already renders", () => {
+    expect(roomHeaderPlan(true, review, true, 0, 1).agentVerdictInHeader).toBe(false);
+  });
+  it("the desktop header is unchanged", () => {
+    expect(roomHeaderPlan(false, review, true, 0, 1).agentVerdictInHeader).toBe(true);
   });
 });

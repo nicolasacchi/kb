@@ -1,7 +1,9 @@
-import { test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
 import { BASE, REPO_DIR, REPO_NAME } from "./helpers";
 import { FEATURE_FILE, KNOWN_FILE } from "./fixture-repo";
-import { SIZES, answer, attachAggregate, createReview, noHorizontalOverflow, probeSurface, sweepTargets, type Region } from "./phone2-probe";
+import { SIZES, answer, attachAggregate, createReview, noHorizontalOverflow, probeSurface, sweepTargets, type Region, type Row, type Size } from "./phone2-probe";
 
 // PHUI2 unit 0b - review probe (kb-code): the review inbox, the Room (Report and Files tabs) and the
 // full-page review diff. Answers Q13 (Room chrome before the Report body; the diff's sticky total).
@@ -10,6 +12,24 @@ import { SIZES, answer, attachAggregate, createReview, noHorizontalOverflow, pro
 // patchset-dependent rows are null. Measurement only.
 
 test.use({ hasTouch: true, isMobile: true, viewport: SIZES[0] });
+
+// PH2CREVROOM: the CREV-ROOM chrome rows of phone2-caps.json become assertions. Only CHROME rows (a button, a
+// title, a tab strip) are held at `enforced`: the area rows (page main, first list row, panels) depend on how
+// many reviews earlier specs left behind, so a taller page is data, not a regression. Soft, so one run
+// reports every row that is over its cap.
+type CapRow = { surface: string; size: string; region: string; owner: string; enforced: { h?: number; w?: number } | null };
+const CAPS: CapRow[] = (JSON.parse(readFileSync(resolve(__dirname, "phone2-caps.json"), "utf8")) as { rows: CapRow[] }).rows;
+const CHROME = new Set(["start button", "back", "title", "view tabs", "view tab buttons", "threads toggle", "header row", "progress bar", "patchset chip", "tab row", "verdict segment", "more button"]);
+function holdChrome(rows: Row[], surface: string, size: Size): void {
+  const sz = `${size.width}x${size.height}`;
+  for (const cap of CAPS.filter((c) => c.surface === surface && c.size === sz && c.owner === "CREV-ROOM" && CHROME.has(c.region) && c.enforced)) {
+    const row = rows.find((r) => r.surface === surface && r.size === sz && r.keyboard === "closed" && r.region === cap.region);
+    const b = row?.box;
+    if (!b) continue;
+    if (cap.enforced?.h !== undefined) expect.soft(b.h, `${surface} ${sz} ${cap.region} h`).toBeLessThanOrEqual(cap.enforced.h);
+    if (cap.enforced?.w !== undefined) expect.soft(b.w, `${surface} ${sz} ${cap.region} w`).toBeLessThanOrEqual(cap.enforced.w);
+  }
+}
 
 let reviewId: number | null = null;
 let findingSeeded = false;
@@ -43,11 +63,12 @@ const goto = (path: string, ready = ".kbc-topbar") => async (page: Page): Promis
 const TOP: Record<string, Region> = { topbar: { sel: ".kbc-topbar" } };
 
 test("review: inbox (~reviews)", async ({ page }, info) => {
-  await probeSurface(page, info, {
+  const rows = await probeSurface(page, info, {
     surface: "c-reviews",
     open: goto(`/r/${REPO_NAME}/~reviews`, ".kbc-reviews__start"),
     regions: { ...TOP, "start button": { sel: ".kbc-reviews__start" }, rows: { sel: ".kbc-reviews li, .kbc-reviews__row", all: true }, main: { sel: "#main, main" } },
   });
+  for (const size of SIZES) holdChrome(rows, "c-reviews", size);
 });
 
 const ROOM: Record<string, Region> = {
@@ -61,11 +82,18 @@ const ROOM: Record<string, Region> = {
   "files panel": { sel: "[data-kbc-review-files]" },
   "threads toggle": { sel: "[data-kbc-review-sheet-toggle]" },
   findings: { sel: "[data-kbc-finding]", all: true },
+  // PH2CREVROOM: the rows the one-row header, the patchset chip, the shared tab row and the verdict bar add.
+  "header row": { sel: ".kbc-review__head-row" },
+  "progress bar": { sel: "[data-kbc-review-progress]" },
+  "more button": { sel: "[data-kbc-review-more]" },
+  "patchset chip": { sel: "[data-kbc-review-ps-chip]" },
+  "tab row": { sel: ".kbc-review__tabrow" },
+  "verdict segment": { sel: "[data-kbc-review-verdict]" },
 };
 
 test("review: Room Report tab, Q13 chrome before the body", async ({ page }, info) => {
   test.skip(reviewId === null, "no review could be created");
-  await probeSurface(page, info, {
+  const rows = await probeSurface(page, info, {
     surface: "c-room-report",
     open: goto(`/r/${REPO_NAME}/~reviews/${reviewId}`, "[data-kbc-review-title]"),
     regions: ROOM,
@@ -85,11 +113,12 @@ test("review: Room Report tab, Q13 chrome before the body", async ({ page }, inf
       console.log(`PHUI2-PROBE overflow c-room-report ${sz} ${await noHorizontalOverflow(p)}`);
     },
   });
+  for (const size of SIZES) holdChrome(rows, "c-room-report", size);
 });
 
 test("review: Room Files tab", async ({ page }, info) => {
   test.skip(reviewId === null, "no review could be created");
-  await probeSurface(page, info, {
+  const rows = await probeSurface(page, info, {
     surface: "c-room-files",
     open: async (p) => {
       await goto(`/r/${REPO_NAME}/~reviews/${reviewId}`, "[data-kbc-review-title]")(p);
@@ -98,6 +127,7 @@ test("review: Room Files tab", async ({ page }, info) => {
     },
     regions: ROOM,
   });
+  for (const size of SIZES) holdChrome(rows, "c-room-files", size);
 });
 
 test("review: full-page diff, Q13 sticky total", async ({ page }, info) => {

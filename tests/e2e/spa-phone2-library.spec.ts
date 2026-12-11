@@ -371,13 +371,14 @@ test.describe("search (390x760)", () => {
 test.describe("desktop (1280x800) is what it was", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
-  test("Library: no triggers, the folder verbs stay in the page header, 196 px cards, 32 px gutter", async ({ page }) => {
+  test("Library: no triggers, the folder verbs are in the ViewBar (DK-LIB-A), 196 px cards, 32 px gutter", async ({ page }) => {
     await page.goto(`${BASE}/?kb=canon&folder=pm`);
     await expect(grid(page)).toBeVisible();
     expect(Math.round((await grid(page).boundingBox())!.height)).toBe(196);
     await expect(page.locator("[data-kb-viewbar-trigger]")).toHaveCount(0);
-    await expect(page.locator('.gallery__controls [data-kb-act="folder-exact"]')).toBeVisible();
-    await expect(page.locator('.gallery__controls [data-kb-act="rename-folder"]')).toBeVisible();
+    await expect(page.locator('[data-kb-viewbar] [data-kb-act="folder-exact"]')).toBeVisible();
+    await page.locator("[data-kb-viewbar-more]").click();
+    await expect(page.locator('[data-kb-act="rename-folder"]')).toBeVisible();
     expect(await page.locator(".gallery").evaluate((el) => getComputedStyle(el).paddingLeft)).toBe("32px");
     expect(await page.locator(".virtual-grid").evaluate((el) => el.style.getPropertyValue("--kb-card-h"))).toBe("");
   });

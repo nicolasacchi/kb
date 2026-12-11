@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { peekPanelHandlesKey } from "./PeekPanel";
+import { peekPanelHandlesKey, peekPlacement } from "./PeekPanel";
 
 // V71-K4 — the peek panel's key filter.
 //
@@ -47,5 +47,23 @@ describe("peekPanelHandlesKey", () => {
     expect(peekPanelHandlesKey({ key: "i", ctrlKey: true })).toBe(false);
     // Alt disables the whole ramp table (`rungForKey`'s first line).
     expect(peekPanelHandlesKey({ key: "Enter", altKey: true })).toBe(false);
+  });
+});
+
+// PH2-CREAD-B - on a phone the cursor anchor is ignored and the panel docks.
+describe("peekPlacement", () => {
+  const anchor = { left: 40, top: 100, bottom: 120 };
+  it("phone: ignores the anchor and takes the dock placement", () => {
+    const p = peekPlacement(anchor, true);
+    expect(p.className).toBe("kbc-peek kbc-peek--dock");
+    expect(p.style).toBeUndefined();
+  });
+  it("desktop with an anchor keeps the cursor-anchored style", () => {
+    const p = peekPlacement(anchor, false);
+    expect(p.className).toBe("kbc-peek");
+    expect(p.style).toBeDefined();
+  });
+  it("desktop without an anchor docks", () => {
+    expect(peekPlacement(null, false).className).toBe("kbc-peek kbc-peek--dock");
   });
 });

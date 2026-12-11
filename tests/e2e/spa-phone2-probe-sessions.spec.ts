@@ -25,7 +25,7 @@ import { cleanupPhone2, seedPhone2, type Phone2Seed } from "./fixtures/phone2-fi
 //
 // PH2-SES-A: the sessions, session-page and session-sheet surfaces now ENFORCE the caps their rows own in
 // `fixtures/phone2-caps.json` (owner SES-A, field `enforced`), plus the 44 px target sweep, no horizontal
-// overflow and the Q14 sticky-day-head assertion. The slates cases stay measurement only (SES-B).
+// overflow and the Q14 sticky-day-head assertion. The slates cases moved to spa-phone2-probe-slates.spec.ts (SES-B).
 
 test.use({ hasTouch: true, isMobile: true, viewport: SIZES[0] });
 test.setTimeout(240_000); // many sizes x states per test; a slow seed must not cut a probe short
@@ -219,26 +219,6 @@ test("sessions: inspector sheet (?focus=)", async ({ page }, info) => {
       const sweep = await sweepTargets(p, ".kb-ses__ins-head--sheet, .kb-ses__ins-actions--cells");
       expect(sweep, `${sz} sheet head and action targets under 44 px`).toEqual([]);
       assertCaps(rs, "session-sheet", size);
-    },
-  });
-});
-
-test("slates: list and board", async ({ page }, info) => {
-  await probeSurface(page, info, {
-    surface: "slates",
-    open: goto("/slates", ".slates-view"),
-    regions: { spine: { sel: ".kb-head" }, page: { sel: ".slates-view" }, rows: { sel: '[data-testid^="slate-row-"]', all: true } },
-  });
-  const slug = seed?.slate?.slug ?? "phone2-no-slate";
-  await probeSurface(page, info, {
-    surface: "slate-board",
-    open: goto(`/slates/${slug}`, ".slate-board__cols"),
-    regions: {
-      spine: { sel: ".kb-head" },
-      "now band": { sel: '[role="status"]' },
-      columns: { sel: ".slate-board__cols", all: true },
-      lanes: { sel: ".slate-lane", all: true },
-      cards: { sel: ".slate-card, .slate-board__cols li, .slate-board__cols article", all: true },
     },
   });
 });

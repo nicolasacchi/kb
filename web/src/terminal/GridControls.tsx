@@ -11,6 +11,8 @@ import { ownerClass } from "./gridOwner";
 import { releaseGrid, takeGrid, type GridCtx } from "./takeGrid";
 import type { Drive } from "./phone/driveApi";
 
+type ConfirmFn = ReturnType<typeof useConfirm>;
+
 export interface GridControlsProps {
   termId: string;
   harness: string;
@@ -26,14 +28,25 @@ export interface GridControlsProps {
   /** The runner's answer to a take (`kb-term`) or a release (null): the owner now. */
   onOwner?: (owner: string | null) => void;
   onTook?: () => void;
-  /** VIS2: where the header renders these verbs: in the bar (default) or folded into the More menu. */
-  placement?: "bar" | "menu";
 }
 
-export function GridControls(props: GridControlsProps) {
-  const { termId, harness, viewer, owner, measureWindow, say, onOwner, onTook, onBeforeFit, placement } = props;
-  const btn = placement === "menu" ? "kb-term__btn kb-term__btn--menu" : "kb-term__btn";
-  const confirm = useConfirm();
+/** The two grid verbs as plain actions, for a host that draws them itself (the desktop More menu). */
+export interface GridActions {
+  fit: () => Promise<void>;
+  release: () => Promise<void>;
+  busy: boolean;
+  /** The web owns the grid: Release is offered. */
+  canRelease: boolean;
+}
+
+/**
+ * `confirm` comes from the caller: the bar's `GridControls` reads the required host (`useConfirm`), the panel's
+ * menu reads the optional one (a phone panel mounts without a confirm host and never draws this menu), and a
+ * null confirm refuses to take or release the grid rather than acting without asking.
+ */
+export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | null): GridActions {
+  const { termId, harness, viewer, owner, measureWindow, say, onOwner, onTook, onBeforeFit } = props;
+  const confirm: ConfirmFn = confirmFn ?? (async () => false);
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const ctx = useMemo<GridCtx>(
@@ -72,12 +85,18 @@ export function GridControls(props: GridControlsProps) {
     }
   };
 
+  return { fit, release, busy, canRelease: ownerClass(owner) === "web" };
+}
+
+export function GridControls(props: GridControlsProps) {
+  const { fit, release, busy, canRelease } = useGridActions(props, useConfirm());
+  const btn = "kb-term__btn";
   return (
     <>
       <button type="button" className={btn} data-testid="kb-term-fit" disabled={busy} onClick={() => void fit()}>
         Fit to window
       </button>
-      {ownerClass(owner) === "web" ? (
+      {canRelease ? (
         <button
           type="button"
           className={btn}

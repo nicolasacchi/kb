@@ -5,7 +5,7 @@ import { PORT } from "./helpers";
 // (.zip). v0.12 X1 finish retired the FloatingPill download button + the
 // siblings-popover "download all" — both were the only Detail-view
 // downloads. The remaining live surfaces are gallery-side: per-card
-// download (`.card-download`) + folder-header zip (`.gallery-download`),
+// download (`.card-download`) + folder zip (the ViewBar More row `[data-kb-act="folder-zip"]`),
 // each a same-origin link to the daemon's `?download=1` / `/download`
 // endpoints, which set Content-Disposition so the browser saves rather
 // than navigates. A future PreviewInspector action will restore the
@@ -35,9 +35,10 @@ async function pmDocs(
 
 test.describe("spa download controls", () => {
   test("gallery folder header downloads the folder .zip", async ({ page }) => {
-    // A folder filter is active → the controls show the download button.
+    // A folder filter is active → the ViewBar's More holds the folder verbs (DK-LIB-A).
     await page.goto(`http://127.0.0.1:${PORT}/?kb=canon&folder=pm`);
-    const dl = page.locator(".gallery-download");
+    await page.locator("[data-kb-viewbar-more]").click();
+    const dl = page.locator('[data-kb-act="folder-zip"]');
     await expect(dl).toBeVisible();
 
     const downloadPromise = page.waitForEvent("download");

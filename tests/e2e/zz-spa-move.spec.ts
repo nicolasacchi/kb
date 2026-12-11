@@ -293,13 +293,14 @@ test.describe("spa move / rename-folder UI (F4)", () => {
     await page.goto(
       `http://127.0.0.1:${PORT}/?kb=canon&folder=${encodeURIComponent(FROM)}`,
     );
-    // Folder-scoped gallery shows the rename control.
-    await expect(page.locator('[data-kb-act="rename-folder"]')).toBeVisible({
-      timeout: 15_000,
-    });
+    // Folder-scoped gallery: the ViewBar's More holds the rename verb (DK-LIB-A).
     await expect(
       page.getByRole("link", { name: new RegExp(TITLE) }),
     ).toBeVisible({ timeout: 15_000 });
+    await page.locator("[data-kb-viewbar-more]").click();
+    await expect(page.locator('[data-kb-act="rename-folder"]')).toBeVisible({
+      timeout: 15_000,
+    });
 
     await page.locator('[data-kb-act="rename-folder"]').click();
     const dlg = page.locator("dialog.kb-move");
@@ -327,8 +328,8 @@ test.describe("spa move / rename-folder UI (F4)", () => {
         .filter({ hasText: /renamed folder/ }),
     ).toBeVisible({ timeout: 5_000 });
 
-    // Breadcrumb / h1 reflects the new folder path.
-    await expect(page.locator("h1")).toContainText(TO);
+    // The folder header is the breadcrumb in the Library bar's lead (the h1 is tag-only now).
+    await expect(page.locator(".kb-gallery-viewbar .kb-viewbar__lead")).toContainText(TO);
 
     const after = await waitIndexed(request, newRel);
     expect(after.id).not.toBe(before.id);
