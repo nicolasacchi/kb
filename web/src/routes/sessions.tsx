@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { WorklogTabs } from "../components/nav/SectionTabs";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
@@ -23,12 +23,14 @@ import { useNowTick } from "../hooks/useNowTick";
 import { useIdentity } from "../hooks/useArtifactHost";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "@kb/ui/icons";
-import { IconBtn } from "@kb/ui/IconBtn";
+import { IconBtn, iconBtnClass } from "@kb/ui/IconBtn";
+import { PageHeader } from "@kb/ui/PageHeader";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { openTermParam } from "../lib/termId";
 import { ContinueInTerminal, useContinueEligible } from "../components/ContinueInTerminal";
 import { IconLink } from "../components/sessions/IconLink";
+import { MetaLine } from "../components/sessions/MetaLine";
 import { useTerms } from "../terminal/useTerms";
 import { joinHub } from "../terminal/hub/termHub";
 import { loadPrefs } from "../terminal/hub/termPrefs";
@@ -109,6 +111,18 @@ import { HandoffPanel } from "../components/HandoffPanel";
 import { useCodeUrlForKb } from "../hooks/useCodeUrlForKb";
 import { buildHubUrl } from "../terminal/hub/termHub";
 
+// DK-SESS-A - the icon of each desktop bar control (`bare`: icon only, the label stays as its name).
+const DESK_CONTROL_ICONS: Record<string, { icon: ReactNode; bare?: boolean }> = {
+  "view-list": { icon: <Icon.List aria-hidden="true" /> },
+  "view-threads": { icon: <Icon.Branch aria-hidden="true" /> },
+  "view-projects": { icon: <Icon.Folder aria-hidden="true" /> },
+  "view-work": { icon: <Icon.Tasks aria-hidden="true" /> },
+  "tree-flat": { icon: <Icon.ListBullet aria-hidden="true" /> },
+  folder: { icon: <Icon.Folder aria-hidden="true" />, bare: true },
+  harness: { icon: <Icon.Terminal aria-hidden="true" />, bare: true },
+  "hide-trivial": { icon: <Icon.EyeOff aria-hidden="true" />, bare: true },
+};
+
 // v0.14 S8 — hover-prefetch delay. Long enough that a fast cursor
 // sweep across the list doesn't fire N parallel fetches; short enough
 // that a deliberate hover-then-click feels instant.
@@ -146,12 +160,25 @@ function TerminalsLink({ phone = false }: { phone?: boolean }) {
       </Link>
     );
   }
+  // DK-SESS-A - desktop: the same hub icon as the phone's badge, drawn as a ghost icon button in the page header
+  // with the number that needs you (else the running count) as its badge. The full sentence stays the accessible
+  // name (and the title), so "Terminals" is still what a role query matches.
+  const n = needs > 0 ? needs : running;
   return (
-    <div className="kb-ses__terminals-link">
-      <Link to={buildHubUrl({})} data-testid="sessions-terminals-link">
-        {label}
-      </Link>
-    </div>
+    <Link
+      to={buildHubUrl({})}
+      className={iconBtnClass({ look: true, tone: needs > 0 ? "warn" : undefined, badge: n > 0 ? n : undefined, className: "kb-ses__terminals-btn" })}
+      data-testid="sessions-terminals-link"
+      aria-label={label}
+      title={label}
+    >
+      <Icon.TerminalHub aria-hidden="true" />
+      {n > 0 && (
+        <span className="kb-ibtn__badge" aria-hidden="true">
+          {n}
+        </span>
+      )}
+    </Link>
   );
 }
 
@@ -500,6 +527,44 @@ export default function SessionsRoute() {
     else p.delete("tree");
     setParams(p, { replace: true });
   };
+  // P6 / W3.C - the project-scoped header upgrades to the project card's own rollup (commit/error/harness
+  // signals the plain folder facet never had); `activeFolder` stays the fallback for a legacy `folder=` link with
+  // no resolved project. DK-SESS-A: a phone draws it below the count line as before; a desktop folds it into the
+  // meta line.
+  const projectStatsEl: ReactNode = activeProject ? (
+          <div className="kb-ses__project" data-testid="sessions-project-stats">
+            <strong className="kb-ses__project-name" title={activeProject.project}>
+              {activeProject.label}
+            </strong>
+            <span className="kb-ses__project-stats">
+              {activeProject.count} sessions ·{" "}
+              {projectSpan(activeProject.earliest, activeProject.latest)} ·{" "}
+              {activeProject.edited_total} files edited ·{" "}
+              {formatTokens(activeProject.token_total)} tok
+              {commitBadge(activeProject.commit_total) && (
+                <> · {commitBadge(activeProject.commit_total)}</>
+              )}
+              {errorBadge(activeProject.error_sessions) && (
+                <> · {errorBadge(activeProject.error_sessions)}</>
+              )}
+            </span>
+          </div>
+        ) : (
+          activeFolder && (
+            <div className="kb-ses__project" data-testid="sessions-project-stats">
+              <strong className="kb-ses__project-name" title={activeFolder.folder}>
+                {activeFolder.label}
+              </strong>
+              <span className="kb-ses__project-stats">
+                {activeFolder.count} sessions ·{" "}
+                {projectSpan(activeFolder.earliest, activeFolder.latest)} ·{" "}
+                {activeFolder.edited_total} files edited ·{" "}
+                {formatTokens(activeFolder.token_total)} tok
+              </span>
+            </div>
+          )
+        );
+
   const clusters: Cluster[] = [
     {
       label: "View",
@@ -573,10 +638,22 @@ export default function SessionsRoute() {
     { label: "Find", controls: [{ id: "search", label: "search", kind: "button" }] },
   ];
 
+  // DK-SESS-A - the desktop bar's icon vocabulary, applied to a COPY of the clusters so the phone's sheet (which
+  // reads the same clusters) is untouched. The views are icon-led (icon + word), `flat` keeps its word (an icon
+  // alone is ambiguous), hide-trivial is an icon toggle and the folder and harness selects drop their printed
+  // label; every control keeps its name (`aria-label`, `title`) and its testid.
+  const deskClusters: Cluster[] = clusters.map((cl) => ({
+    ...cl,
+    controls: cl.controls.map((c): Control => {
+      const d = DESK_CONTROL_ICONS[c.id];
+      return d ? { ...c, icon: d.icon, ...(d.bare ? { iconOnly: true } : {}) } : c;
+    }),
+  }));
+
   return (
     <div className="kb-ses" data-testid="sessions-view">
       <main className="kb-ses__main">
-        <WorklogTabs />
+        {isMobile && <WorklogTabs />}
         {isMobile ? (
           <>
             {/* PH2-SES-A - ONE 44 px head: [project pill][Search][Filter][Terminals]. The ViewBar rides in
@@ -670,46 +747,56 @@ export default function SessionsRoute() {
           </>
         ) : (
           <>
-        <div className="kb-ses__head">
-          <h1>sessions</h1>
-          {/* W3.C/P6 — the project pill: dims to "click to pin" outside a
-              project scope (the #33 kb-select precedent), opens projects home
-              when clicked. Independent of the view toggle below (a project
-              can be pinned while browsing list OR threads). A real `Link`
-              (built via the ONE sessionsUrl.ts builder, R12) so it's
-              ctrl/cmd-clickable like every other nav affordance. */}
-          <Link
-            to={sessionsProjectsHomeUrl()}
-            className={`kb-ses__project-pill${project ? " is-pinned" : ""}`}
-            onClick={() => saveLastSessionsView("projects")}
-            data-testid="sessions-project-pill"
-            title="browse projects"
-          >
-            {activeProject?.label ?? (project || "all projects")}
-          </Link>
-          {project && (
-            <button
-              type="button"
-              className="kb-ses__project-pill-clear"
-              onClick={() => selectProject("")}
-              title="clear project scope"
-              aria-label="clear project scope"
-              data-testid="sessions-project-clear"
-            >
-              <Icon.X />
-            </button>
-          )}
-        </div>
-        {/* HUBHOST — terminals live in the hub; one compact door here. */}
-        {identity?.terminal_admitted === true && <TerminalsLink />}
-        {/* OL R4 — ONE control row: View · Filters · Find, then the funnel as
-            a single muted line. The View buttons are toggles (not a segment)
-            so each keeps its own data-testid. */}
+        {/* DK-SESS-A - ONE head row (the shared PageHeader): the title and the project pill on the left, the
+            Worklog tabs and the Terminals door on the right. W3.C/P6: the project pill dims to "click to pin"
+            outside a project scope (the #33 kb-select precedent) and opens projects home when clicked; independent
+            of the view toggle (a project can be pinned while browsing list OR threads). A real `Link` (the ONE
+            sessionsUrl.ts builder, R12), so it is ctrl/cmd-clickable like every other nav affordance. */}
+        <PageHeader
+          size="title"
+          className="kb-ses__head"
+          title="sessions"
+          meta={
+            <>
+              <Link
+                to={sessionsProjectsHomeUrl()}
+                className={`kb-ses__project-pill${project ? " is-pinned" : ""}`}
+                onClick={() => saveLastSessionsView("projects")}
+                data-testid="sessions-project-pill"
+                title="browse projects"
+              >
+                {activeProject?.label ?? (project || "all projects")}
+              </Link>
+              {project && (
+                <button
+                  type="button"
+                  className="kb-ses__project-pill-clear"
+                  onClick={() => selectProject("")}
+                  title="clear project scope"
+                  aria-label="clear project scope"
+                  data-testid="sessions-project-clear"
+                >
+                  <Icon.X />
+                </button>
+              )}
+            </>
+          }
+          actions={
+            <>
+              <WorklogTabs />
+              {/* HUBHOST — terminals live in the hub; one compact door here. */}
+              {identity?.terminal_admitted === true && <TerminalsLink />}
+            </>
+          }
+        />
+        {/* OL R4 — ONE control row: View · Filters · Find. DK-SESS-A: the views are icon-led, hide-trivial is an
+            icon toggle, the folder and harness selects are compact (icon, no printed label), and the count moved
+            to the meta line below. The View buttons are toggles (not a segment) so each keeps its own testid. */}
         <div className="kb-ses__viewbar">
           <ViewBar
             ariaLabel="Sessions view"
-            count={countLabel}
-            clusters={clusters}
+            clusters={deskClusters}
+            hideLegends
             renderControl={(c, node) =>
               c.id === "search" ? (
                 <input
@@ -728,30 +815,23 @@ export default function SessionsRoute() {
           />
         </div>
 
-        {/* A-w2 — the shipped-but-uncalled activity-funnel + research-rollup
-            endpoints (R9), surfaced as one quiet header line. Scoped by the
-            folder filter (legacy) AND/OR the project filter (W3.A). */}
-        {view !== "projects" && (
-          <SessionsActivityStrip
-            folder={folder}
-            project={project}
-            onSelectFolder={selectFolder}
-          />
-        )}
-
-        {/* LF-1/S2 — presence strip: "N live · M active" counts from visible
-            rows. Derived from the rows + presenceSet, shown only in list view
-            when there's visibility into the presence data. */}
-        {view === "list" && rows.length > 0 && (
-          <div
-            className="kb-ses__presence-strip"
-            data-testid="sessions-presence-strip"
-            title={PRESENCE_STRIP_TITLE}
-          >
-            {presenceStripLabel(listPresenceSummary)}
-          </div>
-        )}
-
+        {/* ONE quiet line under the bar: the count, the presence counts (LF-1/S2: "N live · M active" from the
+            visible rows, list view only), the activity funnel + research rollup (A-w2; scoped by the folder
+            filter AND/OR the project filter) and, when a project is pinned, its rollup. */}
+        <MetaLine testId="sessions-meta-line">
+          <span className="kb-ses__count" data-testid="sessions-count">
+            {countLabel}
+          </span>
+          {view === "list" && rows.length > 0 && (
+            <span className="kb-ses__presence-strip" data-testid="sessions-presence-strip" title={PRESENCE_STRIP_TITLE}>
+              {presenceStripLabel(listPresenceSummary)}
+            </span>
+          )}
+          {view !== "projects" && (
+            <SessionsActivityStrip folder={folder} project={project} onSelectFolder={selectFolder} meta />
+          )}
+          {projectStatsEl}
+        </MetaLine>
           </>
         )}
 
@@ -760,39 +840,7 @@ export default function SessionsRoute() {
             own rollup (commit/error/harness signals the plain folder facet
             never had); `activeFolder` stays the fallback for a legacy
             `folder=` link with no resolved project. */}
-        {activeProject ? (
-          <div className="kb-ses__project" data-testid="sessions-project-stats">
-            <strong className="kb-ses__project-name" title={activeProject.project}>
-              {activeProject.label}
-            </strong>
-            <span className="kb-ses__project-stats">
-              {activeProject.count} sessions ·{" "}
-              {projectSpan(activeProject.earliest, activeProject.latest)} ·{" "}
-              {activeProject.edited_total} files edited ·{" "}
-              {formatTokens(activeProject.token_total)} tok
-              {commitBadge(activeProject.commit_total) && (
-                <> · {commitBadge(activeProject.commit_total)}</>
-              )}
-              {errorBadge(activeProject.error_sessions) && (
-                <> · {errorBadge(activeProject.error_sessions)}</>
-              )}
-            </span>
-          </div>
-        ) : (
-          activeFolder && (
-            <div className="kb-ses__project" data-testid="sessions-project-stats">
-              <strong className="kb-ses__project-name" title={activeFolder.folder}>
-                {activeFolder.label}
-              </strong>
-              <span className="kb-ses__project-stats">
-                {activeFolder.count} sessions ·{" "}
-                {projectSpan(activeFolder.earliest, activeFolder.latest)} ·{" "}
-                {activeFolder.edited_total} files edited ·{" "}
-                {formatTokens(activeFolder.token_total)} tok
-              </span>
-            </div>
-          )
-        )}
+        {isMobile && projectStatsEl}
 
         {error && (
           <div className="kb-ses__empty kb-ses__empty--err">
@@ -1222,10 +1270,13 @@ function SessionsActivityStrip({
   project,
   onSelectFolder,
   inline = false,
+  meta = false,
 }: {
   folder: string;
   project: string;
   onSelectFolder: (folder: string) => void;
+  /// DK-SESS-A - desktop: one span for the meta line (stages joined by the line's own `·`, the top-folder filter button kept).
+  meta?: boolean;
   /// PH2-SES-A - phone: plain spans for the one count line (no block, no filter button: the folder filter lives in the sheet).
   inline?: boolean;
 }) {
@@ -1265,6 +1316,40 @@ function SessionsActivityStrip({
       : null;
 
   if (stages.length === 0 && researchTopics === 0) return null;
+
+  if (meta) {
+    return (
+      <span className="kb-ses__funnel kb-ses__funnel--meta" data-testid="sessions-funnel">
+        {stages.map((s, i) => (
+          <span key={s.stage} className="kb-ses__funnel-stage">
+            {i > 0 && <span className="kb-ses__funnel-sep">·</span>}
+            <b>{s.sessions.toLocaleString()}</b> {s.stage}
+          </span>
+        ))}
+        {researchTopics > 0 && (
+          <span className="kb-ses__funnel-stage">
+            {stages.length > 0 && <span className="kb-ses__funnel-sep">·</span>}
+            <b>{researchTopics.toLocaleString()}</b> {researchTopics === 1 ? "research topic" : "research topics"}
+            {topFolder && (
+              <>
+                {" "}
+                (top:{" "}
+                <button
+                  type="button"
+                  className="kb-ses__funnel-link"
+                  onClick={() => onSelectFolder(topFolder.folder)}
+                  title={`filter sessions to ${topFolder.folder}`}
+                >
+                  {topFolder.label}
+                </button>
+                )
+              </>
+            )}
+          </span>
+        )}
+      </span>
+    );
+  }
 
   if (inline) {
     return (
@@ -1553,6 +1638,7 @@ export function SessionListRow({
   // row's `session_id` is in the live set — ONLY Tier 1 gets the pulsing
   // dot (LF-1: "the pulse is reserved for evidence of a writer").
   const presence = sessionPresence(row, now, presenceSet);
+  const mark: StateMarkState = presence.status === "live" ? "working" : presence.status === "active" ? "idle" : "ended";
   return (
     <li
       className={`kb-ses__row${isSelected ? " is-selected" : ""}${husk ? " kb-ses__row--husk" : ""}`}
@@ -1601,29 +1687,32 @@ export function SessionListRow({
                 +{row.child_count} subagents
               </Link>
             )}
-            {presence.status !== "idle" && (
-              <>
-                <span
-                  className={`kb-ses__row-presence${presence.status === "live" ? " kb-ses__row-presence--live" : ""}`}
-                  title={presence.copy}
-                  data-testid="session-presence-chip"
-                  data-presence-status={presence.status}
-                >
-                  ●
-                </span>
-                {/* LF-2 — the live badge is clickable: a sibling link to the session
-                    artifact with ?follow=1. The link is a sibling overlay (not nested
-                    inside the button), so it can be independent. Keyboard accessible via
-                    Tab+Enter from the row button, or direct Ctrl-click. */}
-                {presence.status === "live" && (
-                  <Link
-                    to={artifactHref(row.kb, row.source_relative, { follow: true })}
-                    className="kb-ses__row-presence-link"
-                    data-testid="session-live-badge-link"
-                    title="go to session with follow-mode active"
-                  />
-                )}
-              </>
+            {/* DK-SESS-A - the presence is a StateMark (a shape, never colour alone): live is `working`,
+                recently captured `idle`, older `ended`, the same mapping the phone row uses. Only a live row
+                pulses (LF-1: the pulse is reserved for evidence of a writer; the mark's `working` core is the
+                one that breathes). */}
+            <span
+              className="kb-ses__row-presence-mark"
+              title={presence.copy}
+              data-testid="session-presence-chip"
+              data-presence-status={presence.status}
+            >
+              <StateMark state={mark} />
+            </span>
+            {/* LF-2 - Follow: a link to the session artifact with ?follow=1. Revealed on row hover, focus-within
+                and the cursor row (always visible on a coarse pointer); it stays in the DOM and in the tab order
+                at rest. The click must not also select the row. */}
+            {presence.status === "live" && (
+              <Link
+                to={artifactHref(row.kb, row.source_relative, { follow: true })}
+                className="kb-ses__row-presence-link kb-ses__row-follow"
+                data-testid="session-live-badge-link"
+                aria-label="follow live session"
+                title="follow live session"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <Icon.Eye aria-hidden="true" />
+              </Link>
             )}
           </span>
           <span className="kb-ses__row-time">{formatStarted(row.started_at)}</span>
@@ -2167,6 +2256,9 @@ function buildResume(
 // above.
 export function ResumeCommand({ sessionId, resume }: { sessionId: string; resume: string }) {
   const [copied, setCopied] = useState(false);
+  // DK-SESS-A - desktop: the copy button is a glyph that flips to a check (its name stays "copy" / "copied");
+  // a phone keeps the word button exactly as before.
+  const phone = useIsMobile();
   const copy = () => {
     void navigator.clipboard?.writeText(resume).then(
       () => {
@@ -2187,8 +2279,15 @@ export function ResumeCommand({ sessionId, resume }: { sessionId: string; resume
             className="kb-ses__resume-copy"
             onClick={copy}
             data-testid="session-resume-cmd-copy"
+            {...(phone ? {} : { "aria-label": copied ? "copied" : "copy", title: copied ? "copied" : "copy resume command" })}
           >
-            {copied ? "copied" : "copy"}
+            {phone ? (
+              copied ? "copied" : "copy"
+            ) : copied ? (
+              <Icon.Check aria-hidden="true" />
+            ) : (
+              <Icon.Copy aria-hidden="true" />
+            )}
           </button>
         </>
       ) : null}
@@ -2391,29 +2490,41 @@ function SessionInspector(props: {
           )}
         </p>
       </header>
-      <div className="kb-ses__ins-actions">
-        <Link to={transcriptHref}>open transcript →</Link>
-        {/* W3.R-c — the session-replay reader (`/replay/:kb/:sid`). The
-            transcript link above is the raw capture; this is the same session
-            under a playhead, with the artifact that was in play beside it. */}
-        <Link
+      {/* DK-SESS-A - the desktop action strip: ghost icon cells (each keeps its name and testid), "open page" keeps
+          its word. W3.R-c: replay is the same session under a playhead, with the artifact that was in play beside
+          it; the transcript is the raw capture. A4: the per-session page at `/sessions/:sid`; the `from` state
+          carries the originating list URL so the page's back link returns here. */}
+      <div className="kb-ses__ins-actions kb-ses__ins-actions--desk">
+        <IconLink
+          to={transcriptHref}
+          className="kb-ses__ins-dcell"
+          label="open transcript"
+          icon={<Icon.File aria-hidden="true" />}
+          testId="session-open-transcript"
+        />
+        <IconLink
           to={replayUrl(row.kb, row.session_id)}
-          className="kb-ses__ins-actions-replay"
-          data-testid="session-replay-link"
-        >
-          replay this session →
-        </Link>
-        {/* A4 — the per-session page at `/sessions/:sid`. The `from`
-            state carries the originating list URL so the page's back link
-            returns here. */}
-        <Link
+          className="kb-ses__ins-dcell kb-ses__ins-actions-replay"
+          label="replay this session"
+          icon={<Icon.Play aria-hidden="true" />}
+          testId="session-replay-link"
+        />
+        <IconLink
           to={`/sessions/${encodeURIComponent(row.session_id)}`}
           state={{ from: location.pathname + location.search }}
-          className="kb-ses__ins-actions-page"
-          data-testid="session-open-page"
-        >
-          open page
-        </Link>
+          className="kb-ses__ins-dcell kb-ses__ins-actions-page"
+          label="open page"
+          icon={
+            <>
+              <Icon.OpenInReader aria-hidden="true" />
+              <span className="kb-ses__ins-dcell-word" aria-hidden="true">
+                open page
+              </span>
+            </>
+          }
+          testId="session-open-page"
+        />
+        <CopySessionIdButton sessionId={row.session_id} />
         {row.memory_count > 0 && (
           <Link
             to={`/memory?session=${encodeURIComponent(row.session_id)}`}

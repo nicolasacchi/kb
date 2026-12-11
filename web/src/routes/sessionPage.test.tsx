@@ -309,6 +309,30 @@ describe("SessionPage", () => {
     ]);
   });
 
+  it("DK-SESS-A: on a desktop the sections sit in a main column and the id line and chips in a side card", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    const { container } = renderPage();
+    await waitFor(() => expect(screen.getByTestId("session-sec-outcome")).toBeTruthy());
+    const cols = container.querySelector(".kb-sp__cols") as HTMLElement;
+    expect(cols).not.toBeNull();
+    const main = cols.querySelector(".kb-sp__main") as HTMLElement;
+    const side = screen.getByTestId("session-side-card");
+    expect(side.parentElement).toBe(cols);
+    // Every section (and its #sec- id) is in the main column; the id line and chips are not.
+    for (const id of ["outcome", "files", "commits", "resume"]) {
+      expect(main.querySelector(`[data-testid="session-sec-${id}"]`), id).not.toBeNull();
+      expect(main.querySelector(`#sec-${id}`), id).not.toBeNull();
+    }
+    expect(side.querySelector(".kb-sp__sub")).not.toBeNull();
+    expect(side.querySelector(".kb-sp__chips")).not.toBeNull();
+    expect(main.querySelector(".kb-sp__chips")).toBeNull();
+    // The head keeps the back link and the title; the titlebar and back testids stay.
+    const head = container.querySelector(".kb-sp__head") as HTMLElement;
+    expect(head.querySelector('[data-testid="session-back"]')).not.toBeNull();
+    expect(head.querySelector("h1")).not.toBeNull();
+    expect(head.querySelector(".kb-sp__chips")).toBeNull();
+  });
+
   it("an unavailable files lane shows its reason while outcome still renders", async () => {
     vi.stubGlobal(
       "fetch",

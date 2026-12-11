@@ -357,6 +357,21 @@ function LiveOnlyPage({
   );
 }
 
+// DK-SESS-A - desktop only: the sections in a main column and the head bits in a side card. Below 1200px the
+// CSS dissolves both wrappers (`display: contents`), so the old single column and its reading order come back;
+// on a phone this renders no wrapper at all (the same children, in the same place, as before).
+function SpCols({ desktop, side, children }: { desktop: boolean; side: ReactNode; children: ReactNode }) {
+  if (!desktop) return <>{children}</>;
+  return (
+    <div className="kb-sp__cols">
+      <div className="kb-sp__main">{children}</div>
+      <div className="kb-sp__side" data-testid="session-side-card">
+        {side}
+      </div>
+    </div>
+  );
+}
+
 export default function SessionPage() {
   const { sid } = useParams<{ sid: string }>();
   const location = useLocation();
@@ -498,6 +513,36 @@ export default function SessionPage() {
     </Link>
   );
 
+  // DK-SESS-A - the id line, the chips and the lead: on a phone they stay in the header (unchanged); from the
+  // desktop branch they ride in the side card, which the CSS puts beside the sections at 1200px and up and back
+  // in the old reading order below it.
+  const headBits = (
+    <>
+      <p className="kb-sp__sub">
+        <code>{sid}</code> · <span>{card.kb}</span>
+        {sum.project_slug ? ` · ${sum.project_slug}` : ""}
+      </p>
+      <p className="kb-sp__chips">
+        <span className="kb-sp__chip">
+          {harnessGlyph(sum.harness)} {sum.harness}
+        </span>
+        {husk && <span className="kb-sp__chip">{husk}</span>}
+        <span className="kb-sp__chip">
+          active {formatActiveDuration(sum.active_secs)}
+        </span>
+        <span className="kb-sp__chip">
+          started {fmtDate(sum.started_at)} · {relativeAge(sum.started_at, now)} ago
+        </span>
+        {sum.ended_at > 0 && (
+          <span className="kb-sp__chip">
+            ended {fmtDate(sum.ended_at)} · {relativeAge(sum.ended_at, now)} ago
+          </span>
+        )}
+      </p>
+      {lead && <p className="kb-sp__lead">{lead.text}</p>}
+    </>
+  );
+
   return (
     <main className="kb-sp" data-testid="session-page">
       <header className="kb-sp__head">
@@ -549,28 +594,7 @@ export default function SessionPage() {
         <h1 className="kb-sp__title">{title}</h1>
           </>
         )}
-        <p className="kb-sp__sub">
-          <code>{sid}</code> · <span>{card.kb}</span>
-          {sum.project_slug ? ` · ${sum.project_slug}` : ""}
-        </p>
-        <p className="kb-sp__chips">
-          <span className="kb-sp__chip">
-            {harnessGlyph(sum.harness)} {sum.harness}
-          </span>
-          {husk && <span className="kb-sp__chip">{husk}</span>}
-          <span className="kb-sp__chip">
-            active {formatActiveDuration(sum.active_secs)}
-          </span>
-          <span className="kb-sp__chip">
-            started {fmtDate(sum.started_at)} · {relativeAge(sum.started_at, now)} ago
-          </span>
-          {sum.ended_at > 0 && (
-            <span className="kb-sp__chip">
-              ended {fmtDate(sum.ended_at)} · {relativeAge(sum.ended_at, now)} ago
-            </span>
-          )}
-        </p>
-        {lead && <p className="kb-sp__lead">{lead.text}</p>}
+        {isMobile && headBits}
       </header>
 
       {shouldRenderTerminal(card.terminal) && (
@@ -594,6 +618,7 @@ export default function SessionPage() {
         </details>
       )}
 
+      <SpCols desktop={!isMobile} side={headBits}>
       {/* PH2-SES-A - the outcome is the point of the page: open by default on a phone too. */}
       <Section name="outcome" title="Outcome" open>
         {!card.outcome.available ? (
@@ -902,6 +927,7 @@ export default function SessionPage() {
           hasLiveTerminal={card.terminal.available}
         />
       </Section>
+      </SpCols>
       {isMobile && (
         <MoreSheet
           open={moreOpen}
