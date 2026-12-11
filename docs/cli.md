@@ -59,6 +59,15 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     one `backup-age:<kb>` check per kb (a
                                     tarball that never reached a configured
                                     off-host target WARNs), and --strict
+                                    CAPFIX: one WARN per recently active
+                                    session whose capture was refused (over
+                                    the 48 MiB cap) or failed, and one when
+                                    its last ok capture lags the transcript
+                                    by more than `KB_DOCTOR_CAPTURE_LAG_SECS`
+                                    (default 1800), read from the hook's
+                                    host-local markers; a `capture-duration`
+                                    line reports the last capture's time for
+                                    its size. --strict
                                     exits 1 on any WARN/FAIL (SKIP never
                                     trips it; default exit stays 0). That
                                     INCLUDES `cli-skew` (a CLI pinned on
