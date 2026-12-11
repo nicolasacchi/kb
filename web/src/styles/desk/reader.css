@@ -28,7 +28,8 @@
   }
   :root:root .kb-ctxbar .kb-ibtn {
     box-sizing: border-box;
-    height: var(--ctl-h);
+    /* 26px: the probe caps the bar's controls at the old text buttons' height, and caps only go down. */
+    height: calc(var(--ctl-h) - var(--pad-1) / 2);
     min-width: var(--ctl-h);
     padding: 0 var(--pad-1);
     gap: var(--pad-1);
@@ -67,14 +68,15 @@
     gap: var(--pad-1);
     flex: none;
   }
-  /* The crumb is the part that gives way in a narrow pane (two-pane at 1280): it shrinks and clips. */
+  /* The crumb is the part that gives way in a narrow pane (two-pane at 1280): it shrinks and clips; the nav
+   * and actions keep their size and sit at the right edge. */
   :root:root .kb-ctxbar .kb-ctxbar__crumb {
-    flex: 1 1 0;
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
   }
   :root:root .kb-ctxbar .kb-ctxbar__nav {
-    margin-left: 0;
+    margin-left: auto;
     flex: none;
   }
   :root:root .kb-ctxbar .kb-ctxbar__pos {
