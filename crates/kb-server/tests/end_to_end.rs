@@ -28419,3 +28419,439 @@ async fn term_hint_never_unblocks_enter() {
         .unwrap();
     assert_eq!(resp.status().as_u16(), 200, "{:?}", resp.text().await);
 }
+
+// ── TURNSLIM — the lean `turns` shape of GET /api/sessions/{id}/view ───────
+
+/// Synthetic transcript of `exchanges` human prompts, each answered by one
+/// assistant turn whose shape cycles through prose, Bash with big stdout, Read
+/// with a 50 KB result, Edit with a large input, thinking and a sidechain run.
+/// `tool_sizes` appends one Bash exchange per listed result length (for the
+/// cap-boundary test). Every string is invented.
+fn turnslim_transcript(sid: &str, exchanges: usize, tool_sizes: &[usize]) -> String {
+    let mut n = 0u32;
+    let mut out: Vec<String> = Vec::new();
+    let mut next = || {
+        n += 1;
+        n
+    };
+    let uu = |k: u32| format!("{k:08x}-0000-4000-8000-000000000000");
+    let ts = |k: u32| {
+        format!(
+            "2026-05-27T{:02}:{:02}:{:02}Z",
+            (k / 3600) % 24,
+            (k / 60) % 60,
+            k % 60
+        )
+    };
+    let fill = |tag: &str, len: usize| -> String {
+        let unit = format!("{tag} line of invented output 0123456789 abcdefghij\n");
+        unit.repeat(len / unit.len() + 1)[..len].to_string()
+    };
+    let mut push_exchange = |out: &mut Vec<String>,
+                             prompt: String,
+                             tool: Option<(&str, serde_json::Value, String, bool)>,
+                             thinking: Option<String>,
+                             answer: String| {
+        let k = next();
+        out.push(
+            serde_json::json!({"sessionId":sid,"type":"user","uuid":uu(k),"timestamp":ts(k),
+                "message":{"role":"user","content":prompt}})
+            .to_string(),
+        );
+        if let Some(t) = thinking {
+            let k = next();
+            out.push(
+                serde_json::json!({"sessionId":sid,"type":"assistant","uuid":uu(k),"timestamp":ts(k),
+                    "requestId":format!("r{k}"),
+                    "message":{"role":"assistant","content":[{"type":"thinking","thinking":t,"signature":"sig"}]}})
+                .to_string(),
+            );
+        }
+        if let Some((name, input, result, side)) = tool {
+            let k = next();
+            out.push(
+                serde_json::json!({"sessionId":sid,"type":"assistant","uuid":uu(k),"timestamp":ts(k),
+                    "requestId":format!("r{k}"),"isSidechain":side,
+                    "message":{"role":"assistant","content":[{"type":"tool_use","id":format!("tu{k}"),
+                        "name":name,"input":input}]}})
+                .to_string(),
+            );
+            out.push(
+                serde_json::json!({"sessionId":sid,"type":"user","timestamp":ts(k),"isSidechain":side,
+                    "message":{"role":"user","content":[{"type":"tool_result",
+                        "tool_use_id":format!("tu{k}"),"content":result}]}})
+                .to_string(),
+            );
+        }
+        let k = next();
+        out.push(
+            serde_json::json!({"sessionId":sid,"type":"assistant","uuid":uu(k),"timestamp":ts(k),
+                "requestId":format!("r{k}"),
+                "message":{"role":"assistant","content":[{"type":"text","text":answer}]}})
+            .to_string(),
+        );
+    };
+    for e in 0..exchanges {
+        let prompt = format!("prompt {e}: please look at module {} and report", e % 37);
+        let answer = fill(&format!("answer {e}"), 400);
+        match e % 12 {
+            1 => push_exchange(
+                &mut out,
+                prompt,
+                Some((
+                    "Bash",
+                    serde_json::json!({"command": format!("cargo test -p crate{e}")}),
+                    fill("bash stdout", 12_000),
+                    false,
+                )),
+                None,
+                answer,
+            ),
+            3 | 9 => push_exchange(
+                &mut out,
+                prompt,
+                Some((
+                    "Edit",
+                    serde_json::json!({"file_path": format!("/work/src/mod{e}.rs"),
+                        "old_string": fill("old", if e % 12 == 3 { 3000 } else { 200 }),
+                        "new_string": fill("new", if e % 12 == 3 { 3000 } else { 200 })}),
+                    "The file has been updated".to_string(),
+                    false,
+                )),
+                None,
+                answer,
+            ),
+            4 | 10 => push_exchange(&mut out, prompt, None, Some(fill("thinking", 1200)), answer),
+            5 => push_exchange(
+                &mut out,
+                prompt,
+                Some((
+                    "Bash",
+                    serde_json::json!({"command": "ls -la"}),
+                    fill("side", 600),
+                    true,
+                )),
+                None,
+                answer,
+            ),
+            6 => push_exchange(
+                &mut out,
+                prompt,
+                Some((
+                    "Read",
+                    serde_json::json!({"file_path": format!("/work/src/big{e}.rs")}),
+                    fill("read", if e % 24 == 6 { 50_000 } else { 4_000 }),
+                    false,
+                )),
+                None,
+                answer,
+            ),
+            8 => push_exchange(
+                &mut out,
+                prompt,
+                Some((
+                    "Bash",
+                    serde_json::json!({"command": "git status"}),
+                    fill("status", 300),
+                    false,
+                )),
+                None,
+                answer,
+            ),
+            _ => push_exchange(&mut out, prompt, None, None, answer),
+        }
+    }
+    for (i, len) in tool_sizes.iter().enumerate() {
+        push_exchange(
+            &mut out,
+            format!("size probe {i}"),
+            Some((
+                "Bash",
+                serde_json::json!({"command": format!("probe {len}")}),
+                "x".repeat(*len),
+                false,
+            )),
+            None,
+            "probed".to_string(),
+        );
+    }
+    out.join("\n")
+}
+
+async fn turnslim_boot(sid: &str, jsonl: &str) -> (tempfile::TempDir, std::net::SocketAddr) {
+    let global = vec![(
+        "session-20260601T100000Z-turnslim.html",
+        session_transcript_html(sid, "20260601T100000Z", jsonl),
+    )];
+    let (tmp, addr) = boot_memory_corpora(&global, &[]).await;
+    let client = reqwest::Client::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(150);
+    loop {
+        let all = client
+            .get(url(addr, "/api/sessions?limit=50"))
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap_or_default();
+        if all["sessions"].as_array().is_some_and(|a| a.len() == 1) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the session: {all}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    (tmp, addr)
+}
+
+fn turnslim_len(v: &serde_json::Value) -> usize {
+    serde_json::to_string(v).unwrap().len()
+}
+
+/// Bytes of one `/view` body split by the fields the lean shape slims.
+fn turnslim_split(body: &str) -> std::collections::BTreeMap<&'static str, usize> {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap();
+    let mut m = std::collections::BTreeMap::new();
+    let mut add = |k: &'static str, n: usize| *m.entry(k).or_insert(0) += n;
+    for t in v["turns"].as_array().into_iter().flatten() {
+        if let Some(rl) = t.get("raw_lines") {
+            add("raw_lines", turnslim_len(rl));
+        }
+        for it in t["items"].as_array().into_iter().flatten() {
+            match it["item"].as_str() {
+                Some("ToolCall") => {
+                    add("headline", turnslim_len(&it["headline"]));
+                    if let Some(iv) = it.get("input_view") {
+                        add("input_view", turnslim_len(iv));
+                    }
+                    if let Some(r) = it.get("result").filter(|r| !r.is_null()) {
+                        add("result.raw", turnslim_len(&r["raw"]));
+                        add("result.preview", turnslim_len(&r["preview"]));
+                    }
+                }
+                Some("Prose") => add("prose/text", turnslim_len(&it["text"])),
+                Some("Thinking") => add("prose/text", turnslim_len(&it["text"])),
+                _ => {}
+            }
+        }
+    }
+    if let Some(sl) = v.get("side_lanes") {
+        add("side_lanes", turnslim_len(sl));
+    }
+    if let Some(rw) = v.get("rewound_turns") {
+        add("rewound_turns", turnslim_len(rw));
+    }
+    let named: usize = m.values().sum();
+    m.insert("envelope+other", body.len().saturating_sub(named));
+    m
+}
+
+/// Strip the fields the lean shape drops from a DEFAULT-shape `turns` array, so
+/// it can be compared against the lean array for every field lean keeps.
+fn turnslim_strip(turns: &serde_json::Value) -> serde_json::Value {
+    let mut v = turns.clone();
+    for t in v.as_array_mut().unwrap() {
+        t.as_object_mut().unwrap().remove("raw_lines");
+        for it in t["items"].as_array_mut().unwrap() {
+            if it["item"] == "ToolCall" {
+                it.as_object_mut().unwrap().remove("input_view");
+            }
+        }
+    }
+    v
+}
+
+#[tokio::test]
+async fn turnslim_measure_windows_default_vs_lean() {
+    let jsonl = turnslim_transcript("turnslim-m", 1700, &[]);
+    let (_tmp, addr) = turnslim_boot("turnslim-m", &jsonl).await;
+    let base = "/api/sessions/turnslim-m/view";
+    let head: serde_json::Value =
+        serde_json::from_str(&conv_get_text(addr, &format!("{base}?fields=turns&turns=1")).await)
+            .unwrap();
+    let total = head["turns_total"].as_u64().unwrap() as usize;
+    assert!(total >= 3000, "fixture too small: {total} turns");
+    let span_lo = total / 2;
+    let span = format!("{span_lo}..{}", span_lo + 39);
+    let windows: Vec<(String, String)> = vec![
+        ("turns=40".into(), "40".into()),
+        ("turns=12".into(), "12".into()),
+        (format!("turns={span}"), span.clone()),
+        ("turns=all".into(), "all".into()),
+    ];
+    let mut table = format!(
+        "TURNSLIM measure: {total} turns, transcript {} bytes\n{:<26}{:>12}{:>12}{:>8}{:>10}{:>10}\n",
+        jsonl.len(),
+        "window/shape",
+        "default B",
+        "lean B",
+        "ratio",
+        "dflt ms",
+        "lean ms"
+    );
+    let (mut win_default, mut win_lean) = (0usize, 0usize);
+    for (label, spec) in &windows {
+        for (shape, extra) in [("turns", ""), ("turns+conv", "&conv_limit=1")] {
+            let fields = if shape == "turns" {
+                "turns"
+            } else {
+                "turns,conversation"
+            };
+            let d_path = format!("{base}?fields={fields}{extra}&turns={spec}");
+            let l_path = format!("{base}?fields={fields},lean{extra}&turns={spec}");
+            let t0 = std::time::Instant::now();
+            let d = conv_get_text(addr, &d_path).await;
+            let d_ms = t0.elapsed().as_millis();
+            let t1 = std::time::Instant::now();
+            let l = conv_get_text(addr, &l_path).await;
+            let l_ms = t1.elapsed().as_millis();
+            table.push_str(&format!(
+                "{:<26}{:>12}{:>12}{:>7.0}%{:>10}{:>10}\n",
+                format!("{label} {shape}"),
+                d.len(),
+                l.len(),
+                100.0 * l.len() as f64 / d.len() as f64,
+                d_ms,
+                l_ms
+            ));
+            if shape == "turns" {
+                table.push_str(&format!("    default split {:?}\n", turnslim_split(&d)));
+                table.push_str(&format!("    lean    split {:?}\n", turnslim_split(&l)));
+            }
+            assert!(l.len() < d.len(), "{label} {shape}: lean must be smaller");
+            if spec != "all" {
+                win_default += d.len();
+                win_lean += l.len();
+            }
+            // Lean keeps every other field: the turns equal default minus the dropped keys.
+            let dv: serde_json::Value = serde_json::from_str(&d).unwrap();
+            let lv: serde_json::Value = serde_json::from_str(&l).unwrap();
+            for k in ["turns_total", "turns_returned", "grammar", "scrubbed"] {
+                assert_eq!(dv[k], lv[k], "{label} {shape}: {k}");
+            }
+            assert_eq!(dv["conversation"], lv["conversation"], "{label} {shape}");
+            if spec == "all" {
+                // turns=all stays FULL: every result body is whole.
+                assert_eq!(turnslim_strip(&dv["turns"]), lv["turns"], "{label}");
+                assert!(
+                    !l.contains("raw_truncated"),
+                    "{label}: all must not truncate"
+                );
+            }
+            assert!(lv.get("side_lanes").is_none() && lv.get("rewound_turns").is_none());
+            assert!(!l.contains("\"raw_lines\"") && !l.contains("\"input_view\""));
+            assert!(d.contains("\"raw_lines\""));
+            if spec == "all" {
+                assert!(d.contains("\"input_view\""));
+            }
+            assert!(d.contains("\"side_lanes\""));
+        }
+    }
+    table.push_str(&format!(
+        "windowed total: default {win_default} B, lean {win_lean} B ({:.0}%)\n",
+        100.0 * win_lean as f64 / win_default as f64
+    ));
+    eprintln!("{table}");
+    assert!(
+        (win_lean as f64) < 0.9 * win_default as f64,
+        "lean windowed reads should be clearly smaller:\n{table}"
+    );
+    assert!(
+        std::env::var("TURNSLIM_TABLE_OK").is_ok(),
+        "TEMP table dump:\n{table}"
+    );
+}
+
+#[tokio::test]
+async fn turnslim_raw_cap_boundary_and_on_demand_full_read() {
+    let cap = 8 * 1024usize;
+    let sizes: Vec<usize> = (cap - 40..=cap + 40).collect();
+    let jsonl = turnslim_transcript("turnslim-b", 0, &sizes);
+    let (_tmp, addr) = turnslim_boot("turnslim-b", &jsonl).await;
+    let base = "/api/sessions/turnslim-b/view";
+    let get = |path: String| async move {
+        serde_json::from_str::<serde_json::Value>(&conv_get_text(addr, &path).await).unwrap()
+    };
+    let dflt = get(format!("{base}?fields=turns&turns=all")).await;
+    let lean = get(format!("{base}?fields=turns,lean&turns=200")).await;
+    let lean_all = get(format!("{base}?fields=turns,lean&turns=all")).await;
+    let results = |v: &serde_json::Value| -> Vec<(u64, serde_json::Value)> {
+        let mut out = Vec::new();
+        for t in v["turns"].as_array().unwrap() {
+            for it in t["items"].as_array().unwrap() {
+                if it["item"] == "ToolCall" && !it["result"].is_null() {
+                    out.push((t["ordinal"].as_u64().unwrap(), it["result"].clone()));
+                }
+            }
+        }
+        out
+    };
+    let (d, l, la) = (results(&dflt), results(&lean), results(&lean_all));
+    assert_eq!(d.len(), sizes.len());
+    assert_eq!((l.len(), la.len()), (d.len(), d.len()));
+    let (mut at_cap, mut over_cap, mut under_cap) = (0, 0, 0);
+    for ((ord, full), (lr, lall)) in d.iter().zip(l.iter().zip(la.iter())) {
+        let n = full["raw"].as_str().unwrap().len();
+        assert_eq!(lall.1, *full, "turns=all keeps every body whole");
+        if n <= cap {
+            assert_eq!(lr.1, *full, "{n} bytes is kept whole");
+            assert!(lr.1.get("raw_truncated").is_none());
+            if n == cap {
+                at_cap += 1;
+            } else {
+                under_cap += 1;
+            }
+        } else {
+            assert_eq!(lr.1["raw"], "", "{n} bytes is truncated");
+            assert_eq!(lr.1["raw_truncated"], true);
+            assert_eq!(lr.1["raw_bytes"], n);
+            assert_eq!(lr.1["preview"], full["preview"]);
+            // The on-demand read: the plain ranged read returns the whole body.
+            let one = get(format!("{base}?fields=turns&turns={ord}..{ord}")).await;
+            let again = results(&one);
+            assert_eq!(again.len(), 1);
+            assert_eq!(again[0].1["raw"].as_str().unwrap().len(), n);
+            assert_eq!(again[0].1, *full);
+            if n == cap + 1 {
+                over_cap += 1;
+            }
+        }
+    }
+    assert_eq!(
+        (at_cap, over_cap),
+        (1, 1),
+        "exactly cap kept, cap+1 truncated"
+    );
+    assert!(under_cap > 0);
+}
+
+/// An older daemon (or any caller) naming an unknown token gets the full shape:
+/// the parser ignores what it does not know, and `lean` alone changes nothing
+/// about the default body.
+#[tokio::test]
+async fn turnslim_unknown_token_and_default_stay_full_shape() {
+    let (_tmp, addr) = conv_boot("conv-e2e", "first prompt").await;
+    let default = conv_get_text(addr, "/api/sessions/conv-e2e/view?fields=header,turns").await;
+    let unknown = conv_get_text(
+        addr,
+        "/api/sessions/conv-e2e/view?fields=header,turns,leaner",
+    )
+    .await;
+    assert_eq!(default, unknown);
+    assert!(default.contains("\"raw_lines\"") && default.contains("\"side_lanes\""));
+    let all = conv_get_text(addr, "/api/sessions/conv-e2e/view").await;
+    assert!(all.contains("\"raw_lines\"") && all.contains("\"input_view\""));
+    let lean = conv_get_text(addr, "/api/sessions/conv-e2e/view?fields=header,turns,lean").await;
+    assert!(
+        !lean.contains("raw_lines") && !lean.contains("side_lanes"),
+        "{lean}"
+    );
+    let v: serde_json::Value = serde_json::from_str(&lean).unwrap();
+    assert_eq!(
+        v["turns_total"],
+        serde_json::from_str::<serde_json::Value>(&default).unwrap()["turns_total"]
+    );
+}

@@ -189,6 +189,7 @@ pub mod search;
 pub mod session_card;
 pub mod session_handoff;
 pub mod sessions;
+pub mod sessions_lean;
 pub mod settings;
 pub mod share;
 pub mod shutdown;

@@ -7562,6 +7562,10 @@ struct ViewFields {
     /// CONVPROJ — opt-in ONLY: excluded from `all()`/the no-param default so
     /// an un-projected response stays byte-identical.
     conversation: bool,
+    /// TURNSLIM — opt-in ONLY (like `conversation`): the lean `turns` shape
+    /// of `super::sessions_lean`. Excluded from `all()`, so the default body
+    /// stays byte-identical; an older daemon ignores the unknown token.
+    lean: bool,
 }
 
 impl ViewFields {
@@ -7575,6 +7579,7 @@ impl ViewFields {
             minimap: true,
             stats: true,
             conversation: false,
+            lean: false,
         }
     }
 
@@ -7588,6 +7593,7 @@ impl ViewFields {
             minimap: false,
             stats: false,
             conversation: false,
+            lean: false,
         };
         for part in spec.split(',') {
             match part.trim() {
@@ -7599,6 +7605,7 @@ impl ViewFields {
                 "minimap" => f.minimap = true,
                 "stats" => f.stats = true,
                 "conversation" => f.conversation = true,
+                "lean" => f.lean = true,
                 _ => {}
             }
         }
@@ -7730,6 +7737,16 @@ mod view_fields_and_turn_window_tests {
         let f = ViewFields::parse("header, conversation");
         assert!(f.header && f.conversation && !f.turns);
         assert!(!ViewFields::parse("header,turns").conversation);
+    }
+
+    #[test]
+    fn fields_parse_lean_token_is_opt_in_and_unknown_tokens_are_ignored() {
+        assert!(ViewFields::parse("turns,lean").lean);
+        assert!(ViewFields::parse("lean").lean && !ViewFields::parse("lean").turns);
+        assert!(!ViewFields::parse("turns,leaner").lean);
+        assert!(!ViewFields::all().lean);
+        assert!(!ViewFields::from_query(&None).lean);
+        assert!(!ViewFields::from_query(&Some(String::new())).lean);
     }
 
     #[test]
@@ -8063,65 +8080,96 @@ pub async fn view(
     let turns_total = view.turns.len();
     let kept_turns = window_turns_by_spec(&view.turns, turns_spec);
     let turns_returned = kept_turns.len();
-    let kept_turn_ids: std::collections::HashSet<&str> =
-        kept_turns.iter().map(|t| t.id.as_str()).collect();
 
-    let body = SessionViewResponse {
-        grammar: view.grammar.clone(),
-        session_id: session_id.clone(),
-        kb,
-        artifact_id,
-        header: fields.header.then(|| view.header.clone()),
-        turns: fields
-            .turns
-            .then(|| kept_turns.iter().map(|t| (*t).clone()).collect()),
-        side_lanes: fields
-            .turns
-            .then(|| window_side_lanes(&view.side_lanes, &kept_turn_ids)),
-        rewound_turns: fields
-            .turns
-            .then(|| {
-                view.rewound
-                    .iter()
-                    .filter(|id| kept_turn_ids.contains(id.as_str()))
-                    .cloned()
-                    .collect::<Vec<String>>()
-            })
-            .filter(|v| !v.is_empty()),
-        outline: fields.outline.then(|| view.outline.clone()),
-        tasks: fields.tasks.then(|| view.tasks_final.clone()),
-        subagents: fields.subagents.then(|| view.subagents.clone()),
-        minimap: fields.minimap.then(|| view.minimap.clone()),
-        stats: fields.stats.then(|| view.stats.clone()),
-        conversation: fields.conversation.then(|| {
-            kb_core::sessions::view::conversation(
-                &view,
-                &kb_core::sessions::view::ConvOpts {
-                    from: q.conv_from.as_deref().and_then(|s| s.trim().parse().ok()),
-                    limit: q
-                        .conv_limit
-                        .as_deref()
-                        .and_then(|s| s.trim().parse().ok())
-                        .unwrap_or(kb_core::sessions::view::CONV_DEFAULT_LIMIT),
-                    capture_gen: format!("{mtime_unix}-{turns_total}"),
-                    client_gen: q.conv_gen.clone(),
-                    find: q
-                        .conv_q
-                        .as_ref()
-                        .map(|text| kb_core::sessions::view::ConvFindOpts {
-                            q: text.clone(),
-                            prompt_only: q.conv_q_in.as_deref().map(str::trim) == Some("prompt"),
-                        }),
-                },
-            )
-        }),
-        turns_total,
-        segment: segment_links(&session_id, &session_chain_parts(&state, &session_id).await),
-        turns_returned,
-        scrubbed,
-        redactions,
+    let conversation = fields.conversation.then(|| {
+        kb_core::sessions::view::conversation(
+            &view,
+            &kb_core::sessions::view::ConvOpts {
+                from: q.conv_from.as_deref().and_then(|s| s.trim().parse().ok()),
+                limit: q
+                    .conv_limit
+                    .as_deref()
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(kb_core::sessions::view::CONV_DEFAULT_LIMIT),
+                capture_gen: format!("{mtime_unix}-{turns_total}"),
+                client_gen: q.conv_gen.clone(),
+                find: q
+                    .conv_q
+                    .as_ref()
+                    .map(|text| kb_core::sessions::view::ConvFindOpts {
+                        q: text.clone(),
+                        prompt_only: q.conv_q_in.as_deref().map(str::trim) == Some("prompt"),
+                    }),
+            },
+        )
+    });
+    let segment = segment_links(&session_id, &session_chain_parts(&state, &session_id).await);
+
+    let mut resp = if fields.lean {
+        // TURNSLIM: borrowed, typed serialization straight from the cached view; the
+        // kept turns are never cloned. `turns=all` keeps every result body whole.
+        Json(super::sessions_lean::LeanViewResponse {
+            grammar: &view.grammar,
+            session_id: &session_id,
+            kb: &kb,
+            artifact_id: &artifact_id,
+            header: fields.header.then_some(&view.header),
+            turns: fields.turns.then(|| super::sessions_lean::LeanTurns {
+                turns: kept_turns,
+                cap_raw: turns_spec != TurnsSpec::All,
+            }),
+            outline: fields.outline.then_some(view.outline.as_slice()),
+            tasks: fields.tasks.then_some(view.tasks_final.as_slice()),
+            subagents: fields.subagents.then_some(view.subagents.as_slice()),
+            minimap: fields.minimap.then_some(view.minimap.as_slice()),
+            stats: fields.stats.then_some(&view.stats),
+            conversation,
+            turns_total,
+            segment,
+            turns_returned,
+            scrubbed,
+            redactions,
+        })
+        .into_response()
+    } else {
+        let kept_turn_ids: std::collections::HashSet<&str> =
+            kept_turns.iter().map(|t| t.id.as_str()).collect();
+        let body = SessionViewResponse {
+            grammar: view.grammar.clone(),
+            session_id: session_id.clone(),
+            kb,
+            artifact_id,
+            header: fields.header.then(|| view.header.clone()),
+            turns: fields
+                .turns
+                .then(|| kept_turns.iter().map(|t| (*t).clone()).collect()),
+            side_lanes: fields
+                .turns
+                .then(|| window_side_lanes(&view.side_lanes, &kept_turn_ids)),
+            rewound_turns: fields
+                .turns
+                .then(|| {
+                    view.rewound
+                        .iter()
+                        .filter(|id| kept_turn_ids.contains(id.as_str()))
+                        .cloned()
+                        .collect::<Vec<String>>()
+                })
+                .filter(|v| !v.is_empty()),
+            outline: fields.outline.then(|| view.outline.clone()),
+            tasks: fields.tasks.then(|| view.tasks_final.clone()),
+            subagents: fields.subagents.then(|| view.subagents.clone()),
+            minimap: fields.minimap.then(|| view.minimap.clone()),
+            stats: fields.stats.then(|| view.stats.clone()),
+            conversation,
+            turns_total,
+            segment,
+            turns_returned,
+            scrubbed,
+            redactions,
+        };
+        Json(body).into_response()
     };
-    let mut resp = Json(body).into_response();
     let h = resp.headers_mut();
     h.insert(
         "x-kb-session-scrubbed",
