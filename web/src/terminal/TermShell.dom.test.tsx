@@ -428,3 +428,71 @@ describe("PHONEMIN onPasted (rail context)", () => {
     expect(screen.getByTestId("term-rail-toggle").getAttribute("aria-expanded")).toBe("true");
   });
 });
+
+describe("DK-TERM-A: the shell bar is gone exactly when the title bar hosts the toggle (one predicate)", () => {
+  function ToggleProbe() {
+    const { railToggle } = useTermRail();
+    return railToggle ? (
+      <button
+        type="button"
+        data-testid="probe-toggle"
+        aria-expanded={railToggle.open}
+        aria-controls={railToggle.controlsId}
+        onClick={railToggle.toggle}
+      />
+    ) : (
+      <i data-testid="probe-none" />
+    );
+  }
+  const withProbe = (extra: Partial<React.ComponentProps<typeof TermShell>> = {}) => (
+    <TermShell termId="t1" harness="claude" {...extra}>
+      <ToggleProbe />
+    </TermShell>
+  );
+
+  it("desktop with toolbarInHeader: no shell bar, no shell toggle; the context carries ONE railToggle that drives the rail", () => {
+    render(withProbe({ toolbarInHeader: true, header: <div data-testid="hdr" /> }));
+    const root = screen.getByTestId("term-shell");
+    expect(root.getAttribute("data-toolbar")).toBe("header");
+    expect(root.querySelector(".kb-termshell__bar")).toBeNull();
+    expect(root.querySelector(".kb-termshell__toggle")).toBeNull();
+    expect(screen.queryByTestId("term-rail-toggle")).toBeNull();
+    const t = screen.getByTestId("probe-toggle");
+    const rail = root.querySelector("aside") as HTMLElement;
+    expect(t.getAttribute("aria-controls")).toBe(rail.id);
+    expect(t.getAttribute("aria-expanded")).toBe("true");
+    expect(rail.hidden).toBe(false);
+    fireEvent.click(t);
+    expect(screen.getByTestId("probe-toggle").getAttribute("aria-expanded")).toBe("false");
+    expect(rail.hidden).toBe(true);
+    expect(root.getAttribute("data-rail")).toBe("closed");
+    expect(window.localStorage.getItem(RAIL_OPEN_KEY)).toBe("0");
+  });
+
+  it("phone panel with toolbarInHeader: today's bar stays, no toggle anywhere, no railToggle in the context", () => {
+    media(true);
+    render(withProbe({ toolbarInHeader: true, header: <div data-testid="hdr" /> }));
+    const root = screen.getByTestId("term-shell");
+    expect(root.getAttribute("data-kb-term-layout")).toBe("phone");
+    expect(root.getAttribute("data-toolbar")).toBeNull();
+    expect(root.querySelector(".kb-termshell__bar")).not.toBeNull();
+    expect(screen.getByTestId("hdr")).toBeTruthy();
+    expect(screen.queryByTestId("term-rail-toggle")).toBeNull();
+    expect(screen.queryByTestId("probe-toggle")).toBeNull();
+    expect(screen.getByTestId("probe-none")).toBeTruthy();
+  });
+
+  it("desktop without toolbarInHeader (narrow desktop): exactly today's bar and toggle, no railToggle in the context", () => {
+    render(withProbe({ header: <div data-testid="hdr" /> }));
+    const root = screen.getByTestId("term-shell");
+    expect(root.getAttribute("data-toolbar")).toBeNull();
+    const bar = root.querySelector(".kb-termshell__bar")!;
+    expect(bar.querySelector(".kb-termshell__head")!.contains(screen.getByTestId("hdr"))).toBe(true);
+    const toggle = screen.getByTestId("term-rail-toggle");
+    expect(bar.contains(toggle)).toBe(true);
+    expect(toggle.textContent).toBe("Hide panels");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-controls")).toBe((root.querySelector("aside") as HTMLElement).id);
+    expect(screen.getByTestId("probe-none")).toBeTruthy();
+  });
+});

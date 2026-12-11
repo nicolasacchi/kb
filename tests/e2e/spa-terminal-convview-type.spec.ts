@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { awaitFitSettled } from "./fixtures/term-fit";
 import { touchDrag } from "./fixtures/touch-drag";
 
 // CVTYPE - the Conversation view stays open while the operator types (desktop and phone) and closes on
@@ -307,6 +308,7 @@ test.describe("CVTYPE desktop 1280x720", () => {
     await mockView(page, 24);
     await page.goto(`${BASE}/term/${TERM_ID}`);
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await awaitFitSettled(page);
     await page.waitForTimeout(400);
 
     const g = await page.evaluate(() => {

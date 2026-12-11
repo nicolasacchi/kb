@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { awaitFitSettled } from "./fixtures/term-fit";
 import { touchDrag as drag } from "./fixtures/touch-drag";
 
 // SCROLLPIN - the terminal route never scrolls the page; a wheel (desktop) or a one-finger drag
@@ -48,6 +49,7 @@ test.describe("SCROLLPIN desktop 1280x720", () => {
     await admit(page);
     await page.goto(`${BASE}/term/${TERM_ID}`);
     await expect(page.locator(VIEW)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await awaitFitSettled(page, VIEW);
     const bar = page.locator('[data-testid="kb-term-bar"]');
     const panel = page.locator('[data-testid="kb-terminal"]');
     await expect(bar).toBeVisible();
@@ -58,6 +60,7 @@ test.describe("SCROLLPIN desktop 1280x720", () => {
     expect(before.viewOver).toBe(false);
     const barBox = (await bar.boundingBox())!;
     const panelBox = (await panel.boundingBox())!;
+    const viewBox0 = (await page.locator(VIEW).boundingBox())!;
     const startY = await viewportY(page);
     expect(startY).toBeGreaterThan(0);
 
@@ -84,6 +87,9 @@ test.describe("SCROLLPIN desktop 1280x720", () => {
     expect(after.view).toBe(0);
     expect(await bar.boundingBox()).toEqual(barBox);
     expect(await panel.boundingBox()).toEqual(panelBox);
+    // Scrolling up shows "Jump to latest": it is an overlay, so the view keeps its box (no refit under the wheel).
+    await expect(page.locator('[data-testid="kb-term-jump"]')).toBeVisible();
+    expect(await page.locator(VIEW).boundingBox()).toEqual(viewBox0);
   });
 
   test("a rail list with its own overflow scrolls alone: not the page, not the terminal", async ({ page }) => {

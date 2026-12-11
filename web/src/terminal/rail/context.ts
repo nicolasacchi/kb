@@ -21,6 +21,12 @@ export interface TermRailContextValue {
    * its sheet to the grip so the operator sees the result; the desktop shell never provides it.
    */
   onPasted?: () => void;
+  /**
+   * DK-TERM-A: the desktop shell has no bar of its own; the panel's title bar draws the "Hide panels" /
+   * "Show panels" toggle from this. Provided ONLY by a desktop shell that hosts the toolbar in the header
+   * (`toolbarInHeader`), never by a phone panel, so a toggle exists in exactly one place or nowhere.
+   */
+  railToggle?: { open: boolean; toggle: () => void; controlsId: string };
 }
 
 export const TermRailContext = createContext<TermRailContextValue>({ termId: "", harness: "" });

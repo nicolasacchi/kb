@@ -3,17 +3,24 @@
 // owns every value and passes it down.
 //
 // Slots (typed extension points other units fill without editing the panel):
-//   `actions`  left of the pane verbs (command palette, terminal switcher);
-//   `phone`    phone only (`compact`): the title bar's own props (PHUI-TERM: one 45 px bar, four icon
-//              buttons; every other verb is a row of the More sheet), see `phone/PhoneTitleBar`;
-//   `children` the pane verbs (Find, Full screen, Close);
-//   `more`     secondary readouts (grid, font, cropped, typing) in a disclosure.
+//   `actions`   left of the pane verbs (command palette, terminal switcher);
+//   `phone`     phone only (`compact`): the title bar's own props (PHUI-TERM: one 45 px bar, four icon
+//               buttons; every other verb is a row of the More sheet), see `phone/PhoneTitleBar`;
+//   `children`  the pane verbs (Close);
+//   `moreItems` DK-TERM-A: the More `Menu`'s rows (see `moreVerbs.ts` for the order);
+//   `find`      DK-TERM-A: the Find UI, rendered inside the bar while it is open;
+//   `readouts`  the grid / font / input / cropped readouts, always in the DOM (hidden), shown by the menu.
 // The status chips (`StatusChips`) are the single home of the typed live status.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { Menu, type MenuItem } from "@kb/ui/Menu";
+import { StateMark } from "@kb/ui/StateMark";
 import type { StatusChip } from "./statusChips";
 import { StatusChips } from "./StatusChips";
-import { PhoneTitleBar, type PhoneTitleBarProps } from "./phone/PhoneTitleBar";
+import { PhoneTitleBar, markFor, type PhoneTitleBarProps } from "./phone/PhoneTitleBar";
+import { useTermRail } from "./rail/context";
 
 export type HeaderPhase = string;
 
@@ -32,15 +39,22 @@ export interface TermHeaderProps {
   actions?: ReactNode;
   /** Phone (`compact`) only: everything the title bar needs beyond harness, project, phase and chips. */
   phone?: Omit<PhoneTitleBarProps, "harness" | "project" | "phase" | "chips">;
-  more?: ReactNode;
-  /** CVVIEW: the Conversation entry and the Raw terminal switch, rendered inside the More menu after `more`. */
-  conversation?: ReactNode;
+  /** DK-TERM-A (desktop): the More menu's rows. Without them there is no More button and nothing folds. */
+  moreItems?: MenuItem[];
+  /** DK-TERM-A (desktop): the Find UI while it is open, drawn inside the bar. */
+  find?: ReactNode;
+  /** The readouts (input target, grid, font, cropped hint): rendered hidden, the More menu shows them as one line. */
+  readouts?: ReactNode;
+  /** The live blocked signal: the state mark says "needs you". */
+  needsYou?: boolean;
+  /** The harness reports it is working: the state mark is the working shape. */
+  working?: boolean;
   /**
-   * VIS2: verbs that fold into the More menu under width pressure (desktop only).
-   * Called with where to render them; each verb renders exactly once, so test ids
-   * stay unique. Without a `more` menu they always stay in the bar.
+   * VIS2: the pane verbs that fold away under width pressure (desktop only). Every folded verb is also a row
+   * of the More menu (`moreItems`), so folding hides the bar copy and loses nothing. Without `moreItems` they
+   * always stay in the bar.
    */
-  foldable?: (placement: "bar" | "menu") => ReactNode;
+  foldable?: () => ReactNode;
   compact: boolean;
   children?: ReactNode;
 }
@@ -91,24 +105,30 @@ export function verbsWidthOf(bar: Element, verbs: Element | null): number {
   return Array.from(verbs.children).reduce((sum, el) => sum + ((el as HTMLElement).offsetWidth || 0) + g, 0);
 }
 
-function StateDot({ phase, compact }: { phase: HeaderPhase; compact: boolean }) {
+/** The words the state wears: only "needs you" and "ended" earn text; every other state is its shape. */
+function StateDot({ phase, needsYou, working }: { phase: HeaderPhase; needsYou: boolean; working: boolean }) {
+  const mark = markFor(phase === "blocked" ? "live" : phase, needsYou || phase === "blocked", working);
+  const word = mark === "needs" ? "needs you" : mark === "ended" ? "ended" : null;
   return (
     <span
-      className={`kb-term__state kb-term__state--${phase}${compact ? " kb-term__state--compact" : ""}`}
+      className={`kb-term__state kb-term__state--${phase}`}
       data-testid="kb-term-state"
       data-phase={phase}
+      data-mark={mark}
       title={phase}
     >
-      <span className="kb-term__dot" aria-hidden="true" />
-      {compact ? <span className="kb-term__sr">{phase}</span> : <span className="kb-term__state-word">{phase}</span>}
+      <StateMark state={mark} />
+      {word ? <span className="kb-term__state-word">{word}</span> : null}
     </span>
   );
 }
 
 export function TermHeader(props: TermHeaderProps) {
-  const { harness, project, phase, caption, progTitle, chips, actions, phone, more, conversation, foldable, compact, children } = props;
+  const { harness, project, phase, caption, progTitle, chips, actions, phone, moreItems, find, readouts, foldable, compact, children } = props;
+  const needsYou = props.needsYou === true;
+  const working = props.working === true;
+  const rail = useTermRail();
   const barRef = useRef<HTMLDivElement | null>(null);
-  const moreRef = useRef<HTMLDetailsElement | null>(null);
   const verbsRef = useRef<HTMLSpanElement | null>(null);
   const [folded, setFoldedState] = useState(false);
   // The measure callback reads these refs (never a setState updater): the width the bar
@@ -117,7 +137,7 @@ export function TermHeader(props: TermHeaderProps) {
   const foldWidth = useRef(0);
   const verbsWidth = useRef(0);
   const measureRef = useRef<() => void>(() => {});
-  const canFold = !compact && !!more && !!foldable;
+  const canFold = !compact && !!moreItems && !!foldable;
   useEffect(() => {
     const bar = barRef.current;
     if (!canFold || !bar || typeof ResizeObserver === "undefined") return;
@@ -157,6 +177,13 @@ export function TermHeader(props: TermHeaderProps) {
     return phone ? <PhoneTitleBar harness={harness} project={project} phase={phase} chips={chips} {...phone} /> : null;
   }
 
+  const toggle = rail.railToggle;
+  // A caption that only repeats the phase word adds nothing: "live" is the mark, and "needs you" / "ended"
+  // are already in the state word. Anything else (reconnecting in 3s, blocked: x, exited (code 3)) is text.
+  const mark = markFor(phase === "blocked" ? "live" : phase, needsYou || phase === "blocked", working);
+  const wordShown = mark === "needs" || mark === "ended";
+  const showCaption = !!caption && !(caption === phase && (phase === "live" || wordShown));
+
   return (
     <div className="kb-term__bar" data-testid="kb-term-bar" data-folded={inMenu ? "1" : undefined} ref={barRef}>
       <span className="kb-term__heading">
@@ -169,46 +196,60 @@ export function TermHeader(props: TermHeaderProps) {
           </span>
         ) : null}
       </span>
-      <StateDot phase={phase} compact={false} />
+      <StateDot phase={phase} needsYou={needsYou} working={working} />
       {progTitle ? (
         <span className="kb-term__progtitle" data-testid="kb-term-title" title={progTitle}>
           {progTitle}
         </span>
       ) : null}
       <StatusChips chips={chips} />
-      {/* VIS2: the state word beside the dot already says the phase: only a DIFFERENT caption
-          (reconnecting in 3s, blocked: x, exited (code 3)) earns its own text. */}
-      {caption && caption !== phase ? (
+      {showCaption ? (
         <span className="kb-term__caption" data-testid="kb-term-caption">
           {caption}
         </span>
       ) : (
         <span className="kb-term__caption" aria-hidden="true" />
       )}
-      {more ? (
-        <details className="kb-term__more" data-testid="kb-term-more" ref={moreRef}>
-          <summary className="kb-term__btn">More</summary>
-          <div
-            className="kb-term__more-body"
-            onClick={(e) => {
-              // A folded verb was chosen: the menu has done its job.
-              if (inMenu && (e.target as Element).closest("button")) moreRef.current?.removeAttribute("open");
-            }}
-          >
-            {more}
-            {conversation}
-            {inMenu ? foldable?.("menu") : null}
-          </div>
-        </details>
-      ) : null}
+      {find}
       {actionsEl}
       {inMenu || !foldable ? null : (
         // display: contents keeps the verbs flex items of the bar (layout-neutral); the wrapper
         // only lets the header measure what the verbs take before it folds them.
         <span ref={verbsRef} style={{ display: "contents" }}>
-          {foldable("bar")}
+          {foldable()}
         </span>
       )}
+      {moreItems ? (
+        <Menu
+          className="kb-term__menu"
+          align="end"
+          trigger={{
+            label: "More",
+            icon: <Icon.More aria-hidden="true" />,
+            testId: "kb-term-more",
+            size: "sm",
+            className: "kb-term__vbtn",
+          }}
+          items={moreItems}
+        />
+      ) : null}
+      {readouts ? (
+        <span className="kb-term__readouts" data-testid="kb-term-readouts" hidden>
+          {readouts}
+        </span>
+      ) : null}
+      {toggle ? (
+        <IconBtn
+          label={toggle.open ? "Hide panels" : "Show panels"}
+          icon={<Icon.Panel aria-hidden="true" />}
+          testId="term-rail-toggle"
+          size="sm"
+          className="kb-term__vbtn"
+          aria-expanded={toggle.open}
+          aria-controls={toggle.controlsId}
+          onClick={toggle.toggle}
+        />
+      ) : null}
       {children}
     </div>
   );

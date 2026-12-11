@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { openTermMore } from "./fixtures/term-more";
 
 // SRLABEL — the More menu's "Screen reader mode" row is a real visible, clickable row.
 
@@ -20,18 +21,21 @@ test.describe("SRLABEL desktop 1280x720", () => {
     await admit(page);
     await page.goto(`${BASE}/term/${TERM_ID}`);
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
-    await page.locator('[data-testid="kb-term-more"] > summary').click();
-    const label = page.locator('[data-testid="kb-term-screen-reader-label"]');
-    const box = page.locator('[data-testid="kb-term-screen-reader"]');
-    await expect(label).toBeVisible();
-    const bb = (await label.boundingBox())!;
+    // DK-TERM-A: the row is a checkbox row of the More menu; a press closes the menu, so it is reopened each time.
+    await openTermMore(page);
+    const row = page.locator('[data-testid="kb-term-screen-reader"]');
+    await expect(row).toBeVisible();
+    const bb = (await row.boundingBox())!;
     expect(bb.height).toBeGreaterThanOrEqual(16);
     expect(bb.width).toBeGreaterThan(100);
-    await label.click();
-    await expect(box).toBeChecked();
+    await expect(row).toHaveAttribute("aria-checked", "false");
+    await row.click();
+    await openTermMore(page);
+    await expect(row).toBeChecked();
     expect(await page.evaluate(() => localStorage.getItem("kb-term-screen-reader"))).toBe("1");
-    await label.click();
-    await expect(box).not.toBeChecked();
+    await row.click();
+    await openTermMore(page);
+    await expect(row).not.toBeChecked();
     expect(await page.evaluate(() => localStorage.getItem("kb-term-screen-reader"))).toBe("0");
   });
 });

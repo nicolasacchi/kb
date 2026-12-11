@@ -36,6 +36,10 @@ export interface TerminalPanelProps {
   binding?: ReactNode;
   /** PHUI-TERM, phone only: the host's End-with-confirm (More sheet, last row). Absent: no End row. */
   onRequestEnd?: () => void;
+  /** DK-TERM-A, desktop: the End row of the More menu says "Remove" (a stale or ended terminal) instead of "End". */
+  endRemove?: boolean;
+  /** DK-TERM-A, desktop: the host's End is in flight; the More menu's End row is disabled meanwhile. */
+  endPending?: boolean;
   /** PHUI-TERM, phone only: extra rows the host adds to the More sheet. */
   menuItems?: MoreItem[];
   /**

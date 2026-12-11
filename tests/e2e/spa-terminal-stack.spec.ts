@@ -1440,7 +1440,7 @@ test("FUTERMFULL: the overlay maximises the panel, shows the whole 120x40 grid, 
   const st = await fullState(page);
   expect(st.native).toBe(false);
   expect(st.rect).toEqual({ w: 1280, h: 720 });
-  await expect(page.locator('[data-testid="kb-term-fullscreen"]')).toHaveText("Exit full screen");
+  await expect(page.locator('[data-testid="kb-term-fullscreen"]')).toHaveAttribute("aria-label", "Exit full screen");
   // refit fills the screen; 120x40 is fully visible at a legible font; the grid itself is unchanged
   await expect
     .poll(async () => {

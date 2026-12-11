@@ -102,9 +102,10 @@ export function EndTerminalButton({
 }
 
 /**
- * The controls a desktop panel host adds above the panel: End. (PHUI-TERM: the phone panel has no host row any
- * more. Its terminal switcher is the title bar's icon button and its End is a row of the More sheet, which asks
- * the host's `useEndTerm` through the panel's `onRequestEnd`.)
+ * The End control a host draws ABOVE a panel, where the panel has no End of its own (a landscape phone's shell
+ * bar). (DK-TERM-A: the desktop terminal page no longer renders it. The desktop panel's End is a danger row of
+ * its More menu and the phone's is the More sheet's last row; both ask the host's `useEndTerm` through the
+ * panel's `onRequestEnd`, so there is still one confirm and one kill.)
  */
 export function TerminalControls({
   target,

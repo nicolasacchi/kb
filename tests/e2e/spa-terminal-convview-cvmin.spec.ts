@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { pressTermMoreRow } from "./fixtures/term-more";
 
 // CVMIN - the three CVVIEW minors, over the real xterm and the fake tap: a cold terminal opens the
 // Conversation view from ONE scroll gesture (no priming notch), a manual open that cannot open says
@@ -162,8 +163,7 @@ test.describe("CVMIN desktop 1280x720", () => {
       }),
     );
     await gotoTerm(page);
-    await page.locator('[data-testid="kb-term-more"] > summary').click();
-    await page.locator('[data-testid="kb-term-conversation"]').click();
+    await pressTermMoreRow(page, "kb-term-conversation");
     await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
     const footer = page.locator('[data-testid="convview-footer"]');
     await expect(footer).toHaveAttribute("data-state", "stalled");

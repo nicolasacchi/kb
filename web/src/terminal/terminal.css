@@ -28,10 +28,13 @@
   font-size: var(--fs-xs);
   line-height: var(--lh-tight);
   color: var(--ink);
+  /* DK-TERM-A: the bar is as tall with no chips as with five (the tallest control sets the floor). */
+  min-height: var(--ctl-h);
 }
 
 .kb-term__harness {
   font-weight: 600;
+  font-size: var(--fs-md);
 }
 
 .kb-term__chip {
@@ -197,7 +200,13 @@
 }
 
 .kb-term__jump {
-  align-self: flex-end;
+  /* DK-TERM-A: an overlay, not a row. The desktop view takes the whole window below the title bar, so a row
+   * appearing under it (the first scroll up) would shrink the view, refit the font and move the grid under
+   * the reader's wheel. Over the pane's bottom-right corner it costs no height. */
+  position: absolute;
+  right: var(--pad-3);
+  bottom: var(--pad-3);
+  z-index: var(--z-float);
 }
 
 /* FUTERMFULL — full screen: native fullscreen or the maximised overlay (one
@@ -545,4 +554,122 @@
   .kb-term__sr-switch {
     min-height: 44px;
   }
+}
+
+/* DK-TERM-A - the desktop title bar: icon verbs, the state mark, Find in the bar, the More menu. New classes
+ * only; every shared rule above is untouched. Tokens only. */
+.kb-term__vbtn {
+  flex: none;
+}
+
+@media (pointer: coarse) {
+  .kb-term__vbtn {
+    min-height: 40px;
+    min-width: 40px;
+  }
+}
+
+/* The switcher's icon trigger is a 44 px phone target; in the desktop bar it is one more icon verb, so the bar
+ * is the same height whether the switcher is there or not. */
+.kb-term__bar .kb-term-switcher__btn--icon {
+  width: var(--ctl-h);
+  height: var(--ctl-h);
+  min-width: var(--ctl-h);
+  min-height: var(--ctl-h);
+}
+
+@media (pointer: coarse) {
+  .kb-term__bar .kb-term-switcher__btn--icon {
+    min-height: 40px;
+    min-width: 40px;
+  }
+}
+
+.kb-term__state-word {
+  font-size: var(--fs-xs);
+}
+
+.kb-term__state--ended .kb-term__state-word,
+.kb-term__state[data-mark="needs"] .kb-term__state-word {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.kb-term__find {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+
+.kb-term__find .kb-term__findinput {
+  width: 14em;
+  min-width: 0;
+}
+
+/* The More menu's readout line and the hidden readout container. */
+.kb-menu__item.kb-term__readout:disabled {
+  opacity: 1;
+  cursor: default;
+  color: var(--ink-mute);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.kb-term__readouts[hidden] {
+  display: none;
+}
+
+.kb-term__menu {
+  min-width: 14rem;
+}
+
+/* The Icon guide: a small card over the pane, under the bar. */
+.kb-term__guide {
+  position: absolute;
+  top: calc(var(--ctl-h) + var(--pad-3));
+  right: var(--pad-2);
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  max-width: 24rem;
+  padding: var(--pad-2);
+  background: var(--bg-card);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  color: var(--ink);
+}
+
+.kb-term__guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+}
+
+.kb-term__guide-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kb-term__guide-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--pad-2);
+}
+
+.kb-term__guide-ico {
+  display: inline-flex;
+  flex: none;
+  color: var(--ink-mute);
+}
+
+.kb-term__guide-what {
+  color: var(--ink-mute);
 }

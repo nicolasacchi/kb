@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { awaitFitSettled } from "./fixtures/term-fit";
 
 // CVFIND - find in the Conversation view. The daemon's `/view` read is mocked with SYNTHETIC turns
 // (120 turns, a tail window of 40) and answers `conv_q` like the server's find: matches over prompt
@@ -131,6 +132,7 @@ async function open(page: Page): Promise<{ stats: Stats; mock: Mock }> {
   const mock = await mockView(page);
   await page.goto(`${BASE}/term/${TERM_ID}`);
   await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  await awaitFitSettled(page);
   await openByWheel(page);
   return { stats, mock };
 }

@@ -54,7 +54,12 @@ import { scrollPanelIntoView } from "./viewport";
 import { measureCellRatio } from "./cellProbe";
 import { fontGate, TERM_FONT_FAMILY } from "./fonts";
 import { readTheme } from "./theme";
-import { GridControls } from "./GridControls";
+import { GridControls, useGridActions } from "./GridControls";
+import { useConfirmOptional } from "../components/ConfirmProvider";
+import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
+import type { MenuItem } from "@kb/ui/Menu";
+import { BAR_GUIDE, END_VERB, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
 import { chipText, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
@@ -89,6 +94,7 @@ import { ConvView, type ConvViewHandle } from "./convview/ConvView";
 import { convCopyAction, selectionInsideView } from "./convview/convCopy";
 import { wheelDeltaPx } from "./convview/convState";
 import { useConvViewPanel, type ConvCloseWhy, type PanelTerm } from "./convview/useConvViewPanel";
+import { prefs as convPrefs, useConvViewPrefs } from "./convview/convViewPrefs";
 import "./terminal.css";
 
 const TRANSIENT_MS = 2_000;
@@ -913,6 +919,118 @@ export function TerminalPanel(props: TerminalPanelProps) {
     setFindNote(`${countHits(source, findQuery)} matches`);
   };
 
+  // DK-TERM-A: the desktop More menu's rows. Hooks first (this runs before the phone early return).
+  const gridActs = useGridActions(
+    {
+    termId: props.termId,
+    harness: props.harness,
+    viewer,
+    owner: gridOwner ?? null,
+    measureWindow,
+    onBeforeFit: () => {
+      // Measure the box the reader can see: bring the panel up first (not in full screen).
+      if (!fullRef.current) scrollPanelIntoView(panelEl, { instant: true });
+    },
+    say,
+    onOwner,
+    },
+    useConfirmOptional(),
+  );
+  const convSaved = useConvViewPrefs();
+  const rawOn = convSaved.raw.has(props.termId);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const openFind = (): void => {
+    if (findOpen) return;
+    closeConv("find");
+    setFindOpen(true);
+  };
+  const openCommands = (): void => {
+    // The palette's state lives in the Commands button (CommandsButton owns it and its shortcut): the row asks
+    // that button to open it, so there is one open path.
+    panelEl?.querySelector<HTMLElement>('[data-testid="kb-term-commands-btn"]')?.click();
+  };
+  const verbIcon = (v: MoreVerb) => {
+    const G = Icon[v.icon];
+    return <G aria-hidden="true" />;
+  };
+  const row = (
+    v: MoreVerb,
+    extra: { onSelect: () => void; attrs?: Record<string, string>; label?: string; disabled?: boolean; className?: string },
+  ): MenuItem => ({
+    id: v.id,
+    label: v.label,
+    icon: verbIcon(v),
+    ...(v.tone ? { tone: v.tone } : {}),
+    ...extra,
+  });
+  const byId = (list: readonly MoreVerb[], id: string): MoreVerb => list.find((v) => v.id === id) as MoreVerb;
+  const moreItems: MenuItem[] = [
+    row(byId(VERBS_GROUP, "conversation"), { onSelect: conv.openManual, attrs: { "data-testid": "kb-term-conversation" } }),
+    row(byId(VERBS_GROUP, "raw"), {
+      onSelect: () => {
+        convPrefs.setRaw(props.termId, !rawOn);
+        if (!rawOn) closeConv("raw");
+      },
+      attrs: { "data-testid": "kb-term-raw", role: "menuitemcheckbox", "aria-checked": String(rawOn), title: "This terminal, this browser" },
+    }),
+    row(byId(VERBS_GROUP, "fit"), {
+      onSelect: () => void gridActs.fit(),
+      disabled: gridActs.busy,
+      attrs: { "data-testid": "kb-term-more-fit" },
+    }),
+    ...(gridActs.canRelease
+      ? [
+          row(byId(VERBS_GROUP, "release"), {
+            onSelect: () => void gridActs.release(),
+            disabled: gridActs.busy,
+            attrs: { "data-testid": "kb-term-more-release" },
+          }),
+        ]
+      : []),
+    // The row asks the host's Commands button to open the palette: no host actions, no button, no row.
+    ...(props.headerActions
+      ? [row(byId(VERBS_GROUP, "commands"), { onSelect: openCommands, attrs: { "data-testid": "kb-term-more-commands" } })]
+      : []),
+    row(byId(VERBS_GROUP, "find"), { onSelect: openFind, attrs: { "data-testid": "kb-term-more-find" } }),
+    row(byId(VERBS_GROUP, "fullscreen"), {
+      label: fs.on ? "Exit full screen" : "Full screen",
+      onSelect: fs.toggle,
+      attrs: { "data-testid": "kb-term-more-fullscreen" },
+    }),
+    { rule: true },
+    { heading: "View" },
+    row(byId(VIEW_GROUP, "screenReader"), {
+      onSelect: () => onScreenReader(!screenReader),
+      attrs: {
+        "data-testid": "kb-term-screen-reader",
+        role: "menuitemcheckbox",
+        "aria-checked": String(screenReader),
+      },
+    }),
+    {
+      id: "readouts",
+      label: [inputLabel(focused), grid ? chipText(grid, chipOwner) : null, fit ? `font ${fit.fontSize}px` : null]
+        .filter((x): x is string => !!x)
+        .join(" \u00b7 "),
+      onSelect: () => {},
+      disabled: true,
+      className: "kb-term__readout",
+      attrs: { "data-testid": "kb-term-more-readouts" },
+    },
+    row(byId(VIEW_GROUP, "guide"), { onSelect: () => setGuideOpen(true), attrs: { "data-testid": "kb-term-more-guide" } }),
+    ...(props.onRequestEnd
+      ? [
+          { rule: true } as MenuItem,
+          row(END_VERB, {
+            label: endLabel(props.endRemove === true),
+            onSelect: props.onRequestEnd,
+            disabled: props.endPending === true,
+            attrs: { "data-testid": "kb-term-end" },
+          }),
+        ]
+      : []),
+  ];
+
   if (isMobile) {
     // Portaled so a collapsed ancestor <details> can never hide a modal sheet
     // (and strand its body scroll lock) when the viewport crosses the breakpoint.
@@ -993,8 +1111,65 @@ export function TerminalPanel(props: TerminalPanelProps) {
         chips={chips}
         actions={props.headerActions}
         compact={false}
-        conversation={conv.menu}
-        more={
+        needsYou={termLive?.blocked === true}
+        working={termLive?.state === "working"}
+        moreItems={moreItems}
+        find={
+          findOpen ? (
+            <span className="kb-term__find" role="search">
+              <Icon.Search aria-hidden="true" />
+              <input
+                type="text"
+                className="kb-term__findinput"
+                data-testid="kb-term-find-input"
+                value={findQuery}
+                autoFocus
+                onChange={(e) => {
+                  setFindQuery(e.target.value);
+                  // A new query starts from the top, never from the old hit.
+                  findHitRef.current = { ...FIND_START };
+                  setFindNote("");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") runFind(e.shiftKey ? -1 : 1);
+                  if (e.key === "Escape") closeFind();
+                }}
+                aria-label="Find in terminal"
+              />
+              <span className="kb-term__findnote" data-testid="kb-term-find-note">
+                {findNote}
+              </span>
+              <IconBtn
+                label="Previous match"
+                icon={<Icon.ArrowUp aria-hidden="true" />}
+                testId="kb-term-find-prev"
+                size="sm"
+                className="kb-term__vbtn"
+                keys="Shift Enter"
+                onClick={() => runFind(-1)}
+              />
+              <IconBtn
+                label="Next match"
+                icon={<Icon.ArrowDown aria-hidden="true" />}
+                testId="kb-term-find-next"
+                size="sm"
+                className="kb-term__vbtn"
+                keys="Enter"
+                onClick={() => runFind(1)}
+              />
+              <IconBtn
+                label="Close find"
+                icon={<Icon.X aria-hidden="true" />}
+                testId="kb-term-find-close"
+                size="sm"
+                className="kb-term__vbtn"
+                keys="Esc"
+                onClick={closeFind}
+              />
+            </span>
+          ) : null
+        }
+        readouts={
           <>
             <span
               className={`kb-term__chip kb-term__input${focused ? " kb-term__input--on" : ""}`}
@@ -1012,15 +1187,6 @@ export function TerminalPanel(props: TerminalPanelProps) {
                 font {fit.fontSize}px
               </span>
             ) : null}
-            <label className="kb-term__sr-switch" data-testid="kb-term-screen-reader-label">
-              <input
-                type="checkbox"
-                data-testid="kb-term-screen-reader"
-                checked={screenReader}
-                onChange={(e) => onScreenReader(e.target.checked)}
-              />
-              Screen reader mode
-            </label>
             {fit && (fit.cropped.x || fit.cropped.y) ? (
               <span className="kb-term__hint" data-testid="kb-term-cropped" title={CROPPED_DESKTOP_HINT}>
                 {CROPPED_LABEL}
@@ -1028,10 +1194,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
             ) : null}
           </>
         }
-        foldable={(placement) => (
+        foldable={() => (
           <>
             <GridControls
-              placement={placement}
               termId={props.termId}
               harness={props.harness}
               viewer={viewer}
@@ -1044,68 +1209,84 @@ export function TerminalPanel(props: TerminalPanelProps) {
               say={say}
               onOwner={onOwner}
             />
-            <button
-              type="button"
-              className={placement === "menu" ? "kb-term__btn kb-term__btn--menu" : "kb-term__btn"}
-              data-testid="kb-term-find-toggle"
+            <IconBtn
+              label="Find"
+              icon={<Icon.Search aria-hidden="true" />}
+              testId="kb-term-find-toggle"
+              size="sm"
+              className="kb-term__vbtn"
+              aria-pressed={findOpen}
               onClick={() => {
                 if (findOpen) {
                   closeFind();
                   return;
                 }
-                closeConv("find");
-                setFindOpen(true);
+                openFind();
               }}
-            >
-              Find
-            </button>
-            <button
-              type="button"
-              className={placement === "menu" ? "kb-term__btn kb-term__btn--menu" : "kb-term__btn"}
-              data-testid="kb-term-fullscreen"
+            />
+            <IconBtn
+              label={fs.on ? "Exit full screen" : "Full screen"}
+              icon={fs.on ? <Icon.Collapse aria-hidden="true" /> : <Icon.Expand aria-hidden="true" />}
+              testId="kb-term-fullscreen"
+              size="sm"
+              className="kb-term__vbtn"
               aria-pressed={fs.on}
               onClick={fs.toggle}
-            >
-              {fs.on ? "Exit full screen" : "Full screen"}
-            </button>
+            />
           </>
         )}
       >
-        <button
-          type="button"
-          className="kb-term__btn"
-          data-testid="kb-term-close"
+        <IconBtn
+          label="Close"
+          icon={<Icon.X aria-hidden="true" />}
+          testId="kb-term-close"
+          size="sm"
+          className="kb-term__vbtn"
           onClick={closePanel}
-        >
-          Close
-        </button>
+        />
       </TermHeader>
       <div className="kb-term__status" role="status" aria-live="polite" data-testid="kb-term-status">
         {status}
       </div>
-      {findOpen ? (
-        <div className="kb-term__findbar">
-          <input
-            type="text"
-            className="kb-term__findinput"
-            data-testid="kb-term-find-input"
-            value={findQuery}
-            autoFocus
-            onChange={(e) => {
-              setFindQuery(e.target.value);
-              // A new query starts from the top, never from the old hit.
-              findHitRef.current = { ...FIND_START };
-              setFindNote("");
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") runFind(e.shiftKey ? -1 : 1);
-              if (e.key === "Escape") closeFind();
-            }}
-            aria-label="Find in terminal"
-          />
-          <span className="kb-term__findnote" data-testid="kb-term-find-note">
-            {findNote}
-          </span>
+      {guideOpen ? (
+        <div
+          className="kb-term__guide"
+          role="dialog"
+          aria-label="Icon guide"
+          data-testid="kb-term-icon-guide"
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            e.stopPropagation();
+            setGuideOpen(false);
+          }}
+        >
+          <div className="kb-term__guide-head">
+            <span>Icon guide</span>
+            <IconBtn
+              label="Close guide"
+              icon={<Icon.X aria-hidden="true" />}
+              testId="kb-term-icon-guide-close"
+              size="sm"
+              autoFocus
+              onClick={() => setGuideOpen(false)}
+            />
+          </div>
+          <ul className="kb-term__guide-list">
+            {BAR_GUIDE.map((g) => {
+              const G = Icon[g.icon];
+              return (
+                <li key={g.name} className="kb-term__guide-row">
+                  <span className="kb-term__guide-ico" aria-hidden="true">
+                    <G />
+                  </span>
+                  <span>
+                    {g.name}
+                    <span className="kb-term__guide-what"> {g.what}</span>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
         </div>
       ) : null}
       <div className="kb-term__announce" role="status" aria-live="polite" data-testid="kb-term-announce">

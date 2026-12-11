@@ -200,7 +200,7 @@ vi.mock("./fonts", async (orig) => ({
   fontGate: () => ({ ready: Promise.resolve(true), done: Promise.resolve() }),
 }));
 vi.mock("./theme", () => ({ readTheme: () => ({ background: "#111111" }) }));
-vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => async () => true }));
+vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => async () => true, useConfirmOptional: () => async () => true }));
 const toastErr = vi.fn();
 const toastInfo = vi.fn();
 vi.mock("../lib/toast", () => ({ toast: { err: (m: string) => toastErr(m), ok: vi.fn(), info: (m: string) => toastInfo(m) } }));
@@ -393,7 +393,9 @@ const q = (sel: string): HTMLElement | null => host!.querySelector<HTMLElement>(
 const view = (): HTMLElement | null => q("[data-kb-convview]");
 const tid = (id: string): HTMLElement | null => q(`[data-testid="${id}"]`);
 
+// DK-TERM-A: Conversation and Raw terminal are rows of the More menu (a popover that closes after each press).
 async function openManual(): Promise<void> {
+  act(() => tid("kb-term-more")!.click());
   act(() => tid("kb-term-conversation")!.click());
   await settle(3);
 }
@@ -490,10 +492,12 @@ describe("open and close", () => {
   it("Raw terminal on closes it; the manual Conversation entry still works while Raw is on", async () => {
     await mountPanel();
     await openManual();
-    const raw = tid("kb-term-raw") as HTMLInputElement;
-    act(() => raw.click());
+    act(() => tid("kb-term-more")!.click());
+    act(() => tid("kb-term-raw")!.click());
     expect(view()).toBeNull();
-    expect((tid("kb-term-raw") as HTMLInputElement).checked).toBe(true);
+    act(() => tid("kb-term-more")!.click());
+    expect(tid("kb-term-raw")!.getAttribute("aria-checked")).toBe("true");
+    act(() => tid("kb-term-more")!.click());
     await openManual();
     expect(view()).not.toBeNull();
   });

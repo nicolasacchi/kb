@@ -437,13 +437,18 @@ for (const vp of [
     test.use({ viewport: { width: vp.w, height: vp.h }, reducedMotion: "reduce" });
 
     // D1: the collapsed switcher tab owns a gutter; nothing sits under it.
-    test("the collapsed Terminals tab overlaps neither the End button nor the pane title", async ({ page }) => {
+    test("the collapsed Terminals tab overlaps neither the pane title nor the title bar's buttons", async ({ page }) => {
       await openBlocked(page, "open");
       await expect(page.locator(id("hub-switch-toggle"))).toHaveAttribute("aria-expanded", "false");
       const toggle = await box(page, id("hub-switch-toggle"));
-      const end = await box(page, id("kb-term-end"));
+      const buttons = page.locator(`${id("kb-term-bar")} button`);
+      const count = await buttons.count();
+      expect(count, "the title bar has its icon verbs").toBeGreaterThan(3);
+      for (let i = 0; i < count; i += 1) {
+        const bb = await buttons.nth(i).boundingBox();
+        if (bb) expect(overlap(toggle, bb), `toggle ${JSON.stringify(toggle)} vs title bar button ${i} ${JSON.stringify(bb)}`).toBe(false);
+      }
       const title = await box(page, id("kb-term-harness"));
-      expect(overlap(toggle, end), `toggle ${JSON.stringify(toggle)} vs End ${JSON.stringify(end)}`).toBe(false);
       expect(overlap(toggle, title), `toggle ${JSON.stringify(toggle)} vs title ${JSON.stringify(title)}`).toBe(false);
       // The tab sits left of the shell, not over it.
       const shell = await box(page, id("term-shell"));

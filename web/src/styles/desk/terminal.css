@@ -16,4 +16,12 @@
   :root:root {
     --desk-terminal: 1;
   }
+
+  /* DK-TERM-A: the shell bar is gone when the title bar hosts the rail toggle (`data-toolbar="header"`), so
+   * the view takes back its row. The shared rule reserves 8 x --pad-3 below the app bar (page padding, two
+   * bar rows, gaps, the status line); the shell bar was one of those rows (about two --pad-3), so this host
+   * reserves 6. Only the view's box changes: fit and resize read it as they always did. */
+  :root:root .kb-termshell[data-toolbar="header"] .kb-term:not(.kb-term--max) .kb-term__view {
+    height: max(calc(var(--pad-4) * 10), min(60rem, calc(100dvh - var(--topbar-h, var(--spine-h)) - var(--pad-3) * 6)));
+  }
 }

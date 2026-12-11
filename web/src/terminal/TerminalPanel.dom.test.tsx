@@ -243,7 +243,7 @@ const readThemeMock = vi.fn();
 vi.mock("./theme", () => ({ readTheme: (...a: unknown[]) => readThemeMock(...a) }));
 
 const confirmMock = vi.fn(async () => true);
-vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock }));
+vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock, useConfirmOptional: () => confirmMock }));
 vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn() } }));
 
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
@@ -329,6 +329,15 @@ async function profile(): Promise<FakeTermInst> {
 
 const q = (id: string): HTMLElement | null => host!.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 const text = (id: string): string => q(id)?.textContent ?? "";
+/** DK-TERM-A: the More menu is a popover: open it, then press a row (a press closes it again). */
+const openMore = (): void => {
+  if (q("kb-term-more")!.getAttribute("aria-expanded") === "true") return;
+  act(() => void q("kb-term-more")!.click());
+};
+const pressRow = (id: string): void => {
+  openMore();
+  act(() => void q(id)!.click());
+};
 
 // ------------------------------------------------------------------ tests
 
@@ -751,11 +760,13 @@ describe("full screen", () => {
     await mountPanel();
     const term = await profile();
     const panel = q("kb-terminal")!;
-    expect(text("kb-term-fullscreen")).toBe("Full screen");
+    const label = (): string | null => q("kb-term-fullscreen")!.getAttribute("aria-label");
+    expect(label()).toBe("Full screen");
+    expect(text("kb-term-fullscreen")).toBe("");
     await act(async () => q("kb-term-fullscreen")!.click());
     await settle(2);
     expect(panel.classList.contains("kb-term--max")).toBe(true);
-    expect(text("kb-term-fullscreen")).toBe("Exit full screen");
+    expect(label()).toBe("Exit full screen");
     expect(term.focus).toHaveBeenCalled();
     // A React re-render of the panel's className (the focus chip, the idle state) must not wipe the overlay class.
     act(() => host!.querySelector("[data-kb-term]")!.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
@@ -1226,7 +1237,9 @@ describe("BHEAD: the header", () => {
     expect(q("kb-term-state")!.dataset.phase).toBe("connecting");
     act(() => lastSession!.callbacks.onState(LIVE));
     expect(q("kb-term-state")!.dataset.phase).toBe("live");
-    expect(text("kb-term-state")).toBe("live");
+    // DK-TERM-A: the state is a mark with a name; a live terminal that is not blocked has no word.
+    expect(q("kb-term-state")!.querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("idle");
+    expect(text("kb-term-state")).toBe("");
   });
 
   it("chips render from the bound session's status and vanish when it is absent", async () => {
@@ -1265,10 +1278,16 @@ describe("BHEAD: the header", () => {
   it("no actions slot without headerActions; secondary readouts live in More", async () => {
     await mountWith();
     expect(q("kb-term-actions")).toBeNull();
-    const more = q("kb-term-more")!;
-    expect(more.contains(q("kb-term-grid"))).toBe(true);
-    expect(more.contains(q("kb-term-input"))).toBe(true);
-    expect(more.contains(q("kb-term-find-toggle"))).toBe(false);
+    // The readouts stay in the DOM (hidden) so they can be read without opening the menu; the menu shows
+    // them as ONE line, and the bar's own verbs are not in the menu's readout container.
+    const readouts = q("kb-term-readouts")!;
+    expect(readouts.hidden).toBe(true);
+    expect(readouts.contains(q("kb-term-grid"))).toBe(true);
+    expect(readouts.contains(q("kb-term-input"))).toBe(true);
+    expect(readouts.contains(q("kb-term-find-toggle"))).toBe(false);
+    expect(q("kb-term-more-readouts")).toBeNull();
+    openMore();
+    expect(q("kb-term-more-readouts")!.textContent).toContain("click to type");
   });
 
   it("initialInput is pasted once, without Enter, only after live", async () => {
@@ -1333,8 +1352,8 @@ describe("BSTATE: the state overlay", () => {
     expect(text("kb-term-overlay-detail")).toBe("reconnecting in 2s (offline)");
     act(() => q("kb-term-overlay-action")!.click());
     expect(kickMock).toHaveBeenCalledTimes(1);
-    // The header keeps the raw phase word.
-    expect(text("kb-term-state")).toBe("reconnecting");
+    // The header keeps the raw phase (as data-phase), and the caption says what the mark cannot.
+    expect(q("kb-term-state")!.dataset.phase).toBe("reconnecting");
   });
 
   it("a connecting phase after the stream was live is the reconnecting treatment, not the first-connect card", async () => {
@@ -1495,7 +1514,9 @@ describe("BA11Y: accessibility", () => {
     const term = await profile();
     set({});
     expect(term.options.screenReaderMode).toBe(false);
-    const sw = q("kb-term-screen-reader") as HTMLInputElement;
+    openMore();
+    const sw = q("kb-term-screen-reader")!;
+    expect(sw.getAttribute("aria-checked")).toBe("false");
     const fetchesBefore = rig.calls?.length;
     const geomBefore = [term.cols, term.rows];
     const sentBefore = sendInputMock.mock.calls.length;
@@ -1506,7 +1527,7 @@ describe("BA11Y: accessibility", () => {
     expect(terms.length).toBe(1);
     expect(term.resize.mock.calls.length).toBe(resizeBefore);
     expect(rig.calls?.length).toBe(fetchesBefore);
-    act(() => (q("kb-term-screen-reader") as HTMLInputElement).click());
+    pressRow("kb-term-screen-reader");
     expect(term.options.screenReaderMode).toBe(false);
     expect(terms.length).toBe(1);
     expect(window.localStorage.getItem("kb-term-screen-reader")).toBe("0");
@@ -1515,7 +1536,7 @@ describe("BA11Y: accessibility", () => {
     expect(sendInputMock.mock.calls.length).toBe(sentBefore);
     expect(term.resize.mock.calls.length).toBe(resizeBefore);
     // A fresh mount reads the stored choice.
-    act(() => (q("kb-term-screen-reader") as HTMLInputElement).click());
+    pressRow("kb-term-screen-reader");
     act(() => root?.unmount());
     host?.remove();
     terms.length = 0;
@@ -1556,5 +1577,213 @@ describe("BA11Y: accessibility", () => {
     set({});
     set({ phase: "reconnecting", caption: "reconnecting in 4s (offline)" });
     expect(text("kb-term-overlay-detail")).toBe("reconnecting in 4s (offline)");
+  });
+});
+
+// ------------------------------------------------------------------ DK-TERM-A
+
+describe("DK-TERM-A: the desktop title bar", () => {
+  const LIVE_ST = { phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null };
+  let props: Record<string, unknown> = {};
+
+  function renderPanel(extra: Record<string, unknown> = {}): void {
+    props = { ...props, ...extra };
+    act(() =>
+      root!.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TerminalPanel termId="abcd1234" sid="s1" harness="omp" {...props} />
+        </QueryClientProvider>,
+      ),
+    );
+  }
+  async function mountWith(extra: Record<string, unknown> = {}): Promise<FakeTermInst> {
+    props = {};
+    await mountPanel();
+    renderPanel(extra);
+    return profile();
+  }
+  const bar = (): HTMLElement => q("kb-term-bar")!;
+  const items = (): string[] =>
+    Array.from(host!.querySelectorAll<HTMLElement>(".kb-menu__surface [role='menuitem'], .kb-menu__surface [role='menuitemcheckbox']")).map(
+      (e) => e.dataset.testid ?? e.textContent ?? "",
+    );
+
+  it("Find, Full screen, Close, Terminals-side verbs and More are icon buttons named by aria-label and title; Fit keeps its words", async () => {
+    await mountWith();
+    for (const [id, name] of [
+      ["kb-term-find-toggle", "Find"],
+      ["kb-term-fullscreen", "Full screen"],
+      ["kb-term-close", "Close"],
+      ["kb-term-more", "More"],
+    ] as const) {
+      const b = q(id)!;
+      expect(b.getAttribute("aria-label"), id).toBe(name);
+      expect(b.getAttribute("title"), id).toBe(name);
+      expect(b.textContent, id).toBe("");
+      expect(b.querySelector("svg"), id).not.toBeNull();
+      expect(bar().contains(b), id).toBe(true);
+    }
+    expect(q("kb-term-fit")!.textContent).toBe("Fit to window");
+    expect(q("kb-term-find-toggle")!.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("the state is a StateMark: needs you on a blocked live terminal (with its word), ended with its word, working and idle without", async () => {
+    liveRows = [{ session_id: "s1", term: "abcd1234", blocked: true }];
+    await mountWith();
+    act(() => lastSession!.callbacks.onState(LIVE_ST));
+    const mark = (): string => q("kb-term-state")!.querySelector('[role="img"]')!.getAttribute("aria-label")!;
+    expect(mark()).toBe("needs you");
+    expect(text("kb-term-state")).toBe("needs you");
+    liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
+    renderPanel();
+    expect(mark()).toBe("idle");
+    expect(text("kb-term-state")).toBe("");
+    act(() => lastSession!.callbacks.onState({ ...LIVE_ST, phase: "ended", caption: "ended", exitCode: 0 }));
+    expect(mark()).toBe("ended");
+    expect(text("kb-term-state")).toBe("ended");
+    expect(bar().querySelector(".kb-term__dot")).toBeNull();
+  });
+
+  it("More is a Menu in the verb order with End last, after a rule", async () => {
+    await mountWith({ onRequestEnd: () => {}, headerActions: <button data-testid="kb-term-commands-btn">Cmd</button> });
+    expect(q("kb-term-more")!.getAttribute("aria-haspopup")).toBe("menu");
+    expect(host!.querySelector(".kb-menu__surface")).toBeNull();
+    openMore();
+    expect(q("kb-term-more")!.getAttribute("aria-expanded")).toBe("true");
+    expect(items()).toEqual([
+      "kb-term-conversation",
+      "kb-term-raw",
+      "kb-term-more-fit",
+      "kb-term-more-commands",
+      "kb-term-more-find",
+      "kb-term-more-fullscreen",
+      "kb-term-screen-reader",
+      "kb-term-more-readouts",
+      "kb-term-more-guide",
+      "kb-term-end",
+    ]);
+    const surface = host!.querySelector(".kb-menu__surface")!;
+    const kids = Array.from(surface.children);
+    const endRow = q("kb-term-end")!.parentElement!;
+    expect(kids[kids.length - 1]).toBe(endRow);
+    expect(kids[kids.length - 2]!.getAttribute("role")).toBe("separator");
+    expect(q("kb-term-end")!.className).toContain("kb-menu__item--danger");
+  });
+
+  it("the End row: Remove for a stale or ended terminal, disabled while pending, and ONE request per press", async () => {
+    const end = vi.fn();
+    await mountWith({ onRequestEnd: end });
+    openMore();
+    expect(text("kb-term-end")).toBe("End");
+    act(() => q("kb-term-end")!.click());
+    expect(end).toHaveBeenCalledTimes(1);
+    renderPanel({ endRemove: true });
+    openMore();
+    expect(text("kb-term-end")).toBe("Remove");
+    act(() => q("kb-term-end")!.click());
+    expect(end).toHaveBeenCalledTimes(2);
+    renderPanel({ endRemove: false, endPending: true });
+    openMore();
+    expect((q("kb-term-end") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("without a host End (no onRequestEnd) there is no End row at all", async () => {
+    await mountWith();
+    openMore();
+    expect(q("kb-term-end")).toBeNull();
+  });
+
+  it("the Commands row is absent when the host passes no Commands button", async () => {
+    await mountWith();
+    openMore();
+    expect(q("kb-term-more-commands")).toBeNull();
+  });
+
+  it("Release appears in the menu only while the web owns the grid; Fit is the bar's Fit too", async () => {
+    await mountWith();
+    openMore();
+    expect(q("kb-term-more-release")).toBeNull();
+    expect(q("kb-term-more-fit")!.textContent).toBe("Fit to window");
+  });
+
+  it("Find lives in the title bar: Enter is next, Shift-Enter previous, Esc closes and hands focus back", async () => {
+    const term = await mountWith();
+    term.buf.lines = [{ text: "alpha one", wrapped: false }, { text: "alpha two", wrapped: false }];
+    expect(host!.querySelector(".kb-term__findbar")).toBeNull();
+    act(() => q("kb-term-find-toggle")!.click());
+    const input = q("kb-term-find-input") as HTMLInputElement;
+    expect(bar().contains(input)).toBe(true);
+    expect(bar().contains(q("kb-term-find-note"))).toBe(true);
+    expect(input.getAttribute("aria-label")).toBe("Find in terminal");
+    for (const [id, name] of [
+      ["kb-term-find-prev", "Previous match"],
+      ["kb-term-find-next", "Next match"],
+      ["kb-term-find-close", "Close find"],
+    ] as const) {
+      expect(bar().contains(q(id)), id).toBe(true);
+      expect(q(id)!.getAttribute("aria-label")).toBe(name);
+    }
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(input, "alpha");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const key = (k: string, shiftKey = false): void =>
+      act(() => void input.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey, bubbles: true })));
+    key("Enter");
+    expect(term.select).toHaveBeenLastCalledWith(0, 0, 5);
+    key("Enter");
+    expect(term.select).toHaveBeenLastCalledWith(0, 1, 5);
+    key("Enter", true);
+    expect(term.select).toHaveBeenLastCalledWith(0, 0, 5);
+    act(() => q("kb-term-find-next")!.click());
+    expect(term.select).toHaveBeenLastCalledWith(0, 1, 5);
+    act(() => q("kb-term-find-prev")!.click());
+    expect(term.select).toHaveBeenLastCalledWith(0, 0, 5);
+    term.focus.mockClear();
+    key("Escape");
+    expect(q("kb-term-find-input")).toBeNull();
+    expect(term.focus).toHaveBeenCalled();
+  });
+
+  it("the Find and Full screen rows of the menu do what the bar's buttons do", async () => {
+    await mountWith();
+    pressRow("kb-term-more-find");
+    expect(bar().contains(q("kb-term-find-input"))).toBe(true);
+    expect(q("kb-term-find-toggle")!.getAttribute("aria-pressed")).toBe("true");
+    act(() => q("kb-term-find-close")!.click());
+    openMore();
+    await act(async () => {
+      q("kb-term-more-fullscreen")!.click();
+    });
+    await settle(2);
+    expect(q("kb-terminal")!.classList.contains("kb-term--max")).toBe(true);
+  });
+
+  it("the Icon guide row opens a dialog that Esc and its close button dismiss", async () => {
+    await mountWith();
+    pressRow("kb-term-more-guide");
+    const g = q("kb-term-icon-guide")!;
+    expect(g.getAttribute("role")).toBe("dialog");
+    expect(g.textContent).toContain("Full screen");
+    act(() => void g.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(q("kb-term-icon-guide")).toBeNull();
+    pressRow("kb-term-more-guide");
+    act(() => q("kb-term-icon-guide-close")!.click());
+    expect(q("kb-term-icon-guide")).toBeNull();
+  });
+
+  it("the Raw terminal row is a checkbox row that stores the per-terminal choice", async () => {
+    await mountWith();
+    openMore();
+    expect(q("kb-term-raw")!.getAttribute("role")).toBe("menuitemcheckbox");
+    expect(q("kb-term-raw")!.getAttribute("aria-checked")).toBe("false");
+    act(() => q("kb-term-raw")!.click());
+    openMore();
+    expect(q("kb-term-raw")!.getAttribute("aria-checked")).toBe("true");
+    act(() => q("kb-term-raw")!.click());
+    openMore();
+    expect(q("kb-term-raw")!.getAttribute("aria-checked")).toBe("false");
   });
 });
