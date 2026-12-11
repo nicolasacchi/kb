@@ -2272,6 +2272,28 @@ while a mark, the burst line or the pulse is showing; under
 `prefers-reduced-motion` it slows to 30 s (labels only). The pref
 `presenceOverlay` defaults ON. No key binding was added.
 
+## The phone contract
+
+The phone is `useIsMobile()` (max-width 860 px); everything below is the
+standing guarantee, not per-feature detail.
+
+- Chrome: the Spine (`@kb/ui/Spine`) plus a slim NavSheet (`#kbc-navsheet`:
+  the doors, then Inbox / Settings / Theme cells). No other persistent bar.
+- Targets: every interactive control is at least `var(--touch-min)` tall and
+  wide on touch; never write a literal `44px` for a target.
+- Where rules live: `styles/phone/*.css` hold phone-only rules, written
+  `:root:root .x` (specificity 0,3,0, so a lazily loaded route stylesheet
+  cannot win on load order) and imported last in `main.tsx`. `mobile.css`
+  keeps only the shared base (drawer, sheet, scroll-strip recipe) and the
+  `pointer: coarse` target rules. A new phone rule goes in its unit's own
+  phone file, never as a bare `.x` in a shared file.
+- Desktop DOM is byte-identical: `phone2-desktop-dom.spec.ts` hashes it.
+- Probes that pin the phone: `phone2-probe-*.spec.ts` against
+  `phone2-caps.json` (caps only go down), `mobile-touch-targets.*.spec.ts`,
+  `mobile.*.spec.ts`, and `styles/phone/shell.scope.test.ts`;
+  `styles/mobile.sweep.test.ts` pins that `mobile.css` carries no literal
+  44 px target and no rule for the classes the sweep removed.
+
 ## v0.44 notes
 
 The review-store wire types are generated (`web-code/src/api/generated`), and
