@@ -56,6 +56,28 @@ test.describe("desktop Room (DK-CODEREV-A)", () => {
     expect(tabs && strip).toBeTruthy();
     expect(Math.abs((tabs!.y + tabs!.height / 2) - (strip!.y + strip!.height / 2))).toBeLessThan(tabs!.height);
     expect(strip!.x).toBeGreaterThan(tabs!.x + tabs!.width - 1);
+    // The verdict bar sits at the right end of the title row, inside the head row.
+    const titleBox = await page.locator("[data-kbc-review-title]").boundingBox();
+    const verdict = await page.locator("[data-kbc-review-verdict-bar]").boundingBox();
+    const headRow = await page.locator(".kbc-review__head-row").first().boundingBox();
+    expect(titleBox && verdict && headRow).toBeTruthy();
+    expect(verdict!.x).toBeGreaterThan(titleBox!.x + titleBox!.width - 1);
+    expect(verdict!.y).toBeGreaterThanOrEqual(headRow!.y - 1);
+    expect(verdict!.y + verdict!.height).toBeLessThanOrEqual(headRow!.y + headRow!.height + 1);
+  });
+
+  test("More menu: Space on the trigger of an open menu is the app's, not a chord leader (non-contract)", async ({ page }) => {
+    // menuHandlesKey claims Enter/Space only with an item focused; with focus back on the trigger Space is
+    // an ordinary button key. Pin the observable outcome: the Room stays put and no chord indicator shows.
+    await page.goto(room());
+    await expect(page.locator("[data-kbc-review-title]")).toBeVisible({ timeout: 15_000 });
+    await page.locator("[data-kbc-review-more]").click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.locator("[data-kbc-review-more]").focus();
+    await page.keyboard.press("Space");
+    await page.waitForTimeout(600);
+    await expect(page.locator("[data-kbc-whichkey]")).toHaveCount(0);
+    await expect(page).toHaveURL(new RegExp(`~reviews/${reviewId}$`));
   });
 
   test("More menu: Space on a focused item never starts a chord, Delete asks and cancel keeps the review", async ({ page }) => {
@@ -98,6 +120,8 @@ test.describe("desktop Room (DK-CODEREV-A)", () => {
     await expect(toggle).toBeVisible({ timeout: 15_000 });
     await expect(toggle).toHaveAttribute("title", /^Switch to (compact|comfortable) \(Space M\)$/);
     await expect(toggle).toHaveAttribute("aria-pressed", /^(true|false)$/);
+    // A plain review has no session: the Intent card is hidden on desktop.
+    await expect(page.locator("[data-kbc-review-intent]")).toHaveCount(0);
   });
 
   test("landing: no all-PRs link, no Open room pill, a chevron on each row", async ({ page }) => {
@@ -112,12 +136,12 @@ test.describe("desktop Room (DK-CODEREV-A)", () => {
     expect(start!.y).toBeGreaterThanOrEqual(tabs!.y - 1);
     expect(start!.y + start!.height).toBeLessThanOrEqual(tabs!.y + tabs!.height + 1);
     const row = page.locator("[data-kbc-inbox-row]").first();
-    if ((await row.count()) > 0) {
-      const go = row.locator("[data-kbc-inbox-go]");
-      await expect(go).toHaveCSS("opacity", "0");
-      await row.hover();
-      await expect(go).toHaveCSS("opacity", "1");
-      await expect(row.locator("[role=img]").first()).toHaveAttribute("aria-label", /.+/);
-    }
+    // beforeAll created a review, so the inbox has at least one row.
+    await expect(row).toBeVisible();
+    const go = row.locator("[data-kbc-inbox-go]");
+    await expect(go).toHaveCSS("opacity", "0");
+    await row.hover();
+    await expect(go).toHaveCSS("opacity", "1");
+    await expect(row.locator("[role=img]").first()).toHaveAttribute("aria-label", /.+/);
   });
 });

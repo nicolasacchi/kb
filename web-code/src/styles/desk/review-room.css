@@ -262,10 +262,14 @@
     opacity: 0;
   }
   :root:root .kbc-inbox__row:hover .kbc-inbox__go,
-  :root:root .kbc-inbox__row:focus-visible .kbc-inbox__go,
-  :root:root .kbc-inbox__row.is-cursor .kbc-inbox__go {
+  :root:root .kbc-inbox__row:focus-visible .kbc-inbox__go {
     opacity: 1;
     color: var(--accent-soft);
+  }
+  @media (hover: none) {
+    :root:root .kbc-inbox__go {
+      opacity: 1;
+    }
   }
   :root:root .kbc-inbox__row:focus-visible {
     outline: 2px solid var(--accent);
