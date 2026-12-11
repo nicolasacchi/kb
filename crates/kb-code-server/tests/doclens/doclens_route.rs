@@ -491,25 +491,21 @@ async fn wait_for_repo_field(base: &str, repo: &str, field: &str, expected: usiz
     let mut empty_polls = 0u32;
     loop {
         // What the last poll saw, so a failure names the daemon state.
-        let mut last = String::new();
-        let mut state = RepoWait::Pending;
-        match client.get(format!("{base}/api/repos")).send().await {
-            Err(e) => last = format!("request error: {e}"),
+        let (state, last) = match client.get(format!("{base}/api/repos")).send().await {
+            Err(e) => (RepoWait::Pending, format!("request error: {e}")),
             Ok(resp) => match resp.json::<Value>().await {
-                Err(e) => last = format!("body error: {e}"),
+                Err(e) => (RepoWait::Pending, format!("body error: {e}")),
                 Ok(body) => {
-                    if let Some(entry) = body["repos"]
+                    let entry = body["repos"]
                         .as_array()
-                        .and_then(|r| r.iter().find(|r| r["name"] == repo))
-                    {
-                        state = classify_repo(entry, field, expected);
-                        last = entry.to_string();
-                    } else {
-                        last = body.to_string();
+                        .and_then(|r| r.iter().find(|r| r["name"] == repo));
+                    match entry {
+                        Some(entry) => (classify_repo(entry, field, expected), entry.to_string()),
+                        None => (RepoWait::Pending, body.to_string()),
                     }
                 }
             },
-        }
+        };
         match state {
             RepoWait::Ready => return,
             RepoWait::SettledEmpty => {
