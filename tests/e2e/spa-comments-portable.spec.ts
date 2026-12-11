@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { PORT } from "./helpers";
+import { openCommentsMore } from "./fixtures/comments";
 
 // v0.19 — portable comment round-trip (borrowed from redline). The panel can
 // bake the review state into a standalone copy of the artifact HTML
@@ -52,7 +53,8 @@ test.describe("portable comment export / import (v0.19)", () => {
     await expect(panel.getByText(alpha)).toBeVisible({ timeout: 5_000 });
 
     // Open the export modal → download the Portable HTML copy.
-    await panel.locator(".cp__export-btn").first().click(); // "⤓ export…"
+    await openCommentsMore(page, panel);
+    await panel.locator(".cp__export-btn").first().click(); // "export…"
     const dialog = page.locator("dialog.cp__export");
     await expect(dialog).toBeVisible();
 

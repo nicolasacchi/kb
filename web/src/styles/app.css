@@ -3476,14 +3476,14 @@ select:focus-visible,
   /* v0.5 P4 — comment whose anchor doesn't bind to the current
      artifact text. Soft orange tint so it's discoverable without
      dominating the panel. */
-  border-color: var(--warn, #d99000);
-  background: color-mix(in srgb, var(--warn, #d99000) 5%, var(--bg));
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 5%, var(--bg));
 }
 .cp__row-stale {
   margin-left: 6px;
   padding: 1px 5px;
   border-radius: 3px;
-  background: var(--warn, #d99000);
+  background: var(--warn);
   color: var(--bg);
   font-size: var(--fs-xs);
   font-weight: 700;
@@ -3922,9 +3922,9 @@ select:focus-visible,
 .cp__import-err {
   margin: 6px 16px;
   padding: 6px 10px;
-  border: 1px solid var(--danger, #9a2f28);
+  border: 1px solid var(--danger);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--danger, #9a2f28) 10%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--ink);
   font-size: var(--fs-xs);
 }
