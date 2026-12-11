@@ -302,6 +302,23 @@ test("slates", async ({ page }) => {
   });
 });
 
+test("slate-board", async ({ page }) => {
+  // DK-SESS-B: the board (the list is the `slates` case above). Skips, never fails, when the seed's slate routes refused.
+  test.skip(!seed?.slate, "seed slate missing");
+  await quiet(page);
+  await probeSurface(page, test.info(), {
+    surface: "slate-board",
+    open: goto(`/slates/${seed!.slate!.slug}`, '[role="status"][aria-label="Now and warnings"]'),
+    regions: {
+      ...SPINE,
+      "now band": { sel: ".slate-now" },
+      "card footer": { sel: ".slate-card__acts", all: true },
+      columns: { sel: ".slate-board__cols" },
+    },
+    controlsRoot: CHROME,
+  });
+});
+
 test("settings", async ({ page }) => {
   await quiet(page);
   await probeSurface(page, test.info(), {
