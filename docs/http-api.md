@@ -2188,6 +2188,81 @@ GET    /api/terms/{id}/diff                 The working-tree diff of ONE
                                             defended. `Cache-Control:
                                             no-store`; nothing persisted,
                                             no SSE event.
+GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
+                                            Conversation view: what the bound session's
+                                            transcript holds beyond the last capture,
+                                            including the turn in progress.
+                                            Query `?after=<turn id>&from=<offset>`
+                                            only (`after` is `t-` plus 12 lowercase
+                                            hex; `from` an unsigned integer); any
+                                            other parameter, `?raw` and `?scrub`
+                                            included, is 400: the live lane's raw
+                                            and scrub variants do not exist here.
+                                            `gate_read` is the first statement (tier
+                                            enabled else a bodiless 404, the
+                                            `X-Kb-Intent: terminal` header,
+                                            exact-if-present Origin,
+                                            `Sec-Fetch-Site` same-origin/none, no
+                                            token callers, no loopback bypass; there
+                                            is no CLI verb); a refused or malformed
+                                            request never dials the runner. The
+                                            session comes ONLY from the live
+                                            registry's verified binding of this
+                                            terminal (a beat whose pid is the pane's
+                                            pid); the cwd `session_hint` is never
+                                            consulted and no session id is read from
+                                            the client. Answers `kb-conv-tail/1`,
+                                            always 200 with `Cache-Control:
+                                            no-store` for an expected state:
+                                            `{schema, available, reason?,
+                                            session_id?, turns, capture_newest_turn_id,
+                                            next_from, size, gap, as_of_unix}`.
+                                            `available:false` carries a closed
+                                            `reason`: `unbound` (no verified
+                                            binding), `unsupported-harness` (a
+                                            bound session that is not Claude),
+                                            `not-found` (the host holds no
+                                            transcript for it) and `tail-unavailable`
+                                            (the runner predates the op, answers
+                                            anything unexpected, or is unreachable:
+                                            update the host `kb-termd`).
+                                            `turns` are the `/view` turn JSON plus
+                                            `provisional` (the turn is still being
+                                            written; the same id, now closed, comes
+                                            back on a later poll) and `stable` (the
+                                            id is derived from a record uuid, so it
+                                            equals the id the turn has in a capture;
+                                            an unstable id, minted from an ordinal
+                                            that restarts at each window, is never to
+                                            be matched against a capture and is
+                                            dropped by the client once a capture
+                                            passes its `ts`). `ordinal` is local to
+                                            the window, `raw_lines` is empty, and a
+                                            rewind is not marked. The tail contributes
+                                            only turns strictly after `after` (default:
+                                            the newest turn of the last capture when
+                                            the daemon already holds that capture's
+                                            view, echoed as `capture_newest_turn_id`,
+                                            else null), except a turn still being
+                                            written, which is re-sent: the capture holds
+                                            only an earlier part of it. `gap:true`
+                                            means `after` is not in the window the
+                                            daemon could read (up to 16 MiB), so turns
+                                            between the capture and the first returned
+                                            turn are missing; the returned turns are
+                                            real, never filled in. Secrets are scrubbed
+                                            from every delta before it is interpreted;
+                                            paths, prompts, reasoning and tool output
+                                            are not (see invariant #11). The runner
+                                            reads the host's transcript (op `fs_tail`,
+                                            Claude only, contained beneath the
+                                            projects folder, bounded bytes per call);
+                                            the daemon keeps one small cache per
+                                            terminal (16 slots), single-flight, with at
+                                            most one runner read per second; `from` is
+                                            advisory and an idle poll is answered from
+                                            the answer already held. Derived per
+                                            request, persisted nowhere, no SSE event.
 POST   /api/terms/{id}/paste                Body `{text, enter?, viewer?}`; decoded
                                             text over 32 KiB is 413
                                             (the cap counts bytes, so
@@ -3893,6 +3968,7 @@ GET    /api/terms/{id}/grid                 relay grid report [terminal]
 GET    /api/terms/{id}/ls                   list the working area [terminal]
 GET    /api/terms/{id}/file                 download one file, attachment only [terminal]
 GET    /api/terms/{id}/diff                 one file's diff vs HEAD in the launch cwd, typed states [terminal]
+GET    /api/terms/{id}/conversation/tail    live tail beyond the last capture, provisional open turn, kb-conv-tail/1 [terminal]
 GET    /api/terms/files/kept                list kept files, newest first [terminal]
 GET    /api/terms/{id}/kept/{artifact_id}   download a kept original, attachment only [terminal]
 POST   /api/terms/{id}/release-size         release grid [terminal]
