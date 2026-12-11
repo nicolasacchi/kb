@@ -14,6 +14,19 @@
 // own domain state.
 import { useEffect, useRef, useState } from "react";
 
+/// The legend's one copy of text, rendered by the desktop popover below AND
+/// the phone file-head More sheet (`routes/reviewDiff/phoneHead.tsx`).
+export function FileLegendContent() {
+  return (
+    <>
+      <b>M/A/D/R</b> status · <b>±</b> lines changed · <b>☑</b> mark viewed ·{" "}
+      <b>focus</b> single-file view · <b>●N</b> findings (worst severity) ·{" "}
+      <b>diagnostics</b> errors/warnings chip · <b>impact</b> callers touched by this
+      change
+    </>
+  );
+}
+
 export default function FileHeaderLegend() {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement | null>(null);
@@ -52,10 +65,7 @@ export default function FileHeaderLegend() {
       </button>
       {open && (
         <div className="kbc-rdiff__file-legend-pop" role="tooltip" data-kbc-rdiff-file-legend>
-          <b>M/A/D/R</b> status · <b>±</b> lines changed · <b>☑</b> mark viewed ·{" "}
-          <b>focus</b> single-file view · <b>●N</b> findings (worst severity) ·{" "}
-          <b>diagnostics</b> errors/warnings chip · <b>impact</b> callers touched by this
-          change
+          <FileLegendContent />
         </div>
       )}
     </span>
