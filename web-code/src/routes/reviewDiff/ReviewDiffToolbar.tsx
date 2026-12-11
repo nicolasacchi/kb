@@ -36,6 +36,13 @@ import type { DiffMode } from "../../lib/prefs";
 import type { ReviewFileRow, SinceReport } from "../../api/types";
 import { authorOnlyCaption } from "../../lib/reviewSince";
 
+/// DK-CODEREV-B — the Drafts toggle's label. The count is drawn by the
+/// ViewBar as an `aria-hidden` badge after the label and a space, so the
+/// button's text reads `Drafts 0` (what review-drafts.spec matches).
+export const DRAFTS_LABEL = "Drafts";
+const INTERDIFF_NOTE =
+  "interdiff — the interdiff wire carries no viewed or comment counts, so those columns are absent here, not zero";
+
 export interface ReviewDiffToolbarProps {
   repo: string;
   id: number;
@@ -164,7 +171,7 @@ export default function ReviewDiffToolbar({
       controls: [
         { id: "files-step", label: "Files", kind: "button", onSelect: noop },
         { id: "jump", label: "Jump to file", kind: "button", onSelect: noop },
-        { id: "tour", label: "Tour", kind: "button", onSelect: noop },
+        { id: "tour", label: "Tour", kind: "button", icon: <Icon.Route />, iconOnly: true, onSelect: noop },
       ],
     },
     {
@@ -209,6 +216,8 @@ export default function ReviewDiffToolbar({
           id: "noise",
           label: "Hide noise",
           kind: "toggle",
+          icon: <Icon.EyeOff />,
+          iconOnly: true,
           active: noiseMode === "collapsed",
           attrs: { "data-kbc-rdiff-noise": noiseMode },
           onSelect: () => setNoiseMode(noiseMode === "collapsed" ? "shown" : "collapsed"),
@@ -220,8 +229,11 @@ export default function ReviewDiffToolbar({
       controls: [
         {
           id: "drafts",
-          label: `Drafts ${drafts.drafts.length}`,
+          label: DRAFTS_LABEL,
           kind: "toggle",
+          icon: <Icon.Pen />,
+          iconOnly: true,
+          badge: drafts.drafts.length,
           active: draftsOpen,
           key: "Space w",
           attrs: { "data-kbc-rdiff-drafts-toggle": String(drafts.drafts.length) },
@@ -300,10 +312,12 @@ export default function ReviewDiffToolbar({
         <span
           className="kbc-rdiff__ps-note"
           data-kbc-rdiff-ps-note
-          title="interdiff — the interdiff wire carries no viewed or comment counts, so those columns are absent here, not zero"
+          title={INTERDIFF_NOTE}
+          aria-label={INTERDIFF_NOTE}
+          role="img"
         >
-          interdiff — the interdiff wire carries no viewed or comment counts, so those
-          columns are absent here, not zero
+          <Icon.Info aria-hidden="true" />
+          <span className="kb-viewbar__sr">{INTERDIFF_NOTE}</span>
         </span>
       )}
     </div>
@@ -451,7 +465,7 @@ export default function ReviewDiffToolbar({
             ) : (
               <button
                 type="button"
-                className="kbc-review__action"
+                className="kbc-review__action kbc-review__action--icon"
                 onClick={startTour}
                 disabled={tourStops.length === 0}
                 title={
@@ -461,7 +475,8 @@ export default function ReviewDiffToolbar({
                 }
                 data-kbc-rdiff-tour-start
               >
-                Tour
+                <Icon.Route aria-hidden="true" />
+                <span className="kb-viewbar__sr">Tour</span>
               </button>
             )}
           </div>
@@ -698,9 +713,14 @@ export default function ReviewDiffToolbar({
 
   return (
     <header className="kbc-rdiff__toolbar" data-kbc-rdiff-toolbar>
-      <Link to={reviewUrl(repo, id)} className="kbc-rdiff__back" data-kbc-rdiff-back>
-        <Icon.ArrowLeft />
-        <span>Review</span>
+      <Link
+        to={reviewUrl(repo, id)}
+        className="kbc-rdiff__back"
+        title="Back to the review"
+        data-kbc-rdiff-back
+      >
+        <Icon.ArrowLeft aria-hidden="true" />
+        <span className="kb-viewbar__sr">Review</span>
       </Link>
       <h1 className="kbc-rdiff__title" data-kbc-rdiff-title title={title}>
         {title}
@@ -726,6 +746,7 @@ export default function ReviewDiffToolbar({
       <ViewBar
         clusters={clusters}
         maxVisible={isMobile ? 99 : 9}
+        hideLegends
         renderControl={renderControl}
       />
 
@@ -734,9 +755,10 @@ export default function ReviewDiffToolbar({
         className="kbc-rdiff__help"
         onClick={() => setHelpOpen(true)}
         aria-label="keyboard shortcuts"
+        title="Keyboard shortcuts"
         data-kbc-rdiff-help
       >
-        ?
+        <Icon.Keyboard aria-hidden="true" />
       </button>
     </header>
   );

@@ -74,6 +74,11 @@ test.describe("review diff sticky file header (v0.47 SH)", () => {
         await expect(page.locator("[data-kbc-rdiff-map]")).toHaveCount(0);
       }
 
+      // DK-CODEREV-B: the toolbar is one row (it was two or three), and the
+      // measured sticky offset the heads pin at is that row's height.
+      const tbH = (await page.locator("[data-kbc-rdiff-toolbar]").boundingBox())?.height ?? 999;
+      expect(tbH, "toolbar is one row at 1280x720").toBeLessThanOrEqual(60);
+
       // Bring the long file's body in so it has its real height.
       await page.locator(`[data-kbc-rdiff-file="${LONG}"]`).scrollIntoViewIfNeeded();
       await expect(

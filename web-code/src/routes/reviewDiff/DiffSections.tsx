@@ -600,7 +600,13 @@ export function LazyDiffSection({
           </span>
         </span>
         <span className="kbc-rdiff__file-cues kbc-rdiff__file-cues--viewed">
-          <label className="kbc-review__file-viewed" onClick={(e) => e.stopPropagation()}>
+          <label
+            className={
+              "kbc-review__file-viewed" +
+              (isMobile ? "" : " kbc-rdiff__viewed" + (checked ? " is-checked" : ""))
+            }
+            onClick={(e) => e.stopPropagation()}
+          >
             <input
               type="checkbox"
               checked={checked}
@@ -608,10 +614,20 @@ export function LazyDiffSection({
               aria-label={checked ? "mark unviewed" : "mark viewed"}
               data-kbc-review-viewed={file.path}
             />
+            {/* DK-CODEREV-B: desktop draws the REAL checkbox as an Eye check (the
+                input stays in the DOM, stretched over the glyph at opacity 0, so a
+                click, `Space v` and the e2e `.check()` all hit it). */}
+            {!isMobile && <Icon.Eye className="kbc-rdiff__viewed-glyph" aria-hidden="true" />}
           </label>
           {!isMobile && (
-            <Link to={focusHref} className="kbc-rdiff__focus" data-kbc-rdiff-focus={file.path}>
-              focus
+            <Link
+              to={focusHref}
+              className="kbc-rdiff__focus"
+              aria-label="focus"
+              title="Focus this file"
+              data-kbc-rdiff-focus={file.path}
+            >
+              <Icon.Frame aria-hidden="true" />
             </Link>
           )}
         </span>
