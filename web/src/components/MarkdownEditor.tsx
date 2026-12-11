@@ -64,6 +64,14 @@ export type MarkdownEditorProps = {
   onAttach?: () => void;
   /// Enable `[[` wikilink autocomplete scoped to this kb (note composer).
   wikilinkKb?: string | null;
+  /// PH2-TOOLS-B: the phone comment composer. Only CommentsPanel passes it (under
+  /// `useIsMobile()`); the other consumers (CommentModal, NoteEditor, SlateComposer)
+  /// keep today's markup. The editor drops its Write/Preview/Split head and its
+  /// 15-button toolbar, and shows ONE scrollable format row (Write/Preview tabs plus
+  /// the toolbar) only while `formatOpen`. The view is always Write at first and is
+  /// never read from or written to the shared `kb.editor.view` preference.
+  phoneComposer?: boolean;
+  formatOpen?: boolean;
 };
 
 const VIEW_KEY = "kb.editor.view";
@@ -102,10 +110,12 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       onSubmit,
       onAttach,
       wikilinkKb = null,
+      phoneComposer = false,
+      formatOpen = false,
     },
     ref,
   ) {
-    const initial = storedView();
+    const initial = phoneComposer ? "write" : storedView();
     const [tab, setTab] = useState<ViewMode>(
       initial === "split" && !allowSplit ? "write" : initial,
     );
@@ -114,7 +124,7 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
 
     const setView = (v: ViewMode) => {
       setTab(v);
-      persistView(v);
+      if (!phoneComposer) persistView(v);
     };
 
     useImperativeHandle(
@@ -149,36 +159,53 @@ const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
       </div>
     );
 
-    const modes: ViewMode[] = allowSplit
-      ? ["write", "preview", "split"]
-      : ["write", "preview"];
+    // A phone composer with its format row closed is always the Write view, so a
+    // preview left open can never hide the editor with no tab to come back from.
+    const view: ViewMode = phoneComposer && !formatOpen ? "write" : tab;
+    const modes: ViewMode[] =
+      allowSplit && !phoneComposer
+        ? ["write", "preview", "split"]
+        : ["write", "preview"];
     const tabLabel = (m: ViewMode) =>
       m === "write" ? "Write" : m === "preview" ? "Preview" : "Split";
 
-    const showEditor = tab === "write" || tab === "split";
-    const showPreview = tab === "preview" || tab === "split";
+    const showEditor = view === "write" || view === "split";
+    const showPreview = view === "preview" || view === "split";
+
+    const tabs = (
+      <div className="cp__editor-tabs" role="tablist" aria-label="editor view">
+        {modes.map((m) => (
+          <button
+            key={m}
+            type="button"
+            role="tab"
+            aria-selected={view === m}
+            className={`cp__editor-tab ${view === m ? "is-active" : ""}`}
+            onClick={() => setView(m)}
+          >
+            {tabLabel(m)}
+          </button>
+        ))}
+      </div>
+    );
 
     return (
-      <div className={`cp__editor cme cme--${tab}`}>
-        <div className="cp__editor-head">
-          <div className="cp__editor-tabs" role="tablist" aria-label="editor view">
-            {modes.map((m) => (
-              <button
-                key={m}
-                type="button"
-                role="tab"
-                aria-selected={tab === m}
-                className={`cp__editor-tab ${tab === m ? "is-active" : ""}`}
-                onClick={() => setView(m)}
-              >
-                {tabLabel(m)}
-              </button>
-            ))}
+      <div className={`cp__editor cme cme--${view}${phoneComposer ? " cme--phone" : ""}`}>
+        {phoneComposer ? (
+          formatOpen && (
+            <div className="cp__editor-head cp__editor-head--phone">
+              {tabs}
+              {view !== "preview" && <EditorToolbar run={runCmd} active={active} phone />}
+            </div>
+          )
+        ) : (
+          <div className="cp__editor-head">
+            {tabs}
+            {view !== "preview" && (
+              <EditorToolbar run={runCmd} active={active} onAttach={onAttach} />
+            )}
           </div>
-          {tab !== "preview" && (
-            <EditorToolbar run={runCmd} active={active} onAttach={onAttach} />
-          )}
-        </div>
+        )}
 
         <div className="cme__body">
           <CodeMirrorInput

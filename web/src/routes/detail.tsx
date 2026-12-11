@@ -347,6 +347,8 @@ export default function Detail() {
     if (!inspectorOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // A sheet drawn over this one (a More sheet) already took the Esc.
+      if (e.defaultPrevented) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const t = e.target as HTMLElement | null;
       if (
