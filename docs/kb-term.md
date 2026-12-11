@@ -560,6 +560,19 @@ longer lets subagents beat or take the process identity, so the known source is
 closed for omp; other harnesses were not checked. An agent that sets no blocked
 beat (for example a prompt that does not raise one) shows no choice bar.
 
+What raises a block depends on the harness. omp raises one for a tool approval,
+for its `ask` form (the blocked beat's `detail.tool` is `ask`; the explicit
+`tool_result` of that call clears it) and for plan review (`detail.tool` is
+`plan_review`; the explicit `plan_review_resolved` event clears it). The three
+share ONE open-block set per session: the `unblocked` beat goes out only when the
+last open block closes, so an approval that resolves while an ask form is still
+open does not drop the choice bar. A subagent never touches the set, and a
+shutdown or `session_stop` drops it silently. The ask block has its own kill
+switch, `KB_BEAT_ASK=0`, which turns off the ask beat only (approvals and plan
+review stay). Whether the choice bar's keys actually answer omp's ask form and
+approval prompt has not been checked on a real omp session; see the OMPPAR entry
+in [spike-findings.md](spike-findings.md).
+
 ## Open it on the web
 
 1. Start a session on the kb host: `kb-term new <harness> --cwd <dir>` (add
@@ -736,7 +749,7 @@ slates, files and prompts is always rendered as text, never as HTML.
 
 | tab | what it shows | freshness |
 |---|---|---|
-| Now | needs-you and the pending question, current activity (last tool, background tasks, subagents expandable into read-only rows from the session card's children, never folded into the parent's counts), status, the latest final answer, slate asks addressed to you, sibling terminals on this project, compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
+| Now | needs-you and the pending question, current activity (last tool, which claude and omp both send, background tasks, subagents expandable into read-only rows from the session card's children, never folded into the parent's counts), status, the latest final answer (the answer line comes from claude and omp; for omp it is the text blocks of the turn's final message only, never thinking or tool calls, and `KB_BEAT_CONTENT=0` turns it off), slate asks addressed to you, sibling terminals on this project, compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
 | Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend**; paging, whole-session search and browser-local bookmarks and notes (below) | as of the last capture only (the capture SSE refreshes it); never live-read |
 | Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
 | Files | Upload, Pictures, Browse (with a Location switcher when `browse_roots` is set), Download, Recent from the agent, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
@@ -858,7 +871,7 @@ Emptying a project's queue removes its ledger file, so the revision restarts at
 
 ### The Conversation view
 
-Scrolling a Claude terminal up opens the **Conversation view**: a read view of
+Scrolling a terminal that runs Claude or omp up opens the **Conversation view**: a read view of
 the session over the upper part of the pane, built from the session's captured
 turns (the same capture the rail's Conversation tab reads). The terminal itself
 is never resized or refitted. The live prompt strip stays at the bottom, keeps
@@ -868,7 +881,8 @@ the keyboard and receives every key as before; a divider above it can be dragged
 **Opening it.**
 
 - One continuous upward scroll of at least max(8, a quarter of the grid's rows)
-  rows within 400 ms of the gesture, on a terminal running Claude: the wheel, a
+  rows within 400 ms of the gesture, on a terminal whose harness opens it by itself
+  (claude and omp): the wheel, a
   scrollbar drag, or Shift+PageUp (a plain PageUp goes to the agent and never
   opens it). A single wheel notch does not open it.
 - On a cold terminal (the session answer has not landed yet) the first long scroll
@@ -880,12 +894,17 @@ the keyboard and receives every key as before; a divider above it can be dragged
   (the same line appears once per browser the first time a scroll finds nothing to
   show); with no room above the prompt it says "Not enough room above the prompt
   for the conversation view".
-- Automatic opening is for the `claude` harness only; other harnesses open it by
-  hand. It stays off while the terminal's Raw switch is on, while the session is
+- Automatic opening is the `convAutoOpen` capability in
+  `web/src/terminal/harnessCaps.ts` (claude and omp); other harnesses open it by
+  hand. The live prompt strip is sized the same way for every harness: the nearest
+  box-drawing rule line at or above the cursor if there is one, else the
+  cursor-based default. There is no omp-specific rule; whether that fits omp's
+  editor, and whether a reprint under the overlay stays clean, is unverified on a
+  real session. It stays off while the terminal's Raw switch is on, while the session is
   waiting for you, and while the capture is stale (on a phone a stale capture does not
   stop it, see below).
 - On a phone it opens by itself when you drag the terminal down past the same
-  distance in Watch (there is no menu entry), every time, also while Claude is
+  distance in Watch (there is no menu entry), every time, also while the agent is
   writing its answer: the terminal is not pulled back to the bottom under your
   finger while you read, only a key you type or send does that. The conversation is
   read as soon as the terminal is on screen, so the first drag does not wait for it;
@@ -897,7 +916,7 @@ the keyboard and receives every key as before; a divider above it can be dragged
   with the keyboard up or down, and has no strip divider. With the soft keyboard up
   it shrinks to a compact form (one slim toolbar row, no footer, at least two lines
   of text) and a tap on plain text in it keeps the keyboard open. When a drag cannot
-  open it, a short message says why (no room, Claude is waiting for you in the
+  open it, a short message says why (no room, the agent is waiting for you in the
   terminal, no conversation captured yet, the read failed), once per reason and
   again after 30 seconds; in those cases the drag keeps scrolling the terminal's own
   history.
@@ -906,7 +925,8 @@ the keyboard and receives every key as before; a divider above it can be dragged
 "esc to interrupt" keeps working); a bare Enter; wheeling down past the end of the
 list (the inertia of the gesture that got you there does not count, and a
 wheel-down right after an automatic open undoes it); starting terminal Find; the
-session entering a needs-you state ("Claude is waiting for you in the terminal");
+session entering a needs-you state ("<Agent> is waiting for you in the terminal",
+naming the running agent, Claude or omp);
 or the view losing its room (including the layout switching to the phone one). Typing
 never closes it: characters, Backspace, arrows and a multi-line paste reach the
 agent and the view stays open, so you can write in the prompt while you read above.
@@ -920,19 +940,20 @@ the find box.
 toward the top (only after your own scroll or touch on the list), and **Load
 earlier** pages backwards as well; a "Showing the last N of M turns" line says
 how much is loaded. Items are grouped by kind
-with four chips: **Mine**, **Claude**, **Shell** and **Tools**, each with a count.
-Mine and Claude start open; Shell and Tools start folded to a one-line stand-in
+with four chips: **Mine**, the agent's own (**Claude** or **omp**, named by the
+running harness; `kindLabel` and `agentName`), **Shell** and **Tools**, each with a
+count. Mine and the agent's chip start open; Shell and Tools start folded to a one-line stand-in
 with its character count (click the line to open that one). A chip folds or opens
 every item of its kind. A tool result can be shown whole with **Show full result**,
 bounded at 200,000 characters ("truncated in view" says so). **Copy prompt** (your
-turns) and **Copy answer** (Claude's turns) copy the written text only; tool output
+turns) and **Copy answer** (the agent's turns, and its tooltip names the agent) copy the written text only; tool output
 is never part of the answer; the two copy icons show on hover or keyboard focus
 (always, as 44 px targets, on a touch screen).
 
 **How it looks.** The view is the readable twin of the terminal under it: the
 terminal's own font at its size (a phone's pinch-set size included) and the colours
 the terminal itself is drawn in (a profile palette included), light or dark. Your
-prompts are a tinted band with a `>`; Claude's answers start with a dot in the same
+prompts are a tinted band with a `>`; the agent's answers start with a dot in the same
 column as the tool dots and the `>`, and are rendered as Markdown (headings, lists,
 tables whose columns are left aligned unless the Markdown says otherwise, code
 blocks with a Copy icon that scroll sideways inside themselves; a block that does
@@ -989,7 +1010,7 @@ to the terminal, and the next Esc closes the view.
 
 **What it does not know.**
 
-- The answer still being written is only in the terminal. While Claude works the
+- The answer still being written is only in the terminal. While the agent works the
   view says so ("The current answer is only in the terminal.", with **Show raw
   scrollback.**) and the footer reads "In progress"; a working session that has
   gone quiet reads "stalled?".
@@ -1230,12 +1251,33 @@ after the defaults of their group; a default can be hidden but not reordered).
   the badge and a "Not checked" title. Editing an overlay item's text, kind or
   chord keys drops its `verified`. The status tee reads only documented
   statusLine fields (`permission_mode` comes from the prompt/turn_end hook input).
+  For omp, plan mode reaches the typed status beat as `permission_mode`: omp's
+  `mode_changed` event with plan active maps to `plan`, anything else to
+  `default`. The plan text is never read.
+- **The omp catalogue.** omp ships 4 `kb` commands, 15 `slash` commands (`compact`,
+  `shake` and `tree` plus 12 built-ins: `model`, `resume`, `session`, `context`,
+  `usage`, `plan`, `todo`, `jobs`, `hub`, `retry`, `new`, `exit`), a `keys` group
+  (`esc`, `esc-esc`, `cycle-mode`, `interrupt`) and 4 quick replies. `compact`,
+  `shake` and `tree` carry a `docs` provenance; the 12 built-ins and the 4 keys are
+  `unverified: true` and show the "Not checked" badge until someone has tried them
+  on a live omp. The names were read from the installed omp 18.13.3 source (the
+  built-in slash command tables, the settings module and the input controller) and
+  from name strings in the 19.4.9 binary; `omp --help` (19.4.11) lists no slash
+  command and no key binding, so nothing could be promoted to `help` provenance.
+  What the keys do, per that source: `esc` interrupts the current step or closes a
+  dialog; `esc-esc` runs omp's `doubleEscapeAction` setting (rewind by default, tree
+  or nothing if the setting was changed) and only with an empty editor;
+  `cycle-mode` (Shift+Tab) cycles the thinking level; `interrupt` (Ctrl+C) clears
+  the editor, and a second press within about half a second flushes the session and
+  shuts omp down. `new` and `exit` stay paste entries: they are never run for you.
+  `/hub` opens omp's live Agent Hub (subagents, finished ones included), not a
+  session hub.
 - **Palette.** On desktop the header's Commands button and the palette shortcut (Alt+K unless you chose another in Settings > Terminal) open a searchable,
   grouped list (a native modal dialog); the same list is the rail's Commands tab.
   An entry with arguments shows an inline form first. **Paste** entries go in as
   ONE flattened line without Enter; **run** entries are one paste request carrying
   Enter, which the server may still refuse (while the bound session is blocked).
-  Claude's `/bg` and Left guards still confirm first. The shortcut is a closed set of
+  The `/bg` and Left guards (the `backgroundGuard` capability, claude only) still confirm first. The shortcut is a closed set of
   Alt chords that avoid the terminal switcher's Alt+Arrow/Alt+N, Alt+Enter, Alt+digits
   and the readline word keys, plus **Off**; the dialog footer and the button's
   tooltip show the current one, and the harness no longer receives that Meta-key.
@@ -1521,7 +1563,7 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   whole in an inline Open / Cancel row first. A browser-cancelled touch is never a
   tap. OSC 8 labelled links are not tappable on the phone (the scroller owns the
   gesture); use the Read view for those.
-- **Scrollback.** Scrolling up on a Claude session opens the [Conversation view](#the-conversation-view). "Jump to latest" appears while the view is scrolled up. Find
+- **Scrollback.** Scrolling up on a Claude or omp session opens the [Conversation view](#the-conversation-view). "Jump to latest" appears while the view is scrolled up. Find
   restarts from the top when the query changes, Enter steps through the hits, and
   closing Find returns the keyboard to the terminal.
 - **Attention.** The panel bar shows the title the program sets with OSC 0/2, as
@@ -1643,7 +1685,7 @@ composer stay and Fit to phone floats over the pane.
     ones are swept whenever a composer mounts.
   - The choice bar appears only while a bound session is blocked on the operator,
     which is known from beats alone.
-  - Guards for Claude: every `Left` and every message that is exactly `/bg` asks
+  - Guards for the claude harness (the `backgroundGuard` capability; omp has none): every `Left` and every message that is exactly `/bg` asks
     for confirmation first. This is a misfire guard, not a security boundary.
   - The keyboard opening or closing never resizes the pty. Back closes the panel: through the platform close request where the browser has
     one, and where it has none (Safari on iOS) the open sheet owns one history
