@@ -1,10 +1,11 @@
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it } from "vitest";
 import ReviewTabs from "./ReviewTabs";
 
 function render(url: string, end?: string): string {
+  const props: { end?: ReactNode } = end === undefined ? {} : { end: createElement("button", null, end) };
   return renderToStaticMarkup(
     createElement(
       MemoryRouter,
@@ -14,7 +15,7 @@ function render(url: string, end?: string): string {
         null,
         createElement(Route, {
           path: "/r/:repo/*",
-          element: createElement(ReviewTabs, end === undefined ? {} : { end: createElement("button", null, end) }),
+          element: createElement(ReviewTabs, props),
         }),
       ),
     ),
