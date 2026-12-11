@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync, mkdirSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { BASE, REPO_DIR, REPO_NAME } from "./helpers";
@@ -286,8 +286,13 @@ const LONG = `${LONG_DIR}/b_ph2_long_file_name_marker.rs`;
 const LAST = "c_ph2.rs";
 let multiId: number | null = null;
 
-function git(args: string[]): void {
-  execFileSync("git", ["-C", REPO_DIR, ...args], { stdio: "ignore" });
+function git(args: string[], input?: string, env: Record<string, string> = {}): string {
+  return execFileSync("git", ["-C", REPO_DIR, ...args], {
+    encoding: "utf-8",
+    input,
+    env: { ...process.env, ...env },
+    stdio: ["pipe", "pipe", "ignore"],
+  }).trim();
 }
 function tryGit(args: string[]): void {
   try {
@@ -297,20 +302,38 @@ function tryGit(args: string[]): void {
   }
 }
 
+/// Commit the three fixture files onto BRANCH with git plumbing and a throwaway index: the shared fixture
+/// repo's working tree and HEAD are never touched, so a spec running in another worker cannot see a half
+/// checked-out tree.
+function seedBranch(files: Record<string, string>): void {
+  const idx = join(REPO_DIR, ".git", "ph2-rdiff-index");
+  const env = { GIT_INDEX_FILE: idx };
+  git(["read-tree", "main"], undefined, env);
+  for (const [path, body] of Object.entries(files)) {
+    const blob = git(["hash-object", "-w", "--stdin"], body);
+    git(["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], undefined, env);
+  }
+  const tree = git(["write-tree"], undefined, env);
+  const commit = git(["commit-tree", tree, "-p", "main", "-m", "e2e phone review diff multi fixture"], undefined, {
+    GIT_AUTHOR_NAME: "e2e",
+    GIT_AUTHOR_EMAIL: "e2e@example.invalid",
+    GIT_COMMITTER_NAME: "e2e",
+    GIT_COMMITTER_EMAIL: "e2e@example.invalid",
+  });
+  git(["update-ref", `refs/heads/${BRANCH}`, commit]);
+  rmSync(idx, { force: true });
+}
+
 test.describe("review diff phone, several files", () => {
   test.beforeAll(async ({ playwright }) => {
     if (!REPO_DIR) return;
-    tryGit(["checkout", "main"]);
     tryGit(["branch", "-D", BRANCH]);
-    git(["checkout", "-q", "-b", BRANCH, "main"]);
     const long = Array.from({ length: 400 }, (_, i) => `fn ph2_long_line_${i}() -> i32 { ${i} }`).join("\n");
-    mkdirSync(join(REPO_DIR, LONG_DIR), { recursive: true });
-    writeFileSync(join(REPO_DIR, FIRST), "fn ph2_first() -> i32 { 1 }\n");
-    writeFileSync(join(REPO_DIR, LONG), `${long}\n`);
-    writeFileSync(join(REPO_DIR, LAST), "fn ph2_last() -> i32 { 3 }\n");
-    git(["add", FIRST, LONG, LAST]);
-    git(["commit", "-q", "-m", "e2e phone review diff multi fixture"]);
-    git(["checkout", "-q", "main"]);
+    seedBranch({
+      [FIRST]: "fn ph2_first() -> i32 { 1 }\n",
+      [LONG]: `${long}\n`,
+      [LAST]: "fn ph2_last() -> i32 { 3 }\n",
+    });
     const request = await playwright.request.newContext();
     try {
       multiId = await createReview(request, "phone2 review diff multi", BRANCH);
@@ -325,10 +348,7 @@ test.describe("review diff phone, several files", () => {
       await request.delete(`${BASE}/api/reviews/${multiId}`).catch(() => undefined);
       await request.dispose();
     }
-    if (REPO_DIR) {
-      tryGit(["checkout", "main"]);
-      tryGit(["branch", "-D", BRANCH]);
-    }
+    if (REPO_DIR) tryGit(["branch", "-D", BRANCH]);
   });
 
   async function openMulti(page: Page, size: Size): Promise<void> {
