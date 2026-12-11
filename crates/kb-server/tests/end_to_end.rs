@@ -28773,6 +28773,7 @@ async fn turnslim_measure_windows_default_vs_lean() {
         (win_lean as f64) < 0.9 * win_default as f64,
         "lean windowed reads should be clearly smaller:\n{table}"
     );
+    panic!("TEMP-DUMP (removed in the next commit)\n{table}");
 }
 
 fn turnslim_fnv(s: &str) -> u64 {
@@ -28799,7 +28800,7 @@ async fn turnslim_default_shape_golden() {
         assert_eq!(a, b, "{spec}: the body must be deterministic");
         got.push(turnslim_fnv(&a));
     }
-    eprintln!("TURNSLIM golden hashes: {got:?}");
+    panic!("TEMP-DUMP golden hashes: {got:?}");
     const GOLDEN: [u64; 3] = [0, 0, 0];
     if GOLDEN != [0, 0, 0] {
         assert_eq!(got, GOLDEN);
@@ -28817,7 +28818,7 @@ async fn turnslim_raw_cap_boundary_and_on_demand_full_read() {
         serde_json::from_str::<serde_json::Value>(&conv_get_text(addr, &path).await).unwrap()
     };
     let dflt = get(format!("{base}?fields=turns&turns=all")).await;
-    let lean = get(format!("{base}?fields=turns,lean&turns=200")).await;
+    let lean = get(format!("{base}?fields=turns,lean&turns=0..100000")).await;
     let lean_all = get(format!("{base}?fields=turns,lean&turns=all")).await;
     let results = |v: &serde_json::Value| -> Vec<(u64, serde_json::Value)> {
         let mut out = Vec::new();
