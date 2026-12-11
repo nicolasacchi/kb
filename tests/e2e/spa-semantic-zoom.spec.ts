@@ -37,8 +37,9 @@ test.describe("Semantic zoom", () => {
   test("pinch steps shelf -> index -> atlas and back, one level per gesture", async ({ page }) => {
     await page.goto(libUrl("grid"));
     await expect(page.getByTestId("zoom-indicator")).toBeVisible();
-    // pinch in = zoom out; the tail of the same gesture (same task) must be
-    // swallowed and must not take a second step
+    // pinch in = zoom out; the tail of the same gesture (same task) must not
+    // take a second step. Its defaultPrevented is true for swallow AND step, so
+    // the view check below is what pins "no second step".
     expect(await pinchWithTail(page, ".gallery", 120)).toBe(true);
     await expect.poll(() => view(page)).toBe("list");
     await page.waitForTimeout(100);
@@ -100,14 +101,37 @@ test.describe("Semantic zoom", () => {
   });
 
   test("- and = step the ladder from the keyboard", async ({ page }) => {
+    // DIAGNOSTICS ONLY: run 48839713684 saw one "-" land on atlas (two rungs)
+    // once and never again; the cause is unestablished. Record every URL the
+    // page takes so a recurrence names the sequence instead of just "atlas".
+    const urls: string[] = [];
+    page.on("framenavigated", (f) => {
+      if (f === page.mainFrame()) urls.push(new URL(f.url()).search);
+    });
+    await page.addInitScript(() => {
+      (window as unknown as { __zk: string[] }).__zk = [];
+      window.addEventListener(
+        "keydown",
+        (e) => (window as unknown as { __zk: string[] }).__zk.push(`${e.key}${e.repeat ? "(repeat)" : ""}@${Math.round(performance.now())}`),
+        true,
+      );
+    });
+    const poll = async (want: string) => {
+      try {
+        await expect.poll(() => view(page)).toBe(want);
+      } catch (e) {
+        const keys = await page.evaluate(() => (window as unknown as { __zk?: string[] }).__zk ?? []).catch(() => []);
+        throw new Error(`${(e as Error).message}\nnavigations: ${urls.join(" | ")}\nkeydowns: ${keys.join(" ")}`);
+      }
+    };
     await page.goto(libUrl("list"));
     await expect(page.getByTestId("zoom-indicator")).toBeVisible();
     await page.keyboard.press("=");
-    await expect.poll(() => view(page)).toBe("grid");
+    await poll("grid");
     await page.keyboard.press("-");
-    await expect.poll(() => view(page)).toBe("list");
+    await poll("list");
     await page.keyboard.press("-");
-    await expect.poll(() => view(page)).toBe("atlas");
+    await poll("atlas");
   });
 
   test.describe("phone", () => {

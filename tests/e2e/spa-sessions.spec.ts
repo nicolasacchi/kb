@@ -1148,8 +1148,10 @@ test.describe("W7 (R15/LF-1/LF-2) — follow mode, Tier-0 surfaces", () => {
       (r) =>
         r.status() === 200 &&
         new URL(r.url()).pathname === `/api/sessions/${sid}/live`,
-      { timeout: 15_000 },
     );
+    // Awaited only after the visibility expects below; if one of those fails
+    // first, the page closing must not surface as a dangling rejection.
+    firstLive.catch(() => {});
 
     // Navigate to the reader with follow mode
     await page.goto(`${base}/a/mem/${sourceRel}?follow=1`);

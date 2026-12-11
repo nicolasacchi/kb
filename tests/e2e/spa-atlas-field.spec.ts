@@ -74,13 +74,35 @@ test.describe("atlas — the operator field", () => {
     await page.locator('[data-kb-act="atlas-field-place"]').click();
     await expect(canvas).toHaveAttribute("data-atlas-field-place", "1");
     // While the field query is pending the bar shows a one-line "loading"
-    // note; it becomes a multi-line paragraph (or a count line) and shifts the
-    // canvas. Read the box only once the query has settled. (Not the empty
-    // paragraph specifically: a retry sees the earlier attempt's placement.)
+    // note; it becomes a multi-line paragraph (or a count line whose text grows
+    // once the disagreement query answers) and shifts the canvas. Wait for a
+    // settled, non-error note, then for the canvas box to hold still across
+    // animation frames. (Not the empty paragraph specifically: a retry sees
+    // the earlier attempt's placement, and the cleanup PUT below is never
+    // reached on a failed attempt.)
     await expect(page.locator(".atlas-field__note", { hasText: "loading" })).toHaveCount(0);
     await expect(
-      page.getByTestId("atlas-field-empty").or(page.locator(".atlas-field__note")),
+      page
+        .getByTestId("atlas-field-empty")
+        .or(page.locator(".atlas-field__note:not(.atlas-field__note--err)")),
     ).toBeVisible();
+    await expect
+      .poll(async () =>
+        canvas.evaluate(
+          (el) =>
+            new Promise<boolean>((resolve) => {
+              const key = () => {
+                const r = el.getBoundingClientRect();
+                return `${r.x},${r.y},${r.width},${r.height}`;
+              };
+              const a = key();
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve(key() === a))),
+              );
+            }),
+        ),
+      )
+      .toBe(true);
 
     // Logical (600×360) → CSS pixels: default zoom 1 / pan 0, same math
     // spa-atlas.spec.ts uses for its dot clicks. `page.mouse` coordinates
