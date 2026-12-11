@@ -28722,6 +28722,22 @@ async fn turnslim_measure_windows_default_vs_lean() {
                 table.push_str(&format!("    lean    split {:?}\n", turnslim_split(&l)));
             }
             assert!(l.len() < d.len(), "{label} {shape}: lean must be smaller");
+            // Ratios the measurement justifies (measured: 26% / 62% on this fixture; turns=12 has
+            // no result over the cap, so only "not larger" holds there).
+            if shape == "turns" {
+                let pct = |m: usize| 100 * l.len() < m * d.len();
+                if spec == "40" {
+                    assert!(
+                        pct(40),
+                        "{label}: lean turns=40 must be under 40% of default\n{table}"
+                    );
+                } else if spec.contains("..") {
+                    assert!(
+                        pct(80),
+                        "{label}: lean range must be under 80% of default\n{table}"
+                    );
+                }
+            }
             if spec != "all" {
                 win_default += d.len();
                 win_lean += l.len();
@@ -28773,7 +28789,6 @@ async fn turnslim_measure_windows_default_vs_lean() {
         (win_lean as f64) < 0.9 * win_default as f64,
         "lean windowed reads should be clearly smaller:\n{table}"
     );
-    panic!("TEMP-DUMP (removed in the next commit)\n{table}");
 }
 
 fn turnslim_fnv(s: &str) -> u64 {
@@ -28800,11 +28815,10 @@ async fn turnslim_default_shape_golden() {
         assert_eq!(a, b, "{spec}: the body must be deterministic");
         got.push(turnslim_fnv(&a));
     }
-    assert!(got.is_empty(), "TEMP-DUMP golden hashes: {got:?}");
-    const GOLDEN: [u64; 3] = [0, 0, 0];
-    if GOLDEN != [0, 0, 0] {
-        assert_eq!(got, GOLDEN);
-    }
+    // Captured from the post-change default branch (whose struct and field order are the
+    // pre-change ones); a future change to the default bytes must update these on purpose.
+    const GOLDEN: [u64; 3] = [13040229177098873259, 16693755424213357018, 13615071741527634080];
+    assert_eq!(got, GOLDEN, "default turns bodies (40, all, 20..60) changed");
 }
 
 #[tokio::test]
