@@ -28,6 +28,75 @@
 .kb-hubframe[data-open="0"]:not([data-phone="1"]) .kb-termshell {
   padding-left: var(--pad-1);
 }
+/* Rail (a wide window, no stored choice): a 44 px column of state marks under the handle. It is the closed
+   layout with a fixed first column; a click opens the list. */
+.kb-hubframe[data-rail="1"] {
+  grid-template-columns: 44px minmax(0, 1fr);
+}
+.kb-hubframe[data-rail="1"] > .kb-hubframe__side {
+  align-items: center;
+  width: 44px;
+  padding: var(--pad-2) 0 0;
+}
+.kb-hubrail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pad-1);
+  min-height: 0;
+  overflow-y: auto;
+  width: 44px;
+}
+.kb-hubrail__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+.kb-hubrail__mark:hover {
+  background: var(--bg-card-hi);
+}
+.kb-hubrail__mark[aria-current="page"] {
+  border-color: var(--accent-bor);
+  background: var(--accent-bg);
+}
+.kb-hubrail__mark[data-tier="needs"] {
+  color: var(--warn);
+}
+.kb-hubrail__mark[data-tier="ended"] {
+  color: var(--ink-mute);
+}
+.kb-hubrail__mark:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-hubrail__needs {
+  min-width: 20px;
+  padding: 0 var(--pad-1);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-pill);
+  color: var(--warn);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.6;
+  text-align: center;
+}
+.kb-hubrail__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .kb-hubframe__side {
   position: sticky;
   top: 0;

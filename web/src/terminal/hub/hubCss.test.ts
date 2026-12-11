@@ -44,6 +44,15 @@ describe("desk/hub.css (DK-HUB)", () => {
     expect(rule(desk.slice(at), ":root:root .kb-hub__clear")).toMatch(/min-height:\s*44px/);
   });
 
+  it("DK-HUB-2: the page is 72rem wide and the list is two columns from 1600", () => {
+    expect(rule(desk, ":root:root .kb-hub")).toMatch(/max-width:\s*72rem/);
+    const at = desk.indexOf("@media (min-width: 1600px)");
+    expect(at).toBeGreaterThan(-1);
+    const wide = rule(desk.slice(at), ":root:root .kb-hub__list");
+    expect(wide).toMatch(/display:\s*grid/);
+    expect(wide).toMatch(/grid-template-columns:\s*repeat\(2,\s*minmax\(28rem/);
+  });
+
   it("does not hide the actions behind hover and never mentions them", () => {
     expect(desk).not.toMatch(/opacity:\s*0\b/);
     expect(desk).not.toContain("kb-hubact");
@@ -58,6 +67,12 @@ describe("hubSwitcher.css (DK-HUB)", () => {
 
   it("the handle is as wide as the rotated tab it replaced (25 px), so the shell keeps its room", () => {
     expect(rule(switcher, ".kb-hubframe__toggle")).toMatch(/width:\s*25px/);
+  });
+
+  it("DK-HUB-2: the rail is a 44px column of marks beside the shell", () => {
+    expect(rule(switcher, '.kb-hubframe[data-rail="1"]')).toMatch(/grid-template-columns:\s*44px\s/);
+    expect(rule(switcher, '.kb-hubframe[data-rail="1"] > .kb-hubframe__side')).toMatch(/width:\s*44px/);
+    expect(rule(switcher, ".kb-hubrail")).toMatch(/width:\s*44px/);
   });
 
   it("keeps the class names scrollpin.css selects", () => {
