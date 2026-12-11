@@ -99,6 +99,10 @@ const COMMENTS: Record<string, Region> = {
   "comments header": { sel: ".cp__head" },
   composer: { sel: ".cp__compose" },
   "composer actions": { sel: ".cp__compose-actions" },
+  // POLISH-WEB: the per-comment action line (one row of icon buttons per comment) and the always-present
+  // file-scope composer in its collapsed state. The first is held to ONE line by the `after` check below.
+  "row actions": { sel: ".cp__row-actions", all: true },
+  "file-scope composer": { sel: ".cp__file-scope" },
 };
 const TERM_HUB: Record<string, Region> = {
   "hub header": { sel: ".kb-hub__head" },
@@ -259,9 +263,29 @@ test("reader with the comments panel", async ({ page }) => {
         await p.locator('[data-kb-act="dock-comments"]').first().click().catch(() => undefined);
       }
       await p.locator(".comments-panel").waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
+      // The comments arrive after the panel: the row-action regions need at least one comment row.
+      await p.locator(".cp__row-actions").first().waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
     },
     regions: { ...SPINE, ...READER, ...COMMENTS },
     controlsRoot: CHROME,
+    after: async (p, size, rows) => {
+      // POLISH-WEB: every comment's action line is ONE line (all of a row's buttons share a top edge and a
+      // height within 1 px) and no taller than a control. Skipped when the seed left no comment on the page.
+      const line = rows.find((r) => r.region === "row actions");
+      for (const b of line?.boxes ?? []) {
+        expect(b.h, `row actions line height at ${sizeLabel(size)}`).toBeLessThanOrEqual(36);
+      }
+      const buttons = await p.locator(".cp__row-actions").first().locator("button").evaluateAll((els) =>
+        els.map((e) => {
+          const r = e.getBoundingClientRect();
+          return { y: r.y, h: r.height };
+        }),
+      );
+      for (const b of buttons) {
+        expect(Math.abs(b.y - buttons[0].y), `row action button top at ${sizeLabel(size)}`).toBeLessThanOrEqual(1);
+        expect(Math.abs(b.h - buttons[0].h), `row action button height at ${sizeLabel(size)}`).toBeLessThanOrEqual(1);
+      }
+    },
   });
 });
 
