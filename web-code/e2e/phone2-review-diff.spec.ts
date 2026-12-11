@@ -59,6 +59,13 @@ async function box(page: Page, sel: string) {
   return b!;
 }
 
+const diffState = (page: Page): Promise<string> =>
+  page.evaluate(() =>
+    [...document.querySelectorAll("[data-kbc-rdiff-file]")]
+      .map((e) => `${e.getAttribute("data-kbc-rdiff-file")} collapsed=${e.getAttribute("data-kbc-rdiff-collapsed")}/${e.getAttribute("data-kbc-rdiff-collapsed-by")} body=${(e.querySelector(".kbc-rdiff__section-body")?.textContent ?? "none").slice(0, 160)}`)
+      .join(" | ") + ` url=${location.href}`,
+  );
+
 const openMore = async (page: Page) => {
   await page.locator("[data-kbc-rdiff-more]").click();
   await expect(page.getByRole("dialog", { name: "Review diff options" })).toBeVisible();
@@ -202,7 +209,9 @@ for (const size of SIZES) {
       await coarse(page);
       await openDiff(page, size);
       const line = page.locator(`[data-kbc-rdiff-file="feature_x.rs"] .kbc-diff__line`).first();
-      await expect(line).toBeVisible({ timeout: 20_000 });
+      await expect(line, await diffState(page)).toBeVisible({ timeout: 20_000 }).catch(async (e) => {
+        throw new Error(`${e.message}\nDOM: ${await diffState(page)}`);
+      });
       await line.click();
       const pill = page.locator("[data-kbc-diff-pill]");
       await expect(pill).toBeVisible();
