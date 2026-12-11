@@ -16,7 +16,7 @@ import { Link } from "react-router";
 import { ViewBar, type Cluster, type Control } from "@kb/ui/ViewBar";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
-import { useState, type ReactNode } from "react";
+import { Children, cloneElement, isValidElement, useState, type ReactElement, type ReactNode } from "react";
 import type { ReviewPatchset } from "../../api/types";
 import { Icon } from "../../components/iconSet";
 import PatchsetSwitcher from "../../components/reviews/PatchsetSwitcher";
@@ -42,6 +42,27 @@ import { authorOnlyCaption } from "../../lib/reviewSince";
 export const DRAFTS_LABEL = "Drafts";
 const INTERDIFF_NOTE =
   "interdiff — the interdiff wire carries no viewed or comment counts, so those columns are absent here, not zero";
+
+/// The id of the visually hidden census sentence the Hide noise button is described by.
+const NOISE_CENSUS_ID = "kbc-rdiff-noise-census";
+
+/// POLISH-CODE - the census sentence is clip-hidden text, so a sighted user never read it. `Control` has no
+/// description field (and `ui/` is not ours to edit), so the default node (the bar's item span around the
+/// icon button) is cloned and the BUTTON gets `title = "Hide noise: <census>"` and `aria-describedby` the census
+/// span. A node of any other shape is returned untouched.
+function withNoiseCensus(node: ReactNode, censusId: string, census: string): ReactNode {
+  if (!isValidElement(node)) return node;
+  const item = node as ReactElement<{ children?: ReactNode }>;
+  let changed = false;
+  const kids = Children.map(item.props.children, (child) => {
+    if (changed || !isValidElement(child)) return child;
+    const btn = child as ReactElement<Record<string, unknown>>;
+    if (btn.props["data-kb-viewbar-control"] !== "noise") return child;
+    changed = true;
+    return cloneElement(btn, { titleText: `Hide noise: ${census}`, "aria-describedby": censusId });
+  });
+  return changed ? cloneElement(item, undefined, kids) : node;
+}
 
 export interface ReviewDiffToolbarProps {
   repo: string;
@@ -513,8 +534,9 @@ export default function ReviewDiffToolbar({
       case "noise":
         return (
           <>
-            {node}
+            {withNoiseCensus(node, NOISE_CENSUS_ID, noiseCensusText(noiseStats))}
             <span
+              id={NOISE_CENSUS_ID}
               className="kbc-rdiff__noise-census"
               data-kbc-rdiff-noise-census
               title={noiseCensusText(noiseStats)}

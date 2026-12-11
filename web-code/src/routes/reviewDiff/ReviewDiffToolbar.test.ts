@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import ReviewDiffToolbar, { type ReviewDiffToolbarProps } from "./ReviewDiffToolbar";
 import { EMPTY_DRAFTS } from "../../lib/reviewDrafts";
+import { Icon } from "../../components/iconSet";
 
 // OL C5 — the review-diff toolbar is one ViewBar of labelled clusters. The
 // More menu is closed in a static render, so everything marked up here is a
@@ -180,8 +181,37 @@ describe("ReviewDiffToolbar (OL C5)", () => {
   it("puts the title and the bar on one flex row at desktop widths (source pin)", () => {
     const css = readFileSync(fileURLToPath(new URL("../../styles/desk/review-diff.css", import.meta.url)), "utf8");
     expect(css).toMatch(/--rdiff-toolbar-h:\s*var\(--rdiff-stick-top/);
-    expect(css).toMatch(/\.kb-viewbar\s*\{[^}]*order:\s*0;[^}]*flex:\s*1 1 0/);
-    expect(css).toMatch(/\.kbc-rdiff__title\s*\{[^}]*flex:\s*0 1 12ch/);
+    // POLISH-CODE: the bar is content-sized and the title takes the slack (it is not clamped at 12ch at every
+    // width); the row is one line, so the title shrinks before the clusters wrap.
+    expect(css).toMatch(/\.kb-viewbar\s*\{[^}]*order:\s*0;[^}]*flex:\s*0 1 auto/);
+    const rule = /\.kbc-rdiff__toolbar \.kbc-rdiff__title\s*\{([^}]*)\}/.exec(css);
+    expect(rule, "the desk title rule exists").not.toBeNull();
+    expect(rule![1]).toMatch(/flex:\s*1 \d+ 12ch/);
+    expect(rule![1]).toMatch(/min-width:\s*8ch/);
+    expect(rule![1]).not.toMatch(/max-width:\s*12ch/);
+    expect(rule![1]).toMatch(/max-width:\s*\d+ch/);
+    expect(/\.kbc-rdiff__toolbar\s*\{([^}]*)\}/.exec(css)![1]).toMatch(/flex-wrap:\s*nowrap/);
+  });
+
+  it("draws the Drafts toggle with the Pen note icon (POLISH-CODE)", () => {
+    const tag = tagWith(render(), 'data-kbc-rdiff-drafts-toggle="0"');
+    expect(tag).toContain(renderToStaticMarkup(h(Icon.Pen)));
+  });
+
+  it("puts the census on the Hide noise button as its title and description (POLISH-CODE)", () => {
+    const html = render({
+      noiseStats: { total: 4, labelled: 3, byClass: new Map() },
+    });
+    const tag = html.slice(html.lastIndexOf("<button", html.indexOf("data-kbc-rdiff-noise=")), html.indexOf("data-kbc-rdiff-noise=") + 400);
+    const open = tag.slice(0, tag.indexOf(">") + 1);
+    expect(open).toContain('title="Hide noise: 3/4 hunks labelled');
+    const described = /aria-describedby="([^"]+)"/.exec(open);
+    expect(described, "the button is described by the census").not.toBeNull();
+    const span = html.slice(html.indexOf(`id="${described![1]}"`));
+    expect(span).toContain("data-kbc-rdiff-noise-census");
+    expect(text(span.slice(0, span.indexOf("</span>")))).toContain("3/4 hunks labelled");
+    // The name and the hook are unchanged.
+    expect(open).toContain('aria-label="Hide noise"');
   });
 
   it("draws ONE phone row: back, title, files toggle, prev/next and More (PH2-CREV-DIFF)", () => {

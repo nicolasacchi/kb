@@ -1,12 +1,16 @@
 import { expect, test } from "@playwright/test";
 import { BASE, REPO_DIR, REPO_NAME } from "./helpers";
 import { createReview } from "./phone2-probe";
+import { toolbarClusters } from "./review-diff-helpers";
 
 /// DK-CODEREV-B - the desktop review diff at 1280x720: the toolbar is one row, a section head's Viewed is an Eye
 /// over the REAL checkbox, Focus is a named icon link, the composer's modes carry icons (finding mode is two
 /// columns), and the drafts tray's padding follows its measured height.
 
 let reviewId: number | null = null;
+let longReviewId: number | null = null;
+const LONG_TITLE =
+  "A deliberately long review title that keeps going well past what a twelve character clamp could ever show";
 
 test.describe("desktop review diff (DK-CODEREV-B)", () => {
   test.use({ reducedMotion: "reduce", viewport: { width: 1280, height: 720 } });
@@ -17,17 +21,20 @@ test.describe("desktop review diff (DK-CODEREV-B)", () => {
     if (!REPO_DIR) return;
     const request = await playwright.request.newContext();
     reviewId = await createReview(request, "desk review diff");
+    longReviewId = await createReview(request, LONG_TITLE);
     await request.dispose();
   });
   test.afterAll(async ({ playwright }) => {
     if (reviewId === null) return;
     const request = await playwright.request.newContext();
-    await request.delete(`${BASE}/api/reviews/${reviewId}`).catch(() => undefined);
+    for (const id of [reviewId, longReviewId]) {
+      if (id !== null) await request.delete(`${BASE}/api/reviews/${id}`).catch(() => undefined);
+    }
     await request.dispose();
   });
 
-  async function open(page: import("@playwright/test").Page): Promise<void> {
-    await page.goto(`${BASE}/r/${REPO_NAME}/~reviews/${reviewId}/diff`);
+  async function open(page: import("@playwright/test").Page, id: number | null = reviewId): Promise<void> {
+    await page.goto(`${BASE}/r/${REPO_NAME}/~reviews/${id}/diff`);
     await expect(page.locator("[data-kbc-rdiff-file]").first()).toBeVisible({ timeout: 20_000 });
     await page.evaluate(() => document.fonts.ready);
   }
@@ -36,19 +43,6 @@ test.describe("desktop review diff (DK-CODEREV-B)", () => {
     await open(page);
     const bar = page.locator("[data-kbc-rdiff-toolbar]");
     const box = await bar.boundingBox();
-    // Diagnostics for the next round: where every direct child and cluster sits.
-    const rects = await bar.evaluate((el) => {
-      const r = (e: Element) => {
-        const b = e.getBoundingClientRect();
-        return `${Math.round(b.x)},${Math.round(b.y)} ${Math.round(b.width)}x${Math.round(b.height)}`;
-      };
-      return [
-        `toolbar ${r(el)}`,
-        ...Array.from(el.children).map((c) => `${c.className || c.tagName} ${r(c)}`),
-        ...Array.from(el.querySelectorAll("[data-kb-viewbar-cluster]")).map((c) => `cluster ${r(c)}`),
-      ];
-    });
-    console.log(`DKCODEREVB-TOOLBAR ${rects.join(" | ")}`);
     // One row: the 44 px app-bar row plus its rule. Two rows would be about 90 px.
     expect(box?.height ?? 999, "toolbar is one row").toBeLessThanOrEqual(60);
     for (const legend of ["Patchset", "Navigate", "View", "Unsent"]) {
@@ -114,6 +108,58 @@ test.describe("desktop review diff (DK-CODEREV-B)", () => {
     await composer.locator("[data-kbc-review-composer-cancel]").first().click();
   });
 
+  test("title: it is not clamped at 12ch; the toolbar stays one row at 1280 and 1920", async ({ page }) => {
+    await open(page, longReviewId);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const narrow = await toolbarClusters(page);
+    expect(narrow.toolbar.h, "toolbar is one row at 1280").toBeLessThanOrEqual(60);
+    expect(narrow.title.box.w, "the title keeps at least its 8ch floor").toBeGreaterThanOrEqual(narrow.ch(8) - 1);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    const wide = await toolbarClusters(page);
+    expect(wide.toolbar.h, "toolbar is one row at 1920").toBeLessThanOrEqual(60);
+    expect(wide.clusters.length, "the four clusters are drawn").toBeGreaterThan(0);
+    for (const c of wide.clusters) expect(c.y + c.h, "a cluster stays inside the toolbar").toBeLessThanOrEqual(wide.toolbar.y + wide.toolbar.h + 1);
+    const full = wide.title.scrollWidth <= wide.title.clientWidth;
+    expect(full || wide.title.clientWidth > wide.ch(24), "1920 shows the whole title or a long ellipsised one").toBe(true);
+    expect(wide.title.box.w, "wider room, wider title").toBeGreaterThan(narrow.title.box.w - 1);
+    // Back to 1280: the title gives way before the toolbar wraps.
+    await page.setViewportSize({ width: 1280, height: 720 });
+    expect((await toolbarClusters(page)).toolbar.h).toBeLessThanOrEqual(60);
+  });
+
+  test("Hide noise carries its census as title and description", async ({ page }) => {
+    await open(page);
+    const noise = page.locator("[data-kbc-rdiff-noise]");
+    await expect(noise).toHaveAttribute("title", /^Hide noise: .*hunks/);
+    const id = await noise.getAttribute("aria-describedby");
+    expect(id).toBeTruthy();
+    await expect(page.locator(`#${id}`)).toHaveText(/hunks/);
+  });
+
+  test("back link: a control-sized hit area at 1280 and 1920", async ({ page }) => {
+    await open(page);
+    for (const size of [
+      { width: 1280, height: 720 },
+      { width: 1920, height: 1080 },
+    ]) {
+      await page.setViewportSize(size);
+      const m = await page.evaluate(() => {
+        const a = document.querySelector<HTMLElement>("[data-kbc-rdiff-back]")!;
+        const b = a.getBoundingClientRect();
+        const ctl = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ctl-h")) || 28;
+        const cy = b.top + b.height / 2;
+        const cx = b.left + b.width / 2;
+        const hit = (y: number) => {
+          const el = document.elementFromPoint(cx, y);
+          return !!el && (el === a || a.contains(el));
+        };
+        return { w: b.width, ctl, up: hit(cy - ctl / 2 + 1), down: hit(cy + ctl / 2 - 1) };
+      });
+      expect(m.w, `${size.width} back width`).toBeGreaterThanOrEqual(m.ctl - 0.5);
+      expect(m.up && m.down, `${size.width} back hit area spans --ctl-h`).toBe(true);
+    }
+  });
+
   test("drafts tray: the diff reserves the tray's measured height", async ({ page }) => {
     await open(page);
     for (let i = 0; i < 2; i++) {
@@ -143,5 +189,35 @@ test.describe("desktop review diff (DK-CODEREV-B)", () => {
       getComputedStyle(document.querySelector(".kbc-rdiff__body")!).paddingBottom,
     );
     expect(parseFloat(after)).toBeLessThan(m.pad);
+  });
+
+  test("drafts tray: at the end of the page the last hunk clears the open tray", async ({ page }) => {
+    await open(page);
+    for (let i = 0; i < 2; i++) {
+      await page.locator("[data-kbc-review-compose-new]").nth(i).click();
+      await page.locator("[data-kbc-review-composer-body]").first().fill(`draft ${i}`);
+      await page.locator("[data-kbc-review-composer-submit]").first().click();
+      await expect(page.locator("[data-kbc-rdiff-drafts-count]")).toHaveText(String(i + 1), { timeout: 10_000 });
+    }
+    await expect(page.locator("[data-kbc-rdiff-drafts]")).toBeVisible();
+    // Scroll everything that can scroll (the document, and any scrollable ancestor of the diff) to its end.
+    await page.evaluate(() => {
+      for (let el: HTMLElement | null = document.querySelector(".kbc-rdiff__body"); el; el = el.parentElement) {
+        if (el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight;
+      }
+      window.scrollTo(0, document.documentElement.scrollHeight);
+    });
+    await page.waitForTimeout(300);
+    const m = await page.evaluate(() => {
+      const files = document.querySelectorAll("[data-kbc-rdiff-file]");
+      const last = files[files.length - 1];
+      const tray = document.querySelector("[data-kbc-rdiff-drafts]")!.getBoundingClientRect();
+      const footer = document.querySelector(".kbc-rdiff__footer");
+      return {
+        bottom: Math.max(last.getBoundingClientRect().bottom, footer ? footer.getBoundingClientRect().bottom : 0),
+        trayTop: tray.top,
+      };
+    });
+    expect(m.bottom, "the last hunk (and the footer) end above the tray").toBeLessThanOrEqual(m.trayTop + 0.5);
   });
 });
