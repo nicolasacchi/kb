@@ -61,6 +61,20 @@ class LineDotMarker extends GutterMarker {
   }
 }
 
+/// A touch is a tap when it is short and barely moved (a scroll or a long-press is not one).
+export const TOUCH_TAP_MAX_MS = 500;
+export const TOUCH_TAP_MAX_MOVE_PX = 10;
+const TOUCH_MOUSE_DEDUPE_MS = 800;
+export function isTouchTap(
+  start: { x: number; y: number; at: number },
+  end: { x: number; y: number; at: number },
+): boolean {
+  return (
+    end.at - start.at <= TOUCH_TAP_MAX_MS &&
+    Math.hypot(end.x - start.x, end.y - start.y) <= TOUCH_TAP_MAX_MOVE_PX
+  );
+}
+
 function lineNumberAt(view: EditorView, block: BlockInfo): number {
   return view.state.doc.lineAt(block.from).number;
 }
@@ -105,6 +119,8 @@ export function createLineGutter(
     },
   });
 
+  let touchStart: { x: number; y: number; at: number } | null = null;
+  let lastTouchTap = 0;
   const gutterExt = gutter({
     class: gutterClass,
     // `true`, deliberately: CM6's default `false` skips creating a DOM
@@ -147,10 +163,31 @@ export function createLineGutter(
         return false;
       },
       mousedown(view, block, event) {
+        // A touch tap that already delivered its click via `touchend` may still be followed by the browser's
+        // compatibility mouse events: do not deliver it twice.
+        if (Date.now() - lastTouchTap < TOUCH_MOUSE_DEDUPE_MS) return true;
         const line = lineNumberAt(view, block);
         const target = event.target as HTMLElement;
         handlersRef.current.onClick?.(line, target.getBoundingClientRect());
         return true;
+      },
+      // Touch: some engines (and Playwright's touch tap) deliver touchstart/touchend with NO compatibility
+      // mousedown, so a tap on the gutter never reached `onClick`. A short, near-stationary touch is a tap.
+      touchstart(_view, _block, event) {
+        const t = (event as TouchEvent).touches[0];
+        touchStart = t ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
+        return false;
+      },
+      touchend(view, block, event) {
+        const start = touchStart;
+        touchStart = null;
+        const t = (event as TouchEvent).changedTouches[0];
+        if (!start || !t || !isTouchTap(start, { x: t.clientX, y: t.clientY, at: Date.now() })) return false;
+        lastTouchTap = Date.now();
+        const line = lineNumberAt(view, block);
+        const target = event.target as HTMLElement;
+        handlersRef.current.onClick?.(line, target.getBoundingClientRect());
+        return false;
       },
     },
   });

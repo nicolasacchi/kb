@@ -56,7 +56,14 @@ export default function MobileDrawer({
   useEffect(() => {
     if (!render) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      // A sheet opened from inside the drawer (the tree options) handles its own Esc: leave the drawer open.
+      // Focus can sit on the body (a re-rendered row dropped it), so the target alone is not enough: a sheet
+      // that is up, or that already consumed this Esc (preventDefault), also keeps the drawer open.
+      const sheetOwnsEsc =
+        e.defaultPrevented ||
+        (e.target instanceof Element && e.target.closest("[data-kb-sheet]") !== null) ||
+        document.querySelector("[data-kb-sheet]") !== null;
+      if (e.key === "Escape" && !sheetOwnsEsc) {
         e.preventDefault();
         onClose();
       }
@@ -71,7 +78,11 @@ export default function MobileDrawer({
   }, [render, onClose]);
 
   // Android Back closes it too (`open`, not `render`: the exit transition holds no watcher).
-  useCloseRequest(open, onClose);
+  // A sheet opened from inside the drawer owns the close request while it is up.
+  useCloseRequest(open, () => {
+    if (document.querySelector("[data-kb-sheet]")) return;
+    onClose();
+  });
 
   // Move focus into the panel once it has slid in.
   useEffect(() => {

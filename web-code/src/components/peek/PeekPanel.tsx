@@ -18,6 +18,7 @@ import { useCommands } from "../../commands/CommandRoot";
 import { copyToClipboard } from "../../editor/vimReader";
 import { toast } from "../../lib/toast";
 import { StateCard } from "@kb/ui/StateCard";
+import { useIsMobile } from "../../hooks/useIsMobile";
 
 /// Fixed panel width used to keep the cursor-anchored placement on-screen
 /// (`computeStyle` below) — matches the CSS `width` on `.kbc-peek`.
@@ -153,6 +154,19 @@ function computeStyle(anchor: PeekAnchor | null): React.CSSProperties {
   return openUpward
     ? { left: Math.max(left, VIEWPORT_MARGIN), bottom: window.innerHeight - anchor.top + 6 }
     : { left: Math.max(left, VIEWPORT_MARGIN), top: anchor.bottom + 6 };
+}
+
+/// PH2-CREAD-B - where the panel sits. On a phone the cursor anchor is ignored: a panel hanging off the
+/// caret covers the line being read and can run off a 360 px screen, so it always takes the dock placement.
+export function peekPlacement(
+  anchor: PeekAnchor | null,
+  isMobile: boolean,
+): { style: React.CSSProperties | undefined; className: string } {
+  const anchored = !!anchor && !isMobile;
+  return {
+    style: anchored ? computeStyle(anchor) : undefined,
+    className: "kbc-peek" + (anchored ? "" : " kbc-peek--dock"),
+  };
 }
 
 function RowKindTag({ row, currentRepo }: { row: PeekRow; currentRepo: string }) {
@@ -458,6 +472,7 @@ export default function PeekPanel({
 }: PeekPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const bus = useCommands();
+  const isMobile = useIsMobile();
   // The Ramp's hover rung. Suppressed for 3 s after any keyboard move in this
   // list, never fired on touch — see `hooks/useScentIntent.ts`.
   const scent = useScentIntent<PeekRow>();
@@ -518,8 +533,7 @@ export default function PeekPanel({
     else if (rung === "here") onActivate(row);
   }
 
-  const style = anchor ? computeStyle(anchor) : undefined;
-  const className = "kbc-peek" + (anchor ? "" : " kbc-peek--dock");
+  const { style, className } = peekPlacement(anchor, isMobile);
   const Row = state.mode === "refs" ? RefRow : DefRow;
 
   return (
