@@ -13,6 +13,17 @@ import type { InboxViewRow } from "../../lib/reviewInbox";
 import { reviewUrl } from "../../lib/codeUrl";
 import { relativeTime } from "../../lib/format";
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { Icon } from "../iconSet";
+import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
+
+/// The inbox dot's tone as a mark SHAPE: red needs a human (ringed), warn is working, green is done (square),
+/// hollow (no agent review yet) is idle.
+const INBOX_DOT_MARK: Record<InboxViewRow["dot"], StateMarkState> = {
+  red: "needs",
+  warn: "working",
+  green: "ended",
+  hollow: "idle",
+};
 
 export interface InboxListProps {
   repo: string;
@@ -73,6 +84,8 @@ function InboxRow({ repo, row }: { repo: string; row: InboxViewRow }) {
       </li>
     );
   }
+  // DK-CODEREV-A - desktop: the dot is a labelled `StateMark` (a distinct SHAPE per tone, never colour
+  // alone), and the "Open room" pill is a chevron that shows on hover, keyboard focus and the keyboard cursor.
   return (
     <li>
       <Link
@@ -83,9 +96,13 @@ function InboxRow({ repo, row }: { repo: string; row: InboxViewRow }) {
       >
         <span
           className={`kbc-inbox__dot kbc-inbox__dot--${row.dot}`}
-          aria-hidden="true"
-          title={row.hasReport ? `risk ${row.riskScore ?? "?"}/10` : "no agent review yet"}
-        />
+          role="img"
+          aria-label={dotTitle}
+          title={dotTitle}
+          data-kbc-inbox-mark
+        >
+          <StateMark state={INBOX_DOT_MARK[row.dot]} />
+        </span>
         <span className="kbc-inbox__body">
           <span className="kbc-inbox__title-row">
             {row.prNumber != null && <span className="kbc-inbox__pr">#{row.prNumber}</span>}
@@ -110,8 +127,8 @@ function InboxRow({ repo, row }: { repo: string; row: InboxViewRow }) {
             </span>
           )}
         </span>
-        <span className="kbc-inbox__open" aria-hidden="true">
-          Open room
+        <span className="kbc-inbox__go" aria-hidden="true" data-kbc-inbox-go>
+          <Icon.Chevron />
         </span>
       </Link>
     </li>

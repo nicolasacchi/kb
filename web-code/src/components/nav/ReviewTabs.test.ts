@@ -1,10 +1,11 @@
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it } from "vitest";
 import ReviewTabs from "./ReviewTabs";
 
-function render(url: string): string {
+function render(url: string, end?: string): string {
+  const props: { end?: ReactNode } = end === undefined ? {} : { end: createElement("button", null, end) };
   return renderToStaticMarkup(
     createElement(
       MemoryRouter,
@@ -12,7 +13,10 @@ function render(url: string): string {
       createElement(
         Routes,
         null,
-        createElement(Route, { path: "/r/:repo/*", element: createElement(ReviewTabs) }),
+        createElement(Route, {
+          path: "/r/:repo/*",
+          element: createElement(ReviewTabs, props),
+        }),
       ),
     ),
   );
@@ -47,5 +51,21 @@ describe("ReviewTabs", () => {
 
   it("marks no tab on the range-diff page (it is in the family but not a tab)", () => {
     expect(render("/r/kb/~range-diff")).not.toContain('aria-current="page"');
+  });
+
+  it("renders no trailing slot unless asked (Branches and Compare stay byte-identical)", () => {
+    expect(render("/r/kb/~branches")).not.toContain("kbc-reviewtabs__end");
+  });
+
+  it("puts a trailing action on the same nav row (DK-CODEREV-A)", () => {
+    const html = render("/r/kb/~reviews", "Start review");
+    expect(html).toContain('<span class="kbc-reviewtabs__end"><button>Start review</button></span></nav>');
+    // The tabs themselves are unchanged.
+    expect([...html.matchAll(/data-kbc-reviewtab="([a-z]+)"/g)].map((m) => m[1])).toEqual([
+      "reviews",
+      "prs",
+      "branches",
+      "compare",
+    ]);
   });
 });
