@@ -54,6 +54,18 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
+describe("SinceVisitBanner desktop strip is a Notice (DK-READER)", () => {
+  it("renders through Notice: kb-notice root, role=status, the old hooks kept, and a Dismiss button", () => {
+    view(changed());
+    const banner = screen.getByTestId("since-visit-banner");
+    expect(banner.className).toContain("kb-notice");
+    expect(banner.className).toContain("kb-since-visit");
+    expect(banner.getAttribute("role")).toBe("status");
+    expect(banner.querySelector(".kb-since-visit__msg")).not.toBeNull();
+    expect(screen.getByLabelText("Dismiss")).toBeTruthy();
+  });
+});
+
 describe("SinceVisitBanner", () => {
   it("previous-visit headline says 'last visit' and carries the full date-time in title", () => {
     view(changed());
@@ -158,7 +170,7 @@ describe("SinceVisitBanner", () => {
 
   it("dismiss persists for that working_ts_unix; a newer one shows the banner again", () => {
     const { unmount } = view(changed());
-    fireEvent.click(screen.getByLabelText("dismiss"));
+    fireEvent.click(screen.getByLabelText("Dismiss"));
     expect(screen.queryByTestId("since-visit-banner")).toBeNull();
     expect(sessionStorage.getItem(sinceVisitDismissKey("docs", "abc123def456", 1_700_100_000))).toBe("1");
     unmount();

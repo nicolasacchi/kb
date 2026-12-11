@@ -24,6 +24,7 @@ import {
   type InspectorTab,
 } from "../hooks/useInspectorTab";
 import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
 import CapabilityGlyphs, { glyphsFor } from "./CapabilityGlyphs";
 import ReadingChip from "./ReadingChip";
 import type { ReadingSummary } from "../api/reading";
@@ -119,6 +120,13 @@ const TAB_META: Record<InspectorTab, { label: string; icon: ReactNode }> = {
   // W2.1 — the biography timeline (origin session → touches → comments →
   // versions).
   story: { label: "Story", icon: <Icon.BookOpen /> },
+};
+
+// DK-READER: the desktop rail's own glyphs (Folder, Tag, Comment). The phone sheet keeps TAB_META's
+// icons, so its DOM does not change.
+const DESK_TAB_ICON: Partial<Record<InspectorTab, ReactNode>> = {
+  meta: <Icon.Tag />,
+  folder: <Icon.Folder />,
 };
 
 // SH.B3 — the shape of a `kb:toc` heading entry (mirrors TocSpy's own
@@ -228,7 +236,8 @@ export default function PreviewInspector({
   // Hooks first — Rules of Hooks forbids conditional returns above
   // the hook list. The collapsed-state branch is below at the render
   // step.
-  const { collapsed, toggle: toggleCollapsed } = useInspectorCollapsed("detail");
+  const { collapsed, toggle: toggleCollapsed, setCollapsed } =
+    useInspectorCollapsed("detail");
   const navigate = useNavigate();
   // DCB W1.D — upgraded from the read-only `[searchParams]` destructure so
   // the Code section's repo picker (`pickRepo`, below) can write `?repo=`.
@@ -253,6 +262,11 @@ export default function PreviewInspector({
   // Desktop (docked rail) renders exactly today's tree.
   const isMobile = useIsMobile();
   const phoneSheet = asSheet && isMobile;
+  // DK-READER: the desktop dock. Everything below that is new on desktop (the
+  // rail wrapper, the active label, the dock toggle, the icon-only collapsed
+  // dock) is gated on this, so the phone sheet renders exactly as before.
+  const desk = !!docked && !asSheet && !isMobile;
+  const deskCollapsed = desk && collapsed;
   const { bind: railPress, label: railLabel } = useLongPressLabel();
   // v0.22 — rail badge counts. Both ride the persistent rail (mounted
   // regardless of the active sub-tab), so the counts are always current.
@@ -742,9 +756,136 @@ export default function PreviewInspector({
         : tab === "all"
           ? ""
           : TAB_META[tab].label;
+  // DK-READER: the active rail tab's word, drawn beside the strip (never inside a
+  // tab button, so a tab keeps the 28px cell the probe caps).
+  const deskTabLabel =
+    panelMode === "comments"
+      ? "Comments"
+      : panelMode === "versions"
+        ? "Versions"
+        : TAB_META[tab].label;
+  const railNav = (
+    <nav
+        className="kb-pinsp__icons"
+        role="tablist"
+        aria-label="inspector & panels"
+      >
+        {INSPECTOR_TABS.map((t) => {
+          const sel = panelMode === "inspect" && tab === t;
+          return (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              data-kb-itab={t}
+              aria-selected={sel}
+              className={`kb-pinsp__itab ${sel ? "is-on" : ""}`}
+              onClick={() => {
+                if (deskCollapsed) setCollapsed(false);
+                onSwitchToInspect?.();
+                setTab(t);
+              }}
+              title={TAB_META[t].label}
+              aria-label={TAB_META[t].label}
+              {...(phoneSheet ? railPress : {})}
+            >
+              <span className="kb-pinsp__itab-ico">
+                {desk ? (DESK_TAB_ICON[t] ?? TAB_META[t].icon) : TAB_META[t].icon}
+                {itabBadge(t) > 0 && (
+                  <span className="kb-pinsp__itab-badge">{itabBadge(t)}</span>
+                )}
+              </span>
+              {t === "meta" && metaErr && (
+                <span className="kb-pinsp__itab-dot" aria-hidden />
+              )}
+              {/* CT-E3 — verified code-citation drift only (see codeDrifted
+                  above); mirrors the meta error dot's grammar with its own
+                  warn tint. */}
+              {t === "links" && codeDrifted > 0 && (
+                <span
+                  className="kb-pinsp__itab-dot kb-pinsp__itab-dot--drift"
+                  role="img"
+                  aria-label={`${codeDrifted} code citation${codeDrifted === 1 ? "" : "s"} drifted`}
+                  title={`${codeDrifted} code citation${codeDrifted === 1 ? "" : "s"} drifted`}
+                />
+              )}
+            </button>
+          );
+        })}
+        {/* v0.21 — comments + versions joined the rail as icons (the old dock
+            text-pills are gone); a right-pushed gap separates them from the
+            inspector sub-tabs. */}
+        {(onComments || onVersions) && (
+          <span className="kb-pinsp__rail-gap" aria-hidden />
+        )}
+        {onComments && (
+          <button
+            type="button"
+            role="tab"
+            data-kb-act="dock-comments"
+            aria-selected={panelMode === "comments"}
+            className={`kb-pinsp__itab ${panelMode === "comments" ? "is-on" : ""}`}
+            onClick={() => {
+              // A collapsed dock opens first; the click that opens it never also hides the open panel.
+              if (deskCollapsed) {
+                setCollapsed(false);
+                if (panelMode === "comments") return;
+              }
+              onComments();
+            }}
+            title={panelMode === "comments" ? "hide comments" : "comments"}
+            aria-label={`comments${commentCount > 0 ? ` (${commentCount})` : ""}`}
+            {...(phoneSheet ? railPress : {})}
+          >
+            <span className="kb-pinsp__itab-ico">
+              {desk ? <Icon.Comment /> : <Icon.Note />}
+              {commentCount > 0 && (
+                <span
+                  className="kb-pinsp__itab-badge"
+                  data-kb-act="comments-badge"
+                >
+                  {commentCount}
+                </span>
+              )}
+            </span>
+          </button>
+        )}
+        {onVersions && (
+          <button
+            type="button"
+            role="tab"
+            data-kb-act="dock-versions"
+            aria-selected={panelMode === "versions"}
+            className={`kb-pinsp__itab ${panelMode === "versions" ? "is-on" : ""}`}
+            onClick={() => {
+              if (deskCollapsed) {
+                setCollapsed(false);
+                if (panelMode === "versions") return;
+              }
+              onVersions();
+            }}
+            title={panelMode === "versions" ? "hide versions" : "versions"}
+            aria-label={`versions${versionCount > 0 ? ` (${versionCount})` : ""}`}
+            {...(phoneSheet ? railPress : {})}
+          >
+            <span className="kb-pinsp__itab-ico">
+              <Icon.History />
+              {versionCount > 0 && (
+                <span
+                  className="kb-pinsp__itab-badge"
+                  data-kb-act="versions-badge"
+                >
+                  {versionCount}
+                </span>
+              )}
+            </span>
+          </button>
+        )}
+      </nav>
+  );
   return (
     <aside
-      className="kb-pinsp"
+      className={deskCollapsed ? "kb-pinsp kb-pinsp--rail" : "kb-pinsp"}
       {...(asSheet
         ? {
             role: "dialog" as const,
@@ -786,109 +927,27 @@ export default function PreviewInspector({
           </button>
         </header>
       )}
-      <nav
-        className="kb-pinsp__icons"
-        role="tablist"
-        aria-label="inspector & panels"
-      >
-        {INSPECTOR_TABS.map((t) => {
-          const sel = panelMode === "inspect" && tab === t;
-          return (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              data-kb-itab={t}
-              aria-selected={sel}
-              className={`kb-pinsp__itab ${sel ? "is-on" : ""}`}
-              onClick={() => {
-                onSwitchToInspect?.();
-                setTab(t);
-              }}
-              title={TAB_META[t].label}
-              aria-label={TAB_META[t].label}
-              {...(phoneSheet ? railPress : {})}
-            >
-              <span className="kb-pinsp__itab-ico">
-                {TAB_META[t].icon}
-                {itabBadge(t) > 0 && (
-                  <span className="kb-pinsp__itab-badge">{itabBadge(t)}</span>
-                )}
-              </span>
-              {t === "meta" && metaErr && (
-                <span className="kb-pinsp__itab-dot" aria-hidden />
-              )}
-              {/* CT-E3 — verified code-citation drift only (see codeDrifted
-                  above); mirrors the meta error dot's grammar with its own
-                  warn tint. */}
-              {t === "links" && codeDrifted > 0 && (
-                <span
-                  className="kb-pinsp__itab-dot kb-pinsp__itab-dot--drift"
-                  role="img"
-                  aria-label={`${codeDrifted} code citation${codeDrifted === 1 ? "" : "s"} drifted`}
-                  title={`${codeDrifted} code citation${codeDrifted === 1 ? "" : "s"} drifted`}
-                />
-              )}
-            </button>
-          );
-        })}
-        {/* v0.21 — comments + versions joined the rail as icons (the old dock
-            text-pills are gone); a right-pushed gap separates them from the
-            inspector sub-tabs. */}
-        {(onComments || onVersions) && (
-          <span className="kb-pinsp__rail-gap" aria-hidden />
-        )}
-        {onComments && (
-          <button
-            type="button"
-            role="tab"
-            data-kb-act="dock-comments"
-            aria-selected={panelMode === "comments"}
-            className={`kb-pinsp__itab ${panelMode === "comments" ? "is-on" : ""}`}
-            onClick={onComments}
-            title={panelMode === "comments" ? "hide comments" : "comments"}
-            aria-label={`comments${commentCount > 0 ? ` (${commentCount})` : ""}`}
-            {...(phoneSheet ? railPress : {})}
-          >
-            <span className="kb-pinsp__itab-ico">
-              <Icon.Note />
-              {commentCount > 0 && (
-                <span
-                  className="kb-pinsp__itab-badge"
-                  data-kb-act="comments-badge"
-                >
-                  {commentCount}
-                </span>
-              )}
+      {desk ? (
+        <div className="kb-pinsp__rail">
+          {railNav}
+          {!deskCollapsed && deskTabLabel && (
+            <span className="kb-pinsp__rail-lbl" aria-hidden="true">
+              {deskTabLabel}
             </span>
-          </button>
-        )}
-        {onVersions && (
-          <button
-            type="button"
-            role="tab"
-            data-kb-act="dock-versions"
-            aria-selected={panelMode === "versions"}
-            className={`kb-pinsp__itab ${panelMode === "versions" ? "is-on" : ""}`}
-            onClick={onVersions}
-            title={panelMode === "versions" ? "hide versions" : "versions"}
-            aria-label={`versions${versionCount > 0 ? ` (${versionCount})` : ""}`}
-            {...(phoneSheet ? railPress : {})}
-          >
-            <span className="kb-pinsp__itab-ico">
-              <Icon.History />
-              {versionCount > 0 && (
-                <span
-                  className="kb-pinsp__itab-badge"
-                  data-kb-act="versions-badge"
-                >
-                  {versionCount}
-                </span>
-              )}
-            </span>
-          </button>
-        )}
-      </nav>
+          )}
+          <IconBtn
+            className="kb-ibtn kb-pinsp__dock-toggle"
+            label="collapse dock"
+            titleText={deskCollapsed ? "Expand dock" : "Collapse dock"}
+            icon={<Icon.Panel aria-hidden="true" />}
+            attrs={{ "data-kb-act": "dock-toggle" }}
+            aria-pressed={deskCollapsed}
+            onClick={toggleCollapsed}
+          />
+        </div>
+      ) : (
+        railNav
+      )}
       {phoneSheet && railCaption && (
         <div className="kb-pinsp__rail-cap" data-kb-act="rail-caption">
           {railCaption}
@@ -897,7 +956,7 @@ export default function PreviewInspector({
       {phoneSheet && railLabel && typeof document !== "undefined"
         ? createPortal(<LongPressLabelView label={railLabel} />, document.body)
         : null}
-      {panelMode !== "inspect" ? (
+      {deskCollapsed ? null : panelMode !== "inspect" ? (
         panelSlot
       ) : (
       <div className="kb-pinsp__body">

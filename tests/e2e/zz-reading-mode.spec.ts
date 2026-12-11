@@ -251,7 +251,7 @@ test.describe("reading mode", () => {
       expect(await styleCount(f)).toBe(0);
       const row = await readingRow(page);
       await expect(row).toBeDisabled();
-      await expect(row.locator(".kb-ctxbar__mi-cap")).toContainText(re);
+      await expect(row.locator("xpath=..").locator(".kb-menu__reason")).toContainText(re);
       await closeMenu(page);
     }
   });

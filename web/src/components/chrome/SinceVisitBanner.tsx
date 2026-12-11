@@ -10,6 +10,7 @@
 import { useCallback, useState } from "react";
 import { Icon } from "@kb/ui/icons";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { Notice } from "@kb/ui/Notice";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { useSinceVisit } from "../../hooks/useSinceVisit";
 import type { ChangedSection, SinceVisitResponse } from "../../api/versions";
@@ -223,11 +224,35 @@ export function SinceVisitBannerView({
     );
   }
 
+  // DK-READER: the desktop strip is a `Notice` (info tone: role=status). The
+  // `.kb-since-visit*` classes stay as hooks on the root and its parts.
+  const action =
+    data.state === "changed" && onViewChanges && ref ? (
+      <button
+        type="button"
+        className="kb-since-visit__act"
+        onClick={() => onViewChanges(ref)}
+      >
+        View changes
+      </button>
+    ) : data.state === "changed_no_delta" &&
+      data.reason === "no_version" &&
+      onViewChanges ? (
+      <button
+        type="button"
+        className="kb-since-visit__act"
+        onClick={() => onViewChanges(null)}
+      >
+        History
+      </button>
+    ) : undefined;
   return (
-    <div
+    <Notice
+      tone="info"
       className="kb-since-visit"
-      role="status"
-      data-testid="since-visit-banner"
+      attrs={{ "data-testid": "since-visit-banner" }}
+      actions={action}
+      onDismiss={onDismiss}
     >
       <span
         className="kb-since-visit__msg"
@@ -248,50 +273,21 @@ export function SinceVisitBannerView({
             />
           ))}
           {more > 0 && <span className="kb-since-visit__more">+{more} more</span>}
-          {onViewChanges && ref && (
-            <button
-              type="button"
-              className="kb-since-visit__act"
-              onClick={() => onViewChanges(ref)}
-            >
-              · View changes
-            </button>
-          )}
         </>
       )}
       {data.state === "changed_no_delta" && data.reason === "no_version" && (
-        <>
-          <span className="kb-since-visit__count">
-            · the version you saw is no longer kept
-            {data.memento?.oldest_ts_unix !== undefined &&
-              ` (oldest kept ${compactDate(data.memento.oldest_ts_unix)})`}
-          </span>
-          {onViewChanges && (
-            <button
-              type="button"
-              className="kb-since-visit__act"
-              onClick={() => onViewChanges(null)}
-            >
-              History
-            </button>
-          )}
-        </>
+        <span className="kb-since-visit__count">
+          · the version you saw is no longer kept
+          {data.memento?.oldest_ts_unix !== undefined &&
+            ` (oldest kept ${compactDate(data.memento.oldest_ts_unix)})`}
+        </span>
       )}
       {data.state === "changed_no_delta" && data.reason === "mode_off" && (
         <span className="kb-since-visit__count">
           · this kb keeps no version history
         </span>
       )}
-      <button
-        type="button"
-        className="kb-since-visit__x"
-        aria-label="dismiss"
-        title="dismiss"
-        onClick={onDismiss}
-      >
-        <Icon.X aria-hidden />
-      </button>
-    </div>
+    </Notice>
   );
 }
 

@@ -46,7 +46,8 @@ test("ContextBar add-to-list toggles membership; bookmarks button is gone", asyn
     })
     .toBe(1);
   // The face lights with the membership count.
-  await expect(btn).toContainText("·1");
+  await expect(btn.locator(".kb-ibtn__badge")).toHaveText("1");
+  await expect(btn).toHaveAttribute("aria-pressed", "true");
 
   // Uncheck → removed (idempotent server-side).
   await row.locator("input[type=checkbox]").click();

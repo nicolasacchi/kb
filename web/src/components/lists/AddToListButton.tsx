@@ -13,6 +13,7 @@ import {
 import type { Anchor } from "../../api/generated/Anchor";
 import { useLists } from "../../hooks/useLists";
 import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { useIsMobile } from "../../hooks/useIsMobile";
 
@@ -249,20 +250,17 @@ export default function AddToListButton({
   return (
     <div className="kb-atl" ref={wrapRef}>
       {variant === "bar" ? (
-        <button
-          type="button"
-          data-kb-act="add-to-list"
-          className={`kb-ctxbar__act ${knownCount > 0 ? "kb-atl__btn--on" : ""}`}
-          onClick={() => setOpen((v) => !v)}
-          title="add to a reading list"
+        <IconBtn
+          className={`kb-ibtn kb-ctxbar__act kb-ctxbar__act--icon ${knownCount > 0 ? "kb-atl__btn--on" : ""}`}
+          label="add to list"
+          titleText="add to a reading list"
+          icon={<Icon.Tasks aria-hidden="true" />}
+          badge={knownCount > 0 ? knownCount : undefined}
+          attrs={{ "data-kb-act": "add-to-list" }}
+          aria-pressed={knownCount > 0}
           aria-expanded={open}
-        >
-          <Icon.Tasks />
-          <span className="kb-ctxbar__lbl">
-            {" "}
-            list{knownCount > 0 ? ` ·${knownCount}` : ""}
-          </span>
-        </button>
+          onClick={() => setOpen((v) => !v)}
+        />
       ) : (
         <button
           type="button"
