@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "@kb/ui/icons";
-import { useCloseRequest } from "@kb/ui/useCloseRequest";
+import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { StateCard } from "@kb/ui/StateCard";
 import { glyphForKind } from "../../lib/slateGlyphs";
 import { relativeAge } from "../../lib/time";
 import type { SlateHistoryRow } from "../../api/slateTypes";
@@ -36,9 +37,14 @@ export default function HistoryDrawer({
   flashSeq = null,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-
+  const [detent, setDetent] = useState<Detent>("peek");
   useEffect(() => {
-    if (!open) return;
+    if (open) setDetent("peek");
+  }, [open]);
+
+  // Phone: the Sheet owns Esc, Back and CloseWatcher (one close request).
+  useEffect(() => {
+    if (!open || mobile) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
@@ -47,10 +53,7 @@ export default function HistoryDrawer({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  // Android Back closes the mobile sheet.
-  useCloseRequest(mobile && open, onClose);
+  }, [open, mobile, onClose]);
 
   useEffect(() => {
     if (open && flashSeq != null) {
@@ -60,21 +63,12 @@ export default function HistoryDrawer({
     }
   }, [open, flashSeq, rows]);
 
-  return (
-    <>
-      {mobile && (
-        <div
-          className={`kb-pinsp-scrim${open ? " is-open" : ""}`}
-          onClick={onClose}
-          aria-hidden="true"
-        />
-      )}
+  const drawer = (
       <div
         ref={ref}
         className={`slate-hist${open ? " is-open" : ""}`}
         id="slate-history"
         hidden={!open}
-        {...(mobile ? { role: "dialog" as const, "aria-modal": true } : {})}
         aria-label="History — dropped and superseded posts"
       >
         <header className="slate-hist__head">
@@ -93,12 +87,24 @@ export default function HistoryDrawer({
             {error}
           </p>
         )}
-        {!error && loading && <p className="slate-hist__empty">loading…</p>}
-        {!error && !loading && rows.length === 0 && (
-          <p className="slate-hist__empty">
-            Nothing has been dropped or rewritten yet.
-          </p>
-        )}
+        {!error && loading &&
+          (mobile ? (
+            <StateCard kind="loading" size="inline" title="loading…" />
+          ) : (
+            <p className="slate-hist__empty">loading…</p>
+          ))}
+        {!error && !loading && rows.length === 0 &&
+          (mobile ? (
+            <StateCard
+              kind="empty"
+              size="inline"
+              title="Nothing has been dropped or rewritten yet."
+            />
+          ) : (
+            <p className="slate-hist__empty">
+              Nothing has been dropped or rewritten yet.
+            </p>
+          ))}
         <ul className="slate-hist__rows">
           {rows.map((r) => {
             const k = glyphForKind(r.post.kind);
@@ -109,7 +115,9 @@ export default function HistoryDrawer({
                 data-hist-seq={r.post.seq}
               >
                 <span className="slate-hist__kind">
-                  <span aria-hidden="true">{k.glyph}</span> {k.word}
+                  {!mobile && <span aria-hidden="true">{k.glyph}</span>}
+                  {!mobile && " "}
+                  {k.word}
                 </span>
                 <span className="slate-hist__seq">#{r.post.seq}</span>
                 {/* Struck through — the ONE place strikethrough is used, and
@@ -125,6 +133,22 @@ export default function HistoryDrawer({
           })}
         </ul>
       </div>
-    </>
+  );
+
+  if (!mobile) return drawer;
+  return (
+    <Sheet
+      open={open}
+      detent={detent}
+      onDetentChange={setDetent}
+      onClose={onClose}
+      title="History"
+      titleHidden
+      slim
+      peek="60dvh"
+      full="92dvh"
+    >
+      {drawer}
+    </Sheet>
   );
 }

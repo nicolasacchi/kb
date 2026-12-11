@@ -30,7 +30,8 @@ import NowBand from "../components/slate/NowBand";
 import SlateColumn from "../components/slate/SlateColumn";
 import SlateComposer, { type ComposerSeed } from "../components/slate/SlateComposer";
 import HistoryDrawer from "../components/slate/HistoryDrawer";
-import type { SlateCardActions } from "../components/slate/SlateCard";
+import { liveCoordinationHolder, type SlateCardActions } from "../components/slate/SlateCard";
+import { StateCard } from "@kb/ui/StateCard";
 import type { SlateBoardCard } from "../api/slateTypes";
 
 // SL4 — the board. A SECOND PRESENTER over the same pure projection the CLI
@@ -180,18 +181,16 @@ export default function SlateBoardRoute() {
           { kind: "mark", line: `mark #${c.seq}`, re: c.seq, prov: SPA_PROV },
           { targetKind: c.kind, holder: c.who.tag },
         ),
-      onDrop: async (c) => {
+      onDrop: async (c, opts) => {
         // A LOCAL courtesy, not the daemon's rule. The daemon only refuses a
         // drop when the acting origin is NOT human (rules matrix "Drop and
         // edit friction"), and every SPA post is human — so nothing here
         // would ever 409. We still ask before stepping on a live agent's
         // coordination post, because "you can" is not "you meant to". The
         // 409 handler in `useSlatePost` covers the daemon's own refusal for
-        // the cases this prompt cannot predict.
-        const coordination = ["now", "warn", "take"].includes(c.kind) ||
-          (c.kind === "hand" && c.acknowledged === false);
-        const live = c.liveness === "live" || c.liveness === "stale";
-        if (coordination && live && c.who.origin !== "human") {
+        // the cases this prompt cannot predict. The phone's More sheet has
+        // already asked (one folded prompt), so it passes `confirmed`.
+        if (!opts?.confirmed && liveCoordinationHolder(c)) {
           const ok = await confirm({
             title: "Drop anyway?",
             body: `${c.who.tag} is live and holds this ${c.kind}. Drop anyway?`,
@@ -373,6 +372,7 @@ export default function SlateBoardRoute() {
         onOpenHistory={openHistory}
         swimlanes={isMobile ? undefined : swimlanes}
         onToggleSwimlanes={isMobile ? undefined : () => setSwimlanes((v) => !v)}
+        mobile={isMobile}
       />
 
       {error && (
@@ -380,7 +380,12 @@ export default function SlateBoardRoute() {
           Couldn’t load {slug}: {error}
         </div>
       )}
-      {!error && loading && <p className="slate-board__loading">loading…</p>}
+      {!error && loading &&
+        (isMobile ? (
+          <StateCard kind="loading" size="inline" title="loading…" />
+        ) : (
+          <p className="slate-board__loading">loading…</p>
+        ))}
 
       {!error && !loading && !swimlanes && (
         <div className="slate-board__cols">
