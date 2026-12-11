@@ -33,6 +33,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useWheelRouting } from "./useScrollPin";
+import { altStateOf, attachAltState, type AltHandle } from "./altState";
+import type { WheelTerm } from "./termWheel";
 import { useQueryClient } from "@tanstack/react-query";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { usePhonePanel } from "../hooks/useIsMobile";
@@ -173,7 +175,25 @@ export function TerminalPanel(props: TerminalPanelProps) {
   // refit the full-screen change asks for.
   const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
   // SCROLLPIN: a wheel over the panel's chrome scrolls the terminal (xterm owns its own element).
-  const getWheelTerm = useCallback(() => termRef.current, []);
+  // ALTSCREEN1: the adapter adds what a full-screen program needs (its mouse state, a way to send reports).
+  const altRef = useRef<AltHandle | null>(null);
+  const altHintedRef = useRef(false);
+  const getWheelTerm = useCallback((): WheelTerm | null => {
+    const t = termRef.current;
+    if (!t) return null;
+    return {
+      rows: t.rows,
+      cols: t.cols,
+      element: t.element,
+      scrollLines: (n) => t.scrollLines(n),
+      altState: () => altStateOf(t),
+      sendInput: (d) => {
+        const ok = sessionRef.current?.sendInput(d) ?? false;
+        if (ok) lastTypedRef.current = Date.now();
+        return ok;
+      },
+    };
+  }, []);
   useWheelRouting(panelEl, getWheelTerm);
   const [focused, setFocused] = useState(false);
   const [behind, setBehind] = useState(false);
@@ -411,6 +431,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
         rows: profile.rows,
         scrollback: scrollbackFor(profile, phone),
         scrollOnEraseInDisplay: true,
+        // ALTSCREEN1: with a program's mouse tracking on, Option-drag selects on a Mac (Shift-drag elsewhere).
+        macOptionClickForcesSelection: true,
         allowProposedApi: true,
         convertEol: false,
         cursorBlink: false,
@@ -489,6 +511,15 @@ export function TerminalPanel(props: TerminalPanelProps) {
         // default OSC 52 handling never reaches the clipboard.
         writeClipboardIfRecent(data);
         return true;
+      });
+      // ALTSCREEN1: parser-derived alt/mouse state (module-local, never TanStack); the hint says how
+      // to select once a full-screen program has taken the mouse (desktop only, once per terminal).
+      altRef.current?.dispose();
+      altRef.current = attachAltState(term, (s) => {
+        if (s.alt && s.mouse !== "none" && !phone && !altHintedRef.current) {
+          altHintedRef.current = true;
+          say("Shift-drag to select (Option-drag on Mac)");
+        }
       });
       term.attachCustomKeyEventHandler((ev) => {
         // xterm consults this handler for keydown, keypress AND keyup. A
@@ -629,6 +660,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
         term.write(data, done);
       },
       reset: (): void => {
+        altRef.current?.reset();
         termRef.current?.reset();
       },
       resize: (cols: number, rows: number): void => {
@@ -758,6 +790,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
       disposeGfx();
       const term = termRef.current;
       termRef.current = null;
+      altRef.current?.dispose();
+      altRef.current = null;
       term?.dispose();
       fitterRef.current?.dispose();
       fitterRef.current = null;
