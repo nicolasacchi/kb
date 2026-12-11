@@ -368,6 +368,11 @@ struct Boot {
     base: String,
     #[allow(dead_code)]
     task: tokio::task::JoinHandle<anyhow::Result<()>>,
+    /// Fixture checkouts a helper created on the caller's behalf. They must
+    /// live as long as the daemon: a dropped `TempDir` deletes the repo, and a
+    /// boot walk that starts afterwards settles empty without a retry.
+    #[allow(dead_code)]
+    fixtures: Vec<tempfile::TempDir>,
 }
 
 /// `deadline_ms` is raised well above the 3 s production default for every
@@ -448,71 +453,89 @@ async fn boot_at_with_public(
         tmp,
         base: format!("http://{addr}"),
         task,
+        fixtures: Vec::new(),
     }
 }
 
-/// Poll `GET /api/repos` until the boot walk has landed — the same wait
-/// `tests/agentview_routes.rs` established.
-async fn wait_for_indexed(base: &str, repo: &str, expected_files: usize) {
+/// How one `/api/repos` entry looks to a waiter.
+#[derive(Debug, PartialEq, Eq)]
+enum RepoWait {
+    Ready,
+    Pending,
+    /// The boot walk finished (`catching_up` false, `settled_at` set) with
+    /// nothing indexed. Nothing will ever retry it, so waiting is pointless.
+    SettledEmpty,
+}
+
+/// Pure classification of one `/api/repos` entry against `field >= expected`.
+fn classify_repo(entry: &Value, field: &str, expected: usize) -> RepoWait {
+    if entry[field].as_u64().unwrap_or(0) as usize >= expected {
+        return RepoWait::Ready;
+    }
+    let settled = entry["catching_up"] == Value::Bool(false)
+        && !entry["settled_at"].is_null()
+        && entry["file_count"].as_u64().unwrap_or(0) == 0;
+    if settled {
+        RepoWait::SettledEmpty
+    } else {
+        RepoWait::Pending
+    }
+}
+
+/// Poll `GET /api/repos` until `field` of `repo` reaches `expected`. Fails
+/// fast (after two consecutive polls 50 ms apart) when the walk settled empty,
+/// and its deadline sits below nextest's 120 s kill so a hang names itself.
+async fn wait_for_repo_field(base: &str, repo: &str, field: &str, expected: usize) {
     let client = reqwest::Client::new();
-    let deadline = Instant::now() + Duration::from_secs(120);
-    // What the last poll saw, so a timeout names the daemon state (a
-    // transport error vs. a repo row stuck at zero) instead of a bare "never".
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut empty_polls = 0u32;
     loop {
-        let last: String = match client.get(format!("{base}/api/repos")).send().await {
-            Err(e) => format!("request error: {e}"),
+        // What the last poll saw, so a failure names the daemon state.
+        let mut last = String::new();
+        let mut state = RepoWait::Pending;
+        match client.get(format!("{base}/api/repos")).send().await {
+            Err(e) => last = format!("request error: {e}"),
             Ok(resp) => match resp.json::<Value>().await {
-                Err(e) => format!("body error: {e}"),
+                Err(e) => last = format!("body error: {e}"),
                 Ok(body) => {
                     if let Some(entry) = body["repos"]
                         .as_array()
                         .and_then(|r| r.iter().find(|r| r["name"] == repo))
                     {
-                        if entry["file_count"].as_u64().unwrap_or(0) as usize >= expected_files {
-                            return;
-                        }
+                        state = classify_repo(entry, field, expected);
+                        last = entry.to_string();
+                    } else {
+                        last = body.to_string();
                     }
-                    body.to_string()
                 }
             },
-        };
+        }
+        match state {
+            RepoWait::Ready => return,
+            RepoWait::SettledEmpty => {
+                empty_polls += 1;
+                assert!(
+                    empty_polls < 2,
+                    "repo {repo:?}: boot walk settled empty (repo root missing or unreadable \
+                     at walk start?); entry: {last}"
+                );
+            }
+            RepoWait::Pending => empty_polls = 0,
+        }
         assert!(
             Instant::now() < deadline,
-            "repo {repo:?} never reached file_count >= {expected_files}; last /api/repos: {last}"
+            "repo {repo:?} never reached {field} >= {expected}; last /api/repos entry: {last}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+async fn wait_for_indexed(base: &str, repo: &str, expected_files: usize) {
+    wait_for_repo_field(base, repo, "file_count", expected_files).await;
 }
 
 async fn wait_for_symbols(base: &str, repo: &str, expected: usize) {
-    let client = reqwest::Client::new();
-    let deadline = Instant::now() + Duration::from_secs(120);
-    // What the last poll saw, so a timeout names the daemon state (a
-    // transport error vs. a repo row stuck at zero) instead of a bare "never".
-    loop {
-        let last: String = match client.get(format!("{base}/api/repos")).send().await {
-            Err(e) => format!("request error: {e}"),
-            Ok(resp) => match resp.json::<Value>().await {
-                Err(e) => format!("body error: {e}"),
-                Ok(body) => {
-                    if let Some(entry) = body["repos"]
-                        .as_array()
-                        .and_then(|r| r.iter().find(|r| r["name"] == repo))
-                    {
-                        if entry["symbol_count"].as_u64().unwrap_or(0) as usize >= expected {
-                            return;
-                        }
-                    }
-                    body.to_string()
-                }
-            },
-        };
-        assert!(
-            Instant::now() < deadline,
-            "repo {repo:?} never reached symbol_count >= {expected}; last /api/repos: {last}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    wait_for_repo_field(base, repo, "symbol_count", expected).await;
 }
 
 const ALPHA_FILES: usize = 16;
@@ -3203,14 +3226,46 @@ async fn boot_with_seeded_claims(public_url: Option<&str>) -> Boot {
             )
             .unwrap();
     }
-    boot_at_with_public(
+    let mut boot = boot_at_with_public(
         tmp,
         &[("alpha", alpha.path())],
         None,
         doclens_cfg(&["platform"], &[]),
         public_url.map(str::to_string),
     )
-    .await
+    .await;
+    // Keep the checkout on disk for the whole test: dropping it here raced the
+    // async boot walk, which then settled empty with no retry.
+    boot.fixtures.push(alpha);
+    boot
+}
+
+#[test]
+fn boot_with_seeded_claims_keeps_the_fixture_repo_alive() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let boot = rt.block_on(boot_with_seeded_claims(None));
+    let root = boot.fixtures[0].path().to_path_buf();
+    assert!(root.join(".git").exists(), "fixture repo deleted at return");
+}
+
+#[test]
+fn repo_wait_classifier_names_settled_empty_pending_and_ready() {
+    let e = |catching: bool, settled: bool, files: u64| {
+        let mut v = json!({"catching_up": catching, "file_count": files, "symbol_count": 0});
+        v["settled_at"] = if settled { json!(5) } else { Value::Null };
+        v
+    };
+    let empty = classify_repo(&e(false, true, 0), "file_count", 1);
+    assert_eq!(empty, RepoWait::SettledEmpty);
+    let walking = classify_repo(&e(true, false, 0), "file_count", 1);
+    assert_eq!(walking, RepoWait::Pending);
+    let unsettled = classify_repo(&e(false, false, 0), "file_count", 1);
+    assert_eq!(unsettled, RepoWait::Pending);
+    let ready = classify_repo(&e(false, true, 3), "file_count", 1);
+    assert_eq!(ready, RepoWait::Ready);
+    // symbols: a settled repo with files but too few symbols is still pending
+    let few = classify_repo(&e(false, true, 3), "symbol_count", 6);
+    assert_eq!(few, RepoWait::Pending);
 }
 
 const SEEDED_PATH: &str = "/api/doc-refs?repo=alpha&path=app/controllers/carts_controller.rb";
