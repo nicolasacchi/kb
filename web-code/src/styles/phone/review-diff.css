@@ -15,4 +15,221 @@
   :root:root {
     --phone2-review-diff: 1;
   }
+
+  /* PH2-CREV-DIFF. The review root keeps its desktop `--rdiff-toolbar-h`
+   * (three toolbar rows); a phone toolbar is ONE touch row, so the
+   * scroll-margin that reserves room under it shrinks with it. The sticky
+   * file head itself reads the live-measured `--rdiff-stick-top`
+   * (`useStickyOffset`), so it always pins under the real toolbar height. */
+  :root:root .kbc-rdiff {
+    --rdiff-toolbar-h: var(--touch-min);
+  }
+
+  /* --- Toolbar: one 44 px row, never scrolls sideways ------------------- */
+  :root:root .kbc-rdiff__toolbar--phone {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-1);
+    overflow: visible;
+    -webkit-mask-image: none;
+    mask-image: none;
+    scroll-snap-type: none;
+  }
+  :root:root .kbc-rdiff__toolbar--phone > * {
+    flex: 0 0 auto;
+    scroll-snap-align: none;
+  }
+  :root:root .kbc-rdiff__toolbar--phone > .kbc-rdiff__title {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+    padding: 0 var(--pad-1);
+    font-size: var(--fs-lg);
+    font-weight: 600;
+  }
+  :root:root .kbc-rdiff__toolbar--phone .kbc-rdiff__back {
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    margin: 0;
+  }
+  :root:root .kbc-rdiff__toolbar--phone .kbc-rdiff__files-toggle {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    line-height: 1;
+  }
+  :root:root .kbc-rdiff__files-badge {
+    font-size: var(--fs-xs);
+    color: var(--ink-mute);
+    font-variant-numeric: tabular-nums;
+  }
+  :root:root .kbc-rdiff__toolbar--phone .kbc-rdiff__nav {
+    gap: 0;
+  }
+  :root:root .kbc-rdiff__toolbar--phone .kbc-rdiff__nav button,
+  :root:root .kbc-rdiff__toolbar--phone .kbc-rdiff__more {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+  }
+  :root:root .kbc-rdiff__chevron--up {
+    transform: rotate(180deg);
+  }
+
+  /* --- More sheet content ------------------------------------------------ */
+  :root:root .kbc-rdiff__sheet-ps,
+  :root:root .kbc-rdiff__sheet-fm {
+    padding: var(--pad-1) var(--pad-2h);
+  }
+  :root:root .kbc-rdiff__sheet-ps .kbc-rdiff__ps {
+    flex-wrap: wrap;
+  }
+  :root:root .kbc-rdiff__sheet-ps select,
+  :root:root .kbc-rdiff__sheet-field select {
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .kbc-rdiff__sheet-fm .kbc-rdiff__files-mode-btn {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+    font-size: var(--fs-md);
+  }
+  :root:root .kbc-rdiff__sheet-field {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--pad-2);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+  }
+  :root:root .kbc-rdiff__sheet-legend {
+    margin: 0;
+    padding: var(--pad-1) var(--pad-2h) var(--pad-2h);
+    font-size: var(--fs-sm);
+    line-height: 1.5;
+    color: var(--ink-mute);
+  }
+
+  /* --- File head: one row ------------------------------------------------ */
+  :root:root .kbc-rdiff__section-head {
+    gap: var(--pad-1);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-1) 0 0;
+  }
+  :root:root .kbc-rdiff__section-head .kbc-rdiff__collapse,
+  :root:root .kbc-rdiff__section-head .kbc-rdiff__section-more {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+  }
+  /* Start-truncated path: the clipping box is rtl (the ellipsis lands on the
+   * LEFT, the file name stays), the <bdi> inside keeps the text itself ltr. */
+  :root:root .kbc-rdiff__section-path--phone {
+    direction: rtl;
+    text-align: left;
+    font-size: var(--fs-sm);
+    min-width: 0;
+  }
+  :root:root .kbc-rdiff__section-path--phone bdi {
+    unicode-bidi: isolate;
+    direction: ltr;
+  }
+  :root:root .kbc-rdiff__section-head .kbc-rdiff__file-cues {
+    gap: 0;
+    padding-left: 0;
+    border-left: 0;
+  }
+  :root:root .kbc-rdiff__section-head .kbc-review__file-stats {
+    font-size: var(--fs-xs);
+    white-space: nowrap;
+  }
+  /* The viewed checkbox: a real 44 px cell, not hit-slop that overlaps. */
+  :root:root .kbc-rdiff__section-head .kbc-review__file-viewed {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    margin: 0;
+  }
+
+  /* --- Line pill --------------------------------------------------------- */
+  :root:root .kbc-diff-pill button {
+    gap: var(--pad-1);
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    justify-content: center;
+  }
+  /* The first line of a hunk: the pill opens BELOW it so the hunk header and
+   * the scroller edge never clip it. */
+  :root:root .kbc-diff-pill--below {
+    bottom: auto;
+    top: 100%;
+  }
+
+  /* --- Composer (`.kbc-rcompose__*`) and thread buttons ------------------ */
+  :root:root .kbc-rcompose__body,
+  :root:root .kbc-rcompose__title,
+  :root:root .kbc-rcompose__category,
+  :root:root .kbc-rcompose__intent select,
+  :root:root .kbc-rthread__reply-input {
+    font-size: var(--fs-input);
+  }
+  :root:root .kbc-rcompose__title,
+  :root:root .kbc-rcompose__category,
+  :root:root .kbc-rcompose__intent select,
+  :root:root .kbc-rthread__reply-input {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-rcompose__actions button,
+  :root:root .kbc-rcompose__mode-btn,
+  :root:root .kbc-rthread__reply-row button,
+  :root:root .kbc-rthread__actions button,
+  :root:root .kbc-rthread__disposition-chip,
+  :root:root .kbc-rthread__badge,
+  :root:root .kbc-rthread__collapse {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--pad-1);
+    min-height: var(--touch-min);
+    min-width: var(--touch-min);
+  }
+
+  /* --- Drafts tray: less padding, 44 px buttons (the Sheet conversion is
+   *     deferred) -------------------------------------------------------- */
+  :root:root .kbc-drafts {
+    padding: var(--pad-2);
+    gap: var(--pad-1);
+  }
+  :root:root .kbc-drafts__close,
+  :root:root .kbc-drafts__drop {
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-drafts__foot .kbc-review__action {
+    min-height: var(--touch-min);
+  }
 }

@@ -22,6 +22,8 @@ import { pseudoNameFromPath } from "../../lib/pseudoFiles";
 import type { DiffSide } from "../../lib/reviewComments";
 import type { DiffMode } from "../../lib/prefs";
 import { FileDiffBody, LazyDiffSection, type DiffV2Api } from "./DiffSections";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { PhoneHeadMore, PhonePath } from "./phoneHead";
 import { cssAttr } from "./helpers";
 
 export interface ReviewDiffCenterProps {
@@ -127,6 +129,7 @@ export default function ReviewDiffCenter({
   filesMode,
   outsideDiffFiles,
 }: ReviewDiffCenterProps) {
+  const isMobile = useIsMobile();
   const pseudoName = pseudoNameFromPath(focusPath);
 
   function pickFile(path: string) {
@@ -204,7 +207,11 @@ export default function ReviewDiffCenter({
                   data-kbc-rdiff-file={file.path}
                 >
                   <header className="kbc-rdiff__section-head" data-kbc-rdiff-section={file.path}>
-                    <span className="kbc-rdiff__section-path">{file.path}</span>
+                    {isMobile ? (
+                      <PhonePath path={file.path} />
+                    ) : (
+                      <span className="kbc-rdiff__section-path">{file.path}</span>
+                    )}
                     <span className="kbc-rdiff__file-cues kbc-rdiff__file-cues--status">
                       <span className="kbc-review__file-stats">
                         <span className="kbc-review__file-add">+{file.additions}</span>{" "}
@@ -224,7 +231,7 @@ export default function ReviewDiffCenter({
                         </label>
                       </span>
                     )}
-                    <FileHeaderLegend />
+                    {isMobile ? <PhoneHeadMore path={file.path} /> : <FileHeaderLegend />}
                   </header>
                   <FileDiffBody
                     repo={repo}

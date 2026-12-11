@@ -109,9 +109,39 @@ describe("ReviewDiffToolbar (OL C5)", () => {
     expect(render()).toMatch(/data-kbc-rdiff-drafts-toggle="0"[^>]*>.*Drafts 0/s);
   });
 
-  it("keeps every control in the bar on mobile (the toolbar scrolls, a menu would clip)", () => {
+  it("draws ONE phone row: back, title, files toggle, prev/next and More (PH2-CREV-DIFF)", () => {
     const html = render({ isMobile: true });
-    expect(html).not.toContain("data-kb-viewbar-more");
-    expect(html).toContain("data-kbc-rdiff-overlay-select");
+    for (const hook of [
+      "back",
+      "title",
+      "files-toggle",
+      "prev-file",
+      "next-file",
+      "more",
+    ]) {
+      expect(html, hook).toContain(`data-kbc-rdiff-${hook}`);
+    }
+    expect(html).toContain("kbc-rdiff__toolbar--phone");
+    // The files toggle keeps its accessible name and carries the n/m badge.
+    expect(html).toMatch(/aria-label="jump to file"[^>]*>.*0\/3/s);
+    // No ViewBar strip on the phone: it was the horizontally scrolling row.
+    expect(html).not.toContain("kb-viewbar");
+  });
+
+  it("does not render the Layout segment or the jump input on a phone", () => {
+    const html = render({ isMobile: true });
+    expect(html).not.toContain("data-kbc-rdiff-jump");
+    expect(html).not.toContain("data-kbc-diff-mode-toggle");
+    expect(html).not.toContain("kbc-rdiff__jump");
+    // The standalone `?` is a sheet row now, and the sheet is closed here.
+    expect(html).not.toContain("kbc-rdiff__help");
+  });
+
+  it("keeps the desktop toolbar byte-for-byte on a fine pointer", () => {
+    const html = render({ isMobile: false });
+    expect(html).toContain("data-kbc-rdiff-jump");
+    expect(html).toContain("kbc-rdiff__help");
+    expect(html).not.toContain("kbc-rdiff__toolbar--phone");
+    expect(html).not.toContain("data-kbc-rdiff-more");
   });
 });

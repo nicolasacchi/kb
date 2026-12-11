@@ -13,6 +13,8 @@ import type { GithubThread, ReviewFileRow } from "../../api/types";
 import DiffFile from "../../components/diff/DiffFile";
 import FileHeaderLegend from "../../components/diff/FileHeaderLegend";
 import { Icon } from "../../components/iconSet";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { PhoneHeadMore, PhonePath } from "./phoneHead";
 // S2-C — the shared Diagnostics inspector card (Reader mounts it via
 // `InspectorRail`'s `diagnosticsCard` slot; here it's the diagnostics
 // chip's on-demand expansion, `FileDiffBody`'s own doc).
@@ -538,6 +540,7 @@ export function LazyDiffSection({
   psNumber?: number | null;
 }) {
   const { ref, inView } = useInViewOnce();
+  const isMobile = useIsMobile();
   // v0.47 SH — ticking "viewed" from the PINNED header collapses a file the
   // reader is mid-way through; the page shrinks under the scroller. Once the
   // collapse has rendered, put the collapsed section's header back at the pin
@@ -583,7 +586,11 @@ export function LazyDiffSection({
             expanded body's own `DiffFileHeader` — `FileHeaderLegend`
             below explains both groups together, since they read as one
             composite row. */}
-        <span className="kbc-rdiff__section-path">{file.path}</span>
+        {isMobile ? (
+          <PhonePath path={file.path} />
+        ) : (
+          <span className="kbc-rdiff__section-path">{file.path}</span>
+        )}
         <span className="kbc-rdiff__file-cues kbc-rdiff__file-cues--status">
           <span className="kbc-review__file-stats">
             <span className="kbc-review__file-add">+{file.additions}</span>{" "}
@@ -600,11 +607,13 @@ export function LazyDiffSection({
               data-kbc-review-viewed={file.path}
             />
           </label>
-          <Link to={focusHref} className="kbc-rdiff__focus" data-kbc-rdiff-focus={file.path}>
-            focus
-          </Link>
+          {!isMobile && (
+            <Link to={focusHref} className="kbc-rdiff__focus" data-kbc-rdiff-focus={file.path}>
+              focus
+            </Link>
+          )}
         </span>
-        <FileHeaderLegend />
+        {isMobile ? <PhoneHeadMore path={file.path} focusHref={focusHref} /> : <FileHeaderLegend />}
       </header>
       {!collapsed && (
         <div className="kbc-rdiff__section-body">
