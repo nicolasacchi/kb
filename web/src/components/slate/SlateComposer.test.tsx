@@ -108,7 +108,7 @@ describe("SlateComposer to edge cases", () => {
 
   it("mobile with no seed defaults to idea and can post", async () => {
     const { onSubmit } = mountC({}, true);
-    expect((screen.getByLabelText("Kind") as HTMLSelectElement).value).toBe("idea");
+    expect(screen.getByRole("radio", { name: "idea" }).getAttribute("aria-checked")).toBe("true");
     fireEvent.change(screen.getByLabelText("Line"), { target: { value: "try x" } });
     const body = await post(onSubmit);
     expect(body.kind).toBe("idea");
@@ -116,7 +116,7 @@ describe("SlateComposer to edge cases", () => {
 
   it("switching an answer seed to ask drops re and the answer title", async () => {
     const { onSubmit } = mountC({ kind: "answer", re: 57, reLine: "which db?" }, true);
-    fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "ask" } });
+    fireEvent.click(screen.getByRole("radio", { name: "ask" }));
     expect(screen.queryByTestId("slate-composer-re")).toBeNull();
     expect(screen.getByRole("heading", { name: "Post" })).toBeTruthy();
     fireEvent.change(screen.getByLabelText("To"), { target: { value: "omp" } });
@@ -127,12 +127,41 @@ describe("SlateComposer to edge cases", () => {
     expect("re" in body).toBe(false);
   });
 
-  it("the answer sheet is named by its title and described by the ask", () => {
+  it("the answer form is named by its title and described by the ask", () => {
     mountC({ kind: "answer", re: 57, reLine: "which db?" }, true);
-    const dlg = screen.getByRole("dialog", { name: "Answer #57" });
-    expect(dlg.getAttribute("aria-describedby")).toBe(
+    const form = document.getElementById("slate-composer")!;
+    expect(form.getAttribute("aria-describedby")).toBe(
       screen.getByTestId("slate-composer-re").id,
     );
+    expect(screen.getByRole("heading", { name: "Answer #57" })).toBeTruthy();
+  });
+
+  it("phone renders inside a slim Sheet with a 44 px close and a Send primary", () => {
+    mountC({ kind: "idea" }, true);
+    const sheet = document.querySelector("[data-kb-sheet]")!;
+    expect(sheet.classList.contains("kb-sheet--slim")).toBe(true);
+    expect(sheet.querySelector("#slate-composer")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Close composer" })).toBeTruthy();
+    expect(document.querySelector(".kb-pinsp-scrim")).toBeNull();
+    const go = document.querySelector(".slate-composer__go")!;
+    expect(go.querySelector("svg")).not.toBeNull();
+  });
+
+  it("desktop keeps the drawer with no Sheet and a Kind select", () => {
+    mountC({ kind: "idea" }, false);
+    expect(document.querySelector("[data-kb-sheet]")).toBeNull();
+    expect(document.querySelector("select.slate-composer__kind")).not.toBeNull();
+    expect(document.querySelector(".slate-composer__kinds")).toBeNull();
+  });
+
+  it("the phone kind chip row selects take and enables the subject rule", async () => {
+    const { onSubmit } = mountC({}, true);
+    fireEvent.click(screen.getByRole("radio", { name: "take" }));
+    expect(screen.getByRole("radio", { name: "take" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.change(screen.getByLabelText("Line"), { target: { value: "taking x" } });
+    // A take needs a subject and the phone has no subject field: Post stays disabled.
+    expect((screen.getByRole("button", { name: "Post" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 
   it("editing a hand keeps its to", async () => {

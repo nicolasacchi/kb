@@ -2,6 +2,8 @@ import { Link } from "react-router-dom";
 import { WorklogTabs } from "../components/nav/SectionTabs";
 import { useSlates } from "../hooks/useSlates";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { useIsMobile } from "../hooks/useIsMobile";
+import { StateCard } from "@kb/ui/StateCard";
 import { attentionCount, orderSlates } from "../lib/slateLanes";
 import { glyphForKind } from "../lib/slateGlyphs";
 import EmptyState from "../components/EmptyState";
@@ -34,6 +36,7 @@ const SECTION_CHIPS = [
 export default function SlatesRoute() {
   useDocumentTitle("Slates");
   const { slates, loading, error } = useSlates();
+  const isMobile = useIsMobile();
   const rows = orderSlates(slates);
 
   return (
@@ -53,7 +56,20 @@ export default function SlatesRoute() {
         </div>
       )}
 
-      {!error && !loading && rows.length === 0 && (
+      {!error && loading && isMobile && (
+        <StateCard kind="loading" size="inline" title="loading…" />
+      )}
+
+      {!error && !loading && rows.length === 0 && isMobile && (
+        <StateCard
+          kind="empty"
+          title="No slates yet"
+          reason="A slate is created by the first post to it, from an agent or from this page once one exists."
+          cli='kb slate post found "…"'
+        />
+      )}
+
+      {!error && !loading && rows.length === 0 && !isMobile && (
         <EmptyState
           icon={<Icon.Tasks />}
           title="No slates yet"
@@ -122,7 +138,7 @@ export default function SlatesRoute() {
                           title={c.label}
                           style={{ ["--slate-kind" as string]: `var(${g.token})` }}
                         >
-                          <span aria-hidden="true">{g.glyph}</span>
+                          {!isMobile && <span aria-hidden="true">{g.glyph}</span>}
                           <span className="slates-row__chip-n">
                             {s.counts[c.key]}
                           </span>

@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import CommentBody from "../CommentBody";
 import { Icon } from "@kb/ui/icons";
+import { MoreSheet } from "@kb/ui/MoreSheet";
+import { useConfirm } from "../ConfirmProvider";
 import {
   authorChip,
   colorForKind,
@@ -33,7 +35,9 @@ import type { SlateBoardCard, SlateRefDisplay } from "../../api/slateTypes";
 
 export type SlateCardActions = {
   onMark?: (card: SlateBoardCard) => void;
-  onDrop?: (card: SlateBoardCard) => void;
+  /// `confirmed` is set by the phone's More sheet, which has already asked
+  /// (and folded the live-agent warning into that one prompt).
+  onDrop?: (card: SlateBoardCard, opts?: { confirmed?: boolean }) => void;
   onEdit?: (card: SlateBoardCard) => void;
   onPin?: (card: SlateBoardCard, pin: boolean) => void;
   onDone?: (card: SlateBoardCard) => void;
@@ -81,6 +85,80 @@ export function ageLabel(secs: number): string {
   if (secs < 3600) return `${Math.floor(secs / 60)}m`;
   if (secs < 86400) return `${Math.floor(secs / 3600)}h`;
   return `${Math.floor(secs / 86400)}d`;
+}
+
+/// A LOCAL courtesy, not the daemon's rule: dropping a live agent's
+/// coordination post deserves a second thought. The board's `onDrop` and the
+/// phone's More sheet both read this, so the two can never disagree.
+export function liveCoordinationHolder(c: SlateBoardCard): boolean {
+  const coordination =
+    ["now", "warn", "take"].includes(c.kind) ||
+    (c.kind === "hand" && c.acknowledged === false);
+  const live = c.liveness === "live" || c.liveness === "stale";
+  return coordination && live && c.who.origin !== "human";
+}
+
+/// Phone-only per-card More (D-SES-B): drop lives here, behind ONE confirm.
+function PhoneMore({
+  card,
+  onDrop,
+}: {
+  card: SlateBoardCard;
+  onDrop: (card: SlateBoardCard, opts?: { confirmed?: boolean }) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const confirm = useConfirm();
+  const live = liveCoordinationHolder(card);
+  return (
+    <>
+      <button
+        type="button"
+        className="slate-card__act slate-card__act--cell"
+        data-act="more"
+        aria-label="more actions"
+        title="more actions"
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
+        <Icon.More aria-hidden="true" />
+      </button>
+      <MoreSheet
+        open={open}
+        onClose={() => setOpen(false)}
+        title={`Actions for #${card.seq}`}
+        rows={[
+          {
+            icon: <Icon.Trash />,
+            label: "Drop",
+            caption: "Wipe it off the board (the record keeps who and why)",
+            danger: true,
+            testId: `slate-drop-${card.seq}`,
+            attrs: { "data-act": "drop" },
+            onSelect: () => {
+              void (async () => {
+                const ok = await confirm(
+                  live
+                    ? {
+                        title: "Drop anyway?",
+                        body: `${card.who.tag} is live and holds this ${card.kind}. Drop anyway?`,
+                        confirmLabel: "Drop anyway",
+                        danger: true,
+                      }
+                    : {
+                        title: `Drop #${card.seq}?`,
+                        body: card.line,
+                        confirmLabel: "Drop",
+                        danger: true,
+                      },
+                );
+                if (ok) onDrop(card, { confirmed: true });
+              })();
+            },
+          },
+        ]}
+      />
+    </>
+  );
 }
 
 /// One ref chip. `path:` links into kb-code when the kb has a `code_url`
@@ -251,15 +329,17 @@ export default function SlateCard({
         {/* The kind WORD is first in reading order; the glyph beside it is
             decorative (§10 "Every glyph has a text alternative"). */}
         <span className="slate-card__kind">
-          <span className="slate-card__glyph" aria-hidden="true">
-            {kind.glyph}
-          </span>
+          {!mobile && (
+            <span className="slate-card__glyph" aria-hidden="true">
+              {kind.glyph}
+            </span>
+          )}
           <span className="slate-card__kindword">{kind.word}</span>
         </span>
         <span className="slate-card__seq">#{card.seq}</span>
         {card.pinned && (
           <span className="slate-card__badge slate-card__badge--pin">
-            <span aria-hidden="true">{STATE_GLYPHS.pin.glyph}</span>
+            {!mobile && <span aria-hidden="true">{STATE_GLYPHS.pin.glyph}</span>}
             <span className="slate-card__badge-word">{STATE_GLYPHS.pin.word}</span>
           </span>
         )}
@@ -282,13 +362,13 @@ export default function SlateCard({
         )}
         {live && (
           <span className={`slate-card__badge slate-card__badge--${card.liveness}`}>
-            <span aria-hidden="true">{live.glyph}</span>
+            {!mobile && <span aria-hidden="true">{live.glyph}</span>}
             <span className="slate-card__badge-word">{live.word}</span>
           </span>
         )}
         {card.contested && (
           <span className="slate-card__badge slate-card__badge--contested">
-            <span aria-hidden="true">{STATE_GLYPHS.contested.glyph}</span>
+            {!mobile && <span aria-hidden="true">{STATE_GLYPHS.contested.glyph}</span>}
             <span className="slate-card__badge-word">{STATE_GLYPHS.contested.word}</span>
           </span>
         )}
@@ -432,15 +512,22 @@ export default function SlateCard({
         {actions.onMark && (
           <button
             type="button"
-            className="slate-card__act"
+            className={mobile ? "slate-card__act slate-card__act--cell" : "slate-card__act"}
             data-act="mark"
             onClick={() => actions.onMark!(card)}
             title="Circle it — +1, once per session, never your own post"
+            {...(mobile ? { "aria-label": "mark" } : {})}
           >
-            <span aria-hidden="true">{STATE_GLYPHS.mark.glyph}</span> mark
+            {mobile ? (
+              <Icon.Flag aria-hidden="true" />
+            ) : (
+              <>
+                <span aria-hidden="true">{STATE_GLYPHS.mark.glyph}</span> mark
+              </>
+            )}
           </button>
         )}
-        {actions.onDrop && (
+        {actions.onDrop && !mobile && (
           <button
             type="button"
             className="slate-card__act"
@@ -454,11 +541,18 @@ export default function SlateCard({
         {actions.onDone && ["take", "ask", "hand"].includes(card.kind) && (
           <button
             type="button"
-            className="slate-card__act"
+            className={mobile ? "slate-card__act slate-card__act--cell" : "slate-card__act"}
             data-act="done"
             onClick={() => actions.onDone!(card)}
+            {...(mobile ? { "aria-label": "done", title: "done" } : {})}
           >
-            <Icon.Check /> done
+            {mobile ? (
+              <Icon.Check aria-hidden="true" />
+            ) : (
+              <>
+                <Icon.Check /> done
+              </>
+            )}
           </button>
         )}
         {!mobile && actions.onEdit && (
@@ -486,11 +580,18 @@ export default function SlateCard({
         {actions.onAnswer && card.kind === "ask" && (
           <button
             type="button"
-            className="slate-card__act"
+            className={mobile ? "slate-card__act slate-card__act--cell" : "slate-card__act"}
             data-act="answer"
             onClick={() => actions.onAnswer!(card)}
+            {...(mobile ? { "aria-label": "answer", title: "answer" } : {})}
           >
-            <span aria-hidden="true">{glyphForKind("answer").glyph}</span> answer
+            {mobile ? (
+              <Icon.Reply aria-hidden="true" />
+            ) : (
+              <>
+                <span aria-hidden="true">{glyphForKind("answer").glyph}</span> answer
+              </>
+            )}
           </button>
         )}
         {!mobile && actions.onTake && card.kind === "hand" && (
@@ -504,6 +605,7 @@ export default function SlateCard({
             <span aria-hidden="true">{glyphForKind("take").glyph}</span> take
           </button>
         )}
+        {mobile && actions.onDrop && <PhoneMore card={card} onDrop={actions.onDrop} />}
       </footer>
     </article>
   );
