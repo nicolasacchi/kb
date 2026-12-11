@@ -52,6 +52,21 @@
     box-sizing: border-box;
   }
 
+  /* Segmented buttons ("on", "off") are narrow words: give them width too. */
+  :root:root .settings__btn,
+  :root:root .settings__btn--sm {
+    min-width: var(--touch-min);
+  }
+  :root:root .cfg__kb-summary {
+    min-height: var(--touch-min);
+    align-items: center;
+  }
+  /* A flex input keeps its intrinsic width (size=20) as a floor and pushes
+     the row past a 360px viewport. */
+  :root:root .dmgr__input {
+    min-width: 0;
+  }
+
   /* Form fonts: 16px stops iOS zooming a focused field. */
   :root:root .dmgr__input,
   :root:root .settings__select,

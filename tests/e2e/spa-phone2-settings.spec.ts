@@ -61,9 +61,14 @@ for (const size of [
         expect(await noHorizontalOverflow(page), `page overflow on ${id}`).toBeLessThanOrEqual(0);
         const panel = await page.evaluate(() => {
           const p = document.querySelector<HTMLElement>('[role="tabpanel"]')!;
-          return p.scrollWidth - p.clientWidth;
+          const right = p.getBoundingClientRect().right;
+          const out = [...p.querySelectorAll<HTMLElement>("*")]
+            .filter((e) => e.getBoundingClientRect().right > right + 0.5 && !e.closest(".dash__table"))
+            .slice(0, 6)
+            .map((e) => `${e.tagName.toLowerCase()}.${[...e.classList].join(".")}@${Math.round(e.getBoundingClientRect().right - right)}`);
+          return { over: p.scrollWidth - p.clientWidth, out };
         });
-        expect(panel, `panel overflow on ${id}`).toBeLessThanOrEqual(0);
+        expect(panel.over, `panel overflow on ${id}: ${panel.out.join(" ")}`).toBeLessThanOrEqual(0);
       }
     });
 
