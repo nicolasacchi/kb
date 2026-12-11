@@ -201,7 +201,7 @@ pub fn fs_tail_with(
         return Err(RunnerError::NotAFile("not a regular file".to_string()));
     }
     let size = st.st_size.max(0) as u64;
-    let inode = st.st_ino as u64;
+    let inode = st.st_ino;
     let file = std::fs::File::from(fd);
 
     let read_range = |from: u64, to: u64| -> Result<Vec<u8>, RunnerError> {
