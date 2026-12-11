@@ -13,6 +13,19 @@ async function pinch(page: Page, selector: string, deltaY: number): Promise<bool
     return e.defaultPrevented;
   }, deltaY);
 }
+/// Dispatches a ctrl-wheel and, in the SAME task (one clock reading window), a
+/// second one standing for the tail of that gesture. Returns the tail's
+/// `defaultPrevented`: the settle window (350 ms on performance.now()) swallows
+/// it only if it is dispatched inside the window, which two separate
+/// evaluate round trips cannot promise on a loaded runner.
+async function pinchWithTail(page: Page, selector: string, deltaY: number): Promise<boolean> {
+  return page.locator(selector).first().evaluate((el, dy) => {
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: dy, ctrlKey: true, bubbles: true, cancelable: true }));
+    const tail = new WheelEvent("wheel", { deltaY: dy, ctrlKey: true, bubbles: true, cancelable: true });
+    el.dispatchEvent(tail);
+    return tail.defaultPrevented;
+  }, deltaY);
+}
 const settle = (page: Page) => page.waitForTimeout(450);
 const view = (page: Page) => new URL(page.url()).searchParams.get("view") ?? "grid";
 
@@ -24,10 +37,10 @@ test.describe("Semantic zoom", () => {
   test("pinch steps shelf -> index -> atlas and back, one level per gesture", async ({ page }) => {
     await page.goto(libUrl("grid"));
     await expect(page.getByTestId("zoom-indicator")).toBeVisible();
-    await pinch(page, ".gallery", 120); // pinch in = zoom out
+    // pinch in = zoom out; the tail of the same gesture (same task) must be
+    // swallowed and must not take a second step
+    expect(await pinchWithTail(page, ".gallery", 120)).toBe(true);
     await expect.poll(() => view(page)).toBe("list");
-    // the tail of the same gesture must not take a second step
-    await pinch(page, ".gallery", 120);
     await page.waitForTimeout(100);
     expect(view(page)).toBe("list");
     await settle(page);

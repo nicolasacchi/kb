@@ -1139,6 +1139,18 @@ test.describe("W7 (R15/LF-1/LF-2) — follow mode, Tier-0 surfaces", () => {
       )
       .toBe(true);
 
+    // The panel's first `/live` poll is the cold bootstrap: it warms the
+    // carry over the tail window and returns no events, so any line appended
+    // before that answer is consumed by the bootstrap and never emitted as a
+    // TurnClosed. Register the wait BEFORE navigating and await it before
+    // appending below.
+    const firstLive = page.waitForResponse(
+      (r) =>
+        r.status() === 200 &&
+        new URL(r.url()).pathname === `/api/sessions/${sid}/live`,
+      { timeout: 15_000 },
+    );
+
     // Navigate to the reader with follow mode
     await page.goto(`${base}/a/mem/${sourceRel}?follow=1`);
 
@@ -1150,6 +1162,7 @@ test.describe("W7 (R15/LF-1/LF-2) — follow mode, Tier-0 surfaces", () => {
     await expect(page.locator('[data-testid="live-tail-panel"]')).toBeVisible({
       timeout: 5_000,
     });
+    await firstLive;
 
     // W7 wire truth (verified by hand against a scratch daemon booted the
     // same way global-setup does, then polling `GET .../live?from=` across

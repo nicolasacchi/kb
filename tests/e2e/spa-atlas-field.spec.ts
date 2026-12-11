@@ -73,6 +73,14 @@ test.describe("atlas — the operator field", () => {
     await page.locator('[data-kb-act="atlas-field"]').click();
     await page.locator('[data-kb-act="atlas-field-place"]').click();
     await expect(canvas).toHaveAttribute("data-atlas-field-place", "1");
+    // While the field query is pending the bar shows a one-line "loading"
+    // note; it becomes a multi-line paragraph (or a count line) and shifts the
+    // canvas. Read the box only once the query has settled. (Not the empty
+    // paragraph specifically: a retry sees the earlier attempt's placement.)
+    await expect(page.locator(".atlas-field__note", { hasText: "loading" })).toHaveCount(0);
+    await expect(
+      page.getByTestId("atlas-field-empty").or(page.locator(".atlas-field__note")),
+    ).toBeVisible();
 
     // Logical (600×360) → CSS pixels: default zoom 1 / pan 0, same math
     // spa-atlas.spec.ts uses for its dot clicks. `page.mouse` coordinates
