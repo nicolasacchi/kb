@@ -2282,3 +2282,41 @@ be older than the bun one.
   the real daemon.
 - L10: whether a successful bash result carries `details.exitCode` (0) or no key,
   and what a backgrounded job's result carries.
+
+## PHUI2: the phone redesign of kb and kb-code (2026-12)
+
+What changed. Every phone page of both SPAs was rebuilt on the shared `ui/`
+foundation: a one-row Spine, a five-slot tab bar, ONE sheet for reader tools and
+navigation, icon controls with stable names, rare verbs in a More sheet, and 44 px
+targets through `--touch-min`. Phone rules moved into per-unit files under
+`web/src/styles/phone/` and `web-code/src/styles/phone/`, imported last, every
+selector written `:root:root .x` so it beats a two-class base rule and a lazily
+loaded route stylesheet alike. The desktop was redesigned in parallel (DESKUI) and
+the two programs shared one rule: the desktop DOM does not move.
+
+The phone contract (one line, recorded under invariant #30): Spine, tab bar and one
+sheet; targets are `var(--touch-min)`; phone rules live in `styles/phone/*`. The
+860 literal in CSS equals `MOBILE_MAX_WIDTH` in both `useIsMobile.ts` files.
+
+The final sweep (SHELL-2) was deliberately small. It deleted the base rules that
+the phone files had overridden unconditionally (the 85vh reader sheet height, the
+48 px full-screen control size, the shelf padding reserved for the old always-on
+control, the phone reveal of the sheet head and grab pill) and replaced the 36 and
+40 px touch literals in `mobile.css` with the token. The shared `kb-pinsp-scrim`,
+`kb-immersive-toggle` and `kb-pinsp__sheet-head` base rules stayed: the reader
+still renders the scrim and the control, and the desktop rail still renders the
+head (hidden by its base rule). No ratchet count dropped, so `ratchet.json` is
+unchanged.
+
+Lessons.
+- Stop rendering and override, do not delete, while another unit may still use a
+  shared rule; sweep afterwards, and prove each selector dead by grepping source,
+  `ui/` and both e2e suites first.
+- Byte-identical desktop DOM hashes are the cheapest way to keep a phone program
+  honest; two units touching one hash conflict on merge, so refresh it on the
+  merged branch and commit only that hash.
+- Ratchets are two-way: a sweep lowers a count by regenerating the file, never by
+  hand, and never raises one. A sweep that removes no counted literal leaves the
+  file alone.
+- A monthly spend limit silently kills every subagent (workflows return nothing);
+  resume scripts recover the work, so check for it before suspecting the code.
