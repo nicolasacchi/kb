@@ -42,6 +42,7 @@ import NoteEditor from "../components/NoteEditor";
 import { useCodeDoors } from "../hooks/useCodeDoors";
 import { useReview } from "../hooks/useReview";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { Icon } from "@kb/ui/icons";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { useArtifactHostSuffix } from "../hooks/useArtifactHost";
 import { useReadingProgress } from "../hooks/useReadingProgress";
@@ -1839,43 +1840,57 @@ export default function Detail() {
       {/* MB3 — mobile-only full-screen reading toggle (CSS-hidden on
           desktop). Fixed over the iframe so it's reachable in immersive
           mode; ✕ / Esc exits. */}
-      <button
-        type="button"
-        className={`kb-immersive-toggle ${immersive ? "is-on" : ""}`}
-        onClick={() => setImmersive(!immersive)}
-        aria-label={immersive ? "exit full screen" : "read full screen"}
-        title={immersive ? "exit full screen (Esc)" : "read full screen"}
-      >
-        {immersive ? (
-          <svg
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
-          </svg>
-        ) : (
-          <svg
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" />
-          </svg>
-        )}
-      </button>
+      {/* PH2-TOOLS-A - on the phone the control exists only while immersive (entering full screen is the bar's
+          icon and More row); at 861+ today's markup is rendered unchanged. */}
+      {!isMobile ? (
+        <button
+          type="button"
+          className={`kb-immersive-toggle ${immersive ? "is-on" : ""}`}
+          onClick={() => setImmersive(!immersive)}
+          aria-label={immersive ? "exit full screen" : "read full screen"}
+          title={immersive ? "exit full screen (Esc)" : "read full screen"}
+        >
+          {immersive ? (
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
+            </svg>
+          ) : (
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" />
+            </svg>
+          )}
+        </button>
+      ) : immersive ? (
+        <button
+          type="button"
+          className="kb-immersive-toggle is-on"
+          onClick={() => setImmersive(false)}
+          aria-label="exit full screen"
+          title="exit full screen (Esc)"
+        >
+          <Icon.Collapse />
+        </button>
+      ) : null}
       {/* W3.P-a/W3.P-b — the artifact pane(s). Each renders the SAME
           `.detail__main` subtree + AnnotatorBridge + SelectionActions
           (a fragment), carries its own visit lifecycle (#8/#19), and guards

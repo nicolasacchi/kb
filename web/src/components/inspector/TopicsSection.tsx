@@ -22,12 +22,15 @@ export default function TopicsSection({
   items,
   activeId,
   onJump,
+  defaultOpen = false,
 }: {
   items: readonly TopicHeading[];
   activeId: string | null;
   onJump: (id: string) => void;
+  /** PH2-TOOLS-A: start open on the phone sheet (Contents leads About) instead of the persisted state. */
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(readOpen);
+  const [open, setOpen] = useState(() => defaultOpen || readOpen());
   const toggle = useCallback(() => {
     setOpen((o) => {
       const next = !o;
