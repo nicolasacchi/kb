@@ -17,7 +17,9 @@ import { useKbDocs } from "../hooks/useKbDocs";
 import { kbDocsRowCount, kbDocsRowHref } from "../lib/kbDocs";
 import { useReviewFiles } from "../hooks/useReviews";
 import { useValidatedCurrentReview } from "../hooks/useValidatedCurrentReview";
+import { Keycap } from "@kb/ui/Keycap";
 import PrefixChips from "./search/PrefixChips";
+import { OmniboxHeadLead, OmniboxKeys, OmniboxLegend } from "./omnibox/OmniboxDesk";
 import SearchSection from "./search/SearchSection";
 import KbDocsSection from "./search/KbDocsSection";
 import { useCommands } from "../commands/CommandRoot";
@@ -339,6 +341,7 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
         onKeyDown={onKeyDown}
       >
         <div className="kbc-omnibox__head">
+          {!isMobile && <OmniboxHeadLead repo={repo} commandMode={commandMode} />}
           <input
             ref={inputRef}
             value={q}
@@ -406,7 +409,9 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
                 {/* Fixed, right-aligned key column — the palette is where a
                     mouse user LEARNS the key, so it is never omitted, only
                     ever empty (palette-only in this preset). */}
-                <span className="kbc-omnibox__cmdkey">{row.key ? <kbd>{row.key}</kbd> : null}</span>
+                <span className="kbc-omnibox__cmdkey">
+                  {row.key ? isMobile ? <kbd>{row.key}</kbd> : <Keycap text={row.key} /> : null}
+                </span>
               </button>
             ))}
             {unavailable.length > 0 && (
@@ -432,10 +437,14 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
               <div className="kbc-omnibox__hint">
                 Type to search files, symbols, text, semantic, sessions, transcripts.
                 <br />
-                <span className="kbc-omnibox__legend">
-                  <kbd>{COMMAND_PREFIX}</kbd> commands · <kbd>@</kbd> symbols · <kbd>#</kbd> files ·{" "}
-                  <kbd>/</kbd> text · <kbd>~</kbd> sessions
-                </span>
+                {isMobile ? (
+                  <span className="kbc-omnibox__legend">
+                    <kbd>{COMMAND_PREFIX}</kbd> commands · <kbd>@</kbd> symbols · <kbd>#</kbd> files ·{" "}
+                    <kbd>/</kbd> text · <kbd>~</kbd> sessions
+                  </span>
+                ) : (
+                  <OmniboxLegend prefix={COMMAND_PREFIX} />
+                )}
               </div>
             )}
             {!error &&
@@ -474,7 +483,9 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
         )}
         <div className="kbc-omnibox__foot">
           <span className="kbc-omnibox__keys">
-            {commandMode ? (
+            {!isMobile ? (
+              <OmniboxKeys commandMode={commandMode} />
+            ) : commandMode ? (
               <>
                 <kbd>↑</kbd>
                 <kbd>↓</kbd> row · <kbd>↵</kbd> run · <kbd>Esc</kbd> close
