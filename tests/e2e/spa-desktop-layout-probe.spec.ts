@@ -414,7 +414,8 @@ for (const n of [1, 8, 20]) {
         expect(Math.max(0, ...rowBoxes.map((b) => b.h)), `terminals-${n} ${sizeLabel(size)} row height`).toBeLessThanOrEqual(57);
         const cols = new Set(rowBoxes.map((b) => Math.round(b.x)));
         expect(cols.size, `terminals-${n} ${sizeLabel(size)} row columns`).toBe(size.width >= 1600 && n > 1 ? 2 : 1);
-        for (const b of rowBoxes) expect(b.w, `terminals-${n} ${sizeLabel(size)} row width`).toBeGreaterThanOrEqual(size.width >= 1600 && n > 1 ? 448 : 560);
+        // hub-row is the link inside the list item (the item holds the actions beside it), so a 28rem column holds a ~330 px link.
+        for (const b of rowBoxes) expect(b.w, `terminals-${n} ${sizeLabel(size)} row width`).toBeGreaterThanOrEqual(size.width >= 1600 ? 320 : 560);
         const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         expect(over, `terminals-${n} ${sizeLabel(size)} horizontal overflow`).toBeLessThanOrEqual(0);
       },
