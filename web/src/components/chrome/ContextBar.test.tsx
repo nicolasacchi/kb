@@ -6,6 +6,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Icon } from "@kb/ui/icons";
 import ContextBar from "./ContextBar";
 
 const toggleMock = vi.hoisted(() => vi.fn());
@@ -56,6 +58,114 @@ function bar(extra: Partial<React.ComponentProps<typeof ContextBar>> = {}) {
   );
 }
 
+describe("ContextBar desktop bar (DK-READER)", () => {
+  // Both sides go through the same jsdom serializer, so a glyph compares by its drawing.
+  const svg = (el: React.ReactElement) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(el);
+    return host.firstElementChild!.outerHTML;
+  };
+  const iconOf = (n: Element | null) => n?.querySelector("svg")?.outerHTML ?? "";
+
+  it("back is an icon button with the arrow glyph, the tooltip and no literal arrow character", () => {
+    const { container } = bar();
+    const back = container.querySelector<HTMLElement>(".kb-ctxbar__back")!;
+    expect(back.tagName).toBe("BUTTON");
+    expect(back.getAttribute("aria-label")).toBe("back to recent");
+    expect(back.getAttribute("title")).toBe("Back to recent (Esc)");
+    expect(back.textContent).toBe("");
+    expect(back.textContent).not.toContain("\u2190");
+    expect(back.className).toContain("kb-ibtn");
+    expect(iconOf(back)).toBe(svg(<Icon.ArrowLeft aria-hidden="true" />));
+  });
+
+  it("previous and next are icon-only buttons whose tooltips carry j and k", () => {
+    const { container } = bar({ onPrev: () => {}, onNext: () => {}, position: 2, total: 9 });
+    const prev = container.querySelector<HTMLElement>('[aria-label="previous artifact"]')!;
+    const next = container.querySelector<HTMLElement>('[aria-label="next artifact"]')!;
+    expect(prev.textContent).toBe("");
+    expect(next.textContent).toBe("");
+    expect(prev.getAttribute("title")).toBe("previous artifact (j)");
+    expect(next.getAttribute("title")).toBe("next artifact (k)");
+    expect(container.querySelector(".kb-ctxbar__pos")?.textContent).toBe("#002 of 9");
+  });
+
+  it("annotate is a pressed-state icon button and the list button is an icon", () => {
+    const { container, rerender } = bar({ annotateMode: false });
+    const pen = () => container.querySelector<HTMLElement>('[data-kb-act="annotate"]')!;
+    expect(pen().textContent).toBe("");
+    expect(pen().getAttribute("aria-pressed")).toBe("false");
+    rerender(
+      <MemoryRouter>
+        <ContextBar
+          kb="k"
+          id="a1"
+          title="T"
+          filename="f.html"
+          isIndex={false}
+          sourceRelative="f.html"
+          reviewActive
+          annotateMode
+          onToggleAnnotate={() => {}}
+        />
+      </MemoryRouter>,
+    );
+    expect(pen().getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("Share keeps its visible word", () => {
+    const { container } = bar();
+    const share = container.querySelector<HTMLElement>('[data-kb-act="share"]')!;
+    expect(share.textContent).toContain("share");
+    expect(share.querySelector(".kb-ctxbar__lbl")?.textContent).toBe("share");
+  });
+
+  it("More is a Menu: role=menu, every data-kb-act row, menuitem roles, and the glyphs the unit names", () => {
+    const { container } = bar({
+      reading: { pressed: false, onToggle: () => {} },
+    });
+    const more = container.querySelector<HTMLElement>('[data-kb-act="more"]')!;
+    expect(more.getAttribute("aria-haspopup")).toBe("menu");
+    fireEvent.click(more);
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    const menu = container.querySelector('[role="menu"]')!;
+    const rows = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+    expect(rows.map((r) => r.getAttribute("data-kb-act"))).toEqual([
+      "reading",
+      "anchor",
+      "copy-link",
+      "split",
+      "folio",
+      "fullscreen",
+      "bare",
+      "download",
+      "exclude",
+    ]);
+    const row = (a: string) => menu.querySelector(`[data-kb-act="${a}"]`);
+    expect(iconOf(row("exclude"))).toBe(svg(<Icon.EyeOff aria-hidden="true" />));
+    expect(iconOf(row("split"))).toBe(svg(<Icon.SplitView aria-hidden="true" />));
+    expect(iconOf(row("folio"))).toBe(svg(<Icon.File aria-hidden="true" />));
+    const key = (a: string) => row(a)!.querySelector(".kb-keycap")?.textContent;
+    expect(key("reading")).toBe("r");
+    expect(key("fullscreen")).toBe("o");
+    expect(key("bare")).toBe("b");
+    expect(key("split")).toBe("w v");
+  });
+
+  it("Open bare opens the artifact origin without a referrer", () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    const { container } = bar();
+    fireEvent.click(container.querySelector('[data-kb-act="more"]')!);
+    fireEvent.click(container.querySelector('[data-kb-act="bare"]')!);
+    expect(open).toHaveBeenCalledWith(
+      "https://example.test/f.html",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    open.mockRestore();
+  });
+});
+
 describe("ContextBar More menu", () => {
   it("shows only annotate, add-to-list, share and More until opened", () => {
     const { container } = bar();
@@ -77,7 +187,7 @@ describe("ContextBar More menu", () => {
       "exclude",
     ]);
     const key = (a: string) =>
-      menu.querySelector(`[data-kb-act="${a}"] .kb-ctxbar__mi-key`)?.textContent;
+      menu.querySelector(`[data-kb-act="${a}"] .kb-keycap`)?.textContent;
     expect(key("anchor")).toBe("a");
     expect(key("fullscreen")).toBe("o");
     expect(key("bare")).toBe("b");
@@ -93,7 +203,8 @@ describe("ContextBar More menu", () => {
     expect(container.querySelector('[role="menu"]')).toBeNull();
     fireEvent.click(more());
     expect(container.querySelector('[role="menu"]')).not.toBeNull();
-    fireEvent.keyDown(document, { key: "Escape" });
+    // The Menu owns Escape (it listens inside its own wrapper, not on document).
+    fireEvent.keyDown(container.querySelector('[role="menu"]')!, { key: "Escape" });
     expect(container.querySelector('[role="menu"]')).toBeNull();
   });
 
@@ -162,7 +273,7 @@ describe("ContextBar reading-mode row (OL READ2)", () => {
       "download",
       "exclude",
     ]);
-    expect(row(container).querySelector(".kb-ctxbar__mi-key")?.textContent).toBe("r");
+    expect(row(container).querySelector(".kb-keycap")?.textContent).toBe("r");
   });
 
   it("is absent without a reading prop (native notes, panes with no iframe)", () => {
@@ -205,7 +316,7 @@ describe("ContextBar reading-mode row (OL READ2)", () => {
     });
     open(container);
     expect(row(container).disabled).toBe(true);
-    expect(row(container).querySelector(".kb-ctxbar__mi-cap")?.textContent).toBe(
+    expect(row(container).parentElement!.querySelector(".kb-menu__reason")?.textContent).toBe(
       "This page opts out",
     );
     fireEvent.click(row(container));

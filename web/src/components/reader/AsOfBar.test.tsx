@@ -55,3 +55,25 @@ describe("AsOfBarView", () => {
     expect(html).toContain("opening an earlier version");
   });
 });
+
+describe("AsOfBarView desktop strip is a Notice (DK-READER)", () => {
+  it("renders through Notice with role=status, keeping .asof-bar and the testids", () => {
+    const html = renderToString(
+      <AsOfBarView memento={resolveMemento(timeline, 250)} loading={false} split="open" onSplit={noop} onToday={noop} />,
+    );
+    expect(html).toMatch(/class="kb-notice kb-notice--info asof-bar"/);
+    expect(html).toContain('role="status"');
+    expect(html).toContain('data-testid="asof-bar"');
+    expect(html).toContain('data-testid="asof-split"');
+    expect(html).toContain('data-testid="asof-today"');
+  });
+
+  it("a miss stays a status (never an alert) and keeps its muted class", () => {
+    const html = renderToString(
+      <AsOfBarView memento={resolveMemento(timeline, 50)} loading={false} onToday={noop} />,
+    );
+    expect(html).toContain("kb-notice--info");
+    expect(html).toContain("asof-bar asof-bar--miss");
+    expect(html).not.toContain('role="alert"');
+  });
+});

@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { excludeArtifact } from "../../api/client";
 import { galleryUrl } from "../../lib/galleryUrl";
@@ -13,6 +7,7 @@ import { artifactDownloadUrl, triggerDownload } from "../../lib/download";
 import { useConfirm } from "../ConfirmProvider";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
+import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { useAnchors } from "../../hooks/useAnchors";
@@ -192,14 +187,16 @@ export default function ContextBar({
   const isMobile = useIsMobile();
   const [moreOpen, setMoreOpen] = useState(false);
 
-  const copyLink = async () => {
+  const copyLink = async (): Promise<boolean> => {
     try {
       const here = window.location.origin + artifactHref(kb, sourceRelative);
       await navigator.clipboard.writeText(here);
       setCopyState("ok");
+      return true;
     } catch {
       // Clipboard API may be denied in iframes / non-https — surface it.
       setCopyState("fail");
+      return false;
     }
   };
 
@@ -450,11 +447,119 @@ export default function ContextBar({
     );
   }
 
+  // DK-READER: the desktop bar's More verbs, as one `Menu`. Every row keeps its
+  // `data-kb-act` (attrs) and its key (Keycap); a pressed row carries
+  // aria-pressed plus `is-on`.
+  const deskAct = (a: string, pressed?: boolean): Record<string, string> => ({
+    "data-kb-act": a,
+    ...(pressed === undefined ? {} : { "aria-pressed": String(pressed) }),
+  });
+  const moreItems: MenuItem[] = [];
+  if (reading)
+    moreItems.push({
+      id: "reading",
+      label: "Reading mode",
+      icon: <Icon.Type aria-hidden="true" />,
+      keys: "r",
+      attrs: deskAct("reading", reading.pressed),
+      className: reading.pressed ? "is-on" : undefined,
+      disabled: !!reading.unsuitable,
+      reason: reading.unsuitable ?? undefined,
+      onSelect: reading.onToggle,
+    });
+  moreItems.push(
+    {
+      id: "anchor",
+      label: anchored ? "Anchored" : "Anchor",
+      icon: <Icon.Anchor aria-hidden="true" />,
+      keys: "a",
+      attrs: deskAct("anchor", anchored),
+      className: anchored ? "is-on" : undefined,
+      onSelect: () => toggle(kb, id),
+    },
+    {
+      id: "copy-link",
+      label: "Copy link",
+      icon: <Icon.Copy aria-hidden="true" />,
+      attrs: deskAct("copy-link"),
+      // The menu closes on select, so the outcome is a toast (the old row kept
+      // the menu open to say "Copied").
+      onSelect: () =>
+        void copyLink().then((ok) =>
+          ok ? toast.ok("link copied") : toast.err("copy failed"),
+        ),
+    },
+  );
+  if (onSplit)
+    moreItems.push({
+      id: "split",
+      label: splitMode === "close" ? "Close this pane" : "Open beside",
+      icon:
+        splitMode === "close" ? (
+          <Icon.X aria-hidden="true" />
+        ) : (
+          <Icon.SplitView aria-hidden="true" />
+        ),
+      keys: splitMode === "close" ? "w q" : "w v",
+      attrs: deskAct("split"),
+      onSelect: onSplit,
+    });
+  if (onToggleFolio)
+    moreItems.push({
+      id: "folio",
+      label: "Folio reading",
+      icon: <Icon.File aria-hidden="true" />,
+      attrs: deskAct("folio", folio),
+      className: folio ? "is-on" : undefined,
+      onSelect: onToggleFolio,
+    });
+  moreItems.push({
+    id: "fullscreen",
+    label: "Full screen",
+    icon: <Icon.Expand aria-hidden="true" />,
+    keys: "o",
+    attrs: deskAct("fullscreen"),
+    onSelect: () => onFullscreen?.(),
+  });
+  if (bareUrl)
+    moreItems.push({
+      id: "bare",
+      label: "Open bare",
+      icon: <Icon.External aria-hidden="true" />,
+      keys: "b",
+      attrs: deskAct("bare"),
+      // noreferrer: the daemon's referrer-gated bounce must skip so the bare
+      // artifact renders without the SPA chrome.
+      onSelect: () => {
+        window.open(bareUrl, "_blank", "noopener,noreferrer");
+      },
+    });
+  moreItems.push(
+    {
+      id: "download",
+      label: "Download",
+      icon: <Icon.Download aria-hidden="true" />,
+      attrs: deskAct("download"),
+      onSelect: () => triggerDownload(artifactDownloadUrl(kb, id)),
+    },
+    { rule: true },
+    {
+      id: "exclude",
+      label: excluding ? "Excluding…" : "Exclude from index",
+      icon: <Icon.EyeOff aria-hidden="true" />,
+      tone: "danger",
+      attrs: deskAct("exclude"),
+      onSelect: () => void onExclude(),
+    },
+  );
+
   return (
     <div className="kb-ctxbar" role="navigation" aria-label="artifact context">
-      <button
-        type="button"
-        className="kb-ctxbar__back"
+      <IconBtn
+        className="kb-ibtn kb-ctxbar__back"
+        label="back to recent"
+        titleText="Back to recent (Esc)"
+        icon={<Icon.ArrowLeft aria-hidden="true" />}
         onClick={() => {
           // X1 — return to the exact filtered gallery the reader came from
           // (restoring filters + the saved scroll slot) when it was for this
@@ -462,10 +567,7 @@ export default function ContextBar({
           const last = getLastGalleryUrl();
           navigate(last && last.kb === kb ? last.url : withKb("/", kb));
         }}
-        title="back to recent (Esc)"
-      >
-        ← <span className="kb-ctxbar__lbl">back to recent</span>
-      </button>
+      />
       {flow && flow.entries.length > 0 && (
         <FlowChip
           entries={flow.entries}
@@ -504,26 +606,22 @@ export default function ContextBar({
           </span>
         )}
         {onPrev && (
-          <button
-            type="button"
-            className="kb-ctxbar__nav-btn"
+          <IconBtn
+            className="kb-ibtn kb-ctxbar__nav-btn"
+            label="previous artifact"
+            keys="j"
+            icon={<Icon.ArrowUp aria-hidden="true" />}
             onClick={onPrev}
-            title="previous artifact (j)"
-            aria-label="previous artifact"
-          >
-            <Icon.ArrowLeft aria-hidden="true" /> <span className="kb-ctxbar__key">j</span>
-          </button>
+          />
         )}
         {onNext && (
-          <button
-            type="button"
-            className="kb-ctxbar__nav-btn"
+          <IconBtn
+            className="kb-ibtn kb-ctxbar__nav-btn"
+            label="next artifact"
+            keys="k"
+            icon={<Icon.ArrowDown aria-hidden="true" />}
             onClick={onNext}
-            title="next artifact (k)"
-            aria-label="next artifact"
-          >
-            <Icon.Arrow aria-hidden="true" /> <span className="kb-ctxbar__key">k</span>
-          </button>
+          />
         )}
       </span>
       <span className="kb-ctxbar__actions">
@@ -562,19 +660,15 @@ export default function ContextBar({
           </button>
         )}
         {reviewActive && onToggleAnnotate && (
-          <button
-            type="button"
-            data-kb-act="annotate"
-            className={`kb-ctxbar__act ${annotateMode ? "is-on" : ""}`}
-            onClick={onToggleAnnotate}
-            title={annotateMode ? "stop annotating" : "annotate (✎)"}
+          <IconBtn
+            className="kb-ibtn kb-ctxbar__act kb-ctxbar__act--icon"
+            label="annotate"
+            titleText={annotateMode ? "stop annotating" : "annotate"}
+            icon={<Icon.Pen aria-hidden="true" />}
+            attrs={{ "data-kb-act": "annotate" }}
             aria-pressed={annotateMode}
-          >
-            <Icon.Pen />
-            <span className="kb-ctxbar__lbl">
-              {annotateMode ? " annotating" : " annotate"}
-            </span>
-          </button>
+            onClick={onToggleAnnotate}
+          />
         )}
         {/* v0.23 — the phone-only comments + versions toggles are GONE: both
             now live inside the reader-tools sheet's rail (reached via the single
@@ -584,137 +678,26 @@ export default function ContextBar({
         <button
           type="button"
           data-kb-act="share"
-          className="kb-ctxbar__act"
+          className="kb-ibtn kb-ctxbar__act kb-ctxbar__act--share"
           onClick={() => setShareOpen(true)}
           title="publish to a gated/public static URL"
         >
-          <Icon.Share /> <span className="kb-ctxbar__lbl">share</span>
+          <Icon.Share aria-hidden="true" />
+          <span className="kb-ctxbar__lbl">share</span>
         </button>
-        <MoreMenu>
-          {(close) => (
-            <>
-              {reading && (
-                <MenuRow
-                  act="reading"
-                  on={reading.pressed}
-                  icon={<Icon.Type />}
-                  label="Reading mode"
-                  keyHint="r"
-                  title="reading mode - kb's reading style for this page (r)"
-                  pressed={reading.pressed}
-                  disabled={!!reading.unsuitable}
-                  caption={reading.unsuitable ?? undefined}
-                  onClick={() => {
-                    reading.onToggle();
-                    close();
-                  }}
-                />
-              )}
-              <MenuRow
-                act="anchor"
-                on={anchored}
-                icon={<Icon.Anchor />}
-                label={anchored ? "Anchored" : "Anchor"}
-                keyHint="a"
-                title={anchored ? "unanchor (a)" : "anchor (a)"}
-                pressed={anchored}
-                onClick={() => {
-                  toggle(kb, id);
-                  close();
-                }}
-              />
-              <MenuRow
-                act="copy-link"
-                ok={copyState === "ok"}
-                fail={copyState === "fail"}
-                icon={copyState === "ok" ? <Icon.Check /> : <Icon.Copy />}
-                label={
-                  copyState === "ok"
-                    ? "Copied"
-                    : copyState === "fail"
-                      ? "Copy failed"
-                      : "Copy link"
-                }
-                title="copy permalink"
-                live
-                onClick={copyLink}
-              />
-              {onSplit && (
-                <MenuRow
-                  act="split"
-                  icon={splitMode === "close" ? <Icon.X /> : <Icon.Table />}
-                  label={splitMode === "close" ? "Close this pane" : "Open beside"}
-                  keyHint={splitMode === "close" ? "w q" : "w v"}
-                  title={
-                    splitMode === "close"
-                      ? "close this pane (w q)"
-                      : "open beside \u2014 two-pane compare (w v)"
-                  }
-                  onClick={() => {
-                    onSplit();
-                    close();
-                  }}
-                />
-              )}
-              {onToggleFolio && (
-                <MenuRow
-                  act="folio"
-                  on={folio}
-                  icon={<Icon.BookOpen />}
-                  label="Folio reading"
-                  title="folio \u00b7 published reading"
-                  pressed={folio}
-                  onClick={() => {
-                    onToggleFolio();
-                    close();
-                  }}
-                />
-              )}
-              <MenuRow
-                act="fullscreen"
-                icon={<Icon.Expand />}
-                label="Full screen"
-                keyHint="o"
-                title="read full screen (o)"
-                onClick={() => {
-                  onFullscreen?.();
-                  close();
-                }}
-              />
-              {bareUrl && (
-                <MenuRow
-                  act="bare"
-                  href={bareUrl}
-                  icon={<Icon.External />}
-                  label="Open bare"
-                  keyHint="b"
-                  title="open the bare artifact in a new tab (b)"
-                  onClick={close}
-                />
-              )}
-              <MenuRow
-                act="download"
-                icon={<Icon.Download />}
-                label="Download"
-                title="download the raw source"
-                onClick={() => {
-                  triggerDownload(artifactDownloadUrl(kb, id));
-                  close();
-                }}
-              />
-              <MenuRow
-                act="exclude"
-                icon={<Icon.X />}
-                label={excluding ? "Excluding\u2026" : "Exclude from index"}
-                title="exclude this artifact from search + gallery (comments and reading history survive; re-include from Settings → Excluded)"
-                onClick={() => {
-                  close();
-                  void onExclude();
-                }}
-              />
-            </>
-          )}
-        </MoreMenu>
+        <Menu
+          fixed
+          align="end"
+          className="kb-ctxbar__menu"
+          surfaceLabel="more actions"
+          trigger={{
+            className: "kb-ibtn kb-ctxbar__act kb-ctxbar__act--icon",
+            label: "more actions",
+            icon: <Icon.More aria-hidden="true" />,
+            attrs: { "data-kb-act": "more" },
+          }}
+          items={moreItems}
+        />
       </span>
       {shareOpen && (
         <ShareModal
@@ -726,167 +709,6 @@ export default function ContextBar({
         />
       )}
     </div>
-  );
-}
-
-// OL R1 — the reader's secondary verbs. The bar keeps four actions visible
-// (annotate, add to list, share, More); everything else lives here, each row
-// keeping its `data-kb-act` and showing its key. The panel is `position: fixed`
-// (placed from the trigger's rect) because the phone bar is an overflow-x
-// scroller that would clip an absolutely-positioned child. Rows only exist
-// while open.
-function MoreMenu({
-  children,
-}: {
-  children: (close: () => void) => ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  const close = useCallback(() => setOpen(false), []);
-
-  useEffect(() => {
-    if (!open) return;
-    const place = () => {
-      const r = btnRef.current?.getBoundingClientRect();
-      if (r)
-        setPos({
-          top: r.bottom + 6,
-          right: Math.max(8, window.innerWidth - r.right),
-        });
-    };
-    place();
-    const onDown = (e: MouseEvent | TouchEvent) => {
-      const t = e.target as Node;
-      if (panelRef.current?.contains(t) || btnRef.current?.contains(t)) return;
-      setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      // Swallow the Esc so it closes the menu instead of also leaving the reader.
-      e.stopPropagation();
-      e.preventDefault();
-      setOpen(false);
-      btnRef.current?.focus();
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("touchstart", onDown);
-    document.addEventListener("keydown", onKey, true);
-    window.addEventListener("resize", place);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("touchstart", onDown);
-      document.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("resize", place);
-    };
-  }, [open]);
-
-  return (
-    <>
-      <button
-        ref={btnRef}
-        type="button"
-        data-kb-act="more"
-        className={`kb-ctxbar__act kb-ctxbar__act--icon ${open ? "is-on" : ""}`}
-        onClick={() => setOpen((o) => !o)}
-        title="more actions"
-        aria-label="more actions"
-        aria-haspopup="menu"
-        aria-expanded={open}
-      >
-        <Icon.More aria-hidden="true" />
-      </button>
-      {open && pos && (
-        <div
-          ref={panelRef}
-          className="kb-ctxbar__more"
-          role="menu"
-          aria-label="more actions"
-          style={{ top: pos.top, right: pos.right }}
-        >
-          {children(close)}
-        </div>
-      )}
-    </>
-  );
-}
-
-function MenuRow({
-  act,
-  icon,
-  label,
-  keyHint,
-  title,
-  onClick,
-  href,
-  on,
-  ok,
-  fail,
-  pressed,
-  live,
-  disabled,
-  caption,
-}: {
-  act: string;
-  icon: ReactNode;
-  label: string;
-  keyHint?: string;
-  title: string;
-  onClick: () => void;
-  href?: string;
-  on?: boolean;
-  ok?: boolean;
-  fail?: boolean;
-  pressed?: boolean;
-  live?: boolean;
-  /// OL READ2 - a row that cannot act right now (it keeps its place in the
-  /// menu; `caption` says why).
-  disabled?: boolean;
-  caption?: string;
-}) {
-  const cls = `kb-ctxbar__mi${on ? " is-on" : ""}${ok ? " is-ok" : ""}${
-    fail ? " is-fail" : ""
-  }`;
-  const body = (
-    <>
-      {icon}
-      <span className="kb-ctxbar__mi-lbl" aria-live={live ? "polite" : undefined}>
-        {label}
-      </span>
-      {keyHint && <kbd className="kb-ctxbar__mi-key">{keyHint}</kbd>}
-      {caption && <span className="kb-ctxbar__mi-cap">{caption}</span>}
-    </>
-  );
-  if (href) {
-    return (
-      <a
-        role="menuitem"
-        data-kb-act={act}
-        className={cls}
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={title}
-        onClick={onClick}
-      >
-        {body}
-      </a>
-    );
-  }
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      data-kb-act={act}
-      className={cls}
-      title={title}
-      aria-pressed={pressed}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {body}
-    </button>
   );
 }
 
