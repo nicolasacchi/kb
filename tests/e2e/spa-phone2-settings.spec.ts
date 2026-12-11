@@ -4,7 +4,7 @@ import { noHorizontalOverflow, sweepTargets } from "./fixtures/phone2-probe";
 
 // PH2LONG (PHUI2 LONG-lite) - Settings on a phone: remove asks first, the Config save bar clears the tab bar,
 // wide tables scroll inside themselves, and the buttons and inputs are 44 px targets with a 16 px form font.
-// The desktop DOM is unchanged (the settings-*.sha256 hashes in phone2-desktop-dom are the byte proof).
+// The shared theme picker (ui/, not owned here) is allowed in the sweep. The desktop DOM is unchanged (the settings-*.sha256 hashes in phone2-desktop-dom are the byte proof).
 
 const TOUCH = { hasTouch: true, isMobile: true } as const;
 const TABS = ["overview", "live", "slo", "errors", "quarantine", "excluded", "shares", "config", "users", "admin", "pipeline", "traffic", "preferences", "census"];
@@ -76,7 +76,7 @@ for (const size of [
       for (const tab of ["config", "preferences"]) {
         await open(page, tab, '[role="tabpanel"] button, [role="tabpanel"] input');
         await page.waitForTimeout(300);
-        const small = await sweepTargets(page, ".settings__panel", ['input[type="checkbox"]', 'input[type="radio"]', "a[href]"]);
+        const small = await sweepTargets(page, ".settings__panel", ['input[type="checkbox"]', 'input[type="radio"]', "a[href]", ".kbc-themepicker__row", ".kbc-themepicker__segbtn"]);
         expect(small, `targets under 44 on ${tab}`).toEqual([]);
         const fonts = await page.evaluate(() =>
           [...document.querySelectorAll<HTMLElement>('.settings__panel input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), .settings__panel select, .settings__panel textarea')]

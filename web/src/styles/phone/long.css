@@ -63,8 +63,14 @@
   }
   /* A flex input keeps its intrinsic width (size=20) as a floor and pushes
      the row past a 360px viewport. */
-  :root:root .dmgr__input {
+  :root:root .cfg__form,
+  :root:root .cfg__input {
     min-width: 0;
+  }
+  /* Shares sets an inline min-width of 280px on this input, which a 360px
+     phone cannot hold; only !important beats an inline style. */
+  :root:root .dmgr__input {
+    min-width: 0 !important;
   }
 
   /* Form fonts: 16px stops iOS zooming a focused field. */
