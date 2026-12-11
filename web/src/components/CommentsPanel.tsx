@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ClipboardEvent as RClipboardEvent,
   DragEvent as RDragEvent,
+  ReactNode,
   RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import type {
   Anchor,
   Choice,
@@ -15,6 +17,9 @@ import type {
 } from "../api/client";
 import { toast } from "../lib/toast";
 import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { StateCard } from "@kb/ui/StateCard";
 import CommentBody from "./CommentBody";
 import CommentModal from "./CommentModal";
 import MarkdownEditor, { type MarkdownEditorHandle } from "./LazyMarkdownEditor";
@@ -252,6 +257,141 @@ function ComposeNoteMeta({
   );
 }
 
+/// PH2-TOOLS-B - a modal sheet drawn into <body>. The reader sheet (`.kb-pinsp`) is a
+/// transformed box, which would make a `position: fixed` sheet nested inside it anchor to the
+/// reader sheet instead of the screen; a portal into <body> in its own stacking context
+/// (`.cp__portal`, above the reader sheet and its scrim) keeps the More sheets viewport-anchored.
+function PhonePortal({ children }: { children: ReactNode }) {
+  if (typeof document === "undefined") return null;
+  return createPortal(<div className="cp__portal">{children}</div>, document.body);
+}
+
+/// PH2-TOOLS-B - the phone composer: `[paperclip][editor][send]` in one row, a second row of
+/// toggles (format row, private note) under it. Rendered by the file-scope, routed-anchor and
+/// reply composers on a phone only; the desktop tree is untouched. The editor keeps its hidden
+/// mirror `<textarea>` (#22) and its 16 px CM6 surface; the format toggle opens ONE scrollable
+/// row of 44 px icon buttons inside the editor (`MarkdownEditor` `phoneComposer`).
+function PhoneComposer({
+  editorRef,
+  barRef,
+  att,
+  value,
+  onChange,
+  placeholder,
+  ariaLabel,
+  textareaClassName,
+  autoFocus,
+  attachment,
+  onSubmit,
+  renderPreview,
+  sendLabel,
+  sendClassName,
+  canSend,
+  meta,
+  onMeta,
+  tagsInputId,
+  toolsClassName,
+}: {
+  editorRef: RefObject<MarkdownEditorHandle | null>;
+  barRef: RefObject<ComposerAttachBarHandle | null>;
+  att: ComposerAttachments;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder: string;
+  ariaLabel: string;
+  textareaClassName: string;
+  autoFocus?: boolean;
+  attachment: { kb: string; id: string };
+  onSubmit: () => void;
+  renderPreview: (v: string) => ReactNode;
+  sendLabel: string;
+  sendClassName: string;
+  canSend: boolean;
+  /// Note meta (private flag + tags). Absent for the reply composer.
+  meta?: ComposerMeta;
+  onMeta?: (next: ComposerMeta) => void;
+  tagsInputId?: string;
+  toolsClassName?: string;
+}) {
+  const [formatOpen, setFormatOpen] = useState(false);
+  return (
+    <div className="cp__pc">
+      <div className="cp__pc-main">
+        <IconBtn
+          className="cp__pc-clip"
+          label="attach file or image"
+          icon={<Icon.Paperclip aria-hidden="true" />}
+          attrs={{ "data-cp-act": "attach" }}
+          onClick={() => barRef.current?.open()}
+        />
+        <div className="cp__pc-ed">
+          <MarkdownEditor
+            ref={editorRef}
+            value={value}
+            onChange={onChange}
+            placeholder={placeholder}
+            ariaLabel={ariaLabel}
+            textareaClassName={textareaClassName}
+            autoFocus={autoFocus}
+            attachment={attachment}
+            onSubmit={onSubmit}
+            onAttach={() => barRef.current?.open()}
+            renderPreview={renderPreview}
+            phoneComposer
+            formatOpen={formatOpen}
+          />
+        </div>
+        <IconBtn
+          className={`cp__pc-send ${sendClassName}`}
+          label={sendLabel}
+          icon={<Icon.Send aria-hidden="true" />}
+          attrs={{ "data-cp-act": "send" }}
+          disabled={!canSend}
+          onClick={onSubmit}
+        />
+      </div>
+      <div className={`cp__pc-tools${toolsClassName ? ` ${toolsClassName}` : ""}`}>
+        <IconBtn
+          className={`cp__pc-fmt${formatOpen ? " is-active" : ""}`}
+          label="format text"
+          icon={<Icon.Format aria-hidden="true" />}
+          attrs={{ "data-cp-act": "format" }}
+          aria-pressed={formatOpen}
+          aria-expanded={formatOpen}
+          onClick={() => setFormatOpen((o) => !o)}
+        />
+        {meta && onMeta && (
+          <IconBtn
+            className={`cp__pc-lock${meta.private ? " is-active" : ""}`}
+            label="private note"
+            titleText="private note: agents will never see this comment, its replies, or any count that would reveal it"
+            icon={meta.private ? <Icon.Lock aria-hidden="true" /> : <Icon.Unlock aria-hidden="true" />}
+            attrs={{ "data-cp-act": "private" }}
+            aria-pressed={meta.private}
+            onClick={() => onMeta({ ...meta, private: !meta.private })}
+          />
+        )}
+        {meta && onMeta && meta.private && (
+          <input
+            id={tagsInputId}
+            className="cp__compose-tags"
+            value={meta.tags}
+            onChange={(e) => onMeta({ ...meta, tags: e.target.value })}
+            placeholder="tags (comma separated)"
+            aria-label="tags for this comment"
+          />
+        )}
+      </div>
+      <ComposerAttachBar
+        ref={barRef}
+        att={att}
+        compact
+        onToken={(t) => editorRef.current?.insertAtCursor(t)}
+      />
+    </div>
+  );
+}
+
 export default function CommentsPanel({
   kb,
   artifactId,
@@ -316,6 +456,8 @@ export default function CommentsPanel({
   );
   const openImage = (url: string, alt: string) => setLightbox({ url, alt });
   const confirm = useConfirm();
+  // PH2-TOOLS-B - phone only: the head's More sheet (errata, verdict, export, import).
+  const [panelMoreOpen, setPanelMoreOpen] = useState(false);
 
   // W2.15a — the verdict mutation. Threading it as a prop from the
   // parent's own useReview(kb, artifactId) call (routes/detail.tsx) is out
@@ -558,6 +700,49 @@ export default function CommentsPanel({
 
   return (
     <aside className="comments-panel" aria-label="comments">
+      {isMobile ? (
+        <header className="cp__head cp__head--phone">
+          <div
+            className="cp__filter"
+            role="tablist"
+            aria-label="comment status filter"
+          >
+            {(["open", "resolved", "all"] as Filter[]).map((f) => (
+              <button
+                key={f}
+                role="tab"
+                aria-selected={filter === f}
+                className={`cp__filter-btn ${filter === f ? "is-active" : ""}`}
+                onClick={() => setFilter(f)}
+              >
+                {f}{" "}
+                <span className="cp__filter-n">
+                  {f === "all" ? file.comments.length : counts[f]}
+                </span>
+              </button>
+            ))}
+          </div>
+          {onToggleAnnotate && (
+            <IconBtn
+              className={`cp__annot ${annotateMode ? "is-active" : ""}`}
+              label="toggle annotate mode"
+              icon={<Icon.Pen aria-hidden="true" />}
+              attrs={{ "data-cp-act": "annotate" }}
+              aria-pressed={annotateMode}
+              onClick={onToggleAnnotate}
+            />
+          )}
+          <IconBtn
+            className="cp__head-more"
+            label="more comment actions"
+            icon={<Icon.More aria-hidden="true" />}
+            attrs={{ "data-cp-act": "more" }}
+            aria-haspopup="dialog"
+            aria-expanded={panelMoreOpen}
+            onClick={() => setPanelMoreOpen(true)}
+          />
+        </header>
+      ) : (
       <header className="cp__head">
         <div
           className="cp__filter"
@@ -608,13 +793,19 @@ export default function CommentsPanel({
           onShowOpen={() => setFilter("open")}
         />
       </header>
+      )}
 
       {error && (
         <div className="cp__banner cp__banner--err" role="alert">
           {error}
         </div>
       )}
-      {loading && <div className="cp__hint">loading…</div>}
+      {loading &&
+        (isMobile ? (
+          <StateCard kind="loading" title="loading…" size="inline" />
+        ) : (
+          <div className="cp__hint">loading…</div>
+        ))}
 
       {/* R4 — the pull-based "comment on selection" entry. Mobile-only (see
           the `onCommentOnSelection` prop doc for why it lives here and not in
@@ -648,6 +839,52 @@ export default function CommentsPanel({
             }
           }}
         >
+          {isMobile ? (
+            <>
+              <div className="cp__compose-label">
+                <span className="cp__compose-label-t">
+                  commenting on: {anchorLabel({ anchor: composeAnchor })}
+                </span>
+                <IconBtn
+                  className="cp__compose-x"
+                  label="cancel comment"
+                  icon={<Icon.X aria-hidden="true" />}
+                  attrs={{ "data-cp-act": "cancel" }}
+                  onClick={discardCompose}
+                />
+              </div>
+              <PhoneComposer
+                editorRef={composeEditor}
+                barRef={composeBar}
+                att={composeAtt}
+                value={composeDraft}
+                onChange={setComposeDraft}
+                placeholder="add a comment… (markdown supported)"
+                ariaLabel="new comment body"
+                textareaClassName="cp__file-scope-input"
+                autoFocus
+                attachment={attach}
+                onSubmit={addRoutedComment}
+                renderPreview={(v) => (
+                  <CommentBody body={v} kb={kb} id={artifactId} />
+                )}
+                sendLabel="add comment"
+                sendClassName="cp__compose-add"
+                canSend={
+                  !(
+                    (!composeDraft.trim() &&
+                      composeAtt.attachmentIds.length === 0) ||
+                    composeAtt.uploading
+                  )
+                }
+                meta={composeMeta}
+                onMeta={setComposeMeta}
+                tagsInputId={`cp-note-tags-${artifactId}-compose`}
+                toolsClassName="cp__compose-actions"
+              />
+            </>
+          ) : (
+            <>
           <div className="cp__compose-label">
             commenting on: {anchorLabel({ anchor: composeAnchor })}
           </div>
@@ -693,12 +930,43 @@ export default function CommentsPanel({
               add comment
             </button>
           </div>
+            </>
+          )}
         </section>
       ) : (
         <section
           className="cp__file-scope"
           {...dndProps(fileScopeAtt, fileScopeEditor)}
         >
+          {isMobile ? (
+            <PhoneComposer
+              editorRef={fileScopeEditor}
+              barRef={fileScopeBar}
+              att={fileScopeAtt}
+              value={draft}
+              onChange={setDraft}
+              placeholder="comment on the whole artifact…"
+              ariaLabel="file-scope comment"
+              textareaClassName="cp__file-scope-input"
+              attachment={attach}
+              onSubmit={addFileScope}
+              renderPreview={(v) => (
+                <CommentBody body={v} kb={kb} id={artifactId} />
+              )}
+              sendLabel="add file-scope"
+              sendClassName="cp__file-scope-btn"
+              canSend={
+                !(
+                  (!draft.trim() && fileScopeAtt.attachmentIds.length === 0) ||
+                  fileScopeAtt.uploading
+                )
+              }
+              meta={fileMeta}
+              onMeta={setFileMeta}
+              tagsInputId={`cp-note-tags-${artifactId}-file`}
+            />
+          ) : (
+            <>
           <ComposeNoteMeta
             meta={fileMeta}
             onChange={setFileMeta}
@@ -734,15 +1002,24 @@ export default function CommentsPanel({
           >
             add file-scope
           </button>
+            </>
+          )}
         </section>
       )}
 
       <div className="cp__list">
-        {grouped.length === 0 && (
-          <div className="cp__empty">
-            no {filter === "all" ? "" : filter} comments
-          </div>
-        )}
+        {grouped.length === 0 &&
+          (isMobile ? (
+            <StateCard
+              kind="empty"
+              title={`no ${filter === "all" ? "" : `${filter} `}comments`}
+              size="inline"
+            />
+          ) : (
+            <div className="cp__empty">
+              no {filter === "all" ? "" : filter} comments
+            </div>
+          ))}
         {grouped.map(({ file: gf, label, items }) => (
           <section key={gf} className="cp__group" aria-label={label}>
             <h3 className="cp__group-h">{label}</h3>
@@ -780,6 +1057,22 @@ export default function CommentsPanel({
         ))}
       </div>
 
+      {isMobile ? (
+        // The export / import verbs live in the head's More sheet on a phone; only the file
+        // input stays mounted so the sheet row can open the picker.
+        <input
+          ref={importInputRef}
+          type="file"
+          accept=".html,text/html"
+          hidden
+          data-testid="comments-import-input"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void onImportFile(f);
+            e.target.value = "";
+          }}
+        />
+      ) : (
       <footer className="cp__foot">
         <button className="cp__export-btn" onClick={() => setExportOpen(true)}>
           ⤓ export…
@@ -804,10 +1097,61 @@ export default function CommentsPanel({
           }}
         />
       </footer>
+      )}
       {importErr && (
         <div className="cp__import-err" role="alert">
           {importErr}
         </div>
+      )}
+
+      {isMobile && panelMoreOpen && (
+        <PhonePortal>
+          <MoreSheet
+            open
+            onClose={() => setPanelMoreOpen(false)}
+            title="comment actions"
+            rows={[
+              ...(onToggleErrata
+                ? [
+                    {
+                      icon: <Icon.Note aria-hidden="true" />,
+                      label: "errata",
+                      caption: "open comments as a numbered slip over the reader",
+                      pressed: !!errataMode,
+                      attrs: { "data-kb-act": "errata-toggle" },
+                      onSelect: onToggleErrata,
+                    } satisfies MoreRow,
+                  ]
+                : []),
+              {
+                kind: "custom",
+                id: "verdict",
+                node: (
+                  <VerdictStrip
+                    verdict={file.verdict}
+                    openCount={counts.open}
+                    onSet={handleSetVerdict}
+                    onShowOpen={() => {
+                      setFilter("open");
+                      setPanelMoreOpen(false);
+                    }}
+                  />
+                ),
+              },
+              {
+                icon: <Icon.Download aria-hidden="true" />,
+                label: "export…",
+                onSelect: () => setExportOpen(true),
+              },
+              {
+                icon: <Icon.Upload aria-hidden="true" />,
+                label: "import…",
+                caption: "from an exported HTML file",
+                onSelect: () => importInputRef.current?.click(),
+              },
+            ]}
+          />
+        </PhonePortal>
       )}
 
       {exportOpen && (
@@ -999,9 +1343,14 @@ export function groupByFile(
 function KeepCommentButton({
   kb,
   commentId,
+  className,
+  icon,
 }: {
   kb: string;
   commentId: string;
+  /// PH2-TOOLS-B: the phone More sheet draws it as one of its rows.
+  className?: string;
+  icon?: ReactNode;
 }) {
   const [phase, setPhase] = useState<"keep" | "pending" | "kept" | "failed">(
     "keep",
@@ -1040,6 +1389,7 @@ function KeepCommentButton({
           : "keep";
   return (
     <button
+      {...(className ? { className } : {})}
       data-kb-act="keep-comment"
       data-keep-state={phase}
       disabled={phase === "pending" || phase === "kept"}
@@ -1048,6 +1398,7 @@ function KeepCommentButton({
         void keep();
       }}
     >
+      {icon}
       {label}
     </button>
   );
@@ -1108,6 +1459,10 @@ function CommentRow({
   // load-bearing, not defensive padding.
   const tags = comment.tags ?? [];
   const isPrivate = comment.private === true;
+  // PH2-TOOLS-B - phone only: the action strip is Reply / Resolve / Jump / More, and the
+  // rarer verbs sit in the More sheet. Every verb stays reachable; desktop keeps its row.
+  const isMobile = useIsMobile();
+  const [moreOpen, setMoreOpen] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
   const [tagsDraft, setTagsDraft] = useState(tags.join(", "));
   const [tagsBusy, setTagsBusy] = useState(false);
@@ -1225,7 +1580,13 @@ function CommentRow({
               className="cp__note-lock"
               title="private — agents never see this comment, its replies or its count"
             >
-              🔒 note
+              {isMobile ? (
+                <>
+                  <Icon.Lock aria-hidden="true" /> note
+                </>
+              ) : (
+                "🔒 note"
+              )}
             </span>
           )}
           {tags.map((t) => (
@@ -1293,6 +1654,47 @@ function CommentRow({
       {comment.status === "open" && threadAwaitsResponse(comment) && (
         <QuickButtons items={CANNED} onChoose={onChoose} />
       )}
+      {isMobile ? (
+        <div className="cp__row-actions cp__row-actions--phone">
+          <IconBtn
+            className={replyOpen ? "is-active" : ""}
+            label={replyOpen ? "close reply" : "reply"}
+            icon={<Icon.Reply aria-hidden="true" />}
+            attrs={{ "data-cp-act": "reply" }}
+            aria-expanded={replyOpen}
+            onClick={() => setReplyOpen((o) => !o)}
+          />
+          <IconBtn
+            label={comment.status === "open" ? "resolve" : "reopen"}
+            icon={
+              comment.status === "open" ? (
+                <Icon.Check aria-hidden="true" />
+              ) : (
+                <Icon.Undo aria-hidden="true" />
+              )
+            }
+            attrs={{ "data-cp-act": "resolve" }}
+            onClick={onToggleResolved}
+          />
+          {onJump && (
+            <IconBtn
+              label="jump to anchor"
+              titleText="jump to anchor in iframe"
+              icon={<Icon.External aria-hidden="true" />}
+              attrs={{ "data-cp-act": "jump" }}
+              onClick={onJump}
+            />
+          )}
+          <IconBtn
+            label="more comment verbs"
+            icon={<Icon.More aria-hidden="true" />}
+            attrs={{ "data-cp-act": "more" }}
+            aria-haspopup="dialog"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen(true)}
+          />
+        </div>
+      ) : (
       <div className="cp__row-actions">
         <button onClick={onExpand} title="expand — read / edit / quote">
           ⤢ expand
@@ -1352,6 +1754,7 @@ function CommentRow({
           ⌫ delete
         </button>
       </div>
+      )}
       {tagsOpen && (
         <div className="cp__tags-editor">
           <input
@@ -1387,6 +1790,76 @@ function CommentRow({
           </button>
         </div>
       )}
+      {isMobile && moreOpen && (
+        <PhonePortal>
+          <MoreSheet
+            open
+            onClose={() => setMoreOpen(false)}
+            title="comment verbs"
+            rows={[
+              {
+                icon: <Icon.Expand aria-hidden="true" />,
+                label: "expand",
+                caption: "read, edit, quote",
+                onSelect: onExpand,
+              },
+              {
+                icon: <Icon.Quote aria-hidden="true" />,
+                label: "cite",
+                caption: "copy a quote with a link back to this comment",
+                attrs: { "data-kb-act": "cite-comment" },
+                onSelect: copyCite,
+              },
+              {
+                icon: <Icon.Tag aria-hidden="true" />,
+                label: tags.length > 0 ? `tags (${tags.length})` : "tags",
+                caption: "group this comment in the notes browser",
+                pressed: tagsOpen,
+                disabled: tagsBusy,
+                onSelect: () => {
+                  setTagsDraft(tags.join(", "));
+                  setTagsOpen((o) => !o);
+                },
+              },
+              {
+                icon: isPrivate ? (
+                  <Icon.Lock aria-hidden="true" />
+                ) : (
+                  <Icon.Unlock aria-hidden="true" />
+                ),
+                label: isPrivate ? "private note" : "make private",
+                caption: isPrivate
+                  ? "agents can't see this. Tap to make it public again."
+                  : "agents will never see it",
+                pressed: isPrivate,
+                onSelect: onTogglePrivate,
+              },
+              ...(comment.status === "open"
+                ? ([
+                    {
+                      kind: "custom",
+                      id: "keep",
+                      node: (
+                        <KeepCommentButton
+                          kb={kb}
+                          commentId={comment.id}
+                          className="kb-more__row"
+                          icon={<Icon.Brain aria-hidden="true" />}
+                        />
+                      ),
+                    },
+                  ] satisfies MoreRow[])
+                : []),
+              {
+                icon: <Icon.Trash aria-hidden="true" />,
+                label: "delete comment",
+                danger: true,
+                onSelect: onDelete,
+              },
+            ]}
+          />
+        </PhonePortal>
+      )}
       {replyOpen && (
         <div
           className="cp__reply-composer"
@@ -1409,6 +1882,27 @@ function CommentRow({
               </button>
             ))}
           </div>
+          {isMobile ? (
+            <PhoneComposer
+              editorRef={replyEditor}
+              barRef={replyBar}
+              att={replyAtt}
+              value={replyBody}
+              onChange={setReplyBody}
+              placeholder="reply…"
+              ariaLabel="reply body"
+              textareaClassName="cp__reply-input"
+              attachment={{ kb, id: artifactId }}
+              onSubmit={sendReply}
+              renderPreview={(v) => (
+                <CommentBody body={v} kb={kb} id={artifactId} />
+              )}
+              sendLabel="send reply"
+              sendClassName="cp__reply-send"
+              canSend={canSendReply}
+            />
+          ) : (
+            <>
           <MarkdownEditor
             ref={replyEditor}
             value={replyBody}
@@ -1436,6 +1930,8 @@ function CommentRow({
           >
             send
           </button>
+            </>
+          )}
         </div>
       )}
     </div>

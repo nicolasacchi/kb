@@ -10,6 +10,10 @@ import { fetchArtifactHtml, isAbortError } from "../api/client";
 import { bucketHunksBySection, extractHeadings, type HeadingEntry } from "../lib/galley";
 import { resolveMemento } from "../lib/memento";
 import { atFromLocalInput, localInputFromAt } from "../lib/asOf";
+import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { StateCard } from "@kb/ui/StateCard";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 const WORKING = "WORKING";
 
@@ -59,6 +63,10 @@ export default function VersionsPanel({
   initialFrom?: { ref: string; nonce: number } | null;
 }) {
   const { versions, mode, loading, error } = useVersions(kb, id, true);
+  // PH2-TOOLS-B - phone only: no in-panel title, the diff mode is a 3-way icon segment, and
+  // "Open as of" hides behind a clock button. Desktop renders the markup it always did.
+  const isMobile = useIsMobile();
+  const [openAsOfShown, setOpenAsOfShown] = useState(false);
   const [pick, setPick] = useState(() => (at === null ? "" : localInputFromAt(at)));
   useEffect(() => {
     setPick(at === null ? "" : localInputFromAt(at));
@@ -178,6 +186,51 @@ export default function VersionsPanel({
 
   return (
     <aside className="versions-panel" aria-label="versions">
+      {isMobile ? (
+        <header className="vp__head vp__head--phone">
+          {mode && <span className="vp__mode">{mode}</span>}
+          <div className="vp__toggle" role="group" aria-label="diff mode">
+            <IconBtn
+              className={viewMode === "text" ? "is-on" : ""}
+              label="text"
+              titleText="text diff"
+              icon={<Icon.Doc aria-hidden="true" />}
+              attrs={{ "data-cp-act": "text" }}
+              aria-pressed={viewMode === "text"}
+              onClick={() => setViewMode("text")}
+            />
+            <IconBtn
+              className={viewMode === "raw" ? "is-on" : ""}
+              label="raw"
+              titleText="raw diff"
+              icon={<Icon.Code aria-hidden="true" />}
+              attrs={{ "data-cp-act": "raw" }}
+              aria-pressed={viewMode === "raw"}
+              onClick={() => setViewMode("raw")}
+            />
+            <IconBtn
+              className={viewMode === "galley" ? "is-on" : ""}
+              label="galley"
+              titleText="galley proof: the same text diff, grouped by section"
+              icon={<Icon.Press aria-hidden="true" />}
+              attrs={{ "data-kb-act": "galley-toggle", "data-cp-act": "galley" }}
+              aria-pressed={viewMode === "galley"}
+              onClick={() => setViewMode("galley")}
+            />
+          </div>
+          {onOpenAsOf && (
+            <IconBtn
+              className={`vp__openas-toggle${openAsOfShown ? " is-on" : ""}`}
+              label="open as of"
+              titleText="open as of a date"
+              icon={<Icon.Clock aria-hidden="true" />}
+              attrs={{ "data-cp-act": "open-as-of" }}
+              aria-expanded={openAsOfShown}
+              onClick={() => setOpenAsOfShown((o) => !o)}
+            />
+          )}
+        </header>
+      ) : (
       <header className="vp__head">
         <span className="vp__title">Versions</span>
         {mode && <span className="vp__mode">{mode}</span>}
@@ -212,8 +265,9 @@ export default function VersionsPanel({
         {/* v0.22 — the redundant ✕ is gone: the rail's versions icon toggles
             the panel (click again to close). */}
       </header>
+      )}
 
-      {onOpenAsOf && (
+      {onOpenAsOf && (!isMobile || openAsOfShown) && (
         <form
           className="vp__openas"
           data-testid="versions-open-as-of"
@@ -282,11 +336,23 @@ export default function VersionsPanel({
       )}
 
       <ol className="vp__timeline">
-        {loading && <li className="vp__hint">loading…</li>}
+        {loading &&
+          (isMobile ? (
+            <li className="vp__hint">
+              <StateCard kind="loading" title="loading…" size="inline" />
+            </li>
+          ) : (
+            <li className="vp__hint">loading…</li>
+          ))}
         {error && <li className="vp__err">{error}</li>}
-        {!loading && !error && versions.length === 0 && (
-          <li className="vp__hint">no version history</li>
-        )}
+        {!loading && !error && versions.length === 0 &&
+          (isMobile ? (
+            <li className="vp__hint">
+              <StateCard kind="empty" title="no version history" size="inline" />
+            </li>
+          ) : (
+            <li className="vp__hint">no version history</li>
+          ))}
         {versions.map((v) => {
           const working = v.source === "working";
           const selected = v.ref === from;
@@ -330,7 +396,12 @@ export default function VersionsPanel({
             {fromShort} → working tree
           </div>
         )}
-        {diffLoading && <div className="vp__hint">diffing…</div>}
+        {diffLoading &&
+          (isMobile ? (
+            <StateCard kind="loading" title="diffing…" size="inline" />
+          ) : (
+            <div className="vp__hint">diffing…</div>
+          ))}
         {diffError && <div className="vp__err">{diffError}</div>}
         {viewMode === "galley" ? (
           <>
