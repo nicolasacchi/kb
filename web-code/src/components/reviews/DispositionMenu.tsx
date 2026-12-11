@@ -2,7 +2,10 @@
 // card's disposition chip-row: `agree · dispute · waive · fix-later`
 // (plan-arbitrated 4-set — the mock's `fixed`/`follow-up` do NOT exist on
 // the server, see `api/types.ts`'s `FindingDispositionState` doc).
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { MoreSheet } from "@kb/ui/MoreSheet";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { Icon } from "../iconSet";
 import type { FindingDispositionState, ReviewFinding } from "../../api/types";
 import {
   REVIEW_MUTATIONS_ADMITTED_HINT,
@@ -80,6 +83,8 @@ export default function DispositionMenu({ repo, reviewId, finding }: Disposition
   const loopback = useDispositionLoopbackLatched();
   const refused = !admitted || loopback;
   const current = finding.disposition?.state ?? null;
+  const isMobile = useIsMobile();
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   async function onClick(clicked: FindingDispositionState) {
     if (refused || mutate.isPending) return;
@@ -97,6 +102,49 @@ export default function DispositionMenu({ repo, reviewId, finding }: Disposition
       }
       toast.err(`couldn't update disposition: ${msg(e)}`);
     }
+  }
+
+  if (isMobile) {
+    // PH2CREVROOM - the four chips become ONE button showing the current state; it opens a small sheet.
+    // Disable-with-caption is unchanged: a refused caller sees the button disabled and the caption.
+    return (
+      <div className="kbc-finding__dispo kbc-finding__dispo--phone" data-kbc-finding-disposition-wrap={finding.slug}>
+        <button
+          type="button"
+          className={"kbc-dispo kbc-dispo--phone" + (current ? ` kbc-dispo--active-${current}` : "")}
+          aria-haspopup="dialog"
+          aria-label={`disposition: ${current ?? "none"}`}
+          title={refused ? REVIEW_MUTATIONS_ADMITTED_HINT : "set disposition"}
+          disabled={refused || mutate.isPending}
+          onClick={() => setSheetOpen(true)}
+          data-kbc-finding-disposition={finding.slug}
+        >
+          {current ?? "disposition"}
+          <Icon.ChevDown aria-hidden="true" />
+        </button>
+        {refused && (
+          <span
+            className="kbc-finding__foot-loopback"
+            data-kbc-finding-disposition-loopback
+            title={REVIEW_MUTATIONS_ADMITTED_HINT}
+          >
+            {REVIEW_MUTATIONS_ADMITTED_HINT}
+          </span>
+        )}
+        <MoreSheet
+          open={sheetOpen}
+          onClose={() => setSheetOpen(false)}
+          title="Disposition"
+          rows={DISPOSITIONS.map((d) => ({
+            label: d.label,
+            caption: d.hint,
+            pressed: current === d.key,
+            attrs: { "data-kbc-finding-disposition-btn": d.key },
+            onSelect: () => void onClick(d.key),
+          }))}
+        />
+      </div>
+    );
   }
 
   return (

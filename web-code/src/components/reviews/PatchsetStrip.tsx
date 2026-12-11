@@ -1,5 +1,8 @@
-import type { CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
+import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import type { ReviewPatchset } from "../../api/types";
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { Icon } from "../iconSet";
 import { formatUnixSeconds, relativeTime, shortSha } from "../../lib/format";
 import { patchsetBaseShort, patchsetKindLabel, patchsetKindSpec } from "../../lib/reviewBase";
 
@@ -33,6 +36,71 @@ export default function PatchsetStrip({
   onToggleCompare,
   sinceLabel,
 }: PatchsetStripProps) {
+  const isMobile = useIsMobile();
+  const [open, setOpen] = useState(false);
+  if (isMobile) {
+    // PH2CREVROOM - one chip ("ps3" + a chevron) opens a sheet listing the patchsets; the existing Compare
+    // control stays in the strip as it is today. In compare mode the sheet stays open for the two picks.
+    const active = patchsets.find((p) => p.ps_number === activePsNum) ?? patchsets[patchsets.length - 1];
+    const rows: MoreRow[] = [...patchsets].reverse().map((p) => {
+      const kindLabel = patchsetKindLabel(p.kind);
+      const picked =
+        compareMode ? fromPs === p.ps_number || toPs === p.ps_number : activePsNum === p.ps_number;
+      return {
+        label: `ps${p.ps_number}${kindLabel ? ` · ${kindLabel}` : ""}`,
+        caption: `${relativeTime(p.captured_at)} · ${shortSha(p.tip_sha_full || p.tip_sha)} · base ${patchsetBaseShort(p)}`,
+        pressed: picked,
+        keepOpen: compareMode,
+        attrs: { "data-kbc-review-ps": String(p.ps_number) },
+        onSelect: () => (compareMode ? onComparePick(p.ps_number) : onSelectPs(p.ps_number)),
+      };
+    });
+    return (
+      <>
+        <div className="kbc-review__ps-strip kbc-review__ps-strip--phone" data-kbc-review-ps-strip role="toolbar" aria-label="patchsets">
+          {active && (
+            <button
+              type="button"
+              className="kbc-review__ps-chip kbc-review__ps-chip--active"
+              aria-haspopup="dialog"
+              aria-label={`patchset ps${active.ps_number}, change patchset`}
+              onClick={() => setOpen(true)}
+              data-kbc-review-ps-chip
+            >
+              ps{active.ps_number}
+              <Icon.ChevDown aria-hidden="true" />
+            </button>
+          )}
+          <button
+            type="button"
+            className={"kbc-review__compare-toggle" + (compareMode ? " kbc-review__compare-toggle--on" : "")}
+            onClick={() => {
+              onToggleCompare();
+              if (!compareMode) setOpen(true);
+            }}
+            data-kbc-review-compare
+          >
+            {compareMode ? "Comparing…" : "Compare two"}
+          </button>
+        </div>
+        {sinceLabel && (
+          <p className="kbc-review__since" data-kbc-review-since>
+            {sinceLabel}
+          </p>
+        )}
+        {compareMode && (
+          <p className="kbc-review__compare-hint" data-kbc-review-compare-hint>
+            {fromPs == null
+              ? "Pick the FROM patchset chip."
+              : toPs == null
+                ? `FROM ps${fromPs} — pick the TO patchset chip.`
+                : `Interdiff ps${interdiffFrom} → ps${interdiffTo}.`}
+          </p>
+        )}
+        <MoreSheet open={open} onClose={() => setOpen(false)} title="Patchsets" rows={rows} />
+      </>
+    );
+  }
   return (
     <>
       <div className="kbc-review__ps-strip" data-kbc-review-ps-strip role="toolbar" aria-label="patchsets">

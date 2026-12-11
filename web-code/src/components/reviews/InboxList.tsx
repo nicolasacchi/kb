@@ -12,6 +12,7 @@ import { Link } from "react-router";
 import type { InboxViewRow } from "../../lib/reviewInbox";
 import { reviewUrl } from "../../lib/codeUrl";
 import { relativeTime } from "../../lib/format";
+import { useIsMobile } from "../../hooks/useIsMobile";
 
 export interface InboxListProps {
   repo: string;
@@ -29,6 +30,49 @@ export default function InboxList({ repo, rows }: InboxListProps) {
 }
 
 function InboxRow({ repo, row }: { repo: string; row: InboxViewRow }) {
+  const isMobile = useIsMobile();
+  const dotTitle = row.hasReport ? `risk ${row.riskScore ?? "?"}/10` : "no agent review yet";
+  if (isMobile) {
+    // PH2CREVROOM - the row is ONE link (no "Open room" pill); the dot is a labelled mark; the reason chips
+    // fold into the meta line (same hooks).
+    return (
+      <li>
+        <Link
+          to={reviewUrl(repo, row.reviewId)}
+          className="kbc-inbox__row kbc-inbox__row--phone"
+          data-kbc-inbox-row={row.reviewId}
+          data-kbc-inbox-dot={row.dot}
+        >
+          <span
+            className={`kbc-inbox__dot kbc-inbox__dot--${row.dot}`}
+            role="img"
+            aria-label={dotTitle}
+            title={dotTitle}
+          />
+          <span className="kbc-inbox__body">
+            <span className="kbc-inbox__title-row">
+              {row.prNumber != null && <span className="kbc-inbox__pr">#{row.prNumber}</span>}
+              <span className="kbc-inbox__row-title">{row.title}</span>
+            </span>
+            <span className="kbc-inbox__meta">
+              {row.prAuthor && <span>{row.prAuthor}</span>}
+              {row.prDraft && <span>draft</span>}
+              {row.hasReport && row.riskScore != null && (
+                <span data-kbc-inbox-risk={row.riskScore}>risk {row.riskScore}/10</span>
+              )}
+              {!row.hasReport && <span>no agent review yet</span>}
+              {row.chips.map((c) => (
+                <span key={c.key} className="kbc-inbox__reason" data-kbc-inbox-reason={c.key}>
+                  {c.label}
+                </span>
+              ))}
+              <span title={new Date(row.updatedAt * 1000).toLocaleString()}>{relativeTime(row.updatedAt)}</span>
+            </span>
+          </span>
+        </Link>
+      </li>
+    );
+  }
   return (
     <li>
       <Link

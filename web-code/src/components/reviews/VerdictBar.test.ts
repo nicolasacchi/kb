@@ -20,6 +20,8 @@ import { describe, expect, it } from "vitest";
 import { StaticRouter } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { IdentityOut, ReviewDetail } from "../../api/types";
+import { REVIEW_MUTATIONS_ADMITTED_HINT } from "../../hooks/useReviewMutationsAdmitted";
+import { verdictCaption } from "./reviewPhone";
 import VerdictBar from "./VerdictBar";
 
 const REVIEW: ReviewDetail = {
@@ -86,5 +88,19 @@ describe("VerdictBar", () => {
     const html = markup(undefined);
     expect(html).not.toContain("disabled");
     expect(html).not.toContain("data-kbc-review-verdict-loopback");
+  });
+});
+
+// PH2CREVROOM - the phone verdict bar. `useIsMobile` reads `matchMedia`, absent under the node test
+// environment, so the markup above is the desktop tree; the phone plan is pinned through the pure helpers.
+describe("VerdictBar phone caption", () => {
+  it("carries the loopback sentence once when refused and nothing when admitted", () => {
+    expect(verdictCaption(false, false, REVIEW_MUTATIONS_ADMITTED_HINT)).toBe(REVIEW_MUTATIONS_ADMITTED_HINT);
+    expect(verdictCaption(true, false, REVIEW_MUTATIONS_ADMITTED_HINT)).toBeNull();
+  });
+
+  it("the desktop markup still draws exactly one loopback sentence", () => {
+    const html = markup(false);
+    expect((html.match(/data-kbc-review-verdict-loopback/g) ?? []).length).toBe(1);
   });
 });

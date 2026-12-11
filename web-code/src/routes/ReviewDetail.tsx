@@ -736,6 +736,23 @@ export default function ReviewDetail() {
     />
   );
 
+  const sheetToggle = (
+    <button
+      type="button"
+      className="kbc-review-sheet-toggle"
+      onClick={() => setSheetOpen((v) => !v)}
+      aria-label="review threads"
+      aria-controls="kbc-review-sheet"
+      aria-expanded={sheetOpen}
+      data-kbc-review-sheet-toggle
+    >
+      <Icon.Panel />
+      <span className="kbc-review-sheet-toggle__badge" data-kbc-review-sheet-toggle-badge>
+        {openThreadCount}
+      </span>
+    </button>
+  );
+
   return (
     <div
       className={
@@ -755,20 +772,7 @@ export default function ReviewDetail() {
         files={files}
         report={hasReviewReport(reportQ.data) ? reportQ.data : undefined}
       />
-      <button
-        type="button"
-        className="kbc-review-sheet-toggle"
-        onClick={() => setSheetOpen((v) => !v)}
-        aria-label="review threads"
-        aria-controls="kbc-review-sheet"
-        aria-expanded={sheetOpen}
-        data-kbc-review-sheet-toggle
-      >
-        <Icon.Panel />
-        <span className="kbc-review-sheet-toggle__badge" data-kbc-review-sheet-toggle-badge>
-          {openThreadCount}
-        </span>
-      </button>
+      {!isMobile && sheetToggle}
       <PatchsetStrip
         patchsets={patchsets}
         compareMode={compareMode}
@@ -796,19 +800,39 @@ export default function ReviewDetail() {
           setExpanded(null);
         }}
       />
-      <CockpitTabs
-        compareMode={compareMode}
-        reportAvailable={reportAvailable}
-        mapAvailable={mapAvailable}
-        orderAvailable={orderAvailable}
-        timelineAvailable={timelineAvailable}
-        docAvailable={docAvailable}
-        cockpitView={cockpitView}
-        onSelect={(view) => {
-          setCockpitView(view);
-          if (view === "order") setTourIdx(0);
-        }}
-      />
+      {isMobile ? (
+        // PH2CREVROOM - the tabs and the findings toggle share ONE row on a phone.
+        <div className="kbc-review__tabrow" data-kbc-review-tabrow>
+          <CockpitTabs
+            compareMode={compareMode}
+            reportAvailable={reportAvailable}
+            mapAvailable={mapAvailable}
+            orderAvailable={orderAvailable}
+            timelineAvailable={timelineAvailable}
+            docAvailable={docAvailable}
+            cockpitView={cockpitView}
+            onSelect={(view) => {
+              setCockpitView(view);
+              if (view === "order") setTourIdx(0);
+            }}
+          />
+          {sheetToggle}
+        </div>
+      ) : (
+        <CockpitTabs
+          compareMode={compareMode}
+          reportAvailable={reportAvailable}
+          mapAvailable={mapAvailable}
+          orderAvailable={orderAvailable}
+          timelineAvailable={timelineAvailable}
+          docAvailable={docAvailable}
+          cockpitView={cockpitView}
+          onSelect={(view) => {
+            setCockpitView(view);
+            if (view === "order") setTourIdx(0);
+          }}
+        />
+      )}
       {isMobile ? (
         // ── ≤860px: the EXISTING single-sheet behaviour, untouched — the
         // rail is the one bottom sheet, never a second surface (root
