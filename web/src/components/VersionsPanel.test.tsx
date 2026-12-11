@@ -13,20 +13,15 @@ function render(props: Partial<React.ComponentProps<typeof VersionsPanel>>) {
 }
 
 describe("VersionsPanel — Open as of…", () => {
-  it("renders the date control when the route can act on it", () => {
+  it("renders the clock button when the route can act on it (the picker is a popover, closed at first)", () => {
     const html = render({ onOpenAsOf: () => {} });
-    expect(html).toContain('data-testid="versions-open-as-of"');
-    expect(html).toContain('type="datetime-local"');
-    expect(html).toContain("Open as of");
+    expect(html).toContain('aria-label="open as of"');
+    expect(html).not.toContain('data-testid="versions-open-as-of"');
   });
 
   it("is absent without a handler (a pane with no ?at= of its own)", () => {
-    expect(render({})).not.toContain("versions-open-as-of");
-  });
-
-  it("seeds the input from the current ?at=", () => {
-    const html = render({ onOpenAsOf: () => {}, at: 1_700_000_000 });
-    // 2023-11-14 in every timezone's local date near that instant.
-    expect(html).toMatch(/value="2023-11-1[345]T\d\d:\d\d"/);
+    const html = render({});
+    expect(html).not.toContain("versions-open-as-of");
+    expect(html).not.toContain('aria-label="open as of"');
   });
 });
