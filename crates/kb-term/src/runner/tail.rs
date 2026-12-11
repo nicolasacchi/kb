@@ -377,7 +377,7 @@ mod tests {
     fn the_slug_matches_claudes_folder_naming() {
         assert_eq!(project_slug("/work/proj"), "-work-proj");
         assert_eq!(project_slug("/a.b_c/d e"), "-a-b-c-d-e");
-        assert_eq!(project_slug("/../.."), "-------");
+        assert_eq!(project_slug("/../.."), "------");
         // Non-ASCII alphanumerics are replaced one char at a time.
         assert_eq!(project_slug("/é"), "--");
     }
