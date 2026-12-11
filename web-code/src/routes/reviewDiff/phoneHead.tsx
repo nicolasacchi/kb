@@ -9,10 +9,12 @@
 //   * `PhoneHeadMore` is the head's More button + sheet: the focus link and the
 //     cue legend, the two controls that do not fit a one-row phone head.
 import { useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import { Icon } from "../../components/iconSet";
+import { FileLegendContent } from "../../components/diff/FileHeaderLegend";
 
 export function PhonePath({ path }: { path: string }) {
   return (
@@ -21,9 +23,6 @@ export function PhonePath({ path }: { path: string }) {
     </span>
   );
 }
-
-export const LEGEND_TEXT =
-  "M/A/D/R status. +/- lines changed. The checkbox marks the file viewed. Focus opens the single-file view. A dot with a number counts findings; diagnostics and impact chips sit in the file body.";
 
 export function PhoneHeadMore({ path, focusHref }: { path: string; focusHref?: string }) {
   const [open, setOpen] = useState(false);
@@ -37,7 +36,7 @@ export function PhoneHeadMore({ path, focusHref }: { path: string; focusHref?: s
     id: "legend",
     node: (
       <p className="kbc-rdiff__sheet-legend" data-kbc-rdiff-file-legend>
-        {LEGEND_TEXT}
+        <FileLegendContent />
       </p>
     ),
   });
@@ -57,13 +56,18 @@ export function PhoneHeadMore({ path, focusHref }: { path: string; focusHref?: s
         attrs={{ "data-kbc-rdiff-section-more": path }}
         onClick={() => setOpen((v) => !v)}
       />
-      <MoreSheet
-        open={open}
-        onClose={() => setOpen(false)}
-        title="File actions"
-        rows={rows}
-        renderLink={renderLink}
-      />
+      {/* Portaled to <body>: `.kbc-rdiff__section` is `isolation:isolate`, so a
+          sheet left inside it would paint under every LATER section. */}
+      {createPortal(
+        <MoreSheet
+          open={open}
+          onClose={() => setOpen(false)}
+          title="File actions"
+          rows={rows}
+          renderLink={renderLink}
+        />,
+        document.body,
+      )}
     </>
   );
 }

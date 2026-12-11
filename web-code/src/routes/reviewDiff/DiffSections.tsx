@@ -13,7 +13,6 @@ import type { GithubThread, ReviewFileRow } from "../../api/types";
 import DiffFile from "../../components/diff/DiffFile";
 import FileHeaderLegend from "../../components/diff/FileHeaderLegend";
 import { Icon } from "../../components/iconSet";
-import { useIsMobile } from "../../hooks/useIsMobile";
 import { PhoneHeadMore, PhonePath } from "./phoneHead";
 // S2-C — the shared Diagnostics inspector card (Reader mounts it via
 // `InspectorRail`'s `diagnosticsCard` slot; here it's the diagnostics
@@ -509,6 +508,7 @@ export function LazyDiffSection({
   v2,
   eager,
   psNumber,
+  isMobile,
 }: {
   repo: string;
   reviewId: number;
@@ -532,6 +532,9 @@ export function LazyDiffSection({
   v2?: DiffV2Api | null;
   /// Mount the body without waiting for IntersectionObserver — used for a
   /// deep-link target so the flash row exists as soon as the diff loads.
+  /// Phone layout, read ONCE at the stream root (one matchMedia listener,
+  /// not one per file section).
+  isMobile: boolean;
   eager?: boolean;
   /// V80-M1 — the resolved patchset number, forwarded verbatim to
   /// `FileDiffBody`'s whole-file caption. `fileStatus` is not a separate
@@ -540,7 +543,6 @@ export function LazyDiffSection({
   psNumber?: number | null;
 }) {
   const { ref, inView } = useInViewOnce();
-  const isMobile = useIsMobile();
   // v0.47 SH — ticking "viewed" from the PINNED header collapses a file the
   // reader is mid-way through; the page shrinks under the scroller. Once the
   // collapse has rendered, put the collapsed section's header back at the pin

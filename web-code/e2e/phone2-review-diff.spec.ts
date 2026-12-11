@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { BASE, REPO_DIR, REPO_NAME } from "./helpers";
 import { SIZES, createReview, noHorizontalOverflow, type Size } from "./phone2-probe";
@@ -101,7 +104,7 @@ for (const size of SIZES) {
       await expect(page.locator("[data-kbc-drawer]")).toBeVisible();
     });
 
-    test("More holds Patchset, Context, Changed|All, Hide noise, Lanes, Drafts, Tour and Help, and each acts", async ({ page }) => {
+    test("More holds Patchset, Context, Changed|All, Hide noise, Lanes, Drafts, Tour and Help; every row but Patchset acts", async ({ page }) => {
       await openDiff(page, size);
       await openMore(page);
       const sheet = page.getByRole("dialog", { name: "Review diff options" });
@@ -111,6 +114,13 @@ for (const size of SIZES) {
       await expect(sheet.locator('[data-kbc-rdiff-files-mode="all"]')).toBeVisible();
       await expect(sheet.locator("[data-kbc-rdiff-tour-start]")).toBeVisible();
       await expect(sheet.locator("[data-kbc-rdiff-help]")).toBeVisible();
+
+      // Changed | All: a row that flips its pressed state and keeps the sheet open.
+      await sheet.locator('[data-kbc-rdiff-files-mode="all"]').click();
+      await expect(sheet.locator('[data-kbc-rdiff-files-mode="all"]')).toHaveAttribute("aria-pressed", "true");
+      await expect(sheet.locator('[data-kbc-rdiff-files-mode="changed"]')).toHaveAttribute("aria-pressed", "false");
+      await sheet.locator('[data-kbc-rdiff-files-mode="changed"]').click();
+      await expect(sheet.locator('[data-kbc-rdiff-files-mode="changed"]')).toHaveAttribute("aria-pressed", "true");
 
       // Context: a select at 16 px that writes ?ctx=.
       const ctx = sheet.locator("[data-kbc-rdiff-ctx]");
@@ -171,7 +181,6 @@ for (const size of SIZES) {
       // Start truncation: the box clips at the START (rtl), so the file name is what stays.
       const dir = await page.locator(".kbc-rdiff__section-path--phone").first().evaluate((el) => getComputedStyle(el).direction);
       expect(dir).toBe("rtl");
-      await expect(page.locator(".kbc-rdiff__section-path--phone").first()).toContainText("feature_x.rs");
       await expect(page.locator("[data-kbc-rdiff-focus]")).toHaveCount(0);
       await expect(page.locator("[data-kbc-rdiff-file-legend-btn]")).toHaveCount(0);
     });
@@ -184,16 +193,6 @@ for (const size of SIZES) {
       await expect(sheet.locator("[data-kbc-rdiff-file-legend]")).toBeVisible();
       await sheet.locator("[data-kbc-rdiff-focus]").click();
       await expect(page).toHaveURL(/\/diff\/.+feature_x\.rs/);
-    });
-
-    test("the sticky head pins under the toolbar", async ({ page }) => {
-      await openDiff(page, size);
-      const m = await page.evaluate(() => {
-        const tb = document.querySelector("[data-kbc-rdiff-toolbar]")!.getBoundingClientRect();
-        const hd = document.querySelector("[data-kbc-rdiff-section]")!.getBoundingClientRect();
-        return { tbBottom: tb.bottom, hdTop: hd.top };
-      });
-      expect(m.hdTop + 1, `${sz} head top vs toolbar bottom`).toBeGreaterThanOrEqual(m.tbBottom);
     });
 
     test("tapping a line shows a 44 px New/Old pill that opens the composer with 16 px inputs and 44 px actions", async ({ page }) => {
@@ -239,7 +238,7 @@ for (const size of SIZES) {
       await page.locator(`[data-kbc-rdiff-file="feature_x.rs"] .kbc-diff__line`).first().click();
       await page.locator('[data-kbc-diff-pill-side="new"]').click();
       const finding = page.locator('[data-kbc-review-composer-mode-btn="finding"]');
-      if ((await finding.count()) === 0) test.skip(true, "finding mode is not offered on this build");
+      await expect(finding, "finding mode is offered on every diff composer").toHaveCount(1);
       await finding.click();
       await expect(page.locator("[data-kbc-review-composer-finding-admit-hint]")).toBeVisible();
       await expect(page.locator("[data-kbc-review-composer-submit-finding]")).toBeDisabled();
@@ -272,4 +271,129 @@ test("the More sheet closes on Escape", async ({ page }) => {
   await openMore(page);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: "Review diff options" })).toBeHidden();
+});
+
+// A three-file review with a deep path and a long middle file: the pinned head, the start-truncated path
+// (its tail is what shows) and the head More sheet over LATER sections (each section is an isolated
+// stacking context, so the sheet has to live outside it).
+const BRANCH = "e2e-ph2-rdiff-multi";
+const FIRST = "a_ph2.rs";
+const LONG_DIR = "deep/nested/directories/for/a/very/long/review/path";
+const LONG = `${LONG_DIR}/b_ph2_long_file_name_marker.rs`;
+const LAST = "c_ph2.rs";
+let multiId: number | null = null;
+
+function git(args: string[]): void {
+  execFileSync("git", ["-C", REPO_DIR, ...args], { stdio: "ignore" });
+}
+function tryGit(args: string[]): void {
+  try {
+    git(args);
+  } catch {
+    // best-effort cleanup
+  }
+}
+
+test.describe("review diff phone, several files", () => {
+  test.beforeAll(async ({ playwright }) => {
+    if (!REPO_DIR) return;
+    tryGit(["checkout", "main"]);
+    tryGit(["branch", "-D", BRANCH]);
+    git(["checkout", "-q", "-b", BRANCH, "main"]);
+    const long = Array.from({ length: 400 }, (_, i) => `fn ph2_long_line_${i}() -> i32 { ${i} }`).join("\n");
+    mkdirSync(join(REPO_DIR, LONG_DIR), { recursive: true });
+    writeFileSync(join(REPO_DIR, FIRST), "fn ph2_first() -> i32 { 1 }\n");
+    writeFileSync(join(REPO_DIR, LONG), `${long}\n`);
+    writeFileSync(join(REPO_DIR, LAST), "fn ph2_last() -> i32 { 3 }\n");
+    git(["add", FIRST, LONG, LAST]);
+    git(["commit", "-q", "-m", "e2e phone review diff multi fixture"]);
+    git(["checkout", "-q", "main"]);
+    const request = await playwright.request.newContext();
+    try {
+      multiId = await createReview(request, "phone2 review diff multi", BRANCH);
+    } catch {
+      multiId = null;
+    }
+    await request.dispose();
+  });
+  test.afterAll(async ({ playwright }) => {
+    if (multiId !== null) {
+      const request = await playwright.request.newContext();
+      await request.delete(`${BASE}/api/reviews/${multiId}`).catch(() => undefined);
+      await request.dispose();
+    }
+    if (REPO_DIR) {
+      tryGit(["checkout", "main"]);
+      tryGit(["branch", "-D", BRANCH]);
+    }
+  });
+
+  async function openMulti(page: Page, size: Size): Promise<void> {
+    test.skip(multiId === null, "no multi-file review could be created");
+    await page.setViewportSize(size);
+    await page.goto(`${BASE}/r/${REPO_NAME}/~reviews/${multiId}/diff`);
+    await expect(page.locator("[data-kbc-rdiff-file]")).toHaveCount(3, { timeout: 15_000 });
+  }
+
+  for (const size of SIZES) {
+    const sz = `${size.width}x${size.height}`;
+
+    test(`${sz}: a long path is clipped at the start so its tail shows; the head pins under the toolbar when scrolled`, async ({ page }) => {
+      await openMulti(page, size);
+      const section = page.locator(`[data-kbc-rdiff-file="${LONG}"]`);
+      await section.scrollIntoViewIfNeeded();
+      await expect(section.getByText("ph2_long_line_399").first()).toBeAttached({ timeout: 15_000 });
+      const clip = section.locator(".kbc-rdiff__section-path--phone");
+      const m = await clip.evaluate((el) => {
+        const bdi = el.querySelector("bdi")!.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        return { sw: el.scrollWidth, cw: el.clientWidth, bdiLeft: bdi.left, bdiRight: bdi.right, boxLeft: box.left, boxRight: box.right };
+      });
+      expect(m.cw, `${sz} path box width`).toBeGreaterThanOrEqual(120);
+      expect(m.sw, `${sz} the long path overflows its box`).toBeGreaterThan(m.cw);
+      expect(m.bdiLeft, `${sz} the START is clipped`).toBeLessThan(m.boxLeft);
+      expect(Math.abs(m.bdiRight - m.boxRight), `${sz} the END (file name) is visible`).toBeLessThanOrEqual(4);
+
+      // Scroll well into the long file: its head pins at the toolbar's bottom edge.
+      await page.evaluate((p) => {
+        const sec = document.querySelector(`[data-kbc-rdiff-file="${p}"]`)!;
+        const scroller = sec.closest(".kbc-approute") as HTMLElement;
+        scroller.scrollTop += sec.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 1500;
+      }, LONG);
+      await expect
+        .poll(async () =>
+          page.evaluate((p) => {
+            const tb = document.querySelector("[data-kbc-rdiff-toolbar]")!.getBoundingClientRect();
+            const hd = document.querySelector(`[data-kbc-rdiff-file="${p}"] [data-kbc-rdiff-section]`)!.getBoundingClientRect();
+            return Math.abs(hd.top - tb.bottom) <= 1.5;
+          }, LONG),
+        )
+        .toBe(true);
+    });
+
+    test(`${sz}: the file head More sheet sits above later sections; Focus and the scrim both work`, async ({ page }) => {
+      await openMulti(page, size);
+      await page.locator(`[data-kbc-rdiff-section-more="${FIRST}"]`).click();
+      const sheet = page.getByRole("dialog", { name: "File actions" });
+      await expect(sheet).toBeVisible();
+      const panel = (await sheet.boundingBox())!;
+      // Every probe point inside the panel (top, middle, bottom) hits the sheet, not a diff line of a later section.
+      for (const fy of [0.1, 0.5, 0.9]) {
+        const hit = await page.evaluate(
+          ([x, y]) => !!document.elementFromPoint(x, y)?.closest('[role="dialog"]'),
+          [panel.x + panel.width / 2, panel.y + panel.height * fy],
+        );
+        expect(hit, `${sz} sheet hit at ${fy}`).toBe(true);
+      }
+      // The scrim above the panel is on top of the stream too.
+      const scrimHit = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest("[data-kb-scrim]"), [size.width / 2, 4]);
+      expect(scrimHit, `${sz} scrim covers the page`).toBe(true);
+      await page.mouse.click(size.width / 2, 4);
+      await expect(sheet).toBeHidden();
+
+      await page.locator(`[data-kbc-rdiff-section-more="${FIRST}"]`).click();
+      await page.getByRole("dialog", { name: "File actions" }).locator("[data-kbc-rdiff-focus]").click();
+      await expect(page).toHaveURL(/\/diff\/.+a_ph2\.rs/);
+    });
+  }
 });

@@ -288,6 +288,7 @@ export default function ReviewDiffCenter({
             return (
             <LazyDiffSection
               key={file.path}
+              isMobile={isMobile}
               repo={repo}
               reviewId={id}
               ps={psQuery}
