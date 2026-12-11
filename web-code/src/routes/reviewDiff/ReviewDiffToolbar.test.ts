@@ -1,6 +1,8 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { StaticRouter } from "react-router";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import ReviewDiffToolbar, { type ReviewDiffToolbarProps } from "./ReviewDiffToolbar";
 import { EMPTY_DRAFTS } from "../../lib/reviewDrafts";
@@ -66,12 +68,24 @@ function props(over: Partial<ReviewDiffToolbarProps> = {}): ReviewDiffToolbarPro
 const render = (over?: Partial<ReviewDiffToolbarProps>) =>
   renderToStaticMarkup(h(StaticRouter, { location: "/" }, h(ReviewDiffToolbar, props(over))));
 const count = (html: string, needle: string) => html.split(needle).length - 1;
+/// The text a reader of the DOM gets from an element's markup: tags and React's
+/// text-node separators stripped.
+const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, "");
+/// The opening tag (and everything up to its closing `>`) that carries a hook.
+const tagWith = (html: string, hook: string) => {
+  const at = html.indexOf(hook);
+  if (at < 0) return "";
+  return html.slice(html.lastIndexOf("<", at), html.indexOf("</button>", at) + "</button>".length);
+};
 
 describe("ReviewDiffToolbar (OL C5)", () => {
   it("draws four labelled clusters in reading order and keeps the shell hooks", () => {
     const html = render();
-    const legends = [...html.matchAll(/kb-viewbar__legend">([^<]+)</g)].map((m) => m[1]);
+    // DK-CODEREV-B: the four legend words stay in the DOM (assistive tech) but
+    // are visually hidden (`hideLegends`), so the row paints no cluster captions.
+    const legends = [...html.matchAll(/kb-viewbar__legend kb-viewbar__sr">([^<]+)</g)].map((m) => m[1]);
     expect(legends).toEqual(["Patchset", "Navigate", "View", "Unsent"]);
+    expect(html).not.toContain('kb-viewbar__legend">');
     expect(html).toContain("data-kbc-rdiff-toolbar");
     for (const hook of ["back", "title", "help", "files-toggle"]) {
       expect(html).toContain(`data-kbc-rdiff-${hook}`);
@@ -105,8 +119,60 @@ describe("ReviewDiffToolbar (OL C5)", () => {
     expect(html).toContain("data-kbc-rdiff-noise-census");
   });
 
-  it("keeps Drafts visible with its count label", () => {
-    expect(render()).toMatch(/data-kbc-rdiff-drafts-toggle="0"[^>]*>.*Drafts 0/s);
+  it("keeps Drafts visible with its count label, contiguous as `Drafts 0`", () => {
+    const html = render();
+    expect(html).toMatch(/data-kbc-rdiff-drafts-toggle="0"[^>]*>.*Drafts/s);
+    expect(text(tagWith(html, 'data-kbc-rdiff-drafts-toggle="0"'))).toMatch(/Drafts 0/);
+    // The count is a badge the accessible name does not read.
+    expect(html).toMatch(/kb-viewbar__badge" aria-hidden="true">0</);
+    const withThree = render({
+      drafts: { ...EMPTY_DRAFTS, drafts: [{}, {}, {}] as unknown as typeof EMPTY_DRAFTS.drafts },
+    });
+    expect(text(tagWith(withThree, 'data-kbc-rdiff-drafts-toggle="3"'))).toMatch(/Drafts 3/);
+  });
+
+  it("draws Tour, Hide noise, Drafts and the help key icon-only with their words kept hidden (DK-CODEREV-B)", () => {
+    const html = render({ tourStops: [{} as never] });
+    for (const hook of [
+      "data-kbc-rdiff-tour-start",
+      "data-kbc-rdiff-noise=",
+      "data-kbc-rdiff-drafts-toggle=",
+      "data-kbc-rdiff-help",
+    ]) {
+      const tag = tagWith(html, hook);
+      expect(tag, hook).toContain("<svg");
+      // The word is in the DOM (sr-only span or aria-label), never painted as text.
+      expect(tag, hook).toMatch(/kb-viewbar__sr|aria-label=/);
+    }
+    expect(text(tagWith(html, "data-kbc-rdiff-tour-start"))).toBe("Tour");
+    expect(text(tagWith(html, "data-kbc-rdiff-noise="))).toBe("Hide noise");
+    // Text stays on the segments and the Context select.
+    expect(html).toContain(">Changed<");
+    expect(html).toContain(">All<");
+    expect(html).toContain("data-kbc-rdiff-ctx");
+    // The `?` glyph button is the Keyboard icon now.
+    expect(tagWith(html, "data-kbc-rdiff-help")).not.toContain(">?<");
+  });
+
+  it("shows the interdiff sentence as an Info icon with the sentence as its name and hidden text", () => {
+    const html = render({
+      psRange: { from: 1, to: 2 },
+      psSel: { from: 1, to: 2 },
+    });
+    const at = html.indexOf("data-kbc-rdiff-ps-note");
+    expect(at).toBeGreaterThan(0);
+    const span = html.slice(html.lastIndexOf("<span", at), html.indexOf("</span></span>", at));
+    expect(span).toContain("<svg");
+    expect(span).toMatch(/aria-label="interdiff/);
+    expect(span).toMatch(/title="interdiff/);
+    expect(text(span)).toContain("interdiff");
+  });
+
+  it("keeps the ONE-row toolbar on a single flex row at desktop widths (source pin)", () => {
+    const css = readFileSync(fileURLToPath(new URL("../../styles/desk/review-diff.css", import.meta.url)), "utf8");
+    expect(css).toMatch(/--rdiff-toolbar-h:\s*var\(--rdiff-stick-top/);
+    expect(css).toMatch(/\.kb-viewbar__clusters\s*\{[^}]*flex-wrap:\s*nowrap/);
+    expect(css).toMatch(/\.kb-viewbar\s*\{[^}]*order:\s*0/);
   });
 
   it("draws ONE phone row: back, title, files toggle, prev/next and More (PH2-CREV-DIFF)", () => {
