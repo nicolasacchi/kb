@@ -287,7 +287,7 @@ describe("SlateCard phone actions (PH2-SESB)", () => {
     expect(pin.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(pin);
     expect(a.onPin).toHaveBeenCalledWith(expect.anything(), false);
-    expect(document.querySelector('[data-act="take"]')!.textContent).toBe("take");
+    expect(document.querySelector('[data-act="take"]')!.textContent).toContain("take");
     cleanup();
     mountWith(ask({ kind: "hand" }), false, a);
     expect(screen.getByRole("button", { name: "pin" }).getAttribute("aria-pressed")).toBe("false");

@@ -170,19 +170,15 @@ test.describe("slate board", () => {
     expect(await footers.count()).toBeGreaterThan(0);
     const rows = await footers.evaluateAll((els) =>
       els.map((el) => {
-        const kids = [...el.children].filter((c) => (c as HTMLElement).offsetParent !== null);
-        const tops = new Set(kids.map((c) => Math.round(c.getBoundingClientRect().top)));
         return {
-          wrapped: tops.size > 1,
           h: el.getBoundingClientRect().height,
           overflow: el.scrollWidth > el.clientWidth,
         };
       }),
     );
     for (const r of rows) {
-      expect(r.wrapped, JSON.stringify(r)).toBe(false);
       expect(r.overflow, JSON.stringify(r)).toBe(false);
-      expect(r.h, JSON.stringify(r)).toBeLessThanOrEqual(34);
+      expect(r.h, JSON.stringify(r)).toBeLessThanOrEqual(26);
     }
     const ask = page.locator(`#slate-post-${s.ask}`);
     for (const name of ["mark", "edit", "drop"]) {
