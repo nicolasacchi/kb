@@ -4,11 +4,15 @@
 // share, More); anchor / copy link / split / folio / fullscreen / bare live in
 // the More menu, each row keeping its `data-kb-act` and showing its key.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Icon } from "@kb/ui/icons";
 import ContextBar from "./ContextBar";
+import { resetLongPressHintForTests } from "@kb/ui/useLongPressLabel";
+
+const hintMock = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/iconHint", () => ({ showIconHint: hintMock, ICON_HINT_MESSAGE: "hint" }));
 
 const toggleMock = vi.hoisted(() => vi.fn());
 vi.mock("../../hooks/useAnchors", () => ({
@@ -620,5 +624,30 @@ describe("ContextBar phone bar (PH2-BAR)", () => {
     openMore(container);
     fireEvent.click(row(container, "flow-jump-1"));
     expect(flow.onJump).toHaveBeenCalledWith(1);
+  });
+
+  // POLISH-WEB - the one-time long-press hint reaches the phone bar (it had no caller).
+  it("the phone bar's icons raise the one-time hint on the first long press only", () => {
+    vi.useFakeTimers();
+    try {
+      resetLongPressHintForTests();
+      hintMock.mockClear();
+      const { container } = phoneBar();
+      const hold = (el: Element) => {
+        const ev = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+        Object.defineProperty(ev, "pointerType", { value: "touch" });
+        act(() => void el.dispatchEvent(ev));
+        act(() => void vi.advanceTimersByTime(1000));
+        const up = new MouseEvent("pointerup", { bubbles: true, cancelable: true });
+        Object.defineProperty(up, "pointerType", { value: "touch" });
+        act(() => void el.dispatchEvent(up));
+      };
+      hold(container.querySelector(".kb-ctxbar__back")!);
+      expect(hintMock).toHaveBeenCalledTimes(1);
+      hold(container.querySelector('[data-kb-act="fullscreen"]')!);
+      expect(hintMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
