@@ -48,6 +48,11 @@ describe("desk/comments.css", () => {
     expect(css).not.toMatch(/content:\s*"[^"]*resolved/);
     expect(css).toMatch(/\.cp__row-resolved \{/);
     expect(css).toMatch(/\.cp__compose-meta:not\(:has\(\.cp__compose-note\.is-active/);
+    // The collapse never keys on bare focus: a click that focuses a button must not move it (mousedown
+    // would expand the composer and the click would miss). It applies to an EMPTY whole-artifact draft only.
+    expect(css).not.toMatch(/\.cp__compose:not\(:focus-within\)/);
+    expect(css).not.toMatch(/\.cp__file-scope:not\(:focus-within\)\s/);
+    expect(css).toMatch(/\.cp__file-scope:not\(:focus-within\):has\(\.cm-placeholder\) \.cme__body/);
   });
 
   it("has no raw hex colour and no raw font-size", () => {
