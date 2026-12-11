@@ -62,9 +62,23 @@ column above you're reading:**
 | Harness | Push (`hook`/`observed`) wiring today | `--local` (pull) |
 |---|---|---|
 | Claude Code | Full lifecycle: `SessionStart`/`UserPromptSubmit`/`Stop`/`SessionEnd`/`Notification` + a throttled `PostToolUse` heartbeat + a deduped `PreToolUse` tool-start beat. | Reads `~/.claude/projects` directly. |
+| omp | Full lifecycle from the `kb-omp.ts` extension: start, prompt, `session_stop` as `turn_end` (with the final line), end, a tool-start beat from `tool_call`, and blocked/unblocked for tool approvals, the `ask` form and plan review. **No filesystem live adapter**, on purpose (see below). | **None, by choice** (no filesystem adapter; see below). |
 | Codex | `UserPromptSubmit`/`Stop` only — no verified `SessionEnd`/`Notification`-equivalent hook exists yet, so "finished" stays ambiguous for codex (it exits after `exec`, lingers interactively). | Reads `~/.codex/sessions`. |
 | opencode | **Not wired until you apply it** — see below; the plugin file lives outside this repo. | Reads `~/.local/share/opencode/opencode.db` (sqlite; opencode has no durable busy/idle state at all, so this lane is `Presumed`-only by construction — "who spoke last", never a real live signal). |
 | Grok | **None.** `kb-beat.sh`'s own dispatch calls this out: "best-effort — no live-verified push-hook payload shape exists yet; dormant". | Reads `~/.grok/sessions/<url-encoded-cwd>/<session_id>/events.jsonl` directly — this is the ONLY way to see a live grok session; deliberately does not read `active_sessions.json` (verified empty for headless use) or the grokclaude job tier (proven stale `"running"` status). |
+
+**omp has no filesystem live adapter, deliberately.** omp is first-class inside
+kb-term, where its beats exist, and the daemon registry plus its capture rows
+already cover it. An omp session that runs outside kb-term, or with `KB_BEAT=0`,
+therefore shows only through its captures, and `kb sessions status --local` does
+not list it. The trigger to build one (a bounded tail read of omp's session files,
+like the four siblings) is: such a session is missing from `kb sessions status` and
+the operator wants it there.
+
+omp's check verdicts: a failed bash call whose capture carries `harness_exit` is a
+Fail with basis `exit` (certain); a result with no such key falls back to the
+output grammar. The verdict is derived at read time and surfaced, never scored
+(architecture invariant #11).
 
 A harness with no push wiring still shows up in the **default,
 daemon-backed** `kb sessions status` once it has landed at least one
@@ -94,8 +108,9 @@ Now band. It appears only on `stalled` and `presumed_ended` rows, and on a
 never on a waiting, cold or finished row, and never on a capture-derived
 (Tier-0) row. It is **name only**: an MCP tool shows as `mcp`, and a name that
 fails the label grammar (`^[A-Za-z][A-Za-z0-9_.-]{0,31}$`) shows as `unknown`.
-Arguments and paths are never sent. Today it is Claude only; the other
-harnesses carry no field. In daemon mode the fact comes from the
+Arguments and paths are never sent. Claude and omp send it (omp from its
+`tool_call` event, through the same `kb-beat-pretool.sh`); the other harnesses
+carry no field. In daemon mode the fact comes from the
 `PreToolUse` beat; `--local` reads the transcript's last `tool_use` record
 (inside the 256 KiB tail window) instead.
 
@@ -127,7 +142,7 @@ chip. `cold` rows never resume.
 - Only agents earn "resumes on its own". A shell-only (or other-only) row stays
   in WAITING, captioned `1 background shell`, because a shell may never wake
   the session.
-- Claude only today. omp sends its end-of-turn event (`session_stop`) only
+- `detail.background` stays Claude only. omp sends its end-of-turn event (`session_stop`) only
   after its async jobs deliver (omp 18.13.3 source, read 2026-11-19; a pending
   or in-flight job delivery defers the event to the later, fully idle settle,
   and a job whose delivery was acknowledged or is being waited on does not
@@ -279,12 +294,13 @@ POST itself is fire-and-forget: a detached background subshell with
 | `KB_SESSIONS_DIR` | unset | **Required gate** for every beat (both scripts) — kb not configured for this project ⇒ silent no-op. Same variable the capture hooks already use. |
 | `KB_BEAT` | unset | `0`/`false`/`FALSE`/`no`/`NO` kills **every** beat (lifecycle AND heartbeat), both scripts. |
 | `KB_BEAT_HEARTBEAT` | unset | `0`/`false`/`FALSE`/`no`/`NO` disables **only** the `PostToolUse` mid-turn heartbeat (`kb-beat-throttle.sh`); lifecycle beats (`start`/`prompt`/`turn_end`/`end`/`blocked`, and the `unblocked` that resolves a block) keep firing. |
-| `KB_BEAT_TOOLS` | unset | `0`/`false`/`FALSE`/`no`/`NO` disables only the `PreToolUse` tool-start beat (`kb-beat-pretool.sh`). `KB_BEAT_HEARTBEAT=0` also silences it, since it is a mid-turn beat. |
+| `KB_BEAT_TOOLS` | unset | `0`/`false`/`FALSE`/`no`/`NO` disables only the tool-start beat (`kb-beat-pretool.sh`: Claude's `PreToolUse`, omp's `tool_call`). `KB_BEAT_HEARTBEAT=0` also silences it, since it is a mid-turn beat. |
 | `KB_BEAT_TOOLS_MIN_INTERVAL_SECS` | `180` | Min seconds between tool-start beats while the SAME tool name repeats; a change of name always sends. |
 | `KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS` | `180` | Min seconds between heartbeat beats for one session (`kb-beat-throttle.sh`; keyed on a per-session marker file's mtime, since there's no capture artifact to stat here). |
 | `KB_DAEMON_URL` | `http://127.0.0.1:4000` | Daemon base URL the beat POSTs to. |
 | `KB_BEAT_PATH` | `/api/sessions/beat` | The beat route path. Left overridable so a future repoint doesn't require touching the script. |
-| `KB_BEAT_CONTENT` | unset | `0` omits `last_line` (Claude's `Stop`-carried `last_assistant_message`, capped 240 chars) even when available. |
+| `KB_BEAT_CONTENT` | unset | `0` omits `last_line` (the `Stop`-carried `last_assistant_message`, capped 240 chars; for omp the text blocks only of `session_stop`'s final message, main agent only) even when available. |
+| `KB_BEAT_ASK` | unset | `0` turns off only omp's ask-form blocked beat; approvals and plan review keep raising theirs. |
 | `KB_BEAT_PATHS` | unset | `0` removes `detail.tool` / `detail.paths` / `detail.root` / `detail.project` from write-tool beats (see [File presence](#file-presence)). |
 | `KB_BEAT_BACKGROUND` | unset | `0` omits `detail.background` (Claude `Stop`'s `background_tasks`, counted by closed bucket; see [Resuming on their own](#resuming-on-their-own)) even when available. |
 | `KB_BEAT_LEASE_SECS` | `900` | `lease_secs` sent with every beat. |
@@ -370,7 +386,7 @@ gate and `KB_BEAT_HEARTBEAT=0` (it is a lifecycle beat), once per block.
 | Harness | How a block is raised and cleared |
 |---|---|
 | Claude Code | `Notification` (table above); cleared by the inferred `unblocked`, a prompt, or turn end. |
-| omp | Explicit `tool_approval_requested` / `tool_approval_resolved` events, unchanged. |
+| omp | Explicit events for three kinds of block: `tool_approval_requested` / `tool_approval_resolved`; the `ask` form (`detail.tool: "ask"`, cleared by that call's `tool_result`; `KB_BEAT_ASK=0` turns this one off); and plan review (`detail.tool: "plan_review"`, cleared by `plan_review_resolved`). They share one open-block set per session, and `unblocked` goes out when the last one closes; a subagent never touches it, and a session stop or shutdown drops it without a beat. No plan text or form input is ever read. |
 | opencode | Only if its README plugin snippet is applied. |
 | codex | `PermissionRequest` hook raises it; cleared by the inferred `unblocked` (the next `PostToolUse`), a prompt, or turn end. Needs the hook entries in `~/.codex/hooks.json` (README). |
 | Grok | A `permission_prompt` Notification raises it; cleared like Claude. Needs a hook file the operator adds (README); grok has no grant event. |

@@ -2204,3 +2204,81 @@ typing still has no real-device acceptance on Android Firefox and Chrome. The
 unverified-cwd Remember preference (`memory-<slug>` only) stays deferred. Recent from
 the agent needs a new attested host runner before it shows anything but the
 runner-too-old caption.
+
+## 2026-12 - OMPPAR (omp at Claude's level)
+
+Goal: an omp session in a kb-term pane gives the operator the signals and views a
+Claude Code session gives. Nine units, all merged before this docs pass.
+
+**What shipped.**
+
+- #537 OMP-HOOK-A: tool-start beat (name only, through `kb-beat-pretool.sh`), the
+  final-answer line (text blocks only) and the blocked tool name for approvals.
+- #538 OMP-CMD: the omp palette gains 12 built-in slash items and a `keys` group;
+  all new items are `unverified`.
+- #539 OMP-CONV: one capability table (`harnessCaps.ts`) replaces the scattered
+  `harness === "claude"` tests; the Conversation view auto-opens for claude and omp,
+  the `/bg` guard stays claude only.
+- #540 OMP-CAP-A: omp `ask` becomes `AskUserQuestion` in the capture, with
+  event-level `toolUseResult` answers (`customInput` appended last).
+- #542 OMP-HOOK-B1: the ask form raises a blocked beat, cleared by its explicit
+  `tool_result`; `KB_BEAT_ASK=0` is the kill switch; approvals and asks share one
+  open-block set.
+- #543 OMPCAPB: a failed omp bash result carries `harness_exit` (1..255) in the
+  capture.
+- #544 OMPCORE: `harness_exit` decides the check verdict (Fail, basis `exit`,
+  certain); omp fixtures in kb-core.
+- #549 OMP-HOOK-B2: plan review raises a blocked beat (`plan_review`), cleared by
+  `plan_review_resolved`; plan mode rides the status beat as `permission_mode`.
+- #550 OMP-LABEL: the Conversation view names the running agent (chip, blocked
+  footer, Copy-answer tooltip).
+
+**Cut or deferred.**
+
+- OMP-LIVE, a filesystem live adapter for omp, is deferred. Trigger: an omp session
+  run outside kb-term, or with `KB_BEAT=0`, is missing from `kb sessions status`
+  and the operator wants it there.
+- Answering omp's forms remotely (RPC), switching modes from kb, and mapping omp's
+  `find` globs were cut.
+- The stats lane is unchanged (see the measurement below).
+
+**Measured.** omp's `model_usage` service calls (title generation, judging and the
+like, outside the main loop) are about 0.9 % of total tokens, about 7 % of output
+tokens, and cost 0. Decision: leave the stats lane unchanged; counting them
+separately would add a lane for a rounding error.
+
+**Docs.** The "Claude only" sentences in `docs/kb-term.md`,
+`plugins/kb-memory/hooks/README.md` and `docs/live-sessions.md` were rewritten
+from the merged code; `detail.background` and the `/bg` guard stay claude only for
+reasons stated there. The shipped `/hub` palette description ("Open the session
+hub") does not match omp's own table, where `/hub` opens the live Agent Hub for
+subagents; the docs say what omp does, and the catalogue text is left for a code
+unit to correct. Nothing was promoted to `verified` provenance: `omp --help`
+(19.4.11) lists no slash command and no key binding. The `parentSession`
+"absolute or relative" sentence in `lineage.rs` stays because L6 was not run. An
+already-captured omp session changes only on re-capture: the translate program
+changed, so each re-translates once on its next capture, and until then its checks
+keep the output-grammar verdict.
+
+**NOT verified on a real omp session.** Everything above was built and tested
+against synthetic fixtures and omp 18.13.3 source plus name strings in the 19.4.9
+binary; no live omp session has confirmed any of the following. The pane may run
+19.4.x while the readable source is 18.13.3, and the omp on an interactive PATH may
+be older than the bun one.
+
+- L1: scroll-up auto-open for omp, the strip content, a reprint under the overlay.
+  If it fails, set omp's `convAutoOpen` to false.
+- L2 and L11: the `ask` event order, and the call and result key names in 19.4.x
+  (`questions` or `html`; `results` or `answers`; `customInput`).
+- L3 and L4: the plan mode and plan review events, including whether dismissing a
+  review fires `plan_review_resolved`.
+- L5: how plan propose, resolve and reject appear in the session file.
+- L6: whether `parentSession` in a subagent header is absolute or relative.
+- L7: every new palette item and key behaviour (the slash commands exist; Esc,
+  Esc Esc, Shift+Tab and Ctrl+C do what the source says).
+- L8: whether the choice bar's keys answer omp's ask form and approval prompt from a
+  phone. Deploy rule: if it fails, set `KB_BEAT_ASK=0`.
+- L9: the Now band showing `last: bash` and the answer line (no thinking text) on
+  the real daemon.
+- L10: whether a successful bash result carries `details.exitCode` (0) or no key,
+  and what a backgrounded job's result carries.
