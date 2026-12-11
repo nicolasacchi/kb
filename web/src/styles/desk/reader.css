@@ -205,4 +205,23 @@
     height: var(--ctl-h);
     padding: 0 var(--pad-2);
   }
+
+  /* ── The Topics index gets a gutter instead of floating over the artifact (POLISH-WEB) ───────────────────
+   * `.kb-toc-spy` (chrome.css) is absolutely positioned inside `.detail__main`, which the iframe fills at
+   * `width: 100%`, so the index always painted over the artifact's right edge. Reserve the room as padding on
+   * the same box: the frame ends where the index begins. The index keeps its own rules (right: 14px; 168px
+   * wide, or the 18px "Topics" rail once shrunk); this only makes the box around the frame smaller. A two-pane
+   * compare (`.detail__panes`) keeps the old overlay: its halves are too narrow to give a gutter away. Below
+   * 1101px the expanded index also keeps the overlay, because a docked 360px rail would leave the page too
+   * little width; the narrow rail still gets its gutter at every desktop width. */
+  :root:root .detail:not(:has(.detail__panes)) .detail__main:has(> .kb-toc-spy--shrunk) {
+    box-sizing: border-box;
+    padding-right: 38px;
+  }
+  @media (min-width: 1101px) {
+    :root:root .detail:not(:has(.detail__panes)) .detail__main:has(> .kb-toc-spy:not(.kb-toc-spy--shrunk)) {
+      box-sizing: border-box;
+      padding-right: 194px;
+    }
+  }
 }
