@@ -16,4 +16,259 @@
   :root:root {
     --desk-review-room: 1;
   }
+
+  /* DK-CODEREV-A - the Room header: ONE row (back, title, state, progress, tools, verdict). */
+  :root:root .kbc-review {
+    padding-top: var(--pad-3);
+  }
+  :root:root .kbc-review__head--desk {
+    margin-bottom: var(--pad-2);
+  }
+  :root:root .kbc-review__head--desk .kbc-review__head-row {
+    gap: var(--pad-2);
+  }
+  :root:root .kbc-review__head--desk .kbc-review__title {
+    flex: 1 1 14em;
+    min-width: 0;
+    font-size: var(--fs-title);
+    line-height: 1.3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kbc-review__head--desk .kbc-review__back {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    min-width: var(--ctl-h);
+    height: var(--ctl-h);
+    border-radius: var(--radius-sm);
+    color: var(--ink-mute);
+  }
+  :root:root .kbc-review__head--desk .kbc-review__back:hover {
+    background: var(--bg-card-hi);
+    color: var(--ink);
+  }
+  :root:root .kbc-review__head--desk .kbc-review__back:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  /* State: a dot plus the word the hook keeps. No pill, no border. */
+  :root:root .kbc-review__head--desk .kbc-review__state {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    font-size: var(--fs-sm);
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--ink-mute);
+  }
+  :root:root .kbc-review__statedot {
+    box-sizing: border-box;
+    width: var(--pad-2);
+    height: var(--pad-2);
+    border-radius: var(--radius-pill);
+    border: 2px solid var(--ink-mute);
+    background: transparent;
+  }
+  :root:root .kbc-review__state--open .kbc-review__statedot {
+    border-color: var(--accent);
+    background: var(--accent);
+  }
+  :root:root .kbc-review__head--desk .kbc-review__progress {
+    flex: none;
+    min-width: 72px;
+  }
+  /* The icon cluster: buttons only, no frame. */
+  :root:root .kbc-review__tools {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    flex: none;
+  }
+  :root:root .kbc-review__tool {
+    color: var(--ink-mute);
+  }
+  :root:root .kbc-review__tool[aria-pressed="true"] {
+    color: var(--accent);
+  }
+  :root:root .kbc-review__head--desk .kbc-review__refs {
+    display: flex;
+    margin-top: 0;
+  }
+
+  /* The verdict is the ONE accent control: a framed group at the right end of the title row. */
+  :root:root .kbc-review__head--desk .kbc-verdict {
+    flex: none;
+    margin: 0;
+    padding: 0;
+    border-top: 0;
+    gap: var(--pad-1);
+  }
+  :root:root .kbc-review__head--desk .kbc-verdict__seg {
+    border-color: var(--accent-bor);
+    background: var(--accent-bg);
+  }
+  :root:root .kbc-review__head--desk .kbc-verdict__btn {
+    color: var(--accent-soft);
+  }
+  :root:root .kbc-review__head--desk .kbc-verdict__btn:hover:not(:disabled) {
+    color: var(--ink);
+  }
+  :root:root .kbc-review__head--desk .kbc-verdict__btn.is-active,
+  :root:root .kbc-review__head--desk .kbc-verdict__btn[aria-pressed="true"] {
+    background: var(--accent);
+    color: var(--bg);
+  }
+  :root:root .kbc-review__head--desk .kbc-verdict__note-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--ctl-h);
+    height: var(--ctl-h);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink-mute);
+  }
+  :root:root .kbc-review__head--desk .kbc-verdict__note-toggle:hover {
+    background: var(--bg-card-hi);
+    color: var(--ink);
+  }
+  /* The refused-write caption wraps under the group instead of widening the title row. */
+  :root:root .kbc-review__head--desk .kbc-verdict__loopback {
+    flex-basis: 100%;
+    margin: 0;
+    max-width: 28em;
+  }
+  :root:root .kbc-review__head--desk .kbc-verdict__popover {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: var(--z-popover);
+    flex: none;
+    min-width: 20em;
+    margin-top: var(--pad-1);
+    padding: var(--pad-2);
+    background: var(--bg-panel);
+    border: 1px solid var(--rule-hi);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
+  }
+  /* The agent verdict card keeps its own row; the verdict bar no longer sits beside it. */
+  :root:root .kbc-verdicts--desk {
+    grid-template-columns: minmax(0, 1fr);
+    margin: var(--pad-2) 0;
+  }
+
+  /* Tabs left, patchset chips right, on ONE row. */
+  :root:root .kbc-review__subhead {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--pad-3);
+    margin: 0 0 var(--pad-2);
+    border-bottom: 1px solid var(--rule);
+  }
+  :root:root .kbc-review__subhead .kbc-review__view-tabs {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin: 0;
+    border-bottom: 0;
+    overflow-x: auto;
+  }
+  :root:root .kbc-review__subhead .kbc-review__ps-strip {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    margin: 0 0 var(--pad-1) auto;
+    gap: var(--pad-1);
+  }
+  :root:root .kbc-review__ps-strip--desk .kbc-review__ps-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    padding: 2px var(--pad-2);
+  }
+  :root:root .kbc-review__ps-strip--desk .kbc-review__ps-kind {
+    display: inline-flex;
+    align-items: center;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+  }
+  :root:root .kbc-review__ps-strip--desk .kbc-review__compare-toggle {
+    margin: 0;
+    border: 0;
+    padding: 0 var(--pad-1);
+  }
+  :root:root .kbc-review__ps-strip--desk .kbc-review__compare-toggle[aria-pressed="true"] {
+    color: var(--accent);
+  }
+
+  /* The hero title repeats the header's: visually hidden, the heading stays in the tree. */
+  :root:root .kbc-room-hero__title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  /* Landing: tabs and Start review share one row. */
+  :root:root .kbc-reviewtabs__end {
+    display: inline-flex;
+    align-items: center;
+    margin-left: auto;
+    padding-bottom: var(--pad-1);
+  }
+  :root:root .kbc-reviews__start {
+    padding: var(--pad-1) var(--pad-3);
+  }
+
+  /* Inbox rows: a StateMark instead of a dot, a chevron instead of the "Open room" pill. */
+  :root:root .kbc-inbox__row:not(.kbc-inbox__row--phone) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  :root:root .kbc-inbox__row:not(.kbc-inbox__row--phone) .kbc-inbox__dot {
+    display: inline-flex;
+    width: auto;
+    height: auto;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  :root:root .kbc-inbox__dot--red .kb-statemark {
+    color: var(--red);
+  }
+  :root:root .kbc-inbox__dot--warn .kb-statemark {
+    color: var(--warn);
+  }
+  :root:root .kbc-inbox__dot--green .kb-statemark {
+    color: var(--green);
+  }
+  :root:root .kbc-inbox__dot--hollow .kb-statemark {
+    color: var(--ink-mute);
+  }
+  :root:root .kbc-inbox__go {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-mute);
+    opacity: 0;
+  }
+  :root:root .kbc-inbox__row:hover .kbc-inbox__go,
+  :root:root .kbc-inbox__row:focus-visible .kbc-inbox__go,
+  :root:root .kbc-inbox__row.is-cursor .kbc-inbox__go {
+    opacity: 1;
+    color: var(--accent-soft);
+  }
+  :root:root .kbc-inbox__row:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
 }

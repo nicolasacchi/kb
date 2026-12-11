@@ -8,7 +8,7 @@ import CockpitTabs, { type CockpitView } from "../components/reviews/CockpitTabs
 import DocPanel from "../components/reviews/DocPanel";
 import FilesPanel, { type FileSort } from "../components/reviews/FilesPanel";
 import InterdiffPanel from "../components/reviews/InterdiffPanel";
-import PatchsetStrip from "../components/reviews/PatchsetStrip";
+import PatchsetStrip, { PatchsetNotes, type PatchsetStripProps } from "../components/reviews/PatchsetStrip";
 // ── PRR-U56 (§2 S4 Timeline tab + §2 S5 publish preview) ──
 import PublishPreview from "../components/reviews/PublishPreview";
 import ReadingOrderPanel from "../components/reviews/ReadingOrderPanel";
@@ -753,6 +753,48 @@ export default function ReviewDetail() {
     </button>
   );
 
+  const patchsetProps: PatchsetStripProps = {
+    patchsets,
+    compareMode,
+    fromPs,
+    toPs,
+    activePsNum,
+    interdiffFrom,
+    interdiffTo,
+    sinceLabel:
+      sinceApplies(verdictPs, latestPs) && sinceVerdictQ.data ? sinceLabel(sinceVerdictQ.data) : null,
+    onSelectPs: (n) => {
+      setPsSel(n);
+      setExpanded(null);
+    },
+    onComparePick,
+    onToggleCompare: () => {
+      setCompareMode((v) => {
+        if (v) {
+          setFromPs(null);
+          setToPs(null);
+        }
+        return !v;
+      });
+      setExpanded(null);
+    },
+  };
+  const cockpitTabs = (
+    <CockpitTabs
+      compareMode={compareMode}
+      reportAvailable={reportAvailable}
+      mapAvailable={mapAvailable}
+      orderAvailable={orderAvailable}
+      timelineAvailable={timelineAvailable}
+      docAvailable={docAvailable}
+      cockpitView={cockpitView}
+      onSelect={(view) => {
+        setCockpitView(view);
+        if (view === "order") setTourIdx(0);
+      }}
+    />
+  );
+
   return (
     <div
       className={
@@ -773,65 +815,29 @@ export default function ReviewDetail() {
         report={hasReviewReport(reportQ.data) ? reportQ.data : undefined}
       />
       {!isMobile && sheetToggle}
-      <PatchsetStrip
-        patchsets={patchsets}
-        compareMode={compareMode}
-        fromPs={fromPs}
-        toPs={toPs}
-        activePsNum={activePsNum}
-        interdiffFrom={interdiffFrom}
-        interdiffTo={interdiffTo}
-        sinceLabel={
-          sinceApplies(verdictPs, latestPs) && sinceVerdictQ.data ? sinceLabel(sinceVerdictQ.data) : null
-        }
-        onSelectPs={(n) => {
-          setPsSel(n);
-          setExpanded(null);
-        }}
-        onComparePick={onComparePick}
-        onToggleCompare={() => {
-          setCompareMode((v) => {
-            if (v) {
-              setFromPs(null);
-              setToPs(null);
-            }
-            return !v;
-          });
-          setExpanded(null);
-        }}
-      />
+      {isMobile && <PatchsetStrip {...patchsetProps} />}
       {isMobile ? (
         // PH2CREVROOM - the tabs and the findings toggle share ONE row on a phone.
         <div className="kbc-review__tabrow" data-kbc-review-tabrow>
-          <CockpitTabs
-            compareMode={compareMode}
-            reportAvailable={reportAvailable}
-            mapAvailable={mapAvailable}
-            orderAvailable={orderAvailable}
-            timelineAvailable={timelineAvailable}
-            docAvailable={docAvailable}
-            cockpitView={cockpitView}
-            onSelect={(view) => {
-              setCockpitView(view);
-              if (view === "order") setTourIdx(0);
-            }}
-          />
+          {cockpitTabs}
           {sheetToggle}
         </div>
       ) : (
-        <CockpitTabs
-          compareMode={compareMode}
-          reportAvailable={reportAvailable}
-          mapAvailable={mapAvailable}
-          orderAvailable={orderAvailable}
-          timelineAvailable={timelineAvailable}
-          docAvailable={docAvailable}
-          cockpitView={cockpitView}
-          onSelect={(view) => {
-            setCockpitView(view);
-            if (view === "order") setTourIdx(0);
-          }}
-        />
+        // DK-CODEREV-A - desktop: the tabs (left) and the patchset chips (right) share ONE row.
+        <>
+          <div className="kbc-review__subhead" data-kbc-review-subhead>
+            {cockpitTabs}
+            <PatchsetStrip {...patchsetProps} />
+          </div>
+          <PatchsetNotes
+            compareMode={compareMode}
+            fromPs={fromPs}
+            toPs={toPs}
+            interdiffFrom={interdiffFrom}
+            interdiffTo={interdiffTo}
+            sinceLabel={patchsetProps.sinceLabel}
+          />
+        </>
       )}
       {isMobile ? (
         // ── ≤860px: the EXISTING single-sheet behaviour, untouched — the

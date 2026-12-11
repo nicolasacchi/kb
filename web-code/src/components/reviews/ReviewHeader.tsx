@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
+import { IconBtn, iconBtnClass } from "@kb/ui/IconBtn";
+import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import { ApiError } from "../../api/client";
 import type { ReviewDetail, ReviewDetailPr, ReviewFileRow, ReviewPatchset, ReviewReport } from "../../api/types";
@@ -277,16 +279,50 @@ export default function ReviewHeader({ repo, id, review, activePs, files, report
     );
   }
 
+  // DK-CODEREV-A - the desktop header: one row of title, state, progress, icon buttons and the verdict;
+  // the secondary verbs (Close/Reopen, Delete) sit in ONE More menu. Every `data-kbc-review-*` hook stays
+  // on the element that carried it.
+  const deskRows = moreRows(review, isWorkingThis, {
+    snapshot: snapshot.isPending,
+    patch: patch.isPending,
+    del: del.isPending,
+  }).filter((r) => r.key === "toggle-state" || r.key === "delete");
+  const deskHandlers: Record<string, () => void> = {
+    "toggle-state": () => void onToggleState(),
+    delete: () => void onDelete(),
+  };
+  const deskIcons: Record<string, ReactNode> = {
+    "toggle-state": review.state === "open" ? <Icon.Archive /> : <Icon.Undo />,
+    delete: <Icon.Trash />,
+  };
+  const moreItems: MenuItem[] = deskRows.map((r) => ({
+    id: r.key,
+    label: r.label,
+    icon: deskIcons[r.key],
+    tone: r.danger ? ("danger" as const) : undefined,
+    disabled: r.disabled,
+    attrs: { [r.hook]: "" },
+    onSelect: deskHandlers[r.key],
+  }));
+  const verdict = <VerdictBar repo={repo} reviewId={id} review={review} />;
+
   return (
-    <header className="kbc-review__head">
+    <header className="kbc-review__head kbc-review__head--desk">
       <div className="kbc-review__head-row">
-        <Link to={reviewsUrl(repo)} className="kbc-review__back" data-kbc-review-back>
-          ← Reviews
+        <Link
+          to={reviewsUrl(repo)}
+          className="kbc-review__back"
+          data-kbc-review-back
+          aria-label="Reviews"
+          title="Reviews"
+        >
+          <Icon.ArrowLeft />
         </Link>
         <h1 className="kbc-review__title" data-kbc-review-title>
           {title}
         </h1>
         <span className={`kbc-review__state kbc-review__state--${review.state}`} data-kbc-review-state>
+          <span className="kbc-review__statedot" aria-hidden="true" />
           {review.state}
         </span>
         <div
@@ -299,10 +335,60 @@ export default function ReviewHeader({ repo, id, review, activePs, files, report
             {viewedCount}/{filesCount}
           </span>
         </div>
+        <div className="kbc-review__tools" role="group" aria-label="review actions">
+          <IconBtn
+            className="kbc-review__tool"
+            label={isWorkingThis ? "Working this review" : "Work this review"}
+            titleText="Sets this as the browser's current review — carried onto reader files you open next"
+            icon={<Icon.Target />}
+            word={isWorkingThis ? "Working this review ✓" : "Work this review"}
+            onClick={onWorkThis}
+            disabled={isWorkingThis}
+            aria-pressed={isWorkingThis}
+            attrs={{ "data-kbc-review-work-this": "" }}
+          />
+          <Link
+            to={reviewDiffHref(repo, id)}
+            className={iconBtnClass({ look: true, className: "kbc-review__tool" })}
+            aria-label="Open full page"
+            title="Open full page"
+            data-kbc-rdiff-open
+          >
+            <Icon.OpenInReader />
+          </Link>
+          <Link
+            to={`${reviewDiffHref(repo, id)}?tour=1`}
+            className={iconBtnClass({ look: true, className: "kbc-review__tool" })}
+            aria-label="Guided tour"
+            title="Guided tour — walk reading-order files interleaved with severity-ordered findings and your own open threads"
+            data-kbc-review-tour-start
+          >
+            <Icon.Route />
+          </Link>
+          <IconBtn
+            className={iconBtnClass({ look: true, className: "kbc-review__tool" })}
+            label={snapshot.isPending ? "Capturing…" : "Snapshot now"}
+            icon={<Icon.Camera />}
+            onClick={() => void onSnapshot()}
+            disabled={snapshot.isPending || review.state !== "open"}
+            attrs={{ "data-kbc-review-snapshot": "" }}
+          />
+          <Menu
+            align="end"
+            trigger={{
+              className: iconBtnClass({ look: true, className: "kbc-review__tool" }),
+              label: "More review actions",
+              icon: <Icon.More />,
+              attrs: { "data-kbc-review-more": "" },
+            }}
+            items={moreItems}
+          />
+        </div>
+        {verdict}
       </div>
       <div className="kbc-review__refs">
         <code>{review.head_ref}</code>
-        <span aria-hidden="true">→</span>
+        <Icon.Chevron aria-hidden="true" />
         <BaseChip reviewId={id} base={review.base} />
         {activePs && (
           <span className="kbc-reviews__row-time">
@@ -320,68 +406,10 @@ export default function ReviewHeader({ repo, id, review, activePs, files, report
       )}
       <PrChip repo={repo} reviewId={id} review={reviewPr} />
       <StalenessBanner review={review} latestPs={latestPs} />
-      <div className="kbc-review__actions">
-        <button
-          type="button"
-          className={"kbc-review__action" + (isWorkingThis ? " is-active" : "")}
-          onClick={onWorkThis}
-          disabled={isWorkingThis}
-          aria-pressed={isWorkingThis}
-          title="Sets this as the browser's current review — carried onto reader files you open next"
-          data-kbc-review-work-this
-        >
-          {isWorkingThis ? "Working this review ✓" : "Work this review"}
-        </button>
-        <Link
-          to={reviewDiffHref(repo, id)}
-          className="kbc-review__action"
-          data-kbc-rdiff-open
-        >
-          Open full page
-        </Link>
-        <Link
-          to={`${reviewDiffHref(repo, id)}?tour=1`}
-          className="kbc-review__action"
-          title="Guided tour — walk reading-order files interleaved with severity-ordered findings and your own open threads"
-          data-kbc-review-tour-start
-        >
-          Guided tour
-        </Link>
-        <button
-          type="button"
-          className="kbc-review__action"
-          onClick={() => void onSnapshot()}
-          disabled={snapshot.isPending || review.state !== "open"}
-          data-kbc-review-snapshot
-        >
-          {snapshot.isPending ? "Capturing…" : "Snapshot now"}
-        </button>
-        <button
-          type="button"
-          className="kbc-review__action"
-          onClick={() => void onToggleState()}
-          disabled={patch.isPending}
-          data-kbc-review-toggle-state
-        >
-          {review.state === "open" ? "Close" : "Reopen"}
-        </button>
-        <button
-          type="button"
-          className="kbc-review__action kbc-review__action--danger"
-          onClick={() => void onDelete()}
-          disabled={del.isPending}
-          data-kbc-review-delete
-        >
-          Delete
-        </button>
-      </div>
-      {report ? (
-        <div className="kbc-verdicts" data-kbc-verdict-dialectic>
+      {report && (
+        <div className="kbc-verdicts kbc-verdicts--desk" data-kbc-verdict-dialectic>
           <AgentVerdictCard report={report} repo={repo} reviewId={id} />
-          <VerdictBar repo={repo} reviewId={id} review={review} />
         </div>
-      ) : (
-        <VerdictBar repo={repo} reviewId={id} review={review} />
       )}
       {report && <DialecticLedger repo={repo} reviewId={id} review={review} report={report} />}
     </header>

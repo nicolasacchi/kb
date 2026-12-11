@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Link, useLocation, useParams } from "react-router";
 import { branchesUrl, compareUrl, prsUrl, reviewsUrl } from "../../lib/codeUrl";
 import { navItemMatches } from "../../lib/navItems";
@@ -17,7 +18,9 @@ const TABS: { key: string; label: string; url: (repo: string) => string }[] = [
   { key: "compare", label: "Compare", url: (repo) => compareUrl(repo, { from: "", to: "" }) },
 ];
 
-export default function ReviewTabs() {
+/// `end` (DK-CODEREV-A) is an optional trailing slot on the SAME row (the Reviews landing puts its primary
+/// action there); a page that passes nothing renders exactly the markup it always did.
+export default function ReviewTabs({ end }: { end?: ReactNode } = {}) {
   const { repo = "" } = useParams<{ repo: string }>();
   const { pathname } = useLocation();
   if (!repo) return null;
@@ -37,6 +40,7 @@ export default function ReviewTabs() {
           </Link>
         );
       })}
+      {end !== undefined && end !== null && <span className="kbc-reviewtabs__end">{end}</span>}
     </nav>
   );
 }
