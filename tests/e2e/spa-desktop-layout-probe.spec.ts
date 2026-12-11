@@ -109,7 +109,8 @@ const TERM_PAGE: Record<string, Region> = {
   "shell bar": { sel: ".kb-termshell__bar" },
   "shell head": { sel: ".kb-termshell__head" },
   "shell tabs": { sel: ".kb-termshell__tabs" },
-  "panel title bar": { sel: ".kb-term__status" },
+  // DK-TERM-A: the title bar (the old `panel title bar` row measured a 1x1 status line and is gone from the caps).
+  "title bar": { sel: '[data-testid="kb-term-bar"]' },
   "xterm view": { sel: "[data-kb-term]", must: true },
   "conv toolbar": { sel: '[data-testid="convview-bar"]' },
 };
@@ -385,8 +386,9 @@ test("terminal page", async ({ page }) => {
     },
     regions: { ...SPINE, ...TERM_PAGE },
     doc: true,
-    known: "the shell bar toggle sits past the 1280 edge (a later DESKUI unit fixes it)",
-    controlsRoot: ".kb-termshell__bar",
+    // The shell bar is gone on desktop (the rail toggle lives in the title bar). The title bar is the chrome root:
+    // the shell's own rail column is still laid out past the 1280 edge by the Spine's width (DK-SHELL's to fix).
+    controlsRoot: '[data-testid="kb-term-bar"]',
   });
 });
 
@@ -400,6 +402,33 @@ const MUST: [string, string[]][] = [
   ["notes", ["spine", "page"]],
   ["terminal-page", ["spine", "xterm view"]],
 ];
+
+test.describe("DK-TERM-A terminal page", () => {
+  test("the shell bar and its head are gone at both sizes, and the title bar exists", () => {
+    const rows = run();
+    for (const size of SIZES) {
+      expect(boxOf(rows, "terminal-page", size, "shell bar"), `shell bar ${sizeLabel(size)}`).toBeNull();
+      expect(boxOf(rows, "terminal-page", size, "shell head"), `shell head ${sizeLabel(size)}`).toBeNull();
+      expect(boxOf(rows, "terminal-page", size, "title bar"), `title bar ${sizeLabel(size)}`).not.toBeNull();
+    }
+  });
+
+  // The xterm view only grows (its cap row is gone: caps are maxima): never shorter, never lower on the page than
+  // the baseline (1280x720: top 127.6, 575.4 high; 1920x1080: top 127.6, 935.4 high).
+  test("the chrome above the xterm view is no taller than the baseline and the view is no shorter", () => {
+    const rows = run();
+    const want: [number, number, number][] = [
+      [0, 127.6, 575.4],
+      [1, 127.6, 935.4],
+    ];
+    for (const [i, top, h] of want) {
+      const b = boxOf(rows, "terminal-page", SIZES[i], "xterm view");
+      expect(b, `xterm view ${sizeLabel(SIZES[i])}`).not.toBeNull();
+      expect(b!.y, `xterm view top ${sizeLabel(SIZES[i])}`).toBeLessThanOrEqual(top);
+      expect(b!.h, `xterm view height ${sizeLabel(SIZES[i])}`).toBeGreaterThanOrEqual(h);
+    }
+  });
+});
 
 test.describe("presence rows", () => {
   for (const [surface, regions] of MUST) {

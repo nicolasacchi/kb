@@ -7817,56 +7817,12 @@
     {
       "surface": "terminal-page",
       "size": "1280x720",
-      "region": "shell bar",
-      "box": {
-        "x": 29,
-        "y": 52,
-        "w": 1283.2,
-        "h": 25
-      }
-    },
-    {
-      "surface": "terminal-page",
-      "size": "1280x720",
-      "region": "shell head",
-      "box": {
-        "x": 29,
-        "y": 52.5,
-        "w": 1188.6,
-        "h": 24
-      }
-    },
-    {
-      "surface": "terminal-page",
-      "size": "1280x720",
       "region": "shell tabs",
       "box": {
         "x": 973.2,
         "y": 86,
         "w": 338,
         "h": 41
-      }
-    },
-    {
-      "surface": "terminal-page",
-      "size": "1280x720",
-      "region": "panel title bar",
-      "box": {
-        "x": 38,
-        "y": 94,
-        "w": 1,
-        "h": 1
-      }
-    },
-    {
-      "surface": "terminal-page",
-      "size": "1280x720",
-      "region": "xterm view",
-      "box": {
-        "x": 38,
-        "y": 127.6,
-        "w": 909.2,
-        "h": 575.4
       }
     },
     {
@@ -8060,56 +8016,12 @@
     {
       "surface": "terminal-page",
       "size": "1920x1080",
-      "region": "shell bar",
-      "box": {
-        "x": 276,
-        "y": 52,
-        "w": 1628,
-        "h": 25
-      }
-    },
-    {
-      "surface": "terminal-page",
-      "size": "1920x1080",
-      "region": "shell head",
-      "box": {
-        "x": 276,
-        "y": 52.5,
-        "w": 1533.3,
-        "h": 24
-      }
-    },
-    {
-      "surface": "terminal-page",
-      "size": "1920x1080",
       "region": "shell tabs",
       "box": {
         "x": 1565,
         "y": 86,
         "w": 338,
         "h": 41
-      }
-    },
-    {
-      "surface": "terminal-page",
-      "size": "1920x1080",
-      "region": "panel title bar",
-      "box": {
-        "x": 285,
-        "y": 94,
-        "w": 1,
-        "h": 1
-      }
-    },
-    {
-      "surface": "terminal-page",
-      "size": "1920x1080",
-      "region": "xterm view",
-      "box": {
-        "x": 285,
-        "y": 127.6,
-        "w": 1254,
-        "h": 935.4
       }
     },
     {

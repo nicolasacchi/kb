@@ -2,6 +2,7 @@ import { test, expect, type APIRequestContext, type Page } from "@playwright/tes
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { touchDrag } from "./fixtures/touch-drag";
+import { pressTermMoreRow } from "./fixtures/term-more";
 
 // CVVIEW - the Conversation view over the terminal. The daemon's `/view` read is mocked with
 // SYNTHETIC turns; the xterm, its real onScroll sequencing, the panel wiring, the geometry and the
@@ -438,15 +439,14 @@ test.describe("CVVIEW desktop 1280x720", () => {
 
   test("Raw terminal turns auto-open off, the manual entry still works, Raw scrollback closes it", async ({ page }) => {
     await openTerm(page);
-    await page.locator('[data-testid="kb-term-more"] > summary').click();
-    await page.locator('[data-testid="kb-term-raw"]').check();
+    await pressTermMoreRow(page, "kb-term-raw");
     await wheelOverTerm(page, -30);
     await page.waitForTimeout(300);
     await wheelOverTerm(page, -300, 4);
     await page.waitForTimeout(400);
     await expect(page.locator(VIEW)).toHaveCount(0);
 
-    await page.locator('[data-testid="kb-term-conversation"]').click();
+    await pressTermMoreRow(page, "kb-term-conversation");
     await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
     await page.locator('[data-testid="convview-raw-scrollback"]').click();
     await expect(page.locator(VIEW)).toHaveCount(0);

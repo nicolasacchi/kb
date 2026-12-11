@@ -181,15 +181,14 @@ export default function TermPageRoute(): ReactElement {
   // keeps the verified id.
   const b = resolveBinding(row);
   const sessionId = b.presumed ? undefined : b.sid;
-  const controls = (
-    <TerminalControls
-      target={{ termId, harness, cwd: row?.cwd, stale: row?.stale === true }}
-      onEnded={retry}
-    />
-  );
-  const requestEnd = endCtl.available
-    ? (): void => void endCtl.end({ termId, harness, cwd: row?.cwd, stale: row?.stale === true })
-    : undefined;
+  // DK-TERM-A: the desktop End is a row of the panel's More menu (the phone's is the More sheet's last row):
+  // both ask this host through `onRequestEnd`, which keeps the one confirm and the one kill (#30).
+  const endTarget = { termId, harness, cwd: row?.cwd, stale: row?.stale === true, ended: row?.pane_dead === true };
+  // A landscape phone (wide, but the panel is the phone one) keeps the shell bar's End exactly as before: its
+  // DOM is not part of this unit. A desktop panel has no shell bar and no TerminalControls at all.
+  const landscapePhoneControls =
+    phonePanel && !narrow ? <TerminalControls target={{ termId, harness, cwd: row?.cwd, stale: row?.stale === true }} onEnded={retry} /> : undefined;
+  const requestEnd = endCtl.available ? (): void => void endCtl.end(endTarget) : undefined;
   const close = (): void => {
     // HUBPHONE: on a phone, an entry reached from the hub pops straight back to it (depth counts the
     // switches too); anything else leaves as before: its session page, else the hub (replace).
@@ -203,7 +202,7 @@ export default function TermPageRoute(): ReactElement {
 
   return (
     <HubFrame termId={termId}>
-      <TermShell key={termId} termId={termId} harness={harness} sid={b.sid} presumed={b.presumed} cwd={b.cwd} header={narrow ? undefined : controls}>
+      <TermShell key={termId} termId={termId} harness={harness} sid={b.sid} presumed={b.presumed} cwd={b.cwd} toolbarInHeader={!narrow} header={landscapePhoneControls}>
         <Suspense fallback={<StateCard kind="loading" title="Loading terminal" reason={harness} />}>
           <TermRestartHost row={row} termId={termId} harness={harness}>
             <TerminalPanel
@@ -216,12 +215,14 @@ export default function TermPageRoute(): ReactElement {
                 <>
                   {b.presumed ? <BindingChip /> : null}
                   {phonePanel ? null : <CommandsButton termId={termId} harness={harness} />}
-                  <TermSwitcher currentId={termId} />
+                  <TermSwitcher currentId={termId} iconOnly />
                 </>
               }
               switcher={<TermSwitcher currentId={termId} iconOnly sheet />}
               binding={b.presumed ? <BindingChip /> : undefined}
               onRequestEnd={requestEnd}
+              endRemove={endTarget.stale || endTarget.ended}
+              endPending={endCtl.pending}
             />
           </TermRestartHost>
         </Suspense>

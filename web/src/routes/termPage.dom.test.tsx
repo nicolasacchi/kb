@@ -33,9 +33,11 @@ vi.mock("../terminal/TerminalPanel.lazy", async () => {
     switcher?: React.ReactNode;
     binding?: React.ReactNode;
     onRequestEnd?: () => void;
+    endRemove?: boolean;
+    endPending?: boolean;
     initialInput?: string;
   }) => (
-    <div data-testid="mock-panel" data-initial={p.initialInput ?? "<none>"} data-term={p.termId} data-sid={p.sid} data-harness={p.harness}>
+    <div data-testid="mock-panel" data-initial={p.initialInput ?? "<none>"} data-term={p.termId} data-sid={p.sid} data-harness={p.harness} data-end-remove={String(p.endRemove === true)} data-end-pending={String(p.endPending === true)}>
       <div data-testid="mock-panel-switcher">{p.switcher}</div>
       <div data-testid="mock-panel-binding">{p.binding}</div>
       <button type="button" data-testid="mock-panel-request-end" disabled={p.onRequestEnd === undefined} onClick={() => p.onRequestEnd?.()}>
@@ -199,13 +201,77 @@ describe("/terminals/:id", () => {
     expect(document.title).toBe("(2) kb");
   });
 
-  it("desktop: exactly one End, in the shell header; the panel gets no End control of its own", async () => {
+  const killCalls = (): number =>
+    (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter((c) => /\/api\/terms\/t1\/kill$/.test(String(c[0]))).length;
+
+  // DK-TERM-A: viewport predicate, evaluated the way the real hooks read matchMedia and the window height.
+  function viewport(width: number, height: number, coarse: boolean): void {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+    const clause = (c: string): boolean => {
+      const m = /\((max-width|max-height|pointer):\s*([^)]+)\)/.exec(c.trim());
+      if (!m) return false;
+      if (m[1] === "max-width") return width <= parseInt(m[2]!, 10);
+      if (m[1] === "max-height") return height <= parseInt(m[2]!, 10);
+      return coarse === (m[2]!.trim() === "coarse");
+    };
+    vi.stubGlobal(
+      "matchMedia",
+      (q: string) =>
+        ({
+          matches: q.split(",").some((alt) => alt.split(" and ").every(clause)),
+          media: q,
+          addEventListener() {},
+          removeEventListener() {},
+          addListener() {},
+          removeListener() {},
+        }) as unknown as MediaQueryList,
+    );
+  }
+
+  it("DK-TERM-A 861 px, fine pointer: no shell bar and no shell toggle (the panel's title bar owns it), End is the panel's request", async () => {
+    viewport(861, 720, false);
     mountAt("/terminals/t1");
     await screen.findByTestId("mock-panel");
-    const ends = screen.getAllByTestId("kb-term-end");
-    expect(ends).toHaveLength(1);
-    expect(ends[0].closest(".kb-termshell__head")).toBeTruthy();
-    expect(screen.getByTestId("mock-panel").querySelector('[data-testid="kb-term-end"]')).toBeNull();
+    const shell = screen.getByTestId("term-shell");
+    expect(shell.getAttribute("data-toolbar")).toBe("header");
+    expect(shell.querySelector(".kb-termshell__bar")).toBeNull();
+    expect(screen.queryByTestId("term-rail-toggle")).toBeNull();
+    // No End button on the page: the panel's More menu draws it from `onRequestEnd`.
+    expect(screen.queryAllByTestId("kb-term-end")).toHaveLength(0);
+    expect((screen.getByTestId("mock-panel-request-end") as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByTestId("mock-panel").getAttribute("data-end-remove")).toBe("false");
+    // The Terminals switcher in the title bar is the icon-only popover.
+    const sw = within(screen.getByTestId("mock-panel-actions")).getByTestId("mock-switcher");
+    expect(sw.getAttribute("data-icon-only")).toBe("true");
+    expect(sw.getAttribute("data-sheet")).toBe("false");
+    // The panel's End row asks the host: ONE confirm, ONE kill (the existing useEndTerm path, no second one).
+    fireEvent.click(screen.getByTestId("mock-panel-request-end"));
+    await waitFor(() => expect(killCalls()).toBe(1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(killCalls()).toBe(1);
+  });
+
+  it("DK-TERM-A 915x412 coarse (a landscape phone): the phone panel keeps today's shell bar, with no toggle anywhere", async () => {
+    viewport(915, 412, true);
+    mountAt("/terminals/t1");
+    await screen.findByTestId("mock-panel");
+    const shell = screen.getByTestId("term-shell");
+    expect(shell.getAttribute("data-kb-term-layout")).toBe("phone");
+    expect(shell.getAttribute("data-toolbar")).toBeNull();
+    expect(shell.querySelector(".kb-termshell__bar")).not.toBeNull();
+    expect(screen.queryByTestId("term-rail-toggle")).toBeNull();
+  });
+
+  it("DK-TERM-A 860 px (the phone breakpoint is inclusive): today's shell bar, the phone layout, no toggle", async () => {
+    viewport(860, 720, false);
+    mountAt("/terminals/t1");
+    await screen.findByTestId("mock-panel");
+    const shell = screen.getByTestId("term-shell");
+    expect(shell.getAttribute("data-kb-term-layout")).toBe("phone");
+    expect(shell.getAttribute("data-toolbar")).toBeNull();
+    expect(shell.querySelector(".kb-termshell__bar")).not.toBeNull();
+    expect(screen.queryByTestId("term-rail-toggle")).toBeNull();
+    expect(screen.queryAllByTestId("kb-term-end")).toHaveLength(0);
   });
 
   // PHUI-TERM: the phone panel has no host row any more. It gets an icon-only switcher that opens a sheet and an

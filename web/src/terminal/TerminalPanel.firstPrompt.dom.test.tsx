@@ -244,7 +244,7 @@ const readThemeMock = vi.fn();
 vi.mock("./theme", () => ({ readTheme: (...a: unknown[]) => readThemeMock(...a) }));
 
 const confirmMock = vi.fn(async () => true);
-vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock }));
+vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock, useConfirmOptional: () => confirmMock }));
 vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn() } }));
 
 import { TerminalPanel } from "./TerminalPanel";
