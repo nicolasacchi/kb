@@ -9,10 +9,337 @@
    Never edit a shared rule from here: override it, in this file, inside the
    phone media query below.
 
+   PH2-TOOLS-B: the Comments and Versions panels inside the reader sheet. The
+   markup these rules style only exists on a phone (the TSX branches sit under
+   `useIsMobile()`), so the head, the per-comment strip, the composer and the
+   versions head are scoped to their `--phone` / `cp__pc` hooks and cannot
+   reach the desktop tree. Every icon cell carries `data-cp-act` (the hook the
+   probe and these rules share).
+
    The one custom property is inert (nothing reads it). It exists so the
    minifier keeps the block and the probe can find this sheet. */
 @media (max-width: 860px) {
   :root:root {
     --phone2-reader-comments: 1;
+  }
+
+  /* ── More sheets drawn over the open reader sheet ───────────────────────
+     The reader sheet is a transformed `position: fixed` box at --z-drawer, so a
+     sheet nested in it would anchor to it. The panel portals its More sheets
+     into <body>; this wrapper is their one stacking context, above the reader
+     sheet and its scrim, below native <dialog> confirms (top layer). */
+  :root:root .cp__portal {
+    position: relative;
+    z-index: var(--z-modal);
+  }
+
+  /* ── icon cells: every IconBtn in the two panels ────────────────────── */
+  :root:root .comments-panel [data-cp-act],
+  :root:root .versions-panel [data-cp-act],
+  :root:root .comments-panel .cme__toolbar--phone .cme__tb-btn {
+    box-sizing: border-box;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--pad-1);
+    min-width: var(--touch-min);
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-1);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--ink-mute);
+    font: inherit;
+    font-size: var(--fs-sm);
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+  :root:root .comments-panel [data-cp-act] svg,
+  :root:root .versions-panel [data-cp-act] svg,
+  :root:root .comments-panel .cme__toolbar--phone .cme__tb-btn svg {
+    width: var(--pad-3);
+    height: var(--pad-3);
+  }
+  :root:root .comments-panel [data-cp-act]:disabled,
+  :root:root .versions-panel [data-cp-act]:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  :root:root .comments-panel [data-cp-act][aria-pressed="true"],
+  :root:root .comments-panel [data-cp-act].is-active,
+  :root:root .comments-panel .cme__toolbar--phone .cme__tb-btn.is-active,
+  :root:root .comments-panel .cme__toolbar--phone .cme__tb-btn[aria-pressed="true"],
+  :root:root .versions-panel [data-cp-act][aria-pressed="true"],
+  :root:root .versions-panel [data-cp-act].is-on {
+    color: var(--accent);
+    background: var(--accent-bg);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  :root:root .comments-panel [data-cp-act]:focus-visible,
+  :root:root .versions-panel [data-cp-act]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  /* ── the head: ONE 44 px row ────────────────────────────────────────── */
+  :root:root .cp__head--phone {
+    box-sizing: border-box;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--pad-1);
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0 0 0 var(--pad-2);
+    overflow: hidden;
+  }
+  :root:root .cp__head--phone .cp__filter {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: var(--touch-min);
+    border: 0;
+    border-radius: 0;
+  }
+  :root:root .cp__head--phone .cp__filter-btn {
+    flex: 1 1 0;
+    min-width: var(--touch-min);
+    height: var(--touch-min);
+    padding: 0 var(--pad-1);
+    font-size: var(--fs-sm);
+    white-space: nowrap;
+    touch-action: manipulation;
+  }
+  :root:root .cp__head--phone .cp__filter-n {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── one comment: Reply, Resolve, Jump, More as one row of 44 px cells ── */
+  :root:root .cp__row-actions--phone {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0;
+    margin-top: var(--pad-1);
+  }
+  :root:root .cp__row-actions--phone > [data-cp-act] {
+    flex: 1 1 0;
+  }
+  :root:root .cp__row-actions--phone > [data-cp-act="more"] {
+    flex: none;
+  }
+
+  /* ── controls the panel owns that are not icon cells: 44 px, 16 px inputs ─ */
+  :root:root .comments-panel .cp__filter-btn,
+  :root:root .comments-panel .cp__author-btn,
+  :root:root .comments-panel .cp__quick-btn,
+  :root:root .comments-panel .cp__sel-pull,
+  :root:root .comments-panel .cp__tags-save,
+  :root:root .comments-panel .cp__tags-cancel,
+  :root:root .comments-panel .cp__verdict-btn,
+  :root:root .comments-panel .cp__verdict-clear,
+  :root:root .comments-panel .cp__verdict-mustfix,
+  :root:root .comments-panel .cp__verdict-popover-cancel,
+  :root:root .comments-panel .cp__verdict-popover-confirm,
+  :root:root .comments-panel .cp__att-detach,
+  :root:root .comments-panel .cp__attach-retry,
+  :root:root .comments-panel .cp__attach-remove,
+  :root:root .comments-panel .cp__attach-btn,
+  :root:root .comments-panel .cp__editor-tab,
+  :root:root .versions-panel .vp__verbtn,
+  :root:root .versions-panel .vp__openas-btn {
+    box-sizing: border-box;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    touch-action: manipulation;
+  }
+  :root:root .comments-panel .cp__tags-input,
+  :root:root .comments-panel .cp__verdict-popover-input,
+  :root:root .comments-panel .cp__compose-tags,
+  :root:root .versions-panel .vp__openas-in {
+    box-sizing: border-box;
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .comments-panel .cp__sel-pull {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--pad-1);
+    width: 100%;
+  }
+  :root:root .comments-panel .cp__tags-editor {
+    align-items: stretch;
+    gap: var(--pad-1);
+  }
+
+  /* ── the composer: [paperclip][editor][send], then one row of toggles ── */
+  :root:root .cp__compose-label {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-1);
+    min-width: 0;
+  }
+  :root:root .cp__compose-label-t {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .cp__pc {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pad-1);
+    min-width: 0;
+  }
+  :root:root .cp__pc-main {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--pad-1);
+    min-width: 0;
+  }
+  :root:root .cp__pc-ed {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  :root:root .cp__pc-tools {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--pad-1);
+    min-width: 0;
+  }
+  :root:root .cp__pc-tools .cp__compose-tags {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 var(--pad-2);
+  }
+  /* Send: the one accent cell. Beats the generic cell rule above by order. */
+  :root:root .comments-panel .cp__pc-send {
+    background: var(--accent);
+    color: var(--bg);
+    box-shadow: none;
+  }
+  :root:root .comments-panel .cp__pc-send:disabled {
+    opacity: 0.5;
+  }
+  :root:root .comments-panel .cme--phone .cm-editor {
+    min-height: var(--touch-min);
+    max-height: 30vh;
+  }
+  :root:root .comments-panel .cp__editor-head--phone {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--pad-1);
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  :root:root .comments-panel .cp__editor-head--phone .cp__editor-tabs {
+    flex: none;
+    display: flex;
+    margin: 0;
+  }
+  :root:root .comments-panel .cme__toolbar--phone {
+    flex: none;
+    flex-wrap: nowrap;
+    gap: 0;
+  }
+  :root:root .comments-panel .cme__toolbar--phone .cme__tb-group {
+    flex: none;
+  }
+
+  /* ── the verdict strip as a More-sheet row ──────────────────────────── */
+  :root:root .kb-more__custom .cp__verdict {
+    flex-basis: auto;
+    margin: 0;
+    padding: var(--pad-2) var(--pad-3);
+    border-top: 0;
+  }
+  :root:root .kb-more__custom .cp__verdict-seg {
+    display: flex;
+    width: 100%;
+  }
+  :root:root .kb-more__custom .cp__verdict-btn {
+    flex: 1 1 0;
+    min-height: var(--touch-min);
+    font-size: var(--fs-sm);
+  }
+  :root:root .kb-more__custom .cp__verdict-clear {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-more__custom .cp__verdict-popover {
+    position: static;
+    width: 100%;
+    margin-top: var(--pad-2);
+    box-sizing: border-box;
+  }
+  :root:root .kb-more__custom .cp__verdict-popover-input {
+    font-size: var(--fs-input);
+  }
+  :root:root .kb-more__custom > [data-keep-state],
+  :root:root .kb-more__custom > .kb-more__row {
+    width: 100%;
+  }
+
+  /* ── Versions: one 44 px head, an icon segment, one-line memento ────── */
+  :root:root .vp__head--phone {
+    box-sizing: border-box;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--pad-1);
+    height: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-1) 0 var(--pad-2);
+    overflow: hidden;
+  }
+  :root:root .vp__head--phone .vp__toggle {
+    margin-left: auto;
+    gap: 0;
+  }
+  :root:root .versions-panel .vp__openas {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  :root:root .versions-panel .vp__openas-in {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  /* One line, and the honesty qualifier ("exact match" / "nearest prior
+     version", invariant #14) is the part that never clips: the label, date and
+     version shrink with an ellipsis instead. The full text is the title. */
+  :root:root .versions-panel .vp__memento {
+    display: flex;
+    align-items: baseline;
+    gap: 0.35em;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  :root:root .versions-panel .vp__memento > * {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  :root:root .versions-panel .vp__memento > .vp__memento-rel {
+    flex: none;
+    overflow: visible;
+  }
+  :root:root .versions-panel .vp__timeline > li.vp__hint {
+    padding: 0;
+  }
+  /* The composer needs room: with the keyboard up (a short layout viewport) a
+     comments sheet grows past the 45dvh peek so the editor, the tools row and
+     Send stay inside the visual viewport. */
+  @media (max-height: 520px) {
+    :root:root .detail--with-panel .kb-pinsp:has(.cp__file-scope) {
+      height: 72vh;
+      height: 72dvh;
+    }
   }
 }
