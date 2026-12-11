@@ -9,18 +9,29 @@
 // is what's under test — the rollback is the risky half: a rejected PATCH
 // must not leave the optimistic value stuck.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import Memory from "./memory";
+import ConfirmProvider from "../components/ConfirmProvider";
 import { useMemories } from "../hooks/useMemories";
 import {
   fetchMemoryLineage,
+  forgetMemory,
+  pinMemory,
   patchMemorySalience,
   setMemoryPolicy,
   type MemoryLineageResponse,
   type RecallHit,
 } from "../api/client";
+
+// PH2-TRIAGE-A: `useIsMobile` is switchable per test (default: desktop, so every case below is byte-for-byte the
+// desktop route).
+const phone = vi.hoisted(() => ({ on: false }));
+vi.mock("../hooks/useIsMobile", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../hooks/useIsMobile")>();
+  return { ...actual, useIsMobile: () => phone.on };
+});
 
 // Partial mock: only `useMemories` is stubbed — CT-E4's widened provenance
 // gate opens the REAL ProvenanceThread from this route, which reads the
@@ -39,6 +50,9 @@ vi.mock("../api/client", async (importOriginal) => {
   return {
     ...actual,
     patchMemorySalience: vi.fn(),
+    pinMemory: vi.fn(async () => undefined),
+    unpinMemory: vi.fn(async () => undefined),
+    forgetMemory: vi.fn(async () => undefined),
     // Mocked so `DecayRail`/`MemoryRow`'s shared `useMemoryPolicy` fetch
     // resolves quietly instead of hitting a real daemon — unrelated to the
     // control under test.
@@ -470,5 +484,121 @@ describe("Memory route — MI-W4.7 scope overlap", () => {
     });
     renderMemory();
     expect(screen.getByTestId("scope-overlap-empty")).toBeTruthy();
+  });
+});
+
+// PH2-TRIAGE-A - the phone row: no hover strip, a 44 px Pin and More, and a sheet holding the rare verbs.
+describe("Memory route - phone row (PH2-TRIAGE-A)", () => {
+  const renderPhone = () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <ConfirmProvider>
+          <MemoryRouter initialEntries={["/memory"]}>
+            <Memory />
+          </MemoryRouter>
+        </ConfirmProvider>
+      </QueryClientProvider>,
+    );
+  };
+
+  beforeEach(() => {
+    phone.on = true;
+    vi.mocked(useMemories).mockReturnValue({
+      hits: [{ ...HIT, session_id: "s-1234567890ab" }],
+      loading: false,
+      error: null,
+      refresh: vi.fn(),
+    });
+  });
+  afterEach(() => {
+    phone.on = false;
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("renders no hover strip and no inline Forget, but Pin (aria-pressed) and More", () => {
+    const { container } = renderPhone();
+    expect(container.querySelector(".kb-mem__strip")).toBeNull();
+    expect(screen.queryByTestId("memory-forget")).toBeNull();
+    expect(container.querySelector(".kb-mem__from-session")).toBeNull();
+    const pin = screen.getByTestId("memory-pin");
+    expect(pin.getAttribute("aria-pressed")).toBe("false");
+    expect(pin.getAttribute("aria-label")).toBe("pin");
+    expect(screen.getByTestId("memory-more").getAttribute("aria-label")).toBe("more actions");
+  });
+
+  it("the desktop route still renders the strip and no phone controls", () => {
+    phone.on = false;
+    const { container } = renderPhone();
+    expect(container.querySelector(".kb-mem__strip")).not.toBeNull();
+    expect(screen.queryByTestId("memory-pin")).toBeNull();
+    expect(container.querySelector(".kb-mem__bar")).toBeNull();
+  });
+
+  it("Pin toggles aria-pressed and calls pinMemory with (kb, id)", async () => {
+    renderPhone();
+    fireEvent.click(screen.getByTestId("memory-pin"));
+    await waitFor(() => expect(screen.getByTestId("memory-pin").getAttribute("aria-pressed")).toBe("true"));
+    expect(pinMemory).toHaveBeenCalledWith("mem", HIT.id);
+  });
+
+  it("More opens a sheet with lineage, provenance, promote, origin session and forget; Escape closes it", () => {
+    renderPhone();
+    expect(screen.queryByRole("dialog", { name: "memory actions" })).toBeNull();
+    fireEvent.click(screen.getByTestId("memory-more"));
+    const sheet = screen.getByRole("dialog", { name: "memory actions" });
+    for (const id of ["lineage", "provenance", "promote", "forget"])
+      expect(sheet.querySelector(`[data-testid="memory-act-${id}"]`), id).not.toBeNull();
+    // A link row is drawn through the route's own renderLink, so it has no testid: find it by its name.
+    const origin = within(sheet).getByRole("link", { name: /Origin session/ });
+    expect(origin.getAttribute("href")).toBe("/sessions?focus=s-1234567890ab");
+    fireEvent.keyDown(sheet, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "memory actions" })).toBeNull();
+  });
+
+  it("Forget asks first: cancel keeps the memory, confirm calls forgetMemory(kb, id) and refreshes", async () => {
+    const refresh = vi.fn();
+    vi.mocked(useMemories).mockReturnValue({ hits: [HIT], loading: false, error: null, refresh });
+    const { container } = renderPhone();
+    fireEvent.click(screen.getByTestId("memory-more"));
+    fireEvent.click(screen.getByTestId("memory-act-forget"));
+    await waitFor(() => expect(container.ownerDocument.querySelector(".confirm__go")).not.toBeNull());
+    fireEvent.click(container.ownerDocument.querySelector(".confirm__cancel")!);
+    await waitFor(() => expect(container.ownerDocument.querySelector(".confirm__go")).toBeNull());
+    expect(forgetMemory).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("memory-more"));
+    fireEvent.click(screen.getByTestId("memory-act-forget"));
+    await waitFor(() => expect(container.ownerDocument.querySelector(".confirm__go")).not.toBeNull());
+    fireEvent.click(container.ownerDocument.querySelector(".confirm__go")!);
+    await waitFor(() => expect(forgetMemory).toHaveBeenCalledWith("mem", HIT.id));
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+  });
+
+  it("the sheet's salience stepper PATCHes in 0.05 steps", async () => {
+    vi.mocked(patchMemorySalience).mockResolvedValue(undefined as never);
+    renderPhone();
+    fireEvent.click(screen.getByTestId("memory-more"));
+    fireEvent.click(screen.getByLabelText("raise salience"));
+    await waitFor(() => expect(patchMemorySalience).toHaveBeenCalledWith("mem", HIT.id, 0.47));
+  });
+
+  it("the filter opens from a Search icon and the sort is an aria-pressed icon toggle", () => {
+    renderPhone();
+    expect(screen.queryByLabelText("filter memories", { selector: "input" })).toBeNull();
+    fireEvent.click(screen.getByTestId("memory-filter-toggle"));
+    expect(screen.getByLabelText("filter memories", { selector: "input" })).toBeTruthy();
+    const sort = screen.getByTestId("memory-sort-unverified");
+    expect(sort.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(sort);
+    expect(screen.getByTestId("memory-sort-unverified").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("an empty result is a StateCard that keeps the memory-empty hook", () => {
+    vi.mocked(useMemories).mockReturnValue({ hits: [], loading: false, error: null, refresh: vi.fn() });
+    renderPhone();
+    const empty = screen.getByTestId("memory-empty");
+    expect(empty.querySelector(".kb-statecard")).not.toBeNull();
   });
 });
