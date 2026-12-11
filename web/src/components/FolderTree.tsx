@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FolderNode } from "../api/client";
 import { Icon } from "@kb/ui/icons";
 import { useIsMobile } from "../hooks/useIsMobile";
@@ -10,7 +10,10 @@ import { useIsMobile } from "../hooks/useIsMobile";
 //
 // Indentation uses --rail-folder-indent (12 px in gallery.css) times
 // the node's depth. Counts shown right-aligned to match the tags
-// section visual rhythm.
+// section visual rhythm. DK-LIB-A: the chevrons are the shared `Chevron` /
+// `ChevDown` icons on every viewport (desktop used unicode glyphs until now) and
+// a desktop row also carries a `Folder` icon before its label; a phone row keeps
+// its label bare.
 
 type Props = {
   nodes: FolderNode[];
@@ -21,7 +24,7 @@ type Props = {
 };
 
 export default function FolderTree({ nodes, active, onSelect }: Props) {
-  // PHUI2 LIB: on a phone the chevrons are icons (one hook for the whole tree, not one per row).
+  // One hook for the whole tree, not one per row: a phone keeps its rows icon-free.
   const phone = useIsMobile();
   if (nodes.length === 0) {
     return (
@@ -88,7 +91,7 @@ function FolderRow({ node, depth, active, onSelect, phone }: RowProps) {
               setOpen((v) => !v);
             }}
           >
-            {chevron(open, phone)}
+            {open ? <Icon.ChevDown aria-hidden="true" /> : <Icon.Chevron aria-hidden="true" />}
           </button>
         ) : (
           <span className="rail-folder-chev rail-folder-chev--leaf" aria-hidden>
@@ -101,7 +104,10 @@ function FolderRow({ node, depth, active, onSelect, phone }: RowProps) {
           aria-pressed={isActive}
           title={node.path}
         >
-          <span>{label}</span>
+          <span>
+            {phone ? null : <Icon.Folder className="rail-folder-ico" aria-hidden="true" />}
+            {label}
+          </span>
           <span className="rail-folder-n">{node.count}</span>
         </button>
       </div>
@@ -121,12 +127,6 @@ function FolderRow({ node, depth, active, onSelect, phone }: RowProps) {
       )}
     </li>
   );
-}
-
-// Desktop keeps its unicode glyphs byte for byte; a phone draws the shared icons.
-function chevron(open: boolean, phone: boolean): ReactNode {
-  if (!phone) return open ? "▾" : "▸";
-  return open ? <Icon.ChevDown aria-hidden="true" /> : <Icon.Chevron aria-hidden="true" />;
 }
 
 function labelOf(path: string): string {

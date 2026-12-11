@@ -151,6 +151,21 @@ export async function measure(
   }, regions as never) as never;
 }
 
+/**
+ * Resolve once every region's box has been identical across two reads taken two animation frames apart (a
+ * condition, not a sleep): a layout still reflowing after late data (a count that widens the bar, a list that
+ * fills the rail) is never measured mid-way. Bounded: after `maxReads` reads it returns and the caps decide.
+ */
+export async function layoutStable(page: Page, regions: Record<string, Region>, maxReads = 120): Promise<void> {
+  let prev = "";
+  for (let i = 0; i < maxReads; i++) {
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+    const now = JSON.stringify(await measure(page, regions));
+    if (now === prev) return;
+    prev = now;
+  }
+}
+
 /** document.scrollWidth minus the viewport width (0 = the page does not scroll sideways). */
 export async function noHorizontalOverflow(page: Page): Promise<number> {
   return page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -228,6 +243,11 @@ export type Surface = {
   allow?: string[];
   /** Sizes to read; default SIZES. */
   sizes?: Size[];
+  /**
+   * A condition wait in place of the fixed 300 ms settle: resolve once the surface's data has arrived (a
+   * count text, a seeded list) AND its layout is stable (`layoutStable`). A surface without one keeps the sleep.
+   */
+  settle?: (page: Page, size: Size) => Promise<void>;
   /** Runs at every size after the reading (extra probes). */
   after?: (page: Page, size: Size, rows: Row[]) => Promise<void>;
 };
@@ -251,7 +271,8 @@ export async function probeSurface(page: Page, info: TestInfo, s: Surface): Prom
     const sz = sizeLabel(size);
     await page.setViewportSize(size);
     await s.open(page, size);
-    await page.waitForTimeout(300);
+    if (s.settle) await s.settle(page, size);
+    else await page.waitForTimeout(300);
     const m = await measure(page, s.regions);
     for (const [region, v] of Object.entries(m)) {
       res.rows.push({ surface: s.surface, size: sz, region, box: v.box, ...(v.boxes ? { boxes: v.boxes } : {}) });

@@ -8,6 +8,8 @@ import {
   useState,
 } from "react";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
+import { Menu, type MenuItem } from "@kb/ui/Menu";
+import { Icon } from "@kb/ui/icons";
 import ListRow from "./ListRow";
 import type { DocSummary } from "../api/client";
 import { useUrl } from "../hooks/useUrl";
@@ -70,8 +72,6 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
     setColumnsKb(kb);
     setColumns(parseColumns(readStored(kb)));
   }
-  const [chooserOpen, setChooserOpen] = useState(false);
-  const chooserRef = useRef<HTMLDivElement>(null);
   const applyColumns = (next: ListColumnId[]) => {
     setColumns(next);
     try {
@@ -80,21 +80,6 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
       // storage denied/full: the choice holds for this session only.
     }
   };
-  useEffect(() => {
-    if (!chooserOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (!chooserRef.current?.contains(e.target as Node)) setChooserOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setChooserOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [chooserOpen]);
   // The shared coderef feed walk only runs while the Refs column is visible.
   const showRefs = columns.includes("refs");
   const refCounts = useCodeRefCounts(showRefs ? kb : null);
@@ -141,6 +126,22 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
     }
   }, [hasMore, onEnd, lastIndex, docs.length]);
 
+  const columnItems: MenuItem[] = LIST_COLUMNS.map((col) => {
+    const on = columns.includes(col.id);
+    return {
+      id: col.id,
+      label: col.label,
+      icon: <span className="list-head__tick">{on ? <Icon.Check /> : null}</span>,
+      disabled: col.locked,
+      attrs: {
+        role: "menuitemcheckbox",
+        "aria-checked": String(on),
+        "data-testid": `index-col-${col.id}`,
+      },
+      onSelect: () => applyColumns(toggleColumn(columns, col.id)),
+    };
+  });
+
   return (
     <div
       className="virtual-list list"
@@ -160,7 +161,7 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
               {c.label}
               {c.sort === sort && (
                 <span className="list-head__dir" aria-hidden="true">
-                  {dir === "asc" ? "\u2191" : "\u2193"}
+                  {dir === "asc" ? <Icon.ArrowUp /> : <Icon.ArrowDown />}
                 </span>
               )}
             </button>
@@ -177,35 +178,17 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
             >
               {label}
               {c.id === "title" && (
-                <div className="list-head__chooser" ref={chooserRef}>
-                  <button
-                    type="button"
-                    className="list-head__columns"
-                    aria-haspopup="true"
-                    aria-expanded={chooserOpen}
-                    data-testid="index-columns"
-                    onClick={() => setChooserOpen((o) => !o)}
-                  >
-                    Columns
-                  </button>
-                  {chooserOpen && (
-                    <ul className="kb-popover list-head__menu" aria-label="Columns">
-                      {LIST_COLUMNS.map((col) => (
-                        <li key={col.id}>
-                          <label className="kb-popover__item">
-                            <span>{col.label}</span>
-                            <input
-                              type="checkbox"
-                              checked={columns.includes(col.id)}
-                              disabled={col.locked}
-                              data-testid={`index-col-${col.id}`}
-                              onChange={() => applyColumns(toggleColumn(columns, col.id))}
-                            />
-                          </label>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+                <div className="list-head__chooser">
+                  {/* The column choice is the shared Menu (arrow keys, Esc returns focus to the trigger): one
+                      checkbox-role item per column. Menu closes on a pick, so the next column is one more open. */}
+                  <Menu
+                    fixed
+                    align="end"
+                    className="list-head__menu"
+                    surfaceLabel="Columns"
+                    trigger={{ label: "Columns", icon: <Icon.Table />, testId: "index-columns", className: "list-head__columns" }}
+                    items={columnItems}
+                  />
                 </div>
               )}
             </div>

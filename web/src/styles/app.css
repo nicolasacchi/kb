@@ -1411,6 +1411,8 @@ select:focus-visible,
 }
 .list-head__dir {
   margin-left: 4px;
+  display: inline-flex;
+  vertical-align: middle;
 }
 .list-head__chooser {
   position: relative;
@@ -1428,8 +1430,11 @@ select:focus-visible,
   right: 0;
   min-width: 180px;
 }
-.list-head__menu label {
-  cursor: pointer;
+.list-head__tick {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
 }
 .list-row__num {
   text-align: right;
@@ -1484,6 +1489,8 @@ select:focus-visible,
   transition: opacity 0.15s, color 0.15s;
 }
 .list-row:hover .list-row__download,
+.list-row:focus-within .list-row__download,
+[data-kb-cursor="true"] .list-row__download,
 .list-row__download:focus-visible {
   opacity: 1;
 }

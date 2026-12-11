@@ -65,10 +65,19 @@ describe("Card (OL L4)", () => {
   it("keeps aria-labels, the three actions and the index badge", () => {
     const h = html({ title: "Home", source_relative: "index.html" });
     expect(h).toContain('aria-label="Open Home"');
-    expect(h).toContain('aria-label="Preview Home"');
     expect(h).toContain('aria-label="Download Home"');
     expect(h).toContain('aria-label="Exclude Home from the index"');
     expect(h).toContain("⌂ index");
+  });
+  it("draws the three actions as ONE cluster, and the eye says what it does (open, never preview)", () => {
+    const h = html({ title: "Home" });
+    expect(h.match(/class="kb-card__actions"/g)).toHaveLength(1);
+    const cluster = h.slice(h.indexOf('class="kb-card__actions"'), h.indexOf("kb-card__link"));
+    for (const cls of ["kb-card__peek", "kb-card__download", "kb-card__exclude"]) expect(cluster).toContain(cls);
+    // The peek button navigates (there is no peek to open from a card), so no label promises one.
+    expect(h).not.toContain("preview");
+    expect(h).not.toContain("Preview");
+    expect(cluster).toMatch(/kb-card__peek"[^>]*aria-label="Open Home in the reader"[^>]*title="open in the reader"/);
   });
   it("renders reading progress as a bottom bar, only when there is any", () => {
     expect(html({}, { pct: 40, isDone: false })).toContain('aria-label="40% read"');

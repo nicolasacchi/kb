@@ -2,7 +2,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import GalleryViewBar, { phoneGalleryClusters, phoneGalleryTriggers, type PhoneFolderVerbs } from "./GalleryViewBar";
+import GalleryViewBar, {
+  desktopBarVisible,
+  desktopGalleryClusters,
+  phoneGalleryClusters,
+  phoneGalleryTriggers,
+  type PhoneFolderVerbs,
+} from "./GalleryViewBar";
 import { buildGalleryClusters } from "../lib/galleryControls";
 import { QueryStatsProvider, useReportQueryStats } from "./chrome/queryStats";
 
@@ -35,12 +41,12 @@ function Loc() {
   return <output data-testid="loc">{useLocation().search}</output>;
 }
 
-function mount(url: string, opts: { warn?: boolean; chromeless?: boolean; folder?: PhoneFolderVerbs } = {}) {
+function mount(url: string, opts: { warn?: boolean; chromeless?: boolean; folder?: PhoneFolderVerbs; folderPath?: string } = {}) {
   return render(
     <MemoryRouter initialEntries={[url]}>
       <QueryStatsProvider>
         <Report warn={opts.warn} />
-        <GalleryViewBar scope="canon" chromeless={opts.chromeless ?? false} folder={opts.folder} />
+        <GalleryViewBar scope="canon" chromeless={opts.chromeless ?? false} folder={opts.folder} folderPath={opts.folderPath} />
         <Loc />
       </QueryStatsProvider>
     </MemoryRouter>,
@@ -49,13 +55,31 @@ function mount(url: string, opts: { warn?: boolean; chromeless?: boolean; folder
 
 const search = (c: ReturnType<typeof render>) => c.getByTestId("loc").textContent;
 
+const withProps = (props: { shown?: number; notes?: boolean }, onToggle = vi.fn()) =>
+  render(
+    <MemoryRouter initialEntries={["/"]}>
+      <QueryStatsProvider>
+        <Report />
+        <GalleryViewBar
+          scope="canon"
+          chromeless={false}
+          notesOpen
+          onToggleNotes={props.notes === false ? undefined : onToggle}
+          shown={props.shown}
+        />
+      </QueryStatsProvider>
+    </MemoryRouter>,
+  );
+
 describe("GalleryViewBar", () => {
   it("names the scope, the match count and a labelled View choice", () => {
     const c = mount("/");
     expect(c.container.querySelector(".kb-viewbar__title")?.textContent).toBe("canon");
-    expect(c.container.querySelector(".kb-viewbar__count")?.textContent).toBe("1,234 matches · 7 ms");
+    expect(c.container.querySelector(".kb-viewbar__count")?.textContent).toBe("1,234 matches");
     const legends = Array.from(c.container.querySelectorAll(".kb-viewbar__legend")).map((e) => e.textContent);
     expect(legends).toEqual(["View", "Arrange", "Density"]);
+    // quiet bar: the legends stay in the DOM for assistive tech but are never painted
+    for (const l of c.container.querySelectorAll(".kb-viewbar__legend")) expect(l.classList.contains("kb-viewbar__sr")).toBe(true);
     const sel = c.container.querySelector<HTMLSelectElement>('[data-kb-viewbar-control="view"]')!;
     expect(sel.value).toBe("grid");
     expect(sel.getAttribute("aria-label")).toBe("View");
@@ -95,21 +119,6 @@ describe("GalleryViewBar", () => {
     expect(search(c)).not.toContain("tags=");
   });
 
-  const withProps = (props: { shown?: number; notes?: boolean }, onToggle = vi.fn()) =>
-    render(
-      <MemoryRouter initialEntries={["/"]}>
-        <QueryStatsProvider>
-          <Report />
-          <GalleryViewBar
-            scope="canon"
-            chromeless={false}
-            notesOpen
-            onToggleNotes={props.notes === false ? undefined : onToggle}
-            shown={props.shown}
-          />
-        </QueryStatsProvider>
-      </MemoryRouter>,
-    );
 
   it("carries Notes as a real ViewBar control: the last cluster, inside the toolbar, with its class and aria-pressed", () => {
     const onToggle = vi.fn();
@@ -126,9 +135,9 @@ describe("GalleryViewBar", () => {
   });
 
   it("says 'M matches' when everything is loaded and 'showing N of M' under a partial page", () => {
-    expect(withProps({ shown: 1234 }).container.querySelector(".kb-viewbar__count")?.textContent).toBe("1,234 matches · 7 ms");
+    expect(withProps({ shown: 1234 }).container.querySelector(".kb-viewbar__count")?.textContent).toBe("1,234 matches");
     cleanup();
-    expect(withProps({ shown: 200 }).container.querySelector(".kb-viewbar__count")?.textContent).toBe("showing 200 of 1,234 · 7 ms");
+    expect(withProps({ shown: 200 }).container.querySelector(".kb-viewbar__count")?.textContent).toBe("showing 200 of 1,234");
   });
 
   it("has no filter line when nothing is filtered, and hides stats on chromeless views", () => {
@@ -137,6 +146,144 @@ describe("GalleryViewBar", () => {
     const c = mount("/?view=history&tags=a", { chromeless: true });
     expect(c.container.querySelector(".kb-viewbar__count")).toBeNull();
     expect(c.container.querySelector(".kb-gallery-viewbar__filters")).toBeNull();
+  });
+});
+
+describe("GalleryViewBar on desktop (DK-LIB-A)", () => {
+  const verbs = (over: Partial<PhoneFolderVerbs> = {}): PhoneFolderVerbs => ({
+    exact: false,
+    onExact: vi.fn(),
+    onRename: vi.fn(),
+    onDownload: vi.fn(),
+    ...over,
+  });
+
+  it("the count carries no timing: no 'ms', phone or desktop", () => {
+    setPhone(false);
+    expect(mount("/").container.querySelector(".kb-viewbar__count")?.textContent).not.toContain("ms");
+  });
+
+  it("sort has an always-visible direction arrow that flips ?dir=, on every sort key", () => {
+    setPhone(false);
+    const c = mount("/?sort=title");
+    const dir = c.container.querySelector<HTMLButtonElement>(".sort-control__dir")!;
+    expect(dir.querySelector("svg")).not.toBeNull();
+    expect(dir.getAttribute("aria-label")).toBe("ascending");
+    fireEvent.click(dir);
+    expect(search(c)).toContain("dir=desc");
+  });
+
+  it("Group keeps its word beside its options", () => {
+    setPhone(false);
+    const c = mount("/");
+    const g = c.container.querySelector(".group-control")!;
+    expect(g.querySelector(".group-control__label")?.textContent).toBe("Group");
+    expect(g.querySelectorAll(".group-control__opt").length).toBe(2);
+  });
+
+  it("Density is one icon button whose title names the state, and it cycles", () => {
+    setPhone(false);
+    const c = mount("/");
+    const d = c.container.querySelector<HTMLButtonElement>('[data-kb-viewbar-control="density"]')!;
+    expect(d.querySelector("svg")).not.toBeNull();
+    expect(d.getAttribute("aria-label")).toMatch(/^Density: /);
+    expect(d.getAttribute("title")).toMatch(/^Density: /);
+    const before = d.getAttribute("title");
+    fireEvent.click(d);
+    expect(c.container.querySelector('[data-kb-viewbar-control="density"]')!.getAttribute("title")).not.toBe(before);
+  });
+
+  it("Notes is an icon toggle (no word) that keeps its class and aria-pressed", () => {
+    setPhone(false);
+    const c = withProps({});
+    const btn = c.container.querySelector<HTMLButtonElement>(".gallery-notes-toggle")!;
+    expect(btn.querySelector("svg")).not.toBeNull();
+    expect(btn.textContent).toBe("");
+    expect(btn.getAttribute("aria-label")).toBe("Notes");
+    expect(btn.getAttribute("aria-pressed")).toBe("true");
+    expect(btn.classList.contains("is-on")).toBe(true);
+  });
+
+  it("puts the folder breadcrumb in the bar's lead, with icon separators and a way back to 'recent'", () => {
+    setPhone(false);
+    const c = mount("/?folder=ideas/pm", { folderPath: "ideas/pm" });
+    const lead = c.container.querySelector(".kb-viewbar__lead")!;
+    const crumbs = lead.querySelector("nav.gallery-crumbs")!;
+    expect(crumbs).not.toBeNull();
+    expect(crumbs.querySelectorAll(".gallery-crumb-sep svg").length).toBe(2);
+    expect(crumbs.textContent).not.toContain("›");
+    expect(crumbs.querySelector(".gallery-h1-accent")?.textContent).toBe("pm");
+    fireEvent.click(crumbs.querySelectorAll<HTMLButtonElement>(".gallery-crumb")[1]);
+    expect(search(c)).toContain("folder=ideas");
+    expect(search(c)).not.toContain("folder=ideas%2Fpm");
+  });
+
+  it("with no folder there is no breadcrumb and no Folder cluster", () => {
+    setPhone(false);
+    const c = mount("/");
+    expect(c.container.querySelector(".gallery-crumbs")).toBeNull();
+    expect(c.container.querySelector('[data-kb-act="folder-exact"]')).toBeNull();
+    expect(c.container.querySelector("[data-kb-viewbar-more]")).toBeNull();
+  });
+
+  it("folder-exact is an icon toggle in the bar; rename and download-zip are in More", () => {
+    setPhone(false);
+    const f = verbs({ exact: true });
+    const c = mount("/?folder=pm", { folder: f, folderPath: "pm" });
+    const exact = c.container.querySelector<HTMLButtonElement>('[data-kb-act="folder-exact"]')!;
+    expect(exact.getAttribute("aria-pressed")).toBe("true");
+    expect(exact.querySelector("svg")).not.toBeNull();
+    fireEvent.click(exact);
+    expect(f.onExact).toHaveBeenCalledTimes(1);
+    // rename and zip are NOT drawn in the bar...
+    expect(c.container.querySelector('.kb-viewbar__clusters [data-kb-act="rename-folder"]')).toBeNull();
+    // ...they are the More menu's rows
+    const more = c.container.querySelector<HTMLButtonElement>("[data-kb-viewbar-more]")!;
+    expect(more.getAttribute("aria-label")).toBe("More");
+    expect(more.querySelector("svg")).not.toBeNull();
+    fireEvent.click(more);
+    const menu = c.getByRole("menu", { name: "More" });
+    fireEvent.click(menu.querySelector('[data-kb-act="rename-folder"]')!);
+    expect(f.onRename).toHaveBeenCalledTimes(1);
+    fireEvent.click(more);
+    fireEvent.click(c.getByRole("menu", { name: "More" }).querySelector('[data-kb-act="folder-zip"]')!);
+    expect(f.onDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a chromeless view (atlas, timeline) shows the breadcrumb but no folder verbs and no More", () => {
+    setPhone(false);
+    const c = mount("/?view=atlas&folder=pm", { chromeless: true, folder: verbs(), folderPath: "pm" });
+    expect(c.container.querySelector(".gallery-crumbs")).not.toBeNull();
+    expect(c.container.querySelector('[data-kb-act="folder-exact"]')).toBeNull();
+    expect(c.container.querySelector("[data-kb-viewbar-more]")).toBeNull();
+  });
+
+  it("desktopBarVisible leaves exactly the folder's rename and zip for More", () => {
+    const base = buildGalleryClusters({
+      view: "grid",
+      sort: "recent",
+      dir: "desc",
+      group: "none",
+      density: "comfy",
+      onView: () => {},
+      onSort: () => {},
+      onGroup: () => {},
+      onDensity: () => {},
+    });
+    const total = (cs: { controls: unknown[] }[]) => cs.reduce((n, cl) => n + cl.controls.length, 0);
+    const plain = desktopGalleryClusters(base, {});
+    expect(desktopBarVisible(plain)).toBe(total(plain));
+    const withFolder = desktopGalleryClusters(base, { folder: verbs() });
+    expect(withFolder.map((cl) => cl.label)).toEqual(["View", "Arrange", "Density", "Folder"]);
+    expect(desktopBarVisible(withFolder)).toBe(total(withFolder) - 2);
+    // the phone's regrouping of the same base is untouched
+    expect(phoneGalleryClusters(base, { sort: "recent", dir: "desc", onSort: () => {}, folder: verbs() }).map((cl) => cl.label)).toEqual([
+      "View",
+      "Sort",
+      "Group",
+      "Density",
+      "Folder",
+    ]);
   });
 });
 
@@ -214,7 +361,7 @@ describe("GalleryViewBar on a phone (PHUI2 LIB)", () => {
     const c = mount("/");
     expect(c.container.querySelector("[data-kb-viewbar-trigger]")).toBeNull();
     expect(c.container.querySelector(".kb-gallery-viewbar")?.getAttribute("style")).toBeNull();
-    expect(c.container.querySelector(".kb-viewbar__count")?.textContent).toBe("1,234 matches · 7 ms");
+    expect(c.container.querySelector(".kb-viewbar__count")?.textContent).toBe("1,234 matches");
   });
 
   it("phoneGalleryClusters regroups Arrange into Sort and Group and adds Folder only with a folder", () => {

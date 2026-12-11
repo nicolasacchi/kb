@@ -12,6 +12,7 @@ import { useKbs } from "../hooks/useKbs";
 import { artifactHref } from "../lib/artifactHref";
 import type { PaneLoc } from "../lib/paneUrl";
 import { relativeAge } from "../lib/time";
+import { Icon } from "@kb/ui/icons";
 import ReadingChip from "./ReadingChip";
 
 /// A plain object rather than a live `DOMRect` — captured once at hover
@@ -233,9 +234,10 @@ export default function PeekCard({
             <button
               type="button"
               data-kb-act="peek-open"
-              className="kb-peek__act"
+              className="kb-peek__act kb-peek__act--primary"
               onClick={open}
             >
+              <Icon.OpenInReader />
               Open
             </button>
             {onSplit && (
@@ -244,8 +246,9 @@ export default function PeekCard({
                 data-kb-act="peek-split"
                 className="kb-peek__act"
                 onClick={openBeside}
-                title="open beside — two-pane compare (w v)"
+                title="Open beside (w v)"
               >
+                <Icon.SplitView />
                 Open beside
               </button>
             )}

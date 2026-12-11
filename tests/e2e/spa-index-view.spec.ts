@@ -15,14 +15,15 @@ test.describe("Index view", () => {
 
   test("a column toggle persists across reload", async ({ page }) => {
     await page.goto(URL);
+    // The Columns chooser is a Menu (DK-LIB-A): an item toggles its column and the menu closes.
     await page.getByTestId("index-columns").click();
-    await page.getByTestId("index-col-category").check();
+    await page.getByTestId("index-col-category").click();
     await expect(page.locator('[data-testid="index-head"] [data-col="category"]')).toBeVisible();
     await page.reload();
     await expect(page.locator('[data-testid="index-head"] [data-col="category"]')).toBeVisible();
     // restore the default so later specs on this daemon see the default Index
     await page.getByTestId("index-columns").click();
-    await page.getByTestId("index-col-category").uncheck();
+    await page.getByTestId("index-col-category").click();
     await expect(page.locator('[data-testid="index-head"] [data-col="category"]')).toHaveCount(0);
   });
 
