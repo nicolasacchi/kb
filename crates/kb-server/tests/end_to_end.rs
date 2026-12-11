@@ -28800,7 +28800,7 @@ async fn turnslim_default_shape_golden() {
         assert_eq!(a, b, "{spec}: the body must be deterministic");
         got.push(turnslim_fnv(&a));
     }
-    panic!("TEMP-DUMP golden hashes: {got:?}");
+    assert!(got.is_empty(), "TEMP-DUMP golden hashes: {got:?}");
     const GOLDEN: [u64; 3] = [0, 0, 0];
     if GOLDEN != [0, 0, 0] {
         assert_eq!(got, GOLDEN);
