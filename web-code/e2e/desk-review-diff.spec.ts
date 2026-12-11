@@ -127,13 +127,11 @@ test.describe("desktop review diff (DK-CODEREV-B)", () => {
     expect((await toolbarClusters(page)).toolbar.h).toBeLessThanOrEqual(60);
   });
 
-  test("Hide noise carries its census as title and description", async ({ page }) => {
+  test("Hide noise carries its census as its title", async ({ page }) => {
     await open(page);
     const noise = page.locator("[data-kbc-rdiff-noise]");
     await expect(noise).toHaveAttribute("title", /^Hide noise: .*hunks/);
-    const id = await noise.getAttribute("aria-describedby");
-    expect(id).toBeTruthy();
-    await expect(page.locator(`#${id}`)).toHaveText(/hunks/);
+    await expect(noise).toHaveAttribute("aria-label", "Hide noise");
   });
 
   test("back link: a control-sized hit area at 1280 and 1920", async ({ page }) => {

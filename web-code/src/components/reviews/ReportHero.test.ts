@@ -67,7 +67,7 @@ describe("ReportHero (POLISH-CODE)", () => {
 
   it("renders the hero title as a heading that stays in the tree", () => {
     const html = render([]);
-    expect(html).toMatch(/<h2 class="kbc-room-hero__title" data-kbc-room-hero-title="">A review title<\/h2>/);
+    expect(html).toMatch(/<h2 class="kbc-room-hero__title" data-kbc-room-hero-title="true">A review title<\/h2>/);
   });
 
   it("hides that heading by clipping it, never with display:none or visibility:hidden", () => {

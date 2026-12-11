@@ -198,18 +198,16 @@ describe("ReviewDiffToolbar (OL C5)", () => {
     expect(tag).toContain(renderToStaticMarkup(h(Icon.Pen)));
   });
 
-  it("puts the census on the Hide noise button as its title and description (POLISH-CODE)", () => {
+  it("puts the census on the Hide noise button as its title (POLISH-CODE)", () => {
     const html = render({
       noiseStats: { total: 4, labelled: 3, byClass: new Map() },
     });
     const tag = html.slice(html.lastIndexOf("<button", html.indexOf("data-kbc-rdiff-noise=")), html.indexOf("data-kbc-rdiff-noise=") + 400);
     const open = tag.slice(0, tag.indexOf(">") + 1);
     expect(open).toContain('title="Hide noise: 3/4 hunks labelled');
-    const described = /aria-describedby="([^"]+)"/.exec(open);
-    expect(described, "the button is described by the census").not.toBeNull();
-    const span = html.slice(html.indexOf(`id="${described![1]}"`));
-    expect(span).toContain("data-kbc-rdiff-noise-census");
-    expect(text(span.slice(0, span.indexOf("</span>")))).toContain("3/4 hunks labelled");
+    // A hook-less title never leaks as an attribute of its own.
+    expect(open).not.toContain("titletext");
+    expect(open).not.toContain("titleText");
     // The name and the hook are unchanged.
     expect(open).toContain('aria-label="Hide noise"');
   });
