@@ -193,6 +193,9 @@ for (const size of SIZES) {
       await expect(sheet.locator("[data-kbc-rdiff-file-legend]")).toBeVisible();
       await sheet.locator("[data-kbc-rdiff-focus]").click();
       await expect(page).toHaveURL(/\/diff\/.*feature_x\.rs/);
+      // Let the single-file view finish loading before the page goes away (a torn-down in-flight load
+      // is not what this test is about).
+      await expect(page.locator(`[data-kbc-rdiff-file="feature_x.rs"] .kbc-diff__line`).first()).toBeVisible({ timeout: 20_000 });
     });
 
     test("tapping a line shows a 44 px New/Old pill that opens the composer with 16 px inputs and 44 px actions", async ({ page }) => {
