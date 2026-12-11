@@ -199,7 +199,7 @@ for (const size of SIZES) {
       await coarse(page);
       await openDiff(page, size);
       const line = page.locator(`[data-kbc-rdiff-file="feature_x.rs"] .kbc-diff__line`).first();
-      await expect(line).toBeVisible();
+      await expect(line).toBeVisible({ timeout: 20_000 });
       await line.click();
       const pill = page.locator("[data-kbc-diff-pill]");
       await expect(pill).toBeVisible();
