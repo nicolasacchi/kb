@@ -137,10 +137,14 @@ export function attachAltState(term: AltTerm, onChange?: (s: AltState) => void):
     return false;
   };
 
-  const subs = [
-    term.parser.registerCsiHandler({ prefix: "?", final: "h" }, set),
-    term.parser.registerCsiHandler({ prefix: "?", final: "l" }, reset),
-  ];
+  // A fake terminal in a test may have a parser with no CSI hook: then there is nothing to track.
+  const canHook = typeof term.parser?.registerCsiHandler === "function";
+  const subs = canHook
+    ? [
+        term.parser.registerCsiHandler({ prefix: "?", final: "h" }, set),
+        term.parser.registerCsiHandler({ prefix: "?", final: "l" }, reset),
+      ]
+    : [];
 
   return {
     get: () => altStateOf(term),
