@@ -82,6 +82,15 @@ export default function DiffLineComposerV2({
   const isMobile = useIsMobile();
   const sendIcon = isMobile ? <Icon.Send aria-hidden="true" /> : null;
   const cancelIcon = isMobile ? <Icon.X aria-hidden="true" /> : null;
+  // DK-CODEREV-B: desktop-only icon lead on the three mode buttons (the words stay).
+  const modeIcon = (m: ComposerMode) =>
+    isMobile ? null : m === "comment" ? (
+      <Icon.Comment aria-hidden="true" />
+    ) : m === "finding" ? (
+      <Icon.Warn aria-hidden="true" />
+    ) : (
+      <Icon.Question aria-hidden="true" />
+    );
 
   async function saveComment() {
     const trimmed = body.trim();
@@ -134,7 +143,10 @@ export default function DiffLineComposerV2({
   const modeLabel = mode === "finding" ? "Finding" : mode === "question" ? "Question" : "Comment";
 
   return (
-    <div className="kbc-rcompose" data-kbc-review-composer={`${side}:${line}`}>
+    <div
+      className={"kbc-rcompose" + (mode === "finding" && !isMobile ? " kbc-rcompose--finding" : "")}
+      data-kbc-review-composer={`${side}:${line}`}
+    >
       <div className="kbc-rcompose__label">
         {modeLabel} on {side} side — line {line}
       </div>
@@ -151,6 +163,7 @@ export default function DiffLineComposerV2({
           onClick={() => setMode("comment")}
           data-kbc-review-composer-mode-btn="comment"
         >
+          {modeIcon("comment")}
           Comment
         </button>
         {showFindingMode && (
@@ -161,6 +174,7 @@ export default function DiffLineComposerV2({
             onClick={() => setMode("finding")}
             data-kbc-review-composer-mode-btn="finding"
           >
+            {modeIcon("finding")}
             Finding
           </button>
         )}
@@ -171,14 +185,16 @@ export default function DiffLineComposerV2({
           onClick={() => setMode("question")}
           data-kbc-review-composer-mode-btn="question"
         >
+          {modeIcon("question")}
           Question
         </button>
       </div>
       {mode === "question" ? (
         <>
           <p className="kbc-rcompose__hint" data-kbc-review-composer-question-hint>
-            Posts as a question at line {line} — shows ❓ awaiting agent until a claude-authored reply
-            lands.
+            Posts as a question at line {line} — shows{" "}
+            {isMobile ? "❓" : <Icon.Question className="kbc-rcompose__hint-icon" aria-hidden="true" />} awaiting
+            agent until a claude-authored reply lands.
           </p>
           <textarea
             className="kbc-rcompose__body"

@@ -10,6 +10,7 @@
 import type { MutableRefObject } from "react";
 import type { GithubThread, PseudoFile, ReviewFileRow } from "../../api/types";
 import FileHeaderLegend from "../../components/diff/FileHeaderLegend";
+import { Icon } from "../../components/iconSet";
 import ReviewMapColumn, { type OutsideDiffFile } from "../../components/reviews/ReviewMapColumn";
 import ReviewMapSplit, { type ReviewMapSplitHandle } from "../../components/reviews/ReviewMapSplit";
 import type { ReviewFileTreeHandle } from "../../components/reviews/ReviewFileTree";
@@ -220,7 +221,12 @@ export default function ReviewDiffCenter({
                     </span>
                     {file.blob_sha && (
                       <span className="kbc-rdiff__file-cues kbc-rdiff__file-cues--viewed">
-                        <label className="kbc-review__file-viewed">
+                        <label
+                          className={
+                            "kbc-review__file-viewed" +
+                            (isMobile ? "" : " kbc-rdiff__viewed" + (checked ? " is-checked" : ""))
+                          }
+                        >
                           <input
                             type="checkbox"
                             checked={checked}
@@ -228,6 +234,9 @@ export default function ReviewDiffCenter({
                             aria-label={checked ? "mark unviewed" : "mark viewed"}
                             data-kbc-review-viewed={file.path}
                           />
+                          {!isMobile && (
+                            <Icon.Eye className="kbc-rdiff__viewed-glyph" aria-hidden="true" />
+                          )}
                         </label>
                       </span>
                     )}
@@ -261,6 +270,7 @@ export default function ReviewDiffCenter({
                 onClick={() => goFile(cursorIdx - 1)}
                 data-kbc-rdiff-footer-prev
               >
+                {!isMobile && <Icon.Chevron className="kbc-rdiff__chevron--prev" aria-hidden="true" />}
                 Prev file
               </button>
               <span className="kbc-rdiff__footer-pos">
@@ -274,6 +284,7 @@ export default function ReviewDiffCenter({
                 data-kbc-rdiff-footer-next
               >
                 Next file
+                {!isMobile && <Icon.Chevron aria-hidden="true" />}
               </button>
             </footer>
           </>

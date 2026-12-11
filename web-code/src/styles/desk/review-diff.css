@@ -1,5 +1,5 @@
 /* DESKUI desktop stylesheet: review-diff.
-   Owned by a later DESKUI unit (DK-CODEREV-A); unit DK-U0p created it empty so every
+   Owned by DK-CODEREV-B; unit DK-U0p created it empty so every
    later unit edits a file that is already imported. Imported LAST in main.tsx,
    after the phone stylesheets.
 
@@ -15,5 +15,176 @@
 @media (min-width: 861px) {
   :root:root {
     --desk-review-diff: 1;
+  }
+
+  /* DK-CODEREV-B. The toolbar is one row. Everything that used the old
+     "three lines" budget now follows the toolbar's MEASURED height
+     (`--rdiff-stick-top`, published on this root by `useStickyOffset`), so the
+     section scroll-margins stay right if the row ever has to wrap. */
+  :root:root .kbc-rdiff {
+    --rdiff-toolbar-h: var(--rdiff-stick-top, calc(var(--topbar-h) + 1px));
+  }
+  :root:root .kbc-rdiff__toolbar {
+    flex-wrap: wrap;
+  }
+  /* Back, title, the bar, then the help key: DOM order, no visual reorder. The
+     title gives way first (down to 8ch, at the large body size, the full text stays in its `title`); the
+     bar takes everything else, and its clusters wrap INSIDE the bar only when
+     they do not fit, so the toolbar stays one row wherever the controls fit and
+     never overflows where they do not. */
+  :root:root .kbc-rdiff__toolbar .kbc-rdiff__title {
+    flex: 0 1 12ch;
+    min-width: 8ch;
+    max-width: 12ch;
+    font-size: var(--fs-lg);
+  }
+  :root:root .kbc-rdiff__toolbar .kb-viewbar {
+    order: 0;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  :root:root .kbc-rdiff__toolbar .kbc-rdiff__help {
+    order: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  :root:root .kbc-rdiff__toolbar .kb-viewbar__clusters {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--pad-1);
+  }
+  :root:root .kbc-rdiff__toolbar .kb-viewbar__cluster {
+    padding: 0 var(--pad-1);
+    min-width: 0;
+  }
+  :root:root .kbc-rdiff__toolbar .kbc-review__progress {
+    min-width: 56px;
+  }
+  :root:root .kbc-rdiff__toolbar .kbc-rdiff__jump {
+    flex: 0 1 120px;
+  }
+  /* The census sentence stays in the DOM (and its `title`), as hidden text. */
+  :root:root .kbc-rdiff__toolbar .kbc-rdiff__noise-census {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    max-width: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  :root:root .kbc-rdiff__toolbar .kbc-rdiff__ps-note {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    color: var(--ink-mute);
+  }
+  :root:root .kbc-rdiff__toolbar .kbc-review__action--icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Section head: Focus is an icon link, Viewed an Eye over the real checkbox. */
+  :root:root .kbc-rdiff__focus {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--ctl-h, 28px);
+    min-height: var(--ctl-h, 28px);
+    border-radius: var(--radius-sm);
+    color: var(--ink-mute);
+  }
+  :root:root .kbc-rdiff__focus:hover,
+  :root:root .kbc-rdiff__focus:focus-visible {
+    color: var(--accent);
+  }
+  :root:root .kbc-rdiff__viewed {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--ctl-h, 28px);
+    min-height: var(--ctl-h, 28px);
+    border-radius: var(--radius-sm);
+    color: var(--ink-mute);
+    cursor: pointer;
+  }
+  :root:root .kbc-rdiff__viewed input[type="checkbox"] {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  :root:root .kbc-rdiff__viewed-glyph {
+    pointer-events: none;
+    opacity: 0.55;
+  }
+  :root:root .kbc-rdiff__viewed.is-checked {
+    color: var(--ok);
+  }
+  :root:root .kbc-rdiff__viewed.is-checked .kbc-rdiff__viewed-glyph {
+    opacity: 1;
+  }
+  :root:root .kbc-rdiff__viewed:hover,
+  :root:root .kbc-rdiff__viewed:focus-within {
+    color: var(--accent);
+  }
+  :root:root .kbc-rdiff__viewed.is-checked:hover {
+    color: var(--ok);
+  }
+  :root:root .kbc-rdiff__viewed:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  /* Footer Prev/Next: a quiet row. */
+  :root:root .kbc-rdiff__footer {
+    gap: var(--pad-3);
+    padding: var(--pad-2) var(--pad-3);
+  }
+  :root:root .kbc-rdiff__footer .kbc-review__action {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    background: transparent;
+    border-color: transparent;
+    color: var(--ink-mute);
+  }
+  :root:root .kbc-rdiff__footer .kbc-review__action:hover:not(:disabled) {
+    color: var(--ink);
+    border-color: var(--rule);
+  }
+
+  /* Composer: finding mode is two columns; the mode icons sit before the words. */
+  :root:root .kbc-rcompose__mode-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  :root:root .kbc-rcompose__hint-icon {
+    vertical-align: text-bottom;
+  }
+  :root:root .kbc-rcompose--finding {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--pad-1) var(--pad-2);
+  }
+  :root:root .kbc-rcompose--finding > * {
+    grid-column: 1 / -1;
+  }
+  :root:root .kbc-rcompose--finding > .kbc-rcompose__row:not(:last-child),
+  :root:root .kbc-rcompose--finding > .kbc-rcompose__title,
+  :root:root .kbc-rcompose--finding > .kbc-rcompose__body {
+    grid-column: auto;
+  }
+
+  /* Drafts tray: the diff reserves the tray's MEASURED height (`--rdiff-drafts-h`,
+     set by `useDraftsHeight`), not the tray's 60vh maximum. */
+  :root:root .kbc-rdiff--drafts-open .kbc-rdiff__body {
+    padding-bottom: calc(var(--rdiff-drafts-h, 0px) + var(--pad-3) * 2);
   }
 }
