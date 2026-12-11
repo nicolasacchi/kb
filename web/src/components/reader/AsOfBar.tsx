@@ -14,6 +14,7 @@
 import { useMemo, useState } from "react";
 import { Icon } from "@kb/ui/icons";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { Notice } from "@kb/ui/Notice";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { useVersions } from "../../hooks/useVersions";
 import { resolveMemento, type Memento } from "../../lib/memento";
@@ -85,41 +86,46 @@ export function AsOfBarView({
       </div>
     );
   }
+  // DK-READER: the desktop strip is a `Notice` (info tone: role=status, a miss
+  // stays muted via `asof-bar--miss`, never an alert). `.asof-bar*` and the
+  // testids are unchanged.
   return (
-    <div
+    <Notice
+      tone="info"
       className={`asof-bar${miss ? " asof-bar--miss" : ""}`}
-      role="status"
-      data-testid="asof-bar"
+      attrs={{ "data-testid": "asof-bar" }}
+      actions={
+        <span className="asof-bar__acts">
+          {split && onSplit && (
+            <button
+              type="button"
+              className="asof-bar__btn"
+              data-testid="asof-split"
+              onClick={onSplit}
+              title={
+                split === "open"
+                  ? "show this moment beside the current file"
+                  : "close the then | now split"
+              }
+            >
+              {split === "open" ? "then | now" : "close split"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="asof-bar__btn"
+            data-testid="asof-today"
+            onClick={onToday}
+          >
+            back to today
+          </button>
+        </span>
+      }
     >
       <span className="asof-bar__msg" data-testid="asof-caption">
         {caption}
       </span>
-      <span className="asof-bar__acts">
-        {split && onSplit && (
-          <button
-            type="button"
-            className="asof-bar__btn"
-            data-testid="asof-split"
-            onClick={onSplit}
-            title={
-              split === "open"
-                ? "show this moment beside the current file"
-                : "close the then | now split"
-            }
-          >
-            {split === "open" ? "then | now" : "close split"}
-          </button>
-        )}
-        <button
-          type="button"
-          className="asof-bar__btn"
-          data-testid="asof-today"
-          onClick={onToday}
-        >
-          back to today
-        </button>
-      </span>
-    </div>
+    </Notice>
   );
 }
 
