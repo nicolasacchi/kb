@@ -415,6 +415,10 @@ describe("useConvTurns.loadFull (TURNSLIM)", () => {
     const q = new URLSearchParams(calls[0]);
     expect(q.get("fields")).toBe("turns");
     expect(q.get("turns")).toBe("1..1");
+    // The query notifies observers on a timer, so the commit reaches the hook one tick later.
+    await waitFor(() =>
+      expect((result.current.turnsByOrdinal.get(1)?.items[0] as { result: { raw: string } }).result.raw).toBe("nine byte"),
+    );
     const now = result.current.turnsByOrdinal.get(1)?.items[0] as { result: { raw: string; raw_truncated?: boolean } };
     expect(now.result.raw).toBe("nine byte");
     expect(now.result.raw_truncated).toBeUndefined();
