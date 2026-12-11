@@ -4,6 +4,7 @@
 import type { Item } from "../../api/generated/Item";
 import type { Turn } from "../../api/generated/Turn";
 import { agentName } from "../harnessCaps";
+import { resultSize } from "./leanTurn";
 
 export type ItemKind = "mine" | "claude" | "shell" | "tools" | "system";
 /** The kinds that own a chip. `system` is always hidden and has none. */
@@ -164,7 +165,7 @@ function sourceText(kind: ItemKind, item: Item): { text: string; chars: number }
   switch (item.item) {
     case "ToolCall":
       s = item.headline;
-      extra = item.result ? item.result.raw.length : 0;
+      extra = item.result ? resultSize(item.result) : 0;
       break;
     case "KbCommand":
       s = `${item.verb} ${item.args}`;

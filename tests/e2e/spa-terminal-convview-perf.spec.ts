@@ -157,7 +157,7 @@ test.describe("CVPERF desktop 1280x720", () => {
     expect(atOpen.length).toBeLessThanOrEqual(2);
     expect(seen.views.length).toBeLessThanOrEqual(5);
     const first = new URLSearchParams(seen.views.find((q) => new URLSearchParams(q).get("turns") === String(OPEN_TURNS)) ?? "");
-    expect(first.get("fields")).toBe("turns,conversation");
+    expect(first.get("fields")).toBe("turns,conversation,lean");
     expect(first.get("conv_limit")).toBe("1");
 
     // A bounded number of rows and nodes at open, not the whole session.

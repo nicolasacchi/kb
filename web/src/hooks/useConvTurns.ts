@@ -12,7 +12,13 @@
 
 import { useCallback, useMemo, useRef } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { fetchSessionTurns, fetchTurnsWithGen, probeConversationGen, type TurnsWithGen } from "../api/sessions";
+import {
+  fetchFullTurn,
+  fetchSessionTurns,
+  fetchTurnsWithGen,
+  probeConversationGen,
+  type TurnsWithGen,
+} from "../api/sessions";
 import { conversationKey } from "./useConversation";
 import {
   addWindow,
@@ -203,6 +209,33 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
     [qc, sid],
   );
 
+  // TURNSLIM: the one on-demand read behind a truncated tool result. The turn comes back in the
+  // FULL shape and replaces the held lean one (same id, same capture); two asks for one ordinal
+  // share a request.
+  const fullInFlight = useRef(new Map<number, Promise<void>>());
+  const loadFull = useCallback(
+    (ordinal: number, o: { signal?: AbortSignal } = {}): Promise<void> => {
+      if (!sid) return Promise.resolve();
+      const open = fullInFlight.current.get(ordinal);
+      if (open) return open;
+      const startGen = qc.getQueryData<ConvTurnsValue>(key)?.captureGen ?? "";
+      const p = (async () => {
+        const turn = await fetchFullTurn(sid, ordinal, o.signal);
+        if (!turn) return;
+        const cur = qc.getQueryData<ConvTurnsValue>(key);
+        let heldId: string | undefined;
+        for (const w of cur?.windows ?? []) for (const t of w.turns) if (t.ordinal === ordinal) heldId = t.id;
+        if (heldId !== turn.id) return;
+        commitWindow(qc, sid, [turn], { from: ordinal, to: ordinal }, startGen);
+      })().finally(() => {
+        fullInFlight.current.delete(ordinal);
+      });
+      fullInFlight.current.set(ordinal, p);
+      return p;
+    },
+    [qc, sid],
+  );
+
   const turnsByOrdinal = useMemo(() => {
     const m = new Map<number, Turn>();
     for (const w of value?.windows ?? []) for (const t of w.turns) m.set(t.ordinal, t);
@@ -219,5 +252,6 @@ export function useConvTurns(sid: string | undefined, opts: { enabled: boolean }
     loadOlder,
     loadThrough,
     loadAll,
+    loadFull,
   };
 }
