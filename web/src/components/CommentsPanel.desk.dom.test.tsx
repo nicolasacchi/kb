@@ -324,6 +324,7 @@ describe("CommentsPanel on desktop - review fixes", () => {
       }),
     ] as never;
     render(<CommentsPanel {...p} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^all/ }));
     const marks = row("c2").querySelectorAll(".cp__row-resolved");
     expect(marks).toHaveLength(1);
     expect(marks[0].querySelector("svg")).not.toBeNull();
