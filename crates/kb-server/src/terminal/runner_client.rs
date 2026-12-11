@@ -113,6 +113,8 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         // CHGDIFF — the runner's own git deadline is 10 s. FILERECENT — a
         // bounded depth-3 walk.
         RunnerRequest::FsDiff { .. } | RunnerRequest::FsRecent { .. } => Duration::from_secs(30),
+        // TAILCORE — up to a 16 MiB window read from a spinning disk.
+        RunnerRequest::FsTail { .. } => Duration::from_secs(30),
         RunnerRequest::List {} => Duration::from_secs(30),
         _ => base,
     };
@@ -942,6 +944,15 @@ mod tests {
             id: "abcd1234".to_string(),
         };
         assert_eq!(op_budget(&recent, base), Duration::from_secs(30));
+        let tail = RunnerRequest::FsTail {
+            harness: super::super::wire::Harness::Claude,
+            session_id: "s1".to_string(),
+            cwd: String::new(),
+            from: None,
+            inode: None,
+            max_bytes: None,
+        };
+        assert_eq!(op_budget(&tail, base), Duration::from_secs(30));
         // A longer configured base is never shortened.
         assert_eq!(
             op_budget(&get, Duration::from_secs(90)),

@@ -14,6 +14,8 @@
 pub mod binding;
 pub mod command_store;
 pub mod commands;
+pub mod conv_tail;
+pub mod conv_tail_cache;
 pub mod events;
 pub mod files_diff;
 pub mod files_read;
@@ -60,4 +62,8 @@ pub struct TerminalState {
     /// both pass the `max_terms` check. Held across those runner calls
     /// only; never across the terminal's lifetime.
     pub(crate) launch_lock: tokio::sync::Mutex<()>,
+    /// TAILCORE — the per-terminal Conversation-tail state
+    /// (`conv_tail_cache`): scrubbed interpretation + the last composed
+    /// answer, a 16-slot LRU. In memory only (LF-7); NOT the `/live` cache.
+    pub(crate) conv_tail: conv_tail_cache::ConvTailCache,
 }
