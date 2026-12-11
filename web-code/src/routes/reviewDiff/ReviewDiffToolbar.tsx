@@ -713,9 +713,14 @@ export default function ReviewDiffToolbar({
 
   return (
     <header className="kbc-rdiff__toolbar" data-kbc-rdiff-toolbar>
-      <Link to={reviewUrl(repo, id)} className="kbc-rdiff__back" data-kbc-rdiff-back>
-        <Icon.ArrowLeft />
-        <span>Review</span>
+      <Link
+        to={reviewUrl(repo, id)}
+        className="kbc-rdiff__back"
+        title="Back to the review"
+        data-kbc-rdiff-back
+      >
+        <Icon.ArrowLeft aria-hidden="true" />
+        <span className="kb-viewbar__sr">Review</span>
       </Link>
       <h1 className="kbc-rdiff__title" data-kbc-rdiff-title title={title}>
         {title}

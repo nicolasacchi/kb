@@ -33,9 +33,9 @@
      they do not fit, so the toolbar stays one row wherever the controls fit and
      never overflows where they do not. */
   :root:root .kbc-rdiff__toolbar .kbc-rdiff__title {
-    flex: 0 1 16ch;
+    flex: 0 1 12ch;
     min-width: 8ch;
-    max-width: 16ch;
+    max-width: 12ch;
     font-size: var(--fs-lg);
   }
   :root:root .kbc-rdiff__toolbar .kb-viewbar {

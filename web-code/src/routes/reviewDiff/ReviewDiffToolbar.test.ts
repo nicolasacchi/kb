@@ -168,11 +168,20 @@ describe("ReviewDiffToolbar (OL C5)", () => {
     expect(text(span)).toContain("interdiff");
   });
 
+  it("draws the back link as an arrow with its word kept hidden (DK-CODEREV-B)", () => {
+    const html = render();
+    const tag = html.slice(html.indexOf("<a "), html.indexOf("</a>") + 4);
+    expect(tag).toContain("data-kbc-rdiff-back");
+    expect(tag).toContain("<svg");
+    expect(text(tag)).toBe("Review");
+    expect(tag).toContain("kb-viewbar__sr");
+  });
+
   it("puts the title and the bar on one flex row at desktop widths (source pin)", () => {
     const css = readFileSync(fileURLToPath(new URL("../../styles/desk/review-diff.css", import.meta.url)), "utf8");
     expect(css).toMatch(/--rdiff-toolbar-h:\s*var\(--rdiff-stick-top/);
     expect(css).toMatch(/\.kb-viewbar\s*\{[^}]*order:\s*0;[^}]*flex:\s*1 1 0/);
-    expect(css).toMatch(/\.kbc-rdiff__title\s*\{[^}]*flex:\s*0 1 16ch/);
+    expect(css).toMatch(/\.kbc-rdiff__title\s*\{[^}]*flex:\s*0 1 12ch/);
   });
 
   it("draws ONE phone row: back, title, files toggle, prev/next and More (PH2-CREV-DIFF)", () => {
