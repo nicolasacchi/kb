@@ -100,6 +100,7 @@ import { type DiffV2Api } from "./reviewDiff/DiffSections";
 import ReviewDiffCenter from "./reviewDiff/ReviewDiffCenter";
 import ReviewDiffRail from "./reviewDiff/ReviewDiffRail";
 import ReviewDiffToolbar from "./reviewDiff/ReviewDiffToolbar";
+import { useDraftsHeight } from "./reviewDiff/draftsHeight";
 import { cssAttr, msg, orderedRows, splatPath } from "./reviewDiff/helpers";
 import { useReviewDiffState } from "./reviewDiff/useReviewDiffState";
 import { rangeFileRows } from "../lib/reviewSince";
@@ -991,6 +992,8 @@ export default function ReviewDiff() {
   }, [cursorHunkId, hunkParam, setParam]);
 
   const mapOpen = mapParamOpen && !isMobile;
+  // DK-CODEREV-B: the diff reserves the open drafts tray's measured height (desktop only).
+  useDraftsHeight(draftsOpen, !isMobile);
   const chapters = useMemo(() => mapChapters(ordered, stops), [ordered, stops]);
   const findingsCountByPath = useMemo(() => {
     const m = new Map<string, number>();
