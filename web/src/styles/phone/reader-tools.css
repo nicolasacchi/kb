@@ -16,7 +16,7 @@
     --phone2-reader-tools: 1;
   }
 
-  /* PH2-TOOLS-A: the open sheet is a peek, about 45vh. The base rules (mobile.css, 85vh) stay for SHELL-2 to sweep. */
+  /* PH2-TOOLS-A: the open sheet is a peek, about 45vh. The old 85vh base rule is gone (SHELL-2 swept it). */
   :root:root .detail--with-inspector .kb-pinsp,
   :root:root .detail--with-panel .kb-pinsp,
   :root:root .detail--with-versions .kb-pinsp {
@@ -57,7 +57,7 @@
   }
 
   /* The full-screen control exists only while immersive (TSX); a 44 px exit control at today's position, and
-     the blank shelf the old always-on FAB reserved no longer applies. */
+     the blank shelf the old always-on FAB reserved is gone (SHELL-2 deleted its base rule). */
   :root:root .kb-immersive-toggle {
     width: var(--touch-min);
     height: var(--touch-min);
@@ -65,9 +65,6 @@
   :root:root .kb-immersive-toggle svg {
     width: 1.2em;
     height: 1.2em;
-  }
-  :root:root .detail:has(> .kb-immersive-toggle) .detail__main {
-    padding-bottom: 0;
   }
 
   /* Multi-page artifacts: the page switcher follows the theme and has 44 px items. */
