@@ -17,3 +17,86 @@
     --desk-find: 1;
   }
 }
+
+/* DK-CODE-B - the desktop Omnibox. Phone rules live in phone/find.css; the DOM parts below
+   (lead icon, repo chip, keygroups) are only rendered when the viewport is not a phone. */
+@media (min-width: 861px) {
+  :root:root .kbc-omnibox {
+    max-height: min(74vh, 640px);
+  }
+  :root:root .kbc-omnibox__head {
+    gap: var(--pad-2);
+    padding: var(--pad-2) var(--pad-3);
+  }
+  :root:root .kbc-omnibox__lead {
+    display: inline-flex;
+    flex: 0 0 auto;
+    color: var(--ink-mute);
+  }
+  :root:root .kbc-omnibox__repo {
+    flex: 0 1 auto;
+    max-width: 20ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0 var(--pad-2);
+    font-size: var(--fs-xs);
+    line-height: 1.7;
+    color: var(--ink-mute);
+    background: var(--bg-card-hi);
+    border-radius: var(--radius-sm);
+  }
+  :root:root .kbc-omnibox__input {
+    min-width: 0;
+  }
+  /* The prefix chips: tokens, a neutral fill, a visible hover and focus ring. */
+  :root:root .kbc-omnibox .kbc-search__chip-btn {
+    font-size: var(--fs-sm);
+    background: var(--bg-card-hi);
+    border-color: transparent;
+  }
+  :root:root .kbc-omnibox .kbc-search__chip-btn:hover {
+    color: var(--ink);
+    border-color: var(--accent-bor);
+  }
+  :root:root .kbc-omnibox .kbc-search__chip-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  :root:root .kbc-omnibox__foot {
+    justify-content: flex-start;
+    font-size: var(--fs-xs);
+  }
+  :root:root .kbc-omnibox__keys {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-3);
+  }
+  :root:root .kbc-omnibox__keygroup {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  :root:root .kbc-omnibox__keygroup svg {
+    flex: 0 0 auto;
+  }
+  :root:root .kbc-omnibox__legend .kb-keycap,
+  :root:root .kbc-omnibox__cmdkey .kb-keycap {
+    font-size: var(--fs-xs);
+  }
+  :root:root .kbc-omnibox__scope {
+    margin-left: auto;
+  }
+  :root:root .kbc-coachmark__close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    min-height: 28px;
+    border-radius: var(--radius-sm);
+  }
+  :root:root .kbc-coachmark__close:hover {
+    color: var(--ink);
+    background: var(--bg-card-hi);
+  }
+}
