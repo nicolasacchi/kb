@@ -9,10 +9,199 @@
    Never edit a shared rule from here: override it, in this file, inside the
    phone media query below.
 
-   The one custom property is inert (nothing reads it). It exists so the
-   minifier keeps the block and the probe can find this sheet. */
+   PH2-TRIAGE-B: the inbox thumb rail (accent and warn only), 44 px proposal
+   actions, the slim capture sheet, and the ambient page at title scale with
+   document scroll. */
 @media (max-width: 860px) {
   :root:root {
     --phone2-inbox-capture: 1;
+  }
+
+  /* ---- inbox: the thumb rail is the one visible action path ---------- */
+  :root:root .inbox-rail__btn {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .inbox-rail__btn--resolve {
+    color: var(--accent);
+  }
+  :root:root .inbox-rail__btn--reply,
+  :root:root .inbox-rail__btn--archive {
+    color: var(--warn);
+  }
+  :root:root .inbox-comment__body .kb-attmark {
+    margin-inline-start: var(--pad-2);
+    vertical-align: middle;
+  }
+
+  /* ---- proposals: Approve and Reject at 44 px with Check and X ------- */
+  :root:root .proposal-row__act {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-3);
+    font-size: var(--fs-sm);
+  }
+  :root:root .proposal-row__act--approve {
+    color: var(--accent);
+  }
+  :root:root .proposal-row__act--reject {
+    color: var(--warn);
+  }
+
+  /* ---- capture: slim sheet, paste area first, Capture always visible - */
+  :root:root .capture-phone {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pad-3);
+  }
+  :root:root .capture-phone__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: var(--touch-min);
+  }
+  :root:root .capture-phone__title {
+    font-size: var(--fs-title);
+    font-weight: 600;
+    color: var(--ink-strong);
+  }
+  :root:root .capture-phone__x {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-min);
+    height: var(--touch-min);
+    border: 0;
+    background: none;
+    color: var(--ink-mute);
+  }
+  :root:root .capture-phone__label {
+    font-size: var(--fs-xs);
+    color: var(--ink-mute);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  :root:root .capture-phone__paste,
+  :root:root .capture-phone__kb {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  :root:root .capture-phone__paste textarea,
+  :root:root .capture-phone__kb select,
+  :root:root .capture-phone .capture-sheet__field input {
+    font-size: var(--fs-input);
+    min-height: var(--touch-min);
+    padding: 8px 10px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-sm);
+    background: var(--bg-panel);
+    color: var(--ink-strong);
+    font-family: inherit;
+    box-sizing: border-box;
+    width: 100%;
+  }
+  :root:root .capture-phone__paste textarea {
+    min-height: 88px;
+    resize: none;
+  }
+  :root:root .capture-phone__row {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--pad-3);
+  }
+  :root:root .capture-phone__kb {
+    flex: 1;
+  }
+  :root:root .capture-phone__file,
+  :root:root .capture-phone__options,
+  :root:root .capture-phone__submit {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: var(--touch-min);
+    min-width: var(--touch-min);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+    color: var(--ink);
+    font: inherit;
+    padding: 0 var(--pad-3);
+  }
+  :root:root .capture-phone__options {
+    justify-content: space-between;
+    width: 100%;
+    border-color: transparent;
+    background: none;
+  }
+  :root:root .capture-phone__options[aria-expanded="true"] svg {
+    transform: rotate(180deg);
+  }
+  :root:root .capture-phone__opts {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pad-3);
+  }
+  :root:root .capture-phone__opts[hidden] {
+    display: none;
+  }
+  :root:root .capture-phone .capture-sheet__format-opt,
+  :root:root .capture-phone .capture-sheet__sanitize {
+    min-height: var(--touch-min);
+  }
+  :root:root .capture-phone__foot {
+    position: sticky;
+    bottom: 0;
+    padding-block: var(--pad-2);
+    background: var(--bg-panel);
+  }
+  :root:root .capture-phone__submit {
+    justify-content: center;
+    width: 100%;
+    border-color: var(--accent);
+    background: var(--accent-fill);
+    color: var(--accent-fill-fg);
+    font-weight: 600;
+  }
+  :root:root .capture-phone__submit:disabled {
+    opacity: 0.5;
+  }
+
+  /* ---- ambient: title step, document scroll, no nested scroll panes -- */
+  :root:root .kb-ambient {
+    height: auto;
+    padding: var(--pad-3);
+    gap: var(--pad-3);
+  }
+  /* Not by the head's own class: the cascade proof in the shell probe finds the lazy ambient sheet by that
+     class name, and must not find this file; it also pins the head's padding with a rule of its own. */
+  :root:root .kb-ambient > header {
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  :root:root .kb-ambient__kb {
+    font-size: var(--fs-title);
+    min-width: 0;
+  }
+  :root:root .kb-ambient__clock {
+    font-size: var(--fs-md);
+    white-space: nowrap;
+  }
+  :root:root .kb-ambient__status {
+    font-size: var(--fs-md);
+    margin: 0;
+  }
+  :root:root .kb-ambient__grid {
+    flex: none;
+    gap: var(--pad-3);
+  }
+  :root:root .kb-ambient__panel {
+    overflow: visible;
+    max-height: none;
   }
 }

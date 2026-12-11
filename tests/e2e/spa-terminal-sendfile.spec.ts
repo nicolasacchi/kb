@@ -32,7 +32,7 @@ const answer = (name: string) => ({
 async function openCapture(page: Page): Promise<void> {
   await page.goto(`${BASE}/`);
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("kb:capture.open")));
-  await expect(page.locator("dialog.capture-sheet")).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "capture files" })).toBeVisible();
 }
 
 test.describe("SHAREFILES phone upload", () => {

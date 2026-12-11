@@ -9,6 +9,8 @@ import { DRAFT_TAG } from "../lib/draft";
 import { buildPastedFile, type PasteFormat } from "../lib/pasteFile";
 import { toast } from "../lib/toast";
 import { Icon } from "@kb/ui/icons";
+import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { UploadEntry } from "../terminal/sendfile/UploadEntry";
 
 // U4 (v0.25 quick capture) — the SPA's "get a file into a kb" sheet. A
@@ -57,6 +59,14 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
   const [saveAsDraft, setSaveAsDraft] = useState(false);
   const [busy, setBusy] = useState(false);
   const seq = useRef(0);
+  // PH2-TRIAGE-B — at <=860px the sheet is a slim `@kb/ui/Sheet` (paste area
+  // focused, Options row folding title/tags/draft/sanitize/format). Every hook
+  // below runs on both branches so the order never changes with the viewport;
+  // only the returned markup differs. Desktop keeps the native <dialog> as-is.
+  const isMobile = useIsMobile();
+  const pasteRef = useRef<HTMLTextAreaElement | null>(null);
+  const [detent, setDetent] = useState<Detent>("peek");
+  const [optionsOpen, setOptionsOpen] = useState(false);
 
   // Seed the kb picker from the active kb once it's known; leaves the
   // user's own pick alone thereafter.
@@ -66,11 +76,12 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
   }, [defaultKb, kb]);
 
   useEffect(() => {
+    if (isMobile) return; // the Sheet owns focus + restore on phone
     const trigger = document.activeElement as HTMLElement | null;
     const dlg = ref.current;
     if (dlg && !dlg.open) dlg.showModal();
     return () => trigger?.focus?.();
-  }, []);
+  }, [isMobile]);
 
   useEffect(() => {
     const dlg = ref.current;
@@ -81,7 +92,7 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
     };
     dlg.addEventListener("cancel", onCancel);
     return () => dlg.removeEventListener("cancel", onCancel);
-  }, [onClose]);
+  }, [onClose, isMobile]);
 
   function addFiles(fs: File[]) {
     if (fs.length === 0) return;
@@ -149,6 +160,207 @@ export default function CaptureSheet({ onClose }: { onClose: () => void }) {
         : picked.length > 0
           ? `capture ${picked.length} file${picked.length === 1 ? "" : "s"}`
           : "capture";
+
+  if (isMobile) {
+    return (
+      <Sheet
+        open
+        detent={detent}
+        onDetentChange={setDetent}
+        onClose={onClose}
+        title="capture files"
+        titleHidden
+        slim
+        id="kb-capture-sheet"
+        peek="fit"
+        full="92dvh"
+        initialFocus={pasteRef}
+      >
+        <div
+          className="capture-phone"
+          data-testid="capture-phone"
+          onPaste={(e: RClipboardEvent<HTMLDivElement>) => {
+            const fs = Array.from(e.clipboardData?.files ?? []);
+            if (fs.length) {
+              e.preventDefault();
+              addFiles(fs);
+            }
+          }}
+        >
+          <header className="capture-phone__head">
+            <span className="capture-phone__title">Capture</span>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="close"
+              className="capture-phone__x"
+            >
+              <Icon.X />
+            </button>
+          </header>
+
+          <UploadEntry onNavigate={onClose} />
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept={ACCEPT}
+            className="capture-sheet__file-input"
+            data-testid="capture-file-input"
+            onChange={(e) => {
+              addFiles(Array.from(e.target.files ?? []));
+              e.target.value = "";
+            }}
+          />
+          <label className="capture-phone__paste">
+            <span className="capture-phone__label">paste text</span>
+            <textarea
+              ref={pasteRef}
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              placeholder="paste markdown, HTML or plain text"
+              rows={3}
+              data-testid="capture-text"
+            />
+          </label>
+
+          {picked.length > 0 && (
+            <ul className="capture-sheet__files">
+              {picked.map((p) => (
+                <li key={p.key} className="capture-sheet__file">
+                  <span className="capture-sheet__file-name">{p.file.name}</span>
+                  <button
+                    type="button"
+                    className="capture-sheet__file-x"
+                    aria-label={`remove ${p.file.name}`}
+                    onClick={() => removeFile(p.key)}
+                  >
+                    <Icon.X />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="capture-phone__row">
+            <button
+              type="button"
+              className="capture-phone__file"
+              aria-label="choose files"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Icon.Upload />
+              <span>Files</span>
+            </button>
+            <label className="capture-phone__kb">
+              <span className="capture-phone__label">kb</span>
+              <select
+                value={kb}
+                onChange={(e) => setKb(e.target.value)}
+                data-testid="capture-kb"
+              >
+                {kbs.length === 0 && <option value="">—</option>}
+                {kbs.map((k) => (
+                  <option key={k.name} value={k.name}>
+                    {k.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <button
+            type="button"
+            className="capture-phone__options"
+            aria-expanded={optionsOpen}
+            aria-controls="capture-phone-options"
+            onClick={() => setOptionsOpen((o) => !o)}
+          >
+            <span>Options</span>
+            <Icon.Chevron />
+          </button>
+          <div
+            id="capture-phone-options"
+            className="capture-phone__opts"
+            hidden={!optionsOpen}
+          >
+            <label className="capture-sheet__field">
+              title (optional)
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="derived from the filename if left blank"
+                data-testid="capture-title"
+              />
+            </label>
+            <label className="capture-sheet__field">
+              tags (optional, comma-separated)
+              <input
+                type="text"
+                value={tags}
+                onChange={(e) => setTags(e.target.value)}
+                placeholder="research, phone"
+                data-testid="capture-tags"
+              />
+            </label>
+            <div className="capture-sheet__format" role="radiogroup" aria-label="paste format">
+              {(
+                [
+                  { value: "md", label: "markdown" },
+                  { value: "txt", label: "plain text" },
+                  { value: "html", label: "html" },
+                ] as const
+              ).map((opt) => (
+                <label key={opt.value} className="capture-sheet__format-opt">
+                  <input
+                    type="radio"
+                    name="capture-paste-format"
+                    checked={pasteFormat === opt.value}
+                    onChange={() => setPasteFormat(opt.value)}
+                    data-testid={`capture-format-${opt.value}`}
+                  />
+                  {opt.label}
+                </label>
+              ))}
+            </div>
+            <label className="capture-sheet__sanitize">
+              <input
+                type="checkbox"
+                checked={saveAsDraft}
+                onChange={(e) => setSaveAsDraft(e.target.checked)}
+                data-testid="capture-draft"
+              />
+              Save as draft (kept out of the gallery by default)
+            </label>
+            <label className="capture-sheet__sanitize">
+              <input
+                type="checkbox"
+                checked={sanitize}
+                onChange={(e) => setSanitize(e.target.checked)}
+                data-testid="capture-sanitize"
+              />
+              Sanitize HTML (strip scripts and styles)
+            </label>
+          </div>
+
+          <div className="capture-phone__foot">
+            <button
+              type="button"
+              className="capture-phone__submit"
+              disabled={!canSubmit}
+              onClick={submit}
+              data-testid="capture-submit"
+            >
+              <Icon.Check />
+              <span>{busy ? "Capturing…" : "Capture"}</span>
+            </button>
+          </div>
+        </div>
+      </Sheet>
+    );
+  }
 
   return (
     <dialog
