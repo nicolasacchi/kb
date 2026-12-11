@@ -11,6 +11,14 @@ for (const width of [1280, 1440]) {
     await expect(bar).toBeVisible();
     const fits = await bar.evaluate((el) => el.scrollWidth <= el.clientWidth);
     expect(fits).toBe(true);
+    // DKLIBB: and it is ONE row (the controls share a vertical centre to within a few px).
+    const centres = await bar.locator("button, select").evaluateAll((els) =>
+      els.map((e) => {
+        const r = e.getBoundingClientRect();
+        return r.top + r.height / 2;
+      }),
+    );
+    expect(Math.max(...centres) - Math.min(...centres)).toBeLessThan(12);
   });
 }
 
