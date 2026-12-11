@@ -48,6 +48,7 @@ import "./styles/phone/long.css";
 import "./styles/desk/shell.css";
 import "./styles/desk/shell-overlays.css";
 import "./styles/desk/library.css";
+import "./styles/desk/search.css";
 import "./styles/desk/reader.css";
 import "./styles/desk/comments.css";
 import "./styles/desk/sessions.css";

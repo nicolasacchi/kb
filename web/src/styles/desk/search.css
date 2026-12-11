@@ -1,0 +1,138 @@
+/* DESKUI desktop stylesheet: the kb Search page (DK-LIB-B).
+   Imported after the phone stylesheets (see main.tsx). Every selector is written `:root:root .x`
+   (specificity 0,3,0) inside the desktop media query, so it beats the two-class base rules in
+   search.css whatever the load order of that lazily loaded route sheet. Never edit a shared rule from
+   here: override it. Phone rules live in phone/library.css and are untouched. */
+@media (min-width: 861px) {
+  /* The results column widens; the control rows (query, bar, chips) keep the reading measure the
+     probe caps hold them to, so only the result cards gain the room. */
+  :root:root .kb-search__main {
+    max-width: 1100px;
+  }
+  :root:root .kb-search__main > .kb-search__topbar,
+  :root:root .kb-search__main > .kb-search__viewbar,
+  :root:root .kb-search__main > .kb-search-chips {
+    max-width: 920px;
+  }
+
+  /* Visually hidden, still in the DOM (clip, never display:none). */
+  :root:root .kb-search__sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* Query field: a leading icon, a clear X that shows only while the field has text. The native
+     search-field cancel glyph would be a second X. */
+  :root:root .kb-search__box .kb-search__input::-webkit-search-cancel-button {
+    display: none;
+    appearance: none;
+  }
+  :root:root .kb-search__clear {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--ink-mute);
+    cursor: pointer;
+  }
+  :root:root .kb-search__clear:hover {
+    color: var(--ink);
+    background: var(--bg-card-hi);
+  }
+  :root:root .kb-search__clear:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  :root:root .kb-search__clear svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  /* Saved and Recent: two icon buttons with count badges. */
+  :root:root .kb-search-saved--desk {
+    display: flex;
+    gap: var(--pad-1);
+  }
+  :root:root .kb-search-saved--desk .kb-search-saved__icon {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 48px;
+    height: 100%;
+    padding: 0;
+    background: var(--bg-panel);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-sm);
+    color: var(--ink-mute);
+    cursor: pointer;
+  }
+  :root:root .kb-search-saved--desk .kb-search-saved__icon:hover,
+  :root:root .kb-search-saved--desk .kb-search-saved__icon[aria-expanded="true"] {
+    color: var(--ink);
+    border-color: var(--rule-hi);
+  }
+  :root:root .kb-search-saved--desk .kb-search-saved__icon:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  :root:root .kb-search-saved--desk .kb-search-saved__icon svg {
+    width: 18px;
+    height: 18px;
+  }
+  :root:root .kb-search-saved__badge {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    min-width: 16px;
+    padding: 0 4px;
+    border-radius: var(--radius-pill);
+    background: var(--accent-bg);
+    border: 1px solid var(--accent-bor);
+    color: var(--accent-soft);
+    font: 600 var(--fs-xs) / 14px var(--font-mono);
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  :root:root .kb-search-saved__name {
+    padding: var(--pad-1) 6px;
+  }
+
+  /* The bar is one row: the meta line leads, the clusters follow, nothing wraps. */
+  :root:root .kb-search__viewbar .kb-viewbar {
+    min-height: 32px;
+    gap: var(--pad-3);
+  }
+  :root:root .kb-search__viewbar .kb-viewbar__lead {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  :root:root .kb-search__viewbar .kb-viewbar__lead .kb-search__meta {
+    flex-wrap: nowrap;
+    min-width: 0;
+    padding: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  :root:root .kb-search__viewbar .kb-viewbar__cluster {
+    border-left: 0;
+    padding: 0;
+  }
+}
+@media (min-width: 1200px) {
+  :root:root .kb-search__viewbar .kb-viewbar,
+  :root:root .kb-search__viewbar .kb-viewbar__clusters {
+    flex-wrap: nowrap;
+  }
+}

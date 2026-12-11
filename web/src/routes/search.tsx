@@ -474,12 +474,32 @@ export default function SearchRoute() {
           clusters={clusters}
           noModel={noModel}
           lead={
-            isMobile && showResults ? (
+            !showResults ? undefined : isMobile ? (
               <span className="kb-search__meta" role="status">
                 <span className="kb-search__count">{countText}</span>
                 {res.cacheHit && <span className="kb-search__cache">cached</span>}
               </span>
-            ) : undefined
+            ) : (
+              // DKLIBB: the desktop meta line lives in the bar's lead (the page's one `.kb-search__meta`).
+              <span className="kb-search__meta" role="status">
+                <span className="kb-search__count">{countText}</span>
+                {!browse && (
+                  <>
+                    <span className="kb-search__dot">·</span>
+                    <span>{mode}</span>
+                  </>
+                )}
+                <span className="kb-search__dot">·</span>
+                <span>{scopeLabel}</span>
+                {res.ms != null && (
+                  <>
+                    <span className="kb-search__dot">·</span>
+                    <span>{res.ms}ms</span>
+                  </>
+                )}
+                {res.cacheHit && <span className="kb-search__cache">cached</span>}
+              </span>
+            )
           }
           renderSort={() => (
             <SearchSortControl
@@ -512,27 +532,6 @@ export default function SearchRoute() {
           </>
         ) : (
           <>
-            {!isMobile && (
-            <div className="kb-search__meta" role="status">
-              <span className="kb-search__count">{countText}</span>
-              {!browse && (
-                <>
-                  <span className="kb-search__dot">·</span>
-                  <span>{mode}</span>
-                </>
-              )}
-              <span className="kb-search__dot">·</span>
-              <span>{scopeLabel}</span>
-              {res.ms != null && (
-                <>
-                  <span className="kb-search__dot">·</span>
-                  <span>{res.ms}ms</span>
-                </>
-              )}
-              {res.cacheHit && <span className="kb-search__cache">cached</span>}
-            </div>
-            )}
-
             {res.error ? (
               refusedNow ? (
                 <StateCard
@@ -702,7 +701,7 @@ export default function SearchRoute() {
 // keystroke — mirrors useDocs' "debounce the key" pattern. Adopts external
 // URL changes (back button, popup escalation, saved-query restore) while
 // ignoring the echo of its own debounced write.
-function SearchInput({
+export function SearchInput({
   value,
   onChange,
   phone = false,
@@ -755,6 +754,23 @@ function SearchInput({
         autoFocus={!phone || !value}
         {...(phone ? { enterKeyHint: "search" as const } : {})}
       />
+      {!phone && draft !== "" && (
+        <button
+          type="button"
+          className="kb-search__clear"
+          aria-label="clear search"
+          title="clear search"
+          onClick={() => {
+            // Clear is a deliberate action, not typing: write the empty query now (no debounce) and keep focus.
+            lastWrittenRef.current = "";
+            setDraft("");
+            onChangeRef.current("");
+            inputRef.current?.focus();
+          }}
+        >
+          <Icon.X aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 }

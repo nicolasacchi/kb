@@ -33,7 +33,8 @@ describe("SearchViewBar", () => {
     expect(html).not.toContain("kb-viewbar__title");
     expect(html).not.toContain("kb-viewbar__field-label");
     expect(html).toContain('aria-label="Results"');
-    const legends = [...html.matchAll(/kb-viewbar__legend">([^<]+)</g)].map((m) => m[1]);
+    // DKLIBB: on a desktop the legends stay for assistive tech (visually hidden), never painted.
+    const legends = [...html.matchAll(/kb-viewbar__legend kb-viewbar__sr">([^<]+)</g)].map((m) => m[1]);
     expect(legends).toEqual(["Mode", "Scope", "Results", "Sort"]);
     expect(html).not.toContain("kb-search__viewbar-note");
   });
@@ -75,12 +76,14 @@ describe("SearchViewBar", () => {
       expect(html.indexOf("12 results")).toBeLessThan(html.indexOf("data-kb-viewbar-cluster"));
     });
 
-    it("desktop keeps all four clusters, no More and no lead", () => {
+    it("desktop keeps all four clusters and no More; the meta line rides the lead, once", () => {
       phone(false);
       const html = render(false, <span className="kb-search__meta">12 results</span>);
       expect(html).not.toContain("data-kb-viewbar-more");
       expect(html).toContain('aria-label="Results"');
-      expect(html).not.toContain("12 results");
+      expect(html.match(/kb-search__meta/g)?.length).toBe(1);
+      expect(html.indexOf("12 results")).toBeLessThan(html.indexOf("data-kb-viewbar-cluster"));
+      expect(html).not.toContain("kb-viewbar__legend\">");
     });
 
     it("a words sort gets a direction row only when the phone asks for one", () => {
