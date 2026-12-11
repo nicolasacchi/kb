@@ -16,4 +16,191 @@
   :root:root {
     --desk-reader: 1;
   }
+
+  /* ── The reader bar: ghost icons, one row (DK-READER) ────────────────────
+   * Back, previous, next, annotate, list and More are `IconBtn`s wearing `.kb-ibtn`; Share keeps its word. The
+   * old bordered-button skin of `.kb-ctxbar__act` / `__back` / `__nav-btn` (chrome.css) is neutralised here for
+   * every `.kb-ibtn` in the bar, never for the flow chip (a plain button) or the phone bar (another tree). A
+   * pressed button keeps the shared accent look, which is why background is only reset when not pressed. */
+  :root:root .kb-ctxbar {
+    gap: var(--pad-2);
+    padding: 0 var(--pad-3);
+  }
+  :root:root .kb-ctxbar .kb-ibtn {
+    box-sizing: border-box;
+    height: var(--ctl-h);
+    min-width: var(--ctl-h);
+    padding: 0 var(--pad-1);
+    gap: var(--pad-1);
+    justify-content: center;
+    border: 0;
+    border-radius: var(--radius-sm);
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-ctxbar .kb-ibtn:not([aria-pressed="true"]) {
+    background: transparent;
+  }
+  :root:root .kb-ctxbar .kb-ibtn:hover:not(:disabled) {
+    background: var(--bg-card-hi);
+    color: var(--ink);
+  }
+  :root:root .kb-ctxbar .kb-ibtn[aria-pressed="true"] {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  :root:root .kb-ctxbar .kb-ibtn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  /* Share keeps its word: icon plus label, a little wider than a bare icon. */
+  :root:root .kb-ctxbar .kb-ctxbar__act--share {
+    padding: 0 var(--pad-2);
+    color: var(--ink);
+  }
+  :root:root .kb-ctxbar .kb-ctxbar__nav {
+    gap: var(--pad-1);
+  }
+  :root:root .kb-ctxbar .kb-ctxbar__actions {
+    align-items: center;
+    gap: var(--pad-1);
+    flex: none;
+  }
+  /* The crumb is the part that gives way in a narrow pane (two-pane at 1280): it shrinks and clips. */
+  :root:root .kb-ctxbar .kb-ctxbar__crumb {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+  :root:root .kb-ctxbar .kb-ctxbar__nav {
+    margin-left: 0;
+    flex: none;
+  }
+  :root:root .kb-ctxbar .kb-ctxbar__pos {
+    white-space: nowrap;
+  }
+
+  /* More: the shared Menu surface. A pressed row reads as on, a danger row is the shared red. */
+  :root:root .kb-ctxbar__menu {
+    min-width: 240px;
+    z-index: var(--z-popover-hi);
+  }
+  :root:root .kb-ctxbar__menu .kb-menu__item.is-on {
+    color: var(--accent);
+  }
+  :root:root .kb-ctxbar__menu .kb-menu__item.is-on .kb-menu__icon {
+    color: var(--accent);
+  }
+
+  /* ── The rail: icons, the active word, the dock toggle (DK-READER) ───────
+   * `.kb-pinsp__rail` wraps the tab strip, the active tab's word and the toggle (desktop only; the phone
+   * sheet has no wrapper). The strip keeps its own class and its six tabs; the toggle is outside it. */
+  :root:root .kb-pinsp__rail {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: var(--pad-1);
+    padding-right: var(--pad-2);
+    border-bottom: 1px solid var(--rule);
+  }
+  :root:root .kb-pinsp__rail .kb-pinsp__icons {
+    flex: 1 1 auto;
+    min-width: 0;
+    border-bottom: 0;
+  }
+  :root:root .kb-pinsp__rail-lbl {
+    flex: none;
+    font-size: var(--fs-xs);
+    color: var(--accent-soft);
+    white-space: nowrap;
+  }
+  :root:root .kb-pinsp__dock-toggle {
+    flex: none;
+    box-sizing: border-box;
+    height: var(--ctl-h);
+    min-width: var(--ctl-h);
+    justify-content: center;
+    color: var(--ink-mute);
+  }
+
+  /* Collapsed (docked): an icon rail, a single column of the same buttons. */
+  :root:root .kb-pinsp--rail .kb-pinsp__rail {
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    padding: var(--pad-2) 0;
+    border-bottom: 0;
+    overflow-y: auto;
+  }
+  :root:root .kb-pinsp--rail .kb-pinsp__rail .kb-pinsp__icons {
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    padding: 0 var(--pad-2);
+  }
+  :root:root .kb-pinsp--rail .kb-pinsp__itab {
+    flex: none;
+    width: var(--ctl-h);
+  }
+  :root:root .kb-pinsp--rail .kb-pinsp__rail-gap {
+    width: var(--pad-3);
+    height: 1px;
+    margin: var(--pad-1) 0;
+  }
+  :root:root .kb-pinsp--rail .kb-pinsp__dock-toggle {
+    order: -1;
+  }
+  /* The column shrinks to the rail: one control cell plus the strip's own padding and the dock border. */
+  :root:root .detail--with-inspector:has(.kb-pinsp--rail),
+  :root:root .detail--with-panel:has(.kb-pinsp--rail),
+  :root:root .detail--with-versions:has(.kb-pinsp--rail) {
+    grid-template-columns: 1fr calc(var(--ctl-h) + 2 * var(--pad-2) + 1px);
+  }
+
+  /* One gutter across About; section headings at the small step, weight 600, no tracking. The base rule in
+   * chrome.css is shared with the phone sheet and stays until the shell sweep. */
+  :root:root .kb-pinsp .kb-pinsp__body {
+    padding: var(--pad-3);
+  }
+  :root:root .kb-pinsp h4 {
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--ink-mute);
+  }
+
+  /* ── Banners: since-visit and as-of are Notices (DK-READER) ──────────────
+   * The old strips' own skins (app.css `.kb-since-visit`, versions.css `.asof-bar`) are flattened so only the
+   * Notice look shows. */
+  :root:root .kb-since-visit.kb-notice,
+  :root:root .asof-bar.kb-notice {
+    flex-wrap: nowrap;
+    padding: var(--pad-1) var(--pad-3);
+    background: var(--bg-card);
+    box-shadow: none;
+    border-bottom: 1px solid var(--rule);
+  }
+  :root:root .asof-bar--miss.kb-notice {
+    color: var(--ink-mute);
+    border-left-color: var(--rule);
+  }
+  :root:root .kb-since-visit.kb-notice .kb-notice__msg {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  :root:root .kb-since-visit.kb-notice .kb-since-visit__msg {
+    flex: none;
+  }
+  :root:root .asof-bar.kb-notice .asof-bar__acts {
+    display: inline-flex;
+    gap: var(--pad-2);
+  }
+  :root:root .asof-bar.kb-notice .asof-bar__btn {
+    height: var(--ctl-h);
+    padding: 0 var(--pad-2);
+  }
 }
