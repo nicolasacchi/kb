@@ -518,7 +518,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
       altRef.current = attachAltState(term, (s) => {
         if (s.alt && s.mouse !== "none" && !phone && !altHintedRef.current) {
           altHintedRef.current = true;
-          say("Shift-drag to select (Option-drag on Mac)");
+          // The header caption slot, not the status line: that one takes layout space when filled,
+          // which would refit the grid under the program the moment it enters the alternate screen.
+          setTransient("Shift-drag to select (Option-drag on Mac)");
+          if (transientTimer !== null) window.clearTimeout(transientTimer);
+          transientTimer = window.setTimeout(() => setTransient(null), 6_000);
         }
       });
       term.attachCustomKeyEventHandler((ev) => {

@@ -1930,7 +1930,7 @@ What works, as observed on the real stack (tmux with `mouse off`, the tap,
   (one per half screen of travel); a still tap is a click report. A long press
   does not open Read there: it says Read is unavailable in a full-screen program.
 - **Selection**: with mouse tracking on, the program owns the mouse. Shift-drag
-  selects (Option-drag on a Mac); the panel's status line says so once.
+  selects (Option-drag on a Mac); the header caption says so once.
 - **Clipboard**: an OSC 52 copy from the program is written to the clipboard only
   inside the usual 10 s window after the viewer last typed (mouse reports count
   as typing).
