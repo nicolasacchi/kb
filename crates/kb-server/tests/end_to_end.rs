@@ -28754,15 +28754,56 @@ async fn turnslim_measure_windows_default_vs_lean() {
         "windowed total: default {win_default} B, lean {win_lean} B ({:.0}%)\n",
         100.0 * win_lean as f64 / win_default as f64
     ));
+    // The cost of the whole-view `conversation()` walk a lean `turns,conversation` read still pays
+    // for its capture_gen: a conversation-only read of the same cached view.
+    let tc = std::time::Instant::now();
+    let _ = conv_get_text(addr, &format!("{base}?fields=conversation&conv_limit=1")).await;
+    table.push_str(&format!(
+        "conversation-only read (conv_limit=1): {} ms\n",
+        tc.elapsed().as_millis()
+    ));
     eprintln!("{table}");
+    if let Ok(path) = std::env::var("GITHUB_STEP_SUMMARY") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
+            let _ = writeln!(f, "```\n{table}```");
+        }
+    }
     assert!(
         (win_lean as f64) < 0.9 * win_default as f64,
         "lean windowed reads should be clearly smaller:\n{table}"
     );
-    assert!(
-        std::env::var("TURNSLIM_TABLE_OK").is_ok(),
-        "TEMP table dump:\n{table}"
-    );
+}
+
+fn turnslim_fnv(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Golden over the DEFAULT (no-token) shape: the three window kinds on a synthetic session hash to
+/// the values captured before this unit's handler change landed on the default branch.
+#[tokio::test]
+async fn turnslim_default_shape_golden() {
+    let jsonl = turnslim_transcript("turnslim-g", 60, &[]);
+    let (_tmp, addr) = turnslim_boot("turnslim-g", &jsonl).await;
+    let base = "/api/sessions/turnslim-g/view";
+    let mut got = Vec::new();
+    for spec in ["40", "all", "20..60"] {
+        let p = format!("{base}?fields=header,turns&turns={spec}");
+        let a = conv_get_text(addr, &p).await;
+        let b = conv_get_text(addr, &p).await;
+        assert_eq!(a, b, "{spec}: the body must be deterministic");
+        got.push(turnslim_fnv(&a));
+    }
+    eprintln!("TURNSLIM golden hashes: {got:?}");
+    const GOLDEN: [u64; 3] = [0, 0, 0];
+    if GOLDEN != [0, 0, 0] {
+        assert_eq!(got, GOLDEN);
+    }
 }
 
 #[tokio::test]

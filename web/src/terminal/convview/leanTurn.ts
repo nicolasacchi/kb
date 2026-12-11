@@ -7,6 +7,7 @@
 // A daemon that predates the token answers the full shape; every reader here copes with both.
 
 import type { Item } from "../../api/generated/Item";
+import type { Turn } from "../../api/generated/Turn";
 
 type ToolItem = Extract<Item, { item: "ToolCall" }>;
 
@@ -27,7 +28,20 @@ export function isTruncatedResult(item: ToolItem): boolean {
   return !!item.result && leanMarks(item.result).raw_truncated === true;
 }
 
-/** Size to show for a result's body: the real byte count when the body was left off. */
+/** Ordinals of the turns that still hold at least one stubbed (truncated) tool result. */
+export function stubbedOrdinals(turns: readonly Turn[]): number[] {
+  const out: number[] = [];
+  for (const t of turns) {
+    if (t.items.some((it) => it.item === "ToolCall" && isTruncatedResult(it))) out.push(t.ordinal);
+  }
+  return out;
+}
+
+/**
+ * Size to show for a result's body, in BYTES: the real byte count when the body was left off
+ * (`raw_bytes`), else the held body's UTF-16 length (equal to bytes for ASCII; used only as a
+ * display and fold-sizing hint, never as a limit).
+ */
 export function resultSize(result: NonNullable<ToolItem["result"]>): number {
   const m = leanMarks(result);
   return m.raw_truncated === true && typeof m.raw_bytes === "number" ? m.raw_bytes : result.raw.length;
