@@ -270,11 +270,15 @@ test("reader with the comments panel", async ({ page }) => {
     controlsRoot: CHROME,
     after: async (p, size, rows) => {
       // POLISH-WEB: every comment's action line is ONE line (all of a row's buttons share a top edge and a
-      // height within 1 px) and no taller than a control. Skipped when the seed left no comment on the page.
+      // height within 1 px) and no taller than one control (CI measured 24 px at both sizes). The file-scope composer
+      // is capped at the CI-measured 194.4 px (rounded up to 195). These caps live here, not in desk-caps.json:
+      // a cap row needs a baseline row and the baseline is not edited by this unit.
       const line = rows.find((r) => r.region === "row actions");
       for (const b of line?.boxes ?? []) {
-        expect(b.h, `row actions line height at ${sizeLabel(size)}`).toBeLessThanOrEqual(36);
+        expect(b.h, `row actions line height at ${sizeLabel(size)}`).toBeLessThanOrEqual(26);
       }
+      const scope = rows.find((r) => r.region === "file-scope composer");
+      if (scope?.box) expect(scope.box.h, `file-scope composer height at ${sizeLabel(size)}`).toBeLessThanOrEqual(195);
       const buttons = await p.locator(".cp__row-actions").first().locator("button").evaluateAll((els) =>
         els.map((e) => {
           const r = e.getBoundingClientRect();
@@ -448,7 +452,7 @@ for (const n of [1, 8, 20]) {
         expect(hdr, `terminals-${n} ${sizeLabel(size)} hub header`).toBeTruthy();
         expect(hdr!.w, `terminals-${n} ${sizeLabel(size)} hub header width`).toBeLessThanOrEqual(1152.5);
         expect(hdr!.w, `terminals-${n} ${sizeLabel(size)} hub header width floor`).toBeGreaterThanOrEqual(size.width >= 1600 ? 960 : 900);
-        expect(hdr!.h, `terminals-${n} ${sizeLabel(size)} hub header height`).toBeLessThanOrEqual(36);
+        expect(hdr!.h, `terminals-${n} ${sizeLabel(size)} hub header height`).toBeLessThanOrEqual(26);
         expect(filt?.w ?? 0, `terminals-${n} ${sizeLabel(size)} filter row width`).toBeGreaterThanOrEqual(size.width >= 1600 ? 960 : 900);
         expect(filt?.h ?? 0, `terminals-${n} ${sizeLabel(size)} filter row height`).toBeLessThanOrEqual(25.4);
         expect(rowBoxes.length, `terminals-${n} ${sizeLabel(size)} drawn rows`).toBeGreaterThan(0);
