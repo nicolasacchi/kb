@@ -1,5 +1,10 @@
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { Icon } from "@kb/ui/icons";
+import { MoreSheet } from "@kb/ui/MoreSheet";
+import { useIsMobile } from "../../hooks/useIsMobile";
 import { fetchList, type ListSummary } from "../../api/client";
 import { continueTarget, entryTrailHref } from "../../lib/listTrail";
 
@@ -48,6 +53,8 @@ export default function ListCard({
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const isMobile = useIsMobile();
+  const [moreOpen, setMoreOpen] = useState(false);
   const detailHref = `/lists/${encodeURIComponent(list.kb)}/${encodeURIComponent(list.id)}`;
 
   // Continue reading — the index summary doesn't carry entries, so
@@ -68,6 +75,67 @@ export default function ListCard({
 
   const allRead =
     list.entry_count > 0 && list.read_count === list.entry_count;
+
+  // PH2-TRIAGE-A - phone: Pin and More are 44 px icons (archive lives in the sheet) and Continue is one 44 px Play.
+  if (isMobile) {
+    const continueTitle = allRead ? "everything read" : "jump to the first unread entry";
+    return (
+      <article className="kb-list-card kb-list-card--phone" data-testid="list-card">
+        <header className="kb-list-card__head">
+          <Link className="kb-list-card__title" to={detailHref}>
+            {list.title}
+          </Link>
+          <span className="kb-list-card__kb">{list.kb}</span>
+          <span className="kb-list-card__spacer" />
+          <IconBtn
+            label={list.pinned ? "unpin" : "pin"}
+            icon={<Icon.Pin aria-hidden="true" />}
+            testId="list-card-pin"
+            className={`kb-triage-ibtn ${list.pinned ? "is-on" : ""}`}
+            aria-pressed={list.pinned}
+            onClick={() => onPin(list, !list.pinned)}
+          />
+          <IconBtn
+            label="more actions"
+            icon={<Icon.More aria-hidden="true" />}
+            testId="list-card-more"
+            className="kb-triage-ibtn"
+            aria-haspopup="dialog"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen(true)}
+          />
+          <MoreSheet
+            open={moreOpen}
+            onClose={() => setMoreOpen(false)}
+            title="list actions"
+            rows={[
+              {
+                icon: <Icon.Archive />,
+                label: list.archived ? "Unarchive" : "Archive",
+                testId: "list-card-archive",
+                pressed: list.archived,
+                onSelect: () => onArchive(list, !list.archived),
+              },
+            ]}
+          />
+        </header>
+        {list.description && <p className="kb-list-card__desc">{list.description}</p>}
+        <ListProgressBar list={list} />
+        <footer className="kb-list-card__foot">
+          <span className="kb-list-card__stats">{listStatsLine(list)}</span>
+          <IconBtn
+            label="Continue reading"
+            icon={<Icon.Play aria-hidden="true" />}
+            testId="list-card-continue"
+            titleText={continueTitle}
+            className="kb-list-card__continue kb-triage-ibtn"
+            disabled={list.entry_count === 0 || allRead}
+            onClick={() => void onContinue()}
+          />
+        </footer>
+      </article>
+    );
+  }
 
   return (
     <article className="kb-list-card" data-testid="list-card">

@@ -5,6 +5,9 @@ import NoteMarkdown from "./NoteMarkdown";
 import BacklinksSection from "./BacklinksSection";
 import { useConfirm } from "./ConfirmProvider";
 import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
+import { MoreSheet } from "@kb/ui/MoreSheet";
+import { useIsMobile } from "../hooks/useIsMobile";
 import type { CodeDoor } from "../lib/codeDoors";
 
 // N-track — full interactive view + inline editor for one note. Renders the
@@ -38,6 +41,9 @@ export default function NoteEditor({ kb, id, onDeleted, codeDoors }: Props) {
   const [busy, setBusy] = useState(false);
   const [actionErr, setActionErr] = useState<string | null>(null);
   const confirm = useConfirm();
+  // PH2-TRIAGE-A - phone: Edit / Save / Cancel are Pen, Check and X; Delete moves into a More sheet.
+  const isMobile = useIsMobile();
+  const [moreOpen, setMoreOpen] = useState(false);
 
   // Leaving edit mode (or switching notes) clears the dirty guard.
   useEffect(() => {
@@ -165,32 +171,94 @@ export default function NoteEditor({ kb, id, onDeleted, codeDoors }: Props) {
             </span>
           )}
         </div>
-        <div className="kb-note__actions">
-          {editing ? (
-            <>
-              <button type="button" className="kb-note__btn" onClick={onSave} disabled={busy}>
-                Save
-              </button>
-              <button type="button" className="kb-note__btn" onClick={cancelEdit} disabled={busy}>
-                Cancel
-              </button>
-            </>
-          ) : (
-            <>
-              <button type="button" className="kb-note__btn" onClick={startEdit}>
-                Edit
-              </button>
-              <button
-                type="button"
-                className="kb-note__btn kb-note__btn--danger"
-                onClick={onDelete}
-                disabled={busy}
-              >
-                Delete
-              </button>
-            </>
-          )}
-        </div>
+        {isMobile ? (
+          <div className="kb-note__actions kb-note__actions--phone">
+            {editing ? (
+              <>
+                <button
+                  type="button"
+                  className="kb-note__btn kb-triage-wordbtn"
+                  data-testid="note-save"
+                  onClick={onSave}
+                  disabled={busy}
+                >
+                  <Icon.Check aria-hidden="true" /> Save
+                </button>
+                <IconBtn
+                  label="Cancel"
+                  icon={<Icon.X aria-hidden="true" />}
+                  testId="note-cancel"
+                  className="kb-triage-ibtn"
+                  disabled={busy}
+                  onClick={cancelEdit}
+                />
+              </>
+            ) : (
+              <>
+                <IconBtn
+                  label="Edit"
+                  icon={<Icon.Pen aria-hidden="true" />}
+                  testId="note-edit"
+                  className="kb-triage-ibtn"
+                  onClick={startEdit}
+                />
+                <IconBtn
+                  label="more actions"
+                  icon={<Icon.More aria-hidden="true" />}
+                  testId="note-more"
+                  className="kb-triage-ibtn"
+                  aria-haspopup="dialog"
+                  aria-expanded={moreOpen}
+                  disabled={busy}
+                  onClick={() => setMoreOpen(true)}
+                />
+                <MoreSheet
+                  open={moreOpen}
+                  onClose={() => setMoreOpen(false)}
+                  title="note actions"
+                  rows={[
+                    {
+                      icon: <Icon.Trash />,
+                      label: "Delete note",
+                      danger: true,
+                      testId: "note-delete",
+                      onSelect: () => {
+                        setTimeout(() => void onDelete(), 0);
+                      },
+                    },
+                  ]}
+                />
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="kb-note__actions">
+            {editing ? (
+              <>
+                <button type="button" className="kb-note__btn" onClick={onSave} disabled={busy}>
+                  Save
+                </button>
+                <button type="button" className="kb-note__btn" onClick={cancelEdit} disabled={busy}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="kb-note__btn" onClick={startEdit}>
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className="kb-note__btn kb-note__btn--danger"
+                  onClick={onDelete}
+                  disabled={busy}
+                >
+                  Delete
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </header>
 
       {actionErr && <div className="kb-note__err">{actionErr}</div>}
