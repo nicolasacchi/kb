@@ -122,6 +122,8 @@ test.describe("the reader's time machine (?at=)", () => {
         .not.toBe("");
       await page.goto(`${BASE}/a/canon/time-machine-panel.html`);
       await page.locator('[data-kb-act="dock-versions"]').click();
+      // DK-COMMENTS: the picker is a popover under the head's clock button.
+      await page.getByRole("complementary", { name: "versions" }).getByRole("button", { name: "open as of" }).click();
       const input = page.getByTestId("versions-open-as-of-input");
       await expect(input).toBeVisible();
       await input.fill("2020-01-02T03:04");

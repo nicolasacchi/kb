@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { BASE } from "./helpers";
+import { openCommentsMore } from "./fixtures/comments";
 
 // v0.44 P1 — a private note never crosses the operator boundary.
 //
@@ -84,6 +85,7 @@ test.describe("private notes stay on the operator side (v0.44 P1)", () => {
     expect(inside).toContain(PUBLIC);
 
     // The Claude-prompt export omits the note and keeps the public comment.
+    await openCommentsMore(page, panel);
     await panel.locator(".cp__export-btn").first().click();
     const dialog = page.locator("dialog.cp__export");
     await expect(dialog).toBeVisible();
