@@ -289,8 +289,11 @@ export default function VerdictBar({ repo, reviewId, review }: VerdictBarProps) 
             setNoteOpen((v) => !v);
           }}
           data-kbc-review-verdict-note-toggle
+          aria-label="Verdict note"
+          aria-expanded={noteOpen}
+          title={review.verdict.note ? `Note: ${review.verdict.note}` : "Add a note to the verdict"}
         >
-          Note
+          <Icon.Pen />
         </button>
       )}
       {noteOpen && review.verdict && !disabled && (

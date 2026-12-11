@@ -12,7 +12,7 @@ import UnreviewedPrsStrip from "../components/reviews/UnreviewedPrsStrip";
 import { VerdictChip } from "../components/reviews/VerdictBar";
 import { useReviewInbox, useReviews } from "../hooks/useReviews";
 import { usePrs } from "../hooks/usePrs";
-import { reviewUrl, prsUrl } from "../lib/codeUrl";
+import { reviewUrl } from "../lib/codeUrl";
 import { relativeTime } from "../lib/format";
 import { joinInboxRows, unreviewedPrs } from "../lib/reviewInbox";
 import "../styles/reviews.css";
@@ -85,12 +85,27 @@ export default function Reviews() {
 
   return (
     <div className="kbc-reviews" id="main">
-      <ReviewTabs />
+      {/* DK-CODEREV-A - desktop: the family tabs and Start review share ONE row, under a 20 px title; the
+          all-PRs link is gone (the PRs tab above is the same door). A phone keeps its own header. */}
+      <ReviewTabs
+        end={
+          isMobile ? undefined : (
+            <button
+              type="button"
+              className="kbc-reviews__start"
+              onClick={() => setStartOpen(true)}
+              data-kbc-reviews-start
+            >
+              Start review
+            </button>
+          )
+        }
+      />
       <PageHeader
+        size={isMobile ? undefined : "title"}
         title={`Review Room — ${repo}`}
         // PH2CREVROOM - a phone drops the lede and the all-PRs link (the tab row above already names the
         // family) and shows Start review as an icon button in the title row.
-        lede={isMobile ? undefined : "Local Gerrit-lite review sessions — patchset snapshots, viewed-file tracking, annotations."}
         actions={
           isMobile ? (
             <button
@@ -103,21 +118,7 @@ export default function Reviews() {
             >
               <Icon.Plus />
             </button>
-          ) : (
-            <>
-              <Link to={prsUrl(repo)} className="kbc-reviews__all-prs" data-kbc-reviews-all-prs>
-                all PRs →
-              </Link>
-              <button
-                type="button"
-                className="kbc-reviews__start"
-                onClick={() => setStartOpen(true)}
-                data-kbc-reviews-start
-              >
-                Start review
-              </button>
-            </>
-          )
+          ) : undefined
         }
       />
 

@@ -12,6 +12,7 @@ import type { ReviewDocCard } from "../../api/types";
 // batch card) ──
 import PublishCard from "./PublishCard";
 import SuggestionsBatchCard from "./SuggestionsBatchCard";
+import { densityToggleTitle } from "./roomDesk";
 import type { FindingSeverityFilter } from "./ReviewThreadsCard";
 import { StateCard } from "@kb/ui/StateCard";
 
@@ -127,7 +128,7 @@ export default function ReviewSidePanel({
               className="kbc-review__rail-btn"
               onClick={onToggleDensity}
               aria-pressed={density === "compact"}
-              title={density === "compact" ? "comfortable density (Space M)" : "compact density (Space M)"}
+              title={densityToggleTitle(density ?? "comfortable")}
               data-kbc-review-density-toggle
             >
               <Icon.List /> {density === "compact" ? "Compact" : "Comfortable"}
@@ -168,27 +169,30 @@ export default function ReviewSidePanel({
       <SuggestionsBatchCard repo={repo} reviewId={id} ps={ps} />
       <PublishCard reviewId={id} onOpenPreview={onOpenPublishPreview} />
 
-      <section className="kbc-review__card kbc-review__intent" data-kbc-review-intent>
-        <h2 className="kbc-review__card-title">Intent</h2>
-        {sessionId == null ? (
-          <p className="kbc-review__card-empty" data-kbc-review-intent-empty>
-            no session data
-          </p>
-        ) : sessionDiff.isError ? (
-          <p className="kbc-review__card-empty" data-kbc-review-intent-loopback>
-            session detail is loopback-only
-          </p>
-        ) : sessionDiff.isLoading ? (
-          <StateCard size="inline" kind="loading" title="Loading session…" />
-        ) : (
-          <p className="kbc-review__card-empty">
-            Session{" "}
-            <Link to={`/session/${encodeURIComponent(sessionId)}/diff`} data-kbc-review-intent-link>
-              {sessionId}
-            </Link>
-          </p>
-        )}
-      </section>
+      {/* DK-CODEREV-A - the desktop rail drops the Intent card when there is no session to show; a phone keeps it. */}
+      {(sessionId != null || asSheet) && (
+        <section className="kbc-review__card kbc-review__intent" data-kbc-review-intent>
+          <h2 className="kbc-review__card-title">Intent</h2>
+          {sessionId == null ? (
+            <p className="kbc-review__card-empty" data-kbc-review-intent-empty>
+              no session data
+            </p>
+          ) : sessionDiff.isError ? (
+            <p className="kbc-review__card-empty" data-kbc-review-intent-loopback>
+              session detail is loopback-only
+            </p>
+          ) : sessionDiff.isLoading ? (
+            <StateCard size="inline" kind="loading" title="Loading session…" />
+          ) : (
+            <p className="kbc-review__card-empty">
+              Session{" "}
+              <Link to={`/session/${encodeURIComponent(sessionId)}/diff`} data-kbc-review-intent-link>
+                {sessionId}
+              </Link>
+            </p>
+          )}
+        </section>
+      )}
     </aside>
   );
 }
