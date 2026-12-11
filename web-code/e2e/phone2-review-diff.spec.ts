@@ -49,6 +49,13 @@ async function openDiff(page: Page, size: Size): Promise<void> {
   await page.goto(`${BASE}/r/${REPO_NAME}/~reviews/${reviewId}/diff`);
   await expect(page.locator("[data-kbc-rdiff]")).toBeVisible({ timeout: 15_000 });
   await expect(page.locator("[data-kbc-rdiff-file]").first()).toBeVisible({ timeout: 15_000 });
+  // The review is shared by every test in a worker and "viewed" is server state: a file an earlier test left
+  // viewed is collapsed and has no diff lines. Put it back to unviewed so each test starts from the same page.
+  const section = page.locator('[data-kbc-rdiff-file="feature_x.rs"]');
+  if ((await section.getAttribute("data-kbc-rdiff-collapsed")) === "1") {
+    await section.locator("[data-kbc-review-viewed]").uncheck();
+    await expect(section).toHaveAttribute("data-kbc-rdiff-collapsed", "0");
+  }
 }
 
 async function box(page: Page, sel: string) {
