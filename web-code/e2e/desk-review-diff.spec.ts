@@ -198,24 +198,37 @@ test.describe("desktop review diff (DK-CODEREV-B)", () => {
       await expect(page.locator("[data-kbc-rdiff-drafts-count]")).toHaveText(String(i + 1), { timeout: 10_000 });
     }
     await expect(page.locator("[data-kbc-rdiff-drafts]")).toBeVisible();
-    // Scroll everything that can scroll (the document, and any scrollable ancestor of the diff) to its end.
-    await page.evaluate(() => {
-      for (let el: HTMLElement | null = document.querySelector(".kbc-rdiff__body"); el; el = el.parentElement) {
-        if (el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight;
-      }
-      window.scrollTo(0, document.documentElement.scrollHeight);
-    });
+    // A short viewport so the diff is guaranteed to overflow: the check below can then fail.
+    await page.setViewportSize({ width: 1280, height: 420 });
+    const measure = () =>
+      page.evaluate(() => {
+        // Scroll everything that can scroll (the document, and any scrollable ancestor of the diff) to its end.
+        let scrollable = document.scrollingElement!.scrollHeight > window.innerHeight;
+        for (let el: HTMLElement | null = document.querySelector(".kbc-rdiff__body"); el; el = el.parentElement) {
+          if (el.scrollHeight > el.clientHeight) {
+            scrollable = true;
+            el.scrollTop = el.scrollHeight;
+          }
+        }
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        const files = document.querySelectorAll("[data-kbc-rdiff-file]");
+        const last = files[files.length - 1];
+        const tray = document.querySelector("[data-kbc-rdiff-drafts]")!.getBoundingClientRect();
+        const footer = document.querySelector(".kbc-rdiff__footer");
+        return {
+          scrollable,
+          bottom: Math.max(last.getBoundingClientRect().bottom, footer ? footer.getBoundingClientRect().bottom : 0),
+          trayTop: tray.top,
+        };
+      });
     await page.waitForTimeout(300);
-    const m = await page.evaluate(() => {
-      const files = document.querySelectorAll("[data-kbc-rdiff-file]");
-      const last = files[files.length - 1];
-      const tray = document.querySelector("[data-kbc-rdiff-drafts]")!.getBoundingClientRect();
-      const footer = document.querySelector(".kbc-rdiff__footer");
-      return {
-        bottom: Math.max(last.getBoundingClientRect().bottom, footer ? footer.getBoundingClientRect().bottom : 0),
-        trayTop: tray.top,
-      };
-    });
+    const m = await measure();
+    expect(m.scrollable, "the diff overflows the short viewport (otherwise the check proves nothing)").toBe(true);
     expect(m.bottom, "the last hunk (and the footer) end above the tray").toBeLessThanOrEqual(m.trayTop + 0.5);
+    // Negative control: without the reserved padding the same scroll-to-end DOES leave the last hunk under the tray.
+    await page.addStyleTag({ content: ".kbc-rdiff--drafts-open .kbc-rdiff__body { padding-bottom: 0 !important; }" });
+    await page.waitForTimeout(300);
+    const bare = await measure();
+    expect(bare.bottom, "control: with the padding removed the tray covers the last hunk").toBeGreaterThan(bare.trayTop + 0.5);
   });
 });

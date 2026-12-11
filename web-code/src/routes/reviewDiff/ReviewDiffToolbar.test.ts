@@ -205,7 +205,7 @@ describe("ReviewDiffToolbar (OL C5)", () => {
     const tag = html.slice(html.lastIndexOf("<button", html.indexOf("data-kbc-rdiff-noise=")), html.indexOf("data-kbc-rdiff-noise=") + 400);
     const open = tag.slice(0, tag.indexOf(">") + 1);
     expect(open).toContain('title="Hide noise: 3/4 hunks labelled');
-    // A hook-less title never leaks as an attribute of its own.
+    // No stray unknown prop.
     expect(open).not.toContain("titletext");
     expect(open).not.toContain("titleText");
     // The name and the hook are unchanged.

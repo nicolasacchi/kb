@@ -220,12 +220,13 @@ export default function ReviewDiffToolbar({
           iconOnly: true,
           active: noiseMode === "collapsed",
           // POLISH-CODE - the census sentence is clip-hidden text. `Control` has no description field (and `ui/`
-          // is not ours), but the bar spreads `attrs` onto the icon button AFTER its own `titleText`, so the
-          // button's tooltip is `Hide noise: <census>` (the accessible name stays `Hide noise`; a title that
-          // differs from the name is the description).
+          // is not ours), so the census rides the real DOM `title` attribute: the bar spreads `attrs` onto the
+          // icon button AFTER its own title, and `title` is valid on the plain-button and overflow-menu paths too.
+          // The accessible name stays `Hide noise` (aria-label); with a name from aria-label the title IS the
+          // accessible description, so no `aria-describedby` is needed (the bar overwrites that attribute anyway).
           attrs: {
             "data-kbc-rdiff-noise": noiseMode,
-            titleText: `Hide noise: ${noiseCensusText(noiseStats)}`,
+            title: `Hide noise: ${noiseCensusText(noiseStats)}`,
           },
           onSelect: () => setNoiseMode(noiseMode === "collapsed" ? "shown" : "collapsed"),
         },
