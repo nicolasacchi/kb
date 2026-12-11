@@ -10381,6 +10381,7 @@ mod lsc2_tests {
             cost_usd: Some(1.5),
             permission_mode: Some(kb_core::sessions::live::PermissionMode::Accept),
             branch: None,
+            capture: None,
         });
         let v = serde_json::to_value(r).unwrap();
         assert_eq!(v["model"], "top");
