@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { sse } from "../api/sse";
+import { toast } from "../lib/toast";
+import { useConfirm } from "./ConfirmProvider";
 
 // Manages the per-user daemon list in localStorage. Adding a URL pings
 // /api/identity at the candidate origin first so we surface bad URLs
-// immediately. Removing is unconditional (no confirm); the user can
+// immediately. Removing asks first (useConfirm); the user can
 // re-add later. Changes call sse.saveDaemonUrls which both persists
 // AND reconciles open EventSource connections.
 export default function DaemonsManager() {
@@ -11,6 +13,7 @@ export default function DaemonsManager() {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const confirm = useConfirm();
 
   useEffect(() => {
     setUrls(sse.loadDaemonUrls());
@@ -39,10 +42,20 @@ export default function DaemonsManager() {
     }
   }
 
-  function remove(url: string) {
-    const next = urls.filter((u) => u !== url);
-    sse.saveDaemonUrls(next);
-    setUrls(next);
+  async function remove(url: string) {
+    const ok = await confirm({
+      title: "Remove daemon?",
+      body: `${url} is only hidden from this client. The daemon keeps running and you can add it again.`,
+      confirmLabel: "Remove",
+    });
+    if (!ok) return;
+    try {
+      const next = urls.filter((u) => u !== url);
+      sse.saveDaemonUrls(next);
+      setUrls(next);
+    } catch (e) {
+      toast.err(`could not remove daemon: ${String(e).replace(/^Error:\s*/, "")}`);
+    }
   }
 
   return (

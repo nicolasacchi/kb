@@ -10,9 +10,81 @@
    phone media query below.
 
    The one custom property is inert (nothing reads it). It exists so the
-   minifier keeps the block and the probe can find this sheet. */
+   minifier keeps the block and the probe can find this sheet.
+
+   PH2LONG (LONG-lite, Settings): the Config save bar clears the tab bar,
+   wide tables scroll inside themselves (no wrapper element, so the desktop
+   DOM is untouched), and every Settings button, select and input is a
+   --touch-min target with a --fs-input form font. Words stay on the buttons. */
 @media (max-width: 860px) {
   :root:root {
     --phone2-long: 1;
+  }
+
+  /* The sticky bar sticks to the viewport bottom, which the fixed tab bar
+     covers: stick above it instead. */
+  :root:root .cfg__bar {
+    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
+  }
+
+  /* A table is its own horizontal scroller. display:block makes the table box
+     the scroll container; the rows keep an anonymous table inside. */
+  :root:root .dash__table {
+    display: block;
+    overflow-x: auto;
+    max-width: 100%;
+  }
+
+  /* A sparkline a pixel wider than its cell widens the whole panel. */
+  :root:root .dash__spark {
+    max-width: 100%;
+  }
+
+  /* Hit sizes. */
+  :root:root .settings__btn,
+  :root:root .settings__btn--sm,
+  :root:root .cfg__save,
+  :root:root .cfg__list-add,
+  :root:root .cfg__add-kb,
+  :root:root .dmgr__remove,
+  :root:root .dmgr__add-btn,
+  :root:root .dmgr__input,
+  :root:root .settings__select,
+  :root:root .settings__panel select,
+  :root:root .settings__panel input:not([type="checkbox"]):not([type="radio"]),
+  :root:root .settings__panel textarea {
+    min-height: var(--touch-min);
+    box-sizing: border-box;
+  }
+
+  /* Segmented buttons ("on", "off") are narrow words: give them width too. */
+  :root:root .settings__btn,
+  :root:root .settings__btn--sm {
+    min-width: var(--touch-min);
+  }
+  :root:root .cfg__kb-summary {
+    min-height: var(--touch-min);
+    align-items: center;
+  }
+  /* A flex input keeps its intrinsic width (size=20) as a floor and pushes
+     the row past a 360px viewport. */
+  :root:root .cfg__form,
+  :root:root .cfg__input {
+    min-width: 0;
+  }
+  /* Shares sets an inline min-width of 280px on this input, which a 360px
+     phone cannot hold; only !important beats an inline style. */
+  :root:root .dmgr__input {
+    min-width: 0 !important;
+  }
+
+  /* Form fonts: 16px stops iOS zooming a focused field. */
+  :root:root .dmgr__input,
+  :root:root .settings__select,
+  :root:root .cfg__input,
+  :root:root .settings__panel select,
+  :root:root .settings__panel input:not([type="checkbox"]):not([type="radio"]),
+  :root:root .settings__panel textarea {
+    font-size: var(--fs-input);
   }
 }
