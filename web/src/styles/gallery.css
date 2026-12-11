@@ -453,66 +453,6 @@ body,
   font-size: var(--fs-xs);
   color: var(--ink-mute);
 }
-/* "Download this folder" — shown in the gallery controls only when a
-   folder filter is active. */
-.gallery-download {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  color: var(--ink-mute);
-  text-decoration: none;
-}
-.gallery-download:hover {
-  color: var(--accent);
-  border-color: var(--accent);
-}
-/* F4 — rename active ?folder= (beside download). */
-.gallery-folder-rename {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  color: var(--ink-mute);
-  background: none;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  cursor: pointer;
-}
-.gallery-folder-rename:hover {
-  color: var(--accent);
-  border-color: var(--accent);
-}
-/* v0.33 Y1 — exact-folder toggle (same chrome as rename). */
-.gallery-folder-exact {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  color: var(--ink-mute);
-  background: none;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  cursor: pointer;
-}
-.gallery-folder-exact:hover {
-  color: var(--accent);
-  border-color: var(--accent);
-}
-.gallery-folder-exact.is-on {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: color-mix(in oklch, var(--accent) 12%, transparent);
-}
 /* v0.33 Y4 — compact folder note strip under the breadcrumb h1. */
 .gallery-folder-note {
   display: flex;
@@ -1110,6 +1050,15 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.rail-folder-ico {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: var(--pad-1);
+  color: var(--ink-dim);
+}
+.rail-folder.is-on .rail-folder-ico {
+  color: inherit;
+}
 .rail-folder-n {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -1120,13 +1069,7 @@ body,
   color: inherit;
 }
 
-/* Header bar controls (sort + group) */
-.gallery__controls {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-}
+/* Library bar controls (sort + group) */
 .sort-control,
 .group-control {
   display: inline-flex;
