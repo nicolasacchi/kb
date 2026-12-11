@@ -3,7 +3,7 @@
 // mode) and diffs the selected older version against the working tree.
 // Text (rendered prose, markup-agnostic) by default, with a raw-bytes toggle.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useVersions } from "../hooks/useVersions";
 import { fetchDiff, type DiffHunk, type Version } from "../api/versions";
 import { fetchArtifactHtml, isAbortError } from "../api/client";
@@ -26,6 +26,12 @@ function fmtTs(ts: number): string {
 
 function sourceGlyph(s: Version["source"]): string {
   return s === "working" ? "✎" : s === "git" ? "●" : "○";
+}
+
+/// DK-COMMENTS - the desktop timeline draws the source as a CSS dot (filled = working tree, solid = git,
+/// hollow = index snapshot), never as a text glyph. The phone keeps `sourceGlyph`.
+function SourceDot({ source }: { source: Version["source"] }) {
+  return <span className={`vp__dot vp__dot--${source}`} aria-hidden="true" />;
 }
 
 function versionDesc(v: Version): string {
@@ -67,6 +73,28 @@ export default function VersionsPanel({
   // "Open as of" hides behind a clock button. Desktop renders the markup it always did.
   const isMobile = useIsMobile();
   const [openAsOfShown, setOpenAsOfShown] = useState(false);
+  // DK-COMMENTS - desktop: the "Open as of" picker is a popover under the head's clock button.
+  const headRef = useRef<HTMLElement | null>(null);
+  const clockRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (isMobile || !openAsOfShown) return;
+    const away = (ev: Event) => {
+      if (headRef.current && ev.target instanceof Node && !headRef.current.contains(ev.target)) setOpenAsOfShown(false);
+    };
+    const esc = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      ev.stopPropagation();
+      setOpenAsOfShown(false);
+      clockRef.current?.focus();
+    };
+    const head = headRef.current;
+    document.addEventListener("pointerdown", away, true);
+    head?.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("pointerdown", away, true);
+      head?.removeEventListener("keydown", esc);
+    };
+  }, [isMobile, openAsOfShown]);
   const [pick, setPick] = useState(() => (at === null ? "" : localInputFromAt(at)));
   useEffect(() => {
     setPick(at === null ? "" : localInputFromAt(at));
@@ -184,6 +212,39 @@ export default function VersionsPanel({
 
   const fromShort = versions.find((v) => v.ref === from)?.short ?? from;
 
+  const openAsOfForm = onOpenAsOf ? (
+      <form
+        className="vp__openas"
+        data-testid="versions-open-as-of"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (pickedAt !== null) {
+            onOpenAsOf(pickedAt);
+            if (!isMobile) setOpenAsOfShown(false);
+          }
+        }}
+      >
+        <label htmlFor="vp-openas-in">Open as of…</label>
+        <input
+          id="vp-openas-in"
+          className="vp__openas-in"
+          type="datetime-local"
+          value={pick}
+          max={localInputFromAt(Math.floor(Date.now() / 1000))}
+          onChange={(e) => setPick(e.target.value)}
+          data-testid="versions-open-as-of-input"
+        />
+        <button
+          type="submit"
+          className="vp__openas-btn"
+          disabled={pickedAt === null}
+          data-testid="versions-open-as-of-go"
+        >
+          open
+        </button>
+      </form>
+  ) : null;
+
   return (
     <aside className="versions-panel" aria-label="versions">
       {isMobile ? (
@@ -231,7 +292,7 @@ export default function VersionsPanel({
           )}
         </header>
       ) : (
-      <header className="vp__head">
+      <header className="vp__head" ref={headRef}>
         <span className="vp__title">Versions</span>
         {mode && <span className="vp__mode">{mode}</span>}
         <div className="vp__toggle" role="group" aria-label="diff mode">
@@ -262,40 +323,26 @@ export default function VersionsPanel({
             galley
           </button>
         </div>
+        {onOpenAsOf && (
+          <IconBtn
+            ref={clockRef}
+            className={`vp__openas-toggle${openAsOfShown ? " is-on" : ""}`}
+            label="open as of"
+            titleText="open as of a date"
+            icon={<Icon.Clock aria-hidden="true" />}
+            attrs={{ "data-kb-act": "open-as-of" }}
+            aria-haspopup="dialog"
+            aria-expanded={openAsOfShown}
+            onClick={() => setOpenAsOfShown((o) => !o)}
+          />
+        )}
+        {onOpenAsOf && openAsOfShown && <div className="vp__openas-pop" role="dialog" aria-label="open as of">{openAsOfForm}</div>}
         {/* v0.22 — the redundant ✕ is gone: the rail's versions icon toggles
             the panel (click again to close). */}
       </header>
       )}
 
-      {onOpenAsOf && (!isMobile || openAsOfShown) && (
-        <form
-          className="vp__openas"
-          data-testid="versions-open-as-of"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (pickedAt !== null) onOpenAsOf(pickedAt);
-          }}
-        >
-          <label htmlFor="vp-openas-in">Open as of…</label>
-          <input
-            id="vp-openas-in"
-            className="vp__openas-in"
-            type="datetime-local"
-            value={pick}
-            max={localInputFromAt(Math.floor(Date.now() / 1000))}
-            onChange={(e) => setPick(e.target.value)}
-            data-testid="versions-open-as-of-input"
-          />
-          <button
-            type="submit"
-            className="vp__openas-btn"
-            disabled={pickedAt === null}
-            data-testid="versions-open-as-of-go"
-          >
-            open
-          </button>
-        </form>
-      )}
+      {onOpenAsOf && isMobile && openAsOfShown && openAsOfForm}
 
       {/* CT-F6 — the Memento banner. Renders only for a `?at=` reader and
           only once the timeline has loaded (resolving against an empty list
@@ -326,7 +373,8 @@ export default function VersionsPanel({
             <>
               {" → "}
               <span className="vp__memento-hit">
-                {sourceGlyph(memento.version.source)} {memento.version.short}
+                {isMobile ? sourceGlyph(memento.version.source) : <SourceDot source={memento.version.source} />}{" "}
+                {memento.version.short}
               </span>{" "}
               <span className="vp__memento-rel">
                 ({memento.exact ? "exact match" : "nearest prior version"},{" "}
@@ -391,7 +439,9 @@ export default function VersionsPanel({
                       : `diff ${v.short} → working tree`
                 }
               >
-                <span className="vp__glyph">{sourceGlyph(v.source)}</span>
+                <span className="vp__glyph">
+                  {isMobile ? sourceGlyph(v.source) : <SourceDot source={v.source} />}
+                </span>
                 <span className="vp__short">{v.short}</span>
                 <span className="vp__when">{fmtTs(v.ts_unix)}</span>
                 <span className="vp__lbl">{versionDesc(v)}</span>

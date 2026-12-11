@@ -18,6 +18,7 @@ import type {
 import { toast } from "../lib/toast";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
+import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import { StateCard } from "@kb/ui/StateCard";
 import CommentBody from "./CommentBody";
@@ -156,7 +157,7 @@ export type CommentsPanelProps = {
   composeAnchor?: Anchor | null;
   onCloseCompose?: () => void;
   /// Iframe annotate-mode toggle. Omitted on the native note view (no
-  /// iframe annotator) → the header's ✎ annotate button is hidden.
+  /// iframe annotator) → the header's annotate button is hidden.
   annotateMode?: boolean;
   onToggleAnnotate?: () => void;
   /// W2.13 — errata-slip display toggle: renders OPEN comments as a
@@ -218,7 +219,7 @@ function dndProps(
   };
 }
 
-/// v0.40 TN — the composer's note controls: a 🔒 "private note" toggle and a
+/// v0.40 TN — the composer's note controls: a lock "private note" toggle and a
 /// free-text tag field, one line, above the editor. Rendered by BOTH
 /// composers (file-scope and routed-anchor) because "make this a note" is
 /// the panel's one creation path for a comment the agent must never see, and
@@ -242,7 +243,7 @@ function ComposeNoteMeta({
           onChange={(e) => onChange({ ...meta, private: e.target.checked })}
         />
         <span title="agents will never see this comment, its replies, or any count that would reveal it">
-          🔒 private note
+          <Icon.Lock aria-hidden="true" /> private note
         </span>
       </label>
       <input
@@ -445,7 +446,7 @@ export default function CommentsPanel({
   const composeDraftStore = useDraft(kb, artifactId, composeSlot);
   const composeDraft = composeDraftStore.text;
   const setComposeDraft = composeDraftStore.setText;
-  // v0.40 TN — per-composer note meta: a 🔒 toggle and a tag field. A
+  // v0.40 TN — per-composer note meta: a lock toggle and a tag field. A
   // private comment is creatable HERE and nowhere else (no CLI verb, by
   // design — every CLI verb is agent-reachable), so both composers carry
   // the control. Two independent states, not one shared pair: the routed
@@ -769,35 +770,60 @@ export default function CommentsPanel({
         </div>
         <div className="cp__head-actions">
           {onToggleAnnotate && (
-            <button
+            <IconBtn
               className={`cp__annot ${annotateMode ? "is-active" : ""}`}
-              aria-pressed={annotateMode}
+              label="annotate"
+              titleText="toggle annotate mode"
+              icon={<Icon.Pen aria-hidden="true" />}
+              aria-pressed={!!annotateMode}
               onClick={onToggleAnnotate}
-              title="toggle annotate mode"
-            >
-              ✎ {annotateMode ? "on" : "annotate"}
-            </button>
+            />
           )}
           {onToggleErrata && (
-            <button
-              data-kb-act="errata-toggle"
+            <IconBtn
               className={`cp__errata ${errataMode ? "is-active" : ""}`}
-              aria-pressed={errataMode}
+              label="errata"
+              titleText="show open comments as a numbered errata slip over the reader"
+              icon={<Icon.Note aria-hidden="true" />}
+              attrs={{ "data-kb-act": "errata-toggle" }}
+              aria-pressed={!!errataMode}
               onClick={onToggleErrata}
-              title="show open comments as a numbered errata slip over the reader"
-            >
-              ¶ errata
-            </button>
+            />
           )}
-          {/* v0.22 — the redundant ✕ is gone: the rail's comments icon now
-              toggles the panel (click again to close). */}
+          <VerdictStrip
+            desk
+            verdict={file.verdict}
+            openCount={counts.open}
+            onSet={handleSetVerdict}
+            onShowOpen={() => setFilter("open")}
+          />
+          <Menu
+            fixed
+            align="end"
+            trigger={{
+              className: "cp__head-more",
+              label: "more comment actions",
+              icon: <Icon.More aria-hidden="true" />,
+            }}
+            items={[
+              {
+                id: "export",
+                label: "export…",
+                icon: <Icon.Download aria-hidden="true" />,
+                className: "cp__export-btn",
+                onSelect: () => setExportOpen(true),
+              },
+              {
+                id: "import",
+                label: "import…",
+                icon: <Icon.Upload aria-hidden="true" />,
+                className: "cp__export-btn",
+                attrs: { title: "import comments from an exported HTML file" },
+                onSelect: () => importInputRef.current?.click(),
+              },
+            ]}
+          />
         </div>
-        <VerdictStrip
-          verdict={file.verdict}
-          openCount={counts.open}
-          onSet={handleSetVerdict}
-          onShowOpen={() => setFilter("open")}
-        />
       </header>
       )}
 
@@ -1063,47 +1089,20 @@ export default function CommentsPanel({
         ))}
       </div>
 
-      {isMobile ? (
-        // The export / import verbs live in the head's More sheet on a phone; only the file
-        // input stays mounted so the sheet row can open the picker.
-        <input
-          ref={importInputRef}
-          type="file"
-          accept=".html,text/html"
-          hidden
-          data-testid="comments-import-input"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void onImportFile(f);
-            e.target.value = "";
-          }}
-        />
-      ) : (
-      <footer className="cp__foot">
-        <button className="cp__export-btn" onClick={() => setExportOpen(true)}>
-          ⤓ export…
-        </button>
-        <button
-          className="cp__export-btn"
-          onClick={() => importInputRef.current?.click()}
-          title="import comments from an exported HTML file"
-        >
-          ⤒ import…
-        </button>
-        <input
-          ref={importInputRef}
-          type="file"
-          accept=".html,text/html"
-          hidden
-          data-testid="comments-import-input"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void onImportFile(f);
-            e.target.value = "";
-          }}
-        />
-      </footer>
-      )}
+      {/* The export / import verbs live in a More menu (head More on desktop, the head More sheet on a phone); the
+          file input stays mounted so either can open the picker. */}
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".html,text/html"
+        hidden
+        data-testid="comments-import-input"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void onImportFile(f);
+          e.target.value = "";
+        }}
+      />
       {importErr && (
         <div className="cp__import-err" role="alert">
           {importErr}
@@ -1214,11 +1213,15 @@ function VerdictStrip({
   openCount,
   onSet,
   onShowOpen,
+  desk,
 }: {
   verdict: Verdict | undefined;
   openCount: number;
   onSet: (v: { state: VerdictState; note?: string } | null) => void;
   onShowOpen: () => void;
+  /// DK-COMMENTS: the desktop header draws the strip as ONE menu button (the three states, clear and the
+  /// must-fix link are its items). The phone More sheet keeps the segmented strip below, byte for byte.
+  desk?: boolean;
 }) {
   const [pending, setPending] = useState<VerdictState | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
@@ -1231,6 +1234,94 @@ function VerdictStrip({
     if (!pending) return;
     onSet({ state: pending, note: noteDraft.trim() || undefined });
     setPending(null);
+  }
+
+  const popover = pending && (
+    <div className="cp__verdict-popover" role="dialog" aria-label="verdict note">
+      <textarea
+        className="cp__verdict-popover-input"
+        placeholder="optional note…"
+        value={noteDraft}
+        onChange={(e) => setNoteDraft(e.target.value)}
+        autoFocus
+      />
+      <div className="cp__verdict-popover-actions">
+        <button
+          type="button"
+          className="cp__verdict-popover-cancel"
+          onClick={() => setPending(null)}
+        >
+          cancel
+        </button>
+        <button
+          type="button"
+          className="cp__verdict-popover-confirm"
+          onClick={confirmPending}
+        >
+          set {pending === "request_changes" ? "request changes" : pending}
+        </button>
+      </div>
+    </div>
+  );
+
+  if (desk) {
+    const stateWord = verdict ? (verdict.state === "request_changes" ? "changes requested" : verdict.state) : "";
+    const mustFix = verdict?.state === "request_changes" && openCount > 0;
+    const items: MenuItem[] = [];
+    // The state, its age and the note stay readable in the menu (not only in a tooltip).
+    if (verdict) {
+      items.push({
+        heading: `${stateWord} · ${relTime(verdict.at)}${verdict.note ? ` — ${verdict.note}` : ""}`,
+      });
+    }
+    items.push(...VERDICT_STATES.map((s) => ({
+      id: s.act,
+      label: s.label,
+      icon: verdict?.state === s.key ? <Icon.Check aria-hidden="true" /> : undefined,
+      attrs: { "data-kb-act": `verdict-${s.act}` },
+      onSelect: () => choose(s.key),
+    })));
+    if (mustFix) {
+      items.push({ rule: true });
+      items.push({
+        id: "mustfix",
+        label: `${openCount} open comment${openCount === 1 ? "" : "s"} block approval`,
+        icon: <Icon.Warn aria-hidden="true" />,
+        className: "cp__verdict-mustfix",
+        onSelect: onShowOpen,
+      });
+    }
+    if (verdict) {
+      items.push({ rule: true });
+      items.push({
+        id: "clear",
+        label: "clear verdict",
+        icon: <Icon.X aria-hidden="true" />,
+        attrs: { "data-kb-act": "verdict-clear" },
+        onSelect: () => onSet(null),
+      });
+    }
+    return (
+      <div className="cp__verdict cp__verdict--desk" role="group" aria-label="review verdict">
+        <Menu
+          fixed
+          align="end"
+          trigger={{
+            className: `cp__verdict-btn${verdict ? " is-active" : ""}`,
+            label: verdict ? `verdict: ${stateWord}` : "set verdict",
+            titleText: verdict
+              ? `${stateWord} · ${relTime(verdict.at)}${verdict.note ? ` — ${verdict.note}` : ""}`
+              : "set a review verdict",
+            icon: <Icon.ClipboardCheck aria-hidden="true" />,
+            tone: mustFix ? "warn" : verdict ? "accent" : undefined,
+            badge: mustFix ? openCount : undefined,
+            attrs: { "data-kb-act": "verdict-menu", "data-verdict-state": verdict?.state ?? "none" },
+          }}
+          items={items}
+        />
+        {popover}
+      </div>
+    );
   }
 
   return (
@@ -1277,33 +1368,7 @@ function VerdictStrip({
         </button>
       )}
 
-      {pending && (
-        <div className="cp__verdict-popover" role="dialog" aria-label="verdict note">
-          <textarea
-            className="cp__verdict-popover-input"
-            placeholder="optional note…"
-            value={noteDraft}
-            onChange={(e) => setNoteDraft(e.target.value)}
-            autoFocus
-          />
-          <div className="cp__verdict-popover-actions">
-            <button
-              type="button"
-              className="cp__verdict-popover-cancel"
-              onClick={() => setPending(null)}
-            >
-              cancel
-            </button>
-            <button
-              type="button"
-              className="cp__verdict-popover-confirm"
-              onClick={confirmPending}
-            >
-              set {pending === "request_changes" ? "request changes" : pending}
-            </button>
-          </div>
-        </div>
-      )}
+      {popover}
     </div>
   );
 }
@@ -1347,21 +1412,12 @@ export function groupByFile(
 
 // --- comment row + reply composer ------------------------------------------
 
-function KeepCommentButton({
-  kb,
-  commentId,
-  className,
-  icon,
-}: {
-  kb: string;
-  commentId: string;
-  /// PH2-TOOLS-B: the phone More sheet draws it as one of its rows.
-  className?: string;
-  icon?: ReactNode;
-}) {
-  const [phase, setPhase] = useState<"keep" | "pending" | "kept" | "failed">(
-    "keep",
-  );
+type KeepPhase = "keep" | "pending" | "kept" | "failed";
+
+/// The keep verb's state, shared by the phone sheet's `KeepCommentButton` and the desktop row Menu item (a Menu
+/// unmounts its surface when closed, so the phase has to live in the row, not in the item).
+function useKeepComment(kb: string, commentId: string) {
+  const [phase, setPhase] = useState<KeepPhase>("keep");
   const busy = useRef(false);
 
   async function keep() {
@@ -1394,16 +1450,31 @@ function KeepCommentButton({
         : phase === "pending"
           ? "keeping…"
           : "keep";
+  const title = phase === "failed" ? "Couldn't keep this comment" : "Keep this";
+  return { phase, label, title, keep: () => void keep() };
+}
+
+function KeepCommentButton({
+  kb,
+  commentId,
+  className,
+  icon,
+}: {
+  kb: string;
+  commentId: string;
+  /// PH2-TOOLS-B: the phone More sheet draws it as one of its rows.
+  className?: string;
+  icon?: ReactNode;
+}) {
+  const { phase, label, title, keep } = useKeepComment(kb, commentId);
   return (
     <button
       {...(className ? { className } : {})}
       data-kb-act="keep-comment"
       data-keep-state={phase}
       disabled={phase === "pending" || phase === "kept"}
-      title={phase === "failed" ? "Couldn't keep this comment" : "Keep this"}
-      onClick={() => {
-        void keep();
-      }}
+      title={title}
+      onClick={keep}
     >
       {icon}
       {label}
@@ -1469,6 +1540,8 @@ function CommentRow({
   // PH2-TOOLS-B - phone only: the action strip is Reply / Resolve / Jump / More, and the
   // rarer verbs sit in the More sheet. Every verb stays reachable; desktop keeps its row.
   const isMobile = useIsMobile();
+  // DK-COMMENTS - desktop only: the keep verb's state, so the row Menu's item can show kept / failed / pending.
+  const keepState = useKeepComment(kb, comment.id);
   const [moreOpen, setMoreOpen] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
   const [tagsDraft, setTagsDraft] = useState(tags.join(", "));
@@ -1570,6 +1643,11 @@ function CommentRow({
         <UserChip user={comment.user} me={me} className="cp__row-user" />
         <span className="cp__row-time">{relTime(comment.createdAt)}</span>
         {comment.editedAt && <span className="cp__row-edited">edited</span>}
+        {!isMobile && comment.status === "resolved" && (
+          <span className="cp__row-resolved">
+            <Icon.Check aria-hidden="true" /> resolved
+          </span>
+        )}
         <span className="cp__row-anchor">{anchorLabel(comment)}</span>
         {stale && (
           <span
@@ -1587,13 +1665,7 @@ function CommentRow({
               className="cp__note-lock"
               title="private — agents never see this comment, its replies or its count"
             >
-              {isMobile ? (
-                <>
-                  <Icon.Lock aria-hidden="true" /> note
-                </>
-              ) : (
-                "🔒 note"
-              )}
+              <Icon.Lock aria-hidden="true" /> note
             </span>
           )}
           {tags.map((t) => (
@@ -1703,63 +1775,117 @@ function CommentRow({
         </div>
       ) : (
       <div className="cp__row-actions">
-        <button onClick={onExpand} title="expand — read / edit / quote">
-          ⤢ expand
-        </button>
-        <button
-          data-kb-act="cite-comment"
-          onClick={copyCite}
-          title="copy a markdown citation — quote + a deep link back to this comment"
-        >
-          ❝ cite
-        </button>
-        <button
-          className={tagsOpen ? "is-active" : ""}
-          aria-expanded={tagsOpen}
-          disabled={tagsBusy}
-          onClick={() => {
-            // Re-seed the field from the row on every open, so an edit
-            // another tab made (or a saved value) is what you see.
-            setTagsDraft(tags.join(", "));
-            setTagsOpen((o) => !o);
-          }}
-          title="tag this comment — tags group it in the notes browser"
-        >
-          🏷 tags{tags.length > 0 ? ` (${tags.length})` : ""}
-        </button>
-        <button
-          className={isPrivate ? "is-active" : ""}
-          aria-pressed={isPrivate}
-          onClick={onTogglePrivate}
-          title={
-            isPrivate
-              ? "private — agents can't see this. Click to make it public again."
-              : "keep this comment private — agents will never see it"
+        <IconBtn
+          size="sm"
+          word="expand"
+          label="expand"
+          titleText="expand — read / edit / quote"
+          icon={<Icon.Expand aria-hidden="true" />}
+          onClick={onExpand}
+        />
+        <IconBtn
+          size="sm"
+          word="reply"
+          className={replyOpen ? "is-active" : ""}
+          label={replyOpen ? "cancel reply" : "reply"}
+          icon={<Icon.Reply aria-hidden="true" />}
+          aria-expanded={replyOpen}
+          onClick={() => setReplyOpen((o) => !o)}
+        />
+        <IconBtn
+          size="sm"
+          word={comment.status === "open" ? "resolve" : "reopen"}
+          label={comment.status === "open" ? "resolve" : "reopen"}
+          icon={
+            comment.status === "open" ? (
+              <Icon.Check aria-hidden="true" />
+            ) : (
+              <Icon.Undo aria-hidden="true" />
+            )
           }
-        >
-          {isPrivate ? "🔒 note" : "🔓 note"}
-        </button>
-        {comment.status === "open" && (
-          <KeepCommentButton kb={kb} commentId={comment.id} />
-        )}
+          onClick={onToggleResolved}
+        />
         {onJump && (
-          <button onClick={onJump} title="jump to anchor in iframe">
-            ↗ jump
-          </button>
+          <IconBtn
+            size="sm"
+            word="jump"
+            label="jump to anchor"
+            titleText="jump to anchor in iframe"
+            icon={<Icon.External aria-hidden="true" />}
+            onClick={onJump}
+          />
         )}
-        <button onClick={() => setReplyOpen((o) => !o)}>
-          {replyOpen ? "× reply" : "↩ reply"}
-        </button>
-        <button onClick={onToggleResolved}>
-          {comment.status === "open" ? "✓ resolve" : "↺ reopen"}
-        </button>
-        <button
-          className="cp__row-action-danger"
-          onClick={onDelete}
-          aria-label="delete comment"
-        >
-          ⌫ delete
-        </button>
+        <Menu
+          fixed
+          align="end"
+          className="cp__row-menu"
+          trigger={{
+            size: "sm",
+            className: "cp__row-more",
+            label: "comment verbs",
+            icon: <Icon.More aria-hidden="true" />,
+          }}
+          items={[
+            {
+              id: "cite",
+              label: "cite",
+              icon: <Icon.Quote aria-hidden="true" />,
+              attrs: {
+                "data-kb-act": "cite-comment",
+                title: "copy a markdown citation — quote + a deep link back to this comment",
+              },
+              onSelect: copyCite,
+            },
+            {
+              id: "tags",
+              label: tags.length > 0 ? `tags (${tags.length})` : "tags",
+              icon: <Icon.Tag aria-hidden="true" />,
+              attrs: { title: "tag this comment — tags group it in the notes browser" },
+              disabled: tagsBusy,
+              onSelect: () => {
+                // Re-seed the field from the row on every open, so an edit
+                // another tab made (or a saved value) is what you see.
+                setTagsDraft(tags.join(", "));
+                setTagsOpen((o) => !o);
+              },
+            },
+            {
+              id: "private",
+              label: isPrivate ? "private note" : "make private",
+              icon: isPrivate ? <Icon.Lock aria-hidden="true" /> : <Icon.Unlock aria-hidden="true" />,
+              attrs: {
+                title: isPrivate
+                  ? "private — agents can't see this. Select to make it public again."
+                  : "keep this comment private — agents will never see it",
+              },
+              onSelect: onTogglePrivate,
+            },
+            ...(comment.status === "open"
+              ? ([
+                  {
+                    id: "keep",
+                    label: keepState.label,
+                    icon: <Icon.Brain aria-hidden="true" />,
+                    disabled: keepState.phase === "pending" || keepState.phase === "kept",
+                    attrs: {
+                      "data-kb-act": "keep-comment",
+                      "data-keep-state": keepState.phase,
+                      title: keepState.title,
+                    },
+                    onSelect: keepState.keep,
+                  },
+                ] satisfies MenuItem[])
+              : []),
+            { rule: true },
+            {
+              id: "delete",
+              label: "delete comment",
+              icon: <Icon.Trash aria-hidden="true" />,
+              tone: "danger",
+              onSelect: onDelete,
+            },
+          ]}
+        />
       </div>
       )}
       {tagsOpen && (

@@ -310,7 +310,9 @@ describe("CommentsPanel — tag editor sends deltas (v0.44 X2)", () => {
       },
     ] as unknown as typeof file.comments;
     renderPanel({ file });
-    fireEvent.click(screen.getByText(/🏷 tags/));
+    // DK-COMMENTS: tags live in the row's verb Menu now (a menuitem, not a button).
+    fireEvent.click(screen.getByRole("button", { name: "comment verbs" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^tags \(2\)/ }));
     fireEvent.change(screen.getByLabelText("comment tags"), {
       target: { value: "beta, gamma" },
     });

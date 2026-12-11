@@ -17,3 +17,295 @@
     --desk-comments: 1;
   }
 }
+
+/* ── DK-COMMENTS: the comments and versions panels in the Spine vocabulary ─────────────────────────────────
+   Everything below is desktop only (inside the media query) and written `:root:root .x`. The base rules in
+   app.css / chrome.css / versions.css are shared with the phone tree and stay as they were. Tokens only. */
+@media (min-width: 861px) {
+  /* Header: ONE row. The filter shrinks first; the action cluster never wraps. */
+  :root:root .comments-panel .cp__head {
+    flex-wrap: nowrap;
+    gap: var(--pad-1);
+    padding: var(--pad-1) var(--pad-2);
+    min-height: calc(var(--ctl-h) + var(--pad-2));
+  }
+  :root:root .comments-panel .cp__filter {
+    flex: 0 1 auto;
+    min-width: 0;
+    border: 0;
+    gap: 1px;
+  }
+  :root:root .comments-panel .cp__filter-btn {
+    padding: var(--pad-1);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+  }
+  :root:root .comments-panel .cp__filter-btn:not(:first-child) {
+    border-left: 0;
+  }
+  :root:root .comments-panel .cp__filter-btn:hover:not(.is-active) {
+    background: var(--bg-card-hi);
+    color: var(--ink);
+  }
+  :root:root .comments-panel .cp__filter-btn.is-active {
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
+    color: var(--accent);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  :root:root .comments-panel .cp__head-actions {
+    flex: none;
+    gap: 0;
+  }
+  /* The header icon buttons are ghost at rest (IconBtn look); the old pill chrome goes. */
+  :root:root .comments-panel .cp__annot,
+  :root:root .comments-panel .cp__errata {
+    border: 0;
+    border-radius: var(--radius-sm);
+    padding: 0 var(--pad-1);
+    background: transparent;
+    color: var(--ink-mute);
+  }
+  :root:root .comments-panel .cp__annot.is-active,
+  :root:root .comments-panel .cp__errata.is-active {
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
+    color: var(--accent);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  /* Every header and versions icon button reads as one ghost control, with or without the IconBtn class. */
+  :root:root .comments-panel .cp__head :is(.cp__annot, .cp__errata, .cp__head-more, .cp__verdict-btn),
+  :root:root .versions-panel .vp__openas-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--pad-1);
+    min-width: var(--ctl-h);
+    height: var(--ctl-h);
+    cursor: pointer;
+  }
+  :root:root .comments-panel .cp__head .cp__head-more {
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--ink-mute);
+    padding: 0 var(--pad-1);
+  }
+  :root:root .comments-panel .cp__head :is(.cp__head-more, .cp__annot, .cp__errata, .cp__verdict-btn):hover:not(.is-active) {
+    background: var(--bg-card-hi);
+    color: var(--ink);
+  }
+  /* The verdict is one menu button: no strip, no dashed second row. */
+  :root:root .comments-panel .cp__verdict--desk {
+    position: relative;
+    flex: none;
+    flex-basis: auto;
+    flex-direction: row;
+    align-items: center;
+    margin: 0;
+    padding: 0;
+    border-top: 0;
+    gap: 0;
+  }
+  :root:root .comments-panel .cp__verdict--desk .cp__verdict-btn {
+    border-radius: var(--radius-sm);
+    background: transparent;
+    padding: 0 var(--pad-1);
+  }
+  :root:root .comments-panel .cp__verdict--desk .cp__verdict-btn.is-active {
+    background: transparent;
+    color: var(--accent);
+  }
+  :root:root .comments-panel .cp__verdict--desk .cp__verdict-popover {
+    left: auto;
+    right: 0;
+  }
+  :root:root .comments-panel .cp__verdict-mustfix.kb-menu__item {
+    border: 0;
+    color: var(--warn);
+  }
+  :root:root .comments-panel .cp__export-btn.kb-menu__item {
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    padding: var(--pad-1) var(--pad-2);
+    font-size: var(--fs-sm);
+  }
+
+  /* Composer: collapsed to one line by CSS only. Buttons stay in the DOM and enabled-by-draft; the editor
+     opens up while focus is inside the composer (the CodeMirror wrapper reports :focus-within). */
+  :root:root .comments-panel .cp__file-scope,
+  :root:root .comments-panel .cp__compose {
+    gap: var(--pad-1);
+    padding: var(--pad-1) var(--pad-2);
+  }
+  /* Collapse only the whole-artifact composer, and only while it is empty and unfocused: a click on a button
+     must never change the layout under the pointer (focusing a button inside would expand a collapsed
+     composer and move the button between mousedown and mouseup). A non-empty draft, or one focused in the
+     editor, stays open; its buttons are then stable. An empty draft has its add button disabled. A draft marked
+     private, or carrying tags, keeps its meta row visible: the operator must see it. */
+  :root:root .comments-panel .cp__file-scope:not(:focus-within):has(.cm-placeholder) .cp__compose-meta:not(:has(.cp__compose-note.is-active, .cp__compose-tags:not(:placeholder-shown))) {
+    display: none;
+  }
+  :root:root .comments-panel .cp__file-scope:not(:focus-within):has(.cm-placeholder) .cme__body {
+    max-height: calc(var(--ctl-h) + var(--pad-1));
+    overflow: hidden;
+  }
+  :root:root .comments-panel .cp__file-scope-btn,
+  :root:root .comments-panel .cp__compose-add,
+  :root:root .comments-panel .cp__compose-cancel {
+    height: var(--ctl-h);
+    padding: 0 var(--pad-2);
+  }
+  :root:root .comments-panel .cp__compose-note svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  /* Rows: resolved is the Check verb plus quiet text, not a faded card. */
+  :root:root .comments-panel .cp__row--resolved {
+    opacity: 1;
+  }
+  :root:root .comments-panel .cp__row--resolved .cp__row-body,
+  :root:root .comments-panel .cp__row--resolved .cp__reply {
+    color: var(--ink-mute);
+  }
+  :root:root .comments-panel .cp__row-resolved {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    color: var(--ink-mute);
+  }
+  :root:root .comments-panel .cp__row-resolved svg {
+    width: 12px;
+    height: 12px;
+  }
+  :root:root .comments-panel .cp__note-lock svg {
+    width: 12px;
+    height: 12px;
+    vertical-align: -1px;
+  }
+
+  /* Row actions: ghost icon buttons with a word, one line, the Menu pinned right. */
+  :root:root .comments-panel .cp__row-actions {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--pad-1);
+  }
+  :root:root .comments-panel .cp__row-actions .kb-ibtn {
+    border: 0;
+    border-radius: var(--radius-sm);
+    padding: 0 var(--pad-1);
+    background: transparent;
+    color: var(--ink-mute);
+    white-space: nowrap;
+  }
+  :root:root .comments-panel .cp__row-actions .kb-ibtn:hover:not(:disabled) {
+    background: var(--bg-card-hi);
+    color: var(--ink);
+  }
+  :root:root .comments-panel .cp__row-actions .kb-ibtn.is-active {
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
+    color: var(--accent);
+  }
+  /* The words show from 1500px up (IconBtn clips them below that); the row must still hold one line. */
+  :root:root .comments-panel .cp__row-actions .kb-ibtn__word {
+    font-size: var(--fs-xs);
+  }
+  :root:root .comments-panel .cp__row-actions .kb-menu {
+    margin-left: auto;
+  }
+  :root:root .cp__row-menu .kb-menu__item {
+    border: 0;
+    background: transparent;
+    font-size: var(--fs-sm);
+  }
+  :root:root .cp__row-menu .kb-menu__item:hover:not(:disabled) {
+    background: var(--bg-card-hi);
+  }
+  :root:root .cp__row-menu .kb-menu__item--danger {
+    color: var(--red);
+  }
+  :root:root .cp__row-menu .kb-menu__item--danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--red) 14%, transparent);
+  }
+  :root:root .comments-panel .cp__tags-save,
+  :root:root .comments-panel .cp__tags-cancel {
+    height: var(--ctl-h);
+  }
+
+  /* Versions: one header row; the as-of picker is a popover under the clock. */
+  :root:root .versions-panel .vp__head {
+    position: relative;
+    flex-wrap: nowrap;
+    gap: var(--pad-1);
+    padding: var(--pad-1) var(--pad-2);
+    min-height: calc(var(--ctl-h) + var(--pad-2));
+  }
+  :root:root .versions-panel .vp__mode {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .versions-panel .vp__toggle {
+    flex: none;
+  }
+  :root:root .versions-panel .vp__toggle button {
+    border: 0;
+    padding: var(--pad-1) var(--pad-2);
+  }
+  :root:root .versions-panel .vp__toggle button.is-on {
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
+    color: var(--accent);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  :root:root .versions-panel .vp__openas-toggle {
+    flex: none;
+    border: 0;
+    background: transparent;
+    padding: 0 var(--pad-1);
+    margin-left: 0;
+  }
+  :root:root .versions-panel .vp__openas-toggle.is-on {
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
+    color: var(--accent);
+  }
+  :root:root .versions-panel .vp__openas-pop {
+    position: absolute;
+    top: 100%;
+    right: var(--pad-2);
+    z-index: var(--z-popover);
+    margin-top: var(--pad-1);
+    background: var(--bg-card);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow);
+  }
+  :root:root .versions-panel .vp__openas-pop .vp__openas {
+    border-bottom: 0;
+    padding: var(--pad-2);
+  }
+  /* The timeline's source marks: CSS dots, not text glyphs. */
+  :root:root .versions-panel .vp__dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: var(--radius-pill);
+    border: 1.5px solid currentcolor;
+    box-sizing: border-box;
+  }
+  :root:root .versions-panel .vp__dot--git {
+    background: currentcolor;
+  }
+  :root:root .versions-panel .vp__dot--working {
+    border-radius: var(--radius-sm);
+    background: currentcolor;
+  }
+  :root:root .versions-panel .vp__dot--index {
+    background: transparent;
+  }
+}

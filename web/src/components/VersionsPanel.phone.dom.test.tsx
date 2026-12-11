@@ -90,15 +90,14 @@ describe("VersionsPanel on a phone", () => {
   });
 });
 
-describe("VersionsPanel on desktop keeps today's tree", () => {
+describe("VersionsPanel on desktop keeps no phone hook (the desktop tree itself is pinned by VersionsPanel.desk.dom.test)", () => {
   beforeEach(() => stubMedia(false));
 
-  it("keeps the title, the text toggle, the always-on form and the plain empty line", () => {
+  it("keeps the title, the text toggle and the plain empty line", () => {
     const { container } = mount({ onOpenAsOf: () => undefined });
     expect(container.querySelector(".vp__title")?.textContent).toBe("Versions");
     const group = screen.getByRole("group", { name: "diff mode" });
     expect(within(group).getByRole("button", { name: "text" }).textContent).toBe("text");
-    expect(screen.getByTestId("versions-open-as-of")).toBeTruthy();
     expect(container.innerHTML).not.toContain("data-cp-act");
     expect(container.innerHTML).not.toContain("kb-statecard");
     expect(container.querySelector(".vp__hint")?.textContent).toBe("no version history");

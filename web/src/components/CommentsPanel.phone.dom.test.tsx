@@ -381,23 +381,19 @@ describe("CommentsPanel on a phone - states", () => {
   });
 });
 
-describe("CommentsPanel on desktop keeps today's tree", () => {
+describe("CommentsPanel on desktop keeps no phone hook (the desktop tree itself is pinned by CommentsPanel.desk.dom.test)", () => {
   beforeEach(() => stubMedia(false));
 
-  it("leaks no phone hook and keeps the text verbs, head, footer and composer", () => {
+  it("leaks no phone hook into the desktop markup", () => {
     const { container } = render(
       <CommentsPanel {...props({ onToggleAnnotate: () => undefined, onToggleErrata: () => undefined, onRequestFlash: () => undefined })} />,
     );
     for (const hook of ["data-cp-act", "cp__head--phone", "cp__row-actions--phone", "cp__portal", "cp__pc", "cme--phone", "kb-statecard"]) {
       expect(container.innerHTML).not.toContain(hook);
     }
-    expect(container.querySelector(".cp__foot")).not.toBeNull();
     expect(container.querySelector(".cp__errata")).not.toBeNull();
     expect(container.querySelector(".cp__verdict")).not.toBeNull();
     expect(container.querySelector(".cp__file-scope-btn")?.textContent).toBe("add file-scope");
-    const row = container.querySelector('[data-comment-id="c1"]')!;
-    expect(row.querySelector(".cp__row-actions")?.textContent).toContain("delete");
-    expect(within(row as HTMLElement).getByRole("button", { name: "delete comment" })).toBeTruthy();
     expect(screen.getByLabelText(/private note/).tagName).toBe("INPUT");
   });
 });
