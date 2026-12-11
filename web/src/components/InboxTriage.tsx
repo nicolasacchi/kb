@@ -6,6 +6,7 @@ import { artifactHref } from "../lib/artifactHref";
 import { useConfirm } from "./ConfirmProvider";
 import { toast } from "../lib/toast";
 import { Icon } from "@kb/ui/icons";
+import { AttentionMark } from "@kb/ui/AttentionMark";
 import {
   clampSwipeDelta,
   resolveSwipeAction,
@@ -19,11 +20,50 @@ import {
 // appears while a row is "active") and swipe-to-reveal on the row itself.
 //
 // The per-row buttons below are the e2e contract (`data-kb-act="inbox-
-// resolve"`/`"inbox-reply"`/`"inbox-archive"`) — always rendered, desktop
-// AND mobile. Swipe and the rail are enhancements that end up calling the
-// exact same handlers; neither is required to drive an action in a test.
+// resolve"`/`"inbox-reply"`/`"inbox-archive"`) on desktop. PH2-TRIAGE-B: on a
+// phone (`swipeEnabled`) they are NOT rendered (TSX, not CSS): the thumb rail
+// plus swipe are the one visible action path, so a row never offers three.
+// Swipe and the rail call the exact same handlers as the buttons.
 // The rail's own buttons carry `-rail` suffixed data-kb-act names so a
 // selector never has to disambiguate two live matches for the same target.
+
+/// A comment the agent wrote that nobody has answered yet: the one row kind
+/// that is waiting on the operator. Pure, so the phone mark is testable.
+export function awaitingReply(item: Pick<InboxItem, "author" | "reply_count">): boolean {
+  return item.author === "claude" && item.reply_count === 0;
+}
+
+export const SWIPE_HINT_KEY = "kb:inbox:swipe-hint";
+export const SWIPE_HINT_TEXT = "Swipe a row right to resolve, left to reply.";
+let swipeHintShownThisLoad = false;
+
+/// Show the swipe hint toast at most once per browser (one localStorage key);
+/// when storage throws (private mode) at most once per page load. Returns
+/// whether it showed. Phone-only: the caller gates on `useIsMobile()`.
+export function showSwipeHintOnce(): boolean {
+  if (swipeHintShownThisLoad) return false;
+  try {
+    if (globalThis.localStorage?.getItem(SWIPE_HINT_KEY)) {
+      swipeHintShownThisLoad = true;
+      return false;
+    }
+  } catch {
+    /* storage unavailable: fall back to once per load */
+  }
+  swipeHintShownThisLoad = true;
+  try {
+    globalThis.localStorage?.setItem(SWIPE_HINT_KEY, "1");
+  } catch {
+    /* ignored */
+  }
+  toast.info(SWIPE_HINT_TEXT);
+  return true;
+}
+
+/// Test seam: forget the per-load flag.
+export function resetSwipeHintForTest(): void {
+  swipeHintShownThisLoad = false;
+}
 
 export type InboxTarget = {
   kb: string;
@@ -248,6 +288,7 @@ export function InboxCommentRow({
         <span className={`inbox-comment__author inbox-comment__author--${item.author}`}>
           {item.author}
         </span>
+        {swipeEnabled && awaitingReply(item) && <AttentionMark kind="asks" />}
         <span className="inbox-comment__excerpt">{item.excerpt}</span>
         <span className="inbox-comment__meta">
           {item.stale && (
@@ -262,35 +303,37 @@ export function InboxCommentRow({
           )}
           <span className="inbox-comment__anchor">{item.anchor}</span>
         </span>
-        <span className="inbox-comment__actions">
-          <button
-            type="button"
-            className="inbox-comment__act inbox-comment__act--resolve"
-            data-kb-act="inbox-resolve"
-            aria-label="resolve comment"
-            title="resolve"
-            onClick={(e) => {
-              e.stopPropagation();
-              doResolve();
-            }}
-          >
-            <Icon.Check />
-          </button>
-          <button
-            type="button"
-            className="inbox-comment__act inbox-comment__act--reply"
-            data-kb-act="inbox-reply"
-            aria-label="reply to comment"
-            title={sourceRelative ? "reply" : "artifact no longer indexed"}
-            disabled={!sourceRelative}
-            onClick={(e) => {
-              e.stopPropagation();
-              doReply();
-            }}
-          >
-            <Icon.Comment />
-          </button>
-        </span>
+        {!swipeEnabled && (
+          <span className="inbox-comment__actions">
+            <button
+              type="button"
+              className="inbox-comment__act inbox-comment__act--resolve"
+              data-kb-act="inbox-resolve"
+              aria-label="resolve comment"
+              title="resolve"
+              onClick={(e) => {
+                e.stopPropagation();
+                doResolve();
+              }}
+            >
+              <Icon.Check />
+            </button>
+            <button
+              type="button"
+              className="inbox-comment__act inbox-comment__act--reply"
+              data-kb-act="inbox-reply"
+              aria-label="reply to comment"
+              title={sourceRelative ? "reply" : "artifact no longer indexed"}
+              disabled={!sourceRelative}
+              onClick={(e) => {
+                e.stopPropagation();
+                doReply();
+              }}
+            >
+              <Icon.Comment />
+            </button>
+          </span>
+        )}
       </div>
     </li>
   );
