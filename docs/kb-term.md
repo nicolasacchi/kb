@@ -1899,6 +1899,56 @@ runner, so the WARN and the tab agree. The row inspects the `kb-termd` found on
 the CLI's own `PATH`, which can differ from the one the unit runs; check
 `systemctl --user cat kb-termd.service` if they disagree.
 
+## Alternate-screen programs
+
+A full-screen program (an editor, a pager, an agent UI) switches the pane to the
+alternate screen and often turns on mouse tracking. The web terminal tracks that
+state from the stream itself (the viewer watches `?47/1047/1049` and the
+`?9/1000/1002/1003/1006` set and reset sequences; it is module-local viewer
+state, never the query cache). A synthetic program (`alt_tui.py` in the
+kb-term fixtures) that paints every input event it decodes is driven through the
+real stack by the terminal-stack e2e, which is where the behaviour below was
+observed.
+
+What works, as observed on the real stack (tmux with `mouse off`, the tap,
+`kb-termd`):
+
+- **Wheel over the grid** reaches the program as SGR wheel reports (button 64 up,
+  65 down) at the cell under the pointer.
+- **Wheel over the panel chrome** (outside the grid) becomes wheel reports at the
+  middle of the grid while mouse tracking is on. With tracking off it is a no-op
+  and the event is not trapped; the covered normal-screen scroll-back is never
+  scrolled.
+- **Click** reaches the program at the clicked cell (press and release).
+- **Resize** (a grid change) repaints the program at the new size.
+- **Bracketed paste** reaches the program as one paste.
+- **Leaving the alternate screen** gives the wheel back to scroll-back. A program
+  that dies without resetting its mouse modes does not leave the main screen in
+  mouse mode: the viewer clears mouse tracking after a `?1049l`.
+- **Phone**: on the alternate screen a one-finger drag (and its momentum) sends
+  wheel reports at the touch cell when mouse tracking is on, otherwise PgUp/PgDn
+  (one per half screen of travel); a still tap is a click report. A long press
+  does not open Read there: it says Read is unavailable in a full-screen program.
+- **Selection**: with mouse tracking on, the program owns the mouse. Shift-drag
+  selects (Option-drag on a Mac); the panel's status line says so once.
+- **Clipboard**: an OSC 52 copy from the program is written to the clipboard only
+  inside the usual 10 s window after the viewer last typed (mouse reports count
+  as typing).
+
+Known limits:
+
+- A viewer that joins (or reloads) while the program is idle on the alternate
+  screen is seeded without the mouse modes: the tap strips them from every seed
+  and the reseed capture has no mouse flag. Keys work and the screen is right,
+  but the wheel and click reach the program only after it enables its mouse modes
+  again (many programs do on a resize or a key). Fixing this needs a runner change
+  and is tracked as a separate unit.
+- The Conversation view stays refused on the alternate screen, and Find and Read
+  cover only the visible screen (Read is refused on a phone).
+- tmux with `mouse off` is the pinned configuration; the viewer's reports pass
+  through the hidden control-mode client unchanged.
+- Programs that repaint without `?2026` synchronized output may flicker.
+
 ## Known limits and unverified
 
 - **Seed fidelity.** The state-restore tail is verified at the level of the

@@ -83,6 +83,24 @@ export async function statusRow(page: Page): Promise<string> {
   return (await readScreen(page)).find((l) => l.startsWith("ALT rows=")) ?? "";
 }
 
+/** Wait until the screen's box has not moved for 600 ms (a fit after a status line change settles). */
+export async function settleLayout(page: Page): Promise<void> {
+  let last = "";
+  let since = Date.now();
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    const sig = await page.evaluate(() => {
+      const b = document.querySelector(".xterm-screen")?.getBoundingClientRect();
+      return b ? `${b.left},${b.top},${b.width},${b.height}` : "";
+    });
+    if (sig !== last) {
+      last = sig;
+      since = Date.now();
+    } else if (Date.now() - since >= 600) return;
+    await page.waitForTimeout(100);
+  }
+}
+
 /** Page coordinates of the middle of a 1-based cell of the viewer's grid. */
 export async function cellCenter(page: Page, col: number, row: number): Promise<{ x: number; y: number }> {
   const r = await page.evaluate(() => {

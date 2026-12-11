@@ -17,7 +17,7 @@ import {
   type Harness, type Launched, type Sock,
 } from "./terminal-stack/stack";
 import {
-  altHarness, bufferInfo, cellCenter, evtLines, readScreen, statusRow, xtermPaste, type AltOpts,
+  altHarness, bufferInfo, cellCenter, evtLines, readScreen, settleLayout, statusRow, xtermPaste, type AltOpts,
 } from "./terminal-stack/alt";
 
 interface Ctx {
@@ -52,6 +52,7 @@ async function openThenEnterAlt(page: Page, c: Ctx): Promise<void> {
   await expect.poll(async () => (await readScreen(page)).join("\n"), { timeout: 60_000 }).toContain("ALT-WAIT");
   touch(c.gate);
   await waitAlt(page);
+  await settleLayout(page);
 }
 
 async function waitAlt(page: Page): Promise<void> {
@@ -207,6 +208,7 @@ test("g: after a reload mid-alt the alternate screen is shown and keys reach the
   await page.mouse.wheel(0, -120);
   await page.waitForTimeout(3_000);
   const arrived = (await evtLines(page)).some((l) => l.startsWith("wheel-up"));
+  console.log(`ALTSCREEN1 wheel-after-seeded-join: ${arrived ? "arrived" : "lost"}`);
   test.info().annotations.push({ type: "wheel-after-seeded-join", description: arrived ? "arrived" : "lost (expected: the tap strips mouse enables from every seed)" });
   expect(c.errs).toEqual([]);
 });
@@ -222,6 +224,7 @@ test.fixme("g1: a seeded join mid-alt keeps wheel and click working", async ({ p
   await page.goto("about:blank");
   await openPanel(page, c.sid);
   await waitAlt(page);
+  await settleLayout(page);
   const { x, y } = await cellCenter(page, 20, 10);
   await page.mouse.move(x, y);
   await page.mouse.wheel(0, -120);
