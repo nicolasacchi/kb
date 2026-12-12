@@ -281,11 +281,11 @@ function mouseOf(twin: Twin): { tracking: string; encoding: string | null; paste
   };
 }
 
-test('reseed_restores_mouse_paste_and_focus_on_the_alternate_screen', async () => {
+test('reseed_restores_mouse_and_paste_on_the_alternate_screen', async () => {
   const { control, twin, reseeder } = setup();
   try {
-    // alternate=1; extras: standard=1 button=1 all=0 sgr=1 paste=1 focus=1
-    const mode = ['M 1 0 23 1 1 0 0 0 0 x1 x1 x0 x1 x1 x1'];
+    // alternate=1; extras: standard=1 button=1 all=0 sgr=1 paste=1
+    const mode = ['M 1 0 23 1 1 0 0 0 0 x1 x1 x0 x1 x1'];
     const done = reseeder.reseed('%0', { quiescentMs: 0 });
     await tick();
     await resolveAttempt(control, ['alt-1'], ['A 0 2 1'], ['B 0 2 1'], mode, ['normal-1']);
@@ -297,7 +297,6 @@ test('reseed_restores_mouse_paste_and_focus_on_the_alternate_screen', async () =
     expect(m.tracking).toBe('drag'); // 1000 then 1002: the last enable wins
     expect(m.encoding).toBe('SGR');
     expect(m.paste).toBe(true);
-    expect(m.focus).toBe(true);
   } finally {
     twin.dispose();
   }
@@ -307,7 +306,7 @@ test('reseed_never_restores_mouse_on_the_main_screen_but_restores_paste', async 
   const { control, twin, reseeder } = setup();
   try {
     // alternate=0 with every mouse flag set (an app that left mouse on).
-    const mode = ['M 0 0 23 1 1 0 0 0 0 x1 x1 x1 x1 x1 x0'];
+    const mode = ['M 0 0 23 1 1 0 0 0 0 x1 x1 x1 x1 x1'];
     const done = reseeder.reseed('%0', { quiescentMs: 0 });
     await tick();
     await resolveAttempt(control, ['line'], ['A 0 2 1'], ['B 0 2 1'], mode);
@@ -316,7 +315,6 @@ test('reseed_never_restores_mouse_on_the_main_screen_but_restores_paste', async 
     expect(m.tracking).toBe('none');
     expect(m.encoding).not.toBe('SGR');
     expect(m.paste).toBe(true);
-    expect(m.focus).toBe(false);
   } finally {
     twin.dispose();
   }
@@ -329,7 +327,7 @@ test('reseed_without_the_extra_mode_fields_restores_no_input_modes', async () =>
     await tick();
     // The pre-FSR2 nine-field reply and a reply where tmux lacks every name
     // (bare `x` tokens) both parse as unknown.
-    await resolveAttempt(control, ['alt-1'], ['A 0 2 1'], ['B 0 2 1'], ['M 1 0 23 1 1 0 0 0 0 x x x x x x'], ['n']);
+    await resolveAttempt(control, ['alt-1'], ['A 0 2 1'], ['B 0 2 1'], ['M 1 0 23 1 1 0 0 0 0 x x x x x'], ['n']);
     const r = await done;
     expect(r.mode?.mouseStandard).toBe(null);
     expect(r.mode?.bracketPaste).toBe(null);
@@ -343,9 +341,9 @@ test('reseed_without_the_extra_mode_fields_restores_no_input_modes', async () =>
 
 test('input_mode_restore_bytes_order_and_alt_gate', () => {
   const base = { alternateOn: true, scrollTop: 0, scrollBottom: 23, wrap: true, cursor: true, insert: false, keypadCursor: false, keypad: false, origin: false };
-  const all = { ...base, mouseStandard: true, mouseButton: true, mouseAll: true, mouseSgr: true, bracketPaste: true, focus: true };
-  expect(inputModeRestoreBytes(all)).toBe('\x1b[?2004h\x1b[?1004h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h');
-  expect(inputModeRestoreBytes({ ...all, alternateOn: false })).toBe('\x1b[?2004h\x1b[?1004h');
+  const all = { ...base, mouseStandard: true, mouseButton: true, mouseAll: true, mouseSgr: true, bracketPaste: true };
+  expect(inputModeRestoreBytes(all)).toBe('\x1b[?2004h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h');
+  expect(inputModeRestoreBytes({ ...all, alternateOn: false })).toBe('\x1b[?2004h');
 });
 
 test('reseed_waits_for_quiescence', async () => {

@@ -938,12 +938,12 @@ fn term_int_reseed_alt_screen() {
 }
 
 /// FSR2: a pane on the alternate screen whose program enabled mouse tracking
-/// (button-event + SGR), bracketed paste and focus reporting: the reseeded
+/// (button-event + SGR), bracketed paste: the reseeded
 /// twin must end up with the same input state as a twin fed the stream, so a
 /// viewer seeded from it gets its wheel and clicks back. Without the mouse
 /// flags in the mode capture the twin's tracking is `none`.
 #[test]
-fn term_int_reseed_alt_screen_restores_mouse_paste_and_focus_modes() {
+fn term_int_reseed_alt_screen_restores_mouse_and_paste_modes() {
     let Some(tmux) = tmux_bin() else {
         eprintln!("SKIP: tmux absent (workspace-test)");
         return;
@@ -988,17 +988,18 @@ fn term_int_reseed_alt_screen_restores_mouse_paste_and_focus_modes() {
         serde_json::json!("drag"),
         "the reference twin saw the program enable button-event tracking: {input}"
     );
-    assert_eq!(
-        input["got"], input["ref"],
-        "the reseeded twin must carry the same input modes as the stream-fed one: {input}"
-    );
+    for key in ["tracking", "encoding", "paste"] {
+        assert_eq!(
+            input["got"][key], input["ref"][key],
+            "the reseeded twin must carry the same {key} as the stream-fed one: {input}"
+        );
+    }
     assert_eq!(
         input["got"]["encoding"],
         serde_json::json!("SGR"),
         "{input}"
     );
     assert_eq!(input["got"]["paste"], serde_json::json!(true), "{input}");
-    assert_eq!(input["got"]["focus"], serde_json::json!(true), "{input}");
 }
 
 #[test]
@@ -1029,7 +1030,6 @@ fn term_int_mode_formats_exist_on_pinned_tmux() {
         "mouse_all_flag",
         "mouse_sgr_flag",
         "bracket_paste_flag",
-        "focus_flag",
     ] {
         assert!(
             text.contains(name),

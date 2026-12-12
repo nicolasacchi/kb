@@ -1946,10 +1946,11 @@ Known limits:
 - **Join and reload mid-alt.** A viewer that joins (or reloads) while the program
   is idle on the alternate screen is seeded with the pane's real mouse tracking
   (`1000`, `1002` or `1003`) and encoding (`1006`), bracketed paste and focus
-  reporting, in the seed's mode tail after the alternate-screen composition. The
+  reporting (from the live twin), in the seed's mode tail after the alternate-screen composition. The
   reseed (a tap restart, a pause) reads the same state from tmux
   (`mouse_standard_flag`, `mouse_button_flag`, `mouse_all_flag`,
-  `mouse_sgr_flag`, `bracket_paste_flag`, `focus_flag`). Mouse modes are restored
+  `mouse_sgr_flag`, `bracket_paste_flag`; tmux 3.7c has no focus-reporting
+  format, so a reseed does not restore `?1004`). Mouse modes are restored
   only while the alternate screen is active; a main-screen seed never carries
   them. This needs the runner release that ships this change; an older runner
   still seeds without the mouse modes, and the wheel and click then reach the

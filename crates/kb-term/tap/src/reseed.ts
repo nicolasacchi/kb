@@ -52,8 +52,9 @@ export const MODE_FORMATS = [
 
 /**
  * Mode flags the seed needs to put a joining viewer back in the pane's input
- * state (FSR2): the mouse tracking set and encoding, bracketed paste and
- * focus reporting. Queried after the base formats and each value is sent as
+ * state (FSR2): the mouse tracking set and encoding and bracketed paste. (tmux
+ * 3.7c has no focus-reporting format, so ?1004 is not restored by a reseed; a
+ * seed taken from a live twin still carries it.) Queried after the base formats and each value is sent as
  * `x#{name}` so a name this tmux does not know leaves a bare `x` token
  * instead of a missing one (which would shift every later field). Confirmed
  * on tmux 3.7c by term_int_mode_formats_exist_on_pinned_tmux. A reply
@@ -65,7 +66,6 @@ export const EXTRA_MODE_FORMATS = [
   'mouse_all_flag',
   'mouse_sgr_flag',
   'bracket_paste_flag',
-  'focus_flag',
 ] as const;
 
 const ESC = '\x1b';
@@ -91,7 +91,6 @@ export interface ModeState {
   /** SGR mouse encoding (1006). */
   mouseSgr: boolean | null;
   bracketPaste: boolean | null;
-  focus: boolean | null;
 }
 
 export interface ReseededResult {
@@ -205,7 +204,6 @@ function parseMode(lines: string[] | undefined): ModeState | null {
     mouseAll: extra(12),
     mouseSgr: extra(13),
     bracketPaste: extra(14),
-    focus: extra(15),
   };
 }
 
@@ -285,8 +283,8 @@ export function modeRestoreBytes(mode: ModeState | null, cursorX: number, cursor
 
 /**
  * Input-mode restore bytes (FSR2), fed to the twin AFTER the capture so the
- * twin's seed carries the pane's real input state: bracketed paste and focus
- * reporting on either buffer, and the mouse tracking set + SGR encoding ONLY
+ * twin's seed carries the pane's real input state: bracketed paste
+ * on either buffer, and the mouse tracking set + SGR encoding ONLY
  * while the alternate screen is active. A main-screen pane never gets mouse
  * modes (the withholder strips them live and the seed strips them on a main
  * seed; a mouse mode left on after an app exit would eat the wheel). Fields
@@ -296,7 +294,6 @@ export function inputModeRestoreBytes(mode: ModeState | null): string {
   if (!mode) return '';
   let s = '';
   if (mode.bracketPaste === true) s += `${ESC}[?2004h`;
-  if (mode.focus === true) s += `${ESC}[?1004h`;
   if (mode.alternateOn) {
     if (mode.mouseStandard === true) s += `${ESC}[?1000h`;
     if (mode.mouseButton === true) s += `${ESC}[?1002h`;
