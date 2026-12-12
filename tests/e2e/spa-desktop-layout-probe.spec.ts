@@ -397,22 +397,28 @@ test("spine: four chips and a 44-character identity", async ({ page }) => {
 test("spine: four chips, long identity and both banners (document must fit)", async ({ page, context }) => {
   await seedAllChips(page);
   const ident = await installIdentity(page, { user: LONG_USER });
-  let shown = false;
-  await probeSurface(page, test.info(), {
-    surface: "spine-banners",
-    open: async (p) => {
-      if (shown) return; // the page and its banners persist across the two viewports
-      await goto("/?kb=canon&sse=direct", ".kb-head")(p);
-      await expectAllChips(p);
-      await withBanners(p, context, ident);
-      shown = true;
-    },
-    regions: { ...SPINE, ...CHIPS },
-    doc: true,
-    fit: true,
-    controlsRoot: CHROME,
-  });
-  await context.setOffline(false);
+  try {
+    let shown = false;
+    await probeSurface(page, test.info(), {
+      surface: "spine-banners",
+      open: async (p) => {
+        if (shown) return; // the page and its banners persist across the two viewports
+        await goto("/?kb=canon&sse=direct", ".kb-head")(p);
+        await expectAllChips(p);
+        await withBanners(p, context, ident);
+        shown = true;
+      },
+      regions: { ...SPINE, ...CHIPS },
+      doc: true,
+      fit: true,
+      controlsRoot: CHROME,
+    });
+  } finally {
+    // A failed attempt must not leave the context offline or a handler in flight for the next test.
+    await context.setOffline(false).catch(() => undefined);
+    await ident.teardown();
+    await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => undefined);
+  }
 });
 
 // ---------------------------------------------------------------- Terminals
