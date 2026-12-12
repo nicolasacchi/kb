@@ -324,7 +324,10 @@ async fn absent_origin_with_intent_is_admitted_on_get() {
     }
     let before = fake.conns.load(Ordering::SeqCst);
     // The list read dials twice (the rows, then the capability ping); every other GET once.
-    assert_eq!(before, 5, "each admitted GET dialled the runner once, the list twice");
+    assert_eq!(
+        before, 5,
+        "each admitted GET dialled the runner once, the list twice"
+    );
     let resp = c
         .get(format!("{}/api/terms", base_url(addr)))
         .send()
