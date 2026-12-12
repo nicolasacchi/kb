@@ -107,7 +107,7 @@ describe("CAPFIX failure footer texts", () => {
   it("names the over-cap refusal, any other refusal and a failure", () => {
     const gen = `${T0}-3`;
     expect(captureFailureText({ state: "refused", reason: "over_cap" }, gen, nowAt(720))).toBe(
-      "Capture refused: transcript over the cap. Last capture 12 min ago",
+      "Capture refused: transcript over the cap and could not be segmented. Last capture 12 min ago",
     );
     expect(captureFailureText({ state: "refused" }, gen, nowAt(720))).toBe("Capture refused. Last capture 12 min ago");
     expect(captureFailureText({ state: "failed", reason: "timeout" }, gen, nowAt(60))).toBe("Capture failed. Last capture 1 min ago");

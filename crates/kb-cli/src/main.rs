@@ -2456,6 +2456,11 @@ enum SessionsAction {
         /// Do not write the checkpoint.
         #[arg(long = "no-write")]
         no_write: bool,
+        /// Which harness's transcript shape to plan: `omp` (default) or
+        /// `claude` (CAPSEG: byte-contiguous slices of a Claude Code JSONL,
+        /// cut only before a human prompt).
+        #[arg(long, default_value = "omp")]
+        harness: String,
     },
     /// Remove ONE continuation part (`<raw-id>-p<NN>`, NN >= 2) of a segmented
     /// omp session from the sessions corpus, after verifying the file really
@@ -6257,6 +6262,7 @@ async fn main() -> Result<()> {
                 emit,
                 print_chain,
                 no_write,
+                harness,
             } => commands::sessions_segment_plan::run(
                 source,
                 state,
@@ -6265,6 +6271,7 @@ async fn main() -> Result<()> {
                 emit,
                 print_chain,
                 no_write,
+                &harness,
             ),
             SessionsAction::DropPart {
                 session_id,

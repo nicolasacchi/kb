@@ -7990,10 +7990,17 @@ pub async fn view(
     }
     let tag = scrub_tag(&scrub);
 
+    // CAPSEG: a segmented session reads as ONE conversation (see the module).
+    let chain = super::sessions_chain_view::chain_view(&state, &session_id, scrub, &tag).await;
+    let mtime_unix = chain.as_ref().map_or(mtime_unix, |c| c.mtime_unix);
     let view: Arc<kb_core::sessions::view::SessionView>;
     let scrubbed;
     let redactions;
-    if let Some(hit) = state.view_cache.get(&kb, &artifact_id, mtime_unix, &tag) {
+    if let Some(c) = chain {
+        view = c.view;
+        scrubbed = c.scrubbed;
+        redactions = c.redactions;
+    } else if let Some(hit) = state.view_cache.get(&kb, &artifact_id, mtime_unix, &tag) {
         view = hit;
         // A cache hit's posture is exactly `tag` (the cache never serves a
         // different posture, invariant #4) — but the ORIGINAL scrub report
