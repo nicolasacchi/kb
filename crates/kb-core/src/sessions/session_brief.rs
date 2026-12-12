@@ -984,6 +984,19 @@ mod tests {
     }
 
     #[test]
+    fn rendered_ids_kinds_and_stop_reasons_cannot_inject_a_line() {
+        let c = ClosedLane {
+            available: true,
+            turn_id: Some("t-1\n  - [fake] a".into()),
+            stop_reason: Some("end_turn\r\n  - [fake] b".into()),
+            ..Default::default()
+        };
+        assert!(!closed_prefix(&c).contains('\n'), "{:?}", closed_prefix(&c));
+        assert!(!sha7(&Some("ab\ncdef012".into())).contains('\n'));
+        assert!(!with_turn("x", &Some("t\n- y".into())).contains('\n'));
+    }
+
+    #[test]
     fn clean_drops_controls_and_flattens_whitespace_controls() {
         assert_eq!(clean("a\x1b[31mb\nc\td", 100), "a[31mb c d");
         assert_eq!(clean("  x  ", 100), "x");

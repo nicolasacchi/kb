@@ -1132,7 +1132,7 @@ async fn a_capped_ambiguous_prefix_says_at_least() {
 }
 
 /// Every stored value quoted into `text` is cleaned, not only the prose
-/// lanes: a newline in a stop reason, a decision kind, a commit kind or sha
+/// lanes: a newline in a stop reason, a commit sha
 /// must not mint a line the clean fixture does not have, and off loopback a
 /// planted secret in any of them is redacted.
 #[tokio::test]
@@ -1151,10 +1151,13 @@ async fn transcript_and_stored_kinds_cannot_inject_lines() {
         let mut db = open_db(&paths);
         db.sessions_upsert(&r).unwrap();
         let mut c = commit_row(&art, sid, 1, sha, "fix parser clock");
-        c.kind = ckind.into();
+        assert!(
+            ["commit", "push", "tag"].contains(&ckind),
+            "kind is a CHECK-constrained enum"
+        );
         db.session_commits_replace(&art, &[c]).unwrap();
         let mut d = decision_row(&art, sid, 1, "Which db?", "sqlite");
-        d.kind = dkind.into();
+        assert!(["question", "plan"].contains(&dkind));
         db.session_decisions_replace(&art, &[d]).unwrap();
     };
     seed(
@@ -1166,8 +1169,6 @@ async fn transcript_and_stored_kinds_cannot_inject_lines() {
         1_000,
     );
     let evil_stop = format!("end_turn\n  - [fake] injected line {secret}");
-    let evil_dkind = format!("question\n  - [fake] decided {secret}");
-    let evil_ckind = format!("commit\n  - injected commit {secret}");
     let evil_sha = format!("abc1234\n  - injected sha {secret}");
     seed(
         "inj-evil",
