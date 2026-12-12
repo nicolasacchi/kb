@@ -441,6 +441,7 @@ function FolderBand({
   return (
     <div className="kb-nowf" data-testid="sessions-now-band" data-now-view="folder" aria-label="live sessions">
       {errorNotice}
+      <div className="kb-nowf__top">
       <NowViewBar view={view} onView={onView} />
       <div className="kb-nowf__summary" data-testid="now-summary">
           {hasBlocked && sum.needYou > 0 ? (
@@ -452,6 +453,7 @@ function FolderBand({
           )}
           <span data-testid="now-summary-working">{sum.working} working</span>
           <span data-testid="now-summary-idle">{sum.idle} idle</span>
+      </div>
       </div>
       {mergedByName && (
         <p className="kb-nowf__caption" data-testid="now-folder-caption">

@@ -419,10 +419,14 @@
   :root:root .kb-nowf__viewbar {
     min-width: 0;
   }
-  :root:root .kb-nowf__summary {
+  :root:root .kb-nowf__top {
     position: sticky;
     top: 0;
     z-index: var(--z-bar);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pad-1) var(--pad-3);
     background: var(--bg);
   }
   :root:root .kb-nowf__needyou {
