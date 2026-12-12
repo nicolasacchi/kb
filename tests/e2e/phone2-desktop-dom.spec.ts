@@ -42,7 +42,13 @@ test.use({ viewport: { width: 1280, height: 800 } });
 
 // Every load starts from empty browser storage: the SPA remembers the last kb (and other view state), so
 // without this the second load of an unscoped route renders a different scope pill than the first.
+// The page clock is pinned to the instant the fixtures were written (global-setup): the canvas route
+// draws a 90-day grid ending TODAY (UTC), and the run that straddled 00:00 UTC (48898686112) rendered
+// a trailing empty day on one load and not the other, then differed from the committed hash on the
+// retry. The pinned day is the day the data was made on, i.e. the render the snapshot recorded.
 test.beforeEach(async ({ page }) => {
+  const setupMs = Number(process.env.KB_E2E_SETUP_MS);
+  if (Number.isFinite(setupMs) && setupMs > 0) await page.clock.setFixedTime(setupMs);
   await page.addInitScript(() => {
     try {
       localStorage.clear();
