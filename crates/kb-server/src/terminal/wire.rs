@@ -304,6 +304,26 @@ pub enum RunnerRequest {
         /// Session id.
         id: String,
     },
+    /// Read the in-progress transcript of a harness session on the host
+    /// (TAILCORE); the runner answers [`FsTailData`]. Claude only. An older
+    /// runner answers `bad-request` (unknown variant `fs_tail`).
+    FsTail {
+        /// Harness (the runner serves `claude` only).
+        harness: Harness,
+        /// The harness session id.
+        session_id: String,
+        /// The session's working directory (may be empty).
+        cwd: String,
+        /// Resume offset of the previous read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<u64>,
+        /// The inode the previous read saw.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inode: Option<u64>,
+        /// Byte budget of a backward window.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u64>,
+    },
     /// Tell the tap that `viewer` just typed (T18), so an OSC 52
     /// clipboard write reaches only the device that typed.
     Typed {
@@ -462,6 +482,38 @@ pub struct TermDiffAnswer {
     pub bytes: u64,
     #[serde(default)]
     pub truncated: bool,
+}
+
+/// Success payload of `fs_tail` (TAILCORE). Mirrors `kb-term`'s
+/// `FsTailData`; unknown fields are tolerated so a newer runner stays
+/// readable. `lines` is the transcript's own text, unscrubbed: it must go
+/// through the secrets scrub before it is stored, interpreted or sent.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsTailData {
+    pub inode: u64,
+    pub size: u64,
+    pub start_offset: u64,
+    pub next_offset: u64,
+    pub truncated_restart: bool,
+    #[serde(default)]
+    pub fragment_dropped: bool,
+    pub lines: String,
+}
+
+// A hand-written Debug: the derived one would print the transcript text
+// into any log line or panic message that formats this value.
+impl std::fmt::Debug for FsTailData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FsTailData")
+            .field("inode", &self.inode)
+            .field("size", &self.size)
+            .field("start_offset", &self.start_offset)
+            .field("next_offset", &self.next_offset)
+            .field("truncated_restart", &self.truncated_restart)
+            .field("fragment_dropped", &self.fragment_dropped)
+            .field("lines_bytes", &self.lines.len())
+            .finish()
+    }
 }
 
 /// Header payload of a successful `fs_get` reply. Mirrors `kb-term`'s
@@ -677,6 +729,14 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_fs_recent.json"),
             ),
             (
+                "req_fs_tail",
+                include_str!("../../../kb-term/tests/golden/req_fs_tail.json"),
+            ),
+            (
+                "req_fs_tail_window",
+                include_str!("../../../kb-term/tests/golden/req_fs_tail_window.json"),
+            ),
+            (
                 "req_fs_ls_browse",
                 include_str!("../../../kb-term/tests/golden/req_fs_ls_browse.json"),
             ),
@@ -782,6 +842,23 @@ mod tests {
         // Additive-reader rule: a newer runner may add a field.
         let more = golden.replacen('{', "{\"future\":1,", 1);
         assert!(serde_json::from_str::<TermDiffAnswer>(&more).is_ok());
+    }
+
+    #[test]
+    fn fs_tail_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/fs_tail_data.json").trim_end();
+        let data: FsTailData = serde_json::from_str(golden).expect("fs_tail_data golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        assert_eq!(data.lines, "{\"n\":1}\n");
+        // Additive-reader rule: a newer runner may add a field.
+        let more = golden.replacen('{', "{\"future\":1,", 1);
+        assert!(serde_json::from_str::<FsTailData>(&more).is_ok());
+        // The Debug form never carries the transcript text.
+        let dbg = format!("{data:?}");
+        assert!(
+            !dbg.contains("\"n\"") && dbg.contains("lines_bytes"),
+            "{dbg}"
+        );
     }
 
     #[test]
