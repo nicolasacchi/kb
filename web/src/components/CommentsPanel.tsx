@@ -18,6 +18,7 @@ import type {
 import { toast } from "../lib/toast";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
+import { showIconHint } from "../lib/iconHint";
 import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import { StateCard } from "@kb/ui/StateCard";
@@ -735,6 +736,7 @@ export default function CommentsPanel({
               label="toggle annotate mode"
               icon={<Icon.Pen aria-hidden="true" />}
               attrs={{ "data-cp-act": "annotate" }}
+              onHint={showIconHint}
               aria-pressed={!!annotateMode}
               onClick={onToggleAnnotate}
             />
@@ -744,6 +746,7 @@ export default function CommentsPanel({
             label="more comment actions"
             icon={<Icon.More aria-hidden="true" />}
             attrs={{ "data-cp-act": "more" }}
+            onHint={showIconHint}
             aria-haspopup="dialog"
             aria-expanded={panelMoreOpen}
             onClick={() => setPanelMoreOpen(true)}

@@ -6,11 +6,15 @@
 // tree keeps every phone hook out of its markup (the byte-identical promise itself is the
 // `phone2-desktop-dom` Playwright hashes; this file pins that no phone hook leaks into it).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { forwardRef, useImperativeHandle } from "react";
 import CommentsPanel, { type CommentsPanelProps } from "./CommentsPanel";
 import { emptyReview } from "../api/client";
 import { __resetDraftsForTests } from "../lib/drafts";
+import { resetLongPressHintForTests } from "@kb/ui/useLongPressLabel";
+
+const hint = vi.hoisted(() => vi.fn());
+vi.mock("../lib/iconHint", () => ({ showIconHint: hint, ICON_HINT_MESSAGE: "hint" }));
 
 const confirmMock = vi.fn<(o: unknown) => Promise<boolean>>();
 
@@ -395,5 +399,38 @@ describe("CommentsPanel on desktop keeps no phone hook (the desktop tree itself 
     expect(container.querySelector(".cp__verdict")).not.toBeNull();
     expect(container.querySelector(".cp__file-scope-btn")?.textContent).toBe("add file-scope");
     expect(screen.getByLabelText(/private note/).tagName).toBe("INPUT");
+  });
+});
+
+// POLISH-WEB - the one-time long-press hint reaches the phone comments head (it had no caller).
+describe("CommentsPanel on a phone - long-press hint", () => {
+  beforeEach(() => {
+    stubMedia(true);
+    vi.useFakeTimers();
+    resetLongPressHintForTests();
+    hint.mockClear();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const hold = (el: Element) => {
+    act(() => {
+      const ev = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 });
+      Object.defineProperty(ev, "pointerType", { value: "touch" });
+      el.dispatchEvent(ev);
+    });
+    act(() => void vi.advanceTimersByTime(1000));
+    act(() => {
+      const ev = new MouseEvent("pointerup", { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "pointerType", { value: "touch" });
+      el.dispatchEvent(ev);
+    });
+  };
+
+  it("fires showIconHint on the first long press only, not the second", () => {
+    render(<CommentsPanel {...props({ onToggleAnnotate: () => undefined })} />);
+    hold(screen.getByLabelText("more comment actions"));
+    expect(hint).toHaveBeenCalledTimes(1);
+    hold(screen.getByLabelText("toggle annotate mode"));
+    expect(hint).toHaveBeenCalledTimes(1);
   });
 });

@@ -20,7 +20,7 @@ import { ARTIFACT } from "./fixtures/phone2-fixtures";
 // Also dropped: the reading-progress bar, read-by line and folder reading chip of the inspector (they follow what
 // earlier specs opened), the token `is-stop`, the contents of `.history__list`, `.activity-calendar__cells` and `.cfg__form` (data lists in the
 // history and config views, whose rows and order follow the corpus and config earlier specs left), the whole `.live__tail` of Settings > Live (kept as an empty element: it shows a hint until the first SSE frame of any daemon event lands and a table after it, so hint-vs-table follows timing, not structure; the chrome and the tail element itself stay hashed). And, because they follow scroll or reading state, not the page's structure: the class tokens
-// `is-on` and `kb-toc-spy__item--skim`/`--read` (whether an earlier load of the route already recorded reading progress is what moved `reader-versions` by 23 bytes between two loads). Browser storage is cleared before every load, and the read waits
+// `is-on` and `kb-toc-spy__item--skim`/`--read` (whether an earlier load of the route already recorded reading progress is the INFERRED cause of `reader-versions` moving by 23 bytes between two loads; inferred, not observed: the cause was not reproduced). Browser storage is cleared before every load, and the read waits
 // until two reads 400 ms apart agree. Every run prints the normalised markup as `PHUI2-DOM-NORM-LINE`
 // lines, so two runs can be diffed from their logs to see WHY a hash moved.
 // Each route loads twice in one test and the two hashes must agree before the compare, which catches a
