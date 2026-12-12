@@ -163,6 +163,10 @@ export async function cleanupStalePhone2(request: APIRequestContext): Promise<vo
     const r = await request.get(`${BASE}/api/sessions`);
     if (!r.ok()) return;
     const rows = ((await r.json()) as { sessions?: { session_id: string; kb?: string; artifact_id?: string }[] }).sessions ?? [];
+    // A child whose parent is already gone is listed as a root: delete it by its own row.
+    for (const row of rows.filter((x) => x.session_id.startsWith("phone2-child-") && x.artifact_id)) {
+      await request.delete(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${row.artifact_id}`);
+    }
     for (const row of rows.filter((x) => x.session_id.startsWith("phone2-parent-"))) {
       const kids = await request.get(`${BASE}/api/sessions/${encodeURIComponent(row.session_id)}/children`);
       if (kids.ok()) {
@@ -170,12 +174,22 @@ export async function cleanupStalePhone2(request: APIRequestContext): Promise<vo
         for (const k of items.filter((c) => c.session_id.startsWith("phone2-child-"))) {
           const d = await request.get(`${BASE}/api/sessions/${encodeURIComponent(k.session_id)}`);
           if (!d.ok()) continue;
-          const j = (await d.json()) as { artifact_id?: string; session?: { artifact_id?: string } };
-          const id = j.artifact_id ?? j.session?.artifact_id;
-          if (id) await request.delete(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${id}`);
+          const j = (await d.json()) as { artifact_id?: string; kb?: string };
+          if (j.artifact_id) await request.delete(`${BASE}/api/kb/${j.kb ?? row.kb ?? "mem"}/artifacts/${j.artifact_id}`);
         }
       }
       if (row.artifact_id) await request.delete(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${row.artifact_id}`);
+    }
+  });
+  // Deleting a session artifact reaches the list asynchronously: wait (bounded) until it is gone, so
+  // a seed that follows cannot count a row that is already deleted.
+  await quiet(async () => {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const r = await request.get(`${BASE}/api/sessions`);
+      const rows = r.ok() ? ((await r.json()) as { sessions?: { session_id: string }[] }).sessions ?? [] : [];
+      if (!rows.some((x) => x.session_id.startsWith("phone2-"))) return;
+      await new Promise((res) => setTimeout(res, 250));
     }
   });
   // Slates.

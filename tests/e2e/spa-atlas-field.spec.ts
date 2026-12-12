@@ -112,7 +112,7 @@ test.describe("atlas — the operator field", () => {
     // query answers late), so the dot, the box and the drag end are re-read and
     // re-checked right before the press, and the press waits for the one
     // observable proof that hit-testing is live on the dot: place mode shows a
-    // `grab` cursor only once `findHit` answers for the pointer position, and a
+    // `move` cursor only once `findHit` answers for the pointer position, and a
     // press on a miss returns silently (no drag, no ghost, no error).
     const viewport = page.viewportSize()!;
     const putRequests: string[] = [];
@@ -139,7 +139,7 @@ test.describe("atlas — the operator field", () => {
       await page.mouse.move(fromX, fromY);
       const cursor = await canvas.evaluate((el) => getComputedStyle(el).cursor);
       lastState = { box, dot, before, viewport, fromX, fromY, inside, cursor };
-      return inside && cursor === "grab";
+      return inside && cursor === "move";
     };
     try {
       await expect.poll(aim, { message: "hit-testing is live on the dot and the drag fits the viewport" }).toBe(true);
