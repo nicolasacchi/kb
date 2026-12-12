@@ -134,7 +134,7 @@ async fn ensure_service(
         let mut shutdown = st.shutdown.subscribe();
         loop {
             tokio::select! {
-                _ = shutdown.wait_for(|&d| d) => break,
+                _ = async { let _ = shutdown.wait_for(|&d| d).await; } => break,
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {
                     sv.tick().await;
                     sv.sweep().await;
