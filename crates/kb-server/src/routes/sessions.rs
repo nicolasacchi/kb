@@ -10264,8 +10264,7 @@ pub async fn live_status(
                     }
                 }));
             }
-            let known =
-                merge_name_lookups(super::buffered_join(futs, state.fanout_cap).await);
+            let known = merge_name_lookups(super::buffered_join(futs, state.fanout_cap).await);
             apply_hook_names(&mut rows, &known, &beat_first_prompts);
         }
     }
