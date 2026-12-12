@@ -773,6 +773,7 @@ async fn launch_admitted(
         argv: None,
         resume_sid: parsed.resume_sid.clone(),
         handoff_from: parsed.handoff_from.clone(),
+        renderer: renderer_fwd,
         cwd: parsed.cwd.clone().unwrap_or_else(|| "/".to_string()),
         cols: parsed.cols,
         rows: parsed.rows,

@@ -176,6 +176,8 @@ export interface LaunchBody {
   resume_sid?: string;
   cols?: number;
   rows?: number;
+  /** FSR2: only ever `"fullscreen"` (classic is the absent value); Claude only, never with `handoff_from`. */
+  renderer?: "fullscreen";
 }
 
 /**
