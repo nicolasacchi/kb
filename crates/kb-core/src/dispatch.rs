@@ -19,13 +19,20 @@
 //! - ONE lock per [`DispatchLedger`] (callers share one `Arc`). `seq` is
 //!   minted UNDER the lock and is the revision token; ids are `d-<seq>`.
 //!   `seq` is dense, starts at 1 and continues across rotated generations.
-//! - Append = `O_APPEND` one line + `sync_all`. A failed write returns
-//!   `Err`, advances nothing, and the caller must not deliver.
+//! - Append = `O_APPEND` one line + `sync_all`. A failed append returns
+//!   `Err` and the caller must not deliver. A failure before any byte is
+//!   written (create dir, rotate, open) keeps the seq; a failure of
+//!   `write_all` or `sync_all` may have left a parseable row on disk, so its
+//!   seq is BURNED (never minted again).
 //! - Text is stored SCRUBBED (the secrets floor of
 //!   [`crate::session_scrub`]) and capped at [`BODY_MAX_BYTES`]. The write
 //!   API takes raw text and keeps only the scrubbed form, its sha256 and its
 //!   length; raw text never reaches disk. The hash is over the scrubbed text,
 //!   so a stored hash cannot confirm a guess at the secret that was removed.
+//!   Every other caller-supplied free string (`reason`, `answers.tool`,
+//!   `from.id`/`harness`, `to.*`, `rule_id`, `parent`, `root`, `of`) is
+//!   scrubbed the same way and capped at [`FIELD_MAX_BYTES`] (refused, never
+//!   truncated).
 //! - Rows are surfaced, never scored: no ranking module reads this module
 //!   (see the `no_ranking_module_reads_dispatch` test below).
 //! - Not indexed, mutated only through the ledger API, registered in
@@ -67,6 +74,10 @@ pub const PENDING_EXPIRY_SECS: i64 = 300;
 /// Seconds a `queued` act may wait for its delivery point before an
 /// `expired` outcome row is written. Not enforced here.
 pub const QUEUE_TTL_SECS: i64 = 900;
+/// Cap, in bytes, on every short caller-supplied free string (`reason`,
+/// `answers.tool`, ids, harness names, `rule_id`, ...). Over-cap is refused
+/// with `field-too-long`, never truncated.
+pub const FIELD_MAX_BYTES: usize = 256;
 /// Cap, in bytes, on a stored body or on raw text offered to the ledger.
 /// Over-cap raw text is refused, never truncated.
 pub const BODY_MAX_BYTES: usize = 32 * 1024;
@@ -118,6 +129,9 @@ impl Kind {
 pub enum FromKind {
     Operator,
     Session,
+    /// A kind this binary does not know (a row from a newer binary). The row
+    /// is kept; derivation never lets it approve anything.
+    #[serde(other)]
     Unknown,
 }
 
@@ -129,6 +143,20 @@ pub enum Strength {
     Operator,
     /// A caller-supplied identity, cross-checked at best, never proven.
     Claimed,
+    /// A strength this binary does not know (a row from a newer binary).
+    /// Treated as [`Strength::Claimed`] everywhere ([`Strength::effective`]).
+    #[serde(other)]
+    Unknown,
+}
+
+impl Strength {
+    /// The value to act on: an unknown strength is `Claimed` (restrictive).
+    pub fn effective(self) -> Strength {
+        match self {
+            Strength::Unknown => Strength::Claimed,
+            s => s,
+        }
+    }
 }
 
 /// The actor of a row.
@@ -186,6 +214,20 @@ pub enum Consent {
     /// One operator tap: derivation starts at `pending-operator`.
     #[default]
     Operator,
+    /// A consent this binary does not know (a row from a newer binary).
+    /// Treated as [`Consent::Operator`] everywhere ([`Consent::effective`]).
+    #[serde(other)]
+    Unknown,
+}
+
+impl Consent {
+    /// The value to act on: an unknown consent is `Operator` (restrictive).
+    pub fn effective(self) -> Consent {
+        match self {
+            Consent::Unknown => Consent::Operator,
+            c => c,
+        }
+    }
 }
 
 impl crate::posture::Posture for Consent {
@@ -317,6 +359,23 @@ fn scrub_text(raw: &str) -> Result<String> {
     Ok(clean)
 }
 
+/// Scrub one short free string with the secrets floor and enforce
+/// [`FIELD_MAX_BYTES`] on the raw offer AND the stored form.
+fn field(raw: &str) -> Result<String> {
+    if raw.len() > FIELD_MAX_BYTES {
+        return Err(Error::BadRequest("field-too-long".into()));
+    }
+    let (clean, _) = scrub_transcript(raw, &ScrubOptions::secrets_only());
+    if clean.len() > FIELD_MAX_BYTES {
+        return Err(Error::BadRequest("field-too-long".into()));
+    }
+    Ok(clean)
+}
+
+fn opt_field(raw: Option<String>) -> Result<Option<String>> {
+    raw.as_deref().map(field).transpose()
+}
+
 fn make_body(raw: &str) -> Result<Body> {
     let scrubbed = scrub_text(raw)?;
     Ok(Body {
@@ -349,6 +408,19 @@ pub struct DispatchLedger {
     paths: KbPaths,
     rotate_bytes: u64,
     inner: Mutex<Inner>,
+    /// Test seam: a one-shot injected failure of the next append's write.
+    #[cfg(test)]
+    inject: Mutex<Option<FailAt>>,
+}
+
+/// Where the test seam fails the next append.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailAt {
+    /// Half the line lands, then `write_all` errors.
+    Write,
+    /// The whole line lands, then `sync_all` errors.
+    Sync,
 }
 
 /// The `<gen>` of `ledger.<gen>.jsonl`, or `None` for any other name.
@@ -439,12 +511,15 @@ impl DispatchLedger {
                 generation: newest_archive + 1,
                 tail_clean: current.is_empty() || current.ends_with('\n'),
             }),
+            #[cfg(test)]
+            inject: Mutex::new(None),
         })
     }
 
     /// Append one act. Validates and scrubs `new`, mints `seq` under the
     /// lock, writes one line and fsyncs. Returns the stored row (scrubbed).
-    /// On `Err` nothing was minted and the caller must not deliver.
+    /// On `Err` the caller must not deliver. A seq whose bytes may have
+    /// landed (`write_all`/`sync_all` failed) is burned, never reused.
     pub fn append(&self, new: NewRow<'_>) -> Result<Row> {
         // Everything fallible and lock-free first.
         if let Some(to) = &new.to {
@@ -453,18 +528,47 @@ impl DispatchLedger {
             }
         }
         if let Some(raw) = new.body_raw {
-            if new.kind.delivers_text() && (raw.starts_with('/') || raw.starts_with('@')) {
+            // After trimming leading whitespace: "\n/clear" is a command too.
+            let t = raw.trim_start();
+            if new.kind.delivers_text() && (t.starts_with('/') || t.starts_with('@')) {
                 return Err(Error::BadRequest("body-slash-prefix".into()));
             }
         }
+        let from = Actor {
+            kind: new.from.kind,
+            id: field(&new.from.id)?,
+            harness: field(&new.from.harness)?,
+            strength: new.from.strength,
+        };
+        let to = new
+            .to
+            .map(|t| -> Result<Target> {
+                let cwd_basename = field(&t.cwd_basename)?;
+                if cwd_basename.contains('/') {
+                    return Err(Error::BadRequest("cwd-basename-has-slash".into()));
+                }
+                Ok(Target {
+                    session_id: opt_field(t.session_id)?,
+                    term_id: opt_field(t.term_id)?,
+                    harness: field(&t.harness)?,
+                    cwd_basename,
+                })
+            })
+            .transpose()?;
+        let parent = opt_field(new.parent)?;
+        let root = opt_field(new.root)?;
+        let rule_id = opt_field(new.rule_id)?;
+        let of = opt_field(new.of)?;
+        let reason = opt_field(new.reason)?;
         let body = new.body_raw.map(make_body).transpose()?;
         let answers = new
             .answers
             .map(|a| -> Result<Answers> {
+                let tool = field(a.tool)?;
                 let args = scrub_text(a.args_raw)?;
                 let question = a.question.map(scrub_text).transpose()?;
                 Ok(Answers {
-                    tool: a.tool.to_string(),
+                    tool,
                     args_sha: sha_hex(&args),
                     args_scrubbed: args,
                     question,
@@ -479,17 +583,17 @@ impl DispatchLedger {
             id: format!("d-{seq}"),
             at: new.at,
             kind: new.kind,
-            from: new.from,
-            to: new.to,
-            parent: new.parent,
+            from,
+            to,
+            parent,
             depth: new.depth,
-            root: new.root,
+            root,
             body,
             answers,
-            rule_id: new.rule_id,
-            of: new.of,
+            rule_id,
+            of,
             state: new.state,
-            reason: new.reason,
+            reason,
             consent: new.consent,
         };
         let mut line = serde_json::to_string(&row)
@@ -507,12 +611,31 @@ impl DispatchLedger {
                 inner.tail_clean = true;
             }
         }
+        // Opening is the last step before any byte can land: a failure here
+        // wrote nothing, so the seq stays available.
+        let mut f = match OpenOptions::new().create(true).append(true).open(&cur) {
+            Ok(f) => f,
+            Err(e) => {
+                inner.tail_clean = false;
+                return Err(e.into());
+            }
+        };
+        #[cfg(test)]
+        let inject = self.inject.lock().unwrap_or_else(|p| p.into_inner()).take();
         let write = (|| -> std::io::Result<()> {
-            let mut f = OpenOptions::new().create(true).append(true).open(&cur)?;
             if !inner.tail_clean {
                 f.write_all(b"\n")?;
             }
+            #[cfg(test)]
+            if inject == Some(FailAt::Write) {
+                f.write_all(&line.as_bytes()[..line.len() / 2])?;
+                return Err(std::io::Error::other("injected write failure"));
+            }
             f.write_all(line.as_bytes())?;
+            #[cfg(test)]
+            if inject == Some(FailAt::Sync) {
+                return Err(std::io::Error::other("injected sync failure"));
+            }
             f.sync_all()
         })();
         match write {
@@ -522,8 +645,11 @@ impl DispatchLedger {
                 Ok(row)
             }
             Err(e) => {
-                // Bytes may have landed: separate them from the next row.
+                // Bytes may have landed, and a landed line parses as a row:
+                // BURN the seq so it is never minted again, and separate the
+                // possible fragment from the next row.
                 inner.tail_clean = false;
+                inner.next_seq = seq + 1;
                 Err(e.into())
             }
         }
@@ -631,24 +757,41 @@ impl Serialize for DerivedState {
 /// `row_seq`.
 ///
 /// Rules:
-/// - initial `pending-operator` when the row has `consent: operator`, else
-///   `queued`;
+/// - initial `pending-operator` when the row has `consent: operator` (or a
+///   consent this binary does not know), else `queued`;
 /// - `approve` moves `pending-operator` to `queued`; `deny` refuses an act
 ///   that has not been delivered (`refused:denied`); `stop` cancels one that
 ///   has not been delivered;
 /// - an `outcome` row moves the state to the state it names: positive states
-///   (`queued`..`replied`) only forward, `refused`/`expired`/`cancelled`
+///   (`queued`..`replied`) only forward and never out of `pending-operator`
+///   (only an `approve` row leaves it; see [`consent_bypass`]), `refused`/`expired`/`cancelled`
 ///   only before delivery, `ended` from anywhere except `replied`;
 /// - terminal states and `replied` are sticky: a later row never changes
 ///   them;
 /// - expiry exists only as an `outcome` row; unknown kinds and unknown
 ///   outcome states are ignored.
 pub fn derive_state(row_seq: u64, rows: &[Row]) -> Option<DerivedState> {
+    fold(row_seq, rows).map(|(state, _)| state)
+}
+
+/// True when a positive `outcome` row (queued, delivered, seen or replied)
+/// tried to move `row_seq`'s act out of `pending-operator` while the act needs the
+/// operator and no `approve` row came before it. [`derive_state`] ignores
+/// such a row; this names the anomaly for display. A label, never an input
+/// to [`derive_state`].
+pub fn consent_bypass(row_seq: u64, rows: &[Row]) -> bool {
+    fold(row_seq, rows).is_some_and(|(_, bypass)| bypass)
+}
+
+/// The one fold behind [`derive_state`] and [`consent_bypass`]: the derived
+/// state and whether a consent bypass was seen on the way.
+fn fold(row_seq: u64, rows: &[Row]) -> Option<(DerivedState, bool)> {
     let target = rows.iter().find(|r| r.seq == row_seq)?;
-    let mut state = match target.consent {
-        Consent::Operator => DerivedState::PendingOperator,
+    let mut state = match target.consent.effective() {
         Consent::Free => DerivedState::Queued,
+        _ => DerivedState::PendingOperator,
     };
+    let mut bypass = false;
     let mut acting: Vec<&Row> = rows
         .iter()
         .filter(|r| r.seq > row_seq && r.of.as_deref() == Some(target.id.as_str()))
@@ -662,7 +805,9 @@ pub fn derive_state(row_seq: u64, rows: &[Row]) -> Option<DerivedState> {
         let undelivered = rank < 2;
         match r.kind {
             Kind::Approve => {
-                if state == DerivedState::PendingOperator {
+                // An approval from an actor this binary cannot interpret is
+                // not an approval.
+                if state == DerivedState::PendingOperator && r.from.kind != FromKind::Unknown {
                     state = DerivedState::Queued;
                 }
             }
@@ -683,6 +828,12 @@ pub fn derive_state(row_seq: u64, rows: &[Row]) -> Option<DerivedState> {
                     | OutcomeState::Delivered
                     | OutcomeState::Seen
                     | OutcomeState::Replied => {
+                        // Only an approve row (or a free act) leaves
+                        // `pending-operator`: an outcome row never does.
+                        if state == DerivedState::PendingOperator {
+                            bypass = true;
+                            continue;
+                        }
                         let next = match o {
                             OutcomeState::Queued => DerivedState::Queued,
                             OutcomeState::Delivered => DerivedState::Delivered,
@@ -716,7 +867,7 @@ pub fn derive_state(row_seq: u64, rows: &[Row]) -> Option<DerivedState> {
             _ => {}
         }
     }
-    Some(state)
+    Some((state, bypass))
 }
 
 /// True when `row_seq`'s row is `seen` only on the strength of an outcome
@@ -790,6 +941,7 @@ mod tests {
         assert_eq!(PENDING_EXPIRY_SECS, 300);
         assert_eq!(QUEUE_TTL_SECS, 900);
         assert_eq!(BODY_MAX_BYTES, 32 * 1024);
+        assert_eq!(FIELD_MAX_BYTES, 256);
         assert_eq!(RULE_MAX_TTL_SECS, 86_400);
         assert_eq!(AGENT_TERMS_DIVISOR, 2);
         assert_eq!(LEDGER_ROTATE_BYTES, 8 * 1024 * 1024);
@@ -906,7 +1058,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_write_returns_err_and_mints_nothing_visible() {
+    fn a_failure_before_any_write_returns_err_and_keeps_the_seq() {
         let tmp = tempfile::tempdir().unwrap();
         let p = paths(tmp.path());
         let l = DispatchLedger::open(&p).unwrap();
@@ -1062,6 +1214,233 @@ mod tests {
         assert_eq!(r.kind, Kind::Unknown);
     }
 
+    // -- failed appends burn the seq ---------------------------------------
+
+    fn seqs_of(rows: &[Row]) -> Vec<u64> {
+        rows.iter().map(|r| r.seq).collect()
+    }
+
+    #[test]
+    fn a_sync_failure_after_the_line_landed_burns_the_seq() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open(&p).unwrap();
+        l.append(send(1, "one")).unwrap();
+        *l.inject.lock().unwrap() = Some(FailAt::Sync);
+        assert!(l.append(send(2, "two")).is_err());
+        // The line is on disk and parses: seq 2 must never be minted again.
+        assert_eq!(seqs_of(&l.read_rows().unwrap()), vec![1, 2]);
+        let r = l.append(send(3, "three")).unwrap();
+        assert_eq!(r.seq, 3);
+        let rows = l.read_rows().unwrap();
+        assert_eq!(seqs_of(&rows), vec![1, 2, 3]);
+        drop(l);
+        let l2 = DispatchLedger::open(&p).unwrap();
+        assert_eq!(l2.append(send(4, "four")).unwrap().seq, 4);
+    }
+
+    #[test]
+    fn a_write_failure_after_a_partial_write_burns_the_seq() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open(&p).unwrap();
+        l.append(send(1, "one")).unwrap();
+        *l.inject.lock().unwrap() = Some(FailAt::Write);
+        assert!(l.append(send(2, "two")).is_err());
+        // Half a line is on disk: not a row, but its seq is still taken.
+        assert_eq!(seqs_of(&l.read_rows().unwrap()), vec![1]);
+        let r = l.append(send(3, "three")).unwrap();
+        assert_eq!(r.seq, 3);
+        assert_eq!(seqs_of(&l.read_rows().unwrap()), vec![1, 3]);
+        drop(l);
+        let l2 = DispatchLedger::open(&p).unwrap();
+        assert_eq!(l2.append(send(4, "four")).unwrap().seq, 4);
+        assert_eq!(seqs_of(&l2.read_rows().unwrap()), vec![1, 3, 4]);
+    }
+
+    // -- forward compatibility ----------------------------------------------
+
+    #[test]
+    fn rows_from_a_newer_binary_are_kept_not_torn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        std::fs::create_dir_all(p.dispatch_dir()).unwrap();
+        let lines = [
+            r#"{"seq":1,"id":"d-1","at":1,"kind":"send","from":{"kind":"session","id":"s","harness":"claude","strength":"verified"},"consent":"free"}"#,
+            r#"{"seq":2,"id":"d-2","at":2,"kind":"send","from":{"kind":"robot","id":"r","harness":"x","strength":"claimed"},"consent":"free"}"#,
+            r#"{"seq":3,"id":"d-3","at":3,"kind":"send","from":{"kind":"session","id":"s","harness":"claude","strength":"claimed"},"consent":"maybe"}"#,
+        ];
+        std::fs::write(p.dispatch_ledger_file(), format!("{}\n", lines.join("\n"))).unwrap();
+        let l = DispatchLedger::open(&p).unwrap();
+        let rows = l.read_rows().unwrap();
+        assert_eq!(seqs_of(&rows), vec![1, 2, 3]);
+        assert_eq!(rows[0].from.strength, Strength::Unknown);
+        assert_eq!(rows[0].from.strength.effective(), Strength::Claimed);
+        assert_eq!(rows[1].from.kind, FromKind::Unknown);
+        assert_eq!(rows[2].consent, Consent::Unknown);
+        assert_eq!(rows[2].consent.effective(), Consent::Operator);
+        assert_eq!(derive_state(3, &rows), Some(DerivedState::PendingOperator));
+        // None was dropped as torn: the head is 3, the next seq is 4.
+        assert_eq!(l.append(send(9, "next")).unwrap().seq, 4);
+        // An unknown value re-serialises as "unknown", never as the original.
+        let v = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(v["from"]["strength"], "unknown");
+    }
+
+    // -- scrub and cap every free string -----------------------------------
+
+    fn planted() -> String {
+        format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8")
+    }
+
+    /// Every caller-supplied short free string a row can carry.
+    const FIELDS: [&str; 11] = [
+        "reason",
+        "from.id",
+        "from.harness",
+        "to.session_id",
+        "to.term_id",
+        "to.harness",
+        "to.cwd_basename",
+        "rule_id",
+        "parent",
+        "root",
+        "of",
+    ];
+
+    /// A `start` row whose `field` carries `v`.
+    fn with_field(field: &str, v: &str) -> NewRow<'static> {
+        let mut n = NewRow::new(1, Kind::Start, session("s-1"));
+        let s = Some(v.to_string());
+        let mut t = Target::default();
+        match field {
+            "reason" => n.reason = s,
+            "from.id" => n.from.id = v.to_string(),
+            "from.harness" => n.from.harness = v.to_string(),
+            "to.session_id" => t.session_id = s,
+            "to.term_id" => t.term_id = s,
+            "to.harness" => t.harness = v.to_string(),
+            "to.cwd_basename" => t.cwd_basename = v.to_string(),
+            "rule_id" => n.rule_id = s,
+            "parent" => n.parent = s,
+            "root" => n.root = s,
+            "of" => n.of = s,
+            other => panic!("unknown field {other}"),
+        }
+        if field.starts_with("to.") {
+            n.to = Some(t);
+        }
+        n
+    }
+
+    #[test]
+    fn a_planted_token_in_any_free_string_never_reaches_disk_or_the_row() {
+        let token = planted();
+        for name in FIELDS {
+            let tmp = tempfile::tempdir().unwrap();
+            let p = paths(tmp.path());
+            let l = DispatchLedger::open(&p).unwrap();
+            let row = l
+                .append(with_field(name, &token))
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let on_disk = std::fs::read_to_string(p.dispatch_ledger_file()).unwrap();
+            let returned = serde_json::to_string(&row).unwrap();
+            for hay in [&on_disk, &returned] {
+                assert!(!hay.contains(&token), "{name}: token leaked: {hay}");
+                assert!(!hay.contains("A1b2C3d4E5f6"), "{name}: token body leaked");
+                assert!(hay.contains("[redacted:"), "{name}: not scrubbed: {hay}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_planted_token_in_answers_tool_never_reaches_disk_or_the_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open(&p).unwrap();
+        let token = planted();
+        let mut n = NewRow::new(1, Kind::Answer, session("s-1"));
+        n.answers = Some(NewAnswers {
+            tool: &token,
+            args_raw: "ls",
+            question: None,
+        });
+        let row = l.append(n).unwrap();
+        let on_disk = std::fs::read_to_string(p.dispatch_ledger_file()).unwrap();
+        let returned = serde_json::to_string(&row).unwrap();
+        for hay in [&on_disk, &returned] {
+            assert!(!hay.contains("A1b2C3d4E5f6"), "tool leaked: {hay}");
+            assert!(hay.contains("[redacted:"));
+        }
+    }
+
+    #[test]
+    fn an_over_cap_free_string_is_refused_and_mints_nothing() {
+        let over = "x".repeat(FIELD_MAX_BYTES + 1);
+        let exact = "y".repeat(FIELD_MAX_BYTES);
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open(&p).unwrap();
+        let mut minted = 0u64;
+        for name in FIELDS {
+            match l.append(with_field(name, &over)) {
+                Err(Error::BadRequest(m)) => assert_eq!(m, "field-too-long", "{name}"),
+                other => panic!("{name}: expected field-too-long, got {other:?}"),
+            }
+            // Nothing was minted: the exact-cap value takes the next seq.
+            minted += 1;
+            assert_eq!(
+                l.append(with_field(name, &exact)).unwrap().seq,
+                minted,
+                "{name}"
+            );
+        }
+        let mut n = NewRow::new(1, Kind::Answer, session("s-1"));
+        n.answers = Some(NewAnswers {
+            tool: &over,
+            args_raw: "ls",
+            question: None,
+        });
+        match l.append(n) {
+            Err(Error::BadRequest(m)) => assert_eq!(m, "field-too-long"),
+            other => panic!("answers.tool: expected field-too-long, got {other:?}"),
+        }
+        assert_eq!(seqs_of(&l.read_rows().unwrap()).len() as u64, minted);
+        // The question keeps the body cap, not the field cap.
+        let q = "q".repeat(FIELD_MAX_BYTES + 1);
+        let mut n = NewRow::new(1, Kind::Answer, session("s-1"));
+        n.answers = Some(NewAnswers {
+            tool: "Bash",
+            args_raw: "ls",
+            question: Some(&q),
+        });
+        assert_eq!(l.append(n).unwrap().seq, minted + 1);
+    }
+
+    #[test]
+    fn the_prefix_refusal_runs_after_trimming_leading_whitespace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
+        for bad in ["\n/clear", "  @x", "\t\n /y", "\u{a0}/z"] {
+            for kind in [Kind::Send, Kind::Resume, Kind::Ask, Kind::Reply] {
+                let mut n = NewRow::new(1, kind, session("s-1"));
+                n.body_raw = Some(bad);
+                match l.append(n) {
+                    Err(Error::BadRequest(m)) => assert_eq!(m, "body-slash-prefix", "{bad:?}"),
+                    other => panic!("{bad:?}: expected body-slash-prefix, got {other:?}"),
+                }
+            }
+        }
+        assert!(l.read_rows().unwrap().is_empty());
+        // A slash that is not leading is fine, and the stored body is not trimmed.
+        let ok = l.append(send(1, "hello /x")).unwrap();
+        assert_eq!(ok.seq, 1);
+        let mut n = NewRow::new(1, Kind::Start, session("s-1"));
+        n.body_raw = Some("  /tmp/x");
+        let row = l.append(n).unwrap();
+        assert_eq!(row.body.unwrap().scrubbed, "  /tmp/x");
+    }
+
     // -- derivation ---------------------------------------------------------
 
     #[derive(Deserialize)]
@@ -1070,6 +1449,9 @@ mod tests {
         row_seq: u64,
         rows: Vec<Row>,
         expect: Option<String>,
+        /// `consent_bypass` expectation; absent means `false`.
+        #[serde(default)]
+        expect_flag: Option<bool>,
     }
 
     #[test]
@@ -1085,6 +1467,19 @@ mod tests {
             rev.reverse();
             let got_rev = derive_state(c.row_seq, &rev).map(|s| s.as_wire());
             assert_eq!(got_rev, c.expect, "golden case `{}` (reversed)", c.name);
+            let flag = c.expect_flag.unwrap_or(false);
+            assert_eq!(
+                consent_bypass(c.row_seq, &c.rows),
+                flag,
+                "golden case `{}` flag",
+                c.name
+            );
+            assert_eq!(
+                consent_bypass(c.row_seq, &rev),
+                flag,
+                "golden case `{}` flag (reversed)",
+                c.name
+            );
         }
         // Every output state is covered at least once.
         let wants = [
