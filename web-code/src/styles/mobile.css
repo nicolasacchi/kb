@@ -344,13 +344,13 @@
     flex: 0 0 36px;
   }
 
-  /* V80-F1 — the review-diff mobile Files drawer dropped its own flat
-   * `.kbc-rdiff__file-row` list for the SAME `ReviewFileTree` the Files
-   * tab and the desktop map column render (`rowAttr="drawer"`); it only
-   * ever mounts inside `.kbc-drawer` (never the dense desktop tree), so
-   * scoping the touch-target bump there never affects the other homes. */
+  /* V80-F1 — the review-diff mobile Files drawer renders the SAME
+   * `ReviewFileTree` the Files tab and the desktop map column render
+   * (`rowAttr="drawer"`); it only ever mounts inside `.kbc-drawer` (never
+   * the dense desktop tree), so scoping the touch-target bump there never
+   * affects the other homes. */
   .kbc-drawer .kbc-ftree__row {
-    min-height: 44px;
+    min-height: var(--touch-min);
   }
 
   /* ── SH.C2 — shared horizontal-scroll toolbar recipe ────────────────────
@@ -593,7 +593,6 @@
   .kbc-drawer__close,
   .kbc-inspector__sheet-x,
   .kbc-navsheet__row,
-  .kbc-navsheet__theme,
   .kbc-review-sheet-toggle,
   .kbc-review__sheet-x,
   .kbc-verdict__btn,
@@ -628,9 +627,8 @@
   .kbc-addset__trigger,
   /* Search page toolbar chips (incl. the `<summary>` "Actions" disclosure
    * and every revealed overflow-menu chip — same class, `.kbc-search__chip-
-   * btn`, already wraps via `flex-wrap: wrap` on both `.kbc-search__chips`
-   * and `.kbc-searchpage__toolbar-menu-panel`, so a taller row just wraps
-   * sooner, never scrolls or clips). */
+   * btn`, already wraps via `flex-wrap: wrap` on `.kbc-search__chips`, so a
+   * taller row just wraps sooner, never scrolls or clips). */
   .kbc-search__chip-btn,
   .kbc-searchpage__input,
   .kbc-searchpage__refine,
@@ -667,7 +665,7 @@
    * share this shape too — grouped in here rather than duplicated. */
   .kbc-inbox-browse__summary,
   .kbc-analytics__summary {
-    min-height: 44px;
+    min-height: var(--touch-min);
   }
   .kbc-burger,
   .kbc-inspector-toggle,
@@ -678,7 +676,7 @@
   .kbc-search__chip-btn,
   .kbc-rdiff__file-legend-btn,
   .kbc-provenance-toggle__opt {
-    min-width: 44px;
+    min-width: var(--touch-min);
   }
   .kbc-inbox-browse__summary,
   .kbc-analytics__summary {
@@ -701,13 +699,9 @@
   }
   /* Working-set chips: bumped from the tree drawer's own 40px (F1's
    * territory, `.kbc-tree__row` — left untouched) up to the full 44px
-   * floor this pass targets everywhere else. (This rule used to also
-   * cover `.kbc-rdiff__file-row`, the review-diff mobile file row — V80-F1
-   * dropped that flat list for the drawer's own `ReviewFileTree`
-   * [`.kbc-drawer .kbc-ftree__row`, above], so `.kbc-rdiff__file-row` is
-   * now dead CSS; dropped here rather than left targeting nothing.) */
+   * floor this pass targets everywhere else. */
   .kbc-ws-chip {
-    min-height: 44px;
+    min-height: var(--touch-min);
   }
   /* `.kbc-tree__row` (the Reader's mobile drawer file tree) stays at 40px
    * here — V80-F1 owns its own touch-target pass on that component; see
@@ -717,13 +711,13 @@
   }
   /* Inspector rail's icon tabs + comments/annotations action buttons. */
   .kbc-inspector__itab {
-    min-height: 44px;
+    min-height: var(--touch-min);
   }
   /* SH.C1 — omnibox result rows + section headers, missed by the earlier
    * coarse-pointer sweep. */
   .kbc-search__row,
   .kbc-search__header {
-    min-height: 44px;
+    min-height: var(--touch-min);
   }
 
   /* SH.C2 — the per-row viewed checkbox (`.kbc-review__file-viewed`, the
@@ -801,12 +795,10 @@
     position: absolute;
     inset: -15px -6px;
   }
-  .kbc-home__section-title a,
   .kbc-home-card__name,
   a.kbc-home-card__head,
   .kbc-home-card__branch-name,
   .kbc-reviews__row-title,
-  .kbc-reviews__all-prs,
   .kbc-review__back {
     display: inline-block;
     padding: 13px 9px;
@@ -825,18 +817,13 @@
   }
   /* `.kbc-review__risk-sum`'s own fix lives in reviews.css, next to its
    * base rule — see the comment on the review-diff toolbar icon-button note above. */
-  /* Home's "recent file" list row and the Inbox-summary lane link are
-   * real, full-width-ish list rows (not inline prose) — grow them for
-   * real rather than hit-slop, same idiom as `.kbc-ftree__row` above. */
-  .kbc-home-card__file {
-    display: flex;
-    align-items: center;
-    min-height: 44px;
-  }
+  /* The Inbox-summary lane link is a real, full-width-ish list row (not
+   * inline prose) — grow it for real rather than hit-slop, same idiom as
+   * `.kbc-ftree__row` above. */
   .kbc-home__inbox-lane-link {
     display: inline-flex;
     align-items: center;
-    min-height: 44px;
+    min-height: var(--touch-min);
   }
 
   /* Review-mode gutter compose is too small; the row-tap pill is the
