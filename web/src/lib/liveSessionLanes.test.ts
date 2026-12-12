@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   FINISHED_LANE_CAP,
+  FOLDER_FINISHED_CAP,
+  UNKNOWN_FOLDER_LABEL,
+  folderDisplayLabel,
+  groupLiveByFolder,
+  liveSummary,
   blockedCount,
   blockedLabel,
   backgroundLabel,
@@ -367,5 +372,120 @@ describe("AH7 — resuming lane", () => {
     expect(lanes.inProgress.map((r) => r.session_id).sort()).toEqual(["st", "w"]);
     expect(lanes.waiting.map((r) => r.session_id).sort()).toEqual(["co", "wa"]);
     expect(lanes.finished.map((r) => r.session_id).sort()).toEqual(["fi", "pe"]);
+  });
+});
+
+describe("groupLiveByFolder (GLANCE3)", () => {
+  const a = (id: string, over: Partial<LiveStatusRow> = {}) =>
+    row({ session_id: id, project: "alpha", cwd: "/work/alpha", ...over });
+
+  it("puts a group with a blocked row first, the oldest wait first", () => {
+    const { groups } = groupLiveByFolder([
+      row({ session_id: "w", project: "busy", cwd: "/w/busy", state: "working", since_unix: NOW }),
+      row({ session_id: "b2", project: "late", cwd: "/w/late", blocked: true, blocked_since_unix: NOW - 10 }),
+      row({ session_id: "b1", project: "early", cwd: "/w/early", blocked: true, blocked_since_unix: NOW - 500 }),
+    ]);
+    expect(groups.map((g) => g.label)).toEqual(["early", "late", "busy"]);
+  });
+
+  it("orders working groups before idle groups, idle by most recent activity", () => {
+    const { groups } = groupLiveByFolder([
+      row({ session_id: "i1", project: "old-idle", cwd: "/w/old-idle", state: "waiting", holder: "human", since_unix: NOW - 900 }),
+      row({ session_id: "i2", project: "new-idle", cwd: "/w/new-idle", state: "waiting", holder: "human", since_unix: NOW - 5 }),
+      row({ session_id: "w", project: "busy", cwd: "/w/busy", state: "working" }),
+    ]);
+    expect(groups.map((g) => g.label)).toEqual(["busy", "new-idle", "old-idle"]);
+  });
+
+  it("orders rows inside a group: blocked, working, waiting, cold, finished, presumed ended", () => {
+    const { groups } = groupLiveByFolder([
+      a("pe", { state: "presumed_ended" }),
+      a("fin", { state: "finished" }),
+      a("cold", { state: "cold", holder: "human" }),
+      a("wait", { state: "waiting", holder: "human" }),
+      a("work", { state: "working" }),
+      a("blk-new", { state: "working", blocked: true, blocked_since_unix: NOW - 5 }),
+      a("blk-old", { state: "stalled", blocked: true, blocked_since_unix: NOW - 50 }),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].rows.map((r) => r.session_id)).toEqual([
+      "blk-old",
+      "blk-new",
+      "work",
+      "wait",
+      "cold",
+      "fin",
+      "pe",
+    ]);
+  });
+
+  it("keeps a presumed row in its state slot", () => {
+    const { groups } = groupLiveByFolder([
+      a("fin", { state: "finished" }),
+      a("pres", { state: "waiting", holder: "human", confidence: "presumed", source: "capture" }),
+    ]);
+    expect(groups[0].rows.map((r) => r.session_id)).toEqual(["pres", "fin"]);
+  });
+
+  it("sends an empty folder to the Unknown folder group, always last", () => {
+    const { groups } = groupLiveByFolder([
+      row({ session_id: "u", state: "working", blocked: true, blocked_since_unix: NOW - 1000 }),
+      a("k", { state: "finished" }),
+    ]);
+    expect(groups.map((g) => g.label)).toEqual(["alpha", UNKNOWN_FOLDER_LABEL]);
+    expect(groups[1].unknown).toBe(true);
+  });
+
+  it("caps finished rows per group and counts the hidden ones", () => {
+    const rows = Array.from({ length: FOLDER_FINISHED_CAP + 2 }, (_, i) =>
+      a(`f${i}`, { state: "finished", since_unix: NOW - i }),
+    );
+    const { groups } = groupLiveByFolder([...rows, a("w", { state: "working" })]);
+    expect(groups[0].rows).toHaveLength(FOLDER_FINISHED_CAP + 3);
+    expect(groups[0].hiddenFinished).toBe(2);
+  });
+
+  it("adds the parent segment only when two groups share a basename", () => {
+    const { groups } = groupLiveByFolder([
+      row({ session_id: "x", project: "kb", cwd: "/home/a/kb" }),
+      row({ session_id: "y", project: "kb", cwd: "/srv/b/kb" }),
+      row({ session_id: "z", project: "solo", cwd: "/home/a/solo" }),
+    ]);
+    const labels = groups.map(folderDisplayLabel).sort();
+    expect(labels).toEqual(["a/kb", "b/kb", "solo"]);
+  });
+
+  it("merges same-named folders off loopback (no full cwd) and says so", () => {
+    const merged = groupLiveByFolder([
+      row({ session_id: "x", project: "kb", cwd: "kb" }),
+      row({ session_id: "y", project: "kb", cwd: "kb" }),
+    ]);
+    expect(merged.groups).toHaveLength(1);
+    expect(merged.mergedByName).toBe(true);
+    expect(groupLiveByFolder([row({ session_id: "x", project: "kb", cwd: "/a/kb" })]).mergedByName).toBe(false);
+  });
+
+  it("is pure: the same rows give the same grouping whatever the clock", () => {
+    const rows = [a("w", { state: "working" }), a("f", { state: "finished" })];
+    const first = JSON.stringify(groupLiveByFolder(rows));
+    expect(JSON.stringify(groupLiveByFolder(rows))).toBe(first);
+    expect(groupLiveByFolder.length).toBeLessThanOrEqual(2); // no `now` parameter
+  });
+});
+
+describe("liveSummary (GLANCE3)", () => {
+  it("agrees with blockedCount and the lanes: need you, working, idle (waiting + cold + resuming)", () => {
+    const rows = [
+      row({ session_id: "b", blocked: true }),
+      row({ session_id: "w" }),
+      row({ session_id: "s", state: "stalled" }),
+      row({ session_id: "wt", state: "waiting", holder: "human" }),
+      row({ session_id: "c", state: "cold", holder: "human" }),
+      row({ session_id: "r", state: "waiting", holder: "human", background: { agent: 1, shell: 0, other: 0 } }),
+      row({ session_id: "f", state: "finished" }),
+    ];
+    const s = liveSummary(rows);
+    expect(s).toEqual({ needYou: 1, working: 2, idle: 3 });
+    expect(s.needYou).toBe(blockedCount(rows));
   });
 });

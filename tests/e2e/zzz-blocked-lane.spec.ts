@@ -41,6 +41,8 @@ test.describe("blocked on you", () => {
       tool: "Bash",
     });
 
+    // GLANCE3: By folder is the default Now band view; this spec pins the By state lanes, so it asks for them.
+    await page.addInitScript(() => localStorage.setItem("kb-now-view", "state"));
     await page.goto(`${BASE}/sessions`);
     const lane = page.getByTestId("now-lane-blocked");
     await expect(lane).toBeVisible();

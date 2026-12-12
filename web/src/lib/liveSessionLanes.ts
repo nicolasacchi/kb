@@ -256,3 +256,175 @@ export function lastToolLabel(
   if (!row.last_tool || row.last_tool_at == null) return null;
   return `last: ${row.last_tool} · ${relativeAge(row.last_tool_at, nowMs)}`;
 }
+
+// ---- GLANCE3: the folder view ------------------------------------------------------------------------------
+//
+// "By folder" is a second RENDERING of the same rows: it reuses `bucketLiveSessions`' bucketing rules (a
+// blocked working row is the operator's, `cold` is a waiting row, `presumed_ended` ends a row) and adds only a
+// grouping key and an order. Pure and `now`-independent, like the lanes: the ticking age is a display concern.
+
+/// Finished rows shown per folder before a "show more" disclosure.
+export const FOLDER_FINISHED_CAP = 3;
+
+export const UNKNOWN_FOLDER_LABEL = "Unknown folder";
+
+export type FolderGroup = {
+  /// Stable React key: the full cwd when the row carried one, else `name:<project>`; `""` for the unknown group.
+  key: string;
+  /// The folder's basename (the unknown group's label is `UNKNOWN_FOLDER_LABEL`).
+  label: string;
+  /// The parent path segment, set only when another group has the same label.
+  parent?: string;
+  unknown: boolean;
+  /// Every row, ordered (blocked, working/stalled, waiting, cold, finished, presumed ended).
+  rows: LiveStatusRow[];
+  /// How many of the trailing `finished` rows sit past the per-group cap (`rows.slice(0, rows.length - hiddenFinished)` is the default view).
+  hiddenFinished: number;
+  blocked: number;
+  working: number;
+  idle: number;
+};
+
+export type FolderGrouping = {
+  groups: FolderGroup[];
+  /// True when some group merged two or more rows keyed by basename alone (a non-loopback reader has no full
+  /// cwd), so same-named checkouts may be folded together: the page says so.
+  mergedByName: boolean;
+};
+
+function basenameOf(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : "";
+}
+
+function parentOf(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  return parts.length > 1 ? parts[parts.length - 2] : "";
+}
+
+/// A full path carries a slash; a scrubbed (non-loopback) `cwd` is a basename already.
+function hasFullCwd(row: Pick<LiveStatusRow, "cwd">): boolean {
+  return typeof row.cwd === "string" && row.cwd.includes("/") && basenameOf(row.cwd) !== "";
+}
+
+function folderLabelOf(row: Pick<LiveStatusRow, "project" | "cwd">): string {
+  if (row.project) return row.project;
+  if (row.cwd) return basenameOf(row.cwd) || row.cwd;
+  return "";
+}
+
+/// The order slot of a row inside its folder: lower sorts first. A presumed row keeps its own state's slot.
+function rowRank(r: LiveStatusRow): number {
+  switch (r.state) {
+    case "working":
+    case "stalled":
+      return r.blocked === true ? 0 : 1;
+    case "waiting":
+      return 2;
+    case "cold":
+      return 3;
+    case "finished":
+      return 4;
+    case "presumed_ended":
+      return 5;
+  }
+}
+
+function compareRows(a: LiveStatusRow, b: LiveStatusRow): number {
+  const ra = rowRank(a);
+  const rb = rowRank(b);
+  if (ra !== rb) return ra - rb;
+  if (ra === 0) return blockedSince(a) - blockedSince(b); // the oldest wait first
+  if (ra === 2 || ra === 3) return a.since_unix - b.since_unix; // longest wait first, as the lane does
+  return b.since_unix - a.since_unix; // most recent first
+}
+
+export function groupLiveByFolder(
+  rows: readonly LiveStatusRow[],
+  finishedCap: number = FOLDER_FINISHED_CAP,
+): FolderGrouping {
+  const byKey = new Map<string, { label: string; cwd?: string; unknown: boolean; rows: LiveStatusRow[] }>();
+  for (const r of rows) {
+    const label = folderLabelOf(r);
+    const key = label === "" ? "" : hasFullCwd(r) ? (r.cwd as string) : `name:${label}`;
+    let g = byKey.get(key);
+    if (!g) {
+      g = {
+        label: label === "" ? UNKNOWN_FOLDER_LABEL : label,
+        ...(hasFullCwd(r) ? { cwd: r.cwd } : {}),
+        unknown: label === "",
+        rows: [],
+      };
+      byKey.set(key, g);
+    }
+    g.rows.push(r);
+  }
+  const labelCount = new Map<string, number>();
+  for (const g of byKey.values()) if (!g.unknown) labelCount.set(g.label, (labelCount.get(g.label) ?? 0) + 1);
+
+  let mergedByName = false;
+  const groups: FolderGroup[] = [];
+  for (const [key, g] of byKey) {
+    const sorted = [...g.rows].sort(compareRows);
+    if (key.startsWith("name:") && sorted.length > 1) mergedByName = true;
+    const lanes = bucketLiveSessions(sorted, Number.MAX_SAFE_INTEGER);
+    let finishedSeen = 0;
+    let hidden = 0;
+    for (const r of sorted) {
+      if (r.state === "finished" || r.state === "presumed_ended") {
+        finishedSeen += 1;
+        if (finishedSeen > finishedCap) hidden += 1;
+      }
+    }
+    const collides = !g.unknown && (labelCount.get(g.label) ?? 0) > 1;
+    const parent = collides && g.cwd ? parentOf(g.cwd) : "";
+    groups.push({
+      key,
+      label: g.label,
+      ...(parent ? { parent } : {}),
+      unknown: g.unknown,
+      rows: sorted,
+      hiddenFinished: hidden,
+      blocked: lanes.blocked.length,
+      working: lanes.inProgress.length,
+      idle: lanes.waiting.length + lanes.resuming.length,
+    });
+  }
+
+  const newest = (g: FolderGroup) => g.rows.reduce((m, r) => Math.max(m, r.since_unix), 0);
+  const oldestWait = (g: FolderGroup) =>
+    g.rows.reduce((m, r) => (rowRank(r) === 0 ? Math.min(m, blockedSince(r)) : m), Number.MAX_SAFE_INTEGER);
+  const tier = (g: FolderGroup) => (g.blocked > 0 ? 0 : g.working > 0 ? 1 : 2);
+  groups.sort((a, b) => {
+    if (a.unknown !== b.unknown) return a.unknown ? 1 : -1;
+    const ta = tier(a);
+    const tb = tier(b);
+    if (ta !== tb) return ta - tb;
+    if (ta === 0) {
+      const d = oldestWait(a) - oldestWait(b);
+      if (d !== 0) return d;
+    } else {
+      const d = newest(b) - newest(a);
+      if (d !== 0) return d;
+    }
+    return a.label < b.label ? -1 : a.label > b.label ? 1 : a.key < b.key ? -1 : 1;
+  });
+  return { groups, mergedByName };
+}
+
+/// "N need you · M working · K idle": the counts come from the same bucketing as the Header chip (`blockedCount`
+/// and the lanes), so they cannot disagree with it. Idle is waiting plus cold plus resuming; finished rows are
+/// not counted.
+export function liveSummary(rows: readonly LiveStatusRow[]): { needYou: number; working: number; idle: number } {
+  const lanes = bucketLiveSessions(rows);
+  return {
+    needYou: lanes.blocked.length,
+    working: lanes.inProgress.length,
+    idle: lanes.waiting.length + lanes.resuming.length,
+  };
+}
+
+/// The label of a folder group including a collision's parent segment: `kb` or `work/kb`.
+export function folderDisplayLabel(g: Pick<FolderGroup, "label" | "parent">): string {
+  return g.parent ? `${g.parent}/${g.label}` : g.label;
+}

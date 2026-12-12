@@ -512,4 +512,288 @@
   :root:root .kb-ses__row-stale {
     font-size: var(--fs-xs);
   }
+
+  /* ── GLANCE3: the Now band By folder view ─────────────────────────────────────────────────────────── */
+  :root:root .kb-nowf {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pad-2);
+    padding: var(--pad-2) var(--pad-3) var(--pad-3);
+    border-bottom: 1px solid var(--rule);
+    min-width: 0;
+  }
+  :root:root .kb-nowf__viewbar {
+    min-width: 0;
+  }
+  :root:root .kb-nowf__summary {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-bar);
+    background: var(--bg);
+  }
+  :root:root .kb-nowf__summary .kb-ses__metaline {
+    border-bottom: 0;
+    padding-left: 0;
+    padding-right: 0;
+  }
+  :root:root .kb-nowf__needyou {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--danger);
+    font: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  :root:root .kb-nowf__caption {
+    margin: 0;
+    color: var(--ink-dim);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-nowf__group {
+    min-width: 0;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+  }
+  :root:root .kb-nowf__group.has-blocked {
+    border-color: var(--danger);
+  }
+  :root:root .kb-nowf__group-head {
+    display: flex;
+    align-items: baseline;
+    gap: var(--pad-2);
+    margin: 0;
+    padding: var(--pad-1) var(--pad-2h);
+    border-bottom: 1px solid var(--rule);
+    font-size: var(--fs-md);
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: normal;
+  }
+  :root:root .kb-nowf__group-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :root:root .kb-nowf__group-count {
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+    font-weight: 400;
+  }
+  :root:root .kb-nowf__rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  :root:root .kb-nowf__row {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--pad-1);
+    min-width: 0;
+    padding: var(--pad-2) var(--pad-2h);
+    border-bottom: 1px dotted var(--rule);
+    font-size: var(--fs-sm);
+  }
+  :root:root .kb-nowf__row:last-child {
+    border-bottom: 0;
+  }
+  :root:root .kb-nowf__row.is-presumed {
+    opacity: 0.7;
+  }
+  :root:root .kb-nowf__line1,
+  :root:root .kb-nowf__line2,
+  :root:root .kb-nowf__request-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pad-1) var(--pad-2);
+    min-width: 0;
+  }
+  :root:root .kb-nowf__harness {
+    flex: none;
+    color: var(--ink-mute);
+  }
+  :root:root .kb-nowf__name {
+    min-width: 0;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  :root:root .kb-nowf__name.is-fallback {
+    color: var(--ink-mute);
+    font-weight: 400;
+    font-style: italic;
+  }
+  :root:root .kb-nowf__chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 var(--pad-2);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-pill);
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+    white-space: nowrap;
+  }
+  :root:root .is-blocked .kb-nowf__chip--state {
+    color: var(--danger);
+    border-color: var(--danger);
+  }
+  :root:root .kb-nowf__chip--doubt {
+    color: var(--warn);
+    border-color: var(--warn);
+  }
+  :root:root .kb-nowf__chip--branch {
+    max-width: 24ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  :root:root .kb-nowf__request {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--pad-1);
+    padding: var(--pad-1) var(--pad-2);
+    border-left: 3px solid var(--danger);
+    background: var(--bg-card-hi);
+    border-radius: var(--radius-sm);
+    min-width: 0;
+  }
+  :root:root .kb-nowf__kind {
+    padding: 0 var(--pad-2);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--danger);
+    color: var(--danger);
+    font-size: var(--fs-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  :root:root .kb-nowf__tool {
+    color: var(--ink-mute);
+    font-family: var(--font-mono, ui-monospace);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-nowf__request-text {
+    margin: 0;
+    max-width: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  :root:root .kb-nowf__request-text.is-clamped,
+  :root:root .kb-nowf__clamp2 {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  :root:root .kb-nowf__more,
+  :root:root .kb-nowf__showmore {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-size: var(--fs-xs);
+    cursor: pointer;
+  }
+  :root:root .kb-nowf__options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--pad-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  :root:root .kb-nowf__option {
+    padding: 0 var(--pad-2);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-pill);
+    color: var(--ink);
+    font-size: var(--fs-xs);
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  :root:root .kb-nowf__note,
+  :root:root .kb-nowf__source,
+  :root:root .kb-nowf__waiting,
+  :root:root .kb-nowf__bg {
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-nowf__doing {
+    min-width: 0;
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+    overflow-wrap: anywhere;
+  }
+  :root:root .kb-nowf__links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--pad-1) var(--pad-3);
+  }
+  :root:root .kb-nowf__link {
+    color: var(--accent);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-nowf__showmore {
+    display: block;
+    width: 100%;
+    padding: var(--pad-1) var(--pad-2h);
+    text-align: left;
+    border-top: 1px dotted var(--rule);
+  }
+
+  /* Phone: stacked cards; the whole card opens the session (a stretched link), Open terminal is its own 44 px
+     button above it (later in the DOM and positioned, so it stacks over the stretch with no z-index). */
+  :root:root .kb-nowf__link--session::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+  :root:root .kb-nowf__link {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2);
+    font-size: var(--fs-sm);
+  }
+  :root:root .kb-nowf__link--session {
+    position: static;
+  }
+  :root:root .kb-nowf__link--term {
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-md);
+  }
+  :root:root .kb-nowf__more,
+  :root:root .kb-nowf__showmore,
+  :root:root .kb-nowf__needyou {
+    position: relative;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2);
+  }
+  :root:root .kb-nowf__showmore {
+    display: flex;
+    align-items: center;
+  }
+  :root:root .kb-nowf__row {
+    padding: var(--pad-2);
+  }
+  :root:root .kb-nowf__summary .kb-ses__metaline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--pad-2);
+    min-height: var(--touch-min);
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-nowf__summary .kb-ses__metaline > * + *::before {
+    content: "\00b7";
+    margin-right: var(--pad-2);
+    opacity: 0.6;
+  }
 }

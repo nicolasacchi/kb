@@ -32,9 +32,15 @@ import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { AttentionMark } from "@kb/ui/AttentionMark";
 import { IconBtn } from "@kb/ui/IconBtn";
+import { Notice } from "@kb/ui/Notice";
+import { StateCard } from "@kb/ui/StateCard";
+import { ViewBar, type Cluster } from "@kb/ui/ViewBar";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { IconLink } from "./sessions/IconLink";
+import { MetaLine } from "./sessions/MetaLine";
+import LiveSessionRow from "./LiveSessionRow";
+import { getNowView, setNowView, type NowView } from "../lib/nowViewPref";
 import { Info } from "./sessions/Info";
 import { relativeAge } from "../lib/time";
 import { harnessGlyph } from "../lib/sessionChips";
@@ -54,6 +60,12 @@ import {
   liveHonestyLabel,
   liveHonestyTitle,
   FINISHED_LANE_CAP,
+  folderDisplayLabel,
+  groupLiveByFolder,
+  isResuming,
+  liveSummary,
+  UNKNOWN_FOLDER_LABEL,
+  type FolderGroup,
 } from "../lib/liveSessionLanes";
 
 type LaneKind = "blocked" | "progress" | "waiting" | "resuming" | "finished";
@@ -135,15 +147,41 @@ export default function LiveSessionsNowBand({
   rows,
   now,
   terminalAdmitted = false,
+  fetchError = false,
 }: {
   rows: LiveStatusRow[];
   now: number;
   /// `terminal_admitted` from `GET /api/identity`; gates the "Open
   /// terminal" link (a row's `term` alone grants nothing).
   terminalAdmitted?: boolean;
+  /// GLANCE3: the live-status read is failing; the rows shown are the last ones held.
+  fetchError?: boolean;
 }) {
   const phone = useIsMobile();
   const [openLanes, setOpenLanes] = useState<Partial<Record<LaneKind, boolean>>>({ blocked: true });
+  const [view, setView] = useState<NowView>(() => getNowView());
+  const chooseView = (v: NowView) => {
+    setView(v);
+    setNowView(v);
+  };
+  const errorNotice = fetchError ? (
+    <Notice tone="warn" attrs={{ "data-testid": "now-fetch-error" }}>
+      Live sessions could not be refreshed; showing the last data received.
+    </Notice>
+  ) : null;
+  if (view === "folder") {
+    return (
+      <FolderBand
+        rows={rows}
+        now={now}
+        terminalAdmitted={terminalAdmitted}
+        phone={phone}
+        view={view}
+        onView={chooseView}
+        errorNotice={errorNotice}
+      />
+    );
+  }
   const lanes = bucketLiveSessions(rows);
   const empty =
     lanes.blocked.length === 0 &&
@@ -152,7 +190,7 @@ export default function LiveSessionsNowBand({
     lanes.resuming.length === 0 &&
     lanes.finished.length === 0;
   // A quiet fleet costs zero visual noise — the whole band collapses.
-  if (empty) return null;
+  if (empty) return errorNotice;
   const finishedCaption =
     lanes.finishedTotal > FINISHED_LANE_CAP
       ? {
@@ -191,6 +229,9 @@ export default function LiveSessionsNowBand({
       </div>
     ) : null;
   return (
+    <>
+    {errorNotice}
+    <NowViewBar view={view} onView={chooseView} />
     <div className="kb-now" data-testid="sessions-now-band" aria-label="live sessions">
       {lanes.blocked.length > 0 && (
         <section
@@ -317,6 +358,190 @@ export default function LiveSessionsNowBand({
         </section>
       )}
     </div>
+    </>
+  );
+}
+
+const NOW_VIEW_OPTIONS = [
+  { value: "folder", label: "By folder" },
+  { value: "state", label: "By state" },
+];
+
+/// The By folder / By state switch: one segment in the shared ViewBar, remembered in this browser.
+function NowViewBar({ view, onView }: { view: NowView; onView: (v: NowView) => void }) {
+  const clusters: Cluster[] = [
+    {
+      label: "Live sessions",
+      controls: [
+        {
+          id: "now-view",
+          label: "Group live sessions",
+          kind: "segment",
+          options: NOW_VIEW_OPTIONS,
+          value: view,
+          onSelect: (v) => v && onView(v as NowView),
+          attrs: { "data-testid": "now-view-toggle" },
+        },
+      ],
+    },
+  ];
+  return (
+    <div className="kb-nowf__viewbar" data-testid="now-view-bar">
+      <ViewBar ariaLabel="Live sessions view" clusters={clusters} hideLegends />
+    </div>
+  );
+}
+
+const FOLDER_CAPTION =
+  "Folders are matched by name here, so two checkouts with the same folder name are shown together.";
+
+/// "By folder": the live rows grouped by project folder, blocked first. Composition only: the grouping, the
+/// order and the counts are pure functions in `lib/liveSessionLanes.ts`; the row is `LiveSessionRow`.
+function FolderBand({
+  rows,
+  now,
+  terminalAdmitted,
+  phone,
+  view,
+  onView,
+  errorNotice,
+}: {
+  rows: LiveStatusRow[];
+  now: number;
+  terminalAdmitted: boolean;
+  phone: boolean;
+  view: NowView;
+  onView: (v: NowView) => void;
+  errorNotice: ReactNode;
+}) {
+  const { groups, mergedByName } = groupLiveByFolder(rows);
+  const sum = liveSummary(rows);
+  // The Header chip's deep links (`#kb-now-blocked`, `#kb-now-waiting`, `#kb-now-resuming`) land on the first
+  // row of that kind, in page order.
+  const anchors = new Map<string, string>(); // session id -> the anchor id it carries
+  const taken = new Set<string>();
+  for (const g of groups) {
+    for (const r of g.rows) {
+      const id =
+        r.blocked === true && (r.state === "working" || r.state === "stalled")
+          ? "kb-now-blocked"
+          : r.state === "waiting" || r.state === "cold"
+            ? isResuming(r)
+              ? "kb-now-resuming"
+              : "kb-now-waiting"
+            : null;
+      if (id && !taken.has(id)) {
+        taken.add(id);
+        anchors.set(r.session_id, id);
+      }
+    }
+  }
+  const hasBlocked = taken.has("kb-now-blocked");
+  const scrollToBlocked = () => {
+    document.getElementById("kb-now-blocked")?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  };
+  return (
+    <div className="kb-nowf" data-testid="sessions-now-band" data-now-view="folder" aria-label="live sessions">
+      {errorNotice}
+      <NowViewBar view={view} onView={onView} />
+      <div className="kb-nowf__summary" data-testid="now-summary">
+        <MetaLine>
+          {hasBlocked && sum.needYou > 0 ? (
+            <button type="button" className="kb-nowf__needyou" data-testid="now-summary-needyou" onClick={scrollToBlocked}>
+              {sum.needYou} need you
+            </button>
+          ) : (
+            <span data-testid="now-summary-needyou">{sum.needYou} need you</span>
+          )}
+          <span data-testid="now-summary-working">{sum.working} working</span>
+          <span data-testid="now-summary-idle">{sum.idle} idle</span>
+        </MetaLine>
+      </div>
+      {groups.length === 0 ? (
+        <StateCard
+          kind="empty"
+          size="inline"
+          title="No live sessions"
+          reason="Sessions appear here while an agent is running or waiting."
+        />
+      ) : (
+        <>
+          {mergedByName && (
+            <p className="kb-nowf__caption" data-testid="now-folder-caption">
+              {FOLDER_CAPTION}
+            </p>
+          )}
+          {groups.map((g) => (
+            <FolderGroupSection
+              key={g.key}
+              group={g}
+              now={now}
+              terminalAdmitted={terminalAdmitted}
+              phone={phone}
+              anchors={anchors}
+            />
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+function FolderGroupSection({
+  group,
+  now,
+  terminalAdmitted,
+  phone,
+  anchors,
+}: {
+  group: FolderGroup;
+  now: number;
+  terminalAdmitted: boolean;
+  phone: boolean;
+  anchors: Map<string, string>;
+}) {
+  const [all, setAll] = useState(false);
+  const shown = all || group.hiddenFinished === 0 ? group.rows : group.rows.slice(0, group.rows.length - group.hiddenFinished);
+  const title = folderDisplayLabel(group);
+  return (
+    <section
+      className={`kb-nowf__group${group.blocked > 0 ? " has-blocked" : ""}`}
+      data-testid="nowf-group"
+      data-folder={group.unknown ? UNKNOWN_FOLDER_LABEL : group.label}
+      aria-label={title}
+    >
+      <h3 className="kb-nowf__group-head">
+        <span className="kb-nowf__group-name" data-testid="nowf-group-name" title={group.parent ? `${group.parent}/${group.label}` : group.label}>
+          {title}
+        </span>
+        <span className="kb-nowf__group-count">{group.rows.length}</span>
+      </h3>
+      <ol className="kb-nowf__rows">
+        {shown.map((r) => {
+          return (
+            <LiveSessionRow
+              key={r.session_id}
+              row={r}
+              now={now}
+              terminalAdmitted={terminalAdmitted}
+              phone={phone}
+              anchorId={anchors.get(r.session_id)}
+            />
+          );
+        })}
+      </ol>
+      {group.hiddenFinished > 0 && (
+        <button
+          type="button"
+          className="kb-nowf__showmore"
+          data-testid="nowf-show-more"
+          aria-expanded={all}
+          onClick={() => setAll((v) => !v)}
+        >
+          {all ? "show fewer finished" : `show ${group.hiddenFinished} more finished`}
+        </button>
+      )}
+    </section>
   );
 }
 
