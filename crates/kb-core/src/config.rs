@@ -122,6 +122,29 @@ pub struct KbConfig {
     /// (`kb_server::terminal`). See `kb_server::terminal::gate`.
     #[serde(default)]
     pub terminal: TerminalSection,
+
+    /// kbt2 DISP11 — the agent-control dispatch tier (`kb-dispatch/1`
+    /// ledger). Absent = disabled. This release ships only the ledger; no
+    /// route reads this flag yet.
+    #[serde(default)]
+    pub dispatch: DispatchSection,
+}
+
+/// kbt2 DISP11 — `[dispatch]`. `Option` + accessor, like
+/// [`TerminalSection`]: a derived `Default` bypasses serde field defaults,
+/// so a bare `bool` is avoided.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DispatchSection {
+    /// Whether the dispatch tier is enabled. `None` (the default) = off.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+impl DispatchSection {
+    /// `enabled`, with `None` meaning off.
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(false)
+    }
 }
 
 /// W7/LF-1 — Tier-1 "the transcript IS the presence signal" config. See
@@ -5608,6 +5631,23 @@ mod docs_coverage_tests {
     #[test]
     fn every_terminal_key_is_documented() {
         assert_documented("terminal", &["TerminalSection"]);
+    }
+
+    #[test]
+    fn every_dispatch_key_is_documented() {
+        assert_documented("dispatch", &["DispatchSection"]);
+    }
+
+    #[test]
+    fn dispatch_defaults_off_and_round_trips_through_toml() {
+        assert!(!DispatchSection::default().enabled());
+        assert!(!KbConfig::default().dispatch.enabled());
+        let on: KbConfig = toml::from_str("[dispatch]\nenabled = true\n").unwrap();
+        assert!(on.dispatch.enabled());
+        let back: KbConfig = toml::from_str(&on.to_string_pretty().unwrap()).unwrap();
+        assert!(back.dispatch.enabled());
+        let bare: KbConfig = toml::from_str("").unwrap();
+        assert!(!bare.dispatch.enabled());
     }
 
     #[test]

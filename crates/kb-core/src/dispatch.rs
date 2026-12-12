@@ -1,0 +1,1196 @@
+//! `kb-core::dispatch` — the `kb-dispatch/1` append-only dispatch ledger
+//! (kbt2 DISP11, sessctl unit U1.1).
+//!
+//! A dispatch is one act one agent (or the operator) directs at a session:
+//! start, send, answer, ask, stop, resume, reply, plus the operator's
+//! approve/deny and the standing `rule`/`policy` changes. Every act is ONE
+//! row in `<state>/dispatch/ledger.jsonl`; what happened to it afterwards is
+//! more rows (`outcome`, `approve`, `deny`, `stop`) that point back with
+//! `of`. The state of an act is NEVER stored: [`derive_state`] folds the rows
+//! at read time, from the rows alone, with no clock.
+//!
+//! This module is pure data. It has no route, no CLI verb, no delivery
+//! service: nothing in this release sends a byte to any session. It is the
+//! record the later units write before they deliver, so that a failed write
+//! means no delivery.
+//!
+//! Invariants (the #6 sidecar-ledger family, DISPATCH amendment):
+//!
+//! - ONE lock per [`DispatchLedger`] (callers share one `Arc`). `seq` is
+//!   minted UNDER the lock and is the revision token; ids are `d-<seq>`.
+//!   `seq` is dense, starts at 1 and continues across rotated generations.
+//! - Append = `O_APPEND` one line + `sync_all`. A failed write returns
+//!   `Err`, advances nothing, and the caller must not deliver.
+//! - Text is stored SCRUBBED (the secrets floor of
+//!   [`crate::session_scrub`]) and capped at [`BODY_MAX_BYTES`]. The write
+//!   API takes raw text and keeps only the scrubbed form, its sha256 and its
+//!   length; raw text never reaches disk. The hash is over the scrubbed text,
+//!   so a stored hash cannot confirm a guess at the secret that was removed.
+//! - Rows are surfaced, never scored: no ranking module reads this module
+//!   (see the `no_ranking_module_reads_dispatch` test below).
+//! - Not indexed, mutated only through the ledger API, registered in
+//!   `KbPaths::state_members` (daemon-wide, persistent) so backup and
+//!   restore carry it.
+//!
+//! A torn final line (a crash mid-append) is skipped by readers: a line
+//! counts as a row only when it parses. Its `seq` is never reused when it
+//! can be read back from the fragment.
+
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::paths::KbPaths;
+use crate::session_scrub::{scrub_transcript, ScrubOptions};
+use crate::{Error, Result};
+
+/// Wire schema string of the ledger (documents the file; rows carry none).
+pub const SCHEMA: &str = "kb-dispatch/1";
+
+/// Deepest allowed dispatch chain (a root start is depth 0). Not enforced
+/// here: the delivery service that writes rows enforces it.
+pub const MAX_DEPTH: u8 = 3;
+/// Concurrent children one root chain may have open. Not enforced here.
+pub const MAX_CHILDREN_PER_ROOT: usize = 3;
+/// Dispatches one sender may make per minute. Not enforced here.
+pub const RATE_PER_MIN_PER_SENDER: u32 = 6;
+/// Seconds within which an identical dispatch from the same sender to the
+/// same target counts as a duplicate. Not enforced here.
+pub const DUPLICATE_WINDOW_SECS: i64 = 60;
+/// Seconds a `pending-operator` act waits for a tap before an `expired`
+/// outcome row is written. Not enforced here; derivation never reads time.
+pub const PENDING_EXPIRY_SECS: i64 = 300;
+/// Seconds a `queued` act may wait for its delivery point before an
+/// `expired` outcome row is written. Not enforced here.
+pub const QUEUE_TTL_SECS: i64 = 900;
+/// Cap, in bytes, on a stored body or on raw text offered to the ledger.
+/// Over-cap raw text is refused, never truncated.
+pub const BODY_MAX_BYTES: usize = 32 * 1024;
+/// Longest lifetime a standing rule may be created with. Not enforced here.
+pub const RULE_MAX_TTL_SECS: i64 = 86_400;
+/// Agent-launched terminals may use at most `max_terms / AGENT_TERMS_DIVISOR`.
+/// Not enforced here.
+pub const AGENT_TERMS_DIVISOR: usize = 2;
+/// When the current ledger file has reached this many bytes, the next append
+/// first moves it to `ledger.<gen>.jsonl` and starts a new generation.
+pub const LEDGER_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
+
+// ---------------------------------------------------------------------------
+// Vocabulary
+// ---------------------------------------------------------------------------
+
+/// What a row is. Unknown kinds written by a newer binary read back as
+/// [`Kind::Unknown`] and are ignored by derivation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Start,
+    Send,
+    Answer,
+    Ask,
+    Stop,
+    Resume,
+    Reply,
+    Approve,
+    Deny,
+    Rule,
+    Policy,
+    Outcome,
+    #[serde(other)]
+    Unknown,
+}
+
+impl Kind {
+    /// Kinds whose body is text delivered into a session; a body starting
+    /// with `/` or `@` is refused for these (the runner is paste-only).
+    fn delivers_text(self) -> bool {
+        matches!(self, Kind::Send | Kind::Resume | Kind::Ask | Kind::Reply)
+    }
+}
+
+/// Who an act came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FromKind {
+    Operator,
+    Session,
+    Unknown,
+}
+
+/// How far the `from` label can be trusted. There is never a "verified".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Strength {
+    /// The operator's own SPA gesture.
+    Operator,
+    /// A caller-supplied identity, cross-checked at best, never proven.
+    Claimed,
+}
+
+/// The actor of a row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Actor {
+    pub kind: FromKind,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub harness: String,
+    pub strength: Strength,
+}
+
+/// The target of a row. `cwd_basename` is a basename, never a path.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term_id: Option<String>,
+    #[serde(default)]
+    pub harness: String,
+    #[serde(default)]
+    pub cwd_basename: String,
+}
+
+/// A stored text: scrubbed, with the hash and length of the SCRUBBED text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Body {
+    pub scrubbed: String,
+    pub sha256: String,
+    pub len: usize,
+}
+
+/// A permission/question answer's subject: which tool, with which
+/// (scrubbed) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answers {
+    pub tool: String,
+    pub args_scrubbed: String,
+    pub args_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+}
+
+/// Whether an act needs the operator before it may be delivered. The
+/// initial state of an act row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Consent {
+    /// Free within caps: derivation starts at `queued`.
+    #[default]
+    Free,
+    /// One operator tap: derivation starts at `pending-operator`.
+    Operator,
+}
+
+/// The state an `outcome` row reports. `Refused` carries its reason in the
+/// row's `reason`; `Seen` may carry `reason: "unconfirmed"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutcomeState {
+    Queued,
+    Delivered,
+    Seen,
+    Replied,
+    Refused,
+    Expired,
+    Cancelled,
+    Ended,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One ledger line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Row {
+    pub seq: u64,
+    pub id: String,
+    /// Unix seconds, supplied by the caller (this module reads no clock).
+    pub at: i64,
+    pub kind: Kind,
+    pub from: Actor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub depth: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<Body>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Answers>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
+    /// The row id this row acts on (approve, deny, stop, outcome).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
+    /// For an `outcome` row: the state it reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<OutcomeState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub consent: Consent,
+}
+
+// ---------------------------------------------------------------------------
+// Write API
+// ---------------------------------------------------------------------------
+
+/// The arguments of an `answer` row, as raw text.
+#[derive(Debug, Clone, Copy)]
+pub struct NewAnswers<'a> {
+    pub tool: &'a str,
+    pub args_raw: &'a str,
+    pub question: Option<&'a str>,
+}
+
+/// What a caller offers the ledger. Raw text goes in; only the scrubbed
+/// form, its hash and its length are stored.
+#[derive(Debug, Clone)]
+pub struct NewRow<'a> {
+    pub at: i64,
+    pub kind: Kind,
+    pub from: Actor,
+    pub to: Option<Target>,
+    pub parent: Option<String>,
+    pub depth: u8,
+    pub root: Option<String>,
+    pub body_raw: Option<&'a str>,
+    pub answers: Option<NewAnswers<'a>>,
+    pub rule_id: Option<String>,
+    pub of: Option<String>,
+    pub state: Option<OutcomeState>,
+    pub reason: Option<String>,
+    pub consent: Consent,
+}
+
+impl<'a> NewRow<'a> {
+    /// A bare row of `kind` from `from`; set the rest by field.
+    pub fn new(at: i64, kind: Kind, from: Actor) -> Self {
+        Self {
+            at,
+            kind,
+            from,
+            to: None,
+            parent: None,
+            depth: 0,
+            root: None,
+            body_raw: None,
+            answers: None,
+            rule_id: None,
+            of: None,
+            state: None,
+            reason: None,
+            consent: Consent::Free,
+        }
+    }
+}
+
+fn sha_hex(s: &str) -> String {
+    hex::encode(Sha256::digest(s.as_bytes()))
+}
+
+/// Scrub `raw` with the secrets floor. The result may be longer or shorter
+/// than `raw`; the cap applies to the raw offer AND the stored form.
+fn scrub_text(raw: &str) -> Result<String> {
+    if raw.len() > BODY_MAX_BYTES {
+        return Err(Error::BadRequest("body-too-large".into()));
+    }
+    let (clean, _) = scrub_transcript(raw, &ScrubOptions::secrets_only());
+    if clean.len() > BODY_MAX_BYTES {
+        return Err(Error::BadRequest("body-too-large".into()));
+    }
+    Ok(clean)
+}
+
+fn make_body(raw: &str) -> Result<Body> {
+    let scrubbed = scrub_text(raw)?;
+    Ok(Body {
+        sha256: sha_hex(&scrubbed),
+        len: scrubbed.len(),
+        scrubbed,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The ledger
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct Inner {
+    /// The seq the next append mints.
+    next_seq: u64,
+    /// The generation the CURRENT file belongs to (archives are older).
+    generation: u32,
+    /// False after a failed write, or when the file ended without a newline
+    /// at open: the next append writes a separating newline first.
+    tail_clean: bool,
+}
+
+/// The `kb-dispatch/1` ledger of one daemon. Blocking API: async callers go
+/// through `spawn_blocking`. Callers share one instance (`Arc`) so there is
+/// exactly one lock.
+#[derive(Debug)]
+pub struct DispatchLedger {
+    paths: KbPaths,
+    rotate_bytes: u64,
+    inner: Mutex<Inner>,
+}
+
+/// The `<gen>` of `ledger.<gen>.jsonl`, or `None` for any other name.
+fn archive_generation(name: &str) -> Option<u32> {
+    let mid = name.strip_prefix("ledger.")?.strip_suffix(".jsonl")?;
+    if mid.is_empty() || !mid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    mid.parse().ok()
+}
+
+/// Parse every line that is a row; skip the rest (a torn tail, a line
+/// written by something else). Also returns the largest `seq` seen in any
+/// line, parseable or not, so a fragment's seq is never minted again.
+fn parse_lines(text: &str) -> (Vec<Row>, u64) {
+    let mut rows = Vec::new();
+    let mut hint = 0u64;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Row>(line) {
+            Ok(row) => {
+                hint = hint.max(row.seq);
+                rows.push(row);
+            }
+            Err(_) => hint = hint.max(seq_hint(line)),
+        }
+    }
+    (rows, hint)
+}
+
+/// The `"seq":N` a torn fragment starts with, or 0.
+fn seq_hint(line: &str) -> u64 {
+    let Some(rest) = line.trim_start().strip_prefix("{\"seq\":") else {
+        return 0;
+    };
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().unwrap_or(0)
+}
+
+fn read_text(path: &std::path::Path) -> Result<String> {
+    match File::open(path) {
+        Ok(mut f) => {
+            let mut bytes = Vec::new();
+            f.read_to_end(&mut bytes)?;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+impl DispatchLedger {
+    /// Open the ledger at the daemon's state dir with the production
+    /// rotation threshold. Creates nothing until the first append.
+    pub fn open(paths: &KbPaths) -> Result<Self> {
+        Self::open_with(paths, LEDGER_ROTATE_BYTES)
+    }
+
+    /// [`open`](Self::open) with the rotation threshold as a parameter (so
+    /// rotation is testable without writing megabytes).
+    pub fn open_with(paths: &KbPaths, rotate_bytes: u64) -> Result<Self> {
+        let current_path = paths.dispatch_ledger_file();
+        let current = read_text(&current_path)?;
+        let (_, cur_hint) = parse_lines(&current);
+
+        let mut newest_archive = 0u32;
+        if let Ok(rd) = std::fs::read_dir(paths.dispatch_dir()) {
+            for ent in rd.flatten() {
+                if let Some(g) = ent.file_name().to_str().and_then(archive_generation) {
+                    newest_archive = newest_archive.max(g);
+                }
+            }
+        }
+        // The head: the current file's, or (when it holds nothing readable)
+        // the newest archive's.
+        let mut head = cur_hint;
+        if head == 0 && newest_archive > 0 {
+            let text = read_text(&paths.dispatch_archive_file(newest_archive))?;
+            head = parse_lines(&text).1;
+        }
+        Ok(Self {
+            paths: paths.clone(),
+            rotate_bytes,
+            inner: Mutex::new(Inner {
+                next_seq: head + 1,
+                generation: newest_archive + 1,
+                tail_clean: current.is_empty() || current.ends_with('\n'),
+            }),
+        })
+    }
+
+    /// Append one act. Validates and scrubs `new`, mints `seq` under the
+    /// lock, writes one line and fsyncs. Returns the stored row (scrubbed).
+    /// On `Err` nothing was minted and the caller must not deliver.
+    pub fn append(&self, new: NewRow<'_>) -> Result<Row> {
+        // Everything fallible and lock-free first.
+        if let Some(to) = &new.to {
+            if to.cwd_basename.contains('/') {
+                return Err(Error::BadRequest("cwd-basename-has-slash".into()));
+            }
+        }
+        if let Some(raw) = new.body_raw {
+            if new.kind.delivers_text() && (raw.starts_with('/') || raw.starts_with('@')) {
+                return Err(Error::BadRequest("body-slash-prefix".into()));
+            }
+        }
+        let body = new.body_raw.map(make_body).transpose()?;
+        let answers = new
+            .answers
+            .map(|a| -> Result<Answers> {
+                let args = scrub_text(a.args_raw)?;
+                let question = a.question.map(scrub_text).transpose()?;
+                Ok(Answers {
+                    tool: a.tool.to_string(),
+                    args_sha: sha_hex(&args),
+                    args_scrubbed: args,
+                    question,
+                })
+            })
+            .transpose()?;
+
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let seq = inner.next_seq;
+        let row = Row {
+            seq,
+            id: format!("d-{seq}"),
+            at: new.at,
+            kind: new.kind,
+            from: new.from,
+            to: new.to,
+            parent: new.parent,
+            depth: new.depth,
+            root: new.root,
+            body,
+            answers,
+            rule_id: new.rule_id,
+            of: new.of,
+            state: new.state,
+            reason: new.reason,
+            consent: new.consent,
+        };
+        let mut line = serde_json::to_string(&row)
+            .map_err(|e| Error::BadRequest(format!("dispatch-row-encode: {e}")))?;
+        line.push('\n');
+
+        std::fs::create_dir_all(self.paths.dispatch_dir())?;
+        let cur = self.paths.dispatch_ledger_file();
+        // Rotate before writing, never after: the new row is the first line
+        // of the new generation.
+        if let Ok(meta) = std::fs::metadata(&cur) {
+            if meta.len() > 0 && meta.len() >= self.rotate_bytes {
+                std::fs::rename(&cur, self.paths.dispatch_archive_file(inner.generation))?;
+                inner.generation += 1;
+                inner.tail_clean = true;
+            }
+        }
+        let write = (|| -> std::io::Result<()> {
+            let mut f = OpenOptions::new().create(true).append(true).open(&cur)?;
+            if !inner.tail_clean {
+                f.write_all(b"\n")?;
+            }
+            f.write_all(line.as_bytes())?;
+            f.sync_all()
+        })();
+        match write {
+            Ok(()) => {
+                inner.tail_clean = true;
+                inner.next_seq = seq + 1;
+                Ok(row)
+            }
+            Err(e) => {
+                // Bytes may have landed: separate them from the next row.
+                inner.tail_clean = false;
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Every readable row of the CURRENT generation, in file order.
+    pub fn read_rows(&self) -> Result<Vec<Row>> {
+        Ok(parse_lines(&read_text(&self.paths.dispatch_ledger_file())?).0)
+    }
+
+    /// Every readable row of every generation, oldest first. For backup
+    /// tests and audits; routine readers use [`read_rows`](Self::read_rows).
+    pub fn read_all_generations(&self) -> Result<Vec<Row>> {
+        let mut gens: Vec<u32> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(self.paths.dispatch_dir()) {
+            for ent in rd.flatten() {
+                if let Some(g) = ent.file_name().to_str().and_then(archive_generation) {
+                    gens.push(g);
+                }
+            }
+        }
+        gens.sort_unstable();
+        let mut out = Vec::new();
+        for g in gens {
+            out.extend(parse_lines(&read_text(&self.paths.dispatch_archive_file(g))?).0);
+        }
+        out.extend(self.read_rows()?);
+        Ok(out)
+    }
+
+    /// The path of the current ledger file.
+    pub fn ledger_path(&self) -> PathBuf {
+        self.paths.dispatch_ledger_file()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State derivation
+// ---------------------------------------------------------------------------
+
+/// The derived state of an act. Never stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DerivedState {
+    PendingOperator,
+    Queued,
+    Delivered,
+    Seen,
+    Replied,
+    Refused(String),
+    Expired,
+    Cancelled,
+    Ended,
+}
+
+impl DerivedState {
+    /// `pending-operator|queued|delivered|seen|replied|refused:<reason>|
+    /// expired|cancelled|ended`.
+    pub fn as_wire(&self) -> String {
+        match self {
+            DerivedState::PendingOperator => "pending-operator".into(),
+            DerivedState::Queued => "queued".into(),
+            DerivedState::Delivered => "delivered".into(),
+            DerivedState::Seen => "seen".into(),
+            DerivedState::Replied => "replied".into(),
+            DerivedState::Refused(r) => format!("refused:{r}"),
+            DerivedState::Expired => "expired".into(),
+            DerivedState::Cancelled => "cancelled".into(),
+            DerivedState::Ended => "ended".into(),
+        }
+    }
+
+    /// Terminal states never change again.
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            DerivedState::Refused(_)
+                | DerivedState::Expired
+                | DerivedState::Cancelled
+                | DerivedState::Ended
+        )
+    }
+
+    /// Position on the forward-only line; terminal states have none.
+    fn rank(&self) -> Option<u8> {
+        match self {
+            DerivedState::PendingOperator => Some(0),
+            DerivedState::Queued => Some(1),
+            DerivedState::Delivered => Some(2),
+            DerivedState::Seen => Some(3),
+            DerivedState::Replied => Some(4),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for DerivedState {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(&self.as_wire())
+    }
+}
+
+/// Fold the rows that act on `row_seq`'s row into its state. PURE: the
+/// answer depends on `rows` alone (no clock, no IO); rows are applied in
+/// `seq` order whatever order they are passed in. `None` when no row has
+/// `row_seq`.
+///
+/// Rules:
+/// - initial `pending-operator` when the row has `consent: operator`, else
+///   `queued`;
+/// - `approve` moves `pending-operator` to `queued`; `deny` refuses an act
+///   that has not been delivered (`refused:denied`); `stop` cancels one that
+///   has not been delivered;
+/// - an `outcome` row moves the state to the state it names: positive states
+///   (`queued`..`replied`) only forward, `refused`/`expired`/`cancelled`
+///   only before delivery, `ended` from anywhere except `replied`;
+/// - terminal states and `replied` are sticky: a later row never changes
+///   them;
+/// - expiry exists only as an `outcome` row; unknown kinds and unknown
+///   outcome states are ignored.
+pub fn derive_state(row_seq: u64, rows: &[Row]) -> Option<DerivedState> {
+    let target = rows.iter().find(|r| r.seq == row_seq)?;
+    let mut state = match target.consent {
+        Consent::Operator => DerivedState::PendingOperator,
+        Consent::Free => DerivedState::Queued,
+    };
+    let mut acting: Vec<&Row> = rows
+        .iter()
+        .filter(|r| r.seq > row_seq && r.of.as_deref() == Some(target.id.as_str()))
+        .collect();
+    acting.sort_by_key(|r| r.seq);
+    for r in acting {
+        if state.is_terminal() || state == DerivedState::Replied {
+            break;
+        }
+        let rank = state.rank().unwrap_or(0);
+        let undelivered = rank < 2;
+        match r.kind {
+            Kind::Approve => {
+                if state == DerivedState::PendingOperator {
+                    state = DerivedState::Queued;
+                }
+            }
+            Kind::Deny => {
+                if undelivered {
+                    state = DerivedState::Refused("denied".into());
+                }
+            }
+            Kind::Stop => {
+                if undelivered {
+                    state = DerivedState::Cancelled;
+                }
+            }
+            Kind::Outcome => {
+                let Some(o) = r.state else { continue };
+                match o {
+                    OutcomeState::Queued
+                    | OutcomeState::Delivered
+                    | OutcomeState::Seen
+                    | OutcomeState::Replied => {
+                        let next = match o {
+                            OutcomeState::Queued => DerivedState::Queued,
+                            OutcomeState::Delivered => DerivedState::Delivered,
+                            OutcomeState::Seen => DerivedState::Seen,
+                            _ => DerivedState::Replied,
+                        };
+                        if next.rank() > state.rank() {
+                            state = next;
+                        }
+                    }
+                    OutcomeState::Refused => {
+                        if undelivered {
+                            let why = r.reason.clone().unwrap_or_else(|| "unspecified".into());
+                            state = DerivedState::Refused(why);
+                        }
+                    }
+                    OutcomeState::Expired => {
+                        if undelivered {
+                            state = DerivedState::Expired;
+                        }
+                    }
+                    OutcomeState::Cancelled => {
+                        if undelivered {
+                            state = DerivedState::Cancelled;
+                        }
+                    }
+                    OutcomeState::Ended => state = DerivedState::Ended,
+                    OutcomeState::Unknown => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(state)
+}
+
+/// True when `row_seq`'s row is `seen` only on the strength of an outcome
+/// row flagged `unconfirmed` (no marker confirmed the delivery). A label for
+/// display, never an input to [`derive_state`].
+pub fn seen_is_unconfirmed(row_seq: u64, rows: &[Row]) -> bool {
+    if derive_state(row_seq, rows) != Some(DerivedState::Seen) {
+        return false;
+    }
+    let Some(target) = rows.iter().find(|r| r.seq == row_seq) else {
+        return false;
+    };
+    rows.iter()
+        .filter(|r| r.seq > row_seq && r.of.as_deref() == Some(target.id.as_str()))
+        .filter(|r| r.kind == Kind::Outcome && r.state == Some(OutcomeState::Seen))
+        .any(|r| r.reason.as_deref() == Some("unconfirmed"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn paths(tmp: &std::path::Path) -> KbPaths {
+        KbPaths::rooted_at(tmp, "daemon")
+    }
+
+    fn operator() -> Actor {
+        Actor {
+            kind: FromKind::Operator,
+            id: "operator".into(),
+            harness: String::new(),
+            strength: Strength::Operator,
+        }
+    }
+
+    fn session(id: &str) -> Actor {
+        Actor {
+            kind: FromKind::Session,
+            id: id.into(),
+            harness: "claude".into(),
+            strength: Strength::Claimed,
+        }
+    }
+
+    fn send(at: i64, body: &str) -> NewRow<'_> {
+        let mut n = NewRow::new(at, Kind::Send, session("s-1"));
+        n.body_raw = Some(body);
+        n
+    }
+
+    #[test]
+    fn caps_are_the_documented_values() {
+        assert_eq!(MAX_DEPTH, 3);
+        assert_eq!(MAX_CHILDREN_PER_ROOT, 3);
+        assert_eq!(RATE_PER_MIN_PER_SENDER, 6);
+        assert_eq!(DUPLICATE_WINDOW_SECS, 60);
+        assert_eq!(PENDING_EXPIRY_SECS, 300);
+        assert_eq!(QUEUE_TTL_SECS, 900);
+        assert_eq!(BODY_MAX_BYTES, 32 * 1024);
+        assert_eq!(RULE_MAX_TTL_SECS, 86_400);
+        assert_eq!(AGENT_TERMS_DIVISOR, 2);
+        assert_eq!(LEDGER_ROTATE_BYTES, 8 * 1024 * 1024);
+        assert_eq!(SCHEMA, "kb-dispatch/1");
+    }
+
+    #[test]
+    fn append_mints_dense_seq_and_ids_and_reads_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
+        assert!(l.read_rows().unwrap().is_empty());
+        let a = l.append(send(10, "hello")).unwrap();
+        let b = l.append(send(11, "again")).unwrap();
+        assert_eq!((a.seq, a.id.as_str()), (1, "d-1"));
+        assert_eq!((b.seq, b.id.as_str()), (2, "d-2"));
+        let rows = l.read_rows().unwrap();
+        assert_eq!(rows, vec![a, b]);
+        let body = rows[0].body.as_ref().unwrap();
+        assert_eq!(body.scrubbed, "hello");
+        assert_eq!(body.len, 5);
+        assert_eq!(body.sha256, sha_hex("hello"));
+    }
+
+    #[test]
+    fn a_planted_token_never_reaches_disk_or_the_returned_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open(&p).unwrap();
+        // Built at runtime from parts so the literal is not in the source.
+        let token = format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+        let aws = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+        let mut n = send(1, "");
+        let raw = format!("use {token} and {aws} now");
+        n.body_raw = Some(&raw);
+        let args = format!("curl -H 'x' --data token={token}");
+        n.answers = Some(NewAnswers {
+            tool: "Bash",
+            args_raw: &args,
+            question: Some(&token),
+        });
+        let row = l.append(n).unwrap();
+        let on_disk = std::fs::read_to_string(p.dispatch_ledger_file()).unwrap();
+        let returned = serde_json::to_string(&row).unwrap();
+        for hay in [&on_disk, &returned] {
+            assert!(!hay.contains(&token), "token leaked: {hay}");
+            assert!(!hay.contains(&aws), "aws key leaked: {hay}");
+            assert!(!hay.contains("A1b2C3d4E5f6"), "token body leaked");
+        }
+        let body = row.body.unwrap();
+        assert!(body.scrubbed.contains("[redacted:"));
+        // The hash and length are over the scrubbed text.
+        assert_eq!(body.sha256, sha_hex(&body.scrubbed));
+        assert_eq!(body.len, body.scrubbed.len());
+        let a = row.answers.unwrap();
+        assert_eq!(a.args_sha, sha_hex(&a.args_scrubbed));
+        assert!(!a.args_scrubbed.contains(&token));
+    }
+
+    #[test]
+    fn a_multi_line_pem_private_key_is_scrubbed_before_it_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open(&p).unwrap();
+        let begin = format!("-----BEGIN {} KEY-----", "RSA PRIVATE");
+        let end = format!("-----END {} KEY-----", "RSA PRIVATE");
+        let raw = format!("here:\n{begin}\nQUJDREVGRw0KSElKS0xNTg==\nTU5PUFFSU1RV\n{end}\nbye");
+        let row = l.append(send(1, &raw)).unwrap();
+        let on_disk = std::fs::read_to_string(p.dispatch_ledger_file()).unwrap();
+        assert!(!on_disk.contains("QUJDREVGRw0K"), "key body on disk");
+        assert!(!on_disk.contains("TU5PUFFSU1RV"), "key body on disk");
+        assert!(row
+            .body
+            .unwrap()
+            .scrubbed
+            .contains("[redacted:private-key]"));
+    }
+
+    #[test]
+    fn oversize_and_slash_prefixed_bodies_are_refused_and_mint_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open(&p).unwrap();
+        let big = "x".repeat(BODY_MAX_BYTES + 1);
+        match l.append(send(1, &big)) {
+            Err(Error::BadRequest(m)) => assert_eq!(m, "body-too-large"),
+            other => panic!("expected body-too-large, got {other:?}"),
+        }
+        let exact = "y".repeat(BODY_MAX_BYTES);
+        assert!(l.append(send(1, &exact)).is_ok());
+        for bad in ["/clear", "@file"] {
+            for kind in [Kind::Send, Kind::Resume, Kind::Ask, Kind::Reply] {
+                let mut n = NewRow::new(1, kind, session("s-1"));
+                n.body_raw = Some(bad);
+                match l.append(n) {
+                    Err(Error::BadRequest(m)) => assert_eq!(m, "body-slash-prefix"),
+                    other => panic!("expected body-slash-prefix, got {other:?}"),
+                }
+            }
+        }
+        // A `start` body may begin with a slash (it is a task, not a paste).
+        let mut n = NewRow::new(1, Kind::Start, session("s-1"));
+        n.body_raw = Some("/tmp/x is the target");
+        assert!(l.append(n).is_ok());
+        // Refusals minted nothing: the only seqs are the two successes.
+        let seqs: Vec<u64> = l.read_rows().unwrap().iter().map(|r| r.seq).collect();
+        assert_eq!(seqs, vec![1, 2]);
+        // A basename with a slash is refused.
+        let mut n = NewRow::new(1, Kind::Start, session("s-1"));
+        n.to = Some(Target {
+            cwd_basename: "a/b".into(),
+            ..Target::default()
+        });
+        assert!(matches!(l.append(n), Err(Error::BadRequest(_))));
+    }
+
+    #[test]
+    fn a_failed_write_returns_err_and_mints_nothing_visible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open(&p).unwrap();
+        l.append(send(1, "one")).unwrap();
+        // A directory where the ledger file must be makes the open fail.
+        std::fs::remove_file(p.dispatch_ledger_file()).unwrap();
+        std::fs::create_dir(p.dispatch_ledger_file()).unwrap();
+        assert!(l.append(send(2, "two")).is_err());
+        std::fs::remove_dir(p.dispatch_ledger_file()).unwrap();
+        // The failed attempt did not consume seq 2.
+        let r = l.append(send(3, "three")).unwrap();
+        assert_eq!(r.seq, 2);
+    }
+
+    #[test]
+    fn a_torn_tail_is_skipped_and_its_seq_is_never_reused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open(&p).unwrap();
+        l.append(send(1, "one")).unwrap();
+        drop(l);
+        // A crash mid-append: a fragment of row 2, no newline.
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(p.dispatch_ledger_file())
+            .unwrap();
+        f.write_all(br#"{"seq":2,"id":"d-2","at":5,"ki"#).unwrap();
+        drop(f);
+        let l = DispatchLedger::open(&p).unwrap();
+        assert_eq!(l.read_rows().unwrap().len(), 1);
+        let r = l.append(send(6, "three")).unwrap();
+        assert_eq!(r.seq, 3, "the fragment's seq 2 must not be minted again");
+        let rows = l.read_rows().unwrap();
+        assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![1, 3]);
+        // The new row did not fuse with the fragment: the file reopens clean.
+        let l2 = DispatchLedger::open(&p).unwrap();
+        assert_eq!(l2.append(send(7, "four")).unwrap().seq, 4);
+    }
+
+    #[test]
+    fn concurrent_appends_keep_seq_dense_and_file_order_equals_seq_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = Arc::new(DispatchLedger::open(&p).unwrap());
+        let mut hs = Vec::new();
+        for t in 0..8 {
+            let l = Arc::clone(&l);
+            hs.push(std::thread::spawn(move || {
+                for i in 0..50 {
+                    let body = format!("t{t}-{i}");
+                    l.append(send(1, &body)).unwrap();
+                }
+            }));
+        }
+        for h in hs {
+            h.join().unwrap();
+        }
+        let text = std::fs::read_to_string(p.dispatch_ledger_file()).unwrap();
+        assert!(text.ends_with('\n'));
+        let mut seqs = Vec::new();
+        for line in text.lines() {
+            let row: Row = serde_json::from_str(line).expect("no torn line");
+            assert_eq!(row.id, format!("d-{}", row.seq));
+            seqs.push(row.seq);
+        }
+        assert_eq!(seqs, (1..=400).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn rotation_continues_seq_and_archives_stay_readable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open_with(&p, 400).unwrap();
+        for i in 0..12 {
+            l.append(send(i, &format!("message number {i}"))).unwrap();
+        }
+        assert!(p.dispatch_archive_file(1).is_file(), "no archive written");
+        assert!(p.dispatch_archive_file(2).is_file(), "no second archive");
+        let current = l.read_rows().unwrap();
+        let all = l.read_all_generations().unwrap();
+        assert_eq!(all.len(), 12);
+        assert_eq!(
+            all.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            (1..=12).collect::<Vec<u64>>()
+        );
+        assert!(
+            current.len() < 12,
+            "readers read the current generation only"
+        );
+        assert_eq!(current.last().unwrap().seq, 12);
+        // Reopen: head and generation are recovered; seq continues.
+        drop(l);
+        let l = DispatchLedger::open_with(&p, 400).unwrap();
+        let next = l.append(send(99, "after reopen")).unwrap();
+        assert_eq!(next.seq, 13);
+        // A rotation that leaves the current file empty recovers the head
+        // from the newest archive.
+        let tmp2 = tempfile::tempdir().unwrap();
+        let p2 = paths(tmp2.path());
+        std::fs::create_dir_all(p2.dispatch_dir()).unwrap();
+        let row = Row {
+            seq: 41,
+            id: "d-41".into(),
+            at: 0,
+            kind: Kind::Send,
+            from: session("s"),
+            to: None,
+            parent: None,
+            depth: 0,
+            root: None,
+            body: None,
+            answers: None,
+            rule_id: None,
+            of: None,
+            state: None,
+            reason: None,
+            consent: Consent::Free,
+        };
+        std::fs::write(
+            p2.dispatch_archive_file(3),
+            format!("{}\n", serde_json::to_string(&row).unwrap()),
+        )
+        .unwrap();
+        let l2 = DispatchLedger::open(&p2).unwrap();
+        assert_eq!(l2.append(send(1, "x")).unwrap().seq, 42);
+        assert!(p2.dispatch_ledger_file().is_file());
+    }
+
+    #[test]
+    fn rows_serialize_with_the_documented_wire_shape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
+        let mut n = send(5, "hi");
+        n.to = Some(Target {
+            session_id: Some("sess".into()),
+            term_id: None,
+            harness: "omp".into(),
+            cwd_basename: "proj".into(),
+        });
+        n.consent = Consent::Operator;
+        let row = l.append(n).unwrap();
+        let v: serde_json::Value = serde_json::to_value(&row).unwrap();
+        assert_eq!(v["kind"], "send");
+        assert_eq!(v["from"]["kind"], "session");
+        assert_eq!(v["from"]["strength"], "claimed");
+        assert_eq!(v["consent"], "operator");
+        assert_eq!(v["to"]["cwd_basename"], "proj");
+        assert!(v.get("term_id").is_none() && v["to"].get("term_id").is_none());
+        assert_eq!(v["body"]["len"], 2);
+        // Forward compat: an unknown kind and unknown fields still parse.
+        let line = r#"{"seq":9,"id":"d-9","at":1,"kind":"teleport","extra":1,"from":{"kind":"unknown","strength":"claimed"}}"#;
+        let r: Row = serde_json::from_str(line).unwrap();
+        assert_eq!(r.kind, Kind::Unknown);
+    }
+
+    // -- derivation ---------------------------------------------------------
+
+    #[derive(Deserialize)]
+    struct GoldenCase {
+        name: String,
+        row_seq: u64,
+        rows: Vec<Row>,
+        expect: Option<String>,
+    }
+
+    #[test]
+    fn derive_state_goldens() {
+        let cases: Vec<GoldenCase> =
+            serde_json::from_str(include_str!("dispatch.golden.json")).unwrap();
+        assert!(cases.len() >= 14, "the golden file lost cases");
+        for c in &cases {
+            let got = derive_state(c.row_seq, &c.rows).map(|s| s.as_wire());
+            assert_eq!(got, c.expect, "golden case `{}`", c.name);
+            // Order of the slice never matters.
+            let mut rev = c.rows.clone();
+            rev.reverse();
+            let got_rev = derive_state(c.row_seq, &rev).map(|s| s.as_wire());
+            assert_eq!(got_rev, c.expect, "golden case `{}` (reversed)", c.name);
+        }
+        // Every output state is covered at least once.
+        let wants = [
+            "pending-operator",
+            "queued",
+            "delivered",
+            "seen",
+            "replied",
+            "refused:denied",
+            "expired",
+            "cancelled",
+            "ended",
+        ];
+        for w in wants {
+            assert!(
+                cases.iter().any(|c| c.expect.as_deref() == Some(w)),
+                "no golden case expects `{w}`"
+            );
+        }
+        assert!(cases.iter().any(|c| c
+            .expect
+            .as_deref()
+            .is_some_and(|e| e.starts_with("refused:") && e != "refused:denied")));
+    }
+
+    #[test]
+    fn derive_state_is_derived_from_the_ledger_it_reads_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
+        let mut act = send(1, "do it");
+        act.consent = Consent::Operator;
+        let act = l.append(act).unwrap();
+        let rows = l.read_rows().unwrap();
+        assert_eq!(
+            derive_state(act.seq, &rows),
+            Some(DerivedState::PendingOperator)
+        );
+        let mut ap = NewRow::new(2, Kind::Approve, operator());
+        ap.of = Some(act.id.clone());
+        l.append(ap).unwrap();
+        let mut out = NewRow::new(3, Kind::Outcome, operator());
+        out.of = Some(act.id.clone());
+        out.state = Some(OutcomeState::Delivered);
+        l.append(out).unwrap();
+        let rows = l.read_rows().unwrap();
+        assert_eq!(derive_state(act.seq, &rows), Some(DerivedState::Delivered));
+        assert_eq!(derive_state(999, &rows), None);
+    }
+
+    #[test]
+    fn seen_unconfirmed_is_a_label_not_a_state() {
+        let mk = |seq: u64,
+                  kind: Kind,
+                  of: Option<&str>,
+                  st: Option<OutcomeState>,
+                  why: Option<&str>| Row {
+            seq,
+            id: format!("d-{seq}"),
+            at: 0,
+            kind,
+            from: session("s"),
+            to: None,
+            parent: None,
+            depth: 0,
+            root: None,
+            body: None,
+            answers: None,
+            rule_id: None,
+            of: of.map(str::to_string),
+            state: st,
+            reason: why.map(str::to_string),
+            consent: Consent::Free,
+        };
+        let rows = vec![
+            mk(1, Kind::Send, None, None, None),
+            mk(
+                2,
+                Kind::Outcome,
+                Some("d-1"),
+                Some(OutcomeState::Seen),
+                Some("unconfirmed"),
+            ),
+        ];
+        assert_eq!(derive_state(1, &rows), Some(DerivedState::Seen));
+        assert!(seen_is_unconfirmed(1, &rows));
+        let confirmed = vec![
+            mk(1, Kind::Send, None, None, None),
+            mk(
+                2,
+                Kind::Outcome,
+                Some("d-1"),
+                Some(OutcomeState::Seen),
+                None,
+            ),
+        ];
+        assert!(!seen_is_unconfirmed(1, &confirmed));
+    }
+
+    // -- never scored -------------------------------------------------------
+
+    // invariant:6 dispatch-never-scored
+    // Dispatch rows are SURFACED, NEVER SCORED. Same shape as the session-evidence
+    // guard in `sessions::checks`, kept here so this module owns its own pin.
+    #[test]
+    fn no_ranking_module_reads_dispatch() {
+        const RANKERS: &[(&str, &str)] = &[
+            ("memory.rs", include_str!("memory.rs")),
+            ("fusion.rs", include_str!("fusion.rs")),
+            ("resurface.rs", include_str!("resurface.rs")),
+            ("triage.rs", include_str!("triage.rs")),
+            ("query.rs", include_str!("query.rs")),
+            ("sessions/projects.rs", include_str!("sessions/projects.rs")),
+        ];
+        for (name, src) in RANKERS {
+            for needle in [
+                "dispatch::",
+                "kb-dispatch",
+                "DispatchLedger",
+                "derive_state",
+                "kb_core::dispatch",
+            ] {
+                assert!(
+                    !src.contains(needle),
+                    "{name} names `{needle}` -- dispatch rows are SURFACED, NEVER SCORED (invariant #6 DISPATCH \
+                     amendment): they may be rendered beside a row, never folded into a rank, a sort key or a filter"
+                );
+            }
+        }
+    }
+}
