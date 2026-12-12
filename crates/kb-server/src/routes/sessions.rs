@@ -11359,7 +11359,7 @@ mod lsc2_tests {
     #[test]
     fn redact_for_non_loopback_drops_a_hook_title_carrying_a_token() {
         let mut r = row(LiveState::Working, 10, "a");
-        r.title = Some("deploy with ghp_abcdefghijklmnopqrstuvwxyz0123456789".into());
+        r.title = Some(format!("deploy with ghp_{}", "A1b2".repeat(6)));
         redact_for_non_loopback(&mut r);
         assert_eq!(r.title, None);
         let mut ok = row(LiveState::Working, 10, "b");
