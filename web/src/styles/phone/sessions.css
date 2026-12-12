@@ -844,4 +844,8 @@
   :root:root .kb-nowf__row {
     padding: var(--pad-2);
   }
+  :root:root .kb-nowf__seg-btn {
+    min-height: var(--touch-min);
+    min-width: var(--touch-min);
+  }
 }
