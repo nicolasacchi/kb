@@ -29222,3 +29222,91 @@ async fn segmented_claude_session_reads_as_one_conversation_through_view_card_an
         assert_eq!(o, w, "{sid}: continuous ordinals like the whole session");
     }
 }
+
+// TURNSLIM x CAPSEG: a segmented Claude chain read through a MEMBER id takes
+// the lean shape too: the chain's whole `turns_total`, the `segment` block,
+// and none of the keys the lean shape drops.
+#[tokio::test]
+async fn lean_view_of_a_segmented_chain_member_keeps_the_chain_totals_and_drops_the_heavy_keys() {
+    let header = |pid: &str, of: &str, idx: u32| {
+        format!(
+            r#"{{"sessionId":"{pid}","type":"adapter-meta","harness":"claude","segmentOf":"{of}","segmentIdx":{idx},"rawSessionId":"{of}"}}"#
+        )
+    };
+    let p1 = capseg_turns("cap-chain", 0, 3);
+    let p2 = format!(
+        "{}\n{}",
+        header("cap-chain-p02", "cap-chain", 2),
+        capseg_turns("cap-chain", 3, 3)
+    );
+    let p3 = format!(
+        "{}\n{}",
+        header("cap-chain-p03", "cap-chain", 3),
+        capseg_turns("cap-chain", 6, 3)
+    );
+    let global = vec![
+        (
+            "session-20260601T100000Z-cap-chain.html",
+            session_transcript_html("cap-chain", "20260601T100000Z", &p1),
+        ),
+        (
+            "session-20260601T110000Z-cap-chain-p02.html",
+            session_transcript_html("cap-chain-p02", "20260601T110000Z", &p2),
+        ),
+        (
+            "session-20260601T120000Z-cap-chain-p03.html",
+            session_transcript_html("cap-chain-p03", "20260601T120000Z", &p3),
+        ),
+    ];
+    let (_tmp, addr) = boot_memory_corpora(&global, &[]).await;
+    let client = reqwest::Client::new();
+    let get = |path: String| {
+        let client = client.clone();
+        async move {
+            let resp = client.get(url(addr, &path)).send().await.unwrap();
+            let status = resp.status();
+            let json = resp.json::<serde_json::Value>().await.unwrap_or_default();
+            (status, json)
+        }
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let (_, all) = get("/api/sessions?limit=50".into()).await;
+        if all["sessions"].as_array().is_some_and(|a| a.len() == 3) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the sessions: {all}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    fn has_key(v: &serde_json::Value, key: &str) -> bool {
+        match v {
+            serde_json::Value::Object(m) => {
+                m.contains_key(key) || m.values().any(|x| has_key(x, key))
+            }
+            serde_json::Value::Array(a) => a.iter().any(|x| has_key(x, key)),
+            _ => false,
+        }
+    }
+    let (status, full) = get("/api/sessions/cap-chain-p02/view?turns=all".into()).await;
+    assert!(status.is_success(), "{full}");
+    let n = full["turns_total"].as_u64().unwrap();
+    assert!(n >= 9, "nine prompts make at least nine turns: {full}");
+    assert!(
+        full.get("side_lanes").is_some(),
+        "the default shape carries side_lanes: {full}"
+    );
+
+    let (status, lean) =
+        get("/api/sessions/cap-chain-p02/view?fields=turns,lean&turns=all".into()).await;
+    assert!(status.is_success(), "{lean}");
+    assert_eq!(lean["turns_total"], n, "the chain's total, not one slice");
+    assert_eq!(lean["turns_returned"], n);
+    assert_eq!(lean["turns"].as_array().unwrap().len() as u64, n);
+    assert_eq!(lean["segment"]["count"], 3, "{lean}");
+    for key in ["raw_lines", "side_lanes", "rewound_turns", "input_view"] {
+        assert!(!has_key(&lean, key), "lean carries no `{key}`: {lean}");
+    }
+}
