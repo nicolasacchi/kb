@@ -1792,7 +1792,7 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   for a loopback-only gate to protect; a tokenless non-loopback request gets
   the ordinary 401.
 - **`session.state` fires ONLY on a CHANGE of the derived view `(state,
-  blocked)`, per invariant #24.** `routes::sessions::beat` builds the frame
+  blocked)` or of the pending request's fingerprint (GLANCE1), per invariant #24.** `routes::sessions::beat` builds the frame
   with `session_state_payload`, which compares `RecordOutcome::previous_state`
   and `previous_blocked` (what `derive_state` and the row would have reported
   immediately before this beat, against the SAME `now_unix`) to the
@@ -1809,7 +1809,7 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   (`block_effect`). Registered in `routes/schema.rs`'s `V0_0_1_TYPES` +
   `per_type` (`SESSION_STATE_KEYS`, tied to the builder by a test); payload
   is `{session_id, harness, state, holder, project, since_unix, blocked,
-  blocked_tool?}` — `blocked_tool` is a validated tool-name token, and the
+  blocked_tool?, request_kind?}` — `blocked_tool` is a validated tool-name token, and the
   payload is deliberately NOT `title`/`last_line`/`detail_reason` (free text
   leaks in only through the request/response bodies above, never the SSE
   broadcast).

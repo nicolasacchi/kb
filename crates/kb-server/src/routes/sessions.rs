@@ -586,6 +586,17 @@ pub(crate) fn live_name_rungs(
     out
 }
 
+/// GLANCE1 — a Tier-0 (capture) row's ladder: it has no native title, so its
+/// own kb title, then its first user prompt (both `derived`), else the fallback.
+fn tier0_name_rungs(
+    kb_title: Option<&str>,
+    first_user_prompt: Option<&str>,
+    project: Option<&str>,
+    session_id: &str,
+) -> Vec<(NameSource, String)> {
+    live_name_rungs(None, kb_title, first_user_prompt, project, session_id)
+}
+
 /// GLANCE1 — the ladder's last rung.
 fn fallback_name(project: Option<&str>, session_id: &str) -> String {
     let short: String = session_id.chars().take(8).collect();
@@ -9401,6 +9412,9 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     let background = sanitize_background(&body.event, body.detail.as_ref());
     let request = sanitize_request(&body.event, body.detail.as_ref());
     let first_prompt = sanitize_first_prompt(body.first_prompt.as_deref());
+    // The row's title is the same native-name hint as a status beat's: one
+    // line, capped, scrubbed, dropped whole on a surviving token.
+    let native_beat_title = sanitize_first_prompt(body.title.as_deref());
     let terminal_enabled = state.config.read().await.terminal.enabled();
     // A non-string `term` claim (a `Value`) extracts to `None` here, so it
     // is dropped like any other unverified claim — never a 400.
@@ -9432,7 +9446,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         pid: body.pid,
         cwd: body.cwd,
         model: body.model,
-        title: body.title,
+        title: native_beat_title,
         last_line,
         blocked,
         detail_reason,
@@ -9754,6 +9768,16 @@ fn redact_for_non_loopback(row: &mut LiveStatusRow) {
     // GLANCE1 — the pending request is re-validated, re-capped and RE-SCRUBBED
     // (every string); a surviving token pattern drops the whole request.
     row.request = row.request.take().and_then(|r| r.sanitized());
+    // GLANCE1 — the raw `title` rides the same floor as `name`: a hook row's
+    // native title is re-scrubbed and dropped whole when a token survives.
+    if row.source == StateSource::Hook {
+        row.title = row.title.take().and_then(|t| {
+            kb_core::sessions::live::scrub_line_opt(
+                &t,
+                kb_core::sessions::live::LIVE_NAME_MAX_CHARS,
+            )
+        });
+    }
     // GLANCE1 — the name falls to the next ladder rung when its re-scrub
     // finds a token; the fallback rung always survives.
     let candidates = if row.name_rungs.is_empty() {
@@ -9786,6 +9810,26 @@ fn redact_for_non_loopback(row: &mut LiveStatusRow) {
 /// One `sessions_get_many` hit reduced to the name-ladder inputs:
 /// `(session_id, kb title, first user prompt)`.
 type NameLookup = (String, Option<String>, Option<String>);
+
+/// GLANCE1 — fold the per-kb lookups (submission order) into one map. Merged
+/// PER FIELD: the first kb with a title supplies it and the first kb with a
+/// first prompt supplies that, so a kb that knows the session but has neither
+/// never hides a usable rung held by a later kb.
+fn merge_name_lookups(
+    per_kb: Vec<Vec<NameLookup>>,
+) -> HashMap<String, (Option<String>, Option<String>)> {
+    let mut known: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    for (sid, title, prompt) in per_kb.into_iter().flatten() {
+        let e = known.entry(sid).or_insert((None, None));
+        if e.0.is_none() {
+            e.0 = title;
+        }
+        if e.1.is_none() {
+            e.1 = prompt;
+        }
+    }
+    known
+}
 
 /// GLANCE1 — pure half of the hook-row name pass: native title (the row's
 /// carried beat title), then the kb title, then the beat `first_prompt` (else
@@ -10100,8 +10144,7 @@ pub async fn live_status(
                     // GLANCE1 — a capture row names itself from its own kb
                     // title and first prompt (both `derived`), else the
                     // fallback; it has no native title.
-                    let name_rungs = live_name_rungs(
-                        None,
+                    let name_rungs = tier0_name_rungs(
                         row.title.as_deref(),
                         row.first_user_prompt.as_deref(),
                         capture_project.as_deref(),
@@ -10221,12 +10264,8 @@ pub async fn live_status(
                     }
                 }));
             }
-            let mut known: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
-            for per_kb in super::buffered_join(futs, state.fanout_cap).await {
-                for (sid, title, prompt) in per_kb {
-                    known.entry(sid).or_insert((title, prompt));
-                }
-            }
+            let known =
+                merge_name_lookups(super::buffered_join(futs, state.fanout_cap).await);
             apply_hook_names(&mut rows, &known, &beat_first_prompts);
         }
     }
@@ -10944,8 +10983,27 @@ mod lsc2_tests {
         let reg = crate::live_registry::LiveRegistry::new();
         drive(&reg, "start", None, 1_000);
         let b = drive(&reg, "blocked", Some("Bash"), 1_001).unwrap();
-        let text = b.to_string();
+        let rq = drive_with(
+            &reg,
+            "blocked",
+            Some("AskUserQuestion"),
+            1_002,
+            Some(serde_json::json!({
+                "kind": "question", "tool": "AskUserQuestion",
+                "summary": "request-summary-marker",
+                "question": "request-question-marker?",
+                "options": ["request-option-marker"],
+            })),
+        )
+        .unwrap();
+        assert_eq!(rq["request_kind"], serde_json::json!("question"));
+        let text = format!("{b}{rq}");
         for banned in [
+            "request-summary-marker",
+            "request-question-marker",
+            "request-option-marker",
+            "\"options\"",
+            "\"question\":",
             "detail_reason",
             "title",
             "last_line",
@@ -11266,6 +11324,49 @@ mod lsc2_tests {
         assert_eq!(r[0], (NameSource::Derived, "ok".to_string()));
         // `operator` is reserved: no input produces it
         assert!(r.iter().all(|(s, _)| *s != NameSource::Operator));
+    }
+
+    #[test]
+    fn merge_name_lookups_merges_per_field_first_kb_wins() {
+        let merged = merge_name_lookups(vec![
+            vec![
+                ("s1".into(), None, None),
+                ("s2".into(), Some("t-a".into()), None),
+            ],
+            vec![
+                ("s1".into(), Some("t-b".into()), Some("p-b".into())),
+                ("s2".into(), Some("t-b".into()), Some("p-b".into())),
+            ],
+            vec![("s1".into(), Some("t-c".into()), Some("p-c".into()))],
+        ]);
+        assert_eq!(merged["s1"], (Some("t-b".into()), Some("p-b".into())));
+        assert_eq!(merged["s2"], (Some("t-a".into()), Some("p-b".into())));
+    }
+
+    #[test]
+    fn tier0_name_rungs_use_kb_title_then_first_prompt_then_fallback() {
+        let r = tier0_name_rungs(Some("kb t"), Some("first p"), Some("proj"), "abcdef0123");
+        assert_eq!(r[0], (NameSource::Derived, "kb t".to_string()));
+        assert_eq!(r[1], (NameSource::Derived, "first p".to_string()));
+        let r = tier0_name_rungs(None, Some("first p"), Some("proj"), "abcdef0123");
+        assert_eq!(r[0], (NameSource::Derived, "first p".to_string()));
+        let r = tier0_name_rungs(None, None, Some("proj"), "abcdef0123");
+        assert_eq!(
+            r,
+            vec![(NameSource::Fallback, "proj · abcdef01".to_string())]
+        );
+    }
+
+    #[test]
+    fn redact_for_non_loopback_drops_a_hook_title_carrying_a_token() {
+        let mut r = row(LiveState::Working, 10, "a");
+        r.title = Some("deploy with ghp_abcdefghijklmnopqrstuvwxyz0123456789".into());
+        redact_for_non_loopback(&mut r);
+        assert_eq!(r.title, None);
+        let mut ok = row(LiveState::Working, 10, "b");
+        ok.title = Some("fix login".into());
+        redact_for_non_loopback(&mut ok);
+        assert_eq!(ok.title.as_deref(), Some("fix login"));
     }
 
     #[test]

@@ -207,7 +207,7 @@ pub struct StatusOutcome {
 /// immediately BEFORE this beat (`None` for a session's first-ever beat).
 /// The route handler diffs `previous_state` against `state` to decide
 /// whether to fire the `session.state` SSE event — never per-beat, only on
-/// a genuine transition (design §6 "Events").
+/// a genuine transition or a changed pending-request fingerprint (design §6 "Events").
 pub struct RecordOutcome {
     pub row: LiveRow,
     pub state: LiveState,

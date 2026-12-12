@@ -1520,6 +1520,7 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             at 4096 sessions. Fires
                                             `session.state` SSE only when the
                                             derived view `(state, blocked)`
+                                            or the pending-request fingerprint
                                             actually CHANGES (never per beat,
                                             #24); the payload is
                                             `{session_id, harness, state,
@@ -1550,6 +1551,17 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             an older beat never replaces a
                                             newer one. No event is emitted for
                                             it and the SSE payload never
+                                            carries it.
+                                            AH7 — on `turn_end` ONLY,
+                                            `detail.background` `{agent, shell,
+                                            other}` (unsigned integers <= 99,
+                                            counted by closed bucket; never a task
+                                            id or description) is kept in memory for
+                                            display; anything malformed is dropped
+                                            silently, never a 400. Every other beat
+                                            clears it, it never changes the derived
+                                            state, and it is not in the
+                                            `session.state` payload.
                                             GLANCE1 — on `blocked` ONLY,
                                             `detail.request` `{kind:
                                             permission|question|plan, tool?,
@@ -1575,17 +1587,7 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             changes (a fingerprint) and then
                                             carries `request_kind?` (the enum
                                             word) and no text.
-                                            AH7 — on `turn_end` ONLY,
-                                            `detail.background` `{agent, shell,
-                                            other}` (unsigned integers <= 99,
-                                            counted by closed bucket; never a task
-                                            id or description) is kept in memory for
-                                            display; anything malformed is dropped
-                                            silently, never a 400. Every other beat
-                                            clears it, it never changes the derived
-                                            state, and it is not in the
-                                            `session.state` payload.
-                                            carries it. Response
+                                            Response
                                             `{ok, session_id, state, holder,
                                             confidence}`. `auth_bearer` — see
                                             invariant #11's LSC amendment for

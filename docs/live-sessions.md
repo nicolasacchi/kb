@@ -438,7 +438,7 @@ gate and `KB_BEAT_HEARTBEAT=0` (it is a lifecycle beat), once per block.
 - Eight hours of silence ends the claim: the row becomes `presumed_ended`
   and leaves the lane.
 - A second prompt while a missed unblock still holds the flag is not
-  re-announced (`session.state` fires on a change of `(state, blocked)`).
+  re-announced (`session.state` fires on a change of `(state, blocked)` or of the pending request).
 
 ## Notification, without writing daemon code
 
@@ -446,7 +446,7 @@ kb has one sanctioned outbound path — the `[webhooks]` event→URL bridge
 (see [`configuration.md` → `[webhooks]`](configuration.md#webhooks)) —
 and one machine-readable event stream (`kb events --follow`). The
 `session.state` SSE kind (fires **only on a change of the derived
-view `(state, blocked)`**, never per beat) is what either path subscribes to. No new outbound code
+view `(state, blocked)` or of the pending request's fingerprint**, never per beat) is what either path subscribes to. No new outbound code
 was written for this: both routes below are configuration, or a small
 example script, never a daemon change — kb's own recorded posture is
 "no push mechanics in the daemon" (see README → Non-goals), and building
@@ -454,11 +454,15 @@ an ntfy client into kb would cross it.
 
 The payload on `session.state` is deliberately small:
 `{session_id, harness, state, holder, project, since_unix, blocked,
-blocked_tool?}` — `blocked_tool` is a validated tool-name token and appears
-only while blocked. There is **no** `title`/`last_line`/`detail_reason`
+blocked_tool?, request_kind?}` — `blocked_tool` is a validated tool-name token and appears
+only while blocked; `request_kind` is the closed word `permission|question|plan`
+and never any request text. There is **no** `title`/`last_line`/`detail_reason`
 (those only ever ride the request/response bodies, never the broadcast). It
 fires on a change of `(state, blocked)`, so becoming blocked or unblocked
-is its own event even though the state stays `working`. Because it fires
+is its own event even though the state stays `working`. It also fires when
+only the pending request changes on an already-blocked row, so a second
+`blocked` frame can follow the first: a webhook or ntfy consumer should
+de-duplicate on `blocked` (or on `session_id` plus `request_kind`). Because it fires
 only when a beat arrives, its `state` is only ever `working`, `waiting` or
 `finished` (see the note under Path B).
 
