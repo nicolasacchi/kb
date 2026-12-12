@@ -861,7 +861,7 @@ test("plan review carries the plan title as the question and never the plan text
   await resetLog();
   const h = makePi();
   await h.get("plan_review_requested")(
-    { type: "plan_review_requested", reviewId: "r1", title: "Refactor the loader", plan: "PLAN-BODY-MARKER", path: "/x/plan.md" },
+    { type: "plan_review_requested", reviewId: "r1", title: "Refactor the loader", planContent: "PLAN-BODY-MARKER", planFilePath: "/x/plan.md" },
     mainCtx,
   );
   const l = blockedOf(await calls());
@@ -1014,7 +1014,12 @@ test("plan review raises one blocked beat and one unblocked, and never reads its
   l = await calls();
   expect(blockedOf(l).length).toBe(1);
   expect(unblockedOf(l).length).toBe(1);
-  expect(readFileSync(CALLS, "utf8")).not.toContain("PLAN-");
+  // GLANCE2: the plan TITLE rides as the request question; the body, path,
+  // options and choice still never travel.
+  expect(p.kb_request).toEqual({ kind: "plan", tool: "plan_review", question: "PLAN-TITLE-MARKER" });
+  const raw = readFileSync(CALLS, "utf8");
+  expect(raw).not.toContain("PLAN-BODY");
+  expect(raw).not.toContain("/synthetic/");
   expect(readFileSync(CAPTURE_CALLS, "utf8")).not.toContain("PLAN-");
 });
 
