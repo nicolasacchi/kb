@@ -476,7 +476,7 @@ async fn reset_all_leaves_a_populated_dispatch_ledger_byte_identical() {
     )
     .unwrap();
     let cache = tmp.path().join("cache");
-    let ledger = seed_dispatch_ledger(&state);
+    drop(seed_dispatch_ledger(&state));
     let dir = state.join("default/dispatch");
     let cur = fs::read(dir.join("ledger.jsonl")).unwrap();
     let arch = fs::read(dir.join("ledger.1.jsonl")).unwrap();
@@ -496,7 +496,9 @@ async fn reset_all_leaves_a_populated_dispatch_ledger_byte_identical() {
     assert_eq!(fs::read(dir.join("ledger.jsonl")).unwrap(), cur);
     assert_eq!(fs::read(dir.join("ledger.1.jsonl")).unwrap(), arch);
     // And the ledger still works: the next row continues at head+1.
-    assert_eq!(append_one(&ledger, "after reset"), 7);
+    let paths = kb_core::paths::KbPaths::rooted_at(state.parent().unwrap(), "default");
+    let reopened = kb_core::dispatch::DispatchLedger::open_with(&paths, 300).unwrap();
+    assert_eq!(append_one(&reopened, "after reset"), 7);
 }
 
 /// DISPFIX — the dispatch ledger rides `kb backup` and comes back through

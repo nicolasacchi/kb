@@ -1240,6 +1240,21 @@ mod tests {
     }
 
     #[test]
+    fn reopening_straight_after_an_injected_failure_skips_the_burned_seq() {
+        for at in [FailAt::Sync, FailAt::Write] {
+            let tmp = tempfile::tempdir().unwrap();
+            let p = paths(tmp.path());
+            let l = DispatchLedger::open(&p).unwrap();
+            l.append(send(1, "one")).unwrap();
+            *l.inject.lock().unwrap() = Some(at);
+            assert!(l.append(send(2, "two")).is_err());
+            drop(l);
+            let l2 = DispatchLedger::open(&p).unwrap();
+            assert_eq!(l2.append(send(3, "three")).unwrap().seq, 3);
+        }
+    }
+
+    #[test]
     fn a_write_failure_after_a_partial_write_burns_the_seq() {
         let tmp = tempfile::tempdir().unwrap();
         let p = paths(tmp.path());
@@ -1309,11 +1324,11 @@ mod tests {
     ];
 
     /// A `start` row whose `field` carries `v`.
-    fn with_field(field: &str, v: &str) -> NewRow<'static> {
+    fn with_field(which: &str, v: &str) -> NewRow<'static> {
         let mut n = NewRow::new(1, Kind::Start, session("s-1"));
         let s = Some(v.to_string());
         let mut t = Target::default();
-        match field {
+        match which {
             "reason" => n.reason = s,
             "from.id" => n.from.id = v.to_string(),
             "from.harness" => n.from.harness = v.to_string(),
@@ -1327,7 +1342,7 @@ mod tests {
             "of" => n.of = s,
             other => panic!("unknown field {other}"),
         }
-        if field.starts_with("to.") {
+        if which.starts_with("to.") {
             n.to = Some(t);
         }
         n
