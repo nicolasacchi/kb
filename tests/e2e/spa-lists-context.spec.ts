@@ -8,6 +8,18 @@ import { PORT } from "./helpers";
 
 const BASE = `http://127.0.0.1:${PORT}`;
 
+// MAINRED: both tests delete their list only at the END, so a failed attempt left it behind and every
+// later page that counts lists (the phone2 lists probe caps the page height) saw one extra row. Remove
+// whatever this file created, pass or fail; an already-deleted list is a quiet 404.
+test.afterEach(async ({ request }) => {
+  const r = await request.get(`${BASE}/api/lists`);
+  if (!r.ok()) return;
+  const body = (await r.json()) as { lists?: { id: string; kb: string; title: string }[] };
+  for (const l of (body.lists ?? []).filter((x) => x.title.startsWith("RT ctx "))) {
+    await request.delete(`${BASE}/api/kb/${l.kb}/lists/${l.id}`).catch(() => undefined);
+  }
+});
+
 test("ContextBar add-to-list toggles membership; bookmarks button is gone", async ({
   page,
   request,
