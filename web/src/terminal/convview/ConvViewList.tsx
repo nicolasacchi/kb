@@ -32,6 +32,8 @@ import { foldLine, isOpen, kindOf, decisionKinds, type ItemKind, type KindStates
 import type { LinkCtx } from "./convLinks";
 import { agentName } from "../harnessCaps";
 import { answerText, promptText } from "./convState";
+import { ConvProvisionalContext } from "./tailContext";
+import { IN_PROGRESS, IN_PROGRESS_COPY_TITLE } from "./tailText";
 
 export const WINDOW_BLOCKS = 40;
 const ESTIMATE_BLOCK_PX = 180;
@@ -90,6 +92,11 @@ interface Props {
   onAtEnd(atEnd: boolean): void;
   /** Names the agent in the copy tooltip; defaults to claude. */
   harness?: string;
+  /**
+   * TAILSPA: changes whenever the live tail grew the list. A reader pinned to the end follows it; a
+   * reader who scrolled up is never moved. Absent = no live tail (nothing follows).
+   */
+  followKey?: string;
 }
 
 export const blockKey = (b: TurnBlock): string => b.human?.id ?? b.assistants[0]?.id ?? "empty";
@@ -338,6 +345,7 @@ const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): React
   const { turn, states, linkCtx, expandedKeys, onExpand, harness } = props;
   convRenderProbe.current?.(turn.id);
   const phone = useContext(ConvPhoneContext);
+  const inProgress = useContext(ConvProvisionalContext) === turn.id;
   const human = turn.role === "human";
   const time = timeOf(turn.ts);
   const rows: ReactElement[] = [];
@@ -399,17 +407,23 @@ const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): React
       data-turn={turn.id}
       data-testid="convview-turn"
     >
-      <div className="kb-convview__turnhead">
+      <div className={`kb-convview__turnhead${inProgress ? " kb-convview__turnhead--prov" : ""}`}>
         {time ? <span className="kb-convview__time">{time}</span> : null}
+        {inProgress ? (
+          <span className="kb-convview__prov" data-testid="convview-provisional" aria-label={IN_PROGRESS}>
+            {IN_PROGRESS}
+          </span>
+        ) : null}
         {human ? (
           <button
             type="button"
             className="kb-convview__copy"
             data-testid="convview-copy-prompt"
             aria-label="Copy prompt"
-            title="Copy prompt"
+            title={inProgress ? IN_PROGRESS_COPY_TITLE : "Copy prompt"}
+            {...(inProgress ? { "aria-disabled": true } : {})}
             onMouseDown={keepFocus}
-            onClick={() => copy(promptText(turn))}
+            onClick={() => (inProgress ? undefined : copy(promptText(turn)))}
           >
             <ConvIcon name="copy" phone={phone} />
           </button>
@@ -419,9 +433,10 @@ const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): React
             className="kb-convview__copy"
             data-testid="convview-copy-answer"
             aria-label="Copy answer"
-            title={`Copies ${agentName(harness)}'s written answer for this turn. Tool output is not included.`}
+            title={inProgress ? IN_PROGRESS_COPY_TITLE : `Copies ${agentName(harness)}'s written answer for this turn. Tool output is not included.`}
+            {...(inProgress ? { "aria-disabled": true } : {})}
             onMouseDown={keepFocus}
-            onClick={() => copy(answerText(turn))}
+            onClick={() => (inProgress ? undefined : copy(answerText(turn)))}
           >
             <ConvIcon name="copy" phone={phone} />
           </button>
@@ -560,6 +575,11 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     if (placedRef.current && wasAtEnd.current) scrollToEnd();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastKey]);
+
+  useLayoutEffect(() => {
+    if (props.followKey !== undefined && placedRef.current && wasAtEnd.current) scrollToEnd();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.followKey]);
 
   // Scroll bookkeeping: at-end flag and the remembered place, once per frame.
   const frame = useRef<number | null>(null);

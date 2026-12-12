@@ -28422,3 +28422,274 @@ async fn term_hint_never_unblocks_enter() {
         .unwrap();
     assert_eq!(resp.status().as_u16(), 200, "{:?}", resp.text().await);
 }
+
+// ── CAPSEG — a segmented session reads as ONE conversation ───────────────────
+
+/// Synthetic Claude Code turns (human prompt, a tool call, its result, an answer)
+/// numbered from `first`; every record carries the RAW `sid`, exactly as the
+/// hook's byte-contiguous slices do.
+fn capseg_turns(sid: &str, first: u32, count: u32) -> String {
+    let uu = |n: u32| format!("{n:08x}-0000-4000-8000-0000000000aa");
+    let ts = |n: u32| format!("2026-05-27T08:{:02}:{:02}Z", (n / 60) % 60, n % 60);
+    let mut lines: Vec<String> = Vec::new();
+    for t in first..first + count {
+        let base = t * 4 + 1;
+        let parent = if t == 0 {
+            "null".to_string()
+        } else {
+            format!("\"{}\"", uu(base - 1))
+        };
+        lines.push(format!(
+            r#"{{"sessionId":"{sid}","type":"user","uuid":"{}","parentUuid":{parent},"timestamp":"{}","message":{{"role":"user","content":"prompt {t} marker-{t}"}}}}"#,
+            uu(base),
+            ts(base)
+        ));
+        lines.push(format!(
+            r#"{{"sessionId":"{sid}","type":"assistant","uuid":"{}","parentUuid":"{}","timestamp":"{}","message":{{"role":"assistant","content":[{{"type":"text","text":"working {t}"}},{{"type":"tool_use","id":"tool-{t}","name":"Bash","input":{{"command":"true"}}}}]}}}}"#,
+            uu(base + 1),
+            uu(base),
+            ts(base + 1)
+        ));
+        lines.push(format!(
+            r#"{{"sessionId":"{sid}","type":"user","uuid":"{}","parentUuid":"{}","timestamp":"{}","toolUseResult":{{"stdout":"ok"}},"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"tool-{t}","content":"ok"}}]}}}}"#,
+            uu(base + 2),
+            uu(base + 1),
+            ts(base + 2)
+        ));
+        lines.push(format!(
+            r#"{{"sessionId":"{sid}","type":"assistant","uuid":"{}","parentUuid":"{}","timestamp":"{}","message":{{"role":"assistant","content":[{{"type":"text","text":"answer {t} done"}}]}}}}"#,
+            uu(base + 3),
+            uu(base + 2),
+            ts(base + 3)
+        ));
+    }
+    lines.join("\n") + "\n"
+}
+
+// invariant:11 segmented Claude chain read as one conversation
+#[tokio::test]
+async fn segmented_claude_session_reads_as_one_conversation_through_view_card_and_find() {
+    let header = |pid: &str, of: &str, idx: u32| {
+        format!(
+            r#"{{"sessionId":"{pid}","type":"adapter-meta","harness":"claude","segmentOf":"{of}","segmentIdx":{idx},"rawSessionId":"{of}"}}"#
+        )
+    };
+    let whole_text = capseg_turns("cap-whole", 0, 9);
+    let p1 = capseg_turns("cap-chain", 0, 3);
+    let p2 = format!(
+        "{}\n{}",
+        header("cap-chain-p02", "cap-chain", 2),
+        capseg_turns("cap-chain", 3, 3)
+    );
+    let p3 = format!(
+        "{}\n{}",
+        header("cap-chain-p03", "cap-chain", 3),
+        capseg_turns("cap-chain", 6, 3)
+    );
+    // The same nine turns as ONE omp-shaped session and as a three-part omp chain.
+    let omp_meta = |sid: &str, extra: &str| {
+        format!(
+            r#"{{"sessionId":"{sid}","type":"adapter-meta","adapter":"kb-capture-omp/1","harness":"omp"{extra}}}"#
+        )
+    };
+    let omp_user = |sid: &str, n: u32| {
+        format!(
+            r#"{{"sessionId":"{sid}","type":"user","promptSource":"typed","message":{{"role":"user","content":"omp prompt {n}"}}}}"#
+        )
+    };
+    let omp_whole = format!(
+        "{}\n{}\n",
+        omp_meta("omp-whole", ""),
+        (0..6)
+            .map(|n| omp_user("omp-whole", n))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let omp_part = |sid: &str, extra: &str, a: u32| {
+        format!(
+            "{}\n{}\n{}\n",
+            omp_meta(sid, extra),
+            omp_user(sid, a),
+            omp_user(sid, a + 1)
+        )
+    };
+    let global = vec![
+        (
+            "session-20260601T100000Z-cap-whole.html",
+            session_transcript_html("cap-whole", "20260601T100000Z", &whole_text),
+        ),
+        (
+            "session-20260601T100000Z-cap-chain.html",
+            session_transcript_html("cap-chain", "20260601T100000Z", &p1),
+        ),
+        (
+            "session-20260601T110000Z-cap-chain-p02.html",
+            session_transcript_html("cap-chain-p02", "20260601T110000Z", &p2),
+        ),
+        (
+            "session-20260601T120000Z-cap-chain-p03.html",
+            session_transcript_html("cap-chain-p03", "20260601T120000Z", &p3),
+        ),
+        (
+            "session-20260601T130000Z-omp-whole.html",
+            session_transcript_html("omp-whole", "20260601T130000Z", &omp_whole),
+        ),
+        (
+            "session-20260601T140000Z-omp-chain.html",
+            session_transcript_html(
+                "omp-chain",
+                "20260601T140000Z",
+                &omp_part("omp-chain", "", 0),
+            ),
+        ),
+        (
+            "session-20260601T150000Z-omp-chain-p02.html",
+            session_transcript_html(
+                "omp-chain-p02",
+                "20260601T150000Z",
+                &omp_part(
+                    "omp-chain-p02",
+                    r#","segmentOf":"omp-chain","segmentIdx":2,"rawSessionId":"omp-chain""#,
+                    2,
+                ),
+            ),
+        ),
+        (
+            "session-20260601T160000Z-omp-chain-p03.html",
+            session_transcript_html(
+                "omp-chain-p03",
+                "20260601T160000Z",
+                &omp_part(
+                    "omp-chain-p03",
+                    r#","segmentOf":"omp-chain","segmentIdx":3,"rawSessionId":"omp-chain""#,
+                    4,
+                ),
+            ),
+        ),
+    ];
+    let (_tmp, addr) = boot_memory_corpora(&global, &[]).await;
+    let client = reqwest::Client::new();
+    let get = |path: String| {
+        let client = client.clone();
+        async move {
+            let resp = client.get(url(addr, &path)).send().await.unwrap();
+            let status = resp.status();
+            let json = resp.json::<serde_json::Value>().await.unwrap_or_default();
+            (status, json)
+        }
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let (_, all) = get("/api/sessions?limit=50".into()).await;
+        if all["sessions"].as_array().is_some_and(|a| a.len() == 8) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the sessions: {all}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // The unsegmented twin is the reference.
+    let (_, whole) = get("/api/sessions/cap-whole/view?turns=all".into()).await;
+    let n = whole["turns_total"].as_u64().unwrap();
+    assert!(n >= 9, "nine prompts make at least nine turns: {whole}");
+    for sid in ["cap-chain", "cap-chain-p02", "cap-chain-p03"] {
+        let (status, v) = get(format!("/api/sessions/{sid}/view?turns=all")).await;
+        assert!(status.is_success(), "{sid}: {v}");
+        assert_eq!(v["turns_total"], n, "{sid}: the whole chain, not one slice");
+        // ids (`t-<uuid12>` of the same records), ordinals, items, lanes, outline,
+        // minimap and stats are what the unsegmented transcript produced.
+        for key in ["turns", "side_lanes", "outline", "minimap", "stats"] {
+            assert_eq!(
+                v[key], whole[key],
+                "{sid}: {key} differs from the whole session"
+            );
+        }
+        assert_eq!(v["segment"]["count"], 3, "{sid}: segment still reported");
+    }
+    let (_, raw) = get("/api/sessions/cap-chain/view?turns=all".into()).await;
+    let ordinals: Vec<u64> = raw["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["ordinal"].as_u64().unwrap())
+        .collect();
+    let expect: Vec<u64> = (ordinals[0]..ordinals[0] + ordinals.len() as u64).collect();
+    assert_eq!(ordinals, expect, "ordinals are continuous across the parts");
+    let ids: std::collections::HashSet<&str> = raw["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len() as u64, n, "no turn appears twice");
+
+    // The windows ride the same chain: the default tail window and `A..B`.
+    let (_, tail) = get("/api/sessions/cap-chain/view?turns=2".into()).await;
+    assert_eq!(tail["turns_total"], n);
+    assert_eq!(tail["turns_returned"], 2);
+    assert_eq!(
+        tail["turns"][1]["id"],
+        whole["turns"][n as usize - 1]["id"],
+        "the tail window ends on the chain's last turn"
+    );
+
+    // Conversation rows and Find over the chain equal the whole session's, for a
+    // phrase in the first part and one in the tail.
+    let conv_url = |sid: &str, q: &str| {
+        format!("/api/sessions/{sid}/view?fields=conversation&conv_limit=200&conv_q={q}")
+    };
+    for phrase in ["marker-1", "marker-7"] {
+        let (_, c) = get(conv_url("cap-chain", phrase)).await;
+        let (_, w) = get(conv_url("cap-whole", phrase)).await;
+        assert_eq!(
+            c["conversation"]["total"], w["conversation"]["total"],
+            "{c}"
+        );
+        assert_eq!(c["conversation"]["rows"], w["conversation"]["rows"]);
+        assert_eq!(
+            c["conversation"]["find"], w["conversation"]["find"],
+            "{phrase}"
+        );
+        assert_eq!(
+            c["conversation"]["find"]["total_matches"], 1,
+            "{phrase}: {c}"
+        );
+    }
+
+    // The card's stats lane covers the whole chain.
+    let (_, cc) = get("/api/sessions/cap-chain/card".into()).await;
+    let (_, cw) = get("/api/sessions/cap-whole/card".into()).await;
+    assert_eq!(cc["stats"]["stats"], cw["stats"]["stats"], "{cc}");
+    assert!(
+        cc["stats"]["stats"]["turns"].as_u64().unwrap() > 3,
+        "one slice would count three human turns: {cc}"
+    );
+
+    // omp chains get the same read after this unit (they used to read part 1).
+    let (_, ow) = get("/api/sessions/omp-whole/view?turns=all".into()).await;
+    let on = ow["turns_total"].as_u64().unwrap();
+    assert!(on >= 2, "{ow}");
+    for sid in ["omp-chain", "omp-chain-p02", "omp-chain-p03"] {
+        let (_, v) = get(format!("/api/sessions/{sid}/view?turns=all")).await;
+        assert_eq!(
+            v["turns_total"], on,
+            "{sid}: omp chain is one conversation: {v}"
+        );
+        let o: Vec<u64> = v["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["ordinal"].as_u64().unwrap())
+            .collect();
+        let w: Vec<u64> = ow["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["ordinal"].as_u64().unwrap())
+            .collect();
+        assert_eq!(o, w, "{sid}: continuous ordinals like the whole session");
+    }
+}
