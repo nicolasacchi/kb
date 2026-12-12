@@ -1420,8 +1420,31 @@ kb dispatch wait <d-N> [--timeout S] [--json]
                                     the timeout (default 3600, 0 = forever;
                                     the state is named) · 5 gone: refused:*,
                                     expired, cancelled or ended without a
-                                    reply · 3 unused. `--json` prints
+                                    reply · 3 unused here (`new` uses it for a
+                                    refusal). `--json` prints
                                     `{id,state,reason,exit}`.
+kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...|->
+                                    START a new session in DIR with a first
+                                    prompt (`-` reads it from stdin). The
+                                    sender is the claimed `KB_SESSION_ID`
+                                    of the calling session (never verified;
+                                    none = an unknown sender, which needs
+                                    the operator's tap). The daemon records
+                                    the act first, enforces the caps (depth
+                                    3, 3 children per root, 6 per minute,
+                                    `[terminal] max_terms`), creates the
+                                    terminal through its runner and pastes
+                                    the prompt, behind a `[kb-dispatch d-N
+                                    from ...]` marker line, only when the
+                                    child is ready; a trust dialog or any
+                                    blocked state ends `refused:target-
+                                    blocked` and is left to the operator.
+                                    Prints the daemon's text: the act id, its
+                                    state and `kb dispatch wait d-N`. Exit 0
+                                    accepted (queued or pending-operator) ·
+                                    1 error (including `[dispatch]` off) ·
+                                    3 refused (cap, pause, blocked: HTTP
+                                    409/429/503). `--json` prints the body.
 kb dispatch watch [--session SID] [--timeout S] [--json]
                                     follow `dispatch.updated`: seed the seen
                                     set silently, then print only NEW acts

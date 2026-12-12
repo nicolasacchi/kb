@@ -18,6 +18,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/context` | `routes::context::get` |
 | GET | `/api/desk` | `routes::desk::list` |
 | GET | `/api/dispatch` | `routes::dispatch_api::list` |
+| POST | `/api/dispatch` | `routes::dispatch_start::start` |
 | GET | `/api/dispatch/{id}` | `routes::dispatch_api::show` |
 | GET | `/api/events` | `routes::events::get` |
 | GET | `/api/events.schema.json` | `routes::schema::enum_get` |

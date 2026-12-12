@@ -1,17 +1,23 @@
-//! `kb dispatch ls|show|wait|watch` — the READ side of the dispatch ledger
-//! (kbt2 DISP12, sessctl unit U1.2).
+//! `kb dispatch ls|show|wait|watch|new` — the dispatch ledger (kbt2 DISP12,
+//! sessctl unit U1.2; `new` is DISP22, unit U2.2).
 //!
 //! ZERO composition happens here. `GET /api/dispatch` and
 //! `GET /api/dispatch/{id}` (kb-server's `routes::dispatch_api`) render every
 //! act line once, naming WHO (actor label, harness, session id) did WHAT to
 //! WHOM (the target) in WHICH state, and this module prints the daemon's
-//! `text`. `--json` prints the response verbatim. Nothing here writes the
-//! ledger: no verb in this file sends, approves or cancels anything.
+//! `text`. `--json` prints the response verbatim. `ls`/`show`/`wait`/`watch`
+//! write nothing; `new` is the one write verb: it posts a typed `start` intent
+//! (`POST /api/dispatch`) and prints the daemon's text. The daemon records the
+//! act, enforces the caps, creates the terminal through its runner and pastes
+//! the first prompt once the child is ready; this verb never attaches to,
+//! types into or launches anything.
 //!
 //! Exit codes (`wait`, mirroring `kb slate wait`): 0 the act was replied to ·
 //! 1 error · 2 unknown id · 4 still open when `--timeout` ran out · 5 gone
-//! (refused, expired, cancelled or ended without a reply). 3 is unused and
-//! reserved. `ls`/`show`/`watch` use 0/1/2 only.
+//! (refused, expired, cancelled or ended without a reply). `ls`/`show`/
+//! `watch` use 0/1/2 only. `new`: 0 accepted (queued or pending-operator) ·
+//! 1 error · 3 refused by the daemon (a cap, a pause, a blocked target:
+//! HTTP 409, 429, 503).
 
 use crate::http;
 use crate::sse::{open_events_stream, FrameReader};
@@ -23,6 +29,7 @@ use std::time::Duration;
 
 pub const EXIT_ERROR: i32 = 1;
 pub const EXIT_UNKNOWN: i32 = 2;
+pub const EXIT_REFUSED: i32 = 3;
 pub const EXIT_TIMEOUT: i32 = 4;
 pub const EXIT_GONE: i32 = 5;
 
@@ -212,6 +219,124 @@ fn die(c: &Conn, code: i32, msg: &str) -> ! {
 
 fn print_json(v: &Value) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(v)?);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// new
+// ---------------------------------------------------------------------------
+
+/// The arguments of `kb dispatch new`.
+#[derive(Debug, Clone)]
+pub struct NewArgs {
+    pub cwd: String,
+    pub harness: String,
+    pub parent_session: Option<String>,
+    /// The prompt text, or `-` to read it from stdin.
+    pub prompt: String,
+}
+
+/// The `KB_SESSION_ID` of the calling agent session, when it is set.
+pub(crate) fn sender_session() -> Option<String> {
+    std::env::var("KB_SESSION_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// An absolute `cwd`: a relative one is resolved against the current dir.
+pub(crate) fn absolute_cwd(cwd: &str) -> String {
+    let p = std::path::Path::new(cwd);
+    if p.is_absolute() {
+        return cwd.to_string();
+    }
+    match std::env::current_dir() {
+        Ok(d) => d.join(p).to_string_lossy().into_owned(),
+        Err(_) => cwd.to_string(),
+    }
+}
+
+/// The `POST /api/dispatch` body for a start. The sender is the claimed
+/// `KB_SESSION_ID` (absent outside an agent session).
+pub(crate) fn new_body(a: &NewArgs, prompt: &str, session_id: Option<&str>) -> Value {
+    let mut b = json!({
+        "kind": "start",
+        "harness": a.harness,
+        "cwd": absolute_cwd(&a.cwd),
+        "prompt": prompt,
+    });
+    if let Some(s) = session_id {
+        b["session_id"] = json!(s);
+    }
+    if let Some(p) = &a.parent_session {
+        b["parent_session"] = json!(p);
+    }
+    b
+}
+
+/// What a non-2xx answer to `new` means: `(exit code, message)`. 409, 429
+/// and 503 are the daemon REFUSING (exit 3); everything else is an error.
+pub(crate) fn new_refusal(status: u16, body: &Value, raw: &str) -> (i32, String) {
+    if status == 404 && raw.trim().is_empty() {
+        return (
+            EXIT_ERROR,
+            "the dispatch tier is not enabled on this daemon (`[dispatch] enabled = false`)".into(),
+        );
+    }
+    let detail = body
+        .get("detail")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| raw.trim());
+    let msg = if detail.is_empty() {
+        format!("dispatch new: HTTP {status}")
+    } else {
+        detail.to_string()
+    };
+    let code = if matches!(status, 409 | 429 | 503) {
+        EXIT_REFUSED
+    } else {
+        EXIT_ERROR
+    };
+    (code, msg)
+}
+
+/// `kb dispatch new --cwd <dir> --harness claude|omp [--parent-session <sid>]
+/// <prompt|->`.
+pub async fn new(
+    a: NewArgs,
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    let c = Conn::resolve(daemon, bearer, json_out).await?;
+    let prompt = if a.prompt == "-" {
+        std::io::read_to_string(std::io::stdin())
+            .map_err(|e| anyhow!("could not read the prompt from stdin: {e}"))?
+    } else {
+        a.prompt.clone()
+    };
+    let body = new_body(&a, &prompt, sender_session().as_deref());
+    let client = http::client_with_timeout_and_bearer(30, c.bearer.as_deref())?;
+    let resp = client
+        .post(format!("{}/api/dispatch", c.base))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| anyhow!("POST /api/dispatch failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let raw = resp.text().await.unwrap_or_default();
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        let (code, msg) = new_refusal(status, &parsed, &raw);
+        die(&c, code, &msg);
+    }
+    if json_out {
+        return print_json(&parsed);
+    }
+    match parsed.get("text").and_then(Value::as_str) {
+        Some(t) => println!("{t}"),
+        None => println!("{raw}"),
+    }
     Ok(())
 }
 
@@ -784,5 +909,53 @@ mod tests {
         assert!(m.contains("no dispatch act"));
         let (c, _) = refusal(500, &Value::Null, "boom", "x");
         assert_eq!(c, 1);
+    }
+
+    #[test]
+    fn new_body_carries_the_claimed_sender_and_an_absolute_cwd() {
+        let a = NewArgs {
+            cwd: "/work/proj".into(),
+            harness: "omp".into(),
+            parent_session: None,
+            prompt: "x".into(),
+        };
+        assert_eq!(
+            new_body(&a, "do it", Some("s-1")),
+            json!({"kind":"start","harness":"omp","cwd":"/work/proj","prompt":"do it","session_id":"s-1"})
+        );
+        // No sender outside an agent session; a parent is forwarded.
+        let b = NewArgs {
+            parent_session: Some("s-0".into()),
+            ..a.clone()
+        };
+        assert_eq!(
+            new_body(&b, "p", None),
+            json!({"kind":"start","harness":"omp","cwd":"/work/proj","prompt":"p","parent_session":"s-0"})
+        );
+        let rel = NewArgs {
+            cwd: "sub/dir".into(),
+            ..a
+        };
+        let cwd = new_body(&rel, "p", None)["cwd"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(std::path::Path::new(&cwd).is_absolute(), "{cwd}");
+        assert!(cwd.ends_with("sub/dir"), "{cwd}");
+    }
+
+    #[test]
+    fn new_exit_codes_409_429_503_are_refusals_the_rest_errors() {
+        let problem = json!({"detail": "d-3 refused: rate-cap"});
+        for st in [409u16, 429, 503] {
+            assert_eq!(new_refusal(st, &problem, "").0, EXIT_REFUSED, "{st}");
+        }
+        for st in [400u16, 401, 413, 500, 502] {
+            assert_eq!(new_refusal(st, &problem, "").0, EXIT_ERROR, "{st}");
+        }
+        let (code, msg) = new_refusal(404, &Value::Null, "");
+        assert_eq!(code, EXIT_ERROR);
+        assert!(msg.contains("not enabled"), "{msg}");
+        assert_eq!(new_refusal(429, &problem, "").1, "d-3 refused: rate-cap");
     }
 }
