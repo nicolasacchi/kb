@@ -12,7 +12,9 @@
 //!
 //! v0.24 T1 — `?filter=` honours `run:<id>`, `kb:<name>`, and
 //! `artifact:<id>`; SL2 adds a fourth token, `slug:<slug>`, matched
-//! against `payload.slug` (the slate family). Comma-separated tokens AND
+//! against `payload.slug` (the slate family); DISP12 adds a fifth,
+//! `session:<sid>`, matched against `payload.from_session` or
+//! `payload.to_session` (`dispatch.updated`). Comma-separated tokens AND
 //! together. These are for
 //! CLI consumers (`kb events --follow --kb/--artifact`); the SPA's
 //! SharedWorker keeps consuming the UNFILTERED stream per invariant #24.
@@ -233,6 +235,10 @@ struct PayloadFilter {
     /// Events without a `slug` field are dropped, exactly as `kb:` drops
     /// `metrics.tick`. `run:`/`kb:`/`artifact:` are untouched.
     slug: Option<String>,
+    /// kbt2 DISP12 — keep only events whose `payload.from_session` or
+    /// `payload.to_session` equals this session id (`dispatch.updated`).
+    /// Events with neither field are dropped.
+    session: Option<String>,
 }
 
 fn parse_payload_filter(raw: Option<&str>) -> PayloadFilter {
@@ -247,6 +253,8 @@ fn parse_payload_filter(raw: Option<&str>) -> PayloadFilter {
                 out.artifact_id = Some(artifact.to_string());
             } else if let Some(slug) = token.strip_prefix("slug:") {
                 out.slug = Some(slug.to_string());
+            } else if let Some(sid) = token.strip_prefix("session:") {
+                out.session = Some(sid.to_string());
             }
         }
     }
@@ -270,6 +278,17 @@ fn payload_matches(env: &Envelope, filter: &PayloadFilter) -> bool {
         match env.payload.get("slug").and_then(|v| v.as_str()) {
             Some(have) if have == want => {}
             _ => return false,
+        }
+    }
+    if let Some(want) = &filter.session {
+        let named = ["from_session", "to_session"].iter().any(|key| {
+            env.payload
+                .get(key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|have| have == want)
+        });
+        if !named {
+            return false;
         }
     }
     if let Some(want) = &filter.artifact_id {
@@ -404,6 +423,28 @@ mod tests {
             serde_json::json!({"kb": "smoke", "artifact_id": "000000000000"}),
         );
         assert!(!payload_matches(&other, &f));
+    }
+
+    #[test]
+    fn payload_filter_session_matches_sender_or_target_of_a_hand_emitted_frame() {
+        let f = parse_payload_filter(Some("session:s-aa11"));
+        let from = Envelope::new(
+            "dispatch.updated",
+            serde_json::json!({"seq": 1, "id": "d-1", "from_session": "s-aa11"}),
+        );
+        assert!(payload_matches(&from, &f));
+        let to = Envelope::new(
+            "dispatch.updated",
+            serde_json::json!({"seq": 2, "id": "d-2", "to_session": "s-aa11"}),
+        );
+        assert!(payload_matches(&to, &f));
+        let other = Envelope::new(
+            "dispatch.updated",
+            serde_json::json!({"seq": 3, "id": "d-3", "from_session": "s-zz99", "to_session": "s-yy88"}),
+        );
+        assert!(!payload_matches(&other, &f));
+        let none = Envelope::new("metrics.tick", serde_json::json!({"requests_total": 3}));
+        assert!(!payload_matches(&none, &f), "no session field is dropped");
     }
 
     #[test]

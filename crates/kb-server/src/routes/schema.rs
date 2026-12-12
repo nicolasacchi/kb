@@ -240,6 +240,11 @@ const V0_0_1_TYPES: &[&str] = &[
     // The purge (`DELETE /api/slates/{slug}?purge=true`, loopback-only) —
     // the ONE deletion path a slate has.
     "slate.deleted",
+    // kbt2 DISP12 — the dispatch ledger. `dispatch.updated` fires ONCE PER
+    // APPEND (the write path calls `routes::dispatch_api::emit_updated`),
+    // never per read (#24); the payload is ids and the derived state of the
+    // affected act, never body text. Daemon-wide: no `kb`.
+    "dispatch.updated",
     // kb-term (T12) — the SPA-only terminal tier's low-rate SSE kinds,
     // same posture as `session.state` (#24): `created` on launch,
     // `ended` exactly once per id (kill or an `exit` frame through the
@@ -462,6 +467,9 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
             ]})
         }
         "slate.deleted" => json!({"type": kind, "payload": ["slug"]}),
+        "dispatch.updated" => json!({"type": kind, "payload": [
+            "seq", "id", "kind", "of?", "root", "state", "from_session?", "to_session?"
+        ]}),
         "session.state" => json!({"type": kind, "payload": SESSION_STATE_KEYS}),
         "session.status" => json!({"type": kind, "payload": SESSION_STATUS_KEYS}),
         "term.created" => json!({"type": kind, "payload": TERM_CREATED_KEYS}),

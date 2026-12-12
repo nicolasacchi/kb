@@ -11,6 +11,7 @@ mod cat_read;
 mod changes;
 mod comments;
 mod desk;
+mod dispatch;
 mod diff_between_epoch;
 mod download;
 mod events;
