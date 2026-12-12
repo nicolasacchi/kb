@@ -2166,6 +2166,7 @@ async fn stats_lane_is_purely_additive_over_the_existing_card_surface() {
         "children",
         "comments",
         "commits",
+        "control",
         "decisions",
         "files",
         "kb",

@@ -13,7 +13,7 @@ import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "./terms";
 afterEach(() => vi.unstubAllGlobals());
 
 function stubFetch(res: Response) {
-  const f = vi.fn(async (..._args: unknown[]) => res);
+  const f = vi.fn(async (..._args: unknown[]) => res.clone());
   vi.stubGlobal("fetch", f);
   return f;
 }

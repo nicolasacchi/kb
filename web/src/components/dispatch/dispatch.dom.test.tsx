@@ -204,16 +204,11 @@ describe("PolicyBar", () => {
 });
 
 describe("the board's touch targets", () => {
-  it("every button carries the dispatch button class, whose phone rule is the 44 px token", () => {
-    // Node's fs without Node typings (same trick as styles/tokens.palette.test.ts).
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const fs = (globalThis as any).process.getBuiltinModule("node:fs") as {
-      readFileSync(path: string, enc: "utf8"): string;
-    };
-    const sheet = fs.readFileSync(new URL("../../styles/dispatch.css", import.meta.url).pathname, "utf8");
-    expect(sheet).toMatch(/\.kb-dispatch__btn\s*\{[^}]*min-height:\s*var\(--touch-min\)/);
-    expect(sheet).toMatch(/\.kb-dispatch-link\s*\{[^}]*min-height:\s*var\(--touch-min\)/);
+  it("every button carries the dispatch button class (its rule is the 44 px token, see dispatchCss.test.ts)", () => {
     render(<PolicyBar policy={{ paused: false, hands_off: [] }} toggles={[{ id: "s", harness: "", handsOff: false }]} canAct actions={actions()} onPause={() => {}} onHandsOff={() => {}} />);
+    for (const b of screen.getAllByRole("button")) expect(b.className).toContain("kb-dispatch__btn");
+    cleanup();
+    render(<NeedsYou acts={[act(1)]} canAct actions={actions()} onApprove={() => {}} onDeny={() => {}} />);
     for (const b of screen.getAllByRole("button")) expect(b.className).toContain("kb-dispatch__btn");
   });
 });
