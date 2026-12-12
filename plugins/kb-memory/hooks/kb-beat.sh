@@ -471,6 +471,16 @@ beat_status_normalise() {
     def txt: if type != "string" then null
       else (gsub("^\\s+|\\s+$"; "") | .[0:64]
             | if length > 0 and (test("[\u0001-\u001f\u007f]") | not) then . else null end) end;
+    def cap: if type != "object" then null
+      elif (.state == "ok" or .state == "refused" or .state == "failed") then
+        {state: .state}
+        + (if .state != "ok" and (.reason == "over_cap" or .reason == "timeout" or .reason == "error")
+           then {reason: .reason} else {} end)
+        + (if (.bytes | type) == "number" and .bytes >= 0 and .bytes <= 4398046511104
+           then {bytes: (.bytes | floor)} else {} end)
+        + (if (.at | type) == "number" and .at >= 1000000000 and .at <= 10000000000
+           then {at: (.at | floor)} else {} end)
+      else null end;
     (.status // {}) as $s
     | { model: ($s.model | txt),
         context_pct: ($s.context_pct
@@ -478,7 +488,8 @@ beat_status_normalise() {
         cost_usd: ($s.cost_usd
           | if type == "number" and . >= 0 and . <= 100000 then ((. * 100 | round) / 100) else null end),
         permission_mode: ($s.permission_mode | pm),
-        branch: ($s.branch | txt) }
+        branch: ($s.branch | txt),
+        capture: ($s.capture | cap) }
     | with_entries(select(.value != null))
     | select(length > 0)' 2>/dev/null
 }

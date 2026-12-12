@@ -20,7 +20,17 @@
 # SAME gate + interval logic (a fresh capture right before compaction is
 # always worth taking, same cost model as any other throttled fire).
 #
-# kb-capture.sh itself is left COMPLETELY UNTOUCHED: this is a thin gate
+# CAPFIX: the mid-turn capture (PostToolUse / PreCompact) is spawned DETACHED
+# (`kb-capture.sh --worker --nowait`, own session, stdio to /dev/null) and this
+# hook returns at once, so a slow capture is never killed by the harness'
+# 20 s hook deadline. Single-flight per transcript: the worker takes the
+# per-transcript capture lock without waiting, so a trigger that finds a capture
+# already running exits. A refused/failed outcome (marker `capture-state-<sid>`,
+# written by the worker) also holds the next trigger back for the min interval,
+# so a failing kb is retried every interval, not on every tool call. Interval,
+# default and gates are unchanged.
+#
+# kb-capture.sh keeps its Stop contract: this is a thin gate
 # in FRONT of it, using the identical envelope + one-file-per-sid reuse
 # contract (#11 multi-capture) — every read (list/why/recollect/…) already
 # newest-capture-scopes, so a mid-run capture is invisible to any existing
@@ -51,12 +61,19 @@ CAPTURE_SH="$HOOK_DIR/kb-capture.sh"
 [ -x "$CAPTURE_SH" ] || CAPTURE_SH="$HOOK_DIR/kb-capture.sh" # still exec; bash needs no +x
 
 input="$(cat)"
+spawn_capture() {
+  if command -v hook_detach_run >/dev/null 2>&1; then
+    hook_detach_run "$input" "$CAPTURE_SH" --worker --nowait
+  else
+    printf '%s' "$input" | "$CAPTURE_SH" --worker --nowait
+  fi
+}
 raw_sid="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)"
 
 # No session id at all — nothing to throttle against; let kb-capture.sh
 # make its own (identical) determination from the transcript.
 if [ -z "$raw_sid" ]; then
-  printf '%s' "$input" | "$CAPTURE_SH"
+  spawn_capture
   exit 0
 fi
 
@@ -138,18 +155,30 @@ if [ -z "$out" ]; then
   fi
 fi
 
+now="$(date -u +%s)"
+
+# CAPFIX: a refused/failed capture is retried at most once per interval.
+cstate="${XDG_CACHE_HOME:-$HOME/.cache}/kb/capture-state-$sid"
+if [ -r "$cstate" ]; then
+  cs="$(sed -n 's/^state=//p' "$cstate" 2>/dev/null | head -1)"
+  ca="$(sed -n 's/^at=//p' "$cstate" 2>/dev/null | head -1)"
+  case "$ca" in '' | *[!0-9]*) ca="" ;; esac
+  if [ -n "$ca" ] && { [ "$cs" = refused ] || [ "$cs" = failed ]; } && [ $((now - ca)) -lt "$MIN_INTERVAL" ]; then
+    exit 0
+  fi
+fi
+
 if [ -z "$out" ]; then
   # First capture for this session - nothing to throttle against, fire.
-  printf '%s' "$input" | "$CAPTURE_SH"
+  spawn_capture
   exit 0
 fi
 
-now="$(date -u +%s)"
 mtime="$(stat -c %Y "$out" 2>/dev/null || stat -f %m "$out" 2>/dev/null || echo 0)"
 age=$((now - mtime))
 
 if [ "$age" -ge "$MIN_INTERVAL" ]; then
-  printf '%s' "$input" | "$CAPTURE_SH"
+  spawn_capture
 fi
 # else: too soon since the last capture — skip silently, exit 0.
 exit 0

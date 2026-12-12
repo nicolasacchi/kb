@@ -1923,6 +1923,7 @@ non-loopback caller, and nothing more. This is
 the terminal tier's own graduation (operator intent plus a forced secrets floor,
 no token), distinct from the live lane's loopback-only posture and from the LSC
 live-status lane's token-plus-scrub one.
+(9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards.
 
 *POINTER amendment (2026-11-16, operator ruling; the lane is planned, not
 built).* "Never auto-injected" is narrowed from episodic EXISTENCE to
@@ -3110,7 +3111,7 @@ focus-keyed rather than pane-local:
     sessionStorage (like the scroll-restoration tier, not the registers tier)
     and browser-local ⇒ same **recorded CLI-parity exemption** as registers.
 
-*SIBL1 (v0.50):* the shared Spine gained an optional `crossing` slot (not hidden at <=860px) that kb-code's TopBar fills with a Cited-by chip reusing the rail strip's `useDocRefs` query; it is chrome beside the single inspector rail, not a second home for an action, and adds no key binding. *READ2 (v0.50):* reading mode - ContextBar More-menu row (first) + bare `r`, per-pane, per-kb local-pref default, live `kb:read` toggle (server-owned /_kb/reading.css, enums-only payload); orthogonal to `?view=`; never rewrites artifact text or body nodes; an artifact's own `prefers-color-scheme` follows the OS, not the SPA theme (e2e-pinned spike), so only the reading sheet follows the theme.
+*SIBL1 (v0.50):* the shared Spine gained an optional `crossing` slot (not hidden at <=860px) that kb-code's TopBar fills with a Cited-by chip reusing the rail strip's `useDocRefs` query; it is chrome beside the single inspector rail, not a second home for an action, and adds no key binding. *READ2 (v0.50):* reading mode - ContextBar More-menu row (first) + bare `r`, per-pane, per-kb local-pref default, live `kb:read` toggle (server-owned /_kb/reading.css, enums-only payload); orthogonal to `?view=`; never rewrites artifact text or body nodes; an artifact's own `prefers-color-scheme` follows the OS, not the SPA theme (e2e-pinned spike), so only the reading sheet follows the theme. *PH2 (2026-12, phone contract):* on a phone the frame is the Spine, a five-slot tab bar and ONE sheet for reader tools and navigation; every touch target is `var(--touch-min)` (44 px), and phone rules live in `web/src/styles/phone/*` as `:root:root` overrides of the base rules, which are deleted only in a sweep once nothing renders them. The ContextBar's phone visible set is back, title, full screen, comments, tools and More, with every other `data-kb-act` value inside More.
 
 ### 31. Scroll restoration keys on the full URL; the in-app back must replay it (X1)
 

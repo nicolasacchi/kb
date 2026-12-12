@@ -327,9 +327,129 @@ impl PermissionMode {
     }
 }
 
+/// The closed outcome of a session's newest capture attempt, as the capture
+/// hook reports it (CAPFIX). `ok` is stored on purpose: it is what clears an
+/// earlier refusal.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureState {
+    Ok,
+    Refused,
+    Failed,
+}
+
+impl CaptureState {
+    /// Parse one of the three lowercase words; anything else is `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "ok" => Some(Self::Ok),
+            "refused" => Some(Self::Refused),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// Why a capture was refused or failed: a closed, content-free vocabulary.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureReason {
+    OverCap,
+    Timeout,
+    Error,
+}
+
+impl CaptureReason {
+    /// Parse one of the three words; anything else is `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "over_cap" => Some(Self::OverCap),
+            "timeout" => Some(Self::Timeout),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
+}
+
+/// A content-free note about the newest capture attempt of a session (CAPFIX):
+/// state, an optional closed reason, the transcript size in bytes and the
+/// unix second the hook recorded it. Surfaced only (the Conversation view
+/// footer); never a [`derive_state`] input, never scored, never persisted.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CaptureNote {
+    pub state: CaptureState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub reason: Option<CaptureReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub at: Option<i64>,
+}
+
+/// A byte count a capture note may carry (a transcript is never beyond a few
+/// TiB; anything larger is a skewed producer).
+const CAPTURE_BYTES_MAX: u64 = 1 << 42;
+
+/// A unix second a capture note may carry (year 2001..2286; 0 and negatives
+/// are a producer bug).
+fn capture_at(n: i64) -> Option<i64> {
+    if (1_000_000_000..=10_000_000_000).contains(&n) {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+impl CaptureNote {
+    /// Parse the wire `status.capture` object. `state` is required (a note
+    /// without a valid one is `None`); `reason`, `bytes` and `at` are each
+    /// validated on their own and an invalid one is dropped. A reason on an
+    /// `ok` note is dropped. Unknown keys are ignored.
+    pub fn from_wire(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        let state = o
+            .get("state")
+            .and_then(Value::as_str)
+            .and_then(CaptureState::parse)?;
+        Some(
+            Self {
+                state,
+                reason: o
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .and_then(CaptureReason::parse),
+                bytes: o.get("bytes").and_then(Value::as_u64),
+                at: o.get("at").and_then(Value::as_i64),
+            }
+            .sanitized(),
+        )
+    }
+
+    /// Re-run the validators over an already-typed note (the non-loopback
+    /// scrub floor).
+    pub fn sanitized(&self) -> Self {
+        Self {
+            state: self.state,
+            reason: if self.state == CaptureState::Ok {
+                None
+            } else {
+                self.reason
+            },
+            bytes: self.bytes.filter(|n| *n <= CAPTURE_BYTES_MAX),
+            at: self.at.and_then(capture_at),
+        }
+    }
+}
+
 /// A typed, display-only status snapshot a `status` beat carries (model,
-/// context %, cost, permission mode, branch). In-memory only; never a
-/// [`derive_state`] input and never persisted.
+/// context %, cost, permission mode, branch, capture outcome). In-memory only;
+/// never a [`derive_state`] input and never persisted.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct LiveStatusInfo {
@@ -348,6 +468,10 @@ pub struct LiveStatusInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub branch: Option<String>,
+    /// CAPFIX: the newest capture attempt's outcome (`ok` clears a refusal).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub capture: Option<CaptureNote>,
 }
 
 fn status_text(t: &str) -> Option<String> {
@@ -376,6 +500,7 @@ impl LiveStatusInfo {
             && self.cost_usd.is_none()
             && self.permission_mode.is_none()
             && self.branch.is_none()
+            && self.capture.is_none()
     }
 
     /// Parse the wire `status` object. Each field is validated on its own
@@ -402,6 +527,7 @@ impl LiveStatusInfo {
                 .get("branch")
                 .and_then(Value::as_str)
                 .and_then(status_text),
+            capture: o.get("capture").and_then(CaptureNote::from_wire),
         };
         if s.is_empty() {
             None
@@ -419,6 +545,7 @@ impl LiveStatusInfo {
             cost_usd: self.cost_usd.and_then(status_cost),
             permission_mode: self.permission_mode,
             branch: self.branch.as_deref().and_then(status_text),
+            capture: self.capture.map(|c| c.sanitized()),
         };
         if s.is_empty() {
             None
@@ -1856,6 +1983,7 @@ mod tests {
             cost_usd: Some(f64::NAN),
             permission_mode: Some(PermissionMode::Other),
             branch: Some("ok".into()),
+            capture: None,
         };
         let c = s.sanitized().unwrap();
         assert_eq!(c.model, None);
@@ -1863,5 +1991,78 @@ mod tests {
         assert_eq!(c.cost_usd, None);
         assert_eq!(c.branch.as_deref(), Some("ok"));
         assert_eq!(LiveStatusInfo::default().sanitized(), None);
+    }
+
+    #[test]
+    fn capture_note_from_wire_table() {
+        use serde_json::json;
+        let cn = |v: serde_json::Value| LiveStatusInfo::from_wire(&json!({"capture": v}));
+        let ok = cn(json!({"state": "refused", "reason": "over_cap", "bytes": 60000000u64, "at": 1_800_000_000}))
+            .unwrap()
+            .capture
+            .unwrap();
+        assert_eq!(ok.state, CaptureState::Refused);
+        assert_eq!(ok.reason, Some(CaptureReason::OverCap));
+        assert_eq!(ok.bytes, Some(60_000_000));
+        assert_eq!(ok.at, Some(1_800_000_000));
+        // each bad optional field is dropped, the note (and the beat) is kept
+        let n = cn(json!({"state": "failed", "reason": "bogus", "bytes": -1, "at": 5}))
+            .unwrap()
+            .capture
+            .unwrap();
+        assert_eq!(n.state, CaptureState::Failed);
+        assert_eq!((n.reason, n.bytes, n.at), (None, None, None));
+        let n = cn(json!({"state": "failed", "reason": "timeout", "bytes": "9", "at": "x"}))
+            .unwrap()
+            .capture
+            .unwrap();
+        assert_eq!(n.reason, Some(CaptureReason::Timeout));
+        assert_eq!((n.bytes, n.at), (None, None));
+        // a bad state drops the note; the other fields keep the beat alive
+        for bad in [
+            json!({"state": "weird"}),
+            json!({"reason": "timeout"}),
+            json!("refused"),
+            json!(7),
+        ] {
+            let got =
+                LiveStatusInfo::from_wire(&json!({"capture": bad, "branch": "main"})).unwrap();
+            assert_eq!(got.capture, None, "{bad}");
+            assert_eq!(got.branch.as_deref(), Some("main"));
+            assert_eq!(
+                LiveStatusInfo::from_wire(&json!({"capture": bad})),
+                None,
+                "{bad}"
+            );
+        }
+        // a reason on an ok note is dropped
+        let n = cn(json!({"state": "ok", "reason": "timeout"}))
+            .unwrap()
+            .capture
+            .unwrap();
+        assert_eq!((n.state, n.reason), (CaptureState::Ok, None));
+        // unknown extra keys never ride through
+        let v =
+            serde_json::to_value(cn(json!({"state": "ok", "text": "secret"})).unwrap()).unwrap();
+        assert_eq!(v, json!({"capture": {"state": "ok"}}));
+    }
+
+    #[test]
+    fn capture_only_status_is_not_empty_and_sanitizes() {
+        let s = LiveStatusInfo {
+            capture: Some(CaptureNote {
+                state: CaptureState::Refused,
+                reason: Some(CaptureReason::Error),
+                bytes: Some(u64::MAX),
+                at: Some(3),
+            }),
+            ..Default::default()
+        };
+        assert!(!s.is_empty());
+        let c = s.sanitized().unwrap().capture.unwrap();
+        assert_eq!(
+            (c.reason, c.bytes, c.at),
+            (Some(CaptureReason::Error), None, None)
+        );
     }
 }

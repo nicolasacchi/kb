@@ -1,6 +1,7 @@
 // CONVRAIL — pure helpers for the Conversation rail: filter, excerpt,
 // freshness text, copy text and the reader href. No React, no fetching.
 
+import type { CaptureNote } from "../../api/generated/CaptureNote";
 import type { ConvRow } from "../../api/generated/ConvRow";
 import { artifactHref } from "../../lib/artifactHref";
 
@@ -48,13 +49,35 @@ export function captureMtime(captureGen: string): number | null {
 export function freshnessText(captureGen: string, nowMs: number): string {
   const t = captureMtime(captureGen);
   if (t === null) return "Capture time unknown";
-  const secs = Math.max(0, Math.floor(nowMs / 1000) - t);
-  let ago: string;
-  if (secs < 60) ago = "just now";
-  else if (secs < 3600) ago = `${Math.floor(secs / 60)} min ago`;
-  else if (secs < 86_400) ago = `${Math.floor(secs / 3600)} h ago`;
-  else ago = `${Math.floor(secs / 86_400)} d ago`;
-  return `As of last capture, ${ago}`;
+  return `As of last capture, ${agoText(Math.max(0, Math.floor(nowMs / 1000) - t))}`;
+}
+
+function agoText(secs: number): string {
+  if (secs < 60) return "just now";
+  if (secs < 3600) return `${Math.floor(secs / 60)} min ago`;
+  if (secs < 86_400) return `${Math.floor(secs / 3600)} h ago`;
+  return `${Math.floor(secs / 86_400)} d ago`;
+}
+
+/** CAPFIX: "Last capture N min ago" (the refusal footer's tail); "Last capture time unknown" when unparsable. */
+export function lastCaptureAgo(captureGen: string, nowMs: number): string {
+  const t = captureMtime(captureGen);
+  if (t === null) return "Last capture time unknown";
+  return `Last capture ${agoText(Math.max(0, Math.floor(nowMs / 1000) - t))}`;
+}
+
+/**
+ * CAPFIX: the Conversation footer when the daemon says the newest capture was refused or failed. Content-free
+ * words only (the closed state/reason pair), never any transcript text.
+ */
+export function captureFailureText(note: Pick<CaptureNote, "state" | "reason">, captureGen: string, nowMs: number): string {
+  const head =
+    note.state === "failed"
+      ? "Capture failed."
+      : note.reason === "over_cap"
+        ? "Capture refused: transcript over the cap."
+        : "Capture refused.";
+  return `${head} ${lastCaptureAgo(captureGen, nowMs)}`;
 }
 
 export const LIVE_CAPTURE_HINT = "Live capture may be off: new turns appear after the next capture.";

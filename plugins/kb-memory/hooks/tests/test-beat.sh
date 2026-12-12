@@ -1164,6 +1164,19 @@ done
 o="$(st_dry '{"session_id":"s-st-bad","status":{"model":"","context_pct":101,"cost_usd":-1,"branch":"   "}}' KB_STATUS_NOW=1000)"
 [ -z "$o" ] && ok "out-of-grammar fields are dropped; an emptied status sends nothing" || bad "invalid status sent: $o"
 
+# CAPFIX: the closed `capture` object passes through the status grammar.
+o="$(st_dry '{"session_id":"s-cap-1","status":{"capture":{"state":"refused","reason":"over_cap","bytes":60000000,"at":1800000000,"text":"LEAK","path":"/x"}}}' KB_STATUS_NOW=1000)"
+[ "$(jget "$o" '.status.capture | tostring')" = '{"state":"refused","reason":"over_cap","bytes":60000000,"at":1800000000}' ] \
+  && ok "capture: the closed state/reason/bytes/at pass, unknown keys never ride" || bad "capture passthrough: $o"
+o="$(st_dry '{"session_id":"s-cap-2","status":{"capture":{"state":"ok","reason":"timeout"}}}' KB_STATUS_NOW=1000)"
+[ "$(jget "$o" '.status.capture | tostring')" = '{"state":"ok"}' ] && ok "capture: an ok note drops a stray reason" || bad "capture ok: $o"
+o="$(st_dry '{"session_id":"s-cap-3","status":{"capture":{"state":"failed","reason":"bogus","bytes":-5,"at":3}}}' KB_STATUS_NOW=1000)"
+[ "$(jget "$o" '.status.capture | tostring')" = '{"state":"failed"}' ] && ok "capture: bad reason/bytes/at are dropped, the state stays" || bad "capture bad fields: $o"
+o="$(st_dry '{"session_id":"s-cap-4","status":{"capture":{"state":"weird"}}}' KB_STATUS_NOW=1000)"
+[ -z "$o" ] && ok "capture: an unknown state sends nothing" || bad "capture unknown state sent: $o"
+o="$(st_dry '{"session_id":"s-cap-5","status":{"capture":"refused"}}' KB_STATUS_NOW=1000)"
+[ -z "$o" ] && ok "capture: a non-object sends nothing" || bad "capture non-object sent: $o"
+
 # the pre-existing bodies carry no status key
 o="$(beat_dryrun claude start '{"session_id":"s-st-2","cwd":"/tmp/x"}')"
 [ "$(jget "$o" 'has("status")')" = false ] && ok "ordinary beats never carry a status key" || bad "start body has status: $o"
