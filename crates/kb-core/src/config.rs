@@ -5640,13 +5640,14 @@ mod docs_coverage_tests {
 
     #[test]
     fn dispatch_defaults_off_and_round_trips_through_toml() {
-        assert!(!DispatchSection::default().enabled());
-        assert!(!KbConfig::default().dispatch.enabled());
-        let on: KbConfig = toml::from_str("[dispatch]\nenabled = true\n").unwrap();
+        assert!(!crate::config::DispatchSection::default().enabled());
+        assert!(!crate::config::KbConfig::default().dispatch.enabled());
+        let on: crate::config::KbConfig = toml::from_str("[dispatch]\nenabled = true\n").unwrap();
         assert!(on.dispatch.enabled());
-        let back: KbConfig = toml::from_str(&on.to_string_pretty().unwrap()).unwrap();
+        let back: crate::config::KbConfig =
+            toml::from_str(&on.to_string_pretty().unwrap()).unwrap();
         assert!(back.dispatch.enabled());
-        let bare: KbConfig = toml::from_str("").unwrap();
+        let bare: crate::config::KbConfig = toml::from_str("").unwrap();
         assert!(!bare.dispatch.enabled());
     }
 
