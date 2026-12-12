@@ -180,6 +180,32 @@ shows it as `status` on `live-status`, re-validated for non-loopback readers.
 `session.status` (session id and harness only) fires when the merged status
 changed; repeating an identical status emits nothing. An `end` beat clears it.
 
+## Request and name
+
+A `blocked` beat may carry `detail.request`: `{kind: "permission"|"question"|"plan",
+tool?, summary?, question?, options?}` (summary at most 120 characters, question
+240, up to four options of 80). A later `blocked` beat without one keeps it until
+the unblock, so a generic Notification beat does not erase what a tool-specific
+beat said; `tool` beats keep it, and the unblock, `end` or any other event clears
+it. Harnesses that cannot supply the text (Claude permission prompts) send kind
+and tool only. A beat may also carry a top-level `first_prompt` (at most 70
+characters, sent once; the first one wins and `end` clears it), and a `status`
+beat may carry a top-level `title`, the harness's own session name.
+
+Every string is flattened to one line, capped, and secrets-scrubbed on the way
+in; if a token pattern survives the scrub the whole request (or the whole prompt
+hint) is dropped, never a partial. Nothing is persisted: it is registry memory,
+shown and never scored, and it cannot change the derived state.
+
+`live-status` rows carry `request`, `name` and `name_source`. The name comes from
+one ladder in the daemon: the harness's native title (`native`), then the kb
+title, then the first prompt (`derived`), then `<project> · <first 8 chars of the
+id>` (`fallback`). Non-loopback callers get the request and name re-validated and
+re-scrubbed; a name that fails falls to the next rung. `session.state` fires when
+the request changes while the row stays blocked and carries only `request_kind`
+(`permission|question|plan`), never any text. `kb sessions status` prints the
+name in its NAME column and the request on an indented line under a blocked row.
+
 ## `kb sessions status`
 
 ```
@@ -412,7 +438,7 @@ gate and `KB_BEAT_HEARTBEAT=0` (it is a lifecycle beat), once per block.
 - Eight hours of silence ends the claim: the row becomes `presumed_ended`
   and leaves the lane.
 - A second prompt while a missed unblock still holds the flag is not
-  re-announced (`session.state` fires on a change of `(state, blocked)`).
+  re-announced (`session.state` fires on a change of `(state, blocked)` or of the pending request).
 
 ## Notification, without writing daemon code
 
@@ -420,7 +446,7 @@ kb has one sanctioned outbound path — the `[webhooks]` event→URL bridge
 (see [`configuration.md` → `[webhooks]`](configuration.md#webhooks)) —
 and one machine-readable event stream (`kb events --follow`). The
 `session.state` SSE kind (fires **only on a change of the derived
-view `(state, blocked)`**, never per beat) is what either path subscribes to. No new outbound code
+view `(state, blocked)` or of the pending request's fingerprint**, never per beat) is what either path subscribes to. No new outbound code
 was written for this: both routes below are configuration, or a small
 example script, never a daemon change — kb's own recorded posture is
 "no push mechanics in the daemon" (see README → Non-goals), and building
@@ -428,11 +454,15 @@ an ntfy client into kb would cross it.
 
 The payload on `session.state` is deliberately small:
 `{session_id, harness, state, holder, project, since_unix, blocked,
-blocked_tool?}` — `blocked_tool` is a validated tool-name token and appears
-only while blocked. There is **no** `title`/`last_line`/`detail_reason`
+blocked_tool?, request_kind?}` — `blocked_tool` is a validated tool-name token and appears
+only while blocked; `request_kind` is the closed word `permission|question|plan`
+and never any request text. There is **no** `title`/`last_line`/`detail_reason`
 (those only ever ride the request/response bodies, never the broadcast). It
 fires on a change of `(state, blocked)`, so becoming blocked or unblocked
-is its own event even though the state stays `working`. Because it fires
+is its own event even though the state stays `working`. It also fires when
+only the pending request changes on an already-blocked row, so a second
+`blocked` frame can follow the first: a webhook or ntfy consumer should
+de-duplicate on `blocked` (or on `session_id` plus `request_kind`). Because it fires
 only when a beat arrives, its `state` is only ever `working`, `waiting` or
 `finished` (see the note under Path B).
 

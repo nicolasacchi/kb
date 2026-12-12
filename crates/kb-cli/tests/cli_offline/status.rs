@@ -146,3 +146,136 @@ fn status_sends_bearer_against_auth_on_daemon() {
     let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(parsed["kbs"].as_array().unwrap().len(), 2);
 }
+
+/// GLANCE1: stub daemon for `kb sessions status`: `/api/identity` answers,
+/// `/api/sessions/live-status` returns `rows` verbatim.
+fn spawn_live_status_stub(rows: &str) -> String {
+    let body = format!(r#"{{"sessions":{rows}}}"#);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let body = body.clone();
+            std::thread::spawn(move || {
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            req.extend_from_slice(&buf[..n]);
+                            if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let head = String::from_utf8_lossy(&req);
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let out: &str = if path.starts_with("/api/sessions/live-status") {
+                    &body
+                } else if path.starts_with("/api/identity") {
+                    r#"{"name":"default","version":"0.0.0","host":"test"}"#
+                } else {
+                    "{}"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{out}",
+                    out.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn glance_rows() -> String {
+    serde_json::json!([
+        {
+            "session_id": "11111111-aaaa-bbbb-cccc-000000000001", "harness": "claude",
+            "holder": "agent", "state": "working", "source": "hook",
+            "confidence": "observed", "since_unix": 100, "since_secs": 30,
+            "project": "demo", "title": "old title field", "resume": "claude -r x",
+            "blocked": true, "blocked_tool": "AskUserQuestion",
+            "name": "fix the login redirect", "name_source": "derived",
+            "request": {
+                "kind": "question", "tool": "AskUserQuestion",
+                "question": "Which database?", "options": ["pg", "sqlite"]
+            }
+        },
+        {
+            "session_id": "22222222-aaaa-bbbb-cccc-000000000002", "harness": "claude",
+            "holder": "human", "state": "waiting", "source": "hook",
+            "confidence": "observed", "since_unix": 100, "since_secs": 90,
+            "project": "demo", "title": "legacy daemon title", "resume": "claude -r y",
+            "blocked": false
+        }
+    ])
+    .to_string()
+}
+
+#[test]
+fn sessions_status_prints_the_daemon_name_and_the_pending_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let endpoint = spawn_live_status_stub(&glance_rows());
+    let out = isolated(Command::cargo_bin("kb").unwrap(), tmp.path())
+        .args(["sessions", "status", "--daemon", &endpoint, "--no-color"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    // the NAME column shows the daemon's `name`, not the `title` field
+    assert!(text.contains("fix the login redirect"), "{text}");
+    assert!(!text.contains("old title field"), "{text}");
+    // an older daemon (no `name`) keeps the title text
+    assert!(text.contains("legacy daemon title"), "{text}");
+    // the request is an indented line under its row
+    let line = text
+        .lines()
+        .find(|l| l.contains("request:"))
+        .unwrap_or_else(|| panic!("no request line:\n{text}"));
+    assert!(
+        line.starts_with("          request: question (AskUserQuestion)"),
+        "{line}"
+    );
+    assert!(line.contains("Which database?"), "{line}");
+    assert!(line.contains("[pg | sqlite]"), "{line}");
+    assert_eq!(text.matches("request:").count(), 1, "{text}");
+}
+
+#[test]
+fn sessions_status_json_passes_name_source_and_request_through() {
+    let tmp = tempfile::tempdir().unwrap();
+    let endpoint = spawn_live_status_stub(&glance_rows());
+    let out = isolated(Command::cargo_bin("kb").unwrap(), tmp.path())
+        .args(["sessions", "status", "--daemon", &endpoint, "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let rows: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    let rows = rows.as_array().unwrap();
+    let first = rows
+        .iter()
+        .find(|r| r["session_id"].as_str().unwrap().starts_with("1111"))
+        .unwrap();
+    assert_eq!(first["name"], "fix the login redirect");
+    assert_eq!(first["name_source"], "derived");
+    assert_eq!(first["request"]["kind"], "question");
+    assert_eq!(
+        first["request"]["options"],
+        serde_json::json!(["pg", "sqlite"])
+    );
+    let second = rows
+        .iter()
+        .find(|r| r["session_id"].as_str().unwrap().starts_with("2222"))
+        .unwrap();
+    for k in ["name", "name_source", "request"] {
+        assert!(second.get(k).is_none(), "{k} must be absent: {second}");
+    }
+}
