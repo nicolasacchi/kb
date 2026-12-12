@@ -25,6 +25,7 @@ use Class::{Posture, Reviewed};
 const INVENTORY: &[(&str, Class)] = &[
     ("Visibility", Posture),
     ("Origin", Posture),
+    ("Consent", Posture),
     (
         "CredentialPin",
         Reviewed(

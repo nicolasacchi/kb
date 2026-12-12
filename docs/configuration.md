@@ -511,6 +511,30 @@ anyway. This is a convention gate for light security, not a hard
 boundary: a local non-browser client can forge both the `Origin` and
 the intent header.
 
+## `[dispatch]`
+
+The agent-control dispatch tier: a daemon-wide, append-only ledger
+(`kb-dispatch/1`, at `<state>/dispatch/ledger.jsonl`) that records every act
+one session or the operator directs at another session. This release ships
+only the ledger and its state derivation: no route, CLI verb or delivery
+service reads it yet, so setting the key changes nothing you can observe.
+Once routes exist the whole tier answers a bodiless 404 while it is off, the
+way `[terminal]` does.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Whether the dispatch tier is on. Absent or `false` = off. |
+
+```toml
+[dispatch]
+enabled = false
+```
+
+The ledger directory is part of the daemon-wide state that `kb backup`
+carries and `kb restore` returns (with the slates and the terminal prompt
+queues), and `kb reset` leaves it alone. Text in a row is stored
+secrets-scrubbed and capped at 32 KiB; raw text is never written.
+
 ## `[webhooks]`
 
 Daemon-wide reactive bridge: one background subscriber forwards selected
