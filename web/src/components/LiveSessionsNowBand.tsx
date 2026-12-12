@@ -27,7 +27,7 @@
 // terminal panel is mounted on this list (T14: the panel mounts after an
 // explicit click on the session page).
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { AttentionMark } from "@kb/ui/AttentionMark";
@@ -491,7 +491,14 @@ function FolderGroupSection({
   // Phone: the group head is a 44 px toggle; a folder with a blocked row starts open, the rest closed (the body
   // stays mounted, `hidden`, like the lanes). Desktop: a plain heading, every group open.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const open = userOpen ?? group.blocked > 0;
+  // A deep link (`#kb-now-waiting`, `#kb-now-blocked`) to a row in this group opens it, so the target is visible.
+  const ownsHash = useHashOwner(anchors, group.rows);
+  // The hash forces the group open when it starts to name one of its rows (even past a user collapse); the user
+  // can collapse it again afterwards.
+  useEffect(() => {
+    if (ownsHash) setUserOpen(true);
+  }, [ownsHash]);
+  const open = userOpen ?? (group.blocked > 0 || ownsHash);
   const bodyId = `kb-nowf-body-${group.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
   const shown = all || group.hiddenFinished === 0 ? group.rows : group.rows.slice(0, group.rows.length - group.hiddenFinished);
   const title = folderDisplayLabel(group);
@@ -768,4 +775,18 @@ function CopyResumeIcon({ resume }: { resume: string }) {
       onClick={copy}
     />
   );
+}
+
+/// True while `location.hash` names the anchor of one of `rows`. A user toggle still wins over it.
+function useHashOwner(anchors: Map<string, string>, rows: readonly LiveStatusRow[]): boolean {
+  const read = () => (typeof window === "undefined" ? "" : window.location.hash.replace(/^#/, ""));
+  const [hash, setHash] = useState(read);
+  useEffect(() => {
+    const on = () => setHash(read());
+    on();
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  if (!hash) return false;
+  return rows.some((r) => anchors.get(r.session_id) === hash);
 }

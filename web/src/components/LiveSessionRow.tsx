@@ -53,8 +53,13 @@ export type RequestView = {
  * Conversation projection (only a capture at least as new as the block), the beat's reason, then a generic
  * line. `null` for a row that is not blocked: a request is never invented for one.
  */
+/** Blocked means working or stalled with the flag; a presumed_ended row keeps the sticky flag but its claim ended. */
+export function isRowBlocked(row: Pick<LiveStatusRow, "state" | "blocked">): boolean {
+  return row.blocked === true && (row.state === "working" || row.state === "stalled");
+}
+
 export function resolveRequest(row: LiveStatusRow, conv: ConversationResult | undefined): RequestView | null {
-  if (row.blocked !== true) return null;
+  if (!isRowBlocked(row)) return null;
   const req = rowRequest(row);
   const tool = req?.tool ?? row.blocked_tool;
   const toolPart = tool ? { tool } : {};
@@ -101,7 +106,7 @@ const STATE_LABEL: Record<string, string> = {
 };
 
 function stateLabel(row: LiveStatusRow): string {
-  return row.blocked === true && (row.state === "working" || row.state === "stalled")
+  return isRowBlocked(row)
     ? "needs you"
     : (STATE_LABEL[row.state] ?? row.state);
 }
@@ -109,7 +114,7 @@ function stateLabel(row: LiveStatusRow): string {
 /** `you`, `agent` or `you · tool: X`; a finished row waits for nothing. */
 export function waitingFor(row: LiveStatusRow, req: RequestView | null): string | null {
   if (row.state === "finished" || row.state === "presumed_ended") return null;
-  if (row.blocked === true) return req?.kind === "permission" && req.tool ? `you · tool: ${req.tool}` : "you";
+  if (isRowBlocked(row)) return req?.kind === "permission" && req.tool ? `you · tool: ${req.tool}` : "you";
   return row.holder === "agent" ? "agent" : "you";
 }
 
@@ -131,7 +136,7 @@ export default function LiveSessionRow({
 }) {
   const location = useLocation();
   const [open, setOpen] = useState(false);
-  const blocked = row.blocked === true;
+  const blocked = isRowBlocked(row);
   // The Conversation read is made only for a blocked row whose beat carried no request text (finite
   // staleTime Infinity, bridge-invalidated: one fetch per such row, never a poll).
   const beatReq = rowRequest(row);

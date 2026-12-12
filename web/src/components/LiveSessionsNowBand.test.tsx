@@ -805,4 +805,22 @@ describe("LiveSessionsNowBand - By folder on a phone (GLANCE3)", () => {
     expect(toggles[1].getAttribute("aria-expanded")).toBe("true");
     expect(bodies[1]?.hasAttribute("hidden")).toBe(false);
   });
+
+  it("a deep link hash opens the collapsed folder that owns the anchor", () => {
+    localStorage.clear();
+    phoneMedia();
+    window.location.hash = "#kb-now-waiting";
+    renderWithQuery(
+      <LiveSessionsNowBand
+        rows={[row({ session_id: "w", state: "waiting", holder: "human", project: "beta", cwd: "/w/beta" })]}
+        now={NOW_MS}
+      />,
+    );
+    const toggle = screen.getByTestId("nowf-group-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const anchor = document.getElementById("kb-now-waiting");
+    expect(anchor).not.toBeNull();
+    expect(anchor?.closest("[hidden]")).toBeNull();
+    window.location.hash = "";
+  });
 });

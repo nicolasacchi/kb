@@ -230,6 +230,15 @@ describe("LiveSessionRow - identity, state and links", () => {
     expect(names).toEqual(["more"]);
   });
 
+  it("a presumed_ended row with the sticky blocked flag shows no request block", () => {
+    mount(blockedRow({ state: "presumed_ended", confidence: "presumed", source: "capture", detail_reason: "perm" }));
+    const li = screen.getByTestId("nowf-row");
+    expect(li.className).not.toContain("is-blocked");
+    expect(li.hasAttribute("data-blocked")).toBe(false);
+    expect(screen.queryByTestId("nowf-request")).toBeNull();
+    expect(screen.queryByTestId("nowf-kind")).toBeNull();
+  });
+
   it("a presumed row is muted and captioned, and never invents a request", () => {
     mount(row({ session_id: "p", state: "waiting", holder: "human", confidence: "presumed", source: "capture" }));
     const li = screen.getByTestId("nowf-row");

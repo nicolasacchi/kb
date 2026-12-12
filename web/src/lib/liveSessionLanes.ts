@@ -413,14 +413,14 @@ export function groupLiveByFolder(
 }
 
 /// "N need you · M working · K idle": the counts come from the same bucketing as the Header chip (`blockedCount`
-/// and the lanes), so they cannot disagree with it. Idle is waiting plus cold plus resuming; finished rows are
+/// and the lanes), so they cannot disagree with it. Idle is waiting plus cold (the Header chip's `waitingCount`; resuming rows are not counted); finished rows are
 /// not counted.
 export function liveSummary(rows: readonly LiveStatusRow[]): { needYou: number; working: number; idle: number } {
   const lanes = bucketLiveSessions(rows);
   return {
     needYou: lanes.blocked.length,
     working: lanes.inProgress.length,
-    idle: lanes.waiting.length + lanes.resuming.length,
+    idle: lanes.waiting.length,
   };
 }
 

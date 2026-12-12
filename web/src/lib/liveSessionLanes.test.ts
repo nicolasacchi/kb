@@ -474,7 +474,7 @@ describe("groupLiveByFolder (GLANCE3)", () => {
 });
 
 describe("liveSummary (GLANCE3)", () => {
-  it("agrees with blockedCount and the lanes: need you, working, idle (waiting + cold + resuming)", () => {
+  it("agrees with blockedCount and the lanes: need you, working, idle (waiting + cold, as the chip)", () => {
     const rows = [
       row({ session_id: "b", blocked: true }),
       row({ session_id: "w" }),
@@ -485,7 +485,8 @@ describe("liveSummary (GLANCE3)", () => {
       row({ session_id: "f", state: "finished" }),
     ];
     const s = liveSummary(rows);
-    expect(s).toEqual({ needYou: 1, working: 2, idle: 3 });
+    expect(s).toEqual({ needYou: 1, working: 2, idle: 2 });
+    expect(s.idle).toBe(waitingCount(rows));
     expect(s.needYou).toBe(blockedCount(rows));
   });
 });
