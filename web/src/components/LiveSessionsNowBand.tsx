@@ -33,7 +33,6 @@ import { Icon } from "@kb/ui/icons";
 import { AttentionMark } from "@kb/ui/AttentionMark";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { Notice } from "@kb/ui/Notice";
-import { StateCard } from "@kb/ui/StateCard";
 import { ViewBar, type Cluster } from "@kb/ui/ViewBar";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { useIsMobile } from "../hooks/useIsMobile";
@@ -415,6 +414,9 @@ function FolderBand({
   errorNotice: ReactNode;
 }) {
   const { groups, mergedByName } = groupLiveByFolder(rows);
+  // A quiet fleet costs zero visual noise, as in By state: no toggle, no summary, no empty card (the page's own
+  // empty state and one view bar / one meta line are pinned by sessions.desk.dom.test).
+  if (groups.length === 0) return <>{errorNotice}</>;
   const sum = liveSummary(rows);
   // The Header chip's deep links (`#kb-now-blocked`, `#kb-now-waiting`, `#kb-now-resuming`) land on the first
   // row of that kind, in page order.
@@ -457,32 +459,21 @@ function FolderBand({
           <span data-testid="now-summary-idle">{sum.idle} idle</span>
         </MetaLine>
       </div>
-      {groups.length === 0 ? (
-        <StateCard
-          kind="empty"
-          size="inline"
-          title="No live sessions"
-          reason="Sessions appear here while an agent is running or waiting."
-        />
-      ) : (
-        <>
-          {mergedByName && (
-            <p className="kb-nowf__caption" data-testid="now-folder-caption">
-              {FOLDER_CAPTION}
-            </p>
-          )}
-          {groups.map((g) => (
-            <FolderGroupSection
-              key={g.key}
-              group={g}
-              now={now}
-              terminalAdmitted={terminalAdmitted}
-              phone={phone}
-              anchors={anchors}
-            />
-          ))}
-        </>
+      {mergedByName && (
+        <p className="kb-nowf__caption" data-testid="now-folder-caption">
+          {FOLDER_CAPTION}
+        </p>
       )}
+      {groups.map((g) => (
+        <FolderGroupSection
+          key={g.key}
+          group={g}
+          now={now}
+          terminalAdmitted={terminalAdmitted}
+          phone={phone}
+          anchors={anchors}
+        />
+      ))}
     </div>
   );
 }

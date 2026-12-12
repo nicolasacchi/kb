@@ -729,10 +729,11 @@ describe("LiveSessionsNowBand - By folder (GLANCE3)", () => {
     expect(screen.getByTestId("now-summary-needyou").tagName).toBe("SPAN");
   });
 
-  it("no rows: a No live sessions state card, and By state keeps rendering nothing", () => {
+  it("no rows: both views render nothing (a quiet fleet adds no chrome to the page)", () => {
     localStorage.clear();
-    renderWithQuery(<LiveSessionsNowBand rows={[]} now={NOW_MS} />);
-    expect(screen.getByText("No live sessions")).toBeTruthy();
+    const folder = renderWithQuery(<LiveSessionsNowBand rows={[]} now={NOW_MS} />);
+    expect(folder.container.textContent).toBe("");
+    expect(document.querySelector("[data-kb-viewbar]")).toBeNull();
     cleanup();
     localStorage.setItem(NOW_VIEW_KEY, "state");
     const { container } = renderWithQuery(<LiveSessionsNowBand rows={[]} now={NOW_MS} />);
