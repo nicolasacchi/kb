@@ -25,22 +25,22 @@
     --rdiff-toolbar-h: var(--rdiff-stick-top, calc(var(--topbar-h) + 1px));
   }
   :root:root .kbc-rdiff__toolbar {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
   }
-  /* Back, title, the bar, then the help key: DOM order, no visual reorder. The
-     title gives way first (down to 8ch, at the large body size, the full text stays in its `title`); the
-     bar takes everything else, and its clusters wrap INSIDE the bar only when
-     they do not fit, so the toolbar stays one row wherever the controls fit and
-     never overflows where they do not. */
+  /* Back, title, the bar, then the help key: DOM order, no visual reorder. One line, so flex-shrink does the
+     work (a wrapping row would break lines on UNSHRUNK sizes). The bar is content-sized and keeps its width;
+     the title takes the slack up to 60ch, and shrinks first (down to 8ch) when the row is tight. Its clusters
+     wrap INSIDE the bar only when even that does not fit. The full title stays in its `title`. */
   :root:root .kbc-rdiff__toolbar .kbc-rdiff__title {
-    flex: 0 1 12ch;
+    flex: 1 8 12ch;
     min-width: 8ch;
-    max-width: 12ch;
+    max-width: 60ch;
     font-size: var(--fs-lg);
   }
   :root:root .kbc-rdiff__toolbar .kb-viewbar {
     order: 0;
-    flex: 1 1 0;
+    flex: 0 1 auto;
+    margin-left: auto;
     min-width: 0;
   }
   :root:root .kbc-rdiff__toolbar .kbc-rdiff__help {
@@ -63,6 +63,19 @@
   }
   :root:root .kbc-rdiff__toolbar .kbc-rdiff__jump {
     flex: 0 1 120px;
+  }
+  /* The back link is an icon button: the standard control width, and a hit area as tall as the control. The box
+     stays 22px tall (the layout ratchet), the ::after reaches the rest of --ctl-h. */
+  :root:root .kbc-rdiff__toolbar .kbc-rdiff__back {
+    position: relative;
+    justify-content: center;
+    min-width: var(--ctl-h, 28px);
+    min-height: 22px;
+  }
+  :root:root .kbc-rdiff__toolbar .kbc-rdiff__back::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((22px - var(--ctl-h, 28px)) / 2)) 0;
   }
   /* The census sentence stays in the DOM (and its `title`), as hidden text. */
   :root:root .kbc-rdiff__toolbar .kbc-rdiff__noise-census {
