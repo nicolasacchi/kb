@@ -30,6 +30,7 @@ import { useConvTurns } from "../../hooks/useConvTurns";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSessionCommits, useSessionFiles } from "../../hooks/useSessionRefs";
 import { captureFailureText, freshnessText, LIVE_CAPTURE_HINT } from "../rail/conversationRows";
+import { ConvFullContext } from "./ConvToolLine";
 import { ConvHighlightContext, keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvViewDivider } from "./ConvViewDivider";
@@ -442,7 +443,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
     </button>
   );
 
-  return (
+  const view = (
     <ConvPhoneContext.Provider value={phone}>
       <ConvHighlightContext.Provider value={highlight}>
         <div
@@ -630,4 +631,6 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
       </ConvHighlightContext.Provider>
     </ConvPhoneContext.Provider>
   );
+  // TURNSLIM: a truncated tool result opens by reading its one turn in the full shape.
+  return <ConvFullContext.Provider value={turns.loadFull}>{view}</ConvFullContext.Provider>;
 });
