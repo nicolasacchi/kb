@@ -292,6 +292,25 @@ fn a_rewound_branch_is_never_a_cut() {
 }
 
 #[test]
+fn turns_written_after_the_last_prompt_record_still_have_legal_cuts() {
+    // `last-prompt` names the leaf as of ITS write; the newest turns continue
+    // that leaf and are written behind it. They are on the conversation, so
+    // the newest stretch must not become one uncuttable part.
+    let mut tx = Tx::new();
+    tx.turns(4, 400);
+    let leaf = tx.tip.clone().unwrap();
+    tx.last_prompt(&leaf);
+    tx.turns(12, 400);
+    let text = tx.text();
+    let (_d, src, state) = rig(&text);
+    let p = plan(&src, &state, 3000);
+    let lp = text.find("\"last-prompt\"").unwrap() as u64;
+    let after: Vec<_> = p.parts.iter().filter(|x| x.start_offset > lp).collect();
+    assert!(after.len() >= 2, "no cut after the last-prompt: {}", p.json);
+    assert_eq!(emitted(&src, &p), text.as_bytes());
+}
+
+#[test]
 fn a_prompt_after_a_compact_boundary_is_preferred() {
     let mut tx = Tx::new();
     tx.human(250);

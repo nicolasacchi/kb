@@ -236,35 +236,27 @@ cap_cseg_pass() { # <transcript> <hook-session-id> <size> <tab>
   cap_cseg_assign_sidecars "$(dirname "$tpath")/$rawsid/subagents" "$n"
 
   local -a NEED=()
-  local needed=0 migrating=0
+  local needed=0
   for ((i = 1; i <= n; i++)); do
     if [ "$(cap_cseg_tab_get "$tab" "$i")" != "${PKEY[$i]}" ] || ! cap_cseg_exists "${PID[$i]}"; then
       NEED[$i]=1
       needed=$((needed + 1))
     fi
   done
-  # A session captured whole before it crossed the threshold: its bare-id file
-  # holds EVERY turn until part 1 is re-landed as the first slice, so part 1
-  # goes first (a chain view that met the old whole file next to a landed tail
-  # would show turns twice).
-  if [ -z "$(cap_cseg_tab_get "$tab" 1)" ] && cap_cseg_exists "$rawsid"; then migrating=1; fi
-
-  local -a ORDER=()
-  if [ "$migrating" = 1 ]; then
-    for ((i = 1; i <= n; i++)); do ORDER+=("$i"); done
-  else
-    ORDER+=("$n")
-    for ((i = 1; i < n; i++)); do ORDER+=("$i"); done
-  fi
-
+  # (A session captured whole before it crossed the threshold holds EVERY turn
+  # in its bare-id file until part 1 is re-landed as the first slice; the
+  # ascending order below lands part 1 first.)
+  # ORDER is always ASCENDING and a pass stops at the first part it cannot land
+  # (the per-pass freeze budget, the deadline): a chain read takes the
+  # contiguous prefix of landed parts, so a stale part N-1 (the old live tail,
+  # longer than its new frozen form) is rewritten BEFORE the new part N lands,
+  # and an interrupted pass leaves a shorter conversation (a tail gap that the
+  # next pass fills), never the same turns twice.
   local per="${KB_CAPTURE_SEG_FREEZE_PER_PASS:-4}" frozen_done=0 landed=0 more=0 k rc
   case "$per" in '' | *[!0-9]*) per=4 ;; esac
-  for k in "${ORDER[@]}"; do
+  for ((k = 1; k <= n; k++)); do
     [ -n "${NEED[$k]:-}" ] || continue
-    if [ "$k" -lt "$n" ] && [ "$frozen_done" -ge "$per" ]; then more=1; continue; fi
-    # A migration lands the tail only once every closed part is in: a chain
-    # with a hole would read as a shorter conversation than before.
-    if [ "$k" = "$n" ] && [ "$migrating" = 1 ] && [ "$more" = 1 ]; then continue; fi
+    if [ "$k" -lt "$n" ] && [ "$frozen_done" -ge "$per" ]; then more=1; break; fi
     if [ "$(hook_left_ms)" -lt 3000 ]; then more=1; break; fi
     cap_cseg_land "$k" "${PID[$k]}" "$rawsid"
     rc=$?
@@ -277,8 +269,10 @@ cap_cseg_pass() { # <transcript> <hook-session-id> <size> <tab>
     [ "$k" -lt "$n" ] && frozen_done=$((frozen_done + 1))
   done
   if [ "$more" = 1 ]; then
+    # Nothing landed yet but parts are still needed: hand over to the detached
+    # worker (124 in Stop mode), never a bare failure.
     [ "$landed" -gt 0 ] && return 10
-    return 1
+    return 124
   fi
   # Everything the plan names is landed: drop what the plan no longer reaches.
   cap_cseg_drop_orphans "$tab" "$n" "$rawsid" || return 1

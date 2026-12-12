@@ -554,17 +554,31 @@ registering anywhere `kb-memory` is already installed. Design:
     timestamp (the sidecar files are staged into that part's own scratch
     directory; workflow journals and TaskOutput snapshots are not staged for a
     chain).
-  - **Migration.** A session already captured whole that later crosses the
-    threshold converts in place: part 1 is re-landed FIRST as the first slice
-    (the old whole file would otherwise sit next to a landed tail and show every
-    turn twice), then the closed parts, then the tail. An interrupted conversion
-    resumes at the next capture; the chain read only widens over the contiguous
-    parts 1..k, so it never shows a duplicate. Review comments anchored to a turn
-    that stays in part 1 still resolve; a comment on a turn that moves to a later
-    part cannot be carried (a comment cannot span a cut and there is no
-    cross-artifact move), so it shows as an honest orphan on the old artifact.
+  - **Migration and growth order.** Parts always land in ASCENDING order and a
+    pass stops at the first part it cannot land (the per-pass freeze budget or
+    the deadline; the rest goes to a detached worker). A session already
+    captured whole that later crosses the threshold converts in place: part 1 is
+    re-landed FIRST as the first slice (the old whole file would otherwise sit
+    next to a landed tail and show every turn twice), then the closed parts,
+    then the tail. The same order covers ordinary growth that makes a new cut:
+    the old live tail (part N-1) is rewritten shorter as a frozen part BEFORE
+    the new tail lands, so an interrupted pass leaves a shorter conversation
+    (the missing newest stretch lands at the next capture), never the same turn
+    twice. The chain read only widens over the contiguous parts 1..k. Review
+    comments live in the sidecar of the artifact they were made on: part 1 keeps
+    the bare id, so the anchors on turns that stay in part 1 keep resolving
+    against its decoded transcript by the existing anchor ladder; a comment on a
+    turn that moves to a later part cannot follow it (a comment cannot span a cut
+    and there is no cross-artifact move), so it stays on the old artifact as a
+    stale anchor. That anchor behaviour is the existing artifact-id and
+    anchor-resolution machinery, not something the hook adds: it is not covered
+    by a chain-specific test here, and the conversion does not print a count of
+    the comments left behind.
   - **Over the 48 MiB cap.** The cap is NOT raised and `--allow-oversized` is
-    never passed: each part is under it by construction. The CAPFIX refusal
+    never passed: every part is checked against it before it is landed, and the
+    capture is refused if one part still exceeds it (the planner cuts near the
+    segment target but has no hard cut, so a stretch with no legal cut can grow
+    past `2 x target` and up to or beyond the cap). The CAPFIX refusal
     (`refused/over_cap`, the doctor WARN, the Conversation footer) now fires only
     when segmentation itself is impossible (kill switch, no `kb`, a `kb` without
     `segment-plan --harness claude`, a planner error, or a stretch with no legal

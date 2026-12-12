@@ -232,7 +232,8 @@ fn live_set(entries: &[Entry], metas: &[Meta]) -> Option<Vec<bool>> {
         .find_map(|u| by_uuid.get(quoted(u).as_str()).copied());
     let leaf =
         from_last_prompt.or_else(|| (0..n).rev().find(|&i| metas[i].chain && !metas[i].side));
-    let mut cur = leaf?;
+    let leaf_idx = leaf?;
+    let mut cur = leaf_idx;
     let mut on = vec![false; n];
     loop {
         if on[cur] {
@@ -259,6 +260,25 @@ fn live_set(entries: &[Entry], metas: &[Meta]) -> Option<Vec<bool>> {
         match next {
             Some(x) => cur = x,
             None => break,
+        }
+    }
+    // Records written AFTER the leaf that continue it (its descendants): the
+    // newest stretch when `last-prompt` was written before the newest turns.
+    // Only descendants of the leaf, never a sibling branch of an ancestor, so
+    // a rewound branch stays off the chain.
+    let mut desc: HashSet<usize> = HashSet::new();
+    desc.insert(leaf_idx);
+    for i in (leaf_idx + 1)..n {
+        if !metas[i].chain {
+            continue;
+        }
+        let parent = entries[i]
+            .parent
+            .as_deref()
+            .and_then(|p| by_uuid.get(p).copied());
+        if parent.is_some_and(|j| desc.contains(&j)) {
+            desc.insert(i);
+            on[i] = true;
         }
     }
     Some(on)

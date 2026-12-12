@@ -11,6 +11,8 @@
 #       an interrupted conversion leaves a consistent chain and resumes
 #   g5  kill switch + planner unavailable: CAPFIX behaviour (single path / refused)
 #   g6  over the cap: segmented into parts that each fit (the cap is not raised)
+#   g8  growth interrupted after a new cut: a stale old tail is never next to the new one
+#   g9  nothing landed yet but parts remain: handed over (timeout), never a bare error
 #   g7  content-free: a sentinel in the transcript never reaches a marker, beat or stderr
 #
 # Synthetic transcripts only (fixtures/claude-chain-tool.py). Needs the REAL `kb`.
@@ -226,6 +228,33 @@ for f in $(python3 -I "$TOOL" parts "$KB_SESSIONS_DIR" "$SID"); do
   [ "$(stat -c %s "$KB_SESSIONS_DIR/$f")" -le 60000000 ] || bad "part $f is huge"
 done
 check "--allow-oversized is never passed" "0" "$(calls 'allow-oversized')"
+
+echo "== g8: growth that makes a new cut, interrupted: the chain never repeats a turn =="
+setup_rig g8
+gen 60 1000
+export KB_CAPTURE_SEGMENT_BYTES=60000
+stop
+g8_n="$(nparts)"
+gen 120 1000
+: >"$MOCK_KB_LOG"
+MOCK_FAIL_CAPTURE_FROM=2 stop
+python3 -I "$TOOL" chain "$KB_SESSIONS_DIR" "$SID" "$rig/g8mid.jsonl" 2>/dev/null
+check "interrupted after the old tail was frozen: no duplicated turn" "0" "$(python3 -I "$TOOL" dups "$rig/g8mid.jsonl")"
+cmp -s <(head -c "$(stat -c %s "$rig/g8mid.jsonl")" "$tr") "$rig/g8mid.jsonl" \
+  && ok "the interim chain is a byte prefix of the source (a shorter conversation, never a repeat)" \
+  || bad "interim chain is not a prefix of the source"
+stop
+chain_equals_source && ok "the next pass completes the grown chain" || bad "grown chain incomplete"
+[ "$(nparts)" -gt "$g8_n" ] && ok "and it has more parts than before" || bad "no new part"
+
+echo "== g9: needed parts but no budget to land any: handed over as a timeout, not an error =="
+setup_rig g9
+gen 60 1000
+export KB_CAPTURE_SEGMENT_BYTES=60000 KB_CAPTURE_SEG_FREEZE_PER_PASS=0
+stop
+check "nothing landed" "0" "$(calls 'sessions capture')"
+check "recorded as failed" "failed" "$(mval state)"
+check "reason is timeout (the Stop handed over), not error" "timeout" "$(mval reason)"
 
 echo "== g7: nothing of the transcript reaches a marker, a beat or stderr =="
 setup_rig g7
