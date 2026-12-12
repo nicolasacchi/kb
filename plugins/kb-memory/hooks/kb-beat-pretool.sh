@@ -14,7 +14,13 @@
 # 2 and never prints to stdout (apart from kb-beat.sh's own DRYRUN body).
 #
 # Only the tool NAME is read from the payload (`tool_name`), never
-# `tool_input`. A payload with a non-empty `agent_id` is a subagent's tool
+# `tool_input` -- with ONE exception (GLANCE2): a main-thread AskUserQuestion or
+# ExitPlanMode is a BLOCK, not a heartbeat, so that call builds a bounded
+# `kb_request` (the first question + up to 4 option labels, or the plan's first
+# line; never the plan body) and sends `kb-beat.sh claude blocked` instead. It
+# skips the same-tool dedupe and writes no marker (each ask is its own block).
+# Every other tool's `tool_input` stays unread. KB_BEAT_CONTENT=0 builds the
+# request without any text (kind + tool only). A payload with a non-empty `agent_id` is a subagent's tool
 # call: it never names the parent's last tool, so it sends nothing and the
 # parent's own `Agent`/`Task` start stays the evidence.
 #
@@ -61,6 +67,44 @@ IFS=$'\x1f' read -r sid tool agent <<<"$fields" || true
 [ -n "$sid" ] || exit 0
 [ -n "$tool" ] || exit 0
 [ -z "$agent" ] || exit 0
+
+# GLANCE2: a pending question / plan approval is a block carrying its request.
+if [ "$harness" = "claude" ]; then
+  case "$tool" in
+    AskUserQuestion | ExitPlanMode)
+      content=1
+      [ "${KB_BEAT_CONTENT:-}" != "0" ] || content=0
+      beat_in="$(printf '%s' "$input" | jq -c --argjson content "$content" '
+        def clean: if type != "string" then ""
+          else gsub("[\t\r\n]"; " ") | gsub("[\u0001-\u001f\u007f]"; "") | gsub("\\s+"; " ")
+               | sub("^ +"; "") | sub(" +$"; "") end;
+        (.tool_input | if type == "object" then . else {} end) as $ti
+        | (if .tool_name == "AskUserQuestion" then
+            ([ $ti.questions | arrays | .[] | objects ] | .[0] // {}) as $q
+            | {kind: "question", tool: "AskUserQuestion"}
+              + (if $content == 1 then
+                  ( (if ($q.question | clean | length) > 0 then {question: ($q.question | clean | .[0:240])} else {} end)
+                  + ([ $q.options | arrays | .[]
+                       | (if type == "object" then .label else . end) | clean
+                       | select(length > 0) | .[0:80] ] | .[0:4]
+                     | if length > 0 then {options: .} else {} end) )
+                 else {} end)
+          else
+            {kind: "plan", tool: "ExitPlanMode"}
+              + (if $content == 1 then
+                  ([ $ti.plan | strings | split("\n")[] | sub("^[\\s#]+"; "") | clean | select(length > 0) ]
+                   | .[0] // "" | .[0:240]) as $line
+                  | (if $line != "" then {question: $line} else {} end)
+                 else {} end)
+          end) as $r
+        | { session_id, cwd, model, transcript_path, permission_mode, hook_event_name, tool_name,
+            kb_request: $r }
+        | with_entries(select(.value != null))' 2>/dev/null)" || beat_in=""
+      [ -z "$beat_in" ] || printf '%s' "$beat_in" | "$BEAT_SH" "$harness" blocked
+      exit 0
+      ;;
+  esac
+fi
 
 marker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
 mkdir -p "$marker_dir" 2>/dev/null || exit 0

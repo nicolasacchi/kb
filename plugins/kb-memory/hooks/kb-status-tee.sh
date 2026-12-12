@@ -25,6 +25,10 @@
 # non-numeric or out-of-range field is omitted, never null-, zero- or
 # clamp-filled (used_percentage is documented as null early in a session).
 #
+# The statusLine `session_name` (when present) is forwarded as a top-level
+# `title` on the same beat; kb-beat.sh caps it (one line, <=70) and drops it under
+# KB_BEAT_CONTENT=0.
+#
 # Env: KB_STATUS_MIN_INTERVAL_SECS (5), KB_STATUS_REFRESH_SECS (120),
 # KB_STATUS_NOW (epoch override, tests) -- read by kb-beat.sh.
 set -u
@@ -62,6 +66,7 @@ _tee_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || _tee_dir
     def str: if type == "string" and . != "" then . else null end;
     def get(f): try f catch null;
     { session_id: get(.session_id | str),
+      title: get(.session_name | str),
       cwd: get((.workspace.current_dir // .cwd) | str),
       status: ({ model: get((.model | if type == "object" then (.display_name // .id) else . end) | str),
                  context_pct: get(.context_window.used_percentage | pct),
@@ -96,7 +101,8 @@ _tee_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || _tee_dir
     fi
   fi
   payload="$(printf '%s' "$derived" | jq -c --arg br "$branch" \
-    '.status += (if $br != "" then {branch: $br} else {} end) | select((.status | length) > 0)' 2>/dev/null)" || exit 0
+    '.status += (if $br != "" then {branch: $br} else {} end)
+     | select((.status | length) > 0 or (.title | type) == "string")' 2>/dev/null)" || exit 0
   [ -n "$payload" ] || exit 0
   printf '%s' "$payload" | "$_tee_dir/kb-beat.sh" claude status
 ) </dev/null >/dev/null 2>&1 &

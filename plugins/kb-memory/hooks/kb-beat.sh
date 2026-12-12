@@ -67,7 +67,10 @@
 #                                 without touching the script.
 #   KB_BEAT_CONTENT=0            omit `last_line` (Claude Stop's /
 #                                 omp session_stop's last_assistant_message) even when
-#                                 available.
+#                                 available. Also sends NO free text at all: a
+#                                 blocked beat's `detail.request` shrinks to kind +
+#                                 tool (no summary / question / options), and
+#                                 `first_prompt` and `title` are never sent.
 #   KB_BEAT_LEASE_SECS           lease_secs sent with every beat (default
 #                                 900 — design §5's own example value).
 #   KB_BEAT_PATHS=0              omit `detail.tool` / `detail.paths` /
@@ -81,6 +84,19 @@
 #   (blocked, claude) a Notification of type permission_prompt |
 #                                 elicitation_dialog | elicitation_url_dialog
 #                                 beats `blocked`; any other type sends nothing.
+#   (blocked, claude + omp) a hook-built `kb_request` object on stdin
+#                                 ({kind permission|question|plan, tool?, summary?,
+#                                 question?, options?}) is re-validated and re-capped
+#                                 here and sent as `detail.request`; a malformed one is
+#                                 dropped and the beat still sends. A claude input whose
+#                                 hook_event_name is PermissionRequest, or that carries a
+#                                 valid kb_request, passes the Notification filter below.
+#                                 kb_request is read on a blocked beat only.
+#   (prompt, claude) the FIRST prompt of a session also sends a top-level
+#                                 `first_prompt` (one line, <=70 chars; a marker under
+#                                 the hook cache, cleared at start/end).
+#   (status) a top-level `title` (statusLine session_name / omp's title slot) rides
+#                                 the status beat as a top-level `title` (<=70 chars).
 #   (tool start) KB_BEAT_TOOLS / KB_BEAT_TOOLS_MIN_INTERVAL_SECS are read by
 #                                 kb-beat-pretool.sh, not here.
 #   (status) `kb-beat.sh <harness> status` is the ONE producer entry for the typed
@@ -290,6 +306,7 @@ case "$event" in
   start | end)
     if command -v hook_sid_key >/dev/null 2>&1 && [ -n "${session_id:-}" ]; then
       rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/kb/status-$(hook_sid_key "$session_id")" 2>/dev/null || true
+      rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/kb/first-prompt-$(hook_sid_key "$session_id")" 2>/dev/null || true
     fi
     ;;
 esac
@@ -308,6 +325,40 @@ if [ "$_beat_inferred" -eq 1 ]; then
       [ -z "$beat_marker" ] || rm -f "$beat_marker" 2>/dev/null
       ;;
   esac
+fi
+
+# KB_BEAT_CONTENT=0: no free text of any kind leaves this script.
+content_ok=1
+[ "${KB_BEAT_CONTENT:-}" != "0" ] || content_ok=0
+
+# detail.request — a blocked beat (claude, omp) whose stdin carries a hook-built
+# `kb_request`. Re-validated and re-capped here whoever built it: closed `kind`
+# enum, `tool` a plain token, every string stripped of control characters and
+# capped, at most 4 options of at most 80 chars. Anything else is dropped
+# (never a failed beat). Never read on any other event or harness.
+request_json=""
+if [ "$event" = "blocked" ] && { [ "$harness" = "claude" ] || [ "$harness" = "omp" ]; }; then
+  request_json="$(printf '%s' "$input" | jq -c --argjson content "$content_ok" '
+    def clean: if type != "string" then ""
+      else gsub("[\t\r\n]"; " ") | gsub("[\u0001-\u001f\u007f]"; "") | gsub("\\s+"; " ")
+           | sub("^ +"; "") | sub(" +$"; "") end;
+    (.kb_request) as $r
+    | if ($r | type) != "object" then null
+      elif ($r.kind != "permission" and $r.kind != "question" and $r.kind != "plan") then null
+      else
+        { kind: $r.kind }
+        + (if ($r.tool | type) == "string" and ($r.tool | test("^[A-Za-z0-9_.:-]{1,128}$"))
+           then {tool: $r.tool} else {} end)
+        + (if $content == 1 then
+            ( (if ($r.summary | clean | length) > 0 then {summary: ($r.summary | clean | .[0:120])} else {} end)
+            + (if ($r.question | clean | length) > 0 then {question: ($r.question | clean | .[0:240])} else {} end)
+            + (if ($r.options | type) == "array" then
+                ([ $r.options[] | clean | select(length > 0) | .[0:80] ] | .[0:4]) as $o
+                | (if ($o | length) > 0 then {options: $o} else {} end)
+               else {} end) )
+           else {} end)
+      end' 2>/dev/null)" || request_json=""
+  [ "$request_json" != "null" ] || request_json=""
 fi
 
 # detail.reason — blocked only, whatever the Notification payload gives,
@@ -365,18 +416,28 @@ if [ "$event" = "blocked" ]; then
     detail_reason="${detail_reason:0:120}"
     ntype="$(jq_field '.notification_type // empty' "$input")"
     nmsg="$(jq_field '.message // empty' "$input")"
-    case "$ntype" in
-      permission_prompt | elicitation_dialog | elicitation_url_dialog) ;;
-      "")
-        case "$nmsg" in
-          "Claude needs your permission"*) ;;
-          *) exit 0 ;;
-        esac
-        ;;
-      *) exit 0 ;;
-    esac
-    if [[ "$nmsg" =~ ^Claude\ needs\ your\ permission\ to\ use\ ([A-Za-z0-9_.:-]{1,128})$ ]]; then
-      blocked_tool="${BASH_REMATCH[1]}"
+    hook_ev="$(jq_field '.hook_event_name // empty' "$input")"
+    if [ "$hook_ev" = "PermissionRequest" ] || [ -n "$request_json" ]; then
+      # A PermissionRequest hook, or a PreToolUse branch that built a request
+      # (AskUserQuestion / ExitPlanMode), IS the block: no Notification filter.
+      ptool="$(jq_field '.tool_name // empty | if type == "string" then . else empty end' "$input")"
+      if [[ "$ptool" =~ ^[A-Za-z0-9_.:-]{1,128}$ ]]; then
+        blocked_tool="$ptool"
+      fi
+    else
+      case "$ntype" in
+        permission_prompt | elicitation_dialog | elicitation_url_dialog) ;;
+        "")
+          case "$nmsg" in
+            "Claude needs your permission"*) ;;
+            *) exit 0 ;;
+          esac
+          ;;
+        *) exit 0 ;;
+      esac
+      if [[ "$nmsg" =~ ^Claude\ needs\ your\ permission\ to\ use\ ([A-Za-z0-9_.:-]{1,128})$ ]]; then
+        blocked_tool="${BASH_REMATCH[1]}"
+      fi
     fi
   fi
 fi
@@ -461,7 +522,7 @@ fi
 # status object (fields the daemon's grammar accepts; permission_mode mapped by
 # THE one mapping below), or nothing when no field survives.
 beat_status_normalise() {
-  printf '%s' "$1" | jq -c '
+  printf '%s' "$1" | jq -c --argjson content "$content_ok" '
     def pm: if type != "string" or . == "" then null
       elif . == "default" then "default"
       elif . == "plan" then "plan"
@@ -481,8 +542,13 @@ beat_status_normalise() {
         + (if (.at | type) == "number" and .at >= 1000000000 and .at <= 10000000000
            then {at: (.at | floor)} else {} end)
       else null end;
+    def ttl: if type != "string" then null
+      else (gsub("[\t\r\n]"; " ") | gsub("[\u0001-\u001f\u007f]"; "") | gsub("\\s+"; " ")
+            | sub("^ +"; "") | sub(" +$"; "") | .[0:70]
+            | if length > 0 then . else null end) end;
     (.status // {}) as $s
     | { model: ($s.model | txt),
+        title: (if $content == 1 then (.title | ttl) else null end),
         context_pct: ($s.context_pct
           | if type == "number" and . >= 0 and . <= 100 then round else null end),
         cost_usd: ($s.cost_usd
@@ -537,12 +603,17 @@ beat_status_gate() {
 }
 
 status_json=null
+status_title=""
 if [ "$event" = "status" ]; then
   [ "${KB_BEAT_STATUS:-}" != "0" ] || exit 0
   st="$(beat_status_normalise "$input")"
   [ -n "$st" ] || exit 0
   beat_status_gate "$st" || exit 0
-  status_json="$st"
+  # `title` rides inside the gated object (so a title change alone passes the
+  # floor/dedupe marker) but goes out as a TOP-LEVEL beat field.
+  status_title="$(printf '%s' "$st" | jq -r '.title // empty' 2>/dev/null)"
+  status_json="$(printf '%s' "$st" | jq -c 'del(.title) | if length > 0 then . else null end' 2>/dev/null)"
+  [ -n "$status_json" ] || status_json=null
 fi
 
 # beat_companion - claude prompt / turn_end whose hook input names the
@@ -567,6 +638,24 @@ beat_companion() {
   ) </dev/null >/dev/null 2>&1 &
   disown 2>/dev/null || true
 }
+
+# first_prompt — the FIRST prompt of a claude session, once (marker under the
+# hook cache keyed by hook_sid_key, cleared at start/end). One line, <=70 chars.
+# KB_BEAT_CONTENT=0 sends no prompt text and never consumes the marker.
+first_prompt=""
+if [ "$harness" = "claude" ] && [ "$event" = "prompt" ] && [ "$content_ok" -eq 1 ] \
+   && command -v hook_sid_key >/dev/null 2>&1; then
+  _fp_marker="${XDG_CACHE_HOME:-$HOME/.cache}/kb/first-prompt-$(hook_sid_key "$session_id")"
+  if [ ! -e "$_fp_marker" ]; then
+    first_prompt="$(printf '%s' "$input" | jq -r '
+      (.prompt | if type == "string" then . else "" end)
+      | gsub("[\t\r\n]"; " ") | gsub("[\u0001-\u001f\u007f]"; "") | gsub("\\s+"; " ")
+      | sub("^ +"; "") | sub(" +$"; "") | .[0:70]' 2>/dev/null)" || first_prompt=""
+    if [ -n "$first_prompt" ] && mkdir -p "$(dirname "$_fp_marker")" 2>/dev/null; then
+      : >"$_fp_marker" 2>/dev/null || true
+    fi
+  fi
+fi
 
 host="$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)"
 pid="${PPID:-0}"
@@ -604,6 +693,9 @@ body="$(jq -n \
   --arg detail_project "$detail_project" \
   --arg detail_worktree "$detail_worktree" \
   --argjson status_json "$status_json" \
+  --argjson request_json "${request_json:-null}" \
+  --arg first_prompt "$first_prompt" \
+  --arg title "$status_title" \
   '{v: 1, session_id: $session_id, harness: $harness, event: $event, at: $at}
    + (if $host != "" then {host: $host} else {} end)
    + (if $pid > 0 then {pid: $pid} else {} end)
@@ -616,12 +708,15 @@ body="$(jq -n \
        + (if $detail_tool != "" then {tool: $detail_tool} else {} end)
        + (if $detail_phase != "" then {phase: $detail_phase} else {} end)
        + (if $detail_background != null then {background: $detail_background} else {} end)
+       + (if $request_json != null then {request: $request_json} else {} end)
        + (if ($detail_paths | length) > 0
           then {paths: $detail_paths, root: $detail_root, project: $detail_project}
                + (if $detail_worktree != "" then {worktree: $detail_worktree} else {} end)
           else {} end) ) as $d
      | if ($d | length) > 0 then {detail: $d} else {} end )
    + (if $status_json != null then {status: $status_json} else {} end)
+   + (if $first_prompt != "" then {first_prompt: $first_prompt} else {} end)
+   + (if $title != "" then {title: $title} else {} end)
   ' 2>/dev/null)"
 [ -n "$body" ] || exit 0
 
