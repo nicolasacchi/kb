@@ -175,15 +175,23 @@ pub struct Answers {
 }
 
 /// Whether an act needs the operator before it may be delivered. The
-/// initial state of an act row.
+/// initial state of an act row. The default is the RESTRICTIVE value: a row
+/// that carries no `consent` (an old or foreign line) waits for the
+/// operator rather than being treated as free.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Consent {
     /// Free within caps: derivation starts at `queued`.
-    #[default]
     Free,
     /// One operator tap: derivation starts at `pending-operator`.
+    #[default]
     Operator,
+}
+
+impl crate::posture::Posture for Consent {
+    fn restrictive() -> Self {
+        Consent::Operator
+    }
 }
 
 /// The state an `outcome` row reports. `Refused` carries its reason in the
@@ -287,7 +295,7 @@ impl<'a> NewRow<'a> {
             of: None,
             state: None,
             reason: None,
-            consent: Consent::Free,
+            consent: Consent::default(),
         }
     }
 }
@@ -758,6 +766,19 @@ mod tests {
         let mut n = NewRow::new(at, Kind::Send, session("s-1"));
         n.body_raw = Some(body);
         n
+    }
+
+    #[test]
+    fn consent_defaults_to_the_restrictive_value_and_a_missing_field_waits_for_the_operator() {
+        crate::posture::assert_default_is_restrictive::<Consent>();
+        assert_eq!(
+            NewRow::new(1, Kind::Send, operator()).consent,
+            Consent::Operator
+        );
+        let line = r#"{"seq":1,"id":"d-1","at":1,"kind":"send","from":{"kind":"session","id":"s","harness":"claude","strength":"claimed"}}"#;
+        let row: Row = serde_json::from_str(line).unwrap();
+        assert_eq!(row.consent, Consent::Operator);
+        assert_eq!(derive_state(1, &[row]), Some(DerivedState::PendingOperator));
     }
 
     #[test]
