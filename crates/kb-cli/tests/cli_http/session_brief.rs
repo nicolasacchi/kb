@@ -112,52 +112,6 @@ impl Fixture {
         String::from_utf8(out).unwrap()
     }
 
-    fn seed(&self) {
-        let mut db = Db::open(&self.paths.kb_sqlite(&KbName::new("smoke").unwrap())).unwrap();
-        db.sessions_upsert(&SessionRow {
-            artifact_id: "art-cli-1".into(),
-            session_id: "cli-1".into(),
-            started_at: 1_000,
-            ended_at: 1_600,
-            message_count: 42,
-            first_user_prompt: Some("synthetic prompt".into()),
-            source_relative: "sessions/session-1000-cli-1.html".into(),
-            title: Some("synthetic title".into()),
-            cwd: Some("/work/alpha".into()),
-            git_branch: Some("main".into()),
-            files_read_count: 3,
-            files_edited_count: 2,
-            token_total: 12_345,
-            tool_calls: 9,
-            model: Some("synthetic-model".into()),
-            error_count: 1,
-            subagent_count: 1,
-            subagent_tokens: 5_000,
-            subagent_tool_calls: 4,
-            subagent_files_edited: 1,
-            subagent_launched_unstatted: 0,
-            project_key: Some("-work-alpha".into()),
-            repo_root: Some("/work/alpha".into()),
-            harness: "claude".into(),
-            cc_version: None,
-            last_assistant_text: Some("synthetic closing prose".into()),
-            all_cwds: None,
-            commit_count: 0,
-            user_turns: 2,
-            active_secs: 321,
-            substance: None,
-            segment_of: None,
-            segment_idx: None,
-            evidence_json: None,
-            parent_session_id: None,
-            root_session_id: None,
-            project_slug: None,
-            continued_from_harness: None,
-            continued_from_session_id: None,
-        })
-        .unwrap();
-    }
-
     fn seed(&self, artifact_id: &str, sid: &str, started_at: i64) {
         let mut db = Db::open(&self.paths.kb_sqlite(&KbName::new("smoke").unwrap())).unwrap();
         db.sessions_upsert(&SessionRow {

@@ -6508,7 +6508,7 @@ impl Db {
         &self,
         prefix: &str,
         limit: u32,
-    ) -> Result<Vec<(String, String, Option<String>)>> {
+    ) -> Result<Vec<SessionIdPrefixRow>> {
         if prefix.is_empty() || !prefix.is_ascii() {
             return Ok(Vec::new());
         }
@@ -8234,6 +8234,9 @@ pub struct FunnelCounts {
     pub committed_events: i64,
     pub committed_sessions: i64,
 }
+
+/// BRIEF13 - `(session_id, harness, title)` of one id-prefix match.
+pub type SessionIdPrefixRow = (String, String, Option<String>);
 
 /// One row from the `session_commits` table (V0019/P5, resolution columns
 /// V0025/W0.4) — a git action.

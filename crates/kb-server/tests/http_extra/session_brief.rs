@@ -13,7 +13,7 @@
 use crate::common;
 
 use kb_core::config::{
-    DaemonSection, DefaultsSection, KbConfig, KbSection, ServerSection, TerminalSection, UiSection,
+    DaemonSection, DefaultsSection, KbConfig, KbSection, ServerSection, UiSection,
 };
 use kb_core::paths::KbPaths;
 use kb_core::storage::sqlite::{

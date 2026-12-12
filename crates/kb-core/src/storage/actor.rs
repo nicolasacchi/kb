@@ -43,8 +43,9 @@ use crate::storage::sqlite::{
     MemoryRecallCount, MemoryRecallRow, MemoryRecallWeeklyRow, MemoryRecalledByRow, MoveRow,
     NewAtlasFrame, OpenResult, ProjectHarnessRow, ProjectStatsRow, ReadingResume,
     RecallCoverageRow, ResearchRollupRow, RunRow, SectionDwell, SegmentPart, ServedRecallRow,
-    SessionCommitMatch, SessionCommitRow, SessionDecisionRow, SessionFileRow, SessionResearchRow,
-    SessionRow, ShareRow, SloSnapshotRow, SnapshotMeta, SourceRow, SweepOutcome,
+    SessionCommitMatch, SessionCommitRow, SessionDecisionRow, SessionFileRow, SessionIdPrefixRow,
+    SessionResearchRow, SessionRow, ShareRow, SloSnapshotRow, SnapshotMeta, SourceRow,
+    SweepOutcome,
 };
 use crate::{Error, Result};
 use futures::FutureExt;
@@ -1204,7 +1205,7 @@ pub enum StorageMsg {
     SessionsIdsWithPrefix {
         prefix: String,
         limit: u32,
-        reply: oneshot::Sender<Result<Vec<(String, String, Option<String>)>>>,
+        reply: oneshot::Sender<Result<Vec<SessionIdPrefixRow>>>,
     },
     /// A3 — resume targets per session id (`Db::sessions_root_of`).
     SessionsRootOf {
@@ -5822,7 +5823,7 @@ impl StorageHandle {
         &self,
         prefix: String,
         limit: u32,
-    ) -> Result<Vec<(String, String, Option<String>)>> {
+    ) -> Result<Vec<SessionIdPrefixRow>> {
         self.send_and_await(|reply| StorageMsg::SessionsIdsWithPrefix {
             prefix,
             limit,
