@@ -521,3 +521,15 @@ fn omp_segmented_capture_per_turn_cost_does_not_scale_with_the_session() {
 fn sandbox_helper_keeps_a_real_home_spool_untouched() {
     run_with_real_kb("test-lib-sandbox.sh");
 }
+
+/// CAPSEG - a long Claude Code transcript is captured as a chain through the
+/// REAL kb: below the threshold nothing changes, a long one lands as the bare id
+/// plus `<id>-pNN` parts that reassemble the source byte for byte, closed parts
+/// are never re-landed, an existing whole capture converts without duplicating a
+/// turn (interrupted or not), the kill switch and an unavailable planner keep the
+/// CAPFIX behaviour, an over-cap transcript lands as parts that each fit, and no
+/// transcript text reaches a marker, a beat or stderr.
+#[test]
+fn claude_segmented_capture_chains_a_long_transcript_and_never_rewrites_closed_parts() {
+    run_with_real_kb("test-capture-claude-segments.sh");
+}

@@ -153,7 +153,10 @@ pub(super) fn decide_capture(obs: &[Observed], now: i64, lag_secs: i64) -> Vec<H
         match m.state.as_str() {
             "refused" | "failed" => {
                 let cause = match (m.state.as_str(), m.reason.as_str()) {
-                    ("refused", "over_cap") => "transcript over the 48 MiB capture cap".to_string(),
+                    ("refused", "over_cap") => {
+                        "transcript over the 48 MiB capture cap and could not be segmented"
+                            .to_string()
+                    }
                     (_, "timeout") => "capture timed out".to_string(),
                     (s, "") => format!("capture {s}"),
                     (s, r) => format!("capture {s} ({r})"),
@@ -168,7 +171,7 @@ pub(super) fn decide_capture(obs: &[Observed], now: i64, lag_secs: i64) -> Vec<H
                         ),
                     )
                     .with_fix(if m.reason == "over_cap" {
-                        "start a fresh session (or compact it): the engine refuses transcripts over the cap by design, the cap is not raised"
+                        "a Claude transcript over the cap is normally captured in segments: check that `kb` is on the hook's PATH and recent enough for `kb sessions segment-plan --harness claude`, or that KB_CAPTURE_CLAUDE_SEGMENTS is not 0; otherwise start a fresh session (or compact it). The engine refuses a transcript over the cap by design, the cap is not raised"
                     } else {
                         "run `kb sessions capture --replay-spool` once kb is healthy; the failed transcript is parked in the private spool"
                     }),
@@ -271,6 +274,8 @@ mod tests {
             "{}",
             w.detail
         );
+        // CAPSEG: the refusal now means segmentation itself was impossible.
+        assert!(w.detail.contains("could not be segmented"), "{}", w.detail);
         assert!(
             w.detail.contains("sess-1") && w.detail.contains("57.2 MiB"),
             "{}",

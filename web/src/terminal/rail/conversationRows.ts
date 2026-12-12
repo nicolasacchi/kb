@@ -75,7 +75,7 @@ export function captureFailureText(note: Pick<CaptureNote, "state" | "reason">, 
     note.state === "failed"
       ? "Capture failed."
       : note.reason === "over_cap"
-        ? "Capture refused: transcript over the cap."
+        ? "Capture refused: transcript over the cap and could not be segmented."
         : "Capture refused.";
   return `${head} ${lastCaptureAgo(captureGen, nowMs)}`;
 }

@@ -41,6 +41,15 @@
 #     the Conversation view). The cap is NOT raised and --allow-oversized is
 #     never passed.
 #
+# CAPSEG - a Claude transcript past one segment (16 MiB, KB_CAPTURE_SEGMENT_BYTES)
+# is captured as an ORDERED CHAIN of ordinary sessions by the sourced
+# kb-capture-claude-seg.sh (closed parts landed once, only the open tail
+# re-landed, all under the same per-transcript lock; part 1 keeps the bare id).
+# A session below the threshold takes the unchanged single path. The CAPFIX
+# over-cap refusal now fires only when segmentation itself is impossible (no
+# usable planner, or a stretch with no legal cut that still exceeds the cap).
+# KB_CAPTURE_CLAUDE_SEGMENTS=0 is the kill switch (CAPFIX behaviour exactly).
+#
 # Set KB_SESSIONS_DIR to the [kb.sessions] source path. Unset → no-op.
 mode=stop
 nowait=0
@@ -79,6 +88,13 @@ else
 fi
 hook_deadline_init
 
+# The segmented-capture engine (CAPSEG); without it (or without the lib it needs)
+# every call answers "not possible" and the CAPFIX behaviour stands.
+cap_claude_seg_run() { return 8; }
+if [ "$(type -t hook_capture_lock_dir)" = function ] && [ -f "$(dirname "$0")/kb-capture-claude-seg.sh" ]; then
+  . "$(dirname "$0")/kb-capture-claude-seg.sh" 2>/dev/null
+fi
+
 input="$(cat)"
 tpath="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)"
 [ -n "$tpath" ] && [ -f "$tpath" ] || exit 0
@@ -94,13 +110,34 @@ cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)"
 # (and by the spool); say so without calling kb or spooling.
 size="$(stat -c %s "$tpath" 2>/dev/null || wc -c <"$tpath" 2>/dev/null | tr -d ' ')"
 case "$size" in '' | *[!0-9]*) size="" ;; esac
+over_cap=0
 if [ -n "$size" ] && [ "$size" -gt "$HOOK_CAPTURE_CAP_BYTES" ]; then
-  hook_capture_record "$raw_sid" "$tpath" refused over_cap "$size" 0 "$cwd"
-  exit 0
+  over_cap=1
+  # CAPSEG: an over-cap transcript is segmented when it can be; refused
+  # up front only when the segmented path cannot even be tried.
+  if [ "${KB_CAPTURE_CLAUDE_SEGMENTS:-1}" = 0 ] || ! command -v kb >/dev/null 2>&1 \
+    || ! command -v jq >/dev/null 2>&1; then
+    hook_capture_record "$raw_sid" "$tpath" refused over_cap "$size" 0 "$cwd"
+    exit 0
+  fi
 fi
 
-# The one `kb sessions capture` call, run under the per-transcript lock.
+# The one capture, run under the per-transcript lock: the segmented chain when
+# the transcript calls for it (rc 10 = progress, more parts to land; rc 7 = an
+# over-cap transcript that cannot be segmented), else the single
+# `kb sessions capture` call.
 capture_attempt() {
+  local srcrc
+  cap_claude_seg_run "$tpath" "$raw_sid" "$cwd" "${size:-0}"
+  srcrc=$?
+  case "$srcrc" in
+    0) return 0 ;;
+    10) return 10 ;;
+    9) ;;
+    8) [ "$over_cap" = 1 ] && return 7 ;;
+    *) return "$srcrc" ;;
+  esac
+  [ "$over_cap" = 1 ] && return 7
   run_to "$kb_cap_secs" kb sessions capture \
     --transcript "$tpath" \
     --session-id "$raw_sid" \
@@ -132,7 +169,11 @@ if command -v kb >/dev/null 2>&1; then
   rc=0
   hook_capture_lock_run "$tpath" "$wait_ms" capture_attempt || rc=$?
   dur=$(($(hook_now_ms) - t0))
-  if [ "$rc" = 0 ]; then
+  if [ "$rc" = 7 ]; then
+    hook_capture_record "$raw_sid" "$tpath" refused over_cap "${size:-0}" "$dur" "$cwd"
+    exit 0
+  fi
+  if [ "$rc" = 0 ] || [ "$rc" = 10 ]; then
     hook_capture_record "$raw_sid" "$tpath" ok "" "${size:-0}" "$dur" "$cwd"
     # This session's own spooled snapshot is now stale: drop it so the replay
     # cannot overwrite the newer capture. Other sessions' items still land.
@@ -141,6 +182,8 @@ if command -v kb >/dev/null 2>&1; then
     if hook_spool_pending; then
       hook_spool_replay
     fi
+    # CAPSEG: parts still to land go to a detached worker (progress was made).
+    [ "$rc" = 10 ] && handover
     exit 0
   fi
   if [ "$rc" = 126 ]; then
@@ -167,6 +210,13 @@ if command -v kb >/dev/null 2>&1; then
   fi
 else
   hook_capture_record "$raw_sid" "$tpath" failed error "${size:-0}" 0 "$cwd"
+fi
+
+# CAPSEG: a transcript big enough to be segmented is never copied into the spool
+# (the next capture re-reads the live file); the failure is already recorded.
+if [ "${KB_CAPTURE_CLAUDE_SEGMENTS:-1}" != 0 ] && [ "$(type -t cap_cseg_target)" = function ] \
+  && [ -n "$size" ] && [ "$size" -gt "$(cap_cseg_target)" ]; then
+  exit 0
 fi
 
 # Capture failed or `kb` is absent: spool the raw transcript privately. A Stop

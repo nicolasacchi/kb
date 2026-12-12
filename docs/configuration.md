@@ -474,6 +474,8 @@ matching key.
 | `KB_CAPTURE_BLOCKED_DEBOUNCE_SECS` | `20` | Per-session debounce of the blocked-beat capture. |
 | `KB_CAPTURE_DETACHED_BUDGET_SECS` | `120` | CAPFIX: wall budget of the detached capture worker (the mid-turn trigger and Stop's hand-over), independent of the 20 s hook deadline. A timeout is recorded as a failed/timeout outcome. |
 | `KB_CAPTURE_LOCK_WAIT_SECS` | `8` | CAPFIX: how long Stop waits for the per-transcript capture lock before handing its payload to a detached worker instead of dropping it. |
+| `KB_CAPTURE_CLAUDE_SEGMENTS` | unset (on) | CAPSEG: `0` turns Claude segmented capture off: a transcript past one segment is captured whole by the single `kb sessions capture` call and one over the 48 MiB cap is refused (the CAPFIX behaviour). On by default; the omp adapter has its own `KB_CAPTURE_SEGMENTS`. |
+| `KB_CAPTURE_SEGMENT_BYTES` | `16777216` | The raw byte target of one segmented-capture part, for both Claude (CAPSEG) and omp: a transcript larger than this is cut into a chain of parts, each under the 48 MiB capture cap by construction. Tests lower it. |
 | `KB_DOCTOR_CAPTURE_LAG_SECS` | `1800` | CAPFIX: `kb doctor --hooks` WARNs when a session's last ok capture is older than its transcript by more than this (transcripts idle for 24 h are ignored). |
 | `KB_STATUS_MIN_INTERVAL_SECS` | `5` | Floor between `status` beats (model, context %, cost, mode, branch); a status is sent only when it changed. |
 | `KB_STATUS_REFRESH_SECS` | `120` | An unchanged status is re-sent this often so the daemon's in-memory row stays fresh. |

@@ -59,11 +59,11 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const PLAN_SCHEMA: &str = "segment-plan/1";
-const STATE_MARK: &str = "segment-plan-state";
-const STATE_VERSION: u32 = 1;
+pub(crate) const STATE_MARK: &str = "segment-plan-state";
+pub(crate) const STATE_VERSION: u32 = 1;
 /// The operator-ruled raw target per part (16 MiB).
 pub const DEFAULT_TARGET_BYTES: u64 = 16 * 1024 * 1024;
-const WINDOW: u64 = 4096;
+pub(crate) const WINDOW: u64 = 4096;
 const HEADER_LINE_CAP: u64 = 1 << 20;
 
 /// What a source line is, as far as planning cares.
@@ -128,9 +128,9 @@ pub struct Entry {
     pub aux: String,
 }
 
-type Classified = (Kind, Option<String>, Option<String>, String);
+pub(crate) type Classified = (Kind, Option<String>, Option<String>, String);
 
-fn canon_id(v: Option<&Value>) -> Option<String> {
+pub(crate) fn canon_id(v: Option<&Value>) -> Option<String> {
     match v {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
         Some(x) => Some(x.to_string()),
@@ -248,6 +248,20 @@ fn scan(
     size: u64,
     entries: &mut Vec<Entry>,
 ) -> Result<(u64, Option<Entry>)> {
+    scan_with(f, from, size, entries, parse_line)
+}
+
+/// [`scan`] with the line classifier supplied by the harness (CAPSEG: the
+/// Claude planner classifies `uuid`/`parentUuid` records, omp its `id`/
+/// `parentId` ones; the streaming, the offsets and the volatile-fragment rule
+/// are shared).
+pub(crate) fn scan_with(
+    f: &mut File,
+    from: u64,
+    size: u64,
+    entries: &mut Vec<Entry>,
+    parse: fn(&[u8]) -> Option<Classified>,
+) -> Result<(u64, Option<Entry>)> {
     if from >= size {
         return Ok((from, None));
     }
@@ -264,7 +278,7 @@ fn scan(
             break;
         }
         let complete = buf.last() == Some(&b'\n');
-        if let Some((kind, id, parent, aux)) = parse_line(&buf) {
+        if let Some((kind, id, parent, aux)) = parse(&buf) {
             let e = Entry {
                 offset: pos,
                 len: n as u64,
@@ -287,23 +301,23 @@ fn scan(
     Ok((end, volatile))
 }
 
-fn sha_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn read_range(f: &mut File, start: u64, len: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_range(f: &mut File, start: u64, len: u64) -> Result<Vec<u8>> {
     f.seek(SeekFrom::Start(start))?;
     let mut v = vec![0u8; len as usize];
     f.read_exact(&mut v)?;
     Ok(v)
 }
 
-fn window_sha(f: &mut File, indexed_bytes: u64) -> Result<String> {
+pub(crate) fn window_sha(f: &mut File, indexed_bytes: u64) -> Result<String> {
     let start = indexed_bytes.saturating_sub(WINDOW);
     Ok(sha_hex(&read_range(f, start, indexed_bytes - start)?))
 }
 
-fn first_line_sha(f: &mut File) -> Result<String> {
+pub(crate) fn first_line_sha(f: &mut File) -> Result<String> {
     f.seek(SeekFrom::Start(0))?;
     let mut r = BufReader::new(Read::take(&*f, HEADER_LINE_CAP));
     let mut buf = Vec::new();
@@ -325,14 +339,27 @@ pub fn live_chain(entries: &[Entry]) -> Vec<usize> {
 }
 
 #[derive(Clone, Debug)]
-struct Cut {
-    start: usize,
-    end: usize,
-    frozen: bool,
-    kind: &'static str,
+pub(crate) struct Cut {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) frozen: bool,
+    pub(crate) kind: &'static str,
 }
 
 fn plan_cuts(entries: &[Entry], live: &[usize], target: u64) -> Vec<Cut> {
+    plan_cuts_with(entries, live, target, true)
+}
+
+/// [`plan_cuts`] with rule 4 (the HARD cut at an entry boundary) switchable.
+/// omp keeps it; the Claude planner (CAPSEG) turns it off, because a hard cut
+/// could split a tool call from its result: an unsplittable stretch stays one
+/// (large) part and the caller decides whether it still fits the capture cap.
+pub(crate) fn plan_cuts_with(
+    entries: &[Entry],
+    live: &[usize],
+    target: u64,
+    allow_hard: bool,
+) -> Vec<Cut> {
     let n = live.len();
     if n == 0 {
         return Vec::new();
@@ -400,7 +427,7 @@ fn plan_cuts(entries: &[Entry], live: &[usize], target: u64) -> Vec<Cut> {
                     }
                     b += 1;
                 }
-                if chosen.is_none() && total > t2 {
+                if allow_hard && chosen.is_none() && total > t2 {
                     let mut b = s + 1;
                     while b < n && size(s, b) < t {
                         b += 1;
@@ -438,33 +465,33 @@ fn plan_cuts(entries: &[Entry], live: &[usize], target: u64) -> Vec<Cut> {
 // --- checkpoint ---------------------------------------------------------------
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-struct StoredPart {
-    idx: u64,
-    first_id: String,
-    last_id: String,
-    n_entries: u64,
+pub(crate) struct StoredPart {
+    pub(crate) idx: u64,
+    pub(crate) first_id: String,
+    pub(crate) last_id: String,
+    pub(crate) n_entries: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-struct Trailer {
-    state: String,
-    version: u32,
-    adapter_ver: String,
-    target_bytes: u64,
-    size: u64,
-    indexed_bytes: u64,
-    window_sha: String,
-    header_sha: String,
-    index_lines: u64,
-    index_sha: String,
-    part_count: u64,
-    parts: Vec<StoredPart>,
+pub(crate) struct Trailer {
+    pub(crate) state: String,
+    pub(crate) version: u32,
+    pub(crate) adapter_ver: String,
+    pub(crate) target_bytes: u64,
+    pub(crate) size: u64,
+    pub(crate) indexed_bytes: u64,
+    pub(crate) window_sha: String,
+    pub(crate) header_sha: String,
+    pub(crate) index_lines: u64,
+    pub(crate) index_sha: String,
+    pub(crate) part_count: u64,
+    pub(crate) parts: Vec<StoredPart>,
 }
 
-struct Loaded {
-    trailer: Trailer,
-    entries: Vec<Entry>,
-    body_sha: String,
+pub(crate) struct Loaded {
+    pub(crate) trailer: Trailer,
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) body_sha: String,
 }
 
 fn tsv_line(e: &Entry) -> String {
@@ -511,7 +538,7 @@ fn parse_tsv(line: &str) -> std::result::Result<Entry, String> {
     })
 }
 
-fn read_state(path: &Path) -> std::result::Result<Option<Loaded>, String> {
+pub(crate) fn read_state(path: &Path) -> std::result::Result<Option<Loaded>, String> {
     let f = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -558,7 +585,7 @@ fn read_state(path: &Path) -> std::result::Result<Option<Loaded>, String> {
     }))
 }
 
-fn validate(
+pub(crate) fn validate(
     f: &mut File,
     size: u64,
     loaded: &Loaded,
@@ -595,7 +622,7 @@ fn validate(
     Ok(())
 }
 
-fn write_state(path: &Path, entries: &[Entry], mut trailer: Trailer) -> Result<()> {
+pub(crate) fn write_state(path: &Path, entries: &[Entry], mut trailer: Trailer) -> Result<()> {
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
             std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
@@ -666,11 +693,11 @@ pub struct PlanResult {
     pub parts: Vec<Part>,
 }
 
-fn id_value(id: &str) -> Value {
+pub(crate) fn id_value(id: &str) -> Value {
     serde_json::from_str(id).unwrap_or_else(|_| Value::String(id.to_string()))
 }
 
-fn truthy_str(v: &Value) -> Option<String> {
+pub(crate) fn truthy_str(v: &Value) -> Option<String> {
     match v {
         Value::Null | Value::Bool(false) => None,
         Value::String(s) if s.is_empty() => None,
@@ -1001,6 +1028,7 @@ pub fn emit_part(source: &Path, res: &PlanResult, idx: usize, out: &mut impl Wri
 }
 
 /// CLI entry. Without `--emit` prints the plan JSON; with it, one part's lines.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     source: PathBuf,
     state: PathBuf,
@@ -1009,7 +1037,13 @@ pub fn run(
     emit: Option<usize>,
     print_chain: bool,
     no_write: bool,
+    harness: &str,
 ) -> Result<()> {
+    let claude = match harness {
+        "omp" => false,
+        "claude" => true,
+        other => bail!("--harness must be omp or claude, got {other:?}"),
+    };
     let target = match target_bytes {
         Some(t) => t,
         None => match std::env::var("KB_CAPTURE_SEGMENT_BYTES") {
@@ -1022,6 +1056,17 @@ pub fn run(
     };
     if target == 0 {
         bail!("--target-bytes must be at least 1");
+    }
+    if claude {
+        return super::sessions_segment_plan_claude::run(
+            &source,
+            &state,
+            target,
+            adapter_ver,
+            emit,
+            print_chain,
+            no_write,
+        );
     }
     let opts = Opts {
         target_bytes: target,

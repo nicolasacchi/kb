@@ -51,6 +51,9 @@ KB
   : >"$MOCK_KB_LOG"
   export KB_SESSIONS_DIR="$rig/sessions" KB_CAPTURE_SPOOL="$rig/spool" KB_CAPTURE_LOCKS="$rig/locks"
   export KB_CAPTURE_SYNC=1
+  # CAPFIX's own cases: the kill switch keeps the over-cap behaviour exactly as
+  # CAPFIX shipped it (CAPSEG's segmented path has its own test file).
+  export KB_CAPTURE_CLAUDE_SEGMENTS=0
   unset MOCK_KB_RC MOCK_KB_SLEEP KB_CAPTURE_BUDGET_SECS KB_CAPTURE_DETACHED_BUDGET_SECS
   marker="$XDG_CACHE_HOME/kb/capture-state-sess-r1"
   rm -f "$marker"
