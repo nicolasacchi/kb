@@ -53,7 +53,7 @@ describe("useConvTurns", () => {
     expect(srv.calls).toHaveLength(1);
     const u = new URL(srv.calls[0], "http://x");
     expect(u.pathname).toBe(`/api/sessions/${SID}/view`);
-    expect(u.searchParams.get("fields")).toBe("turns,conversation");
+    expect(u.searchParams.get("fields")).toBe("turns,conversation,lean");
     expect(u.searchParams.get("conv_limit")).toBe("1");
     expect(u.searchParams.get("turns")).toBe(String(OPEN_TURNS));
     expect(OPEN_TURNS).toBeLessThan(WINDOW_TURNS);
@@ -378,3 +378,52 @@ describe("useConvTurns.loadOlder (visible-count paging)", () => {
     expect(rangeCalls(srv.calls)).toHaveLength(1);
   });
 });
+
+describe("useConvTurns.loadFull (TURNSLIM)", () => {
+  const toolTurn = (ordinal: number, result: Record<string, unknown>): Turn =>
+    mkTurn(ordinal, { role: "assistant", items: [{ item: "ToolCall", name: "Read", kind: "file", headline: "a", result, unpaired: false, path_for_link: null } as never] });
+
+  it("reads one turn in the FULL shape, replaces the held stub, and shares one request per ordinal", async () => {
+    const lean = [mkTurn(0), toolTurn(1, { preview: "p", is_error: false, raw: "", raw_truncated: true, raw_bytes: 9 })];
+    const full = [mkTurn(0), toolTurn(1, { preview: "p", is_error: false, raw: "nine byte" })];
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const u = new URL(String(input), "http://x");
+        calls.push(u.search);
+        const f = u.searchParams.get("fields") ?? "";
+        const isLean = f.split(",").includes("lean");
+        const spec = u.searchParams.get("turns") ?? "";
+        const src = isLean ? lean : full;
+        const picked = /^\d+\.\.\d+$/.test(spec) ? src.filter((t) => t.ordinal === Number(spec.split("..")[0])) : src;
+        const body: Record<string, unknown> = { turns_total: 2, turns_returned: picked.length, turns: picked };
+        if (f.includes("conversation")) body.conversation = { capture_gen: "g1", unchanged: false, rows: [] };
+        return { ok: true, status: 200, json: async () => body };
+      }),
+    );
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useConvTurns(SID, { enabled: true }), { wrapper });
+    await waitFor(() => expect(result.current.total).toBe(2));
+    const stubItem = result.current.turnsByOrdinal.get(1)?.items[0] as { result: { raw: string } };
+    expect(stubItem.result.raw).toBe("");
+    calls.length = 0;
+    await act(async () => {
+      await Promise.all([result.current.loadFull(1), result.current.loadFull(1)]);
+    });
+    expect(calls).toHaveLength(1);
+    const q = new URLSearchParams(calls[0]);
+    expect(q.get("fields")).toBe("turns");
+    expect(q.get("turns")).toBe("1..1");
+    // The query notifies observers on a timer, so the commit reaches the hook one tick later.
+    await waitFor(() =>
+      expect((result.current.turnsByOrdinal.get(1)?.items[0] as { result: { raw: string } }).result.raw).toBe("nine byte"),
+    );
+    const now = result.current.turnsByOrdinal.get(1)?.items[0] as { result: { raw: string; raw_truncated?: boolean } };
+    expect(now.result.raw).toBe("nine byte");
+    expect(now.result.raw_truncated).toBeUndefined();
+    // The neighbours kept their identity.
+    expect(result.current.turnsByOrdinal.get(0)?.id).toBe(lean[0].id);
+  });
+});
+

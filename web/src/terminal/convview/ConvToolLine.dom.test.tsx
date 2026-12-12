@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 // CVLOOK - the one-line tool call: outcome dot, name, headline, expandable result, diff colouring.
 
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { ConvPhoneContext } from "./ConvIcon";
-import { ConvToolLine, sizeBadge, toolStatus, type ToolItem } from "./ConvToolLine";
+import { ConvFullContext, ConvToolLine, sizeBadge, toolStatus, type ToolItem } from "./ConvToolLine";
 import { EMPTY_CTX } from "./convLinks";
 
 const call = (over: Partial<ToolItem> = {}): ToolItem => ({
@@ -170,5 +170,49 @@ describe("sizeBadge", () => {
     expect(sizeBadge(1200)).toBe("1.2k chars");
     expect(sizeBadge(25_000)).toBe("25k chars");
     expect(sizeBadge(2_500_000)).toBe("2.5M chars");
+  });
+});
+
+describe("a truncated result (TURNSLIM)", () => {
+  const stub = (): ToolItem =>
+    call({
+      result: { preview: "big", is_error: false, raw: "", raw_truncated: true, raw_bytes: 52_000 } as never,
+    });
+
+  it("shows its real size and a show-full button, and reads the turn once on open", async () => {
+    const loadFull = vi.fn(async (_ordinal: number) => undefined);
+    const { container, rerender } = render(
+      <ConvFullContext.Provider value={loadFull}>
+        <ConvToolLine item={stub()} ctx={EMPTY_CTX} hitKey="t-1:0" ordinal={7} />
+      </ConvFullContext.Provider>,
+    );
+    const btn = container.querySelector<HTMLElement>('[data-testid="convview-show-full"]')!;
+    expect(btn).not.toBeNull();
+    expect(loadFull).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+    expect(loadFull).toHaveBeenCalledTimes(1);
+    expect(loadFull).toHaveBeenCalledWith(7);
+    // The held turn is replaced by the full one: the body shows, the stub note is gone.
+    const full = call({ result: { preview: "big", is_error: false, raw: "the full body" } });
+    rerender(
+      <ConvFullContext.Provider value={loadFull}>
+        <ConvToolLine item={full} ctx={EMPTY_CTX} hitKey="t-1:0" ordinal={7} />
+      </ConvFullContext.Provider>,
+    );
+    expect(container.querySelector('[data-testid="convview-raw"]')?.textContent).toBe("the full body");
+    expect(container.querySelector('[data-testid="convview-raw-loading"]')).toBeNull();
+    expect(loadFull).toHaveBeenCalledTimes(1);
+  });
+
+  it("without a loader or when the read finds nothing it says so instead of showing an empty body", async () => {
+    const { container } = render(<ConvToolLine item={stub()} ctx={EMPTY_CTX} hitKey="t-1:0" ordinal={7} />);
+    const btn = container.querySelector<HTMLElement>('[data-testid="convview-show-full"]')!;
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+    expect(container.querySelector('[data-testid="convview-raw"]')).toBeNull();
+    expect(container.querySelector('[data-testid="convview-raw-loading"]')).not.toBeNull();
   });
 });
