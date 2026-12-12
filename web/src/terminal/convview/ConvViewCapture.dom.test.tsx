@@ -81,7 +81,7 @@ describe("the capture-failure footer", () => {
     const f = getByTestId("convview-footer");
     expect(f.getAttribute("data-state")).toBe("capture-refused");
     const text = f.querySelector(".kb-convview__foottext")?.textContent ?? "";
-    expect(text).toMatch(/^Capture refused: transcript over the cap\. Last capture .+ ago$/);
+    expect(text).toMatch(/^Capture refused: transcript over the cap and could not be segmented\. Last capture .+ ago$/);
     expect(f.getAttribute("title")).toBe(text);
   });
 
