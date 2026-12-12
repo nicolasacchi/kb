@@ -4,6 +4,7 @@ import {
   launchTerm,
   listTerms,
   listTermsEnvelope,
+  getLaunchRenderers,
   getTermsLimit,
   mintTicket,
   TERMINAL_INTENT_HEADER,
@@ -141,6 +142,29 @@ describe("terms API", () => {
     mockFetch(() => jsonResponse(200, { terms: [] }));
     await listTerms();
     expect(getTermsLimit()).toBeNull();
+  });
+
+  it("FSR2: listTermsEnvelope reads launch_renderers (strings only) and listTerms publishes it", async () => {
+    mockFetch(() => jsonResponse(200, { terms: [], launch_renderers: ["classic", "fullscreen"] }));
+    expect((await listTermsEnvelope()).launchRenderers).toEqual(["classic", "fullscreen"]);
+    await listTerms();
+    expect(getLaunchRenderers()).toEqual(["classic", "fullscreen"]);
+    // Absent (an older runner/daemon, a failed probe) and malformed shapes are null, never a guess.
+    for (const body of [{ terms: [] }, { terms: [], launch_renderers: "fullscreen" }, { terms: [], launch_renderers: [1, "fullscreen"] }]) {
+      mockFetch(() => jsonResponse(200, body));
+      expect((await listTermsEnvelope()).launchRenderers).toBeNull();
+    }
+    mockFetch(() => jsonResponse(200, { terms: [] }));
+    await listTerms();
+    expect(getLaunchRenderers()).toBeNull();
+  });
+
+  it("FSR2: launchTerm sends renderer only when the body has it", async () => {
+    const calls = mockFetch(() => jsonResponse(201, { id: "t1" }));
+    await launchTerm({ harness: "claude", cwd: "/w" });
+    await launchTerm({ harness: "claude", cwd: "/w", renderer: "fullscreen" });
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ harness: "claude", cwd: "/w" });
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ harness: "claude", cwd: "/w", renderer: "fullscreen" });
   });
 
   it("listTerms sends the intent header (a same-origin GET has no Origin, so intent is what the GET gate admits)", async () => {

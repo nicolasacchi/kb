@@ -10,6 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { LaunchDialog, type LaunchDialogProps } from "./LaunchDialog";
 import { toast } from "../../lib/toast";
+import { setLaunchRenderers } from "../../api/terms";
 import { resetFirstPromptStash, takeFirstPrompt } from "./firstPromptStash";
 import {
   loadLastTermHarness,
@@ -26,6 +27,7 @@ let resumeRows: Record<string, unknown>[];
 let details: Record<string, { status: number; body: unknown } | "throw">;
 let termRows: { cwd: string }[];
 let limitFields: Record<string, number>;
+let launchRenderersField: string[] | null;
 
 const srow = (p: Record<string, unknown> = {}) => ({
   id: "i",
@@ -55,6 +57,8 @@ beforeEach(() => {
   details = {};
   termRows = [];
   limitFields = {};
+  launchRenderersField = null;
+  setLaunchRenderers(null);
   localStorage.clear();
   vi.stubGlobal(
     "fetch",
@@ -65,7 +69,9 @@ beforeEach(() => {
       const json = (status: number, body: unknown) =>
         new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
       if (method === "POST") return json(launchReply.status, launchReply.body);
-      if (url.startsWith("/api/terms")) return json(200, { terms: termRows, ...limitFields });
+      if (url.startsWith("/api/terms")) {
+        return json(200, { terms: termRows, ...limitFields, ...(launchRenderersField ? { launch_renderers: launchRenderersField } : {}) });
+      }
       const m = /^\/api\/sessions\/([^/?]+)$/.exec(url);
       if (m) {
         const d = details[decodeURIComponent(m[1])];
@@ -845,5 +851,121 @@ describe("phone launch sheet (PHUIHUB)", () => {
     fireEvent.click(screen.getByTestId("launch-tab-resume"));
     const row = await screen.findByTestId("launch-resume-row");
     expect(row.querySelector(".kb-launch__row-meta svg")).not.toBeNull();
+  });
+});
+
+describe("FSR2: the Claude full-screen choice", () => {
+  const FULL = ["classic", "fullscreen"];
+  const termsRead = () => calls.some((c) => c.method === "GET" && c.url.startsWith("/api/terms"));
+  const settle = async () => {
+    await waitFor(() => expect(termsRead()).toBe(true));
+    await act(async () => {});
+  };
+
+  it("is hidden when the runner reports no capability (older runner or daemon), even for Claude", async () => {
+    mount();
+    await settle();
+    expect(screen.queryByTestId("launch-fullscreen")).toBeNull();
+    type("/tmp/x");
+    review();
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "claude", cwd: "/tmp/x" });
+  });
+
+  it("is hidden when the runner only reports classic", async () => {
+    launchRenderersField = ["classic"];
+    mount();
+    await settle();
+    expect(screen.queryByTestId("launch-fullscreen")).toBeNull();
+  });
+
+  it("shows for Claude with the capability, with the one line saying what is given up, and only for Claude", async () => {
+    launchRenderersField = FULL;
+    mount();
+    await waitFor(() => expect(screen.getByTestId("launch-fullscreen")).toBeTruthy());
+    expect(screen.getByText("Full screen (Claude)")).toBeTruthy();
+    expect(screen.getByTestId("launch-fullscreen-note").textContent).toBe(
+      "Gives up the Conversation view, live tail, and Read and Find over scroll-back.",
+    );
+    // Not for any other harness.
+    for (const id of ["codex", "omp", "opencode", "grok"]) {
+      fireEvent.click(screen.getByTestId(`launch-harness-${id}`));
+      expect(screen.queryByTestId("launch-fullscreen")).toBeNull();
+    }
+    fireEvent.click(screen.getByTestId("launch-harness-claude"));
+    expect(screen.getByTestId("launch-fullscreen")).toBeTruthy();
+  });
+
+  it("the body carries renderer ONLY when ticked, and the confirm names it", async () => {
+    launchRenderersField = FULL;
+    mount();
+    await waitFor(() => expect(screen.getByTestId("launch-fullscreen")).toBeTruthy());
+    // Unticked: byte-identical to a classic launch.
+    type("/tmp/x");
+    review();
+    expect(screen.queryByTestId("launch-confirm-renderer")).toBeNull();
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "claude", cwd: "/tmp/x" });
+    cleanup();
+    calls = [];
+    // Ticked.
+    mount();
+    await waitFor(() => expect(screen.getByTestId("launch-fullscreen")).toBeTruthy());
+    type("/tmp/x");
+    fireEvent.click(screen.getByTestId("launch-fullscreen"));
+    review();
+    expect(screen.getByTestId("launch-confirm-renderer").textContent).toContain("Full screen");
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "claude", cwd: "/tmp/x", renderer: "fullscreen" });
+  });
+
+  it("a tick left on while switching to another harness is NOT sent", async () => {
+    launchRenderersField = FULL;
+    mount();
+    await waitFor(() => expect(screen.getByTestId("launch-fullscreen")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("launch-fullscreen"));
+    fireEvent.click(screen.getByTestId("launch-harness-omp"));
+    type("/tmp/x");
+    review();
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "omp", cwd: "/tmp/x" });
+  });
+
+  it("the phone Sheet offers the same choice", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    launchRenderersField = FULL;
+    mount();
+    await waitFor(() => expect(screen.getByTestId("launch-fullscreen")).toBeTruthy());
+    expect(document.querySelector("[data-kb-sheet]")).not.toBeNull();
+    type("/tmp/x");
+    fireEvent.click(screen.getByTestId("launch-fullscreen"));
+    review();
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "claude", cwd: "/tmp/x", renderer: "fullscreen" });
+  });
+
+  it("the Resume tab never carries a renderer", async () => {
+    launchRenderersField = FULL;
+    resumeRows = [srow({ session_id: "s9" })];
+    mount();
+    await waitFor(() => expect(screen.getByTestId("launch-fullscreen")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("launch-fullscreen"));
+    fireEvent.click(screen.getByTestId("launch-tab-resume"));
+    expect(screen.queryByTestId("launch-fullscreen")).toBeNull();
+    const row = await screen.findByTestId("launch-resume-row");
+    fireEvent.click(row);
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "claude", cwd: "/w/a", resume_sid: "s9" });
   });
 });

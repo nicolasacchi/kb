@@ -79,7 +79,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
       guarded(async () => {
         if (!rowActions(row).duplicate) return;
         try {
-          const r = await launchTerm(launchBody(row.term.harness, row.term.cwd));
+          const r = await launchTerm(launchBody(row.term.harness, row.term.cwd, undefined, row.term.renderer));
           land(r.id, row.term.harness);
         } catch (e) {
           launchFailure("duplicate", e);
@@ -97,7 +97,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         const oldId = row.term.id;
         let newId: string;
         try {
-          const r = await launchTerm(launchBody(row.term.harness, row.term.cwd, plan.sid));
+          const r = await launchTerm(launchBody(row.term.harness, row.term.cwd, plan.sid, row.term.renderer));
           newId = r.id;
         } catch (e) {
           launchFailure("restart", e);

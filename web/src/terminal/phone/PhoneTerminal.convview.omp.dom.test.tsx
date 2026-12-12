@@ -132,6 +132,7 @@ let termView: PhoneTerm;
 
 interface MountOpts {
   harness?: string;
+  renderer?: "fullscreen";
   sid?: string | undefined;
   drive?: () => ReactElement;
   sendInput?: (d: string) => boolean;
@@ -164,6 +165,7 @@ function Harness(p: { o: MountOpts; hostRef: { current: HTMLDivElement | null } 
         onMode: setMode,
         stream: { phase: "live", applied: 1, resets: 0, gaps: 0 },
         caption: "live",
+        ...(p.o.renderer ? { renderer: p.o.renderer } : {}),
         ...(p.o.sendInput ? { sendInput: p.o.sendInput } : {}),
         ...(p.o.drive ? { renderDrive: p.o.drive } : {}),
       }),
@@ -322,6 +324,16 @@ describe("OMP-CONV: the phone drag for an omp terminal", () => {
     dragDown();
     await settle();
     expect(toast.info).toHaveBeenCalledWith("Claude is waiting for you in the terminal.");
+  });
+
+  it("FSR2: a full-screen Claude stays silent: the drag never opens the view, no hint even when blocked", async () => {
+    conv.live = [liveRow({ blocked: true })];
+    conv.data = { kind: "none" };
+    mount({ harness: "claude", renderer: "fullscreen" });
+    dragDown();
+    await settle();
+    expect(has(VIEW)).toBe(false);
+    expect(toast.info).not.toHaveBeenCalled();
   });
 
   it("codex stays silent: no open, no toast, no read", async () => {
