@@ -258,15 +258,20 @@ impl Sse {
         Sse { buf }
     }
 
-    /// The `dispatch.updated` data lines seen so far, after a settle delay.
+    /// The `data:` line of every `dispatch.updated` frame seen so far, after
+    /// a settle delay (the event type rides the `event:` line).
     async fn frames(&self) -> Vec<String> {
         tokio::time::sleep(Duration::from_millis(400)).await;
-        self.buf
-            .lock()
-            .unwrap()
-            .lines()
-            .filter(|l| l.starts_with("data:") && l.contains("dispatch.updated"))
-            .map(str::to_string)
+        let text = self.buf.lock().unwrap().replace("\r\n", "\n");
+        text.split("\n\n")
+            .filter(|block| block.lines().any(|l| l.trim() == "event: dispatch.updated"))
+            .flat_map(|block| {
+                block
+                    .lines()
+                    .filter(|l| l.starts_with("data:"))
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 }

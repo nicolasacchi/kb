@@ -246,6 +246,7 @@ fn valid_session_token(s: &str) -> bool {
 
 /// The derived state of act `id`, or the 404 `dispatch-unknown` for an
 /// absent id, a malformed id or a row that is not an act.
+#[allow(clippy::result_large_err)]
 fn state_of(rows: &[Row], id: &str) -> Result<String, Response<Body>> {
     let unknown = || {
         problem(
