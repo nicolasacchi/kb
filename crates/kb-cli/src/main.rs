@@ -3125,6 +3125,25 @@ enum SessionsAction {
         #[arg(long)]
         daemon: Option<String>,
     },
+    /// Print the daemon-rendered session brief (`kb-session-brief/1`): a
+    /// deterministic, budgeted, quote-only summary (did / decided / open /
+    /// closed / lineage / live / pointers) as the daemon's `text`, verbatim.
+    /// The CLI NEVER renders a brief of its own; `--json` prints the whole
+    /// object. The id may be a unique prefix (>= 6 chars) the daemon
+    /// resolves; an ambiguous prefix prints the candidates and fails.
+    Brief {
+        /// The session id (or a unique prefix of at least 6 characters).
+        session_id: String,
+        /// Budget in characters (default 4000; the daemon clamps 500..32000).
+        #[arg(long)]
+        budget: Option<usize>,
+        /// Print the whole brief JSON instead of the rendered `text`.
+        #[arg(long)]
+        json: bool,
+        /// Daemon to read through (default: the local one).
+        #[arg(long)]
+        daemon: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -6746,6 +6765,22 @@ async fn main() -> Result<()> {
                 let bearer = read_bearer();
                 commands::sessions::session_card(
                     &session_id,
+                    daemon.as_deref(),
+                    bearer.as_deref(),
+                    json,
+                )
+                .await
+            }
+            SessionsAction::Brief {
+                session_id,
+                budget,
+                json,
+                daemon,
+            } => {
+                let bearer = read_bearer();
+                commands::sessions::session_brief(
+                    &session_id,
+                    budget,
                     daemon.as_deref(),
                     bearer.as_deref(),
                     json,
