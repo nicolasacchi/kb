@@ -16,6 +16,7 @@ import type { Turn } from "../../api/generated/Turn";
 import { useConvFind, FIND_MIN_CHARS, normalizeFindQuery } from "../../hooks/useConvFind";
 import { useConvTurns } from "../../hooks/useConvTurns";
 import { heldCount } from "./mergeTurns";
+import { stubbedOrdinals } from "./leanTurn";
 import { keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
 import { buildIndex, coverageCaption, hitKeyFor, scan, step, SCAN_CAP, type ScanHit } from "./convFind";
 import "./convFind.css";
@@ -110,6 +111,12 @@ function FindBody(props: ConvViewFindProps): ReactElement {
     return [...heldList.filter((t) => !ids.has(t.id)), ...liveTurns];
   }, [heldList, liveTurns]);
   const held = heldCount(turns.value);
+  // TURNSLIM: a captured turn that arrived after the turns=all load (a capture refresh) may hold a
+  // stubbed tool result. It is not searchable until read whole, so it is not counted as loaded and
+  // is filled in while tool-output find is on. Live tail turns are never stubbed or filled.
+  const stubs = useMemo(() => stubbedOrdinals(heldList), [heldList]);
+  const searchable = held - stubs.length;
+  const fillTried = useRef(new Set<string>());
   // Live turns beyond the capture (a replaced captured turn is already counted in `held`).
   const liveExtra = useMemo(() => {
     const ids = new Set(heldList.map((t) => t.id));
@@ -126,6 +133,16 @@ function FindBody(props: ConvViewFindProps): ReactElement {
     const t = window.setTimeout(() => setScanQ(normQ), SCAN_DEBOUNCE_MS);
     return () => window.clearTimeout(t);
   }, [normQ, asked]);
+  useEffect(() => {
+    if (!toolsOn) return;
+    const gen = turns.value?.captureGen ?? "";
+    for (const o of stubs) {
+      const k = `${gen}:${o}`;
+      if (fillTried.current.has(k)) continue;
+      fillTried.current.add(k);
+      void turns.loadFull(o).catch(() => undefined);
+    }
+  }, [toolsOn, stubs, turns]);
   const dq = asked ? scanQ : "";
   // Prompts and answers of the live turns, found in the browser and listed after the daemon's matches.
   const liveHits = useMemo((): LiveMatch[] => {
@@ -390,9 +407,9 @@ function FindBody(props: ConvViewFindProps): ReactElement {
             {toolsOn ? (
               <>
                 <h3 className="kb-convfind__head" data-testid="convview-find-g2-head">
-                  {`${coverageCaption(held, turns.total, liveExtra)}${g2Fresh ? ` - ${g2.hits.length}${g2.capped ? "+" : ""}` : ""}`}
+                  {`${coverageCaption(searchable, turns.total, liveExtra)}${g2Fresh ? ` - ${g2.hits.length}${g2.capped ? "+" : ""}` : ""}`}
                 </h3>
-                {held < turns.total ? <p className="kb-convfind__note">{`Only ${held} of ${turns.total} turns could be searched.`}</p> : null}
+                {searchable < turns.total ? <p className="kb-convfind__note">{`Only ${searchable} of ${turns.total} turns could be searched.`}</p> : null}
                 {!g2Fresh ? <p className="kb-convfind__note">Searching...</p> : null}
                 {g2Fresh && g2.hits.length === 0 ? <p className="kb-convfind__note">No matches</p> : null}
                 <ul className="kb-convfind__list">

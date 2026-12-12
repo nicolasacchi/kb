@@ -4,7 +4,7 @@
 // unified diff is shown with +/-/@@ colouring (the only code colouring the view has); shell
 // output keeps its whitespace and scrolls sideways instead of wrapping.
 
-import { useContext, useEffect, useState, type ReactElement, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { Icon } from "@kb/ui/icons";
 import type { Item } from "../../api/generated/Item";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
@@ -13,6 +13,14 @@ import { ConvHighlightContext, ConvText, keepFocus } from "./ConvText";
 import { looksLikeDiff } from "./convDiff";
 import type { LinkCtx } from "./convLinks";
 import { cappedRaw } from "./convState";
+import { isTruncatedResult, resultSize } from "./leanTurn";
+
+/**
+ * TURNSLIM: loads one turn's FULL shape (by ordinal) and swaps it in for the held lean one.
+ * Provided by the view that owns the turn windows; absent in a bare render, where a truncated
+ * result simply has nothing to open.
+ */
+export const ConvFullContext = createContext<((ordinal: number) => Promise<void>) | null>(null);
 
 export type ToolItem = Extract<Item, { item: "ToolCall" }>;
 export type ToolStatus = "ok" | "err" | "unk";
@@ -95,17 +103,45 @@ export function markRaw(text: string, query: string, activeFirst: boolean): Reac
 /** Diffs up to this size open by themselves under their tool line. */
 const DIFF_AUTO_OPEN_CHARS = 20_000;
 
-export function RawResult({ raw, hitKey, isError }: { raw: string; hitKey: string; isError: boolean }): ReactElement {
+export function RawResult({
+  raw,
+  hitKey,
+  isError,
+  stubBytes,
+  onLoadFull,
+}: {
+  raw: string;
+  hitKey: string;
+  isError: boolean;
+  /** TURNSLIM: set when the body was left off the lean read (its real size in bytes). */
+  stubBytes?: number;
+  /** TURNSLIM: fetches the full turn; the body arrives through new props, not through this promise. */
+  onLoadFull?: () => Promise<void>;
+}): ReactElement {
   const hl = useContext(ConvHighlightContext);
   const phone = useContext(ConvPhoneContext);
   const rawActive = hl.activeKey === `${hitKey}:raw`;
   const isDiff = raw.length <= DIFF_AUTO_OPEN_CHARS && looksLikeDiff(raw);
   const [open, setOpen] = useState(isDiff);
+  const stub = stubBytes !== undefined;
+  // A stub opens onto a short wait; a load that returns with the body still absent says so.
+  const [settled, setSettled] = useState(false);
+  const toggle = (): void => {
+    const next = !open;
+    setOpen(next);
+    if (next && stub && onLoadFull) {
+      setSettled(false);
+      void onLoadFull()
+        .catch(() => undefined)
+        .then(() => setSettled(true));
+    }
+  };
+  const size = stub ? stubBytes : raw.length;
   // The find opens the one result that holds its active hit; nothing else changes.
   useEffect(() => {
     if (rawActive) setOpen(true);
   }, [rawActive]);
-  const capped = open ? cappedRaw(raw) : null;
+  const capped = open && !stub ? cappedRaw(raw) : null;
   const diff = capped !== null && !capped.truncated && isDiff;
   let body: ReactNode = null;
   if (capped) {
@@ -126,20 +162,25 @@ export function RawResult({ raw, hitKey, isError }: { raw: string; hitKey: strin
         className="kb-convview__disc"
         data-testid="convview-show-full"
         aria-expanded={open}
-        {...(phone ? { "aria-label": `${open ? "Hide" : "Show"} full result, ${sizeBadge(raw.length)}` } : {})}
+        {...(phone ? { "aria-label": `${open ? "Hide" : "Show"} full result, ${sizeBadge(size)}` } : {})}
         onMouseDown={keepFocus}
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
       >
         <ConvIcon name="chevron" phone={phone} />
         {phone ? (
           <>
             <span className="kb-convview__disc-label">Output</span>
-            <span className="kb-convview__disc-badge">{sizeBadge(raw.length)}</span>
+            <span className="kb-convview__disc-badge">{sizeBadge(size)}</span>
           </>
         ) : (
           <span className="kb-convview__disc-label">{open ? "Hide full result" : "Show full result"}</span>
         )}
       </button>
+      {open && stub ? (
+        <p className="kb-convview__note" data-testid="convview-raw-loading">
+          {settled || !onLoadFull ? "The full result could not be loaded" : "Loading the full result..."}
+        </p>
+      ) : null}
       {capped ? (
         <>
           <pre className={`kb-convview__raw${isError ? " kb-convview__raw--err" : ""}`} data-testid="convview-raw">
@@ -152,8 +193,20 @@ export function RawResult({ raw, hitKey, isError }: { raw: string; hitKey: strin
   );
 }
 
-export function ConvToolLine({ item, ctx, hitKey }: { item: ToolItem; ctx: LinkCtx; hitKey: string }): ReactElement {
+export function ConvToolLine({
+  item,
+  ctx,
+  hitKey,
+  ordinal,
+}: {
+  item: ToolItem;
+  ctx: LinkCtx;
+  hitKey: string;
+  /** TURNSLIM: the owning turn's ordinal, for the on-demand full read of a truncated result. */
+  ordinal?: number;
+}): ReactElement {
   const status = toolStatus(item);
+  const loadFull = useContext(ConvFullContext);
   const phone = useContext(ConvPhoneContext);
   const glyph = phone ? TOOL_ICON[item.name] : undefined;
   const GlyphIcon = glyph ? Icon[glyph] : null;
@@ -180,7 +233,19 @@ export function ConvToolLine({ item, ctx, hitKey }: { item: ToolItem; ctx: LinkC
           <span className={`kb-cvtool__result${item.result.is_error ? " kb-cvtool__result--err" : ""}`}>
             <ConvText text={item.result.preview} ctx={ctx} hitKey={`${hitKey}:r`} />
           </span>
-          {item.result.raw ? <RawResult raw={item.result.raw} hitKey={hitKey} isError={item.result.is_error} /> : null}
+          {item.result.raw || isTruncatedResult(item) ? (
+            <RawResult
+              raw={item.result.raw}
+              hitKey={hitKey}
+              isError={item.result.is_error}
+              {...(isTruncatedResult(item)
+                ? {
+                    stubBytes: resultSize(item.result),
+                    ...(loadFull && ordinal !== undefined ? { onLoadFull: () => loadFull(ordinal) } : {}),
+                  }
+                : {})}
+            />
+          ) : null}
         </>
       ) : null}
     </div>
