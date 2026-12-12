@@ -755,6 +755,7 @@ pub fn build_show(rows: &[Row], id: &str, loopback: bool) -> Option<ShowWire> {
 
 /// A `spawn_blocking` join error (a panicked or cancelled task) is a 500,
 /// never an empty page or a "not found".
+#[allow(clippy::result_large_err)]
 fn join_or_500<T>(res: Result<T, tokio::task::JoinError>) -> Result<T, Response<Body>> {
     res.map_err(|e| {
         problem(
