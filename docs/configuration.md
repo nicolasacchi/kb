@@ -533,7 +533,9 @@ enabled = false
 The ledger directory is part of the daemon-wide state that `kb backup`
 carries and `kb restore` returns (with the slates and the terminal prompt
 queues), and `kb reset` leaves it alone. Text in a row is stored
-secrets-scrubbed and capped at 32 KiB; raw text is never written.
+secrets-scrubbed and capped at 32 KiB; every other caller-supplied free
+string (ids, harness names, reasons, tool names) is scrubbed the same way and
+capped at 256 bytes, refused rather than truncated; raw text is never written.
 
 ## `[webhooks]`
 

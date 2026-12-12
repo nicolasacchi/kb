@@ -413,3 +413,155 @@ async fn backup_all_gives_daemon_scope_members_to_the_first_kb_by_name_only() {
         "no other kb's tarball may carry them: {zeta:?}"
     );
 }
+
+/// Seed `<state>/default/dispatch/` with a rotated ledger (an archive plus
+/// a current file) through the real ledger API; returns the ledger.
+fn seed_dispatch_ledger(state: &Path) -> kb_core::dispatch::DispatchLedger {
+    use kb_core::dispatch::{Actor, DispatchLedger, FromKind, Kind, NewRow, Strength};
+    // `<state>/default` is the daemon dir `stage_state` stages under.
+    let paths = kb_core::paths::KbPaths::rooted_at(state.parent().unwrap(), "default");
+    assert_eq!(paths.state, state.join("default"));
+    let ledger = DispatchLedger::open_with(&paths, 300).unwrap();
+    for i in 0..6 {
+        let mut n = NewRow::new(
+            i,
+            Kind::Send,
+            Actor {
+                kind: FromKind::Operator,
+                id: "operator".into(),
+                harness: String::new(),
+                strength: Strength::Operator,
+            },
+        );
+        n.body_raw = Some("keep me");
+        ledger.append(n).unwrap();
+    }
+    assert!(paths.dispatch_archive_file(1).is_file());
+    ledger
+}
+
+fn append_one(ledger: &kb_core::dispatch::DispatchLedger, body: &'static str) -> u64 {
+    use kb_core::dispatch::{Actor, FromKind, Kind, NewRow, Strength};
+    let mut n = NewRow::new(
+        99,
+        Kind::Send,
+        Actor {
+            kind: FromKind::Operator,
+            id: "operator".into(),
+            harness: String::new(),
+            strength: Strength::Operator,
+        },
+    );
+    n.body_raw = Some(body);
+    ledger.append(n).unwrap().seq
+}
+
+/// DISPFIX — `kb reset --all` through the real binary wipes the kb's index
+/// state but leaves the daemon-wide dispatch ledger (current + archive)
+/// byte-identical.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reset_all_leaves_a_populated_dispatch_ledger_byte_identical() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, config) = stage_state(tmp.path()).await;
+    // A closed listen address, so `daemon_appears_running` is false.
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    fs::write(
+        config.join("kb.toml"),
+        format!(
+            "[daemon]\nname = \"default\"\n\n[server]\naddr = \"127.0.0.1:{port}\"\n\n[ui]\n\n[kb.smoke]\npath = \"/tmp/smoke\"\n"
+        ),
+    )
+    .unwrap();
+    let cache = tmp.path().join("cache");
+    drop(seed_dispatch_ledger(&state));
+    let dir = state.join("default/dispatch");
+    let cur = fs::read(dir.join("ledger.jsonl")).unwrap();
+    let arch = fs::read(dir.join("ledger.1.jsonl")).unwrap();
+
+    Command::cargo_bin("kb")
+        .unwrap()
+        .env("KB_STATE_DIR", &state)
+        .env("KB_CONFIG_DIR", &config)
+        .env("KB_CACHE_DIR", &cache)
+        .args(["reset", "--kb", "smoke", "--yes", "--all"])
+        .assert()
+        .success();
+
+    let kb_state = state.join("default/smoke");
+    assert!(!kb_state.join("index.db").exists(), "reset did not run");
+    assert!(!kb_state.join(".review").exists(), "--all drops comments");
+    assert_eq!(fs::read(dir.join("ledger.jsonl")).unwrap(), cur);
+    assert_eq!(fs::read(dir.join("ledger.1.jsonl")).unwrap(), arch);
+    // And the ledger still works: the next row continues at head+1.
+    let paths = kb_core::paths::KbPaths::rooted_at(state.parent().unwrap(), "default");
+    let reopened = kb_core::dispatch::DispatchLedger::open_with(&paths, 300).unwrap();
+    assert_eq!(append_one(&reopened, "after reset"), 7);
+}
+
+/// DISPFIX — the dispatch ledger rides `kb backup` and comes back through
+/// `kb restore` byte-identical, a fresh ledger on the restored tree
+/// continues at head+1, and a restore onto a state that already has a
+/// `dispatch/` skips it and says so instead of clobbering it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_brings_back_the_dispatch_ledger_and_never_clobbers_a_live_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, config) = stage_state(tmp.path()).await;
+    let cache = tmp.path().join("cache");
+    let _ledger = seed_dispatch_ledger(&state);
+    let dir = state.join("default/dispatch");
+    let cur = fs::read(dir.join("ledger.jsonl")).unwrap();
+    let arch = fs::read(dir.join("ledger.1.jsonl")).unwrap();
+    let out_path = tmp.path().join("smoke-backup.tar.gz");
+    run_backup(&state, &config, &cache, "smoke", &out_path).success();
+    let names = tar_names(&out_path);
+    assert!(
+        names.iter().any(|n| n == "dispatch/ledger.jsonl"),
+        "{names:?}"
+    );
+
+    // Restore into a fresh state dir.
+    let state_b = tmp.path().join("state-b");
+    Command::cargo_bin("kb")
+        .unwrap()
+        .env("KB_STATE_DIR", &state_b)
+        .env("KB_CONFIG_DIR", &config)
+        .env("KB_CACHE_DIR", &cache)
+        .args(["restore"])
+        .arg(&out_path)
+        .args(["--kb", "smoke"])
+        .assert()
+        .success();
+    let restored = state_b.join("default/dispatch");
+    assert_eq!(fs::read(restored.join("ledger.jsonl")).unwrap(), cur);
+    assert_eq!(fs::read(restored.join("ledger.1.jsonl")).unwrap(), arch);
+    let paths_b = kb_core::paths::KbPaths::rooted_at(tmp.path(), "default");
+    let paths_b = kb_core::paths::KbPaths {
+        state: state_b.join("default"),
+        ..paths_b
+    };
+    let reopened = kb_core::dispatch::DispatchLedger::open_with(&paths_b, 300).unwrap();
+    assert_eq!(append_one(&reopened, "after restore"), 7);
+
+    // A live dispatch/ is never clobbered: --force replaces the kb, not it.
+    let live = fs::read(restored.join("ledger.jsonl")).unwrap();
+    assert_ne!(live, cur, "the live ledger moved on");
+    let out = Command::cargo_bin("kb")
+        .unwrap()
+        .env("KB_STATE_DIR", &state_b)
+        .env("KB_CONFIG_DIR", &config)
+        .env("KB_CACHE_DIR", &cache)
+        .args(["restore"])
+        .arg(&out_path)
+        .args(["--kb", "smoke", "--force"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&out.get_output().stdout).to_string();
+    assert!(
+        stdout.contains("SKIPPING the tarball's daemon-wide dispatch"),
+        "{stdout}"
+    );
+    assert_eq!(fs::read(restored.join("ledger.jsonl")).unwrap(), live);
+}
