@@ -1255,6 +1255,19 @@ describe("BHEAD: the header", () => {
     expect(chipIds()).toEqual(["model"]);
   });
 
+  it("FSR2: a full-screen terminal leads its chips with the renderer chip, even with no live status; a classic one has none", async () => {
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, renderer: "fullscreen" }];
+    await mountWith();
+    expect(chipIds()).toEqual(["renderer"]);
+    expect(host!.querySelector<HTMLElement>("[data-chip='renderer']")!.textContent).toBe("Full screen");
+    liveRows = [liveRow()];
+    renderPanel();
+    expect(chipIds()).toEqual(["renderer", "model", "context", "mode", "branch"]);
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
+    renderPanel();
+    expect(chipIds()).toEqual(["model", "context", "mode", "branch"]);
+  });
+
   it("an unbound sid or another session's row shows no chips", async () => {
     liveRows = [liveRow({ session_id: "other" })];
     await mountWith();
@@ -1669,6 +1682,24 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(kids[kids.length - 1]).toBe(endRow);
     expect(kids[kids.length - 2]!.getAttribute("role")).toBe("separator");
     expect(q("kb-term-end")!.className).toContain("kb-menu__item--danger");
+  });
+
+  it("FSR2: the Conversation row of a full-screen terminal is disabled with its reason; a classic terminal's row is live", async () => {
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, renderer: "fullscreen" }];
+    await mountWith();
+    openMore();
+    const conv = q("kb-term-conversation") as HTMLButtonElement;
+    expect(conv.disabled).toBe(true);
+    // The reason is a visible caption on the row, named by aria-describedby.
+    const reason = host!.querySelector(".kb-menu__reason")!;
+    expect(reason.textContent).toBe("Not available in full screen");
+    expect(conv.getAttribute("aria-describedby")).toBe(reason.id);
+    expect(items()[0]).toBe("kb-term-conversation");
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
+    renderPanel();
+    const classic = q("kb-term-conversation") as HTMLButtonElement;
+    expect(classic.disabled).toBe(false);
+    expect(host!.querySelector(".kb-menu__reason")).toBeNull();
   });
 
   it("the End row: Remove for a stale or ended terminal, disabled while pending, and ONE request per press", async () => {

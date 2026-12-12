@@ -118,6 +118,7 @@ function HubItem({
             <AttentionMarks termId={term.id} />
             <span className="kb-hub__meta">
               {row.project} · {term.harness}
+              {term.renderer === "fullscreen" ? " · full screen" : null}
               {last}
             </span>
           </span>

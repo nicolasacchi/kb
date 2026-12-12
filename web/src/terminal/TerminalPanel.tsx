@@ -76,7 +76,8 @@ import { linksAtRow, openExternal, isMacLike, linkHint } from "./links";
 import { useTerms } from "./useTerms";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
-import { statusChips } from "./statusChips";
+import { statusChips, withRendererChip } from "./statusChips";
+import { CONV_FULLSCREEN_REASON } from "./harnessCaps";
 import { TermHeader } from "./TermHeader";
 import { TermStateOverlay, announceText, overlayKind } from "./TermStateOverlay";
 import { initialInputDelivered, initialInputText, markInitialInputDelivered } from "./initialInput";
@@ -229,7 +230,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
   // query (never from terminal bytes). An unbound sid ("") has no chips.
   const { rows: liveRows } = useLiveSessions();
   const liveStatus = props.sid ? liveRows.find((r) => r.session_id === props.sid)?.status : undefined;
-  const chips = useMemo(() => statusChips(liveStatus), [liveStatus]);
+  // FSR2: a fullscreen terminal (from the terminal list, never from bytes) leads the row with its renderer chip.
+  const renderer = termRow?.renderer;
+  const chips = useMemo(() => withRendererChip(statusChips(liveStatus), renderer), [liveStatus, renderer]);
   // PHUI-TERM: the phone title bar's state mark and context bar read the same beat-derived row (never bytes).
   const termLive = liveRows.find((r) => r.term === props.termId);
   const ctxRaw = liveStatus?.context_pct;
@@ -914,6 +917,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     termInst,
     isMobile,
     harness: props.harness,
+    renderer,
     termId: props.termId,
     gridRows: grid?.rows ?? 0,
     liveRows,
@@ -993,7 +997,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
   };
   const row = (
     v: MoreVerb,
-    extra: { onSelect: () => void; attrs?: Record<string, string>; label?: string; disabled?: boolean; className?: string },
+    extra: { onSelect: () => void; attrs?: Record<string, string>; label?: string; disabled?: boolean; reason?: string; className?: string },
   ): MenuItem => ({
     id: v.id,
     label: v.label,
@@ -1003,7 +1007,12 @@ export function TerminalPanel(props: TerminalPanelProps) {
   });
   const byId = (list: readonly MoreVerb[], id: string): MoreVerb => list.find((v) => v.id === id) as MoreVerb;
   const moreItems: MenuItem[] = [
-    row(byId(VERBS_GROUP, "conversation"), { onSelect: conv.openManual, attrs: { "data-testid": "kb-term-conversation" } }),
+    row(byId(VERBS_GROUP, "conversation"), {
+      onSelect: conv.openManual,
+      // FSR2: a full-screen terminal has no scroll-back for the view to read: disabled, and says why.
+      ...(renderer === "fullscreen" ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {}),
+      attrs: { "data-testid": "kb-term-conversation" },
+    }),
     row(byId(VERBS_GROUP, "raw"), {
       onSelect: () => {
         convPrefs.setRaw(props.termId, !rawOn);
@@ -1086,6 +1095,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       >
         <PhoneTerminal
           harness={props.harness}
+          renderer={renderer}
           switcher={props.switcher}
           binding={props.binding}
           onRequestEnd={props.onRequestEnd}

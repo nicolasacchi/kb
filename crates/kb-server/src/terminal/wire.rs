@@ -63,6 +63,35 @@ impl Harness {
     }
 }
 
+/// How a Claude terminal renders (closed set, mirrors kb-term's
+/// `wire::Renderer`). `classic` is the default and is never forwarded; the
+/// launch route sends `fullscreen` only. Anything else fails to parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Renderer {
+    /// The main-screen renderer (native scroll-back; the default).
+    Classic,
+    /// Claude's own full-screen renderer on the alternate screen.
+    Fullscreen,
+}
+
+impl Renderer {
+    /// The lowercase wire name of this renderer.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Renderer::Classic => "classic",
+            Renderer::Fullscreen => "fullscreen",
+        }
+    }
+
+    /// The renderer named by `s` (its lowercase wire name), or `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        [Renderer::Classic, Renderer::Fullscreen]
+            .into_iter()
+            .find(|r| r.as_str() == s)
+    }
+}
+
 /// Runner RPC request over the runner socket (tag `op`, snake_case).
 /// Unknown fields are rejected so a misspelled field never silently
 /// drops.
@@ -98,6 +127,11 @@ pub enum RunnerRequest {
         /// instead of the harness binary. Mutually exclusive with `resume_sid`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handoff_from: Option<String>,
+        /// Claude renderer. Absent means `classic`; only `fullscreen` is
+        /// ever sent (an older runner rejects the unknown field, which the
+        /// launch route maps to a typed `renderer-unsupported` refusal).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        renderer: Option<Renderer>,
     },
     /// Kill a session.
     Kill {
@@ -615,6 +649,9 @@ pub struct SessionInfo {
     /// Whether the holder socket did not answer (stale).
     #[serde(default)]
     pub stale: bool,
+    /// The terminal's renderer; present only for a `fullscreen` terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renderer: Option<Renderer>,
 }
 
 #[cfg(test)]
@@ -934,6 +971,7 @@ mod tests {
             argv: None,
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -948,6 +986,7 @@ mod tests {
             argv: None,
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -976,6 +1015,7 @@ mod tests {
             argv: None,
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -991,6 +1031,35 @@ mod tests {
         assert!(out.contains(r#""handoff_from":"sid-1""#), "{out}");
         let back: RunnerRequest = serde_json::from_str(&out).unwrap();
         assert_eq!(back, launch);
+    }
+
+    /// FSR2: `renderer` is optional on the wire (absent parses as `None`,
+    /// `None` serializes with no key), `fullscreen` round-trips, and the
+    /// set is closed.
+    #[test]
+    fn launch_renderer_is_optional_skipped_when_none_and_closed() {
+        let base = "{\"op\":\"launch\",\"harness\":\"claude\",\"argv\":null,\"resume_sid\":null,\"cwd\":\"/work/proj\"";
+        let req: RunnerRequest = serde_json::from_str(&format!("{base}}}")).unwrap();
+        match &req {
+            RunnerRequest::Launch { renderer, .. } => assert_eq!(*renderer, None),
+            other => panic!("must be launch, got {other:?}"),
+        }
+        assert!(!serde_json::to_string(&req).unwrap().contains("renderer"));
+        let full: RunnerRequest =
+            serde_json::from_str(&format!("{base},\"renderer\":\"fullscreen\"}}")).unwrap();
+        match &full {
+            RunnerRequest::Launch { renderer, .. } => {
+                assert_eq!(*renderer, Some(Renderer::Fullscreen));
+            }
+            other => panic!("must be launch, got {other:?}"),
+        }
+        let out = serde_json::to_string(&full).unwrap();
+        assert!(out.contains(r#""renderer":"fullscreen""#), "{out}");
+        assert_eq!(serde_json::from_str::<RunnerRequest>(&out).unwrap(), full);
+        assert!(
+            serde_json::from_str::<RunnerRequest>(&format!("{base},\"renderer\":\"wide\"}}"))
+                .is_err()
+        );
     }
 
     /// The runner's `list` reply `data` is an array of `SessionInfo`s

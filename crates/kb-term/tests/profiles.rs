@@ -4,6 +4,7 @@
 //! test binary the term-int CI job runs with a real tmux.
 
 use kb_term::profiles::{self, PlanError, PlanRequest};
+use kb_term::wire::Renderer;
 
 fn base_env() -> Vec<(String, String)> {
     vec![
@@ -25,6 +26,7 @@ fn request<'a>(
         term_id: "abc123",
         resume_sid: None,
         handoff_from: None,
+        renderer: None,
         cwd: "/w/x",
         job_ulid: None,
         run_dir,
@@ -79,6 +81,7 @@ fn profiles_extra_passthrough_rejects_forbidden_names() {
         "PI_CONFIG_FILES",
         "PI_IMAGE_PROTOCOL",
         "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+        "CLAUDE_CODE_NO_FLICKER",
     ] {
         let mut req = request("claude", dir.path(), &env);
         let names = vec![bad.to_string()];
@@ -477,4 +480,100 @@ fn profiles_harness_set_is_the_pinned_five() {
         profiles::plan(&request("kimi", dir.path(), &env)).unwrap_err(),
         profiles::PlanError::UnknownHarness
     );
+}
+
+// ------------------------------------------------------------ FSR2: renderer
+
+/// Classic is byte-for-byte what it always was: an absent renderer and an
+/// explicit `classic` plan identically, with the disable switch and no
+/// NO_FLICKER.
+#[test]
+fn profiles_claude_classic_renderer_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = base_env();
+    let absent = profiles::plan(&request("claude", dir.path(), &env)).unwrap();
+    let mut req = request("claude", dir.path(), &env);
+    req.renderer = Some(Renderer::Classic);
+    let classic = profiles::plan(&req).unwrap();
+    assert_eq!(absent.env, classic.env);
+    assert_eq!(absent.argv, classic.argv);
+    assert_eq!(absent.unset_after_login, classic.unset_after_login);
+    assert!(absent.env.contains(&(
+        "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".to_string(),
+        "1".to_string()
+    )));
+    assert!(absent
+        .env
+        .iter()
+        .all(|(k, _)| k != "CLAUDE_CODE_NO_FLICKER"));
+    assert!(!absent
+        .unset_after_login
+        .contains(&"CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".to_string()));
+}
+
+/// Fullscreen sets NO_FLICKER=1, OMITS the disable switch, and unsets a
+/// server-inherited disable switch in the wrapper prelude. The rest of the
+/// plan (argv, other env) equals classic.
+#[test]
+fn profiles_claude_fullscreen_renderer_golden() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = base_env();
+    let classic = profiles::plan(&request("claude", dir.path(), &env)).unwrap();
+    let mut req = request("claude", dir.path(), &env);
+    req.renderer = Some(Renderer::Fullscreen);
+    let full = profiles::plan(&req).unwrap();
+    assert_eq!(
+        full.env,
+        vec![
+            ("CLAUDE_CODE_NO_FLICKER".to_string(), "1".to_string()),
+            ("HOME".to_string(), "/home/x".to_string()),
+            ("KB_TERM_ID".to_string(), "abc123".to_string()),
+            ("LANG".to_string(), "C.UTF-8".to_string()),
+            ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+            ("USER".to_string(), "u".to_string()),
+        ]
+    );
+    assert_eq!(full.argv, classic.argv);
+    assert!(full
+        .unset_after_login
+        .contains(&"CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".to_string()));
+    let prelude = profiles::env::shell_unset_prelude(&full.unset_after_login).unwrap();
+    assert!(
+        prelude.contains("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"),
+        "{prelude}"
+    );
+    // The names stay profile-owned: no caller can set either one.
+    assert!(profiles::env::is_profile_owned("CLAUDE_CODE_NO_FLICKER"));
+    assert!(profiles::env::is_profile_owned(
+        "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"
+    ));
+}
+
+/// A fullscreen renderer is for claude only and never with a handoff.
+#[test]
+fn profiles_fullscreen_renderer_is_claude_only_and_not_for_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = base_env();
+    for harness in ["omp", "codex", "opencode", "grok"] {
+        let mut req = request(harness, dir.path(), &env);
+        req.renderer = Some(Renderer::Fullscreen);
+        assert_eq!(
+            profiles::plan(&req).unwrap_err(),
+            PlanError::RendererUnsupported,
+            "{harness}"
+        );
+    }
+    let mut req = request("claude", dir.path(), &env);
+    req.renderer = Some(Renderer::Fullscreen);
+    req.handoff_from = Some("sid-1");
+    assert_eq!(
+        profiles::plan(&req).unwrap_err(),
+        PlanError::RendererUnsupported
+    );
+    // Classic stays valid everywhere (it is the absent value).
+    for harness in ["omp", "codex"] {
+        let mut req = request(harness, dir.path(), &env);
+        req.renderer = Some(Renderer::Classic);
+        assert!(profiles::plan(&req).is_ok(), "{harness}");
+    }
 }

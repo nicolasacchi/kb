@@ -36,6 +36,7 @@ import {
 } from "../../lib/termLaunch";
 import { useTerms } from "../useTerms";
 import { TermLimitNote, useAtCap } from "./TermLimitNote";
+import { FULLSCREEN_GIVES_UP, useCanLaunchFullscreen } from "./useLaunchRenderers";
 import { firstPromptIssue, firstPromptPresent, firstPromptText } from "./firstPrompt";
 import { stashFirstPrompt } from "./firstPromptStash";
 import {
@@ -56,7 +57,7 @@ export type LaunchDialogProps = {
   prefill?: { resumeSid: string };
 };
 
-type Target = { harness: string; cwd: string; sid?: string; name?: string };
+type Target = { harness: string; cwd: string; sid?: string; name?: string; renderer?: "fullscreen" };
 
 const harnessLabel = (id: string) => LAUNCH_HARNESSES.find((h) => h.id === id)?.label ?? id;
 
@@ -75,6 +76,10 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const [tab, setTab] = useState<"new" | "resume">("new");
   const [view, setView] = useState<"form" | "confirm">("form");
   const [harness, setHarness] = useState(() => pickLaunchHarness(loadLastTermHarness()));
+  // FSR2: Claude's own full-screen renderer. A launch-time choice (never remembered), offered only for a
+  // Claude New terminal against a runner that reports the capability.
+  const canFullscreen = useCanLaunchFullscreen();
+  const [fullscreen, setFullscreen] = useState(false);
   const [cwd, setCwd] = useState("");
   const [touched, setTouched] = useState(false);
   const [picked, setPicked] = useState<Target | null>(null);
@@ -164,7 +169,10 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   let target: Target | null;
   if (prefillSid !== undefined) target = prefillTarget;
   else if (tab === "resume") target = picked;
-  else target = newInvalid === null ? { harness, cwd: cwdTrim } : null;
+  else {
+    const fs = canFullscreen && harness === "claude" && fullscreen;
+    target = newInvalid === null ? { harness, cwd: cwdTrim, ...(fs ? { renderer: "fullscreen" as const } : {}) } : null;
+  }
 
   const abort = () => {
     inflight.current?.abort();
@@ -232,7 +240,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     inflight.current?.abort();
     const ctl = new AbortController();
     inflight.current = ctl;
-    launchTerm(launchBody(t.harness, t.cwd, t.sid), ctl.signal).then(
+    launchTerm(launchBody(t.harness, t.cwd, t.sid, t.renderer), ctl.signal).then(
       (r) => {
         if (ctl.signal.aborted) return;
         busy.current = false;
@@ -299,6 +307,15 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
             <code>{harnessLabel(target.harness)}</code>
           </dd>
         </div>
+        {target.renderer === "fullscreen" && (
+          <div>
+            <dt>Renderer</dt>
+            <dd data-testid="launch-confirm-renderer">
+              <span className="kb-launch__sr">Renderer: </span>
+              <code>Full screen</code>
+            </dd>
+          </div>
+        )}
         {target.sid !== undefined && (
           <div>
             <dt>Resuming session</dt>
@@ -497,6 +514,23 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           ))}
         </div>
       </div>
+      {canFullscreen && harness === "claude" && (
+        <div className="kb-launch__renderer" data-testid="launch-renderer">
+          <label className="kb-launch__check">
+            <input
+              type="checkbox"
+              data-testid="launch-fullscreen"
+              checked={fullscreen}
+              aria-describedby={`${listId}-fs-note`}
+              onChange={(e) => setFullscreen(e.target.checked)}
+            />
+            <span>Full screen (Claude)</span>
+          </label>
+          <small id={`${listId}-fs-note`} data-testid="launch-fullscreen-note">
+            {FULLSCREEN_GIVES_UP}
+          </small>
+        </div>
+      )}
       <div className="kb-launch__actions">
         {phone ? null : (
           <button type="button" className="kb-launch__btn" data-testid="launch-cancel" onClick={close}>

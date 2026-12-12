@@ -1,7 +1,7 @@
 // Control-mode client tests (T5 tests 6-8). Unit level: a fake spawn whose
 // stdout is pushed by hand, so no tmux runs.
 import { test, expect } from 'bun:test';
-import { Control, ControlError, THEME_BG, THEME_FG, attachArgv, colourReportCommands, continueCommand, exitNeedsReseed, parseGridReply, parseLayoutChange, pauseCommand, type SpawnedProcess } from '../src/control.ts';
+import { Control, ControlError, THEME_BG, THEME_FG, attachArgv, colourReportCommands, continueCommand, exitNeedsReseed, parseGridReply, parseLayoutChange, parsePaneStateReply, pauseCommand, type SpawnedProcess } from '../src/control.ts';
 import { PAUSE_AFTER_SECS } from '../src/control.ts';
 
 class FakeStdout implements AsyncIterable<Uint8Array> {
@@ -464,4 +464,12 @@ test('a_begin_block_with_non_numeric_flags_is_tracked_but_never_consumes_a_pendi
   fake.stdout.push(enc('%begin 8100 23 1\nB-reply\n%end 8100 23 1\n'));
   expect(await b).toEqual(['B-reply']);
   c.stop();
+});
+
+test('parsePaneStateReply reads `#{pane_id} #{alternate_on}` and nothing else (FSR2)', () => {
+  expect(parsePaneStateReply('%3 1')).toEqual({ pane: '%3', alt: true });
+  expect(parsePaneStateReply(' %12 0 ')).toEqual({ pane: '%12', alt: false });
+  for (const bad of ['', '3 1', '%3', '%3 2', '%3 1 extra', '%x 1', "%3; rm 1"]) {
+    expect(parsePaneStateReply(bad)).toBeNull();
+  }
 });

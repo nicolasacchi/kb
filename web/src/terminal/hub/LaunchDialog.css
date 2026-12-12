@@ -307,3 +307,30 @@
 #kb-launch-sheet .kb-launch__btn--go {
   flex: 1 1 auto;
 }
+
+/* FSR2: the Claude "Full screen" choice (a checkbox and the one line saying what it gives up). */
+.kb-launch__renderer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-launch__check {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-height: 36px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.kb-launch__check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-launch__check {
+    min-height: var(--touch-min);
+  }
+}

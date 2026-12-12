@@ -845,6 +845,81 @@ test('seam_sync_grid_adopts_the_size_tmux_reports_after_a_restart', async () => 
   }
 });
 
+// FSR2: a tap (re)started while the pane is already on the alternate screen
+// never sees the ?1049h; the stream-derived flag starts false and would strip
+// the app's next mouse re-enable. syncAlt asks tmux and seeds the flag (and
+// reseeds the twin so a joiner gets the alt content + the pane's modes).
+test('seam_sync_alt_seeds_the_withholder_from_tmux_alternate_on_and_reseeds', async () => {
+  const runDir = mkdtempSync(join(tmpdir(), 'kbt-alt-'));
+  const fake = new FakeSpawn();
+  const stack = createTapStack({
+    session: 'altsync001',
+    runDir,
+    harness: 'claude',
+    cols: 80,
+    rows: 24,
+    epoch: 'a'.repeat(32),
+    spawn: fake.fn,
+    quiesceMs: 0,
+    joinWaitMs: 2000,
+  });
+  const starting = stack.start();
+  fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
+  fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  await starting;
+  try {
+    expect(stack.server.withholder.alt).toBe(false);
+    const sync = stack.syncAlt();
+    expect(fake.writes[fake.writes.length - 1]).toBe("display-message -p '#{pane_id} #{alternate_on}'\n");
+    fake.stdout.push('%begin 1000 2 1\n%4 1\n%end 1000 2 1\n');
+    await sync;
+    expect(stack.server.withholder.alt).toBe(true);
+    // The twin is rebuilt from tmux: the reseed batch (capture-pane) goes out.
+    await waitUntil(() => fake.writes.some((w) => w.includes('capture-pane') && w.includes('-t %4')), 'reseed batch written for the alt pane');
+    // The app's mouse re-enable now passes the withholder into the ring.
+    const before = stack.server.head;
+    fake.stdout.push(octal('%4', '\x1b[?1000h\x1b[?1006h'));
+    await waitUntil(() => stack.server.head > before, 'alt mouse enable reached the ring');
+    const ring = Buffer.from(stack.server.ring.read(before, stack.server.head - before)!).toString('latin1');
+    expect(ring).toContain('\x1b[?1000h\x1b[?1006h');
+  } finally {
+    stack.stop();
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test('seam_sync_alt_leaves_a_main_screen_pane_and_a_bad_reply_alone', async () => {
+  for (const reply of ['%4 0', 'garbage']) {
+    const runDir = mkdtempSync(join(tmpdir(), 'kbt-alt-'));
+    const fake = new FakeSpawn();
+    const stack = createTapStack({
+      session: 'altsync002',
+      runDir,
+      harness: 'claude',
+      cols: 80,
+      rows: 24,
+      epoch: 'a'.repeat(32),
+      spawn: fake.fn,
+      quiesceMs: 0,
+      joinWaitMs: 2000,
+    });
+    const starting = stack.start();
+    fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
+    fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+    await starting;
+    try {
+      const sync = stack.syncAlt();
+      fake.stdout.push(`%begin 1000 2 1\n${reply}\n%end 1000 2 1\n`);
+      await sync;
+      expect(stack.server.withholder.alt).toBe(false);
+      expect(fake.writes.some((w) => w.includes('capture-pane'))).toBe(false);
+    } finally {
+      stack.stop();
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  }
+});
+
 test('seam_sync_grid_retries_a_null_reply_and_adopts_the_next_real_size', async () => {
   const runDir = mkdtempSync(join(tmpdir(), 'kbt-grid-'));
   const fake = new FakeSpawn();

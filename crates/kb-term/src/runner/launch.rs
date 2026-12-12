@@ -24,7 +24,7 @@ use crate::runner::ids::{generate_id, valid_harness, valid_id};
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tmux::Tmux;
 use crate::runner::{Runner, RunnerConfig, RunnerError};
-use crate::wire::{Harness, Request};
+use crate::wire::{Harness, Renderer, Request};
 
 /// The documented gate: `wait-for` holds the harness until the runner
 /// sends `wait-for -S kbterm-go` after the tap and the anchor are in.
@@ -116,6 +116,10 @@ pub struct ValidatedLaunch {
     /// Source session id of a cross-harness handoff (validated plain
     /// token; `claude`/`omp` only; exclusive with `resume_sid`).
     pub handoff_from: Option<String>,
+    /// Claude renderer. `None` is classic; `Some(Fullscreen)` is claude only
+    /// and never with `handoff_from` (validated). `classic` is normalised
+    /// to `None`, so a classic launch is indistinguishable from an old one.
+    pub renderer: Option<Renderer>,
     /// Working directory.
     pub cwd: std::path::PathBuf,
     /// Grid columns.
@@ -152,6 +156,7 @@ pub fn validate_launch(req: &Request, cfg: &RunnerConfig) -> Result<ValidatedLau
         argv,
         resume_sid,
         handoff_from,
+        renderer,
         cwd,
         cols,
         rows,
@@ -241,6 +246,26 @@ pub fn validate_launch(req: &Request, cfg: &RunnerConfig) -> Result<ValidatedLau
             ));
         }
     }
+    // The renderer is a closed enum (the wire type refuses anything else at
+    // parse time); `fullscreen` is Claude only and handoff stays classic.
+    // `classic` normalises to `None` so `@kb_renderer` is never written for
+    // it and the listing is identical to a launch from an older caller.
+    let renderer = match renderer {
+        None | Some(Renderer::Classic) => None,
+        Some(Renderer::Fullscreen) => {
+            if !matches!(harness, Harness::Claude) {
+                return Err(RunnerError::BadRequest(
+                    "renderer fullscreen requires harness claude".to_string(),
+                ));
+            }
+            if handoff_from.is_some() {
+                return Err(RunnerError::BadRequest(
+                    "renderer fullscreen does not combine with handoff_from".to_string(),
+                ));
+            }
+            Some(Renderer::Fullscreen)
+        }
+    };
     let cwd_path = std::path::Path::new(cwd);
     if !cwd_path.is_absolute() {
         return Err(RunnerError::BadRequest("cwd must be absolute".to_string()));
@@ -298,6 +323,7 @@ pub fn validate_launch(req: &Request, cfg: &RunnerConfig) -> Result<ValidatedLau
         argv: argv.clone(),
         resume_sid: resume_sid.clone(),
         handoff_from: handoff_from.clone(),
+        renderer,
         cwd: cwd_path.to_path_buf(),
         cols,
         rows,
@@ -532,16 +558,16 @@ async fn create_session_dir<S: Supervisor>(
     Ok(())
 }
 
-async fn set_user_options<S: Supervisor>(
-    runner: &Runner<S>,
-    sock: &Path,
-    id: &str,
+/// The `@kb_*` user options a launch records, in write order. Pure so the
+/// optional ones (`@kb_resume_sid`, `@kb_handoff_from`, `@kb_renderer`) are
+/// pinned without a tmux server.
+fn user_option_pairs(
     spec: &ValidatedLaunch,
     exit_keys: &[String],
     exit_steps: Option<&'static [profiles::ExitStep]>,
     started: u64,
-) -> Result<(), RunnerError> {
-    let mut opts: Vec<(&str, String)> = vec![
+) -> Result<Vec<(&'static str, String)>, RunnerError> {
+    let mut opts: Vec<(&'static str, String)> = vec![
         ("@kb_harness", spec.harness.clone()),
         ("@kb_cwd", spec.cwd.to_string_lossy().into_owned()),
         ("@kb_started", started.to_string()),
@@ -566,6 +592,25 @@ async fn set_user_options<S: Supervisor>(
     if let Some(sid) = &spec.handoff_from {
         opts.push(("@kb_handoff_from", sid.clone()));
     }
+    // Written only for fullscreen (absent = classic), so a classic terminal
+    // is byte-identical to one launched before the option existed. A reload,
+    // another tab and the hub learn it from the listing.
+    if let Some(renderer) = spec.renderer {
+        opts.push(("@kb_renderer", renderer.as_str().to_string()));
+    }
+    Ok(opts)
+}
+
+async fn set_user_options<S: Supervisor>(
+    runner: &Runner<S>,
+    sock: &Path,
+    id: &str,
+    spec: &ValidatedLaunch,
+    exit_keys: &[String],
+    exit_steps: Option<&'static [profiles::ExitStep]>,
+    started: u64,
+) -> Result<(), RunnerError> {
+    let opts = user_option_pairs(spec, exit_keys, exit_steps, started)?;
     // (step 6 writes `@kb_anchor_pid`; until then it reads as absent and
     // adoption treats that as "recreate".)
     // tmux 3.7c's `set-option` has no `--` terminator: `key -- value`
@@ -604,6 +649,7 @@ fn build_launch_plan<S: Supervisor>(
         term_id: id,
         resume_sid: spec.resume_sid.as_deref(),
         handoff_from: spec.handoff_from.as_deref(),
+        renderer: spec.renderer,
         cwd: &cwd,
         job_ulid: None,
         run_dir: &run_dir,
@@ -971,6 +1017,7 @@ mod tests {
             argv: Some(vec!["/usr/bin/omp".to_string()]),
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: "/tmp".to_string(),
             cols: Some(120),
             rows: Some(40),
@@ -1055,6 +1102,7 @@ mod tests {
             argv: None,
             resume_sid: None,
             handoff_from: Some(sid.to_string()),
+            renderer: None,
             cwd: "/tmp".to_string(),
             cols: Some(120),
             rows: Some(40),
@@ -1190,6 +1238,7 @@ mod tests {
             argv: None,
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: dir.path().to_string_lossy().into_owned(),
             cols: None,
             rows: None,
@@ -1231,6 +1280,7 @@ mod tests {
             argv: Some(vec!["relative-argv".to_string()]),
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: "/tmp".to_string(),
             cols: Some(120),
             rows: Some(40),
@@ -1246,6 +1296,69 @@ mod tests {
             .flatten()
             .collect();
         assert!(entries.is_empty(), "no holder may be spawned");
+    }
+
+    fn claude_launch(renderer: Option<Renderer>, handoff: Option<&str>) -> Request {
+        Request::Launch {
+            harness: Harness::Claude,
+            argv: None,
+            resume_sid: None,
+            handoff_from: handoff.map(str::to_string),
+            renderer,
+            cwd: "/tmp".to_string(),
+            cols: None,
+            rows: None,
+            env: None,
+            exit_keys: None,
+        }
+    }
+
+    /// FSR2: `@kb_renderer` is written for fullscreen only. A classic or
+    /// absent renderer writes no option, so the listing of a classic
+    /// terminal is unchanged.
+    #[test]
+    fn renderer_option_is_recorded_only_for_fullscreen() {
+        let cfg = cfg();
+        let keys = vec!["C-c".to_string()];
+        for renderer in [None, Some(Renderer::Classic)] {
+            let spec = validate_launch(&claude_launch(renderer, None), &cfg).unwrap();
+            assert_eq!(spec.renderer, None, "classic normalises to None");
+            let opts = user_option_pairs(&spec, &keys, None, 7).unwrap();
+            assert!(opts.iter().all(|(k, _)| *k != "@kb_renderer"), "{opts:?}");
+        }
+        let spec = validate_launch(&claude_launch(Some(Renderer::Fullscreen), None), &cfg).unwrap();
+        assert_eq!(spec.renderer, Some(Renderer::Fullscreen));
+        let opts = user_option_pairs(&spec, &keys, None, 7).unwrap();
+        assert!(
+            opts.contains(&("@kb_renderer", "fullscreen".to_string())),
+            "{opts:?}"
+        );
+    }
+
+    /// FSR2: the runner re-validates the renderer: fullscreen is claude
+    /// only and never with a handoff (bad-request, before any tmux call).
+    #[test]
+    fn validate_rejects_fullscreen_for_non_claude_and_handoff() {
+        let cfg = cfg();
+        let mut other = claude_launch(Some(Renderer::Fullscreen), None);
+        if let Request::Launch { harness, .. } = &mut other {
+            *harness = Harness::Omp;
+        }
+        assert!(matches!(
+            validate_launch(&other, &cfg),
+            Err(RunnerError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_launch(
+                &claude_launch(Some(Renderer::Fullscreen), Some("sid-1")),
+                &cfg
+            ),
+            Err(RunnerError::BadRequest(_))
+        ));
+        // Classic with a handoff stays valid (it is the absent value).
+        assert!(
+            validate_launch(&claude_launch(Some(Renderer::Classic), Some("sid-1")), &cfg).is_ok()
+        );
     }
 
     fn cfg() -> RunnerConfig {
@@ -1268,6 +1381,7 @@ mod tests {
             argv: Some(argv.iter().map(ToString::to_string).collect()),
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: "/tmp".to_string(),
             cols: Some(120),
             rows: Some(40),
@@ -1302,6 +1416,7 @@ mod tests {
             argv: None,
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: "/tmp".to_string(),
             cols: Some(120),
             rows: Some(40),
@@ -1328,6 +1443,7 @@ mod tests {
             argv: Some(vec![]),
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: "/tmp".to_string(),
             cols: Some(120),
             rows: Some(40),
@@ -1473,6 +1589,7 @@ mod tests {
             term_id: "abc123",
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: "/tmp",
             job_ulid: None,
             run_dir: std::path::Path::new("/tmp/kb-term-test"),
@@ -1485,6 +1602,7 @@ mod tests {
             argv: vec!["claude".to_string()],
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: PathBuf::from("/tmp"),
             cols: 120,
             rows: 40,
@@ -1535,6 +1653,7 @@ mod tests {
                 term_id: "abc123",
                 resume_sid: None,
                 handoff_from: None,
+                renderer: None,
                 cwd: "/tmp",
                 job_ulid: None,
                 run_dir: std::path::Path::new("/tmp/kb-term-test"),

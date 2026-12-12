@@ -57,11 +57,24 @@ enum ListMode {
     Malformed,
 }
 
+/// What the fake runner answers to `ping`.
+#[derive(Clone, Copy)]
+enum PingMode {
+    /// Not implemented (an error reply): the probe fails, the list stays 200.
+    Err,
+    /// An OLD runner: `{"pong":true}` and no capability list; it also
+    /// rejects a launch carrying a `renderer` field like `deny_unknown_fields`.
+    Old,
+    /// A NEW runner: reports `launch_renderers`.
+    New,
+}
+
 struct Fake {
     socket: std::path::PathBuf,
     conns: Arc<AtomicUsize>,
     rows: Arc<Mutex<Vec<serde_json::Value>>>,
     ops: Arc<Mutex<Vec<String>>>,
+    launch_reqs: Arc<Mutex<Vec<serde_json::Value>>>,
 }
 
 impl Fake {
@@ -83,12 +96,27 @@ fn row(id: &str, dead: bool) -> serde_json::Value {
 }
 
 fn spawn_fake(dir: &std::path::Path, initial: Vec<serde_json::Value>, mode: ListMode) -> Fake {
+    spawn_fake_with(dir, initial, mode, PingMode::Err)
+}
+
+fn spawn_fake_with(
+    dir: &std::path::Path,
+    initial: Vec<serde_json::Value>,
+    mode: ListMode,
+    ping: PingMode,
+) -> Fake {
     let socket = dir.join("runner.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let conns = Arc::new(AtomicUsize::new(0));
     let rows = Arc::new(Mutex::new(initial));
     let ops: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let (c2, r2, o2) = (conns.clone(), rows.clone(), ops.clone());
+    let launch_reqs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let (c2, r2, o2, l2) = (
+        conns.clone(),
+        rows.clone(),
+        ops.clone(),
+        launch_reqs.clone(),
+    );
     tokio::spawn(async move {
         let seq = Arc::new(AtomicUsize::new(0));
         loop {
@@ -96,7 +124,7 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<serde_json::Value>, mode: List
                 return;
             };
             c2.fetch_add(1, Ordering::SeqCst);
-            let (rows, ops, seq) = (r2.clone(), o2.clone(), seq.clone());
+            let (rows, ops, seq, launch_reqs) = (r2.clone(), o2.clone(), seq.clone(), l2.clone());
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stream);
                 let mut line = String::new();
@@ -118,7 +146,27 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<serde_json::Value>, mode: List
                             "status": "ok", "data": "not-a-list"
                         }),
                     },
+                    "ping" => match ping {
+                        PingMode::Err => serde_json::json!({
+                            "status": "err", "code": "not-found", "message": "no script"
+                        }),
+                        PingMode::Old => {
+                            serde_json::json!({"status": "ok", "data": {"pong": true}})
+                        }
+                        PingMode::New => serde_json::json!({
+                            "status": "ok",
+                            "data": {"pong": true, "launch_renderers": ["classic", "fullscreen", "wide"]}
+                        }),
+                    },
+                    "launch" if matches!(ping, PingMode::Old) && req.get("renderer").is_some() => {
+                        launch_reqs.lock().unwrap().push(req.clone());
+                        serde_json::json!({
+                            "status": "err", "code": "bad-request",
+                            "message": "bad request: unknown field `renderer`, expected one of `op`, `harness`"
+                        })
+                    }
                     "launch" => {
+                        launch_reqs.lock().unwrap().push(req.clone());
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         let n = seq.fetch_add(1, Ordering::SeqCst);
                         let id = format!("new{n:05}");
@@ -140,6 +188,7 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<serde_json::Value>, mode: List
         conns,
         rows,
         ops,
+        launch_reqs,
     }
 }
 
@@ -546,4 +595,161 @@ async fn list_omits_facts_on_a_malformed_runner_list() {
     let l = list_terms(addr).await;
     assert!(l.get("max_terms").is_none(), "{l}");
     assert!(l.get("live_count").is_none(), "{l}");
+}
+
+// ------------------------------------------------------- FSR2: renderer
+
+fn claude_body(cwd: &str, extra: &str) -> String {
+    format!("{{\"harness\":\"claude\",\"cwd\":\"{cwd}\"{extra}}}")
+}
+
+#[tokio::test]
+async fn fullscreen_renderer_is_forwarded_and_classic_is_forwarded_absent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::New);
+    let (_t, addr) = boot(fake.socket.clone(), Some(8), false).await;
+    let (status, v) = launch(
+        addr,
+        &claude_body("/work/proj", ",\"renderer\":\"fullscreen\""),
+    )
+    .await;
+    assert_eq!(status, 201, "{v}");
+    let (status, v) = launch(
+        addr,
+        &claude_body("/work/proj", ",\"renderer\":\"classic\""),
+    )
+    .await;
+    assert_eq!(status, 201, "{v}");
+    let (status, v) = launch(addr, &claude_body("/work/proj", "")).await;
+    assert_eq!(status, 201, "{v}");
+    let reqs = fake.launch_reqs.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 3, "{reqs:?}");
+    assert_eq!(reqs[0]["renderer"], "fullscreen", "{}", reqs[0]);
+    assert!(
+        reqs[1].get("renderer").is_none(),
+        "classic is ABSENT: {}",
+        reqs[1]
+    );
+    assert!(reqs[2].get("renderer").is_none(), "{}", reqs[2]);
+}
+
+#[tokio::test]
+async fn bad_renderer_values_and_combinations_are_400_before_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::New);
+    let (_t, addr) = boot(fake.socket.clone(), Some(8), false).await;
+    let cases = [
+        // unknown values (closed enum; case-sensitive; no free text)
+        claude_body("/work/proj", ",\"renderer\":\"wide\""),
+        claude_body("/work/proj", ",\"renderer\":\"Fullscreen\""),
+        claude_body("/work/proj", ",\"renderer\":\"\""),
+        claude_body("/work/proj", ",\"renderer\":true"),
+        // only claude has a renderer
+        "{\"harness\":\"omp\",\"cwd\":\"/work/proj\",\"renderer\":\"fullscreen\"}".to_string(),
+        "{\"harness\":\"codex\",\"cwd\":\"/work/proj\",\"renderer\":\"classic\"}".to_string(),
+        // a handoff always stays classic
+        claude_body(
+            "/work/proj",
+            ",\"handoff_from\":\"sid-1\",\"renderer\":\"fullscreen\"",
+        ),
+        // no env knob rides the launch body
+        claude_body("/work/proj", ",\"env\":{\"CLAUDE_CODE_NO_FLICKER\":\"1\"}"),
+    ];
+    for body in cases {
+        let (status, v) = launch(addr, &body).await;
+        assert_eq!(status, 400, "{body} -> {v}");
+        assert!(
+            !v.to_string().contains("Fullscreen") && !v.to_string().contains("wide"),
+            "no value is echoed: {v}"
+        );
+    }
+    assert_eq!(
+        fake.launches(),
+        0,
+        "a refused launch never reaches the runner"
+    );
+}
+
+#[tokio::test]
+async fn old_runner_refuses_fullscreen_with_a_typed_reason_and_serves_classic() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::Old);
+    let (_t, addr) = boot(fake.socket.clone(), Some(8), false).await;
+    let (status, v) = launch(
+        addr,
+        &claude_body("/work/proj", ",\"renderer\":\"fullscreen\""),
+    )
+    .await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(
+        v["type"], "urn:kb:errors:terminal-renderer-unsupported",
+        "{v}"
+    );
+    // Classic (field absent) still launches against the same old runner.
+    let (status, v) = launch(addr, &claude_body("/work/proj", "")).await;
+    assert_eq!(status, 201, "{v}");
+    let (status, v) = launch(
+        addr,
+        &claude_body("/work/proj", ",\"renderer\":\"classic\""),
+    )
+    .await;
+    assert_eq!(status, 201, "{v}");
+}
+
+#[tokio::test]
+async fn list_reports_launch_renderers_only_from_a_runner_that_has_them() {
+    // New runner: the capability rides the list (unknown names filtered).
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::New);
+    let (_t, addr) = boot(fake.socket.clone(), Some(3), false).await;
+    let l = list_terms(addr).await;
+    assert_eq!(
+        l["launch_renderers"],
+        serde_json::json!(["classic", "fullscreen"]),
+        "{l}"
+    );
+    // Old runner (pong only) and a failing ping: the key is absent and the
+    // list is still 200 with its facts.
+    for ping in [PingMode::Old, PingMode::Err] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake_with(
+            tmp.path(),
+            vec![row("aaaa0001", false)],
+            ListMode::Rows,
+            ping,
+        );
+        let (_t, addr) = boot(fake.socket.clone(), Some(3), false).await;
+        let l = list_terms(addr).await;
+        assert!(l.get("launch_renderers").is_none(), "{l}");
+        assert_eq!(l["live_count"], 1, "{l}");
+    }
+}
+
+#[tokio::test]
+async fn renderer_launch_keeps_the_gate_and_refuses_token_callers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::New);
+    let (_t, addr) = boot(fake.socket.clone(), None, true).await;
+    let c = reqwest::Client::new();
+    let resp = c
+        .post(format!("http://{addr}/api/terms"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal")
+        .header("Authorization", format!("Bearer {FIXTURE_TOKEN}"))
+        .header("Content-Type", "application/json")
+        .body(claude_body("/work/proj", ",\"renderer\":\"fullscreen\""))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    assert!(resp
+        .text()
+        .await
+        .unwrap()
+        .contains("terminal-token-refused"));
+    assert_eq!(
+        fake.conns.load(Ordering::SeqCst),
+        0,
+        "the gate never dials the runner"
+    );
 }

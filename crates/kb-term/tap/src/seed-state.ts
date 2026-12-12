@@ -53,6 +53,14 @@ export interface TwinState {
   alt: BufferState;
   pen: AttrCopy;
   modes: Record<string, boolean | string | number>;
+  /** The mouse state the app enabled (FSR2): the tracking protocol from the
+   * public `modes.mouseTrackingMode` ('none' | 'x10' | 'vt200' | 'drag' |
+   * 'any') and the encoding from the internal mouse service
+   * ('DEFAULT' | 'UTF8' | 'SGR' | 'SGR_PIXELS'; `null` when this xterm does
+   * not expose it, read tolerantly because it is a refinement of the
+   * protocol, not a fail-closed layout fact). Seeds restore it on the
+   * ALTERNATE screen only. */
+  mouse: { protocol: string; encoding: string | null };
   cursorStyle: string | undefined;
   cursorBlink: boolean | undefined;
   isCursorHidden: boolean;
@@ -234,6 +242,8 @@ export function captureTwinState(twin: Twin): TwinState {
   const active = need(buffer, 'active', 'twin.term.buffer');
   const activeType = need<string>(active, 'type', 'twin.term.buffer.active');
   const modes = need<Record<string, boolean | string | number>>(term, 'modes', 'twin.term');
+  const mouseService = (core as Record<string, unknown>).coreMouseService as Record<string, unknown> | undefined;
+  const rawEncoding = mouseService === undefined || mouseService === null ? undefined : mouseService.activeEncoding;
   return {
     cols,
     rows,
@@ -242,6 +252,10 @@ export function captureTwinState(twin: Twin): TwinState {
     alt: captureBuffer(altBuf, '._core._bufferService.buffers.alt', cols),
     pen: attrCopy(curAttrData, '._core._inputHandler._curAttrData') as AttrCopy,
     modes: { ...modes },
+    mouse: {
+      protocol: typeof modes.mouseTrackingMode === 'string' ? modes.mouseTrackingMode : 'none',
+      encoding: typeof rawEncoding === 'string' ? rawEncoding : null,
+    },
     cursorStyle: needMaybe<string | undefined>(decPrivateModes, 'cursorStyle', '._core.coreService.decPrivateModes'),
     cursorBlink: needMaybe<boolean | undefined>(decPrivateModes, 'cursorBlink', '._core.coreService.decPrivateModes'),
     isCursorHidden: need<boolean>(coreService, 'isCursorHidden', '._core.coreService'),

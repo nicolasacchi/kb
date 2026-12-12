@@ -72,6 +72,29 @@ interface CompareOut {
   modeStateOk: boolean;
   modeStateDiff: unknown;
   cursorMatches: boolean;
+  /** FSR2: the input modes (mouse protocol + encoding, bracketed paste,
+   * focus) of the reseeded twin and of the reference twin fed the stream. */
+  input: { got: InputModes; ref: InputModes };
+}
+
+interface InputModes {
+  tracking: unknown;
+  encoding: unknown;
+  paste: unknown;
+  focus: unknown;
+}
+
+function inputOf(twin: Twin): InputModes {
+  const t = termOf(twin) as unknown as {
+    modes: Record<string, unknown>;
+    _core?: { coreMouseService?: { activeEncoding?: unknown } };
+  };
+  return {
+    tracking: t.modes.mouseTrackingMode,
+    encoding: t._core?.coreMouseService?.activeEncoding ?? null,
+    paste: t.modes.bracketedPasteMode,
+    focus: t.modes.sendFocusMode,
+  };
 }
 
 function cursorOf(twin: Twin): { x: number; y: number } {
@@ -148,6 +171,7 @@ function compareTwins(reseeded: Twin, ref: Twin, result: ReseededResult, stats: 
     modeStateOk,
     modeStateDiff: modeDiffs,
     cursorMatches,
+    input: { got: inputOf(reseeded), ref: inputOf(ref) },
     // Diagnostics only; dumped ONLY on mismatch (and capped at 4 rows) --
     // the full dumps made the driver's JSON larger than the OS pipe
     // buffer (64 KiB): with stdout piped and Rust reading only on

@@ -202,23 +202,24 @@ test("g: after a reload mid-alt the alternate screen is shown and keys reach the
   await focusTerminal(page);
   await page.keyboard.type("k");
   await expect.poll(has(page, /^key k$/), { timeout: 30_000 }).toBe(true);
-  // Observed, not asserted: does the wheel still reach the program after a seeded join?
+  // Observed, not asserted here (g1 asserts it): does the wheel still reach the program after a seeded join?
   const { x, y } = await cellCenter(page, 20, 10);
   await page.mouse.move(x, y);
   await page.mouse.wheel(0, -120);
   await page.waitForTimeout(3_000);
   const arrived = (await evtLines(page)).some((l) => l.startsWith("wheel-up"));
   console.log(`ALTSCREEN1 wheel-after-seeded-join: ${arrived ? "arrived" : "lost"}`);
-  test.info().annotations.push({ type: "wheel-after-seeded-join", description: arrived ? "arrived" : "lost (expected: the tap strips mouse enables from every seed)" });
+  test.info().annotations.push({ type: "wheel-after-seeded-join", description: arrived ? "arrived" : "lost (a regression: the seed must restore the mouse modes)" });
   expect(c.errs).toEqual([]);
 });
 
-// The runner fix (mouse-mode restore on a full join, tap seed + reseed) is a separate unit.
-// Until then this is the spec: a viewer that joins while a program is idle on the alternate
-// screen should get its wheel and clicks. Evidence: tap/src/seed.ts strips ?1000..?1016 from
-// every seed (MOUSE_RE) and the reseed mode capture has no mouse flag, so only a program that
-// re-asserts its modes (case g2) brings the mouse back.
-test.fixme("g1: a seeded join mid-alt keeps wheel and click working", async ({ page, request }) => {
+// FSR2: a viewer that joins while a program is idle on the alternate screen gets its wheel
+// and clicks WITHOUT the program re-asserting anything: the tap seed restores the pane's
+// mouse tracking + encoding after the alt composition (tap/src/seed.ts), and the reseed mode
+// capture carries the tmux mouse flags (tap/src/reseed.ts). Case g2 is the other route (the
+// program re-asserts on resize); both must keep working.
+test("g1: a seeded join mid-alt keeps wheel and click working", async ({ page, request }) => {
+  test.setTimeout(240_000);
   const c = await prepare(page, request);
   await openThenEnterAlt(page, c);
   await page.goto("about:blank");

@@ -128,6 +128,7 @@ impl Rig {
             argv: Some(vec![script.to_string_lossy().into_owned()]),
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: dir.path().to_string_lossy().into_owned(),
             cols: Some(grid.0),
             rows: Some(grid.1),

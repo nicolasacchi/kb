@@ -50,12 +50,15 @@ pub struct SessionEntry {
     pub anchor_pid: Option<u32>,
     /// Whether the socket did not answer.
     pub stale: bool,
+    /// The terminal's renderer (`@kb_renderer`): `Some(Fullscreen)` only;
+    /// absent means classic.
+    pub renderer: Option<crate::wire::Renderer>,
 }
 
 impl Serialize for SessionEntry {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
-        let mut map = s.serialize_map(Some(15))?;
+        let mut map = s.serialize_map(Some(15 + usize::from(self.renderer.is_some())))?;
         map.serialize_entry("id", &self.id)?;
         map.serialize_entry("harness", &self.harness)?;
         map.serialize_entry("cwd", &self.cwd)?;
@@ -71,6 +74,9 @@ impl Serialize for SessionEntry {
         map.serialize_entry("conf_version", &self.conf_version)?;
         map.serialize_entry("anchor_pid", &self.anchor_pid)?;
         map.serialize_entry("stale", &self.stale)?;
+        if let Some(renderer) = &self.renderer {
+            map.serialize_entry("renderer", renderer)?;
+        }
         map.end()
     }
 }
@@ -102,6 +108,7 @@ pub fn session_entry_info(entry: &SessionEntry) -> crate::wire::SessionInfo {
         conf_version: entry.conf_version,
         anchor_pid: entry.anchor_pid,
         stale: entry.stale,
+        renderer: entry.renderer,
     }
 }
 
@@ -144,6 +151,7 @@ async fn describe<S: Supervisor>(runner: &Runner<S>, id: &str, _dir: &Path) -> S
         conf_version: 0,
         anchor_pid: None,
         stale: true,
+        renderer: None,
     };
     // First probe: anything that does not answer in 2 s is stale.
     let probe = runner
@@ -175,6 +183,11 @@ async fn describe<S: Supervisor>(runner: &Runner<S>, id: &str, _dir: &Path) -> S
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     entry.grid_owner = show_option(runner, &sock, "@kb_owner_grid").await;
+    // Only `fullscreen` is ever recorded; anything else reads as classic.
+    entry.renderer = show_option(runner, &sock, "@kb_renderer")
+        .await
+        .and_then(|s| crate::wire::Renderer::parse(&s))
+        .filter(|r| *r == crate::wire::Renderer::Fullscreen);
     // Pane facts.
     let out = runner
         .tmux
@@ -493,6 +506,54 @@ mod tests {
         assert!(entry.bracket_paste_flag);
     }
 
+    /// FSR2: `describe()` surfaces `@kb_renderer=fullscreen` as the typed
+    /// renderer and serialises it; a holder without the option (or with any
+    /// other value) lists no renderer at all, byte-identical to before.
+    #[tokio::test]
+    async fn describe_reports_the_fullscreen_renderer_only() {
+        use std::os::unix::fs::PermissionsExt;
+        for (reply, expect) in [
+            ("fullscreen", Some(crate::wire::Renderer::Fullscreen)),
+            ("classic", None),
+            ("", None),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let script = root.path().join("tmux.sh");
+            let body = format!(
+                "#!/bin/sh\n\
+                 case \"$*\" in\n\
+                 *'#{{pane_pid}}'*) printf '4242\\t0\\t\\t132\\t37\\t1\\n' ;;\n\
+                 *@kb_harness*) echo claude ;;\n\
+                 *@kb_renderer*) echo '{reply}' ;;\n\
+                 esac\n\
+                 exit 0\n"
+            );
+            std::fs::write(&script, body).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let cfg = crate::runner::config::RunnerConfig::test_config(
+                root.path().join("run"),
+                script.to_string_lossy().into_owned(),
+                std::path::PathBuf::from("/dev/null"),
+            );
+            let runner = Runner::with_supervisor(
+                cfg,
+                crate::runner::supervisor::fake::FakeSupervisor::new(),
+            );
+            let entry = describe(&runner, "abcd1234", &runner.sessions_dir()).await;
+            assert!(!entry.stale, "the holder answered");
+            assert_eq!(entry.renderer, expect, "reply {reply:?}");
+            let json = serde_json::to_string(&entry).unwrap();
+            assert_eq!(
+                json.contains("\"renderer\":\"fullscreen\""),
+                expect.is_some(),
+                "{json}"
+            );
+            assert_eq!(json.contains("renderer"), expect.is_some(), "{json}");
+            let info = session_entry_info(&entry);
+            assert_eq!(info.renderer, expect);
+        }
+    }
+
     #[test]
     fn list_item_never_serialises_argv_or_env() {
         let entry = SessionEntry {
@@ -511,6 +572,7 @@ mod tests {
             conf_version: 2,
             anchor_pid: Some(99),
             stale: false,
+            renderer: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
         assert!(!json.contains("argv"), "list items must not carry argv");
@@ -542,6 +604,7 @@ mod tests {
             conf_version: 2,
             anchor_pid: Some(99),
             stale: false,
+            renderer: None,
         };
         let info = session_entry_info(&live);
         assert_eq!(info.id, "abcd1234");
@@ -567,6 +630,7 @@ mod tests {
             conf_version: 0,
             anchor_pid: None,
             stale: true,
+            renderer: None,
         };
         let info = session_entry_info(&stale);
         assert!(info.stale);

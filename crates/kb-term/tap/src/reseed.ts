@@ -50,6 +50,24 @@ export const MODE_FORMATS = [
   'origin_flag',
 ] as const;
 
+/**
+ * Mode flags the seed needs to put a joining viewer back in the pane's input
+ * state (FSR2): the mouse tracking set and encoding and bracketed paste. (tmux
+ * 3.7c has no focus-reporting format, so ?1004 is not restored by a reseed; a
+ * seed taken from a live twin still carries it.) Queried after the base formats and each value is sent as
+ * `x#{name}` so a name this tmux does not know leaves a bare `x` token
+ * instead of a missing one (which would shift every later field). Confirmed
+ * on tmux 3.7c by term_int_mode_formats_exist_on_pinned_tmux. A reply
+ * without them (an older shape) parses as unknown and restores nothing.
+ */
+export const EXTRA_MODE_FORMATS = [
+  'mouse_standard_flag',
+  'mouse_button_flag',
+  'mouse_all_flag',
+  'mouse_sgr_flag',
+  'bracket_paste_flag',
+] as const;
+
 const ESC = '\x1b';
 /** Synchronized-frame end: the parser is back in ground state after this. */
 const FRAME_END = `${ESC}[?2026l`;
@@ -65,6 +83,14 @@ export interface ModeState {
   keypadCursor: boolean | null;
   keypad: boolean | null;
   origin: boolean | null;
+  /** Mouse reporting the pane's app enabled: 1000 / 1002 / 1003 (null =
+   * the reply did not carry the field). */
+  mouseStandard: boolean | null;
+  mouseButton: boolean | null;
+  mouseAll: boolean | null;
+  /** SGR mouse encoding (1006). */
+  mouseSgr: boolean | null;
+  bracketPaste: boolean | null;
 }
 
 export interface ReseededResult {
@@ -156,6 +182,13 @@ function parseMode(lines: string[] | undefined): ModeState | null {
     if (t === '0') return false;
     return null;
   };
+  // Optional tail (EXTRA_MODE_FORMATS), each token `x<0|1>`.
+  const extra = (i: number): boolean | null => {
+    const t = parts[i];
+    if (t === 'x1') return true;
+    if (t === 'x0') return false;
+    return null;
+  };
   return {
     alternateOn: parts[1] === '1',
     scrollTop: num(2),
@@ -166,6 +199,11 @@ function parseMode(lines: string[] | undefined): ModeState | null {
     keypadCursor: flag(7),
     keypad: flag(8),
     origin: flag(9),
+    mouseStandard: extra(10),
+    mouseButton: extra(11),
+    mouseAll: extra(12),
+    mouseSgr: extra(13),
+    bracketPaste: extra(14),
   };
 }
 
@@ -240,6 +278,28 @@ export function modeRestoreBytes(mode: ModeState | null, cursorX: number, cursor
     if (mode.keypad !== null) s += mode.keypad ? `${ESC}=` : `${ESC}>`;
   }
   s += `${ESC}[${cupRow};${cursorX + 1}H`;
+  return s;
+}
+
+/**
+ * Input-mode restore bytes (FSR2), fed to the twin AFTER the capture so the
+ * twin's seed carries the pane's real input state: bracketed paste
+ * on either buffer, and the mouse tracking set + SGR encoding ONLY
+ * while the alternate screen is active. A main-screen pane never gets mouse
+ * modes (the withholder strips them live and the seed strips them on a main
+ * seed; a mouse mode left on after an app exit would eat the wheel). Fields
+ * the reply did not carry restore nothing.
+ */
+export function inputModeRestoreBytes(mode: ModeState | null): string {
+  if (!mode) return '';
+  let s = '';
+  if (mode.bracketPaste === true) s += `${ESC}[?2004h`;
+  if (mode.alternateOn) {
+    if (mode.mouseStandard === true) s += `${ESC}[?1000h`;
+    if (mode.mouseButton === true) s += `${ESC}[?1002h`;
+    if (mode.mouseAll === true) s += `${ESC}[?1003h`;
+    if (mode.mouseSgr === true) s += `${ESC}[?1006h`;
+  }
   return s;
 }
 
@@ -429,7 +489,7 @@ export class Reseeder {
     const capture = `capture-pane -p -e -J -S - -t ${pane}`;
     const altCapture = `capture-pane -p -e -J -S - -a -t ${pane}`;
     const bCmd = `display-message -p -t ${pane} 'B #{history_size} #{cursor_x} #{cursor_y}'`;
-    const modeCmd = `display-message -p -t ${pane} 'M ${MODE_FORMATS.map((f) => `#{${f}}`).join(' ')}'`;
+    const modeCmd = `display-message -p -t ${pane} 'M ${MODE_FORMATS.map((f) => `#{${f}}`).join(' ')} ${EXTRA_MODE_FORMATS.map((f) => `x#{${f}}`).join(' ')}'`;
     const ps = this.control.write([aCmd, capture, altCapture, bCmd, modeCmd]);
     ps[0].then(
       () => {
@@ -545,6 +605,8 @@ export class Reseeder {
       }
     }
     await feed(modeRestoreBytes(mode, b.cursorX, b.cursorY, this.twin.rows));
+    const inputModes = inputModeRestoreBytes(mode);
+    if (inputModes !== '') await feed(inputModes);
     // Drain until the queue is empty, then close the slot in the same
     // synchronous turn: per spec §3 step 5, every %output after B's %end
     // is fed, in order, with no gap. A single for-of durably loses bytes

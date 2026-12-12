@@ -182,3 +182,55 @@ test('withhold_aborted_sequences_do_not_leak', () => {
   // CAN aborts the held sequence; the CAN itself passes.
   expect(out(`${E}[?10\x18${E}[?1000h`)).toBe('\x18');
 });
+
+// ---- FSR2: alt flag seeded from outside, and the alt-exit mouse reset ----
+
+function runWith(opts: ConstructorParameters<typeof Withholder>[0], s: string): string {
+  const w = new Withholder(opts);
+  return dec(w.push(enc(s)).bytes) + dec(w.flush().bytes);
+}
+
+test('withhold_restart_on_an_alt_pane_keeps_the_mouse_enables_when_seeded', () => {
+  // A tap (re)started while the pane is ALREADY on the alt screen never saw
+  // the ?1049h: the fresh machine strips the app's re-enable as main-screen.
+  expect(out(`${E}[?1000h${E}[?1006h`)).toBe('');
+  // Seeded from tmux's alternate_on, the same bytes pass (alt passes all).
+  expect(runWith({ alt: true }, `${E}[?1000h${E}[?1006h`)).toBe(`${E}[?1000h${E}[?1006h`);
+  const w = new Withholder();
+  expect(w.alt).toBe(false);
+  w.setAlt(true);
+  expect(w.alt).toBe(true);
+  expect(dec(w.push(enc(`${E}[?1003h`)).bytes)).toBe(`${E}[?1003h`);
+  // A leave-alt after the seed behaves like any other: main rules return.
+  expect(dec(w.push(enc(`${E}[?1049l${E}[?1003h`)).bytes)).toBe(`${E}[?1049l`);
+});
+
+test('withhold_alt_exit_resets_mouse_only_when_asked_and_only_on_a_transition', () => {
+  const reset = `${E}[?1000;1002;1003;1005;1006;1015;1016l`;
+  // Default: byte-identical to before (no injected reset).
+  expect(runWith({}, `${E}[?1049h${E}[?1000hA${E}[?1049l`)).toBe(`${E}[?1049h${E}[?1000hA${E}[?1049l`);
+  // Opt-in: every leave-alt flavour is followed by the reset.
+  for (const leave of ['?1049l', '?1047l', '?47l']) {
+    expect(runWith({ resetMouseOnAltExit: true }, `${E}[?1049h${E}[?1000hA${E}[${leave}`)).toBe(
+      `${E}[?1049h${E}[?1000hA${E}[${leave}${reset}`,
+    );
+  }
+  // A leave with no enter seen (main screen) injects nothing; entering does not either.
+  expect(runWith({ resetMouseOnAltExit: true }, `${E}[?1049l`)).toBe(`${E}[?1049l`);
+  expect(runWith({ resetMouseOnAltExit: true }, `${E}[?1049h`)).toBe(`${E}[?1049h`);
+  // A seeded alt flag makes the first leave a transition.
+  expect(runWith({ alt: true, resetMouseOnAltExit: true }, `${E}[?1049l`)).toBe(`${E}[?1049l${reset}`);
+});
+
+test('withhold_alt_exit_reset_is_split_invariant', () => {
+  const w0 = new Withholder({ resetMouseOnAltExit: true });
+  const data = enc(`a${E}[?1049h${E}[?1000hb${E}[?1049lc${E}[?1000hd`);
+  const whole = dec(w0.push(data).bytes) + dec(w0.flush().bytes);
+  for (let i = 0; i <= data.length; i++) {
+    const w = new Withholder({ resetMouseOnAltExit: true });
+    const got = dec(w.push(data.subarray(0, i)).bytes) + dec(w.push(data.subarray(i)).bytes) + dec(w.flush().bytes);
+    expect(got).toBe(whole);
+  }
+  // The main-screen enable after the exit is still withheld.
+  expect(whole.endsWith('cd')).toBe(true);
+});

@@ -27055,6 +27055,9 @@ async fn enter_returns_409_term_blocked_when_the_bound_session_is_blocked() {
     let client = reqwest::Client::new();
     let list = get_terms_list(&client, addr).await;
     assert_eq!(list.status().as_u16(), 200);
+    // The list read is one runner connection for the rows plus one capability ping (FSR2); what the
+    // gated/ungated enters below must not add is anything beyond this count.
+    let after_list = fake.conns.load(std::sync::atomic::Ordering::SeqCst);
     post_term_beat(
         &client,
         addr,
@@ -27095,7 +27098,7 @@ async fn enter_returns_409_term_blocked_when_the_bound_session_is_blocked() {
     let text = resp.text().await.unwrap();
     assert!(!text.contains("term-blocked"), "{text}");
     assert!(
-        fake.conns.load(std::sync::atomic::Ordering::SeqCst) == 1,
+        fake.conns.load(std::sync::atomic::Ordering::SeqCst) == after_list,
         "the ungated caller must not reach the runner"
     );
     // The gated enter on a blocked binding is a 409, never a relay.
@@ -27104,7 +27107,7 @@ async fn enter_returns_409_term_blocked_when_the_bound_session_is_blocked() {
     let text = resp.text().await.unwrap();
     assert!(text.contains("urn:kb:errors:term-blocked"), "{text}");
     assert!(
-        fake.conns.load(std::sync::atomic::Ordering::SeqCst) == 1,
+        fake.conns.load(std::sync::atomic::Ordering::SeqCst) == after_list,
         "a blocked binding refuses before the runner relay"
     );
     // After an unblocked beat the same bound terminal relays again.
