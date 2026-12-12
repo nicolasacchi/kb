@@ -281,7 +281,7 @@ export default function SessionsRoute() {
   // point is that the operator doesn't have to switch view/filters to see
   // it, and it's the SAME cached query the Header's WaitingChip reads (one
   // shared poll, not two).
-  const { rows: liveRows } = useLiveSessions();
+  const { rows: liveRows, error: liveError } = useLiveSessions();
   // The Header's "N waiting" chip deep-links to
   // `/sessions#kb-now-waiting`. A hash on its own only auto-scrolls on a
   // fresh full navigation; an in-app SPA nav (or an already-open /sessions
@@ -889,6 +889,7 @@ export default function SessionsRoute() {
               rows={liveRows}
               now={now}
               terminalAdmitted={identity?.terminal_admitted === true}
+              fetchError={liveError}
             />
             {loading && <div className="kb-ses__empty">loading…</div>}
             {!loading && !error && rows.length === 0 && (

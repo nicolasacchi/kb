@@ -34,6 +34,8 @@ const EMPTY: LiveStatusRow[] = [];
 export function useLiveSessions(): {
   rows: LiveStatusRow[];
   loading: boolean;
+  /// GLANCE3: the last fetch failed (react-query keeps the previous rows); the Now band says so.
+  error: boolean;
 } {
   const q = useQuery({
     queryKey: LIVE_SESSIONS_KEY,
@@ -50,5 +52,5 @@ export function useLiveSessions(): {
     if (q.isPending) return;
     setAttentionCount(blocked);
   }, [blocked, q.isPending]);
-  return { rows, loading: q.isPending };
+  return { rows, loading: q.isPending, error: q.isError };
 }

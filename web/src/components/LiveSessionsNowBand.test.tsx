@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render as rtlRender, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import LiveSessionsNowBand from "./LiveSessionsNowBand";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { NOW_VIEW_KEY } from "../lib/nowViewPref";
+import { blockedCount } from "../lib/liveSessionLanes";
 import type { LiveStatusRow } from "../api/sessions";
 
 const NOW_SECS = 1_800_000_000;
@@ -29,8 +32,14 @@ function render(ui: ReactElement) {
   return rtlRender(<MemoryRouter>{ui}</MemoryRouter>);
 }
 
+// GLANCE3: By folder is the default view; the lane tests below exercise By state, which is today's band.
+beforeEach(() => {
+  localStorage.setItem(NOW_VIEW_KEY, "state");
+});
+
 afterEach(() => {
   cleanup();
+  localStorage.clear();
 });
 
 describe("LiveSessionsNowBand — empty state", () => {
@@ -469,7 +478,8 @@ describe("LiveSessionsNowBand — links to the session page", () => {
 
   it("copy-resume stays the row's single action button", () => {
     renderRouted([row({ session_id: "a", term: "abc123" })], true);
-    expect(screen.getAllByRole("button")).toHaveLength(1);
+    // GLANCE3: the view toggle sits above the band's lanes, outside `sessions-now-band`.
+    expect(screen.getByTestId("sessions-now-band").querySelectorAll("button")).toHaveLength(1);
     expect(screen.getByTestId("now-row-resume-copy")).toBeTruthy();
   });
 
@@ -636,5 +646,163 @@ describe("LiveSessionsNowBand - desktop lane heads", () => {
     expect(info.getAttribute("data-dismissed")).toBe("true");
     fireEvent.mouseLeave(info);
     expect(info.getAttribute("data-dismissed")).toBeNull();
+  });
+});
+
+// GLANCE3 - the By folder / By state toggle and the folder view.
+function renderWithQuery(ui: ReactElement) {
+  // Conversation reads (blocked rows without a beat request) never reach the network: seeded as "none".
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  qc.setQueryData(["sessions", "conversation", "b"], { kind: "none" });
+  return rtlRender(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter>{ui}</MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe("LiveSessionsNowBand - By folder (GLANCE3)", () => {
+  const fleet = () => [
+    row({ session_id: "w", state: "working", project: "beta", cwd: "/work/beta" }),
+    row({ session_id: "b", state: "working", blocked: true, blocked_since_unix: NOW_SECS - 60, project: "alpha", cwd: "/work/alpha", detail_reason: "needs ok" }),
+    row({ session_id: "i", state: "waiting", holder: "human", project: "beta", cwd: "/work/beta" }),
+  ];
+
+  it("is the default view: groups by folder, blocked group first", () => {
+    localStorage.clear();
+    renderWithQuery(<LiveSessionsNowBand rows={fleet()} now={NOW_MS} />);
+    const groups = screen.getAllByTestId("nowf-group");
+    expect(groups.map((g) => g.getAttribute("data-folder"))).toEqual(["alpha", "beta"]);
+    expect(screen.queryByTestId("now-lane-blocked")).toBeNull();
+    expect(screen.getByTestId("sessions-now-band")).toBeTruthy();
+  });
+
+  it("toggling to By state restores today's lanes, and the choice is remembered", () => {
+    localStorage.clear();
+    renderWithQuery(<LiveSessionsNowBand rows={fleet()} now={NOW_MS} />);
+    fireEvent.click(screen.getByRole("button", { name: "By state" }));
+    expect(screen.getByTestId("now-lane-blocked")).toBeTruthy();
+    expect(screen.getByTestId("now-lane-progress")).toBeTruthy();
+    expect(screen.queryAllByTestId("nowf-group")).toHaveLength(0);
+    expect(localStorage.getItem(NOW_VIEW_KEY)).toBe("state");
+    cleanup();
+    renderWithQuery(<LiveSessionsNowBand rows={fleet()} now={NOW_MS} />);
+    expect(screen.getByTestId("now-lane-blocked")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "By folder" }));
+    expect(screen.getAllByTestId("nowf-group")).toHaveLength(2);
+    expect(localStorage.getItem(NOW_VIEW_KEY)).toBeNull();
+  });
+
+  it("carries id=kb-now-blocked in both views (the Header chip's deep link)", () => {
+    localStorage.clear();
+    renderWithQuery(<LiveSessionsNowBand rows={fleet()} now={NOW_MS} />);
+    const el = document.getElementById("kb-now-blocked");
+    expect(el).not.toBeNull();
+    expect(el?.getAttribute("data-testid")).toBe("nowf-row");
+    expect(document.getElementById("kb-now-waiting")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "By state" }));
+    expect(document.getElementById("kb-now-blocked")?.getAttribute("data-testid")).toBe("now-lane-blocked");
+  });
+
+  it("the summary counts equal the Header chip's blockedCount and the lanes", () => {
+    localStorage.clear();
+    const rows = fleet();
+    renderWithQuery(<LiveSessionsNowBand rows={rows} now={NOW_MS} />);
+    expect(screen.getByTestId("now-summary-needyou").textContent).toBe(`${blockedCount(rows)} need you`);
+    expect(screen.getByTestId("now-summary-working").textContent).toBe("1 working");
+    expect(screen.getByTestId("now-summary-idle").textContent).toBe("1 idle");
+  });
+
+  it("the need-you count is a button that scrolls to the first blocked row", () => {
+    localStorage.clear();
+    renderWithQuery(<LiveSessionsNowBand rows={fleet()} now={NOW_MS} />);
+    const scroll = vi.fn();
+    (Element.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = scroll;
+    fireEvent.click(screen.getByTestId("now-summary-needyou"));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll.mock.instances[0]).toBe(document.getElementById("kb-now-blocked"));
+  });
+
+  it("with nothing blocked, need-you is a plain count, not a button", () => {
+    localStorage.clear();
+    renderWithQuery(<LiveSessionsNowBand rows={[row({ session_id: "w", project: "p", cwd: "/p" })]} now={NOW_MS} />);
+    expect(screen.getByTestId("now-summary-needyou").tagName).toBe("SPAN");
+  });
+
+  it("no rows: both views render nothing (a quiet fleet adds no chrome to the page)", () => {
+    localStorage.clear();
+    const folder = renderWithQuery(<LiveSessionsNowBand rows={[]} now={NOW_MS} />);
+    expect(folder.container.textContent).toBe("");
+    expect(document.querySelector("[data-kb-viewbar]")).toBeNull();
+    cleanup();
+    localStorage.setItem(NOW_VIEW_KEY, "state");
+    const { container } = renderWithQuery(<LiveSessionsNowBand rows={[]} now={NOW_MS} />);
+    expect(container.textContent).toBe("");
+  });
+
+  it("a failed fetch keeps the last rows and shows a notice, in both views", () => {
+    localStorage.clear();
+    renderWithQuery(<LiveSessionsNowBand rows={fleet()} now={NOW_MS} fetchError />);
+    expect(screen.getByTestId("now-fetch-error")).toBeTruthy();
+    expect(screen.getAllByTestId("nowf-group")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "By state" }));
+    expect(screen.getByTestId("now-fetch-error")).toBeTruthy();
+    expect(screen.getByTestId("now-lane-blocked")).toBeTruthy();
+  });
+
+  it("says same-named folders are merged when the reader has no full cwd", () => {
+    localStorage.clear();
+    renderWithQuery(
+      <LiveSessionsNowBand
+        rows={[
+          row({ session_id: "x", project: "kb", cwd: "kb" }),
+          row({ session_id: "y", project: "kb", cwd: "kb" }),
+        ]}
+        now={NOW_MS}
+      />,
+    );
+    expect(screen.getByTestId("now-folder-caption")).toBeTruthy();
+  });
+
+  it("finished rows past the per-folder cap sit behind a show-more disclosure", () => {
+    localStorage.clear();
+    const rows = Array.from({ length: 5 }, (_, i) =>
+      row({ session_id: `f${i}`, state: "finished", project: "p", cwd: "/w/p", since_unix: NOW_SECS - i }),
+    );
+    renderWithQuery(<LiveSessionsNowBand rows={rows} now={NOW_MS} />);
+    expect(screen.getAllByTestId("nowf-row")).toHaveLength(3);
+    fireEvent.click(screen.getByTestId("nowf-show-more"));
+    expect(screen.getAllByTestId("nowf-row")).toHaveLength(5);
+  });
+  it("adds no second view bar or meta line to the sessions page (they are pinned to one each)", () => {
+    localStorage.clear();
+    renderWithQuery(<LiveSessionsNowBand rows={fleet()} now={NOW_MS} />);
+    expect(document.querySelector("[data-kb-viewbar]")).toBeNull();
+    expect(document.querySelector(".kb-ses__metaline")).toBeNull();
+  });
+});
+
+describe("LiveSessionsNowBand - By folder on a phone (GLANCE3)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("folders are collapsible 44 px heads: the blocked folder starts open, the rest closed but mounted", () => {
+    localStorage.clear();
+    phoneMedia();
+    renderWithQuery(
+      <LiveSessionsNowBand
+        rows={[
+          row({ session_id: "b", state: "working", blocked: true, project: "alpha", cwd: "/w/alpha" }),
+          row({ session_id: "w", state: "working", project: "beta", cwd: "/w/beta" }),
+        ]}
+        now={NOW_MS}
+      />,
+    );
+    const toggles = screen.getAllByTestId("nowf-group-toggle");
+    expect(toggles.map((t) => t.getAttribute("aria-expanded"))).toEqual(["true", "false"]);
+    const bodies = toggles.map((t) => document.getElementById(t.getAttribute("aria-controls") as string));
+    expect(bodies.map((b) => b?.hasAttribute("hidden"))).toEqual([false, true]);
+    fireEvent.click(toggles[1]);
+    expect(toggles[1].getAttribute("aria-expanded")).toBe("true");
+    expect(bodies[1]?.hasAttribute("hidden")).toBe(false);
   });
 });
