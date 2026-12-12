@@ -170,6 +170,7 @@ pub fn launch_req(argv: Vec<String>, cwd: String) -> Request {
         argv: Some(argv),
         resume_sid: None,
         handoff_from: None,
+        renderer: None,
         cwd,
         cols: Some(120),
         rows: Some(40),

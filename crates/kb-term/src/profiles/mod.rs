@@ -11,6 +11,8 @@ pub mod table;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::wire::Renderer;
+
 /// Pinned copy of `kb_core::sessions::HARNESSES` (same order).
 pub const HARNESSES: [&str; 5] = ["claude", "codex", "opencode", "grok", "omp"];
 
@@ -70,6 +72,10 @@ pub struct PlanRequest<'a> {
     /// `kb sessions handoff <id> --to <harness> --transplant --launch
     /// --cwd <cwd>` instead of the harness binary.
     pub handoff_from: Option<&'a str>,
+    /// Claude renderer (`None` and `Some(Classic)` are the same plan).
+    /// `Some(Fullscreen)` is valid for `claude` only and never with
+    /// `handoff_from`; anything else is `RendererUnsupported`.
+    pub renderer: Option<Renderer>,
     /// Absolute, no control chars.
     pub cwd: &'a str,
     pub job_ulid: Option<&'a str>,
@@ -113,6 +119,9 @@ pub enum PlanError {
     HandoffUnsupported,
     /// `handoff_from` and `resume_sid` were both set.
     HandoffWithResume,
+    /// A `fullscreen` renderer was requested for a harness other than
+    /// `claude`, or together with `handoff_from` (handoff stays classic).
+    RendererUnsupported,
 }
 
 impl std::fmt::Display for PlanError {
@@ -131,6 +140,12 @@ impl std::fmt::Display for PlanError {
             }
             PlanError::HandoffWithResume => {
                 write!(f, "handoff_from and resume_sid are mutually exclusive")
+            }
+            PlanError::RendererUnsupported => {
+                write!(
+                    f,
+                    "renderer fullscreen requires harness claude and no handoff_from"
+                )
             }
         }
     }
@@ -187,6 +202,10 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
             return Err(PlanError::HandoffWithResume);
         }
     }
+    let fullscreen = req.renderer == Some(Renderer::Fullscreen);
+    if fullscreen && (req.harness != "claude" || req.handoff_from.is_some()) {
+        return Err(PlanError::RendererUnsupported);
+    }
     if let Some(ulid) = req.job_ulid {
         if !is_plain_token(ulid) {
             return Err(PlanError::UnsafeToken("job_ulid"));
@@ -216,10 +235,16 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
     // passthrough).
     match req.harness {
         "claude" => {
-            out_env.insert(
-                "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".to_string(),
-                "1".to_string(),
-            );
+            if fullscreen {
+                // Claude's own full-screen renderer: it opts in with
+                // NO_FLICKER and the classic switch must be ABSENT.
+                out_env.insert("CLAUDE_CODE_NO_FLICKER".to_string(), "1".to_string());
+            } else {
+                out_env.insert(
+                    "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".to_string(),
+                    "1".to_string(),
+                );
+            }
         }
         "omp" => {
             out_env.insert("PI_FORCE_IMAGE_PROTOCOL".to_string(), "kitty".to_string());
@@ -234,6 +259,15 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
         _ => {}
     }
     out_env.insert("KB_TERM_ID".to_string(), req.term_id.to_string());
+    let mut unset_after_login = env::unset_after_login(req.base_env);
+    if fullscreen {
+        // The pane env is built from scratch (allowlist), so the only way
+        // the classic switch can reach a fullscreen pane is the tmux
+        // server's own environment: unset it in the wrapper prelude.
+        unset_after_login.push("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".to_string());
+        unset_after_login.sort();
+        unset_after_login.dedup();
+    }
     if let Some(ulid) = req.job_ulid {
         out_env.insert("KB_JOB_ULID".to_string(), ulid.to_string());
     }
@@ -263,7 +297,7 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
     Ok(LaunchPlan {
         argv,
         env: out_env.into_iter().collect(),
-        unset_after_login: env::unset_after_login(req.base_env),
+        unset_after_login,
         overlay_path,
         experimental: row.experimental,
         exit_steps: row.exit_steps,
@@ -314,6 +348,7 @@ mod handoff_tests {
             term_id: "abc123",
             resume_sid: None,
             handoff_from,
+            renderer: None,
             cwd: "/w/x",
             job_ulid: None,
             run_dir,

@@ -1714,9 +1714,25 @@ GET  /api/terms                             SPA-only terminal relays
 GET    /api/terms                           Relay the runner's session
                                             list as `{"terms":[...],
                                             "max_terms":N,
-                                            "live_count":N}` (the last
-                                            two omitted on a malformed
-                                            runner list). `live_count` is
+                                            "live_count":N,
+                                            "launch_renderers":[...]}`
+                                            (`max_terms`/`live_count`
+                                            omitted on a malformed
+                                            runner list;
+                                            `launch_renderers` is the
+                                            runner's `ping` capability
+                                            list, e.g. `["classic",
+                                            "fullscreen"]`, omitted
+                                            when the runner predates
+                                            it or the probe fails; the
+                                            SPA offers the Claude
+                                            full-screen choice only
+                                            when `fullscreen` is
+                                            listed). A full-screen
+                                            Claude row carries
+                                            `renderer:"fullscreen"`;
+                                            a classic row has no
+                                            `renderer` key. `live_count` is
                                             the rows whose pane has not
                                             died, counted by the very
                                             function the launch cap uses,
@@ -1735,7 +1751,19 @@ GET    /api/terms                           Relay the runner's session
                                             persisted.
 POST   /api/terms                           Launch: body `{harness,
                                             resume_sid?, handoff_from?,
-                                            cwd?, cols?, rows?}`.
+                                            cwd?, cols?, rows?,
+                                            renderer?}`. `renderer`
+                                            is `"classic"` (the
+                                            default, forwarded as
+                                            absent) or `"fullscreen"`
+                                            (Claude's own full-screen
+                                            renderer): Claude only
+                                            and never with
+                                            `handoff_from` (400), any
+                                            other value is 400, and a
+                                            runner that predates it
+                                            answers 409 problem type
+                                            `urn:kb:errors:terminal-renderer-unsupported`.
                                             `harness` must be
                                             one of the six known
                                             harnesses; `resume_sid`/

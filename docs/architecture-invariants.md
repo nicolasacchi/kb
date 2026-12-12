@@ -346,7 +346,10 @@ Keep-from-cwd copies a file into the files corpus (#18) only on the operator's
 explicit action. Launch is additionally bounded by `[terminal] max_terms`,
 enforced under ONE daemon-side launch lock (429 `urn:kb:errors:terminal-cap`,
 a runner error on the pre-count fails closed), with one audit line per attempt
-that never carries prompt text or the full cwd. Prompt text and catalogue text
+that never carries prompt text or the full cwd. A Claude launch's `renderer` is a
+closed enum (`classic`|`fullscreen`) validated at the route AND again at the
+runner (Claude only, never with a handoff), never a free-form env: the profile
+owns `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and `CLAUDE_CODE_NO_FLICKER`. Prompt text and catalogue text
 are never logged, evented or indexed; `term.prompts` (`{project, rev}`) and
 `term.commands` (`{rev}`) carry no text, and the server never sends a queued
 prompt to a terminal.

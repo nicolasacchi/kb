@@ -153,7 +153,14 @@ async fn dispatch_inner<S: Supervisor>(
     req: &Request,
 ) -> Result<Value, RunnerError> {
     match req {
-        Request::Ping {} => Ok(json!({"pong": true})),
+        // `launch_renderers` is the capability list a newer runner adds:
+        // kb-server relays it so the UI offers the Claude full-screen
+        // choice only against a runner that accepts the field. An older
+        // runner answers `{"pong":true}` alone.
+        Request::Ping {} => Ok(json!({
+            "pong": true,
+            "launch_renderers": crate::wire::Renderer::ALL.map(crate::wire::Renderer::as_str),
+        })),
         Request::List {} => {
             // The contract promises `SessionInfo`s (`Response::Ok` `data`
             // is an array of them); stale sockets are included with
@@ -684,6 +691,29 @@ mod parse_tests {
             br#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w"}"#
         )
         .is_ok());
+    }
+}
+
+/// FSR2: the `ping` reply carries the launch-renderer capability list.
+#[cfg(test)]
+mod ping_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ping_reports_pong_and_the_launch_renderers() {
+        let cfg = crate::runner::config::RunnerConfig::test_config(
+            std::path::PathBuf::from("/tmp/kb-term-test"),
+            "/pinned/tmux".to_string(),
+            std::path::PathBuf::from("/dev/null"),
+        );
+        let runner = crate::runner::Runner::direct(cfg);
+        match dispatch(&runner, &Request::Ping {}).await {
+            Response::Ok { data } => assert_eq!(
+                data,
+                json!({"pong": true, "launch_renderers": ["classic", "fullscreen"]})
+            ),
+            Response::Err { code, .. } => panic!("ping failed: {code}"),
+        }
     }
 }
 

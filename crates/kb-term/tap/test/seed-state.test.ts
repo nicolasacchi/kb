@@ -329,3 +329,22 @@ test('pending wrap on an empty cell rewrites a space', async () => {
     twin.dispose();
   }
 });
+
+test('captureTwinState carries the mouse protocol and encoding the app enabled (FSR2)', async () => {
+  const twin = await twinWith(40, 12, `${E}[?1049h${E}[?1003h${E}[?1006hALT`);
+  try {
+    const st = captureTwinState(twin);
+    expect(st.active).toBe('alternate');
+    expect(st.mouse).toEqual({ protocol: 'any', encoding: 'SGR' });
+    await twin.feed(enc(`${E}[?1003l${E}[?1006l`));
+    expect(captureTwinState(twin).mouse.protocol).toBe('none');
+  } finally {
+    twin.dispose();
+  }
+  const bare = await twinWith(40, 12, 'plain');
+  try {
+    expect(captureTwinState(bare).mouse).toEqual({ protocol: 'none', encoding: 'DEFAULT' });
+  } finally {
+    bare.dispose();
+  }
+});
