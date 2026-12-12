@@ -63,6 +63,35 @@ impl Harness {
     }
 }
 
+/// How a Claude terminal renders (closed set, mirrors kb-term's
+/// `wire::Renderer`). `classic` is the default and is never forwarded; the
+/// launch route sends `fullscreen` only. Anything else fails to parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Renderer {
+    /// The main-screen renderer (native scroll-back; the default).
+    Classic,
+    /// Claude's own full-screen renderer on the alternate screen.
+    Fullscreen,
+}
+
+impl Renderer {
+    /// The lowercase wire name of this renderer.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Renderer::Classic => "classic",
+            Renderer::Fullscreen => "fullscreen",
+        }
+    }
+
+    /// The renderer named by `s` (its lowercase wire name), or `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        [Renderer::Classic, Renderer::Fullscreen]
+            .into_iter()
+            .find(|r| r.as_str() == s)
+    }
+}
+
 /// Runner RPC request over the runner socket (tag `op`, snake_case).
 /// Unknown fields are rejected so a misspelled field never silently
 /// drops.
@@ -98,6 +127,11 @@ pub enum RunnerRequest {
         /// instead of the harness binary. Mutually exclusive with `resume_sid`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handoff_from: Option<String>,
+        /// Claude renderer. Absent means `classic`; only `fullscreen` is
+        /// ever sent (an older runner rejects the unknown field, which the
+        /// launch route maps to a typed `renderer-unsupported` refusal).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        renderer: Option<Renderer>,
     },
     /// Kill a session.
     Kill {
@@ -304,6 +338,26 @@ pub enum RunnerRequest {
         /// Session id.
         id: String,
     },
+    /// Read the in-progress transcript of a harness session on the host
+    /// (TAILCORE); the runner answers [`FsTailData`]. Claude only. An older
+    /// runner answers `bad-request` (unknown variant `fs_tail`).
+    FsTail {
+        /// Harness (the runner serves `claude` only).
+        harness: Harness,
+        /// The harness session id.
+        session_id: String,
+        /// The session's working directory (may be empty).
+        cwd: String,
+        /// Resume offset of the previous read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<u64>,
+        /// The inode the previous read saw.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inode: Option<u64>,
+        /// Byte budget of a backward window.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u64>,
+    },
     /// Tell the tap that `viewer` just typed (T18), so an OSC 52
     /// clipboard write reaches only the device that typed.
     Typed {
@@ -464,6 +518,38 @@ pub struct TermDiffAnswer {
     pub truncated: bool,
 }
 
+/// Success payload of `fs_tail` (TAILCORE). Mirrors `kb-term`'s
+/// `FsTailData`; unknown fields are tolerated so a newer runner stays
+/// readable. `lines` is the transcript's own text, unscrubbed: it must go
+/// through the secrets scrub before it is stored, interpreted or sent.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsTailData {
+    pub inode: u64,
+    pub size: u64,
+    pub start_offset: u64,
+    pub next_offset: u64,
+    pub truncated_restart: bool,
+    #[serde(default)]
+    pub fragment_dropped: bool,
+    pub lines: String,
+}
+
+// A hand-written Debug: the derived one would print the transcript text
+// into any log line or panic message that formats this value.
+impl std::fmt::Debug for FsTailData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FsTailData")
+            .field("inode", &self.inode)
+            .field("size", &self.size)
+            .field("start_offset", &self.start_offset)
+            .field("next_offset", &self.next_offset)
+            .field("truncated_restart", &self.truncated_restart)
+            .field("fragment_dropped", &self.fragment_dropped)
+            .field("lines_bytes", &self.lines.len())
+            .finish()
+    }
+}
+
 /// Header payload of a successful `fs_get` reply. Mirrors `kb-term`'s
 /// `FsGetData`; unknown fields are tolerated so a newer runner stays
 /// readable.
@@ -563,6 +649,9 @@ pub struct SessionInfo {
     /// Whether the holder socket did not answer (stale).
     #[serde(default)]
     pub stale: bool,
+    /// The terminal's renderer; present only for a `fullscreen` terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renderer: Option<Renderer>,
 }
 
 #[cfg(test)]
@@ -677,6 +766,14 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_fs_recent.json"),
             ),
             (
+                "req_fs_tail",
+                include_str!("../../../kb-term/tests/golden/req_fs_tail.json"),
+            ),
+            (
+                "req_fs_tail_window",
+                include_str!("../../../kb-term/tests/golden/req_fs_tail_window.json"),
+            ),
+            (
                 "req_fs_ls_browse",
                 include_str!("../../../kb-term/tests/golden/req_fs_ls_browse.json"),
             ),
@@ -785,6 +882,23 @@ mod tests {
     }
 
     #[test]
+    fn fs_tail_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/fs_tail_data.json").trim_end();
+        let data: FsTailData = serde_json::from_str(golden).expect("fs_tail_data golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        assert_eq!(data.lines, "{\"n\":1}\n");
+        // Additive-reader rule: a newer runner may add a field.
+        let more = golden.replacen('{', "{\"future\":1,", 1);
+        assert!(serde_json::from_str::<FsTailData>(&more).is_ok());
+        // The Debug form never carries the transcript text.
+        let dbg = format!("{data:?}");
+        assert!(
+            !dbg.contains("\"n\"") && dbg.contains("lines_bytes"),
+            "{dbg}"
+        );
+    }
+
+    #[test]
     fn fs_get_data_matches_the_runner_golden() {
         let golden = include_str!("../../../kb-term/tests/golden/fs_get_data.json").trim_end();
         let data: FsGetData = serde_json::from_str(golden).expect("fs_get_data golden");
@@ -857,6 +971,7 @@ mod tests {
             argv: None,
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -871,6 +986,7 @@ mod tests {
             argv: None,
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -899,6 +1015,7 @@ mod tests {
             argv: None,
             resume_sid: None,
             handoff_from: None,
+            renderer: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -914,6 +1031,35 @@ mod tests {
         assert!(out.contains(r#""handoff_from":"sid-1""#), "{out}");
         let back: RunnerRequest = serde_json::from_str(&out).unwrap();
         assert_eq!(back, launch);
+    }
+
+    /// FSR2: `renderer` is optional on the wire (absent parses as `None`,
+    /// `None` serializes with no key), `fullscreen` round-trips, and the
+    /// set is closed.
+    #[test]
+    fn launch_renderer_is_optional_skipped_when_none_and_closed() {
+        let base = "{\"op\":\"launch\",\"harness\":\"claude\",\"argv\":null,\"resume_sid\":null,\"cwd\":\"/work/proj\"";
+        let req: RunnerRequest = serde_json::from_str(&format!("{base}}}")).unwrap();
+        match &req {
+            RunnerRequest::Launch { renderer, .. } => assert_eq!(*renderer, None),
+            other => panic!("must be launch, got {other:?}"),
+        }
+        assert!(!serde_json::to_string(&req).unwrap().contains("renderer"));
+        let full: RunnerRequest =
+            serde_json::from_str(&format!("{base},\"renderer\":\"fullscreen\"}}")).unwrap();
+        match &full {
+            RunnerRequest::Launch { renderer, .. } => {
+                assert_eq!(*renderer, Some(Renderer::Fullscreen));
+            }
+            other => panic!("must be launch, got {other:?}"),
+        }
+        let out = serde_json::to_string(&full).unwrap();
+        assert!(out.contains(r#""renderer":"fullscreen""#), "{out}");
+        assert_eq!(serde_json::from_str::<RunnerRequest>(&out).unwrap(), full);
+        assert!(
+            serde_json::from_str::<RunnerRequest>(&format!("{base},\"renderer\":\"wide\"}}"))
+                .is_err()
+        );
     }
 
     /// The runner's `list` reply `data` is an array of `SessionInfo`s

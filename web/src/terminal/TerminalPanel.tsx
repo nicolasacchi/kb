@@ -33,6 +33,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useWheelRouting } from "./useScrollPin";
+import { altStateOf, attachAltState, type AltHandle } from "./altState";
+import type { WheelTerm } from "./termWheel";
 import { useQueryClient } from "@tanstack/react-query";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { usePhonePanel } from "../hooks/useIsMobile";
@@ -74,7 +76,8 @@ import { linksAtRow, openExternal, isMacLike, linkHint } from "./links";
 import { useTerms } from "./useTerms";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
-import { statusChips } from "./statusChips";
+import { statusChips, withRendererChip } from "./statusChips";
+import { CONV_FULLSCREEN_REASON } from "./harnessCaps";
 import { TermHeader } from "./TermHeader";
 import { TermStateOverlay, announceText, overlayKind } from "./TermStateOverlay";
 import { initialInputDelivered, initialInputText, markInitialInputDelivered } from "./initialInput";
@@ -173,7 +176,25 @@ export function TerminalPanel(props: TerminalPanelProps) {
   // refit the full-screen change asks for.
   const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
   // SCROLLPIN: a wheel over the panel's chrome scrolls the terminal (xterm owns its own element).
-  const getWheelTerm = useCallback(() => termRef.current, []);
+  // ALTSCREEN1: the adapter adds what a full-screen program needs (its mouse state, a way to send reports).
+  const altRef = useRef<AltHandle | null>(null);
+  const altHintedRef = useRef(false);
+  const getWheelTerm = useCallback((): WheelTerm | null => {
+    const t = termRef.current;
+    if (!t) return null;
+    return {
+      rows: t.rows,
+      cols: t.cols,
+      element: t.element,
+      scrollLines: (n) => t.scrollLines(n),
+      altState: () => altStateOf(t),
+      sendInput: (d) => {
+        const ok = sessionRef.current?.sendInput(d) ?? false;
+        if (ok) lastTypedRef.current = Date.now();
+        return ok;
+      },
+    };
+  }, []);
   useWheelRouting(panelEl, getWheelTerm);
   const [focused, setFocused] = useState(false);
   const [behind, setBehind] = useState(false);
@@ -209,7 +230,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
   // query (never from terminal bytes). An unbound sid ("") has no chips.
   const { rows: liveRows } = useLiveSessions();
   const liveStatus = props.sid ? liveRows.find((r) => r.session_id === props.sid)?.status : undefined;
-  const chips = useMemo(() => statusChips(liveStatus), [liveStatus]);
+  // FSR2: a fullscreen terminal (from the terminal list, never from bytes) leads the row with its renderer chip.
+  const renderer = termRow?.renderer;
+  const chips = useMemo(() => withRendererChip(statusChips(liveStatus), renderer), [liveStatus, renderer]);
   // PHUI-TERM: the phone title bar's state mark and context bar read the same beat-derived row (never bytes).
   const termLive = liveRows.find((r) => r.term === props.termId);
   const ctxRaw = liveStatus?.context_pct;
@@ -411,6 +434,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
         rows: profile.rows,
         scrollback: scrollbackFor(profile, phone),
         scrollOnEraseInDisplay: true,
+        // ALTSCREEN1: with a program's mouse tracking on, Option-drag selects on a Mac (Shift-drag elsewhere).
+        macOptionClickForcesSelection: true,
         allowProposedApi: true,
         convertEol: false,
         cursorBlink: false,
@@ -489,6 +514,19 @@ export function TerminalPanel(props: TerminalPanelProps) {
         // default OSC 52 handling never reaches the clipboard.
         writeClipboardIfRecent(data);
         return true;
+      });
+      // ALTSCREEN1: parser-derived alt/mouse state (module-local, never TanStack); the hint says how
+      // to select once a full-screen program has taken the mouse (desktop only, once per terminal).
+      altRef.current?.dispose();
+      altRef.current = attachAltState(term, (s) => {
+        if (s.alt && s.mouse !== "none" && !phone && !altHintedRef.current) {
+          altHintedRef.current = true;
+          // The header caption slot, not the status line: that one takes layout space when filled,
+          // which would refit the grid under the program the moment it enters the alternate screen.
+          setTransient("Shift-drag to select (Option-drag on Mac)");
+          if (transientTimer !== null) window.clearTimeout(transientTimer);
+          transientTimer = window.setTimeout(() => setTransient(null), 6_000);
+        }
       });
       term.attachCustomKeyEventHandler((ev) => {
         // xterm consults this handler for keydown, keypress AND keyup. A
@@ -629,6 +667,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
         term.write(data, done);
       },
       reset: (): void => {
+        altRef.current?.reset();
         termRef.current?.reset();
       },
       resize: (cols: number, rows: number): void => {
@@ -758,6 +797,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
       disposeGfx();
       const term = termRef.current;
       termRef.current = null;
+      altRef.current?.dispose();
+      altRef.current = null;
       term?.dispose();
       fitterRef.current?.dispose();
       fitterRef.current = null;
@@ -876,6 +917,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     termInst,
     isMobile,
     harness: props.harness,
+    renderer,
     termId: props.termId,
     gridRows: grid?.rows ?? 0,
     liveRows,
@@ -955,7 +997,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
   };
   const row = (
     v: MoreVerb,
-    extra: { onSelect: () => void; attrs?: Record<string, string>; label?: string; disabled?: boolean; className?: string },
+    extra: { onSelect: () => void; attrs?: Record<string, string>; label?: string; disabled?: boolean; reason?: string; className?: string },
   ): MenuItem => ({
     id: v.id,
     label: v.label,
@@ -965,7 +1007,12 @@ export function TerminalPanel(props: TerminalPanelProps) {
   });
   const byId = (list: readonly MoreVerb[], id: string): MoreVerb => list.find((v) => v.id === id) as MoreVerb;
   const moreItems: MenuItem[] = [
-    row(byId(VERBS_GROUP, "conversation"), { onSelect: conv.openManual, attrs: { "data-testid": "kb-term-conversation" } }),
+    row(byId(VERBS_GROUP, "conversation"), {
+      onSelect: conv.openManual,
+      // FSR2: a full-screen terminal has no scroll-back for the view to read: disabled, and says why.
+      ...(renderer === "fullscreen" ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {}),
+      attrs: { "data-testid": "kb-term-conversation" },
+    }),
     row(byId(VERBS_GROUP, "raw"), {
       onSelect: () => {
         convPrefs.setRaw(props.termId, !rawOn);
@@ -1048,6 +1095,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       >
         <PhoneTerminal
           harness={props.harness}
+          renderer={renderer}
           switcher={props.switcher}
           binding={props.binding}
           onRequestEnd={props.onRequestEnd}

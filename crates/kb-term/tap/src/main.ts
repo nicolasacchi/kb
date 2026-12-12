@@ -151,6 +151,12 @@ export interface TapStack {
   reseeder: Reseeder;
   gfx: GraphicsExtractor;
   start(): Promise<void>;
+  /** Learn from tmux whether the pane is already on the alternate screen
+   * (a tap started while a full-screen app is up): seeds the withholder's
+   * alt flag, so the app's next mouse re-enable is not stripped as a
+   * main-screen one, and reseeds the twin so a joining viewer gets the
+   * alt content and the pane's mouse modes. Best effort; never throws. */
+  syncAlt(): Promise<void>;
   /** Apply a grid change: twin resize + resize marker (audit F6). */
   setGrid(cols: number, rows: number): void;
   /** Ask tmux for the window's current size and apply it. A tap started
@@ -296,6 +302,19 @@ export function createTapStack(opts: TapStackOpts): TapStack {
       }
       console.error(`kb-tap ${opts.session}: could not read the window size after ${SYNC_GRID_ATTEMPTS} attempts; keeping ${opts.cols}x${opts.rows} until a layout change`);
     },
+    async syncAlt(): Promise<void> {
+      try {
+        const state = await control.queryPaneState();
+        if (state === null || !state.alt) return;
+        // The stream only ever tells the withholder about alt TRANSITIONS it
+        // sees: after a restart on an alt pane that is none. tmux knows.
+        server.withholder.setAlt(true);
+        lastPane = lastPane ?? state.pane;
+        reseed(state.pane);
+      } catch (err) {
+        console.error(`kb-tap ${opts.session}: could not read the pane's alternate-screen state: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
     async start(): Promise<void> {
       await server.listen();
       try {
@@ -355,6 +374,7 @@ if (args.version === true) {
   });
   await stack.start();
   await stack.syncGrid();
+  await stack.syncAlt();
   const shutdown = () => {
     stack.stop();
     process.exit(0);

@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use kb_term::wire::{
     decode_binary, decode_text_frame, encode_binary, encode_envelope, is_valid_sha256_hex,
     is_valid_term_id, parse_s2c_body, s2c_body, ClientFrame, ControlMessage, EnvelopeDecoder,
-    FileData, FsDiffData, FsGetData, FsLsData, FsRecentData, Harness, Profile, Request, Response,
-    ResumeInfo, ServerFrame, SessionInfo, TextFrame, UploadData, WireError, MAX_ENVELOPE_LEN,
+    FileData, FsDiffData, FsGetData, FsLsData, FsRecentData, FsTailData, Harness, Profile, Request,
+    Response, ResumeInfo, ServerFrame, SessionInfo, TextFrame, UploadData, WireError,
+    MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -87,6 +88,8 @@ fn request_goldens() -> Vec<&'static str> {
         "req_fs_get.json",
         "req_fs_diff.json",
         "req_fs_recent.json",
+        "req_fs_tail.json",
+        "req_fs_tail_window.json",
         "req_fs_ls_browse.json",
         "req_fs_get_browse.json",
         "req_typed.json",
@@ -427,6 +430,7 @@ fn golden_files_are_complete() {
             "fs_get_data.json",
             "fs_diff_data.json",
             "fs_recent_data.json",
+            "fs_tail_data.json",
         ])
         .map(str::to_string)
         .collect();
@@ -685,6 +689,48 @@ fn fs_recent_request_rejects_unknown_and_missing_fields() {
         r#"{"op":"fs_recent","id":"abcd1234","root":"cwd"}"#,
         r#"{"op":"fs_recent","id":"abcd1234","path":"a"}"#,
         r#"{"op":"fs_recent"}"#,
+    ] {
+        let r: Result<Request, _> = serde_json::from_str(bad);
+        assert!(r.is_err(), "must be rejected: {bad}");
+    }
+}
+
+#[test]
+fn fs_tail_data_matches_golden() {
+    let bytes = read_golden("fs_tail_data.json");
+    let data: FsTailData = serde_json::from_slice(&bytes).expect("deserialize fs_tail_data.json");
+    let out = serde_json::to_vec(&data).expect("serialize fs_tail_data.json");
+    assert_eq!(out, bytes, "fs_tail_data golden");
+    assert_eq!(data.lines, "{\"n\":1}\n");
+}
+
+/// A pre-fragment-guard runner omits `fragment_dropped`; the reader defaults it.
+#[test]
+fn fs_tail_data_tolerates_a_missing_fragment_flag() {
+    let d: FsTailData = serde_json::from_str(
+        r#"{"inode":1,"size":2,"start_offset":0,"next_offset":2,"truncated_restart":false,"lines":""}"#,
+    )
+    .expect("older shape");
+    assert!(!d.fragment_dropped);
+}
+
+#[test]
+fn fs_tail_request_shape_is_closed() {
+    // `from`, `inode` and `max_bytes` are optional; the rest are required.
+    for ok in [
+        r#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":""}"#,
+        r#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w","from":0,"inode":1,"max_bytes":2}"#,
+    ] {
+        let r: Result<Request, _> = serde_json::from_str(ok);
+        assert!(r.is_ok(), "must parse: {ok}");
+    }
+    for bad in [
+        r#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w","extra":1}"#,
+        r#"{"op":"fs_tail","harness":"claude","cwd":"/w"}"#,
+        r#"{"op":"fs_tail","session_id":"s1","cwd":"/w"}"#,
+        r#"{"op":"fs_tail","harness":"nope","session_id":"s1","cwd":"/w"}"#,
+        r#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w","from":-1}"#,
+        r#"{"op":"fs_tail"}"#,
     ] {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "must be rejected: {bad}");

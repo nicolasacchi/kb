@@ -205,7 +205,12 @@ order matters; several of the rules exist because an earlier order leaked.
    keyboard push/pop/set sequences, and routes OSC 52 clipboard writes to the
    viewer that typed most recently (a 10 s window) instead of the shared
    stream. On the alternate screen everything passes. This stage also tracks
-   alt-screen and synchronized-output state, which the join rule uses.
+   alt-screen and synchronized-output state, which the join rule uses. A tap
+   started while the pane is already on the alternate screen asks tmux
+   (`#{alternate_on}`) and seeds that state, so the program's next mouse
+   enable is not stripped as a main-screen one. A leave-alt sequence is
+   followed by the mouse resets, so a program that exits or crashes without
+   resetting its modes cannot leave the viewers in a mouse mode.
 7. **Number** the surviving bytes by absolute byte offset, then feed the twin,
    the ring and the viewers.
 
@@ -495,7 +500,8 @@ time of writing (the profiles module is the authority):
 | harness | fresh-launch flags | profile env | resume tail | exit sequence | status |
 |---|---|---|---|---|---|
 | `omp` | none | `PI_FORCE_IMAGE_PROTOCOL=kitty`, `PI_CONFIG_FILES=<private overlay>` | `-r <sid>` | Ctrl-C, 300 ms, Ctrl-C, 300 ms, Ctrl-D | marked verified in the table's source comment |
-| `claude` | none | `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` | `-r <sid>` | text `/exit`, Enter | exit sequence not verified; the cgroup kill is the backstop |
+| `claude` | none | `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (the default `classic` renderer) | `-r <sid>` | text `/exit`, Enter | exit sequence not verified; the cgroup kill is the backstop |
+| `claude`, `renderer: fullscreen` | none | `CLAUDE_CODE_NO_FLICKER=1` and the disable flag above is **absent** (and unset in the wrapper, in case the tmux server inherited it) | `-r <sid>` | text `/exit`, Enter | see [Claude full-screen renderer](#claude-full-screen-renderer) |
 | `codex` | `--no-alt-screen` | none | `resume <sid>` | Ctrl-C, 300 ms, Ctrl-C | not verified; the cgroup kill is the backstop |
 | `grok` | `--minimal --no-alt-screen` | none | `-r <sid>` plus `--cwd <cwd>` for an absolute clean cwd | Ctrl-C, 300 ms, Ctrl-C | **experimental** |
 | `opencode` | `--mini` | none | `--session <sid>` | Ctrl-C, 300 ms, Ctrl-C | **experimental** |
@@ -1008,16 +1014,42 @@ the query is never stored or put in a URL. Esc with text in the box clears it an
 returns the keyboard to the terminal; Esc with an empty box returns the keyboard
 to the terminal, and the next Esc closes the view.
 
+**Live tail.** For a Claude terminal with a verified binding and a host runner that
+supports it, the view also reads what the session's transcript holds beyond the last
+capture, so the newest turns (and the one still being written) show up without waiting
+for a capture. While the agent is working the view asks the daemon every 3 seconds
+(`GET /api/terms/{id}/conversation/tail`, always with the newest captured turn it
+holds); it also reads once when the agent hands the turn back, and once when a finished
+turn is not captured (the footer is stale, or the capture was refused or failed, as with
+a transcript over the capture cap, where the tail is the only fresh source). It does not
+ask while the view is closed or the browser tab is hidden. The newest turn
+carries an "in progress" mark while it is being written and grows in place; its Copy
+button is disabled until it closes, and a reader who has scrolled up is never moved
+(a reader at the end follows it). A capture always wins by turn id: when one lands, the
+tail is dropped up to it. If the tail cannot be joined to the capture (the daemon could
+not read back far enough) the view draws no tail turn and says "At least N newer turns not shown
+until the next capture". Find searches the live turns too, and the coverage caption says
+how many ("includes N live turns"). The footer reads "Live - N s behind" while working;
+with a refused capture it keeps its refusal text and adds "Live tail on". When the tail is
+unavailable (an older host runner, a harness that is not Claude, no verified binding, or
+any error) the view behaves exactly as without it, with no message, and asks again no
+sooner than every 60 seconds. This is the transcript as the harness wrote it, scrubbed of
+secrets only: paths, prompts, reasoning and tool output are not scrubbed, which is more of
+the operator's content than the scrubbed capture shows; the route sits behind the same
+terminal gate as the terminal's own bytes. It is derived per request, stored nowhere, and
+adds no stream.
+
 **What it does not know.**
 
-- The answer still being written is only in the terminal. While the agent works the
-  view says so ("The current answer is only in the terminal.", with **Show raw
-  scrollback.**) and the footer reads "In progress"; a working session that has
-  gone quiet reads "stalled?".
-- The newest turn is shown only as far as the last capture. The footer says how old
-  that capture is and adds "Live capture may be off: new turns appear after the
-  next capture."; when a finished turn's capture is more than two minutes behind,
-  the footer is marked stale and automatic opening stays off.
+- Without the live tail (above), the answer still being written is only in the
+  terminal. While the agent works the view says so ("The current answer is only in
+  the terminal.", with **Show raw scrollback.**) and the footer reads "In progress";
+  a working session that has gone quiet reads "stalled?".
+- Without the live tail, the newest turn is shown only as far as the last capture.
+  The footer says how old that capture is and adds "Live capture may be off: new
+  turns appear after the next capture."; when a finished turn's capture is more than
+  two minutes behind, the footer is marked stale and automatic opening stays off.
+  With the live tail on, the view reaches as far as the tail does (see **Live tail**).
 - Subagent turns are not shown; the "Showing the last N of M turns" line counts
   them as "subagent turns not shown".
 - A terminal bound only by working folder (the rail's presumed binding) shows the
@@ -1898,6 +1930,102 @@ The Files tab shows the matching caption (`terminal-runner-too-old`) on an old
 runner, so the WARN and the tab agree. The row inspects the `kb-termd` found on
 the CLI's own `PATH`, which can differ from the one the unit runs; check
 `systemctl --user cat kb-termd.service` if they disagree.
+
+## Alternate-screen programs
+
+A full-screen program (an editor, a pager, an agent UI) switches the pane to the
+alternate screen and often turns on mouse tracking. The web terminal tracks that
+state from the stream itself (the viewer watches `?47/1047/1049` and the
+`?9/1000/1002/1003/1006` set and reset sequences; it is module-local viewer
+state, never the query cache). A synthetic program (`alt_tui.py` in the
+kb-term fixtures) that paints every input event it decodes is driven through the
+real stack by the terminal-stack e2e, which is where the behaviour below was
+observed.
+
+What works, as observed on the real stack (tmux with `mouse off`, the tap,
+`kb-termd`):
+
+- **Wheel over the grid** reaches the program as SGR wheel reports (button 64 up,
+  65 down) at the cell under the pointer.
+- **Wheel over the panel chrome** (outside the grid) becomes wheel reports at the
+  middle of the grid while mouse tracking is on. With tracking off it is a no-op
+  and the event is not trapped; the covered normal-screen scroll-back is never
+  scrolled.
+- **Click** reaches the program at the clicked cell (press and release).
+- **Resize** (a grid change) repaints the program at the new size.
+- **Bracketed paste** reaches the program as one paste.
+- **Leaving the alternate screen** gives the wheel back to scroll-back. A program
+  that dies without resetting its mouse modes does not leave the main screen in
+  mouse mode: the viewer clears mouse tracking after a `?1049l`.
+- **Phone**: on the alternate screen a one-finger drag (and its momentum) sends
+  wheel reports at the touch cell when mouse tracking is on, otherwise PgUp/PgDn
+  (one per half screen of travel); a still tap is a click report. A long press
+  does not open Read there: it says Read is unavailable in a full-screen program.
+- **Selection**: with mouse tracking on, the program owns the mouse. Shift-drag
+  selects (Option-drag on a Mac); the header caption says so once.
+- **Clipboard**: an OSC 52 copy from the program is written to the clipboard only
+  inside the usual 10 s window after the viewer last typed (mouse reports count
+  as typing).
+
+Known limits:
+
+- **Join and reload mid-alt.** A viewer that joins (or reloads) while the program
+  is idle on the alternate screen is seeded with the pane's real mouse tracking
+  (`1000`, `1002` or `1003`) and encoding (`1006`), bracketed paste and focus
+  reporting (from the live twin), in the seed's mode tail after the alternate-screen composition. The
+  reseed (a tap restart, a pause) reads the same state from tmux
+  (`mouse_standard_flag`, `mouse_button_flag`, `mouse_all_flag`,
+  `mouse_sgr_flag`, `bracket_paste_flag`; tmux 3.7c has no focus-reporting
+  format, so a reseed does not restore `?1004`). Mouse modes are restored
+  only while the alternate screen is active; a main-screen seed never carries
+  them. This needs the runner release that ships this change; an older runner
+  still seeds without the mouse modes, and the wheel and click then reach the
+  program only after it enables them again (many programs do on a resize or a
+  key).
+- The Conversation view stays refused on the alternate screen, and Find and Read
+  cover only the visible screen (Read is refused on a phone).
+- tmux with `mouse off` is the pinned configuration; the viewer's reports pass
+  through the hidden control-mode client unchanged.
+- Programs that repaint without `?2026` synchronized output may flicker.
+
+## Claude full-screen renderer
+
+Claude can render on the alternate screen (its own full-screen renderer, with
+its own scroll, selection and mouse handling). kb-term keeps the classic
+main-screen renderer as the default, because the Conversation view, the live
+tail, and Read and Find over scroll-back all work from the main screen's
+scroll-back. A Claude terminal can be launched with `renderer: "fullscreen"`
+instead (the launcher's "Full screen (Claude)" choice, desktop dialog and phone
+sheet alike). The option is a closed enum (`classic` | `fullscreen`), Claude
+only, never combined with a handoff (a handoff always stays classic), validated
+at the route and again at the runner, and it never takes a free-form env
+variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
+`CLAUDE_CODE_NO_FLICKER`.
+
+- **What it gives up**, per terminal: the Conversation view (it never
+  auto-opens, and the More row is disabled with the reason "Not available in
+  full screen"), the live tail, and Read and Find over scroll-back. A
+  full-screen terminal wears a "Full screen" chip in its header and a
+  `full screen` mark in the hub rows.
+- **Persisted and listed.** The renderer is recorded as the tmux option
+  `@kb_renderer` (only for `fullscreen`; absent means classic) and rides the
+  terminal list as `renderer`, so a reload, another tab and the hub know it.
+  Restart and Duplicate from the hub keep the terminal's renderer.
+- **Version skew.** The runner reports the renderers it can launch in its
+  `ping` reply (`launch_renderers`); the daemon relays them as
+  `launch_renderers` on the terminal list. The launcher offers the choice only
+  when `fullscreen` is listed, so against an older runner there is no choice
+  and no error; a `fullscreen` launch that reaches an older runner anyway is
+  refused with problem type `urn:kb:errors:terminal-renderer-unsupported`
+  (409). A newer runner behind an older daemon sees an absent field, which is
+  classic.
+- **tmux focus events.** Claude prints a hint line when tmux `focus-events` is
+  off. The pinned configuration deliberately does not turn it on; the hint is a
+  known cosmetic limit of this renderer.
+- **Not measured yet** (follow-ups): the copy path of a selection made inside
+  full-screen Claude (a native tool, the tmux paste buffer or OSC 52), `claude
+  -r` under the full-screen renderer, and a crash exit without resets (the tap
+  does reset the mouse modes on a leave-alt).
 
 ## Known limits and unverified
 

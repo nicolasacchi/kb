@@ -472,6 +472,11 @@ matching key.
 | `KB_CAPTURE_LIVE` | unset (off) | `1`/`true`/`yes` turns on mid-session captures: a throttled capture on tool use and compaction, plus ONE interval-bypassing, debounced capture when a `blocked` beat arrives, so a pending question reaches the Conversation and needs-you views. Off by default in the public plugin; each capture costs a re-embed and reindex. |
 | `KB_CAPTURE_MIN_INTERVAL_SECS` | `240` | The throttle between mid-session captures (the blocked capture bypasses it). |
 | `KB_CAPTURE_BLOCKED_DEBOUNCE_SECS` | `20` | Per-session debounce of the blocked-beat capture. |
+| `KB_CAPTURE_DETACHED_BUDGET_SECS` | `120` | CAPFIX: wall budget of the detached capture worker (the mid-turn trigger and Stop's hand-over), independent of the 20 s hook deadline. A timeout is recorded as a failed/timeout outcome. |
+| `KB_CAPTURE_LOCK_WAIT_SECS` | `8` | CAPFIX: how long Stop waits for the per-transcript capture lock before handing its payload to a detached worker instead of dropping it. |
+| `KB_CAPTURE_CLAUDE_SEGMENTS` | unset (on) | CAPSEG: `0` turns Claude segmented capture off: a transcript past one segment is captured whole by the single `kb sessions capture` call and one over the 48 MiB cap is refused (the CAPFIX behaviour). On by default; the omp adapter has its own `KB_CAPTURE_SEGMENTS`. |
+| `KB_CAPTURE_SEGMENT_BYTES` | `16777216` | The raw byte target of one segmented-capture part, for both Claude (CAPSEG) and omp: a transcript larger than this is cut into a chain of parts, each under the 48 MiB capture cap by construction. Tests lower it. |
+| `KB_DOCTOR_CAPTURE_LAG_SECS` | `1800` | CAPFIX: `kb doctor --hooks` WARNs when a session's last ok capture is older than its transcript by more than this (transcripts idle for 24 h are ignored). |
 | `KB_STATUS_MIN_INTERVAL_SECS` | `5` | Floor between `status` beats (model, context %, cost, mode, branch); a status is sent only when it changed. |
 | `KB_STATUS_REFRESH_SECS` | `120` | An unchanged status is re-sent this often so the daemon's in-memory row stays fresh. |
 | `KB_BEAT_STATUS` | unset (on) | `0` turns every status send off (the statusLine tee, its companion and the omp extension). `KB_BEAT=0` still stops all beats. |
@@ -505,6 +510,32 @@ deployment via `GET /api/identity` (`identity_source`); `refuse_token_callers
 anyway. This is a convention gate for light security, not a hard
 boundary: a local non-browser client can forge both the `Origin` and
 the intent header.
+
+## `[dispatch]`
+
+The agent-control dispatch tier: a daemon-wide, append-only ledger
+(`kb-dispatch/1`, at `<state>/dispatch/ledger.jsonl`) that records every act
+one session or the operator directs at another session. This release ships
+only the ledger and its state derivation: no route, CLI verb or delivery
+service reads it yet, so setting the key changes nothing you can observe.
+Once routes exist the whole tier answers a bodiless 404 while it is off, the
+way `[terminal]` does.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Whether the dispatch tier is on. Absent or `false` = off. |
+
+```toml
+[dispatch]
+enabled = false
+```
+
+The ledger directory is part of the daemon-wide state that `kb backup`
+carries and `kb restore` returns (with the slates and the terminal prompt
+queues), and `kb reset` leaves it alone. Text in a row is stored
+secrets-scrubbed and capped at 32 KiB; every other caller-supplied free
+string (ids, harness names, reasons, tool names) is scrubbed the same way and
+capped at 256 bytes, refused rather than truncated; raw text is never written.
 
 ## `[webhooks]`
 

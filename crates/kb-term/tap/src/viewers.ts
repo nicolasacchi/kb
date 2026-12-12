@@ -190,7 +190,7 @@ function validViewerId(value: unknown, t: string): string {
 
 export class TapServer {
   readonly ring: Ring;
-  readonly withholder = new Withholder();
+  readonly withholder = new Withholder({ resetMouseOnAltExit: true });
   epoch: string;
   readonly sockPath: string;
   stats = { joins: 0, degradedJoins: 0 };
@@ -572,7 +572,10 @@ export class TapServer {
       `syncOn=${this.withholder.syncOn} twinOffset=${this.twinOffset} head=${this.ring.head} ` +
       `twinResizePending=${this.twinResizePending} twinBroken=${this.twinBroken} ` +
       `twinInflight=${this.twinInflight} twinPaused=${this.twinPaused} needsOffsetResync=${this.needsOffsetResync} ` +
-      `atGround=${this.ground.atGround()} stripPending=${this.getStripPending()}`
+      `atGround=${this.ground.atGround()} stripPending=${this.getStripPending()} ` +
+      // How long the stream has been silent: a flag stuck while this keeps
+      // growing means the producer stalled mid-frame, not that the parser lost a byte.
+      `lastFeedAgoMs=${this.now() - this.lastFeedAt}`
     );
   }
 

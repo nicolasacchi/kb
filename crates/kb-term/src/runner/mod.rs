@@ -34,6 +34,7 @@ pub mod rpc;
 pub mod server;
 pub mod stream;
 pub mod supervisor;
+pub mod tail;
 pub mod tmux;
 pub mod upload;
 

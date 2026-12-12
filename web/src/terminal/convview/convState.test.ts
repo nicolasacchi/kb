@@ -5,6 +5,7 @@ import type { Turn } from "../../api/generated/Turn";
 import {
   answerText,
   cappedRaw,
+  captureFailure,
   chipCount,
   footerKind,
   isStaleCapture,
@@ -43,6 +44,29 @@ describe("footerKind", () => {
     expect(footerKind(human(1_700_000_500), GEN)).toBe("stale");
     expect(footerKind(human(1_700_000_010), GEN)).toBe("idle");
     expect(footerKind(undefined, GEN)).toBe("idle");
+  });
+});
+
+describe("CAPFIX footerKind capture-refused", () => {
+  const withCap = (state: "ok" | "refused" | "failed", extra: Record<string, unknown> = {}) => ({
+    holder: "human" as const,
+    since_unix: 1_700_000_500,
+    blocked: false,
+    status: { capture: { state, ...(state === "refused" ? { reason: "over_cap" as const } : {}) } },
+    ...extra,
+  });
+  it("sits below blocked and above working, stalled, stale and idle", () => {
+    expect(footerKind(withCap("refused", { blocked: true }), GEN)).toBe("blocked");
+    expect(footerKind(withCap("refused", { holder: "agent" }), GEN)).toBe("capture-refused");
+    expect(footerKind(withCap("failed", { holder: "agent", state: "stalled" }), GEN)).toBe("capture-refused");
+    expect(footerKind(withCap("refused"), GEN)).toBe("capture-refused");
+  });
+  it("an ok note, no note or a status without a capture changes nothing", () => {
+    expect(footerKind(withCap("ok"), GEN)).toBe("stale");
+    expect(footerKind({ ...human(1_700_000_010), status: {} }, GEN)).toBe("idle");
+    expect(captureFailure(withCap("ok"))).toBeUndefined();
+    expect(captureFailure(undefined)).toBeUndefined();
+    expect(captureFailure(withCap("failed"))?.state).toBe("failed");
   });
 });
 

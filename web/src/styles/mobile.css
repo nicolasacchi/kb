@@ -103,8 +103,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: var(--touch-min);
+  height: var(--touch-min);
   border: 1px solid var(--rule);
   border-radius: var(--radius-md);
   background: var(--bg-panel);
@@ -342,14 +342,7 @@ body.kb-immersive .kb-folio-colophon {
     flex-direction: column;
     position: fixed;
     inset: auto 0 0 0;
-    height: min(85vh, 640px);
-    /* Progressive-enhancement twin (same pattern the max-height pair above
-     * already uses): dvh tracks the visual viewport once the keyboard opens
-     * for the compose textarea inside, where vh stays pinned to the layout
-     * viewport and would leave the sheet sized as if the keyboard weren't
-     * there — cascade order means a supporting browser takes this line, a
-     * non-supporting one silently keeps the vh value just above. */
-    height: min(85dvh, 640px);
+    /* Height: phone/reader-tools.css (a 45dvh peek). */
     max-height: calc(100vh - var(--topbar-h) - 8px);
     max-height: calc(100dvh - var(--topbar-h) - 8px);
     z-index: var(--z-drawer);
@@ -376,25 +369,6 @@ body.kb-immersive .kb-folio-colophon {
     transform: translateY(0);
     visibility: visible;
     pointer-events: auto;
-  }
-
-  /* The phone-only sheet header (grab + label + ✕) now shows in every mode. */
-  .kb-pinsp__sheet-head {
-    display: flex;
-    position: relative;
-    padding-top: 16px;
-  }
-  /* Grab pill — centred at the sheet top so it reads as a native bottom sheet. */
-  .kb-pinsp__grab {
-    display: block;
-    position: absolute;
-    top: 6px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 36px;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--rule-hi);
   }
 
   /* The reader-tools toggle itself is phone-only (desktop shows the docked
@@ -434,8 +408,7 @@ body.kb-immersive .kb-folio-colophon {
     left: 14px;
     bottom: calc(14px + env(safe-area-inset-bottom));
     z-index: var(--z-float);
-    width: 48px;
-    height: 48px;
+    /* Size: phone/reader-tools.css (44 px). */
     border-radius: var(--radius-pill);
     border: 1px solid var(--rule-hi);
     background: var(--bg-panel);
@@ -448,25 +421,6 @@ body.kb-immersive .kb-folio-colophon {
     background: var(--accent-bg);
     color: var(--accent-soft);
     border-color: var(--accent-bor);
-  }
-
-  /* SH.B2 — the FAB above floats over the iframe (fixed to the viewport,
-   * `.detail__frame` is cross-origin so its content can't be padded from
-   * out here — invariant #5). Reserve a blank strip at the bottom of
-   * `.detail__main` instead: with global `box-sizing: border-box`, adding
-   * padding-bottom shrinks the iframe's height:100% content box by that
-   * much, so the visible reader area ends `padding-bottom` above the
-   * viewport edge and `.detail`'s own background shows through beneath it
-   * — the FAB then floats over that blank shelf rather than over the
-   * article's own last lines. 48px circle + 14px bottom offset = 62px
-   * footprint; round up for a little breathing room above it. Applies
-   * whether or not immersive mode is on (the FAB stays visible in both).
-   * Scoped to `.detail`s that actually render the FAB (a `:has()` sibling
-   * check, same technique `.app:has(.kb-tabbar)` above uses) — the
-   * native-note reader path (`detail.tsx`'s `isNote` branch) renders no
-   * `.kb-immersive-toggle` at all, so it keeps its full-height editor. */
-  .detail:has(> .kb-immersive-toggle) .detail__main {
-    padding-bottom: calc(78px + env(safe-area-inset-bottom));
   }
 
   /* SelectionActions' mobile shape (`useIsMobile()` in the component swaps
@@ -582,7 +536,7 @@ body.kb-immersive .kb-folio-colophon {
   .kb-ctxbar__act,
   .kb-ctxbar__back,
   .kb-ctxbar__nav-btn {
-    min-height: 40px;
+    min-height: var(--touch-min);
     padding: 8px 10px;
     scroll-snap-align: start;
   }
@@ -932,10 +886,10 @@ body.kb-immersive .kb-tabbar {
   /* Sidebar filter rows + date segmented control. */
   .kb-side__row,
   .kb-side__chk {
-    min-height: 40px;
+    min-height: var(--touch-min);
   }
   .kb-side__dates button {
-    min-height: 40px;
+    min-height: var(--touch-min);
     padding-inline: 14px;
   }
   /* Inbox row quiet actions (resolve/reply) + the per-artifact archive
@@ -943,8 +897,8 @@ body.kb-immersive .kb-tabbar {
    * inline buttons themselves still deserve a coarse-pointer bump. */
   .inbox-comment__act,
   .inbox-card__archive {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
   }
   /* Command-palette rows. */
   .cmdk__row,
@@ -972,20 +926,17 @@ body.kb-immersive .kb-tabbar {
   /* Comment-composer controls the first MB5 audit missed — the MarkdownEditor
    * toolbar (measured 26×24px) and the file-scope/reply/edit-modal action
    * buttons (measured ~20px tall via `padding: 3-4px …` + an 11-12px font,
-   * no explicit height). All well under the 40px floor this block otherwise
-   * holds every dense control row to; bumped to that same 40px (not the
-   * 44px reserved for single primary/navigational controls like
-   * `.kb-drawer__close` above), since these are dense paired/grouped
-   * actions like `.inbox-comment__act`. */
+   * no explicit height). All well under the touch floor; bumped to --touch-min, like the
+   * other dense paired/grouped actions such as `.inbox-comment__act`. */
   .cme__tb-btn {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
   }
   .cp__compose-cancel,
   .cp__compose-add,
   .cp__reply-send,
   .cp__modal-foot button {
-    min-height: 40px;
+    min-height: var(--touch-min);
   }
 }
 

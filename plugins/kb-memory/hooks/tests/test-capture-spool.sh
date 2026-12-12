@@ -108,11 +108,14 @@ printf '#!/usr/bin/env bash\nexec sleep 30\n' >"$TMPROOT/hangbin/kb"
 chmod +x "$TMPROOT/hangbin/kb"
 rm -rf "$KB_SESSIONS_DIR" "$KB_CAPTURE_SPOOL"; mkdir -p "$KB_SESSIONS_DIR"
 t0=$(date +%s)
-printf '%s' "$PAYLOAD" | KB_CAPTURE_BUDGET_SECS=2 PATH="$TMPROOT/hangbin:$PATH" bash "$HOOKS_DIR/kb-capture.sh" >/dev/null 2>&1
+printf '%s' "$PAYLOAD" | KB_CAPTURE_BUDGET_SECS=2 KB_CAPTURE_DETACHED_BUDGET_SECS=1 PATH="$TMPROOT/hangbin:$PATH" bash "$HOOKS_DIR/kb-capture.sh" >/dev/null 2>&1
 el=$(( $(date +%s) - t0 ))
 [ "$el" -lt 12 ] && ok "kb-capture.sh returns at its budget, not the 30s hang (${el}s)" || bad "kb-capture.sh waited out the hang (${el}s)"
 [ -f "$KB_CAPTURE_SPOOL/$SID.jsonl" ] && ok "the hung capture is spooled, not lost" || bad "the hung capture is spooled, not lost"
 [ "$(corpus_files)" = 0 ] && ok "nothing raw reached the corpus" || bad "nothing raw reached the corpus"
+# CAPFIX: Stop's timeout also handed the payload to a detached worker (1 s budget here); let it
+# finish so it does not hold the transcript lock into the next section.
+sleep 3
 
 echo "== distinct session ids never share a spool slot =="
 rm -rf "$KB_SESSIONS_DIR" "$KB_CAPTURE_SPOOL"; mkdir -p "$KB_SESSIONS_DIR"

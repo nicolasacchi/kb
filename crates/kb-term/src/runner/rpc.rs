@@ -27,6 +27,7 @@ use crate::runner::kill;
 use crate::runner::launch;
 use crate::runner::recent;
 use crate::runner::supervisor::Supervisor;
+use crate::runner::tail;
 use crate::runner::upload;
 use crate::runner::{Runner, RunnerError};
 use crate::wire::{
@@ -152,7 +153,14 @@ async fn dispatch_inner<S: Supervisor>(
     req: &Request,
 ) -> Result<Value, RunnerError> {
     match req {
-        Request::Ping {} => Ok(json!({"pong": true})),
+        // `launch_renderers` is the capability list a newer runner adds:
+        // kb-server relays it so the UI offers the Claude full-screen
+        // choice only against a runner that accepts the field. An older
+        // runner answers `{"pong":true}` alone.
+        Request::Ping {} => Ok(json!({
+            "pong": true,
+            "launch_renderers": crate::wire::Renderer::ALL.map(crate::wire::Renderer::as_str),
+        })),
         Request::List {} => {
             // The contract promises `SessionInfo`s (`Response::Ok` `data`
             // is an array of them); stale sockets are included with
@@ -506,6 +514,32 @@ async fn dispatch_inner<S: Supervisor>(
             let data = blocking(move || recent::fs_recent(&root_dir, since)).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        // TAILCORE: the Conversation tail's host-side read. Claude only; the
+        // path is derived from the session id and cwd and opened beneath the
+        // projects folder, never taken from the client. The read is
+        // blocking, so it runs off the async workers.
+        Request::FsTail {
+            harness,
+            session_id,
+            cwd,
+            from,
+            inode,
+            max_bytes,
+        } => {
+            tail::require_claude(*harness)?;
+            let root = tail::projects_root().ok_or_else(|| {
+                RunnerError::NotFound("no transcript folder on this host".to_string())
+            })?;
+            let args = tail::TailArgs {
+                session_id: session_id.clone(),
+                cwd: cwd.clone(),
+                from: *from,
+                inode: *inode,
+                max_bytes: *max_bytes,
+            };
+            let data = blocking(move || tail::fs_tail(&root, &args)).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
         // `fs_get` carries raw bytes after its header line (the `media`
         // framing); the connection handler answers it
         // (`server::respond_fs_get`) before dispatch.
@@ -653,6 +687,33 @@ mod parse_tests {
         // And this runner knows the op it ships.
         assert!(parse_request(br#"{"op":"fs_diff","id":"abcd1234","path":"a"}"#).is_ok());
         assert!(parse_request(br#"{"op":"fs_recent","id":"abcd1234"}"#).is_ok());
+        assert!(parse_request(
+            br#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w"}"#
+        )
+        .is_ok());
+    }
+}
+
+/// FSR2: the `ping` reply carries the launch-renderer capability list.
+#[cfg(test)]
+mod ping_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ping_reports_pong_and_the_launch_renderers() {
+        let cfg = crate::runner::config::RunnerConfig::test_config(
+            std::path::PathBuf::from("/tmp/kb-term-test"),
+            "/pinned/tmux".to_string(),
+            std::path::PathBuf::from("/dev/null"),
+        );
+        let runner = crate::runner::Runner::direct(cfg);
+        match dispatch(&runner, &Request::Ping {}).await {
+            Response::Ok { data } => assert_eq!(
+                data,
+                json!({"pong": true, "launch_renderers": ["classic", "fullscreen"]})
+            ),
+            Response::Err { code, .. } => panic!("ping failed: {code}"),
+        }
     }
 }
 

@@ -49,6 +49,10 @@ default `e2e` lane is unchanged.
   (independent VT parser, from the spike branch's strip oracle), `frameTracker`.
 * `../spa-terminal-stack-files.spec.ts` (FILESE2E): Files and Changes against the real runner with no
   route mocks; the main server's config carries a `[kb.files]` corpus and `[terminal.files] kb = "files"`.
+* `../spa-terminal-stack-alt.spec.ts` + `alt.ts` (ALTSCREEN1): the synthetic alternate-screen program
+  (`fixtures/alt_tui.py`, a byte-identical copy of `crates/kb-term/fixtures/alt_tui.py`) on the real
+  stack: wheel, click, resize, paste, leaving alt and a seeded join. It paints every input event it
+  decodes, so each case asserts what the program received.
 * `stack.ts`: addresses, REST helpers, scenario launching, beats, socket
   recording, scrollback read.
 * `fixtures/numbered_harness.py`: numbered lines, ED2+ED3 rebuild frames (each

@@ -225,6 +225,12 @@ hook_marker_seen() {
   return 1
 }
 
+# The capture engine's transcript cap (48 MiB, sessions.rs
+# CAPTURE_MAX_TRANSCRIPT_BYTES). ONE literal for the spool refusal and the
+# capture classifier below; tests/test-capture-refusal.sh greps the Rust side
+# and fails on drift.
+HOOK_CAPTURE_CAP_BYTES=50331648
+
 # hook_spool_put <transcript> <raw-session-id> [cwd] [stamp] [harness]
 # `stamp` (compact UTC, the session's true start time) and `harness` ride the
 # .meta so a replayed capture keeps its start-time filename (v0.45 N4); the
@@ -235,7 +241,7 @@ hook_spool_put() {
   local tpath="$1" raw_sid="$2" cwd="${3:-}" stamp="${4:-}" harness="${5:-}" dir key tmp size
   dir="$(hook_spool_dir)" || return 1
   size="$(stat -c %s "$tpath" 2>/dev/null || wc -c <"$tpath" 2>/dev/null)"
-  if [ -n "$size" ] && [ "$size" -gt 50331648 ]; then
+  if [ -n "$size" ] && [ "$size" -gt "$HOOK_CAPTURE_CAP_BYTES" ]; then
     echo "kb-hook-lib: not spooling oversized transcript ($size bytes > 48MiB cap): $tpath" >&2
     return 1
   fi
@@ -566,4 +572,144 @@ hook_capture_key() {
   fi
   [ -n "$h" ] || return 1
   printf '%s' "$h"
+}
+
+# ---------------------------------------------------------------------------
+# CAPFIX - Claude capture: one per-transcript lock, a detached worker, a typed
+# content-free outcome. Used by kb-capture.sh (Stop / --worker) and
+# kb-capture-throttle.sh (the detached mid-turn trigger).
+# ---------------------------------------------------------------------------
+
+_hook_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+
+# hook_detach_run <payload> <cmd...> - run cmd with <payload> on stdin, fully
+# detached (own session when setsid exists, stdio to /dev/null) so the calling
+# hook returns at once and the harness' hook deadline never reaches the child.
+# KB_CAPTURE_SYNC=1 runs it inline instead (tests and diagnostics only).
+hook_detach_run() {
+  local payload="$1"
+  shift
+  if [ "${KB_CAPTURE_SYNC:-}" = 1 ]; then
+    printf '%s' "$payload" | "$@"
+    return 0
+  fi
+  if command -v setsid >/dev/null 2>&1; then
+    { printf '%s' "$payload" | setsid "$@"; } </dev/null >/dev/null 2>&1 &
+  else
+    { printf '%s' "$payload" | "$@"; } </dev/null >/dev/null 2>&1 &
+  fi
+  disown 2>/dev/null || true
+  return 0
+}
+
+# hook_capture_lock_run <transcript> <wait_ms> <cmd...> - run cmd while holding
+# the transcript's capture lock (the SAME key as hook_capture_key, so every
+# capture of one transcript serializes: the read AND the publish sit inside the
+# lock, so a slow capture can never publish older bytes after a newer one).
+# rc 126 = the lock stayed busy for <wait_ms> (0 = try once); otherwise cmd's
+# own rc. No lock dir / key = cmd runs unlocked. flock when present; else an
+# mkdir lock reclaimed when its owner is dead or it is older than 2x the
+# detached budget (KB_CAPTURE_NO_FLOCK=1 forces that path for tests).
+hook_capture_lock_run() {
+  local tpath="$1" wait_ms="$2" ldir key base rc t0 stale lockd pid mt
+  shift 2
+  case "$wait_ms" in '' | *[!0-9]*) wait_ms=0 ;; esac
+  if ! ldir="$(hook_capture_lock_dir 2>/dev/null)" || ! key="$(hook_capture_key "$tpath" 2>/dev/null)" \
+    || ! mkdir -p "$ldir" 2>/dev/null; then
+    "$@"
+    return $?
+  fi
+  chmod 700 "$ldir" 2>/dev/null || true
+  base="$ldir/$key"
+  if [ "${KB_CAPTURE_NO_FLOCK:-}" != 1 ] && command -v flock >/dev/null 2>&1; then
+    (
+      exec 9>"$base.cap.lock" 2>/dev/null || exit 125
+      if [ "$wait_ms" -le 0 ]; then
+        flock -n 9 || exit 126
+      else
+        flock -w "$(hook_fmt_secs "$wait_ms")" 9 || exit 126
+      fi
+      "$@" 9>&- # the lock lives in THIS subshell; the capture (and any orphan) must not inherit it
+    )
+    rc=$?
+    [ "$rc" = 125 ] && { "$@"; return $?; }
+    return "$rc"
+  fi
+  stale=$(( ${KB_CAPTURE_DETACHED_BUDGET_SECS:-120} * 2 ))
+  lockd="$base.cap.lockd"
+  t0="$(hook_now_ms)"
+  while :; do
+    if mkdir "$lockd" 2>/dev/null; then
+      (
+        trap 'rm -rf "$lockd"' EXIT
+        trap 'exit 143' TERM HUP INT
+        printf '%s' "$$" >"$lockd/pid" 2>/dev/null
+        "$@"
+      )
+      return $?
+    fi
+    pid="$(cat "$lockd/pid" 2>/dev/null)"
+    mt="$(stat -c %Y "$lockd" 2>/dev/null || stat -f %m "$lockd" 2>/dev/null || echo 0)"
+    if { [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; } || [ $(( $(date +%s) - mt )) -gt "$stale" ]; then
+      rm -rf "$lockd"
+      continue
+    fi
+    [ $(( $(hook_now_ms) - t0 )) -lt "$wait_ms" ] || return 126
+    sleep 0.2 2>/dev/null || sleep 1
+  done
+}
+
+# hook_capture_state_file <raw-session-id> - the host-local outcome marker
+# (read by `kb doctor --hooks` only; the daemon learns the outcome from a
+# status beat, never from this file).
+hook_capture_state_file() {
+  printf '%s/kb/capture-state-%s' "${XDG_CACHE_HOME:-$HOME/.cache}" "$(hook_sid_key "$1")"
+}
+
+# hook_capture_marker_get <file> <key> - one value from a marker ('' when absent).
+hook_capture_marker_get() {
+  sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1
+}
+
+# hook_capture_record <raw-session-id> <transcript> <state> <reason> <bytes> <duration_ms> [cwd]
+# state ok|refused|failed; reason over_cap|timeout|error ('' for ok). Writes the
+# marker (tmp + rename) and sends ONE typed status beat on a change INTO
+# refused/failed or on the first ok after one - never on a routine ok. Content
+# free by construction: only the closed state/reason words, a byte count and an
+# epoch ever leave this function, and stderr of the capture is never read.
+hook_capture_record() {
+  local raw_sid="$1" tpath="$2" state="$3" reason="$4" bytes="$5" dur="$6" cwd="${7:-}"
+  local f prev_state="" prev_reason="" now beat body
+  now="$(date +%s 2>/dev/null)" || now=0
+  f="$(hook_capture_state_file "$raw_sid")"
+  if [ -r "$f" ]; then
+    prev_state="$(hook_capture_marker_get "$f" state)"
+    prev_reason="$(hook_capture_marker_get "$f" reason)"
+  fi
+  if mkdir -p "$(dirname "$f")" 2>/dev/null; then
+    {
+      printf 'state=%s\nreason=%s\nbytes=%s\nat=%s\nduration_ms=%s\ntranscript=%s\n' \
+        "$state" "$reason" "$bytes" "$now" "$dur" "$tpath"
+    } >"$f.$$.tmp" 2>/dev/null && mv -f "$f.$$.tmp" "$f" 2>/dev/null
+    rm -f "$f.$$.tmp" 2>/dev/null
+  fi
+  beat=0
+  case "$state" in
+    refused | failed) { [ "$prev_state" != "$state" ] || [ "$prev_reason" != "$reason" ]; } && beat=1 ;;
+    ok) case "$prev_state" in refused | failed) beat=1 ;; esac ;;
+  esac
+  [ "$beat" = 1 ] || return 0
+  [ "${KB_BEAT:-}" != 0 ] || return 0
+  [ -f "$_hook_lib_dir/kb-beat.sh" ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  body="$(jq -cn --arg sid "$raw_sid" --arg cwd "$cwd" --arg state "$state" --arg reason "$reason" \
+    --arg bytes "$bytes" --argjson at "$now" \
+    '{session_id: $sid}
+     + (if $cwd != "" then {cwd: $cwd} else {} end)
+     + {status: {capture: ({state: $state, at: $at}
+         + (if $reason != "" then {reason: $reason} else {} end)
+         + (if ($bytes | test("^[0-9]+$")) and $state != "ok" then {bytes: ($bytes | tonumber)} else {} end))}}' 2>/dev/null)" || return 0
+  [ -n "$body" ] || return 0
+  printf '%s' "$body" | KB_STATUS_MIN_INTERVAL_SECS=0 bash "$_hook_lib_dir/kb-beat.sh" claude status >/dev/null 2>&1 || true
+  return 0
 }

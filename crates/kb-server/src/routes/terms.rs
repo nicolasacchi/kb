@@ -42,10 +42,11 @@ use crate::terminal::keys_allow::{
     is_named_key, is_valid_viewer_id, ERR_TERMINAL_BAD_KEY, MAX_KEYS_PER_REQUEST,
 };
 use crate::terminal::launch_guard::{
-    at_cap, audit_fields, cap_facts, cap_refusal, count_live, emit_audit, Outcome,
+    at_cap, audit_fields, cap_facts, cap_refusal, count_live, emit_audit, renderer_unsupported,
+    Outcome,
 };
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
-use crate::terminal::wire::{Harness, RunnerReply, RunnerRequest};
+use crate::terminal::wire::{Harness, Renderer, RunnerReply, RunnerRequest};
 use axum::Extension;
 
 use kb_core::sessions::live::LiveState;
@@ -183,6 +184,31 @@ struct TermsList {
     max_terms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     live_count: Option<u64>,
+    /// FSR2: the launch renderers the runner's `ping` reports (the Claude
+    /// full-screen capability). Absent when the runner predates the option
+    /// or the probe failed; the SPA then hides the choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launch_renderers: Option<Vec<String>>,
+}
+
+/// FSR2: the launch renderers a runner supports, from its `ping` reply.
+/// `None` for an older runner (no field) and for any failure: the probe
+/// never fails the list, it only withholds the capability.
+async fn runner_launch_renderers(state: &Arc<KbHandles>) -> Option<Vec<String>> {
+    match call(state, &RunnerRequest::Ping {}).await {
+        Ok(RunnerReply::Ok { data }) => {
+            let names = data.get("launch_renderers")?.as_array()?;
+            Some(
+                names
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .filter(|n| Renderer::parse(n).is_some())
+                    .map(str::to_string)
+                    .collect(),
+            )
+        }
+        _ => None,
+    }
 }
 
 /// Map one runner reply into an HTTP response. `List` wraps `data` as
@@ -601,11 +627,13 @@ pub async fn list(
                 }
                 None => data,
             };
+            let launch_renderers = runner_launch_renderers(&state).await;
             no_store(
                 axum::Json(TermsList {
                     terms,
                     max_terms: facts.map(|(_, c)| c),
                     live_count: facts.map(|(l, _)| l),
+                    launch_renderers,
                 })
                 .into_response(),
             )
@@ -625,6 +653,9 @@ struct LaunchBody {
     cwd: Option<String>,
     cols: Option<u16>,
     rows: Option<u16>,
+    /// FSR2: `"classic"` (the default) or `"fullscreen"`, Claude only.
+    /// Parsed against the closed set below; never echoed back.
+    renderer: Option<String>,
 }
 
 fn parse_harness(name: &str) -> Option<Harness> {
@@ -708,6 +739,24 @@ async fn launch_admitted(
             return bad(bad_request("handoff_from requires an absolute cwd"));
         }
     }
+    // FSR2: the renderer is a closed enum (`classic` | `fullscreen`), Claude
+    // only, never with a handoff (which always stays classic). `classic` is
+    // forwarded as ABSENT so an older runner keeps working.
+    let renderer_fwd = match parsed.renderer.as_deref() {
+        None => None,
+        Some(name) => {
+            let Some(renderer) = Renderer::parse(name) else {
+                return bad(bad_request("unknown renderer"));
+            };
+            if harness != Harness::Claude {
+                return bad(bad_request("renderer requires harness claude"));
+            }
+            if parsed.handoff_from.is_some() {
+                return bad(bad_request("renderer excludes handoff_from"));
+            }
+            Some(renderer).filter(|r| *r == Renderer::Fullscreen)
+        }
+    };
     // HUBGUARD: `max_terms = 0` refuses every launch before the lock or the
     // runner is touched.
     let cap = state.config.read().await.terminal.max_terms();
@@ -724,6 +773,7 @@ async fn launch_admitted(
         argv: None,
         resume_sid: parsed.resume_sid.clone(),
         handoff_from: parsed.handoff_from.clone(),
+        renderer: renderer_fwd,
         cwd: parsed.cwd.clone().unwrap_or_else(|| "/".to_string()),
         cols: parsed.cols,
         rows: parsed.rows,
@@ -795,6 +845,15 @@ async fn launch_admitted(
             )
         }
         Ok(RunnerReply::Err { code, message }) => {
+            // An older runner rejects the unknown `renderer` field at parse
+            // time (`deny_unknown_fields`): name it as a typed refusal
+            // instead of a generic 400.
+            if renderer_fwd.is_some()
+                && code == "bad-request"
+                && message.contains("unknown field `renderer`")
+            {
+                return (renderer_unsupported(), Outcome::BadRequest);
+            }
             let outcome = if code == "bad-request" || code == "invalid-harness" {
                 Outcome::BadRequest
             } else {

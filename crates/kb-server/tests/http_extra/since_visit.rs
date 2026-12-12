@@ -119,6 +119,7 @@ async fn boot(
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)

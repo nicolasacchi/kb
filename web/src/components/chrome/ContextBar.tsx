@@ -7,6 +7,7 @@ import { artifactDownloadUrl, triggerDownload } from "../../lib/download";
 import { useConfirm } from "../ConfirmProvider";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
+import { showIconHint } from "../../lib/iconHint";
 import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import { useIsMobile } from "../../hooks/useIsMobile";
@@ -362,6 +363,7 @@ export default function ContextBar({
           className="kb-ctxbar__back"
           label="back to recent"
           titleText="back to recent (Esc)"
+          onHint={showIconHint}
           icon={<Icon.ArrowLeft aria-hidden="true" />}
           onClick={() => {
             const last = getLastGalleryUrl();
@@ -375,6 +377,7 @@ export default function ContextBar({
           className="kb-ctxbar__act kb-ctxbar__act--icon"
           label="full screen"
           titleText="read full screen (o)"
+          onHint={showIconHint}
           icon={<Icon.Expand aria-hidden="true" />}
           attrs={act("fullscreen")}
           onClick={() => onFullscreen?.()}
@@ -410,6 +413,7 @@ export default function ContextBar({
           label="more actions"
           icon={<Icon.More aria-hidden="true" />}
           attrs={act("more")}
+          onHint={showIconHint}
           aria-haspopup="dialog"
           aria-expanded={moreOpen}
           onClick={() => setMoreOpen(true)}

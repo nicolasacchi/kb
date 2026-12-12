@@ -8,12 +8,24 @@
 // pure here; `registerWheelPanel` is the one DOM seam.
 
 import { accumulateLines } from "./phone/scrollerCore";
+import { sgrWheel, wantsWheelReports, type AltState } from "./altState";
 
 export interface WheelTerm {
   readonly rows: number;
+  readonly cols?: number | undefined;
   readonly element?: HTMLElement | undefined;
   scrollLines(n: number): void;
+  /**
+   * ALTSCREEN1: what the program in the pane asked for. Absent = the terminal is
+   * always treated as being on its normal screen (today's behaviour, byte for byte).
+   */
+  altState?: () => AltState;
+  /** ALTSCREEN1: one input frame to the program (false when it was not sent). */
+  sendInput?: (data: string) => boolean;
 }
+
+/** Most wheel reports one wheel event may send (an inertial burst must not flood the program). */
+export const MAX_ALT_WHEEL_REPORTS = 8;
 
 const DOM_DELTA_LINE = 1;
 const DOM_DELTA_PAGE = 2;
@@ -139,6 +151,25 @@ export function onDocumentWheel(e: WheelEvent): void {
   // xterm's own handler owns events over its element.
   if (term.element?.contains(target)) return;
   if (isOptOut(target, panel.scope)) return;
+  const alt = term.altState?.();
+  if (alt?.alt) {
+    // A full-screen program owns its own scrolling: the normal-screen buffer
+    // behind it is not what the operator is looking at, so a `scrollLines` would
+    // be dead. With mouse tracking on the wheel goes to the program (as xterm
+    // does over the grid); without it this is a no-op that does NOT trap the
+    // event (the page is pinned anyway).
+    if (!(wantsWheelReports(alt) && alt.sgr && term.sendInput)) return;
+    const ra = routeWheel(e.deltaY, e.deltaMode, term.rows, cellPxOf(term), panel.remainder);
+    panel.remainder = ra.remainder;
+    const n = Math.min(Math.abs(ra.lines), MAX_ALT_WHEEL_REPORTS);
+    const cols = term.cols ?? 80;
+    // The chrome has no cell: report the middle of the grid.
+    const col = Math.ceil(cols / 2);
+    const row = Math.ceil(term.rows / 2);
+    for (let i = 0; i < n; i += 1) term.sendInput(sgrWheel(ra.lines < 0, col, row, cols, term.rows));
+    e.preventDefault();
+    return;
+  }
   const r = routeWheel(e.deltaY, e.deltaMode, term.rows, cellPxOf(term), panel.remainder);
   panel.remainder = r.remainder;
   if (r.lines !== 0) term.scrollLines(r.lines);

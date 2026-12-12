@@ -73,6 +73,36 @@ impl Harness {
     }
 }
 
+/// How a Claude terminal renders (closed set; `classic` is the default and
+/// is never put on the wire). Anything else is rejected at parse time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Renderer {
+    /// The main-screen renderer (native scroll-back; the default).
+    Classic,
+    /// Claude's own full-screen renderer on the alternate screen.
+    Fullscreen,
+}
+
+impl Renderer {
+    /// Every renderer in wire order (also the capability list the runner
+    /// reports on `ping`).
+    pub const ALL: [Renderer; 2] = [Renderer::Classic, Renderer::Fullscreen];
+
+    /// The lowercase wire name of this renderer.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Renderer::Classic => "classic",
+            Renderer::Fullscreen => "fullscreen",
+        }
+    }
+
+    /// The renderer named by `s` (its lowercase wire name), or `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|r| r.as_str() == s)
+    }
+}
+
 /// Whether `s` is a valid terminal session id.
 ///
 /// Ids are 8..=12 characters drawn from `[a-z0-9]` only.
@@ -660,6 +690,10 @@ pub enum Request {
         /// instead of the harness binary. Mutually exclusive with `resume_sid`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handoff_from: Option<String>,
+        /// Claude renderer. Absent means `classic`; callers send it only
+        /// for `fullscreen`. Claude only, and never with `handoff_from`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        renderer: Option<Renderer>,
     },
     /// Kill a session.
     Kill {
@@ -875,6 +909,32 @@ pub enum Request {
         /// Session id.
         id: String,
     },
+    /// Read the in-progress transcript of a harness session on the host
+    /// (TAILCORE): the Conversation tail's source. Claude only. The runner
+    /// resolves `<claude root>/projects/<slug(cwd)>/<session_id>.jsonl`
+    /// (bounded glob fallback) with the kernel's containment, and answers
+    /// [`FsTailData`]. `from = None` is a backward window of `max_bytes`
+    /// (at most 16 MiB); `from = Some(offset)` is a delta (at most 512 KiB)
+    /// that only counts while `inode` still matches the file. READ-ONLY. An
+    /// older runner answers `bad-request` (unknown variant `fs_tail`).
+    FsTail {
+        /// Harness; only `claude` is served, any other is `bad-request`.
+        harness: Harness,
+        /// The harness session id (a plain token; never a path).
+        session_id: String,
+        /// The session's working directory (derives the project folder
+        /// name; empty means "look in every project folder").
+        cwd: String,
+        /// Resume offset of an earlier read, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<u64>,
+        /// The inode the earlier read saw (a changed inode = a replaced file).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inode: Option<u64>,
+        /// Byte budget of a backward window (clamped to 16 MiB).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u64>,
+    },
     /// Tell the tap that `viewer` just typed (T18). The phone's composer,
     /// key bar and choice bar travel over REST, not the WebSocket, so the
     /// relay reports the typing device here; the tap releases an OSC 52
@@ -943,6 +1003,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "fs_get",
     "fs_diff",
     "fs_recent",
+    "fs_tail",
     "typed",
     "stream",
 ];
@@ -1136,6 +1197,29 @@ pub struct FsRecentData {
     pub skipped: u32,
 }
 
+/// Success payload for `fs_tail` (TAILCORE). The lines are the transcript's
+/// own bytes, unscrubbed: the runner never inspects or logs them, and the
+/// relay scrubs them before anything leaves the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsTailData {
+    /// The file's inode at read time.
+    pub inode: u64,
+    /// The file's size at read time.
+    pub size: u64,
+    /// Source offset of the first byte of `lines`.
+    pub start_offset: u64,
+    /// Offset the next delta read resumes from.
+    pub next_offset: u64,
+    /// The request's `from`/`inode` no longer matched (the file shrank or
+    /// was replaced) so `lines` is a fresh backward window.
+    pub truncated_restart: bool,
+    /// An unterminated line over the fragment guard was dropped.
+    #[serde(default)]
+    pub fragment_dropped: bool,
+    /// Complete, newline-terminated JSONL lines (possibly empty).
+    pub lines: String,
+}
+
 /// Header payload of a successful `fs_get` reply. The envelope line
 /// carrying it is followed by exactly `len` raw bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1244,6 +1328,10 @@ pub struct SessionInfo {
     /// Whether the holder socket did not answer (stale).
     #[serde(default)]
     pub stale: bool,
+    /// The terminal's renderer (`@kb_renderer`); present only for a
+    /// `fullscreen` terminal, absent means classic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renderer: Option<Renderer>,
 }
 
 #[cfg(test)]
@@ -1289,6 +1377,59 @@ mod handoff_wire_tests {
     fn launch_still_rejects_unknown_fields() {
         let bad = r#"{"op":"launch","harness":"claude","argv":null,"resume_sid":null,"cwd":"/w","handoff":"x"}"#;
         assert!(serde_json::from_str::<Request>(bad).is_err());
+    }
+
+    /// FSR2: an old caller's launch (no `renderer`) parses to `None` and
+    /// serialises without the key; `fullscreen` round-trips as the exact
+    /// golden text; the set is closed (`classic` parses, anything else is
+    /// refused at parse time).
+    #[test]
+    fn launch_renderer_is_optional_omitted_when_none_and_closed() {
+        let old: Request = serde_json::from_str(BASE).unwrap();
+        match &old {
+            Request::Launch { renderer, .. } => assert_eq!(*renderer, None),
+            other => panic!("expected launch, got {other:?}"),
+        }
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("renderer"), "None must be omitted: {json}");
+
+        let golden = r#"{"op":"launch","harness":"claude","argv":null,"resume_sid":null,"cwd":"/w","cols":null,"rows":null,"env":null,"exit_keys":null,"renderer":"fullscreen"}"#;
+        let with: Request = serde_json::from_str(golden).unwrap();
+        match &with {
+            Request::Launch { renderer, .. } => assert_eq!(*renderer, Some(Renderer::Fullscreen)),
+            other => panic!("expected launch, got {other:?}"),
+        }
+        assert_eq!(serde_json::to_string(&with).unwrap(), golden);
+
+        let classic = BASE.replace(r#""cwd":"/w""#, r#""cwd":"/w","renderer":"classic""#);
+        let parsed: Request = serde_json::from_str(&classic).unwrap();
+        match &parsed {
+            Request::Launch { renderer, .. } => assert_eq!(*renderer, Some(Renderer::Classic)),
+            other => panic!("expected launch, got {other:?}"),
+        }
+        for bad in ["\"full\"", "\"Fullscreen\"", "\"\"", "true", "1"] {
+            let body = BASE.replace(r#""cwd":"/w""#, &format!(r#""cwd":"/w","renderer":{bad}"#));
+            assert!(
+                serde_json::from_str::<Request>(&body).is_err(),
+                "renderer {bad} must be refused"
+            );
+        }
+    }
+
+    /// FSR2: `SessionInfo.renderer` is absent for classic (old JSON still
+    /// parses; the key is never serialised as null) and present for
+    /// fullscreen.
+    #[test]
+    fn session_info_renderer_is_skipped_when_absent() {
+        let old = r#"{"id":"abc","harness":"claude","cwd":"/w","started_unix":1,"resume_sid":null,"pane_pid":2,"cols":120,"rows":40,"bracket_paste_flag":false,"pane_dead":false,"exit_code":null,"grid_owner":null,"conf_version":1,"anchor_pid":null,"stale":false}"#;
+        let info: SessionInfo = serde_json::from_str(old).unwrap();
+        assert_eq!(info.renderer, None);
+        assert!(!serde_json::to_string(&info).unwrap().contains("renderer"));
+        let mut full = info.clone();
+        full.renderer = Some(Renderer::Fullscreen);
+        let json = serde_json::to_string(&full).unwrap();
+        assert!(json.contains(r#""renderer":"fullscreen""#), "{json}");
+        assert_eq!(serde_json::from_str::<SessionInfo>(&json).unwrap(), full);
     }
 }
 

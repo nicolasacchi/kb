@@ -130,38 +130,6 @@ test("review: Room Files tab", async ({ page }, info) => {
   for (const size of SIZES) holdChrome(rows, "c-room-files", size);
 });
 
-test("review: full-page diff, Q13 sticky total", async ({ page }, info) => {
-  test.skip(reviewId === null, "no review could be created");
-  await probeSurface(page, info, {
-    surface: "c-review-diff",
-    open: goto(`/r/${REPO_NAME}/~reviews/${reviewId}/diff`, "[data-kbc-rdiff]"),
-    regions: {
-      ...TOP,
-      back: { sel: ".kbc-rdiff__back" },
-      toolbar: { sel: ".kbc-rdiff__toolbar" },
-      "files toggle": { sel: "[data-kbc-rdiff-files-toggle]" },
-      sections: { sel: "[data-kbc-rdiff-file]", all: true },
-      "section heads": { sel: ".kbc-rdiff__section-head", all: true },
-    },
-    after: async (p, size) => {
-      const sz = `${size.width}x${size.height}`;
-      const m = await p.evaluate(() => {
-        const sticky: { sel: string; top: number; h: number; pos: string }[] = [];
-        for (const e of document.querySelectorAll<HTMLElement>(".kbc-topbar, .kbc-rdiff__toolbar, .kbc-rdiff__section-head, .kbc-rdiff__back, [data-kbc-rdiff] *")) {
-          const cs = getComputedStyle(e);
-          if (cs.position === "sticky" || cs.position === "fixed") {
-            const r = e.getBoundingClientRect();
-            if (r.height > 0) sticky.push({ sel: `${e.tagName.toLowerCase()}.${[...e.classList].slice(0, 1).join(".")}`, top: Math.round(r.top), h: Math.round(r.height), pos: cs.position });
-          }
-        }
-        return sticky.slice(0, 8);
-      });
-      const total = m.reduce((a, s) => a + s.h, 0);
-      answer(13, `kb-code ${sz} review diff sticky/fixed boxes: ${m.map((s) => `${s.sel} ${s.pos} top=${s.top} h=${s.h}`).join("; ") || "none"} | sum of heights ${total}px`);
-    },
-  });
-});
-
 test("review: the reader's review-bound file (null when no review comment)", async ({ page }, info) => {
   await probeSurface(page, info, {
     surface: "c-review-file",

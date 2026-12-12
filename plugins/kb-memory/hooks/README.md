@@ -15,7 +15,7 @@ opencode, Grok Build) and a full extension-based wiring for omp
 | `kb-capture-codex.sh` | `Stop` (codex) | Capture adapter for OpenAI Codex CLI: translates the rollout JSONL named by `transcript_path` into a Claude-shaped session capture (commits, file edits from `patch_apply_end`, web searches, usage) so the digest, `kb why`, and `kb recollect` work across harnesses. Also runs as a CLI backfill: `kb-capture-codex.sh <rollout.jsonl>…`. Lossy by design (outputs capped, reasoning dropped); the raw rollout path rides an `adapter-meta` line. Same `KB_SESSIONS_DIR` gate + atomic overwrite-per-session contract as `kb-capture.sh`. Design + e2e evidence: [docs/research/kb-memory-for-foreign-harnesses-2026-07.html](../../../docs/research/kb-memory-for-foreign-harnesses-2026-07.html). |
 | `kb-capture-opencode.sh` | `session.idle` (opencode plugin) | Capture adapter for opencode: takes a session id (or an `opencode export` JSON file), translates message/part rows into Claude-shaped JSONL, writes the same capture envelope. Wired by `~/.config/opencode/plugin/kb-memory.ts` (recall via `chat.message` + `experimental.chat.system.transform`, capture on `session.idle`, `shell.env` sets `NO_PROXY` so agent-initiated `kb` calls reach loopback under opencode's VPN proxy alias). CLI backfill: `kb-capture-opencode.sh <sessionID\|export.json>…`. A user message is marked `isMeta` when it is a pushed slate delta (its text opens with the delta's untrusted-data frame) or all of its text parts are `synthetic`, so a push never counts as a human turn (AH6). |
 | `kb-capture-grok.sh` | post-run (grokclaude) | Capture adapter for Grok Build sessions run via `grokclaude`: resolves a job's `meta.json.grok_session_id` to `~/.grok/sessions/<url-encoded-cwd>/<uuid>/`, translates `chat_history.jsonl` into Claude-shaped JSONL (reasoning folded as `thinking` blocks, tool calls name-mapped, timestamps joined from `events.jsonl` `loop_started`), and writes via the SAME preferred path as `kb-capture.sh` (`kb sessions capture`, bash-hand-rolled-HTML fallback). Skips fake runs (`GROKCLAUDE_FAKE`, or a `grok_session_id` absent/`fake-*`) and thin transcripts (<1 user or <1 assistant line). `--with-report` additionally renders `report.md` + `findings/*.json` as a linked `kb-category: reference` artifact (`grok-report-<job-ulid>.html`, cross-linked via `kb-session`). Modes: `<job-dir>` (the grokclaude post-run trigger's own call shape), `--session-dir <dir>` (direct), `--backfill [--root <blackboard-root>]`; `--dry-run` prints without writing. **MI-W0.3**: on a successful capture (either write path) also queues a distill-pending ledger line — see "Grok distill-pending relay" below. Fixture + golden mapping test: `crates/kb-cli/tests/adapter_grok.rs`. |
-| `kb-capture-throttle.sh` | `PostToolUse`, `PreCompact` | LF-3a/D2 — a min-interval gate (`KB_CAPTURE_MIN_INTERVAL_SECS`, default 240s) in front of `kb-capture.sh`, so a long session gets a fresh capture every few minutes instead of only at Stop (makes the staleness badge + presence chip honest at minutes-granularity). **Default OFF** — opt in with `KB_CAPTURE_LIVE=1`; the hook entries are always registered, the script itself is the gate. `PreCompact` captures the pre-compaction tail, the one moment that content is otherwise lost. `--blocked` (argv 1, passed by `kb-beat.sh`) keeps the same gates but skips the interval check and is debounced per session by a marker file (`KB_CAPTURE_BLOCKED_DEBOUNCE_SECS`, default 20), so a pending question reaches kb. The omp extension (`kb-omp.ts`) mirrors this under the same flag: a throttled capture on `tool_call` (`KB_CAPTURE_MIN_INTERVAL_SECS`, per session, main agent only) and one interval-bypassing, debounced capture on `tool_approval_requested`. Still **default OFF**. Test: `tests/test-capture-throttle.sh`, `tests/test-omp-beats.sh`. |
+| `kb-capture-throttle.sh` | `PostToolUse`, `PreCompact` | LF-3a/D2 — a min-interval gate (`KB_CAPTURE_MIN_INTERVAL_SECS`, default 240s) in front of `kb-capture.sh`, so a long session gets a fresh capture every few minutes instead of only at Stop (makes the staleness badge + presence chip honest at minutes-granularity). **Default OFF** — opt in with `KB_CAPTURE_LIVE=1`; the hook entries are always registered, the script itself is the gate. `PreCompact` captures the pre-compaction tail, the one moment that content is otherwise lost. `--blocked` (argv 1, passed by `kb-beat.sh`) keeps the same gates but skips the interval check and is debounced per session by a marker file (`KB_CAPTURE_BLOCKED_DEBOUNCE_SECS`, default 20), so a pending question reaches kb. The omp extension (`kb-omp.ts`) mirrors this under the same flag: a throttled capture on `tool_call` (`KB_CAPTURE_MIN_INTERVAL_SECS`, per session, main agent only) and one interval-bypassing, debounced capture on `tool_approval_requested`. Still **default OFF**. CAPFIX: the non-blocked capture is spawned **detached** (`kb-capture.sh --worker --nowait`, own session, stdio to /dev/null; the hook returns at once) under its own `KB_CAPTURE_DETACHED_BUDGET_SECS` (default 120), single-flight per transcript. Stop and the worker share ONE per-transcript lock around `kb sessions capture` (flock, mkdir fallback reclaimed at 2x the budget); Stop waits `KB_CAPTURE_LOCK_WAIT_SECS` (default 8) and otherwise hands the same payload to a detached worker, so the corpus file never goes backwards. Outcomes are typed and content-free: a transcript over the 48 MiB cap is **refused** without calling kb or spooling, a timeout or error is **failed**; the hook writes a host-local marker (`capture-state-<session key>`, read by `kb doctor --hooks`) and sends one `status.capture` beat on a change into refused/failed and on the first ok after one (never on a routine ok), which the Conversation view footer shows. The cap is not raised, `--allow-oversized` is never passed, the 240 s default is unchanged. `KB_CAPTURE_SYNC=1` runs the detached children inline and `KB_CAPTURE_NO_FLOCK=1` forces the mkdir lock (tests/diagnostics only). The omp adapter is not mirrored: it is segmented with its own flock and no over-cap refusal. Test: `tests/test-capture-throttle.sh`, `tests/test-capture-detached.sh`, `tests/test-capture-refusal.sh`, `tests/test-omp-beats.sh`. |
 | `kb-distill-nudge.sh` | `Stop` | When the session ran `git commit` but `kb remember` never SUCCEEDED, shows a one-line suggestion to run `/kb-distill <session-id>` (the episodic→semantic distiller, a skill in this plugin). Two transcript greps — the parent transcript AND any Task-tool subagent sidecars under `<session-id>/subagents/*.jsonl` (**MI-W0.3**) — no daemon round-trip; once per session (marker in `~/.cache/kb/`); same `KB_SESSIONS_DIR` gate as capture. **MI-W0.3**: suppression is success-aware — it greps for `kb remember`'s own `remembered <12-hex-id>` stdout line, not just the command being run, so a FAILED remember (daemon down, 400, …) no longer silently suppresses the nudge. A `--json` remember success prints no such line, so a spurious nudge is possible — an accepted bias (losing a fact silently was worse). Test: `tests/test-distill-nudge.sh`. |
 | `kb-distill-nudge-codex.sh` | `Stop` (codex) | **MI-W0.3** — the codex-side twin of `kb-distill-nudge.sh`: same git-commit-without-a-successful-remember check, but greps the CODEX rollout named by `.transcript_path` instead of a Claude transcript (tool-call lines matched on `"name":"(exec_command\|shell\|local_shell)"`, then the literal substring `git commit`; the `remembered <12-hex-id>` success marker is plain text either way, so it's the same regex). Session id read from the rollout's own `session_meta.payload.id`. Once per session (its own `distill-nudged-codex-*` marker namespace under `~/.cache/kb/`). Registered in `~/.codex/hooks.json`'s `Stop` chain after the capture entry (see "Codex CLI registration" below). Test: `tests/test-distill-nudge-codex.sh`. |
 | `kb-capture-omp.sh` | `session_stop` / `session.compacting` / `session_shutdown` (omp, via `kb-omp.ts`) | Capture adapter for Oh My Pi (omp): translates an omp v3 session JSONL (`~/.omp/agent/sessions/<encoded-cwd>/<ts>_<sid>.jsonl`) into the same Claude-shaped JSONL. omp sessions are an append-only TREE (`id`/`parentId`), so a single backward pass from the last entry captures the LEAF CHAIN only — abandoned branch experiments never pollute the activity — and everything at-or-before a trailing `reset_boundary` (`/clear`) is cut. Tool names are canonicalized (`bash`→`Bash`, …), Write/Edit `.arguments.path` → `file_path`, per-assistant `usage{input,output,cacheRead,cacheWrite}` → summed `input_tokens`/`output_tokens`; own injected `custom_message` entries are dropped so kb's context never echoes back into the corpus. Lenient pre-clean drops torn trailing lines (crash or active append) instead of aborting. Same preferred path + fallback + overwrite contract as the other adapters. **Lifecycle (v0.45 OC)**: one active conversion per session file across processes, a hard deadline, and every child reaped on cancel - see "The omp capture owns its lifecycle" below. **Segmented capture (v0.46 SEG-PR2, opt-in)**: a session whose leaf chain outgrows 16 MiB is landed as an ordered chain of ordinary sessions instead of one O(session) conversion - see "Segmented omp capture" below. CLI backfill: `kb-capture-omp.sh <session.jsonl>…`. Tests: `tests/test-capture-omp.sh`, `tests/test-capture-omp-lifecycle.sh`, `tests/test-capture-omp-segments.sh`, `tests/test-capture-omp-segments-scale.sh`, `tests/test-omp-capture-lifecycle.sh` (the `kb-omp.ts` spawn path, bun). **Cache + cost (STATSX3)**: an assistant line also carries an additive `message.harness_usage` object (`omp-usage/1`: raw input/output, cache read/write, harness-reported cost, duration, time to first token, completion time, stop reason, context snapshot) beside the unchanged `usage`, once per `responseId` (first leaf-chain entry wins); transcripts lacking those fields are byte-identical, and older captures simply lack the key. |
@@ -515,6 +515,84 @@ registering anywhere `kb-memory` is already installed. Design:
   holders and logs; against
   the real planner and `drop-part`; with an older kb it uses
   `tests/fixtures/fake-segment-plan.py`), `tests/test-capture-omp-segments-scale.sh`.
+- **Claude segmented capture (CAPSEG)** - a Claude Code transcript past one
+  segment (16 MiB, `KB_CAPTURE_SEGMENT_BYTES`) - the operator's own sessions
+  pass 55 MB - is captured by `kb-capture.sh` (Stop and its detached worker)
+  as the same ORDERED CHAIN omp uses (V0045 `segment_of`/`segment_idx`),
+  planned by `kb sessions segment-plan --harness claude` and landed by the
+  sourced `kb-capture-claude-seg.sh`, ON BY DEFAULT; `KB_CAPTURE_CLAUDE_SEGMENTS=0`
+  is the kill switch (exactly the CAPFIX behaviour: one capture call, an
+  over-cap transcript refused). A transcript below the threshold takes the
+  unchanged single path (one `kb sessions capture`, no planner call).
+  - **Parts are the original bytes.** The planner cuts BYTE-CONTIGUOUS slices
+    (never mid-record, never a record dropped or rewritten) and only before a
+    human prompt on the live `parentUuid` chain: not a `tool_result` carrier,
+    not `isMeta`, not a sidechain or compaction-summary record, not a synthetic
+    `<...>` wrapper, and not while a `tool_use` issued since the previous
+    prompt is still waiting for its result. Non-chain lines (snapshots,
+    `last-prompt`, queue operations, summaries) ride with the part holding
+    their file position, a rewound branch stays in the slice it sits in, and a
+    `compact_boundary` is preferred as a cut when it fits. There is no hard
+    cut: a stretch with no legal cut stays one large part.
+  - **The chain.** Part 1 keeps the bare session id (the artifact never moves)
+    and is the first slice with NO header, so a below-threshold capture and a
+    chain's part 1 are the same shape. Part k >= 2 is `<id>-pNN`: the verbatim
+    slice behind ONE leading `adapter-meta` header (`sessionId: <id>-pNN`,
+    `harness: claude`, `segmentOf`, `segmentIdx`, `rawSessionId`).
+    `kb sessions recover --chain <id>` drops exactly those headers, so it
+    reproduces the original JSONL byte for byte, which is what `claude -r` reads.
+  - **Only the open tail is rewritten.** A closed part is landed once and keyed
+    (first uuid, last uuid, line count); a capture that finds every closed part
+    landed makes ZERO calls for them, so a turn costs the tail (<= 2 segments),
+    not the session. The tail lands first (the session is searchable at once),
+    then up to `KB_CAPTURE_SEG_FREEZE_PER_PASS` (4) closed parts, oldest first;
+    anything left goes to a detached worker (never the spool: a big transcript is
+    never copied). The planner's checkpoint is validated on every run (size, index
+    checksum, the 4 KiB window before the indexed end, the first-line hash); a
+    transcript Claude rewrites in place is re-indexed, never trusted.
+  - **Subagent sidecars** go to the part whose time range holds their first
+    timestamp (the sidecar files are staged into that part's own scratch
+    directory; workflow journals and TaskOutput snapshots are not staged for a
+    chain).
+  - **Migration and growth order.** Parts always land in ASCENDING order and a
+    pass stops at the first part it cannot land (the per-pass freeze budget or
+    the deadline; the rest goes to a detached worker). A session already
+    captured whole that later crosses the threshold converts in place: part 1 is
+    re-landed FIRST as the first slice (the old whole file would otherwise sit
+    next to a landed tail and show every turn twice), then the closed parts,
+    then the tail. The same order covers ordinary growth that makes a new cut:
+    the old live tail (part N-1) is rewritten shorter as a frozen part BEFORE
+    the new tail lands, so an interrupted pass leaves a shorter conversation
+    (the missing newest stretch lands at the next capture), never the same turn
+    twice. The chain read only widens over the contiguous parts 1..k. Review
+    comments live in the sidecar of the artifact they were made on: part 1 keeps
+    the bare id, so the anchors on turns that stay in part 1 keep resolving
+    against its decoded transcript by the existing anchor ladder; a comment on a
+    turn that moves to a later part cannot follow it (a comment cannot span a cut
+    and there is no cross-artifact move), so it stays on the old artifact as a
+    stale anchor. That anchor behaviour is the existing artifact-id and
+    anchor-resolution machinery, not something the hook adds: it is not covered
+    by a chain-specific test here, and the conversion does not print a count of
+    the comments left behind.
+  - **Over the 48 MiB cap.** The cap is NOT raised and `--allow-oversized` is
+    never passed: every part is checked against it before it is landed, and the
+    capture is refused if one part still exceeds it (the planner cuts near the
+    segment target but has no hard cut, so a stretch with no legal cut can grow
+    past `2 x target` and up to or beyond the cap). The CAPFIX refusal
+    (`refused/over_cap`, the doctor WARN, the Conversation footer) now fires only
+    when segmentation itself is impossible (kill switch, no `kb`, a `kb` without
+    `segment-plan --harness claude`, a planner error, or a stretch with no legal
+    cut that still exceeds the cap), and says so.
+  - **Reads.** `GET /api/sessions/{id}/view`, the conversation projection and
+    its Find, and the card's stats lane read any member id of a chain as ONE
+    conversation (continuous ordinals, `turns_total` of the whole chain, the same
+    `t-<uuid12>` turn ids as the unsegmented transcript); omp chains get the same
+    read. The `claude -r` acceptance of a recovered file is not exercised here:
+    byte equality with the source is the proxy.
+  Tests: `tests/test-capture-claude-segments.sh` (real kb, synthetic transcripts
+  from `tests/fixtures/claude-chain-tool.py`), the planner's own unit tests
+  (`sessions_segment_plan_claude_tests.rs`) and the `/view` chain read in
+  `crates/kb-server/tests/end_to_end.rs`.
 - **One per-session key (v0.45 N4)** - every per-session file name (capture
   file, spool item, throttle lookup, markers) derives from `hook_sid_key`, and
   `kb sessions capture` (`sanitize_sid`) uses the identical algorithm: a plain

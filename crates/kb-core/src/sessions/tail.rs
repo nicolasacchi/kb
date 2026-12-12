@@ -257,6 +257,135 @@ pub fn read_bootstrap_window(path: &Path) -> std::io::Result<(String, u64)> {
     Ok((window, resume_offset))
 }
 
+// --- TAILCORE: the backward window + the restart-aware window read --------
+
+/// The largest backward window [`read_back_window`] reads (16 MiB): the same
+/// ceiling as [`MAX_FRAGMENT_BYTES`], so one transcript line can never be
+/// longer than the window it has to fit in.
+pub const BACK_WINDOW_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// One restart-aware window of a live transcript (TAILCORE): complete lines
+/// only, plus everything a caller needs to resume.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TailWindow {
+    /// Newline-terminated lines (after [`swap_inline_images`]); never a
+    /// partial first or last line.
+    pub lines: String,
+    /// Source-file byte offset of the first byte of `lines` (a delta read
+    /// starts at the caller's `from`).
+    pub start_offset: u64,
+    /// Offset the NEXT delta read resumes from.
+    pub next_offset: u64,
+    /// File size observed by this read.
+    pub size: u64,
+    /// The file's inode (`0` where the platform has none): a changed inode
+    /// means the file was replaced.
+    pub inode: u64,
+    /// The caller's offset/inode no longer matched (the file shrank or was
+    /// replaced), so this window is a fresh backward window and any state
+    /// built from the earlier reads is stale.
+    pub truncated_restart: bool,
+    /// An unterminated line over [`MAX_FRAGMENT_BYTES`] was dropped.
+    pub fragment_dropped: bool,
+}
+
+#[cfg(unix)]
+fn inode_of(meta: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.ino()
+}
+
+#[cfg(not(unix))]
+fn inode_of(_meta: &fs::Metadata) -> u64 {
+    0
+}
+
+/// Read the last `max_bytes` (clamped to `1..=`[`BACK_WINDOW_MAX_BYTES`]) of
+/// `path` as COMPLETE lines. When the window starts mid-file the first
+/// (possibly partial) line is dropped, unless the byte just before the
+/// window is a newline, in which case the window already starts on a line
+/// boundary; a trailing partial line (the writer is mid-append) is left out
+/// and `next_offset` points at its start so the next delta picks it up.
+pub fn read_back_window(path: &Path, max_bytes: u64) -> std::io::Result<TailWindow> {
+    let max_bytes = max_bytes.clamp(1, BACK_WINDOW_MAX_BYTES);
+    let mut f = fs::File::open(path)?;
+    let meta = f.metadata()?;
+    let size = meta.len();
+    let inode = inode_of(&meta);
+    let start = size.saturating_sub(max_bytes);
+    // One extra byte in front tells whether `start` is on a line boundary.
+    let read_from = start.saturating_sub(1);
+    f.seek(SeekFrom::Start(read_from))?;
+    let mut buf = Vec::with_capacity((size - read_from) as usize);
+    f.take(size - read_from).read_to_end(&mut buf)?;
+    let lead = (start - read_from) as usize; // 0 or 1
+    let on_boundary = start == 0 || buf.first() == Some(&b'\n');
+    let body = &buf[lead..];
+    let skip = if on_boundary {
+        0
+    } else {
+        match body.iter().position(|&b| b == b'\n') {
+            Some(p) => p + 1,
+            None => body.len(),
+        }
+    };
+    let slice = &body[skip..];
+    let end = slice.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
+    let begin = start + skip as u64;
+    let raw = String::from_utf8_lossy(&slice[..end]);
+    // A window that held no complete line at all (one line longer than the
+    // window) resumes after what was read rather than re-reading it forever.
+    let next_offset = if end == 0 && skip == body.len() {
+        size
+    } else {
+        begin + end as u64
+    };
+    Ok(TailWindow {
+        lines: swap_inline_images(&raw).into_owned(),
+        start_offset: begin,
+        next_offset,
+        size,
+        inode,
+        truncated_restart: false,
+        fragment_dropped: false,
+    })
+}
+
+/// The restart-aware read the live Conversation tail is built on. With no
+/// `resume` it is a backward window of `back_max` bytes. With
+/// `resume = Some((offset, inode))` it is a delta of at most `delta_cap`
+/// bytes from `offset` — unless the file shrank below `offset` or its inode
+/// changed, in which case it answers a fresh backward window with
+/// `truncated_restart = true` (the caller must discard its carry).
+pub fn read_window(
+    path: &Path,
+    resume: Option<(u64, u64)>,
+    back_max: u64,
+    delta_cap: u64,
+) -> std::io::Result<TailWindow> {
+    let Some((offset, inode)) = resume else {
+        return read_back_window(path, back_max);
+    };
+    let meta = fs::metadata(path)?;
+    let size = meta.len();
+    let now_inode = inode_of(&meta);
+    if size < offset || (inode != 0 && now_inode != 0 && now_inode != inode) {
+        let mut w = read_back_window(path, back_max)?;
+        w.truncated_restart = true;
+        return Ok(w);
+    }
+    let d = TailReader::new(path.to_path_buf(), offset).read_delta(delta_cap)?;
+    Ok(TailWindow {
+        lines: d.complete_lines,
+        start_offset: offset,
+        next_offset: d.next_offset,
+        size: d.size,
+        inode: now_inode,
+        truncated_restart: false,
+        fragment_dropped: d.fragment_dropped,
+    })
+}
+
 /// Safety-net threshold: a string leaf this long made only of base64
 /// alphabet characters is a payload even when no known shape names it.
 const B64_LEAF_MIN_BYTES: usize = 32 * 1024;
@@ -894,6 +1023,162 @@ mod tests {
         assert!(json.contains("\"Image\""), "{json}");
         assert!(json.contains(&sha_hex(&png)), "{json}");
         assert!(!json.contains(&data[..200]));
+    }
+
+    // ---- TAILCORE: read_back_window / read_window ----
+
+    fn lines_of(n: usize) -> String {
+        (0..n).map(|i| format!("{{\"n\":{i:04}}}\n")).collect()
+    }
+
+    #[test]
+    fn back_window_over_a_small_file_is_the_whole_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = lines_of(5);
+        let p = write_file(tmp.path(), "s.jsonl", body.as_bytes());
+        let w = read_back_window(&p, 1 << 20).unwrap();
+        assert_eq!(w.lines, body);
+        assert_eq!(
+            (w.start_offset, w.next_offset, w.size),
+            (0, body.len() as u64, body.len() as u64)
+        );
+        assert!(!w.truncated_restart && !w.fragment_dropped);
+    }
+
+    #[test]
+    fn back_window_drops_a_partial_first_line_and_a_partial_last_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = lines_of(20); // every line is 11 bytes
+        let mut bytes = body.clone().into_bytes();
+        bytes.extend_from_slice(b"{\"partial\":");
+        let p = write_file(tmp.path(), "s.jsonl", &bytes);
+        // 11*3 + 5: the window starts 5 bytes before the last 3 lines.
+        let w = read_back_window(&p, 11 * 3 + 12 + 5).unwrap();
+        assert!(w.lines.starts_with("{\"n\":"), "{:?}", w.lines);
+        assert!(w.lines.ends_with("}\n"));
+        assert!(
+            !w.lines.contains("partial"),
+            "the unterminated tail is left out"
+        );
+        // Every returned line is whole.
+        for l in w.lines.lines() {
+            assert!(l.starts_with('{') && l.ends_with('}'), "{l}");
+        }
+        assert_eq!(
+            w.next_offset,
+            body.len() as u64,
+            "resumes at the partial line"
+        );
+        assert_eq!(
+            &bytes[w.start_offset as usize..w.next_offset as usize],
+            w.lines.as_bytes()
+        );
+    }
+
+    #[test]
+    fn back_window_keeps_the_first_line_when_it_starts_on_a_boundary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = lines_of(10);
+        let p = write_file(tmp.path(), "s.jsonl", body.as_bytes());
+        let w = read_back_window(&p, 11 * 4).unwrap();
+        assert_eq!(w.lines.lines().count(), 4, "{:?}", w.lines);
+        assert_eq!(w.start_offset, 11 * 6);
+    }
+
+    #[test]
+    fn back_window_over_one_oversized_line_yields_nothing_and_does_not_loop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut bytes = vec![b'x'; 100];
+        bytes.push(b'\n');
+        let p = write_file(tmp.path(), "s.jsonl", &bytes);
+        let w = read_back_window(&p, 20).unwrap();
+        assert_eq!(w.lines, "");
+        assert_eq!(w.next_offset, w.size, "resumes past the unreadable line");
+    }
+
+    #[test]
+    fn back_window_clamps_the_cap_and_handles_an_empty_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = write_file(tmp.path(), "e.jsonl", b"");
+        let w = read_back_window(&p, u64::MAX).unwrap();
+        assert_eq!((w.lines.as_str(), w.next_offset, w.size), ("", 0, 0));
+        assert!(read_back_window(&tmp.path().join("missing.jsonl"), 10).is_err());
+    }
+
+    #[test]
+    fn read_window_deltas_resume_and_a_shrunk_file_restarts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = write_file(tmp.path(), "s.jsonl", lines_of(3).as_bytes());
+        let first = read_window(&p, None, 1 << 20, LIVE_DELTA_MAX_BYTES).unwrap();
+        assert_eq!(first.lines, lines_of(3));
+        // Append two lines; the delta returns exactly those.
+        let mut f = fs::OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(b"{\"n\":9998}\n{\"n\":9999}\n").unwrap();
+        let d = read_window(
+            &p,
+            Some((first.next_offset, first.inode)),
+            1 << 20,
+            LIVE_DELTA_MAX_BYTES,
+        )
+        .unwrap();
+        assert_eq!(d.lines, "{\"n\":9998}\n{\"n\":9999}\n");
+        assert_eq!(d.start_offset, first.next_offset);
+        assert!(!d.truncated_restart);
+        // Idle: nothing new, same offset.
+        let idle = read_window(
+            &p,
+            Some((d.next_offset, d.inode)),
+            1 << 20,
+            LIVE_DELTA_MAX_BYTES,
+        )
+        .unwrap();
+        assert_eq!((idle.lines.as_str(), idle.next_offset), ("", d.next_offset));
+        // The file is rewritten shorter: a restart window.
+        fs::write(&p, lines_of(1)).unwrap();
+        let r = read_window(
+            &p,
+            Some((d.next_offset, d.inode)),
+            1 << 20,
+            LIVE_DELTA_MAX_BYTES,
+        )
+        .unwrap();
+        assert!(r.truncated_restart);
+        assert_eq!(r.lines, lines_of(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_window_treats_a_replaced_file_as_a_restart_even_when_it_grew() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = write_file(tmp.path(), "s.jsonl", lines_of(2).as_bytes());
+        let first = read_window(&p, None, 1 << 20, LIVE_DELTA_MAX_BYTES).unwrap();
+        // Rotate: a different file takes the name and is LONGER than the
+        // old offset, so only the inode can tell.
+        let other = write_file(tmp.path(), "new.jsonl", lines_of(9).as_bytes());
+        fs::rename(&other, &p).unwrap();
+        let r = read_window(
+            &p,
+            Some((first.next_offset, first.inode)),
+            1 << 20,
+            LIVE_DELTA_MAX_BYTES,
+        )
+        .unwrap();
+        assert!(r.truncated_restart, "a changed inode is a rotation");
+        assert_eq!(r.lines, lines_of(9));
+    }
+
+    #[test]
+    fn back_window_swaps_inline_images_like_the_bootstrap_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let line = image_line(&fake_png(40_000));
+        let p = write_file(tmp.path(), "s.jsonl", format!("{line}\n").as_bytes());
+        let w = read_back_window(&p, 1 << 20).unwrap();
+        assert!(w.lines.len() < 4_000, "the payload is swapped for a ref");
+        assert_eq!(
+            w.next_offset,
+            line.len() as u64 + 1,
+            "offsets stay source offsets"
+        );
     }
 
     // ---- resolve_live_transcript ----

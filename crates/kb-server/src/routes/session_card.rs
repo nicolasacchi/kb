@@ -1287,7 +1287,13 @@ async fn stats_lane(state: &Arc<KbHandles>, session: &SessionOut, session_id: &s
         ),
         Err(_) => (0, 0),
     };
-    let key: StatsKey = (kb, artifact_id, mtime_unix, len, nanos);
+    // CAPSEG: a segmented session's stats cover the whole chain, not one slice.
+    let chain = super::sessions_chain_view::members(state, session_id).await;
+    let key: StatsKey = match &chain {
+        Some(c) => (c.kb.clone(), c.key.clone(), c.mtime_unix, 0, 0),
+        None => (kb, artifact_id, mtime_unix, len, nanos),
+    };
+    let chain_paths = chain.map(|c| c.paths);
     let hit = stats_memo()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1298,9 +1304,18 @@ async fn stats_lane(state: &Arc<KbHandles>, session: &SessionOut, session_id: &s
         None => {
             STATS_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let built = tokio::task::spawn_blocking(move || {
-                let html = std::fs::read_to_string(&abs).map_err(|e| e.to_string())?;
-                let jsonl = kb_core::sessions::recover_jsonl_from_capture(&html)
-                    .ok_or_else(|| "no transcript in capture".to_string())?;
+                let jsonl = match chain_paths {
+                    Some(paths) => {
+                        super::sessions_chain_view::read_joined(&paths)
+                            .map_err(|e| e.to_string())?
+                            .0
+                    }
+                    None => {
+                        let html = std::fs::read_to_string(&abs).map_err(|e| e.to_string())?;
+                        kb_core::sessions::recover_jsonl_from_capture(&html)
+                            .ok_or_else(|| "no transcript in capture".to_string())?
+                    }
+                };
                 Ok::<_, String>(kb_core::sessions::stats::session_stats_for_jsonl(&jsonl))
             })
             .await;

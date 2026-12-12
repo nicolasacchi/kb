@@ -298,5 +298,9 @@ export default async function globalSetup() {
   process.env.KB_E2E_MEM_CORPUS = memDir;
   process.env.KB_E2E_LIVE_TRANSCRIPTS = liveTranscriptsDir;
   process.env.KB_E2E_NOCODE_CORPUS = nocodeDir;
+  // The wall-clock instant the fixtures were written at. Specs whose render is
+  // a function of "today" (the Library's day grids) pin the page clock here so
+  // a run that straddles UTC midnight sees the day its data was made on.
+  process.env.KB_E2E_SETUP_MS = String(Date.now());
   globalThis.__KB_DAEMON__ = { process: proc, port: PORT, tmpDir };
 }

@@ -575,6 +575,8 @@ struct FakeTap {
     sock: PathBuf,
     opens: Arc<Mutex<Vec<serde_json::Value>>>,
     controls: Arc<Mutex<Vec<serde_json::Value>>>,
+    /// Per-connection event log (`c<N> +<ms> <what>`), for failure messages.
+    events: Arc<Mutex<Vec<String>>>,
     stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -587,6 +589,9 @@ impl FakeTap {
         listener.set_nonblocking(true).expect("nonblocking");
         let opens = Arc::new(Mutex::new(Vec::new()));
         let controls = Arc::new(Mutex::new(Vec::new()));
+        let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let events2 = events.clone();
+        let born = Instant::now();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let opens2 = opens.clone();
         let controls2 = controls.clone();
@@ -609,6 +614,12 @@ impl FakeTap {
                 let budget = script.drops.get(conn_index).copied().unwrap_or(u64::MAX);
                 let opens3 = opens2.clone();
                 let controls3 = controls2.clone();
+                let ev = TapEvents {
+                    log: events2.clone(),
+                    conn: conn_index,
+                    born,
+                };
+                ev.note("accepted");
                 let mut s = script.clone();
                 if conn_index >= 1 {
                     if let Some(((c, r), m)) = s.rejoin {
@@ -618,7 +629,7 @@ impl FakeTap {
                     }
                 }
                 std::thread::spawn(move || {
-                    handle_tap_conn(conn, &s, budget, &opens3, &controls3);
+                    handle_tap_conn(conn, &s, budget, &opens3, &controls3, &ev);
                 });
                 conn_index += 1;
             }
@@ -627,11 +638,15 @@ impl FakeTap {
             sock,
             opens,
             controls,
+            events,
             stop: Some(stop),
             thread: Some(thread),
         }
     }
 
+    fn recorded_events(&self) -> Vec<String> {
+        self.events.lock().unwrap().clone()
+    }
     fn recorded_opens(&self) -> Vec<serde_json::Value> {
         self.opens.lock().unwrap().clone()
     }
@@ -665,12 +680,58 @@ impl Drop for FakeTap {
     }
 }
 
+/// One fake-tap connection's handle on the shared event log.
+struct TapEvents {
+    log: Arc<Mutex<Vec<String>>>,
+    conn: usize,
+    born: Instant,
+}
+impl TapEvents {
+    fn note(&self, what: &str) {
+        let ms = self.born.elapsed().as_millis();
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("c{} +{ms}ms {what}", self.conn));
+    }
+}
+
+/// The lines of the attach's pty output that contain `needle` (the attach's
+/// own `kb-term: tap: <why>; reconnecting` diagnostics name the failed join).
+fn lines_containing(out: &[u8], needle: &str) -> Vec<String> {
+    String::from_utf8_lossy(out)
+        .split(['\n', '\r'])
+        .filter(|l| l.contains(needle))
+        .map(|l| l.trim().to_string())
+        .collect()
+}
+
+#[test]
+fn lines_containing_extracts_the_attach_diagnostics() {
+    let out = [
+        "x\x1b[2Jkb-term: tap: tap closed; reconnecting\r\n",
+        "plain\n",
+        "kb-term: tap: tap gap; reconnecting\n",
+    ]
+    .concat();
+    let out = out.as_bytes();
+    assert_eq!(
+        lines_containing(out, "kb-term: tap:"),
+        vec![
+            "x\x1b[2Jkb-term: tap: tap closed; reconnecting".to_string(),
+            "kb-term: tap: tap gap; reconnecting".to_string()
+        ]
+    );
+    assert!(lines_containing(b"nothing here", "kb-term: tap:").is_empty());
+}
+
 fn handle_tap_conn(
     mut stream: std::os::unix::net::UnixStream,
     script: &TapScript,
     drop_after: u64,
     opens: &Arc<Mutex<Vec<serde_json::Value>>>,
     controls: &Arc<Mutex<Vec<serde_json::Value>>>,
+    ev: &TapEvents,
 ) {
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
     // 1) The viewer-open control envelope.
@@ -680,9 +741,15 @@ fn handle_tap_conn(
     let mut resume: Option<serde_json::Value> = None;
     while viewer.is_none() {
         let n = match stream.read(&mut buf) {
-            Ok(0) => return,
+            Ok(0) => {
+                ev.note("closed by the client before viewer-open");
+                return;
+            }
             Ok(n) => n,
-            Err(_) => return,
+            Err(e) => {
+                ev.note(&format!("read error before viewer-open: {e}"));
+                return;
+            }
         };
         for env in decoder.push(&buf[..n]).unwrap_or_default() {
             if env.kind == ENV_CONTROL {
@@ -694,6 +761,7 @@ fn handle_tap_conn(
                 if v.get("t").and_then(|x| x.as_str()) == Some("viewer-open") {
                     viewer = v.get("viewer").and_then(|x| x.as_str()).map(str::to_string);
                     resume = v.get("resume").cloned();
+                    ev.note(&format!("viewer-open resume={resume:?}"));
                     opens.lock().unwrap().push(v);
                 }
             }
@@ -852,7 +920,10 @@ fn handle_tap_conn(
                 }
             }
             let n = match stream.read(&mut buf) {
-                Ok(0) => break,
+                Ok(0) => {
+                    ev.note("exit hold ended: the client closed the socket");
+                    break;
+                }
                 Ok(n) => n,
                 Err(_) => continue,
             };
@@ -866,7 +937,7 @@ fn handle_tap_conn(
             }
         }
     }
-    let _ = write(
+    let exit_ok = write(
         &[text_env(
             &viewer,
             &ServerFrame::Exit {
@@ -877,6 +948,7 @@ fn handle_tap_conn(
         )],
         &mut stream,
     );
+    ev.note(&format!("exit written ok={exit_ok}"));
     // Drain any trailing typed sent alongside the exit, then close.
     stream
         .set_read_timeout(Some(Duration::from_millis(250)))
@@ -1075,12 +1147,15 @@ fn rig_dump(rig: &Rig, proc: &PtyProc) -> String {
     }
     format!(
         "take_attempts: {:?}\ntakes: {:?}\nkeys: {:?}\nops: {:?}\ntap opens: {}\n\
+         fake tap events: {:?}\nattach diagnostics: {:?}\n\
          pty bytes so far: {} (reconnecting: {}, session ended: {})\npty tail: {:?}",
         rig.runner.recorded_take_attempts(),
         rig.runner.recorded_takes(),
         rig.runner.recorded_keys(),
         rig.runner.recorded_ops(),
         rig.tap.recorded_opens().len(),
+        rig.tap.recorded_events(),
+        lines_containing(&seen, "kb-term:"),
         seen.len(),
         text.contains("reconnecting"),
         text.contains("[session ended"),
@@ -1780,10 +1855,13 @@ fn attach_grid_owned_prints_banner_and_watches_until_key() {
         takes.len(),
         2,
         "forced take + restart take\ntake_attempts: {:?}\ntakes: {takes:?}\nops: {:?}\n\
-         tap opens: {}\nreconnecting on the pty: {}",
+         tap opens: {:?}\nfake tap events: {:#?}\nattach tap diagnostics: {:#?}\n\
+         reconnecting on the pty: {}",
         rig.runner.recorded_take_attempts(),
         rig.runner.recorded_ops(),
-        rig.tap.recorded_opens().len(),
+        rig.tap.recorded_opens(),
+        rig.tap.recorded_events(),
+        lines_containing(&out, "kb-term:"),
         String::from_utf8_lossy(&out).contains("reconnecting"),
     );
     assert!(takes[0].3, "the first take was forced (any key)");

@@ -283,6 +283,24 @@ fn capture_throttle_agrees_with_the_rust_capture_file_name() {
     run_with_real_kb("test-capture-throttle.sh");
 }
 
+/// CAPFIX - a transcript over the 48 MiB cap (or a failed/timed-out capture) is
+/// recorded as a typed, content-free outcome: a host-local marker for
+/// `kb doctor --hooks` plus one `status.capture` beat on a change, one clearing
+/// beat on the first ok, none on a routine ok. Fake `kb` and fake beat only.
+#[test]
+fn a_refused_or_failed_capture_is_recorded_and_beaten_content_free() {
+    run("test-capture-refusal.sh");
+}
+
+/// CAPFIX - the mid-turn capture runs detached and single-flight; Stop and the
+/// detached worker share one per-transcript lock (flock and the mkdir fallback),
+/// Stop hands over when the lock stays busy, and the corpus file never goes
+/// backwards. Real processes, fake `kb`.
+#[test]
+fn the_mid_turn_capture_is_detached_single_flight_and_ordered_with_stop() {
+    run("test-capture-detached.sh");
+}
+
 /// FUDOCTOR - a spooled capture too large to land inside the Stop hook's own
 /// replay slice drains in a detached, locked, bounded background replay; the
 /// hook itself returns at its slice. Fake `kb` only (the replay is simulated).
@@ -502,4 +520,16 @@ fn omp_segmented_capture_per_turn_cost_does_not_scale_with_the_session() {
 #[test]
 fn sandbox_helper_keeps_a_real_home_spool_untouched() {
     run_with_real_kb("test-lib-sandbox.sh");
+}
+
+/// CAPSEG - a long Claude Code transcript is captured as a chain through the
+/// REAL kb: below the threshold nothing changes, a long one lands as the bare id
+/// plus `<id>-pNN` parts that reassemble the source byte for byte, closed parts
+/// are never re-landed, an existing whole capture converts without duplicating a
+/// turn (interrupted or not), the kill switch and an unavailable planner keep the
+/// CAPFIX behaviour, an over-cap transcript lands as parts that each fit, and no
+/// transcript text reaches a marker, a beat or stderr.
+#[test]
+fn claude_segmented_capture_chains_a_long_transcript_and_never_rewrites_closed_parts() {
+    run_with_real_kb("test-capture-claude-segments.sh");
 }
