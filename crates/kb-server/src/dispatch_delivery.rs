@@ -470,6 +470,8 @@ struct Queue {
     active: HashSet<u64>,
 }
 
+// A transient value moved straight into the held map; boxing buys nothing.
+#[allow(clippy::large_enum_variant)]
 enum Step {
     Done(SubmitOutcome),
     Hold(Entry),
