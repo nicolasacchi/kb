@@ -1072,6 +1072,17 @@ GET  /api/sessions/{session_id}/card        A3 — the ONE read model
                                             reason}` when none, with
                                             `admitted` the caller's own
                                             terminal-tier admission.
+                                            The `control` lane (DISP14) is
+                                            `{available, reason?, pending_in,
+                                            pending_out, queued_in, sent,
+                                            received, hands_off}`: dispatch
+                                            counts for this session derived
+                                            per request from the ledger (counts
+                                            and one flag only, no text, no
+                                            other session's id; surfaced,
+                                            never scored), `{available: false,
+                                            reason: "dispatch disabled"}` when
+                                            `[dispatch]` is off.
                                             kbt2 adds a `stats` lane
                                             (additive): `{available,
                                             reason?, model?, stats?}`
@@ -2967,6 +2978,26 @@ GET  /api/dispatch/{id}                     one act (`d-<seq>`): the same fields
                                             # ids and the derived state of the affected act ONLY: never body,
                                             # args, question or reason text. Filter server-side with
                                             # `?filter=session:<sid>` (matches from_session or to_session).
+
+# dispatch — the OPERATOR-ONLY mutations (kbt2 DISP14) and the policy read. Each
+# mutation is gated IN THE HANDLER by the terminal-tier gate, unchanged: an exact
+# Origin (absent fails closed), `X-Kb-Intent: terminal`, token callers refused,
+# the loopback bypass does NOT apply; `[terminal] enabled` is therefore needed
+# too. `[dispatch] enabled = false` answers an EMPTY 404 first, before the
+# ledger is opened. Each appends operator-strength rows (`from.kind` operator)
+# and fires `dispatch.updated` once per row. Nothing here delivers text to a
+# terminal. Errors are problem+json: `dispatch-unknown` 404 (absent id,
+# malformed id or a row that is not an act), `dispatch-not-pending` 409,
+# `dispatch-bad-request` 400. 200 body: `{ids:[<new row ids>], state?}`; a
+# no-op (already paused, already hands-off, nothing left to stop) is a 200
+# with `ids: []`, no row and no event.
+POST /api/dispatch/{id}/approve             approve a `pending-operator` act (any other state is a 409); appends one `approve` row, `state` is the act's new derived state. The ONLY writer of an approve row.
+POST /api/dispatch/{id}/deny                deny a `pending-operator` or `queued` act; appends one `deny` row (the act reads `refused:denied`).
+POST /api/dispatch/pause                    pause all dispatch (a `policy` row, reason `pause`); `state` is `paused`.
+POST /api/dispatch/resume                   lift the pause (reason `unpause`); `state` is `running`.
+POST /api/dispatch/hands-off                body `{session_id, on}` (`session_id` a plain token: letters, digits, `-` `_` `.`, at most 128; anything else is a 400): mark one session hands-off or lift it (a `policy` row, reason `hands-off`/`hands-on`, `to.session_id`).
+POST /api/dispatch/{root}/stop-chain        one `stop` row per undelivered (`pending-operator` or `queued`) act in the root's thread, deepest first, each firing its own event. A delivered act is NOT stopped and no live terminal is killed.
+GET  /api/dispatch/policy                   `{paused, hands_off:[session ids]}` folded from the policy rows with the delivery service's own reader; a plain read (not gated beyond `auth_bearer`), 404 when `[dispatch]` is off.
 
 # v0.2 — comments + graph
 GET  /api/kb/{kb}/review/{id}[?visibility=public|all]
