@@ -399,6 +399,7 @@ mod tests {
                 argv: Some(vec!["/usr/local/bin/omp".to_string()]),
                 resume_sid: None,
                 handoff_from: None,
+                renderer: None,
                 cwd: "/tmp".to_string(),
                 cols: None,
                 rows: None,

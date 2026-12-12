@@ -94,6 +94,8 @@ export interface PhoneConvOpts {
   watch: HTMLElement | null;
   mode: "watch" | "read";
   harness: string;
+  /** FSR2: the terminal's renderer; a `"fullscreen"` Claude never auto-opens the view. */
+  renderer?: "fullscreen";
   termId: string;
   sid: string | undefined;
   presumed: boolean;
@@ -215,6 +217,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   noteKey: () => void;
 } {
   const { term, watch, mode, harness, termId, sid, presumed } = o;
+  const renderer = o.renderer;
   const saved = useConvViewPrefs();
   const rawOn = saved.raw.has(termId);
   const termRef = useRef<PhoneConvTerm | null>(null);
@@ -243,7 +246,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     [],
   );
   const gatesRef = useRef<ConvGates>({ raw: false, ineligible: true, blocked: false, stale: false, harnessOk: false });
-  gatesRef.current = { raw: rawOn, ineligible: !data.eligible, blocked: data.blocked, stale: data.stale, harnessOk: harnessCaps(harness).convAutoOpen };
+  gatesRef.current = { raw: rawOn, ineligible: !data.eligible, blocked: data.blocked, stale: data.stale, harnessOk: harnessCaps(harness, renderer).convAutoOpen };
   // The operator is reading history (a manual drag, until a key or send, or the view closing): the cursor
   // follow must not snap the xterm to the bottom under them.
   const readingRef = useRef(false);
@@ -346,7 +349,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     onOpen: () => openConv(),
     gates: () => {
       // A gesture that would otherwise open it starts the eligibility read (harnesses with convAutoOpen).
-      if (harnessCaps(harness).convAutoOpen && !rawOn && sid) startProbe();
+      if (harnessCaps(harness, renderer).convAutoOpen && !rawOn && sid) startProbe();
       // CVPHONE2: a stale capture does not refuse a deliberate drag on the phone: the view opens and its
       // footer says "stale" (the real value still reaches the view through the live row).
       return { ...gatesRef.current, stale: false };
@@ -354,7 +357,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
     // CVPHONE2: a slow read must not eat the window: a hard cap from the intent, not 3 s.
     deferFrom: "answer",
     onRefuse: (why: ConvRefuseWhy): void => {
-      if (!sid || !harnessCaps(harness).convAutoOpen) return;
+      if (!sid || !harnessCaps(harness, renderer).convAutoOpen) return;
       if (why === "blocked") hint(termId, "blocked", harness);
       else if (why === "ineligible") {
         const st = dataRef.current.status;
@@ -369,8 +372,8 @@ export function usePhoneConvView(o: PhoneConvOpts): {
 
   const arm = useCallback((): void => {
     // Only a terminal whose harness has convAutoOpen (claude, omp) and a session has a Conversation view to read; other harnesses or session-less phones keep PHIN1's follow.
-    if (harnessCaps(harness).convAutoOpen && sid) readingRef.current = true;
-    if (harnessCaps(harness).convAutoOpen && sid && !rawOn) {
+    if (harnessCaps(harness, renderer).convAutoOpen && sid) readingRef.current = true;
+    if (harnessCaps(harness, renderer).convAutoOpen && sid && !rawOn) {
       startProbe();
       // A failed or empty read is not final: a new gesture asks again (once per cooldown, never while a
       // request is in flight). The gesture itself still falls to raw scrolling; the answer resumes it.
@@ -382,7 +385,7 @@ export function usePhoneConvView(o: PhoneConvOpts): {
       }
     }
     trigger.arm();
-  }, [harness, sid, rawOn, startProbe, trigger]);
+  }, [harness, renderer, sid, rawOn, startProbe, trigger]);
   const shouldSnap = useCallback((): boolean => !readingRef.current, []);
   const noteKey = useCallback((): void => {
     readingRef.current = false;
@@ -391,8 +394,8 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   // CVPHONE2: warm the eligibility read as soon as a terminal whose harness has convAutoOpen (claude, omp) and a session is on screen in Watch,
   // not at the first drag: one fetch per session (staleTime Infinity, SSE invalidates).
   useEffect(() => {
-    if (harnessCaps(harness).convAutoOpen && sid && !rawOn && mode === "watch") startProbe();
-  }, [harness, sid, rawOn, mode, startProbe]);
+    if (harnessCaps(harness, renderer).convAutoOpen && sid && !rawOn && mode === "watch") startProbe();
+  }, [harness, renderer, sid, rawOn, mode, startProbe]);
   // A drag that was refused while the read was still pending says why once the read answers none or failed.
   useEffect(() => {
     const at = refusedPendingAt.current;

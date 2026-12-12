@@ -240,6 +240,11 @@ const V0_0_1_TYPES: &[&str] = &[
     // The purge (`DELETE /api/slates/{slug}?purge=true`, loopback-only) —
     // the ONE deletion path a slate has.
     "slate.deleted",
+    // kbt2 DISP12 — the dispatch ledger. `dispatch.updated` fires ONCE PER
+    // APPEND (the write path calls `routes::dispatch_api::emit_updated`),
+    // never per read (#24); the payload is ids and the derived state of the
+    // affected act, never body text. Daemon-wide: no `kb`.
+    "dispatch.updated",
     // kb-term (T12) — the SPA-only terminal tier's low-rate SSE kinds,
     // same posture as `session.state` (#24): `created` on launch,
     // `ended` exactly once per id (kill or an `exit` frame through the
@@ -462,6 +467,9 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
             ]})
         }
         "slate.deleted" => json!({"type": kind, "payload": ["slug"]}),
+        "dispatch.updated" => json!({"type": kind, "payload": [
+            "seq", "id", "kind", "of?", "root", "state", "from_session?", "to_session?"
+        ]}),
         "session.state" => json!({"type": kind, "payload": SESSION_STATE_KEYS}),
         "session.status" => json!({"type": kind, "payload": SESSION_STATUS_KEYS}),
         "term.created" => json!({"type": kind, "payload": TERM_CREATED_KEYS}),
@@ -476,9 +484,11 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
 
 /// The declared payload keys of `session.state`; a `?` suffix marks a key
 /// that is present only sometimes (`blocked_tool` appears only while the
-/// session is blocked and the hook named a valid tool). The emitter is
+/// session is blocked and the hook named a valid tool; `request_kind?` is the
+/// closed `permission|question|plan` word of a pending request and the ONLY
+/// trace of the request on this event). The emitter is
 /// `routes::sessions::session_state_payload`; a test there ties the two.
-pub const SESSION_STATE_KEYS: [&str; 8] = [
+pub const SESSION_STATE_KEYS: [&str; 9] = [
     "session_id",
     "harness",
     "state",
@@ -487,6 +497,7 @@ pub const SESSION_STATE_KEYS: [&str; 8] = [
     "since_unix",
     "blocked",
     "blocked_tool?",
+    "request_kind?",
 ];
 
 /// The declared payload keys of `session.status` (emitted by

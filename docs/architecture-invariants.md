@@ -346,7 +346,10 @@ Keep-from-cwd copies a file into the files corpus (#18) only on the operator's
 explicit action. Launch is additionally bounded by `[terminal] max_terms`,
 enforced under ONE daemon-side launch lock (429 `urn:kb:errors:terminal-cap`,
 a runner error on the pre-count fails closed), with one audit line per attempt
-that never carries prompt text or the full cwd. Prompt text and catalogue text
+that never carries prompt text or the full cwd. A Claude launch's `renderer` is a
+closed enum (`classic`|`fullscreen`) validated at the route AND again at the
+runner (Claude only, never with a handoff), never a free-form env: the profile
+owns `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and `CLAUDE_CODE_NO_FLICKER`. Prompt text and catalogue text
 are never logged, evented or indexed; `term.prompts` (`{project, rev}`) and
 `term.commands` (`{rev}`) carry no text, and the server never sends a queued
 prompt to a terminal.
@@ -488,6 +491,26 @@ scrub CAN strip it on non-loopback (opt-in per kb via
   as a reload). A file with an unknown schema or corrupt JSON is refused with a
   typed 500 and left untouched. Caps: 8192 bytes per prompt, 100 items per
   project, 64 projects, 16 KiB prompt bodies; 64 KiB catalogue bodies.
+- **DISPATCH amendment (2026-12) — the dispatch ledger joins the sidecar family.**
+  `<state>/dispatch/ledger.jsonl` (`kb-dispatch/1`, with rotated
+  `ledger.<gen>.jsonl` archives beside it) has its own daemon-wide lock; `seq`
+  is minted under that lock and is the revision token (dense from 1, continuing
+  across generations); the state of an act (`pending-operator`, `queued`,
+  `delivered`, `seen`, `replied`, `refused:<reason>`, `expired`, `cancelled`,
+  `ended`) is derived at read time from the rows that point at it, never stored
+  and never read from a clock (expiry exists only as an `outcome` row). It is
+  to be mutated only through routes and CLI that are still to come: this
+  release ships the ledger alone, so nothing yet sends a byte to any session.
+  It is never indexed and is registered in `KbPaths::state_members`
+  (daemon-wide, persistent), so backup and restore carry it; `kb reset` removes
+  per-kb targets only and leaves it alone. Text is stored scrubbed with the
+  secrets floor and capped at 32 KiB (the write API takes raw text and keeps
+  only the scrubbed form, its sha256 and its length; an over-cap body is refused,
+  never truncated), and raw queued text is never written to disk. A failed write
+  mints nothing visible, so a caller that writes before it acts delivers
+  nothing on failure. Its rows are surfaced, never scored: no ranking module
+  (memory, fusion, resurface, triage, query, session projects) reads the
+  dispatch module.
 - **NOTES amendment (v0.40 TN1/TN2) — a `private` comment is a NOTE: a comment
   no agent may ever see. The hide rule is STRUCTURAL, not a flag; the tags axis
   rides the same document.** An amendment to #6, not a new slot (same reason
@@ -1792,7 +1815,7 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   for a loopback-only gate to protect; a tokenless non-loopback request gets
   the ordinary 401.
 - **`session.state` fires ONLY on a CHANGE of the derived view `(state,
-  blocked)`, per invariant #24.** `routes::sessions::beat` builds the frame
+  blocked)` or of the pending request's fingerprint (GLANCE1), per invariant #24.** `routes::sessions::beat` builds the frame
   with `session_state_payload`, which compares `RecordOutcome::previous_state`
   and `previous_blocked` (what `derive_state` and the row would have reported
   immediately before this beat, against the SAME `now_unix`) to the
@@ -1809,7 +1832,7 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   (`block_effect`). Registered in `routes/schema.rs`'s `V0_0_1_TYPES` +
   `per_type` (`SESSION_STATE_KEYS`, tied to the builder by a test); payload
   is `{session_id, harness, state, holder, project, since_unix, blocked,
-  blocked_tool?}` — `blocked_tool` is a validated tool-name token, and the
+  blocked_tool?, request_kind?}` — `blocked_tool` is a validated tool-name token, and the
   payload is deliberately NOT `title`/`last_line`/`detail_reason` (free text
   leaks in only through the request/response bodies above, never the SSE
   broadcast).
@@ -1886,7 +1909,7 @@ chips) and an explicit label, never a write target, resume token, send gate,
 needs-you banner or notification, so the hint stays derived and unverified end to
 end. (7) `GET /api/terms` carries `max_terms` and `live_count`, derived per
 request from the runner's list by the one function the launch cap uses; nothing
-is persisted. (8) *CONVVIEW 2026-12:* the terminal's scroll-back Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere; the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD.
+is persisted. (8) *CONVVIEW 2026-12:* the terminal's scroll-back Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere; the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD. (9) *GLANCE1 2026-12:* a `blocked` beat may carry `detail.request` (`{kind: permission|question|plan, tool?, summary? <=120, question? <=240, options? <=4 x <=80}`) and any beat a top-level `first_prompt` (<=70, once); a `status` beat may carry a validated top-level `title` (the harness's native session name). Every string is flattened to one line, capped by chars and secrets-scrubbed at intake (the whole unit is dropped when a high-precision token pattern survives the scrub, never a partial), then re-validated and re-scrubbed by the non-loopback scrub floor. They are memory-only fields on the registry row (never persisted): a request is stored by a blocked beat, kept by a later blocked beat that carries none (so a generic Notification beat never erases it), carried by `tool` beats, and cleared by the unblock, `end` or any other event; `first_prompt` is first-non-empty-wins and cleared by `end`; the native title survives later beats that omit it. They are surfaced and never scored: `derive_state` and every ranking module are blind to them (a source-scan test over the ranking modules pins it). `session.state` fires on a changed request fingerprint (kind, tool, summary, question, options hashed in the registry; the hash never leaves it) and carries only the closed `request_kind` word, so no request text ever rides SSE; `live-status` carries `request`, `name` and `name_source`. `name` comes from ONE daemon ladder, native beat title, then the kb title, then the first prompt (beat hint, else the capture's), then `<project> · <first 8 chars of id>`, labelled `native|derived|fallback` (`operator` is reserved and never produced); the CLI renders the daemon's field and re-derives nothing. The beat route has no `deny_unknown_fields` on the body or on `detail`, so an older daemon ignores all of these fields and answers 200.
 
 *TAILCORE amendment (2026-12-11, operator ruling): the terminal tier's tail is the
 one sanctioned sibling of the loopback-only live lane.* `/presence` and

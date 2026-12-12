@@ -105,6 +105,7 @@ fn fixture_corpus_with(
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
 
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
@@ -4788,6 +4789,7 @@ async fn folders_route_returns_tree_with_counts() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -5236,6 +5238,7 @@ async fn boot_with_cross_link_corpus() -> (tempfile::TempDir, std::net::SocketAd
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -5478,6 +5481,7 @@ async fn boot_with_same_folder_cohabiting_corpus(
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -7337,6 +7341,7 @@ async fn boot_with_nested_fixture() -> (tempfile::TempDir, std::net::SocketAddr)
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -7532,6 +7537,7 @@ async fn boot_with_deep_nested_fixture() -> (tempfile::TempDir, std::net::Socket
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -7776,6 +7782,7 @@ async fn boot_with_walk_up_shadowing_fixture() -> (tempfile::TempDir, std::net::
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -7897,6 +7904,7 @@ async fn boot_with_walk_up_root_only_assets_fixture() -> (tempfile::TempDir, std
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -8058,6 +8066,7 @@ async fn boot_with_walk_up_cohabit_fixture() -> (tempfile::TempDir, std::net::So
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -8251,6 +8260,7 @@ async fn boot_with_walk_up_two_kb_fixture() -> (tempfile::TempDir, std::net::Soc
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -8689,6 +8699,7 @@ async fn boot_with_two_kbs_files(
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -10060,6 +10071,7 @@ async fn lookup_reports_ambiguity_with_candidates() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -10373,6 +10385,7 @@ async fn daemon_brings_up_two_kbs_with_different_disk_dims() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
 
     // Daemon must bring up both kbs without erroring on the dim mix.
@@ -10480,6 +10493,7 @@ async fn daemon_startup_fails_when_kb_dim_mismatches_configured_model() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
 
     let result = kb_server::serve_on_random_port_with_paths(cfg, paths).await;
@@ -10582,6 +10596,7 @@ async fn daemon_resolves_defaults_embedding_model_for_dim_check() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
 
     let err = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -10675,6 +10690,7 @@ async fn daemon_per_kb_embedding_model_wins_over_defaults() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
 
     let err = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -10725,6 +10741,7 @@ async fn daemon_refuses_public_bind_without_token() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let err = kb_server::serve_with_paths(cfg, paths.config_file(), paths)
         .await
@@ -10921,6 +10938,7 @@ async fn boot_with_multifolder_fixture() -> (tempfile::TempDir, std::net::Socket
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -11320,6 +11338,7 @@ async fn boot_memory_corpora_with_code_url(
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -11794,6 +11813,7 @@ async fn atlas_points_omits_memory_fields_for_non_memory_scoped_kb() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -13816,6 +13836,7 @@ async fn boot_with_tagged_fixture() -> (tempfile::TempDir, std::net::SocketAddr)
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -14747,6 +14768,7 @@ async fn boot_kb_with_default_search_category(
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -14958,6 +14980,7 @@ async fn default_search_category_does_not_leak_into_scope_all() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -18489,6 +18512,7 @@ async fn boot_links_fixture() -> (tempfile::TempDir, std::net::SocketAddr) {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -19697,6 +19721,7 @@ async fn boot_git_corpus() -> (tempfile::TempDir, std::net::SocketAddr, String) 
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -19880,6 +19905,7 @@ async fn boot_git_corpus_nested() -> (tempfile::TempDir, std::net::SocketAddr, S
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -22422,6 +22448,7 @@ fn fixture_inbox_kbs() -> (tempfile::TempDir, KbConfig, KbPaths) {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     (tmp, cfg, paths)
@@ -23196,6 +23223,7 @@ async fn relocate_folder_rename_remaps_nested_docs() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -23785,6 +23813,7 @@ async fn boot_memory_corpus_scoring_v2(
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -24381,6 +24410,7 @@ async fn tombstone_era_route_returns_the_persisted_marker() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     std::fs::create_dir_all(&paths.state).unwrap();
@@ -27055,6 +27085,9 @@ async fn enter_returns_409_term_blocked_when_the_bound_session_is_blocked() {
     let client = reqwest::Client::new();
     let list = get_terms_list(&client, addr).await;
     assert_eq!(list.status().as_u16(), 200);
+    // The list read is one runner connection for the rows plus one capability ping (FSR2); what the
+    // gated/ungated enters below must not add is anything beyond this count.
+    let after_list = fake.conns.load(std::sync::atomic::Ordering::SeqCst);
     post_term_beat(
         &client,
         addr,
@@ -27095,7 +27128,7 @@ async fn enter_returns_409_term_blocked_when_the_bound_session_is_blocked() {
     let text = resp.text().await.unwrap();
     assert!(!text.contains("term-blocked"), "{text}");
     assert!(
-        fake.conns.load(std::sync::atomic::Ordering::SeqCst) == 1,
+        fake.conns.load(std::sync::atomic::Ordering::SeqCst) == after_list,
         "the ungated caller must not reach the runner"
     );
     // The gated enter on a blocked binding is a 409, never a relay.
@@ -27104,7 +27137,7 @@ async fn enter_returns_409_term_blocked_when_the_bound_session_is_blocked() {
     let text = resp.text().await.unwrap();
     assert!(text.contains("urn:kb:errors:term-blocked"), "{text}");
     assert!(
-        fake.conns.load(std::sync::atomic::Ordering::SeqCst) == 1,
+        fake.conns.load(std::sync::atomic::Ordering::SeqCst) == after_list,
         "a blocked binding refuses before the runner relay"
     );
     // After an unblocked beat the same bound terminal relays again.
@@ -28420,6 +28453,505 @@ async fn term_hint_never_unblocks_enter() {
     assert_eq!(resp.status().as_u16(), 200, "{:?}", resp.text().await);
 }
 
+// ── TURNSLIM — the lean `turns` shape of GET /api/sessions/{id}/view ───────
+
+/// Synthetic transcript of `exchanges` human prompts, each answered by one
+/// assistant turn whose shape cycles through prose, Bash with big stdout, Read
+/// with a 50 KB result, Edit with a large input, thinking and a sidechain run.
+/// `tool_sizes` appends one Bash exchange per listed result length (for the
+/// cap-boundary test). Every string is invented.
+fn turnslim_transcript(sid: &str, exchanges: usize, tool_sizes: &[usize]) -> String {
+    let mut n = 0u32;
+    let mut out: Vec<String> = Vec::new();
+    let mut next = || {
+        n += 1;
+        n
+    };
+    let uu = |k: u32| format!("{k:08x}-0000-4000-8000-000000000000");
+    let ts = |k: u32| {
+        format!(
+            "2026-05-27T{:02}:{:02}:{:02}Z",
+            (k / 3600) % 24,
+            (k / 60) % 60,
+            k % 60
+        )
+    };
+    let fill = |tag: &str, len: usize| -> String {
+        let unit = format!("{tag} line of invented output 0123456789 abcdefghij\n");
+        unit.repeat(len / unit.len() + 1)[..len].to_string()
+    };
+    let mut push_exchange = |out: &mut Vec<String>,
+                             prompt: String,
+                             tool: Option<(&str, serde_json::Value, String, bool)>,
+                             thinking: Option<String>,
+                             answer: String| {
+        let k = next();
+        out.push(
+            serde_json::json!({"sessionId":sid,"type":"user","uuid":uu(k),"timestamp":ts(k),
+                "message":{"role":"user","content":prompt}})
+            .to_string(),
+        );
+        if let Some(t) = thinking {
+            let k = next();
+            out.push(
+                serde_json::json!({"sessionId":sid,"type":"assistant","uuid":uu(k),"timestamp":ts(k),
+                    "requestId":format!("r{k}"),
+                    "message":{"role":"assistant","content":[{"type":"thinking","thinking":t,"signature":"sig"}]}})
+                .to_string(),
+            );
+        }
+        if let Some((name, input, result, side)) = tool {
+            let k = next();
+            out.push(
+                serde_json::json!({"sessionId":sid,"type":"assistant","uuid":uu(k),"timestamp":ts(k),
+                    "requestId":format!("r{k}"),"isSidechain":side,
+                    "message":{"role":"assistant","content":[{"type":"tool_use","id":format!("tu{k}"),
+                        "name":name,"input":input}]}})
+                .to_string(),
+            );
+            out.push(
+                serde_json::json!({"sessionId":sid,"type":"user","timestamp":ts(k),"isSidechain":side,
+                    "message":{"role":"user","content":[{"type":"tool_result",
+                        "tool_use_id":format!("tu{k}"),"content":result}]}})
+                .to_string(),
+            );
+        }
+        let k = next();
+        out.push(
+            serde_json::json!({"sessionId":sid,"type":"assistant","uuid":uu(k),"timestamp":ts(k),
+                "requestId":format!("r{k}"),
+                "message":{"role":"assistant","content":[{"type":"text","text":answer}]}})
+            .to_string(),
+        );
+    };
+    for e in 0..exchanges {
+        let prompt = format!("prompt {e}: please look at module {} and report", e % 37);
+        let answer = fill(&format!("answer {e}"), 400);
+        match e % 12 {
+            1 => push_exchange(
+                &mut out,
+                prompt,
+                Some((
+                    "Bash",
+                    serde_json::json!({"command": format!("cargo test -p crate{e}")}),
+                    fill("bash stdout", 12_000),
+                    false,
+                )),
+                None,
+                answer,
+            ),
+            3 | 9 => push_exchange(
+                &mut out,
+                prompt,
+                Some((
+                    "Edit",
+                    serde_json::json!({"file_path": format!("/work/src/mod{e}.rs"),
+                        "old_string": fill("old", if e % 12 == 3 { 3000 } else { 200 }),
+                        "new_string": fill("new", if e % 12 == 3 { 3000 } else { 200 })}),
+                    "The file has been updated".to_string(),
+                    false,
+                )),
+                None,
+                answer,
+            ),
+            4 | 10 => push_exchange(&mut out, prompt, None, Some(fill("thinking", 1200)), answer),
+            5 => push_exchange(
+                &mut out,
+                prompt,
+                Some((
+                    "Bash",
+                    serde_json::json!({"command": "ls -la"}),
+                    fill("side", 600),
+                    true,
+                )),
+                None,
+                answer,
+            ),
+            6 => push_exchange(
+                &mut out,
+                prompt,
+                Some((
+                    "Read",
+                    serde_json::json!({"file_path": format!("/work/src/big{e}.rs")}),
+                    fill("read", if e % 24 == 6 { 50_000 } else { 4_000 }),
+                    false,
+                )),
+                None,
+                answer,
+            ),
+            8 => push_exchange(
+                &mut out,
+                prompt,
+                Some((
+                    "Bash",
+                    serde_json::json!({"command": "git status"}),
+                    fill("status", 300),
+                    false,
+                )),
+                None,
+                answer,
+            ),
+            _ => push_exchange(&mut out, prompt, None, None, answer),
+        }
+    }
+    for (i, len) in tool_sizes.iter().enumerate() {
+        push_exchange(
+            &mut out,
+            format!("size probe {i}"),
+            Some((
+                "Bash",
+                serde_json::json!({"command": format!("probe {len}")}),
+                "x".repeat(*len),
+                false,
+            )),
+            None,
+            "probed".to_string(),
+        );
+    }
+    out.join("\n")
+}
+
+async fn turnslim_boot(sid: &str, jsonl: &str) -> (tempfile::TempDir, std::net::SocketAddr) {
+    let global = vec![(
+        "session-20260601T100000Z-turnslim.html",
+        session_transcript_html(sid, "20260601T100000Z", jsonl),
+    )];
+    let (tmp, addr) = boot_memory_corpora(&global, &[]).await;
+    let client = reqwest::Client::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(150);
+    loop {
+        let all = client
+            .get(url(addr, "/api/sessions?limit=50"))
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap_or_default();
+        if all["sessions"].as_array().is_some_and(|a| a.len() == 1) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the session: {all}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    (tmp, addr)
+}
+
+fn turnslim_len(v: &serde_json::Value) -> usize {
+    serde_json::to_string(v).unwrap().len()
+}
+
+/// Bytes of one `/view` body split by the fields the lean shape slims.
+fn turnslim_split(body: &str) -> std::collections::BTreeMap<&'static str, usize> {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap();
+    let mut m = std::collections::BTreeMap::new();
+    let mut add = |k: &'static str, n: usize| *m.entry(k).or_insert(0) += n;
+    for t in v["turns"].as_array().into_iter().flatten() {
+        if let Some(rl) = t.get("raw_lines") {
+            add("raw_lines", turnslim_len(rl));
+        }
+        for it in t["items"].as_array().into_iter().flatten() {
+            match it["item"].as_str() {
+                Some("ToolCall") => {
+                    add("headline", turnslim_len(&it["headline"]));
+                    if let Some(iv) = it.get("input_view") {
+                        add("input_view", turnslim_len(iv));
+                    }
+                    if let Some(r) = it.get("result").filter(|r| !r.is_null()) {
+                        add("result.raw", turnslim_len(&r["raw"]));
+                        add("result.preview", turnslim_len(&r["preview"]));
+                    }
+                }
+                Some("Prose") => add("prose/text", turnslim_len(&it["text"])),
+                Some("Thinking") => add("prose/text", turnslim_len(&it["text"])),
+                _ => {}
+            }
+        }
+    }
+    if let Some(sl) = v.get("side_lanes") {
+        add("side_lanes", turnslim_len(sl));
+    }
+    if let Some(rw) = v.get("rewound_turns") {
+        add("rewound_turns", turnslim_len(rw));
+    }
+    let named: usize = m.values().sum();
+    m.insert("envelope+other", body.len().saturating_sub(named));
+    m
+}
+
+/// Strip the fields the lean shape drops from a DEFAULT-shape `turns` array, so
+/// it can be compared against the lean array for every field lean keeps.
+fn turnslim_strip(turns: &serde_json::Value) -> serde_json::Value {
+    let mut v = turns.clone();
+    for t in v.as_array_mut().unwrap() {
+        t.as_object_mut().unwrap().remove("raw_lines");
+        for it in t["items"].as_array_mut().unwrap() {
+            if it["item"] == "ToolCall" {
+                it.as_object_mut().unwrap().remove("input_view");
+            }
+        }
+    }
+    v
+}
+
+#[tokio::test]
+async fn turnslim_measure_windows_default_vs_lean() {
+    let jsonl = turnslim_transcript("turnslim-m", 1700, &[]);
+    let (_tmp, addr) = turnslim_boot("turnslim-m", &jsonl).await;
+    let base = "/api/sessions/turnslim-m/view";
+    let head: serde_json::Value =
+        serde_json::from_str(&conv_get_text(addr, &format!("{base}?fields=turns&turns=1")).await)
+            .unwrap();
+    let total = head["turns_total"].as_u64().unwrap() as usize;
+    assert!(total >= 3000, "fixture too small: {total} turns");
+    let span_lo = total / 2;
+    let span = format!("{span_lo}..{}", span_lo + 39);
+    let windows: Vec<(String, String)> = vec![
+        ("turns=40".into(), "40".into()),
+        ("turns=12".into(), "12".into()),
+        (format!("turns={span}"), span.clone()),
+        ("turns=all".into(), "all".into()),
+    ];
+    let mut table = format!(
+        "TURNSLIM measure: {total} turns, transcript {} bytes\n{:<26}{:>12}{:>12}{:>8}{:>10}{:>10}\n",
+        jsonl.len(),
+        "window/shape",
+        "default B",
+        "lean B",
+        "ratio",
+        "dflt ms",
+        "lean ms"
+    );
+    let (mut win_default, mut win_lean) = (0usize, 0usize);
+    for (label, spec) in &windows {
+        for (shape, extra) in [("turns", ""), ("turns+conv", "&conv_limit=1")] {
+            let fields = if shape == "turns" {
+                "turns"
+            } else {
+                "turns,conversation"
+            };
+            let d_path = format!("{base}?fields={fields}{extra}&turns={spec}");
+            let l_path = format!("{base}?fields={fields},lean{extra}&turns={spec}");
+            let t0 = std::time::Instant::now();
+            let d = conv_get_text(addr, &d_path).await;
+            let d_ms = t0.elapsed().as_millis();
+            let t1 = std::time::Instant::now();
+            let l = conv_get_text(addr, &l_path).await;
+            let l_ms = t1.elapsed().as_millis();
+            table.push_str(&format!(
+                "{:<26}{:>12}{:>12}{:>7.0}%{:>10}{:>10}\n",
+                format!("{label} {shape}"),
+                d.len(),
+                l.len(),
+                100.0 * l.len() as f64 / d.len() as f64,
+                d_ms,
+                l_ms
+            ));
+            if shape == "turns" {
+                table.push_str(&format!("    default split {:?}\n", turnslim_split(&d)));
+                table.push_str(&format!("    lean    split {:?}\n", turnslim_split(&l)));
+            }
+            assert!(l.len() < d.len(), "{label} {shape}: lean must be smaller");
+            // Ratios the measurement justifies (measured: 26% / 62% on this fixture; turns=12 has
+            // no result over the cap, so only "not larger" holds there).
+            if shape == "turns" {
+                let pct = |m: usize| 100 * l.len() < m * d.len();
+                if spec == "40" {
+                    assert!(
+                        pct(40),
+                        "{label}: lean turns=40 must be under 40% of default\n{table}"
+                    );
+                } else if spec.contains("..") {
+                    assert!(
+                        pct(80),
+                        "{label}: lean range must be under 80% of default\n{table}"
+                    );
+                }
+            }
+            if spec != "all" {
+                win_default += d.len();
+                win_lean += l.len();
+            }
+            // Lean keeps every other field: the turns equal default minus the dropped keys.
+            let dv: serde_json::Value = serde_json::from_str(&d).unwrap();
+            let lv: serde_json::Value = serde_json::from_str(&l).unwrap();
+            for k in ["turns_total", "turns_returned", "grammar", "scrubbed"] {
+                assert_eq!(dv[k], lv[k], "{label} {shape}: {k}");
+            }
+            assert_eq!(dv["conversation"], lv["conversation"], "{label} {shape}");
+            if spec == "all" {
+                // turns=all stays FULL: every result body is whole.
+                assert_eq!(turnslim_strip(&dv["turns"]), lv["turns"], "{label}");
+                assert!(
+                    !l.contains("raw_truncated"),
+                    "{label}: all must not truncate"
+                );
+            }
+            assert!(lv.get("side_lanes").is_none() && lv.get("rewound_turns").is_none());
+            assert!(!l.contains("\"raw_lines\"") && !l.contains("\"input_view\""));
+            assert!(d.contains("\"raw_lines\""));
+            if spec == "all" {
+                assert!(d.contains("\"input_view\""));
+            }
+            assert!(d.contains("\"side_lanes\""));
+        }
+    }
+    table.push_str(&format!(
+        "windowed total: default {win_default} B, lean {win_lean} B ({:.0}%)\n",
+        100.0 * win_lean as f64 / win_default as f64
+    ));
+    // The cost of the whole-view `conversation()` walk a lean `turns,conversation` read still pays
+    // for its capture_gen: a conversation-only read of the same cached view.
+    let tc = std::time::Instant::now();
+    let _ = conv_get_text(addr, &format!("{base}?fields=conversation&conv_limit=1")).await;
+    table.push_str(&format!(
+        "conversation-only read (conv_limit=1): {} ms\n",
+        tc.elapsed().as_millis()
+    ));
+    eprintln!("{table}");
+    if let Ok(path) = std::env::var("GITHUB_STEP_SUMMARY") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
+            let _ = writeln!(f, "```\n{table}```");
+        }
+    }
+    assert!(
+        (win_lean as f64) < 0.9 * win_default as f64,
+        "lean windowed reads should be clearly smaller:\n{table}"
+    );
+}
+
+fn turnslim_fnv(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Golden over the DEFAULT (no-token) shape: the three window kinds on a synthetic session hash to
+/// the values captured before this unit's handler change landed on the default branch.
+#[tokio::test]
+async fn turnslim_default_shape_golden() {
+    let jsonl = turnslim_transcript("turnslim-g", 60, &[]);
+    let (_tmp, addr) = turnslim_boot("turnslim-g", &jsonl).await;
+    let base = "/api/sessions/turnslim-g/view";
+    let mut got = Vec::new();
+    for spec in ["40", "all", "20..60"] {
+        let p = format!("{base}?fields=header,turns&turns={spec}");
+        let a = conv_get_text(addr, &p).await;
+        let b = conv_get_text(addr, &p).await;
+        assert_eq!(a, b, "{spec}: the body must be deterministic");
+        got.push(turnslim_fnv(&a));
+    }
+    // Captured from the post-change default branch (whose struct and field order are the
+    // pre-change ones); a future change to the default bytes must update these on purpose.
+    const GOLDEN: [u64; 3] = [
+        13040229177098873259,
+        16693755424213357018,
+        13615071741527634080,
+    ];
+    assert_eq!(
+        got, GOLDEN,
+        "default turns bodies (40, all, 20..60) changed"
+    );
+}
+
+#[tokio::test]
+async fn turnslim_raw_cap_boundary_and_on_demand_full_read() {
+    let cap = 8 * 1024usize;
+    let sizes: Vec<usize> = (cap - 40..=cap + 40).collect();
+    let jsonl = turnslim_transcript("turnslim-b", 0, &sizes);
+    let (_tmp, addr) = turnslim_boot("turnslim-b", &jsonl).await;
+    let base = "/api/sessions/turnslim-b/view";
+    let get = |path: String| async move {
+        serde_json::from_str::<serde_json::Value>(&conv_get_text(addr, &path).await).unwrap()
+    };
+    let dflt = get(format!("{base}?fields=turns&turns=all")).await;
+    let lean = get(format!("{base}?fields=turns,lean&turns=0..100000")).await;
+    let lean_all = get(format!("{base}?fields=turns,lean&turns=all")).await;
+    let results = |v: &serde_json::Value| -> Vec<(u64, serde_json::Value)> {
+        let mut out = Vec::new();
+        for t in v["turns"].as_array().unwrap() {
+            for it in t["items"].as_array().unwrap() {
+                if it["item"] == "ToolCall" && !it["result"].is_null() {
+                    out.push((t["ordinal"].as_u64().unwrap(), it["result"].clone()));
+                }
+            }
+        }
+        out
+    };
+    let (d, l, la) = (results(&dflt), results(&lean), results(&lean_all));
+    assert_eq!(d.len(), sizes.len());
+    assert_eq!((l.len(), la.len()), (d.len(), d.len()));
+    let (mut at_cap, mut over_cap, mut under_cap) = (0, 0, 0);
+    for ((ord, full), (lr, lall)) in d.iter().zip(l.iter().zip(la.iter())) {
+        let n = full["raw"].as_str().unwrap().len();
+        assert_eq!(lall.1, *full, "turns=all keeps every body whole");
+        if n <= cap {
+            assert_eq!(lr.1, *full, "{n} bytes is kept whole");
+            assert!(lr.1.get("raw_truncated").is_none());
+            if n == cap {
+                at_cap += 1;
+            } else {
+                under_cap += 1;
+            }
+        } else {
+            assert_eq!(lr.1["raw"], "", "{n} bytes is truncated");
+            assert_eq!(lr.1["raw_truncated"], true);
+            assert_eq!(lr.1["raw_bytes"], n);
+            assert_eq!(lr.1["preview"], full["preview"]);
+            // The on-demand read: the plain ranged read returns the whole body.
+            let one = get(format!("{base}?fields=turns&turns={ord}..{ord}")).await;
+            let again = results(&one);
+            assert_eq!(again.len(), 1);
+            assert_eq!(again[0].1["raw"].as_str().unwrap().len(), n);
+            assert_eq!(again[0].1, *full);
+            if n == cap + 1 {
+                over_cap += 1;
+            }
+        }
+    }
+    assert_eq!(
+        (at_cap, over_cap),
+        (1, 1),
+        "exactly cap kept, cap+1 truncated"
+    );
+    assert!(under_cap > 0);
+}
+
+/// An older daemon (or any caller) naming an unknown token gets the full shape:
+/// the parser ignores what it does not know, and `lean` alone changes nothing
+/// about the default body.
+#[tokio::test]
+async fn turnslim_unknown_token_and_default_stay_full_shape() {
+    let (_tmp, addr) = conv_boot("conv-e2e", "first prompt").await;
+    let default = conv_get_text(addr, "/api/sessions/conv-e2e/view?fields=header,turns").await;
+    let unknown = conv_get_text(
+        addr,
+        "/api/sessions/conv-e2e/view?fields=header,turns,leaner",
+    )
+    .await;
+    assert_eq!(default, unknown);
+    assert!(default.contains("\"raw_lines\"") && default.contains("\"side_lanes\""));
+    let all = conv_get_text(addr, "/api/sessions/conv-e2e/view").await;
+    assert!(all.contains("\"raw_lines\"") && all.contains("\"input_view\""));
+    let lean = conv_get_text(addr, "/api/sessions/conv-e2e/view?fields=header,turns,lean").await;
+    assert!(
+        !lean.contains("raw_lines") && !lean.contains("side_lanes"),
+        "{lean}"
+    );
+    let v: serde_json::Value = serde_json::from_str(&lean).unwrap();
+    assert_eq!(
+        v["turns_total"],
+        serde_json::from_str::<serde_json::Value>(&default).unwrap()["turns_total"]
+    );
+}
+
 // ── CAPSEG — a segmented session reads as ONE conversation ───────────────────
 
 /// Synthetic Claude Code turns (human prompt, a tool call, its result, an answer)
@@ -28689,4 +29221,242 @@ async fn segmented_claude_session_reads_as_one_conversation_through_view_card_an
             .collect();
         assert_eq!(o, w, "{sid}: continuous ordinals like the whole session");
     }
+}
+
+// --- GLANCE1: blocked-beat request, first_prompt, the one name ladder -------
+
+/// Like `post_beat`, with the whole beat body supplied (top-level
+/// `first_prompt`, `title`, `status`, ...). Always carries session, harness,
+/// event, `at` and a cwd.
+async fn post_beat_body(
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    sid: &str,
+    event: &str,
+    extra: serde_json::Value,
+) {
+    let mut body = serde_json::json!({
+        "v": 1, "session_id": sid, "harness": "claude", "event": event,
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "cwd": "/work/demo/repo/sub",
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    let resp = client
+        .post(url(addr, "/api/sessions/beat"))
+        .header("Origin", ORIGIN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status().as_u16(),
+        200,
+        "beat {event}: {:?}",
+        resp.text().await
+    );
+}
+
+async fn read_events(client: &reqwest::Client, addr: std::net::SocketAddr) -> String {
+    use futures::StreamExt;
+    let resp = client.get(url(addr, "/api/events")).send().await.unwrap();
+    let mut buf = String::new();
+    let mut stream = resp.bytes_stream();
+    let _ = tokio::time::timeout(Duration::from_millis(800), async {
+        while let Some(chunk) = stream.next().await {
+            if let Ok(bytes) = chunk {
+                buf.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    })
+    .await;
+    buf
+}
+
+#[tokio::test]
+async fn blocked_request_and_name_ladder_flow_through_beat_live_status_and_sse() {
+    let (_tmp, addr) = boot_with_token().await;
+    let client = reqwest::Client::new();
+    let sid = "glance-sid-0001-aaaa";
+    let q1 = serde_json::json!({
+        "kind": "question", "tool": "AskUserQuestion",
+        "question": "Which database?", "options": ["pg", "sqlite"],
+    });
+
+    post_beat_body(&client, addr, sid, "start", serde_json::json!({})).await;
+    // no first prompt yet: the fallback rung
+    let r0 = live_status_row(&client, addr, sid, false).await;
+    assert_eq!(r0["name"], "sub · glance-s", "{r0}");
+    assert_eq!(r0["name_source"], "fallback");
+    assert!(r0.get("request").is_none());
+
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "prompt",
+        serde_json::json!({"first_prompt": "fix the login\nredirect"}),
+    )
+    .await;
+    // a later prompt hint never replaces the first
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "prompt",
+        serde_json::json!({"first_prompt": "something else"}),
+    )
+    .await;
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "blocked",
+        serde_json::json!({"detail": {"reason": "Claude needs your input", "tool": "AskUserQuestion", "request": q1}}),
+    )
+    .await;
+    // the generic Notification beat arrives second and must not erase it
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "blocked",
+        serde_json::json!({"detail": {"reason": "Claude needs your input"}}),
+    )
+    .await;
+    // an identical request again: not a change
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "blocked",
+        serde_json::json!({"detail": {"tool": "AskUserQuestion", "request": q1}}),
+    )
+    .await;
+
+    let row = live_status_row(&client, addr, sid, false).await;
+    assert_eq!(row["name"], "fix the login redirect", "{row}");
+    assert_eq!(row["name_source"], "derived");
+    assert_eq!(row["blocked"], true);
+    assert_eq!(row["request"], q1, "{row}");
+    assert_eq!(
+        row["cwd"], "/work/demo/repo/sub",
+        "loopback keeps the full cwd"
+    );
+
+    // The bearer, non-loopback floor: scrubbed cwd, request and name intact.
+    let scrubbed = live_status_row(&client, addr, sid, true).await;
+    assert_eq!(scrubbed["cwd"], "sub");
+    assert_eq!(scrubbed["request"], q1);
+    assert_eq!(scrubbed["name"], "fix the login redirect");
+
+    // A changed request fires session.state again (fingerprint), carrying
+    // only the enum.
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "blocked",
+        serde_json::json!({"detail": {"request": {"kind": "plan", "summary": "Proceed with the refactor?"}}}),
+    )
+    .await;
+    // The harness's native name wins the ladder; a status beat carries it.
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "status",
+        serde_json::json!({"title": "login work", "status": {"model": "m"}}),
+    )
+    .await;
+    let named = live_status_row(&client, addr, sid, false).await;
+    assert_eq!(named["name"], "login work", "{named}");
+    assert_eq!(named["name_source"], "native");
+    assert_eq!(named["request"]["kind"], "plan");
+
+    post_beat_body(&client, addr, sid, "unblocked", serde_json::json!({})).await;
+    let cleared = live_status_row(&client, addr, sid, false).await;
+    assert!(cleared.get("request").is_none(), "{cleared}");
+    assert_eq!(
+        cleared["name"], "login work",
+        "the native title survives later beats"
+    );
+
+    // A request carrying a token-shaped string is dropped whole, beat still 200.
+    let sid2 = "glance-sid-0002-bbbb";
+    let tok = format!("ghp_{}", "A1b2".repeat(6));
+    post_beat_body(&client, addr, sid2, "start", serde_json::json!({})).await;
+    post_beat_body(
+        &client,
+        addr,
+        sid2,
+        "blocked",
+        serde_json::json!({
+            "first_prompt": format!("deploy with {tok}"),
+            "detail": {"request": {"kind": "question", "question": format!("use {tok}?")}},
+        }),
+    )
+    .await;
+    let leaked = live_status_row(&client, addr, sid2, false).await;
+    assert_eq!(leaked["blocked"], true);
+    assert!(leaked.get("request").is_none(), "{leaked}");
+    assert_eq!(leaked["name_source"], "fallback", "{leaked}");
+
+    // SSE: start, the blocked edge with request_kind, the plan change, the
+    // unblocked edge -- the repeats and the generic beat emit nothing, and no
+    // request text ever rides the bus.
+    let buf = read_events(&client, addr).await;
+    let frames = session_state_frames(&buf, sid);
+    let kinds: Vec<(bool, Option<&str>)> = frames
+        .iter()
+        .map(|f| (f["blocked"].as_bool().unwrap(), f["request_kind"].as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (false, None),
+            (true, Some("question")),
+            (true, Some("plan")),
+            (false, None)
+        ],
+        "{frames:?}"
+    );
+    for banned in [
+        "Which database",
+        "Proceed with",
+        "sqlite",
+        "login work",
+        "fix the login",
+        tok.as_str(),
+    ] {
+        assert!(!buf.contains(banned), "{banned} leaked onto SSE:\n{buf}");
+    }
+    let leaked_frames = session_state_frames(&buf, sid2);
+    assert!(leaked_frames
+        .iter()
+        .all(|f| f.get("request_kind").is_none()));
+}
+
+#[tokio::test]
+async fn beat_route_tolerates_unknown_detail_fields_like_an_older_daemon_would_see() {
+    let (_tmp, addr) = boot().await;
+    let client = reqwest::Client::new();
+    // Fields a future hook might add are ignored, never a 400 (no
+    // deny_unknown_fields on the body or on `detail`).
+    post_beat_body(
+        &client,
+        addr,
+        "glance-compat",
+        "blocked",
+        serde_json::json!({
+            "brand_new_top_level": 1,
+            "detail": {"tool": "Bash", "brand_new": {"x": 1}, "request": "not-an-object"},
+        }),
+    )
+    .await;
+    let row = live_status_row(&client, addr, "glance-compat", false).await;
+    assert_eq!(row["blocked"], true);
+    assert_eq!(row["blocked_tool"], "Bash");
+    assert!(row.get("request").is_none(), "{row}");
 }

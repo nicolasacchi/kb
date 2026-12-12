@@ -56,6 +56,8 @@ export interface ConvPanelOpts {
   termInst: unknown;
   isMobile: boolean;
   harness: string;
+  /** FSR2: the terminal's renderer; a `"fullscreen"` Claude never auto-opens the view. */
+  renderer?: "fullscreen";
   termId: string;
   gridRows: number;
   liveRows: readonly LiveStatusRow[];
@@ -97,7 +99,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     ineligible: !convEligible,
     blocked: convBlocked,
     stale: convStale,
-    harnessOk: harnessCaps(o.harness).convAutoOpen,
+    harnessOk: harnessCaps(o.harness, o.renderer).convAutoOpen,
   };
   const convTermRef = termRef;
 
@@ -179,7 +181,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     onUndo: () => o.closeRef.current("undo"),
     gates: () => {
       // A gesture that would otherwise open it starts the eligibility read (harnesses with convAutoOpen).
-      if (harnessCaps(o.harness).convAutoOpen && !rawOn) probeConv();
+      if (harnessCaps(o.harness, o.renderer).convAutoOpen && !rawOn) probeConv();
       return convGatesRef.current;
     },
     bindKey: termInst,
@@ -195,7 +197,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
 
   // The first deliberate upward wheel over the panel starts the (lazy) eligibility read.
   useEffect(() => {
-    if (!panelEl || isMobile || rawOn || !harnessCaps(o.harness).convAutoOpen) return;
+    if (!panelEl || isMobile || rawOn || !harnessCaps(o.harness, o.renderer).convAutoOpen) return;
     const onWheel = (e: WheelEvent): void => {
       if (e.deltaY >= 0 || e.ctrlKey) return;
       const t = e.target instanceof Node ? e.target : null;
@@ -204,7 +206,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     };
     document.addEventListener("wheel", onWheel, { capture: true, passive: true });
     return () => document.removeEventListener("wheel", onWheel, true);
-  }, [panelEl, isMobile, rawOn, o.harness, probeConv]);
+  }, [panelEl, isMobile, rawOn, o.harness, o.renderer, probeConv]);
 
   // The one-per-browser caption when there is nothing to show yet.
   const convUnavailable = convProbe && (!convSid || (convQuery.isFetched && !convEligible));

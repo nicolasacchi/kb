@@ -7,6 +7,7 @@ import {
   loadedFrom,
   mergeTurns,
   normalizeWindows,
+  sameTurn,
   visibleTurnCount,
   windowOf,
   type ConvTurnsValue,
@@ -167,5 +168,55 @@ describe("mergeTurns object reuse (CVPERF)", () => {
     expect(continuesHeld(prev, range(8, 11))).toBe(true);
     expect(continuesHeld(prev, range(10, 12))).toBe(false);
     expect(continuesHeld(prev, [mkTurn(9, { id: "t-other" })])).toBe(false);
+  });
+});
+
+describe("lean turns (TURNSLIM)", () => {
+  const tool = (result: Record<string, unknown> | null, extra: Record<string, unknown> = {}) => ({
+    item: "ToolCall",
+    name: "Read",
+    kind: "file",
+    headline: "a.ts",
+    input_view: { kind: "Small", pretty: "{}" },
+    result,
+    unpaired: false,
+    path_for_link: null,
+    ...extra,
+  });
+  const full = (raw: string) => mkTurn(5, { role: "assistant", items: [tool({ preview: "p", is_error: false, raw }) as never] });
+  // A lean turn: no raw_lines, no input_view.
+  const lean = (result: Record<string, unknown>) => {
+    const t = mkTurn(5, { role: "assistant", items: [tool(result) as never] }) as unknown as Record<string, unknown>;
+    delete t.raw_lines;
+    const items = t.items as Array<Record<string, unknown>>;
+    delete items[0].input_view;
+    return t as never;
+  };
+
+  it("sameTurn ignores an absent raw_lines and an absent input_view", () => {
+    const h = full("body");
+    expect(sameTurn(h, lean({ preview: "p", is_error: false, raw: "body" }))).toBe(true);
+    expect(sameTurn(lean({ preview: "p", is_error: false, raw: "body" }), h)).toBe(true);
+    // A real difference is still a difference.
+    expect(sameTurn(h, lean({ preview: "q", is_error: false, raw: "body" }))).toBe(false);
+    expect(sameTurn(h, lean({ preview: "p", is_error: false, raw: "other" }))).toBe(false);
+  });
+
+  it("a lean stub for the held full body is the same turn; a held stub never equals a full body", () => {
+    const stub = lean({ preview: "p", is_error: false, raw: "", raw_truncated: true, raw_bytes: 4 });
+    expect(sameTurn(full("body"), stub)).toBe(true);
+    expect(sameTurn(full("bodyy"), stub)).toBe(false);
+    expect(sameTurn(stub, full("body"))).toBe(false);
+    expect(sameTurn(stub, stub)).toBe(true);
+  });
+
+  it("a refetch keeps the held FULL turn when the lean one is a stub of it, and a full read replaces a held stub", () => {
+    const prev: ConvTurnsValue = { total: 6, captureGen: "g1", windows: [windowOf([full("body")])] };
+    const stub = lean({ preview: "p", is_error: false, raw: "", raw_truncated: true, raw_bytes: 4 });
+    const kept = mergeTurns(prev, { total: 6, captureGen: "g2", turns: [stub] });
+    expect(kept.windows[0].turns[0]).toBe(prev.windows[0].turns[0]);
+    const heldStub: ConvTurnsValue = { total: 6, captureGen: "g1", windows: [windowOf([stub])] };
+    const fresh = full("body");
+    expect(addWindow(heldStub, [fresh], { from: 5, to: 5 }).windows[0].turns[0]).toBe(fresh);
   });
 });

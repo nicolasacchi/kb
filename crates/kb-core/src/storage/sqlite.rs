@@ -6498,6 +6498,44 @@ impl Db {
         Ok(rows)
     }
 
+    /// BRIEF13 — the newest-capture session ids that start with `prefix`
+    /// (a plain `[0-9a-zA-Z-]` string, validated by the caller), as
+    /// `(session_id, harness, title)` sorted by session id, at most `limit`.
+    /// A half-open BINARY range over the `session_id` partial unique index
+    /// (`is_newest = 1`), never a `LIKE` (which would be case-folded and
+    /// unindexed). The upper bound is the prefix with its last byte bumped.
+    pub fn sessions_ids_with_prefix(
+        &self,
+        prefix: &str,
+        limit: u32,
+    ) -> Result<Vec<SessionIdPrefixRow>> {
+        if prefix.is_empty() || !prefix.is_ascii() {
+            return Ok(Vec::new());
+        }
+        let mut upper = prefix.as_bytes().to_vec();
+        match upper.last_mut() {
+            Some(b) if *b < 0x7f => *b += 1,
+            _ => return Ok(Vec::new()),
+        }
+        let upper = String::from_utf8(upper).unwrap_or_default();
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT session_id, harness, title FROM sessions
+             WHERE is_newest = 1 AND session_id >= ?1 AND session_id < ?2
+             ORDER BY session_id ASC
+             LIMIT ?3",
+        )?;
+        let rows = stmt
+            .query_map(params![prefix, upper, i64::from(limit)], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// V0048 — the sessions that CONTINUE `session_id` by handoff: every
     /// newest-capture row whose `continued_from_session_id` equals it, as
     /// `(harness, session_id)` pairs, newest start first (one pair per
@@ -8196,6 +8234,9 @@ pub struct FunnelCounts {
     pub committed_events: i64,
     pub committed_sessions: i64,
 }
+
+/// BRIEF13 - `(session_id, harness, title)` of one id-prefix match.
+pub type SessionIdPrefixRow = (String, String, Option<String>);
 
 /// One row from the `session_commits` table (V0019/P5, resolution columns
 /// V0025/W0.4) — a git action.
@@ -17524,6 +17565,35 @@ mod tests {
             ]
         );
         assert!(db.sessions_continued_in("nobody").unwrap().is_empty());
+    }
+
+    #[test]
+    fn sessions_ids_with_prefix_is_a_newest_only_sorted_binary_range() {
+        let mut db = db();
+        for (aid, sid, ts) in [
+            ("p-1", "abcdef-2", 100),
+            ("p-2", "abcdef-1", 200),
+            ("p-3", "abcxyz", 300),
+            ("p-4", "ABCDEF-9", 400),
+            ("p-5", "zzz", 500),
+        ] {
+            db.sessions_upsert(&session_row(aid, sid, ts)).unwrap();
+        }
+        // An older capture of abcdef-1 is not newest and never doubles it.
+        db.sessions_upsert(&session_row("p-old", "abcdef-1", 50))
+            .unwrap();
+        let got: Vec<String> = db
+            .sessions_ids_with_prefix("abcdef", 10)
+            .unwrap()
+            .into_iter()
+            .map(|(sid, _, _)| sid)
+            .collect();
+        assert_eq!(got, vec!["abcdef-1".to_string(), "abcdef-2".to_string()]);
+        // Case-sensitive (a BINARY range, not LIKE).
+        assert_eq!(db.sessions_ids_with_prefix("ABCDEF", 10).unwrap().len(), 1);
+        assert_eq!(db.sessions_ids_with_prefix("abcdef", 1).unwrap().len(), 1);
+        assert!(db.sessions_ids_with_prefix("nope", 10).unwrap().is_empty());
+        assert!(db.sessions_ids_with_prefix("", 10).unwrap().is_empty());
     }
 
     #[test]

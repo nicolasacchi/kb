@@ -656,6 +656,7 @@ async fn ws_real_tap_roundtrip() {
         ]),
         resume_sid: None,
         handoff_from: None,
+        renderer: None,
         cwd: run_dir.to_string_lossy().into_owned(),
         cols: Some(120),
         rows: Some(40),

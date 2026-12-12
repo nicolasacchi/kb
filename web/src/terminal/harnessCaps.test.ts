@@ -18,6 +18,20 @@ describe("harnessCaps", () => {
   });
 });
 
+describe("harnessCaps renderer (FSR2)", () => {
+  it("a fullscreen Claude never auto-opens the Conversation view; the guard stays", () => {
+    expect(harnessCaps("claude", "fullscreen")).toEqual({ convAutoOpen: false, backgroundGuard: true });
+  });
+  it("classic and absent are the unchanged row", () => {
+    expect(harnessCaps("claude", "classic")).toEqual(harnessCaps("claude"));
+    expect(harnessCaps("claude", undefined)).toEqual({ convAutoOpen: true, backgroundGuard: true });
+  });
+  it("another harness gains no capability from a renderer", () => {
+    expect(harnessCaps("omp", "fullscreen")).toEqual({ convAutoOpen: false, backgroundGuard: false });
+    expect(harnessCaps("codex", "fullscreen")).toEqual({ convAutoOpen: false, backgroundGuard: false });
+  });
+});
+
 describe("agentName", () => {
   it("names the running agent", () => {
     expect(agentName("claude")).toBe("Claude");

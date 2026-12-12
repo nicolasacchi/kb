@@ -20,12 +20,21 @@ function row(harness: string): HarnessCaps & { name: string } {
   return Object.prototype.hasOwnProperty.call(TABLE, harness) ? TABLE[harness] : UNKNOWN;
 }
 
-export function harnessCaps(harness: string): HarnessCaps {
+/**
+ * `renderer` (FSR2) is the terminal's own renderer: a `"fullscreen"` Claude
+ * runs on the alternate screen, where there is no scroll-back for the
+ * Conversation view to take over, so it never auto-opens. Everything else
+ * (classic, absent) is the harness row as before.
+ */
+export function harnessCaps(harness: string, renderer?: "classic" | "fullscreen"): HarnessCaps {
   const { convAutoOpen, backgroundGuard } = row(harness);
-  return { convAutoOpen, backgroundGuard };
+  return { convAutoOpen: convAutoOpen && renderer !== "fullscreen", backgroundGuard };
 }
 
 /** The name the UI uses for the running agent. */
 export function agentName(harness: string): string {
   return row(harness).name;
 }
+
+/** Why the Conversation view is unavailable in a full-screen Claude (the More row's reason). */
+export const CONV_FULLSCREEN_REASON = "Not available in full screen";

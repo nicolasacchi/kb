@@ -1184,6 +1184,77 @@ GET  /api/sessions/{session_id}/children    A3 — paged children of one
                                             the same predicate the card's
                                             children lane uses. 404 when
                                             no kb holds the session.
+GET  /api/sessions/{session_id}/brief       BRIEF13 — the budgeted session brief
+     [?budget=N]                            (`kb-session-brief/1`): a deterministic,
+                                            QUOTE-ONLY machine summary of one
+                                            session, built from the card's
+                                            per-lane readers plus the interpreted
+                                            transcript, scoped to the NEWEST
+                                            capture and chain-aware (a segmented
+                                            session reads as one: stored rows
+                                            fold across parts without double
+                                            counting, the view spans the chain,
+                                            the closing text is the tail part's).
+                                            Lanes: `did` (opening prompt with its
+                                            turn id, user turns, files touched
+                                            with action counts, commits, the
+                                            checks verdict and checks), `decided`
+                                            (the session's decision rows), `open`
+                                            (pending asks from the conversation
+                                            projection, `not_committed`, failing
+                                            checks), `closed` (the closing text
+                                            QUOTED with its turn id and stop
+                                            reason; `source` says `view` or, when
+                                            the transcript cannot be read,
+                                            `stored`), `lineage` (root, parent,
+                                            segment chain, child and continuation
+                                            counts), `live` (only when the
+                                            registry has a row) and `pointers`
+                                            (`resume`, `card_url`, `view_url`).
+                                            `?budget=` is in characters, default
+                                            4000, clamped to 500..32000 (garbage
+                                            means the default, never a 400).
+                                            `text` and every list obey it by a
+                                            fixed priority (header, closed, open,
+                                            decided, did, lineage, live,
+                                            pointers); the header and pointers
+                                            always ship. Each list carries
+                                            `<lane>_total` (exact) and
+                                            `<lane>_truncated`; `budget_exceeded`
+                                            is true when even the header and
+                                            pointers overflow, and the optional
+                                            lanes then say `available: false`
+                                            with reason `over budget`. Every
+                                            string is a stored value (possibly
+                                            cut with an ellipsis) or a fixed
+                                            label: no composed prose, no "next
+                                            step", no model. Off loopback every
+                                            quoted string passes the secrets-only
+                                            scrub, exactly as `/view` forces
+                                            `scrub.secrets`; `scrubbed` echoes it.
+                                            A failing reader degrades its lane
+                                            (`available: false` + `reason`),
+                                            never a 500. A sid with a registry
+                                            row and no capture answers 200 with
+                                            `capture_pending: true`, the header,
+                                            `live` and `pointers` from the row
+                                            under the live-status scrub floor and
+                                            every capture lane `available:
+                                            false, reason: "no capture yet"`. The
+                                            `{session_id}` is an exact id, else
+                                            (at least 6 chars of `[0-9a-zA-Z-]`)
+                                            a unique prefix of a newest-capture
+                                            id resolved across kbs: several
+                                            matches answer 409
+                                            (`urn:kb:errors:ambiguous-session`)
+                                            with up to 10 `candidates`
+                                            (`session_id`, `kb`, `harness`,
+                                            `title`), none answers 404. Derived
+                                            per request, persisted nowhere,
+                                            surfaced and never scored; the daemon
+                                            fills `text` and the CLI prints it
+                                            verbatim. CLI: `kb sessions brief
+                                            <id|prefix> [--budget N] [--json]`.
 GET  /api/sessions/{session_id}/memories    Full memory rows for the session
                                             (transcript itself excluded).
 GET  /api/sessions/{session_id}/recalls     MI-W4.2c — the PULL side of
@@ -1361,6 +1432,24 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             byte-identical. Nothing is
                                             stored and no terminal bytes are
                                             read.
+                                            `fields=…,lean` (TURNSLIM, opt-in,
+                                            never part of the default) is the
+                                            Conversation view's slim `turns`:
+                                            no `raw_lines`, `side_lanes`,
+                                            `rewound_turns` or per-call
+                                            `input_view`, and on a WINDOWED
+                                            read a tool result body over 8192
+                                            bytes becomes `raw: ""` with
+                                            `raw_truncated: true` and
+                                            `raw_bytes: N` (the preview stays);
+                                            read that turn alone, without
+                                            `lean`, for the whole body
+                                            (`turns=A..A`). `turns=all` with
+                                            `lean` keeps every body whole.
+                                            Every other key is as in the full
+                                            shape; a daemon or caller that
+                                            does not know the token gets the
+                                            full shape.
                                             CLI: `kb sessions read <id>`
                                             (`--json` prints this wire
                                             verbatim; `--full`/`--tail N`/
@@ -1520,11 +1609,13 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             at 4096 sessions. Fires
                                             `session.state` SSE only when the
                                             derived view `(state, blocked)`
+                                            or the pending-request fingerprint
                                             actually CHANGES (never per beat,
                                             #24); the payload is
                                             `{session_id, harness, state,
                                             holder, project, since_unix,
-                                            blocked, blocked_tool?}`, never
+                                            blocked, blocked_tool?,
+                                            request_kind?}`, never
                                             free text. `blocked` is STICKY
                                             (OL IDEA1): a `blocked` beat sets
                                             it, a `tool` beat keeps it,
@@ -1549,6 +1640,7 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             an older beat never replaces a
                                             newer one. No event is emitted for
                                             it and the SSE payload never
+                                            carries it.
                                             AH7 — on `turn_end` ONLY,
                                             `detail.background` `{agent, shell,
                                             other}` (unsigned integers <= 99,
@@ -1559,7 +1651,32 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             clears it, it never changes the derived
                                             state, and it is not in the
                                             `session.state` payload.
-                                            carries it. Response
+                                            GLANCE1 — on `blocked` ONLY,
+                                            `detail.request` `{kind:
+                                            permission|question|plan, tool?,
+                                            summary? (<=120), question?
+                                            (<=240), options? (<=4 x <=80)}`
+                                            and, on any beat, a top-level
+                                            `first_prompt` (<=70, once) are
+                                            kept in memory, flattened to one
+                                            line and secrets-scrubbed; a token
+                                            pattern that survives drops the
+                                            WHOLE request/prompt (a malformed
+                                            shape is dropped silently, never a
+                                            400). A later `blocked` beat with
+                                            no request keeps it; the unblock,
+                                            `end` or any other event clears
+                                            it. A `status` beat may carry a
+                                            top-level `title` (the harness's
+                                            native session name). Unknown
+                                            fields (body or `detail`) are
+                                            ignored, so an older daemon
+                                            answers 200. `session.state` also
+                                            fires when only the request
+                                            changes (a fingerprint) and then
+                                            carries `request_kind?` (the enum
+                                            word) and no text.
+                                            Response
                                             `{ok, session_id, state, holder,
                                             confidence}`. `auth_bearer` — see
                                             invariant #11's LSC amendment for
@@ -1604,7 +1721,17 @@ GET  /api/sessions/live-status              LSC-2 — the merged cockpit read:
                                             without `--cwd`) rather than a 403.
                                             A blocked row also carries
                                             `blocked_tool?` and
-                                            `blocked_since_unix?`. OL IDEA4:
+                                            `blocked_since_unix?`, and
+                                            GLANCE1 `request?` (kind, tool?,
+                                            summary?, question?, options?;
+                                            re-scrubbed off loopback, dropped
+                                            whole on a surviving token). Every
+                                            row carries `name` (the one daemon
+                                            ladder: native beat title, kb
+                                            title, first prompt, `<project> ·
+                                            <id8>`) and `name_source`
+                                            (`native|derived|fallback`; `operator`
+                                            is reserved). OL IDEA4:
                                             a quiet agent-held hook row also
                                             carries `last_tool?` (a label,
                                             never arguments) and
@@ -1714,9 +1841,25 @@ GET  /api/terms                             SPA-only terminal relays
 GET    /api/terms                           Relay the runner's session
                                             list as `{"terms":[...],
                                             "max_terms":N,
-                                            "live_count":N}` (the last
-                                            two omitted on a malformed
-                                            runner list). `live_count` is
+                                            "live_count":N,
+                                            "launch_renderers":[...]}`
+                                            (`max_terms`/`live_count`
+                                            omitted on a malformed
+                                            runner list;
+                                            `launch_renderers` is the
+                                            runner's `ping` capability
+                                            list, e.g. `["classic",
+                                            "fullscreen"]`, omitted
+                                            when the runner predates
+                                            it or the probe fails; the
+                                            SPA offers the Claude
+                                            full-screen choice only
+                                            when `fullscreen` is
+                                            listed). A full-screen
+                                            Claude row carries
+                                            `renderer:"fullscreen"`;
+                                            a classic row has no
+                                            `renderer` key. `live_count` is
                                             the rows whose pane has not
                                             died, counted by the very
                                             function the launch cap uses,
@@ -1735,7 +1878,19 @@ GET    /api/terms                           Relay the runner's session
                                             persisted.
 POST   /api/terms                           Launch: body `{harness,
                                             resume_sid?, handoff_from?,
-                                            cwd?, cols?, rows?}`.
+                                            cwd?, cols?, rows?,
+                                            renderer?}`. `renderer`
+                                            is `"classic"` (the
+                                            default, forwarded as
+                                            absent) or `"fullscreen"`
+                                            (Claude's own full-screen
+                                            renderer): Claude only
+                                            and never with
+                                            `handoff_from` (400), any
+                                            other value is 400, and a
+                                            runner that predates it
+                                            answers 409 problem type
+                                            `urn:kb:errors:terminal-renderer-unsupported`.
                                             `harness` must be
                                             one of the six known
                                             harnesses; `resume_sid`/
@@ -2836,6 +2991,20 @@ DELETE /api/slates/{slug}?purge=true        LOOPBACK-ONLY hard delete of the who
                                             # `hide` is the seq this post removed from the shown set (a drop
                                             # or a supersede) or null. slate.deleted {slug} on purge.
                                             # Filter server-side with `?filter=slug:<slug>` on /api/events.
+
+# dispatch — kb-dispatch/1, the READ surface (kbt2 DISP12). The ledger is
+# <state>/dispatch/ledger.jsonl (append-only, one row per act or outcome; see
+# kb_core::dispatch). Both routes ride `auth_bearer` and are an EMPTY 404
+# (like an unknown route, checked per request before the ledger is opened)
+# unless `[dispatch] enabled = true`. They write nothing and emit nothing.
+GET  /api/dispatch[?session=&state=&root=&kind=&limit=&cursor=]
+                                            acts, NEWEST first: `{items:[act…], next_cursor}`. Acts are the kinds start|send|answer|ask|stop|resume|reply|rule|policy; approve, deny and outcome rows are NOT items, they feed an act's derived `state` and its `thread`. Filters AND together and an unknown value or parameter is a 400 `bad-filter`, never ignored: `session` = a CLAIMED sender (`from.id` of a session actor) or the target `to.session_id`, plus every act whose parent chain passes through one; `state` = csv of pending-operator|queued|delivered|seen|replied|refused|refused:<reason>|expired|cancelled|ended (`refused` matches every `refused:*`); `root` = `d-<n>`; `kind` = csv of the act kinds. `limit` default 50, clamped to 200; `cursor` = a seq, exclusive; `next_cursor` is null at the end. Each item carries the stored row plus `actor {label, kind, id, harness, strength}` (`label` is `operator` or `claimed`, from the STORED strength only; there is no `verified`), `root`, derived `state`, `unconfirmed` (a `seen` resting on an unconfirmed outcome) and `text`: ONE line the daemon renders (actor label, harness, session id, target, kind, state, parent/root) that the CLI prints verbatim. Off loopback the stored free text (`body.scrubbed`, `answers.*`, reasons) is re-scrubbed with the secrets floor before it leaves; `body.len` and `sha256` stay the stored values. CLI: `kb dispatch ls`.
+GET  /api/dispatch/{id}                     one act (`d-<seq>`): the same fields plus `children` (id, kind, state, text, in seq order), `thread` (every row whose `of` is this act: approve|deny|stop|outcome, each with `at`, `actor`, `state`, `reason`) and `text` (the act line, then the thread and children). 404 `dispatch-unknown` for an absent id, a malformed id or a row that is not an act. CLI: `kb dispatch show|wait`.
+                                            # SSE: dispatch.updated {seq, id, kind, of?, root, state, from_session?, to_session?}
+                                            # is emitted by the WRITE path ONCE PER APPEND, never per read (#24).
+                                            # ids and the derived state of the affected act ONLY: never body,
+                                            # args, question or reason text. Filter server-side with
+                                            # `?filter=session:<sid>` (matches from_session or to_session).
 
 # v0.2 — comments + graph
 GET  /api/kb/{kb}/review/{id}[?visibility=public|all]

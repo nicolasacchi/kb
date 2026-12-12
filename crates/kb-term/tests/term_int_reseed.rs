@@ -937,6 +937,71 @@ fn term_int_reseed_alt_screen() {
     );
 }
 
+/// FSR2: a pane on the alternate screen whose program enabled mouse tracking
+/// (button-event + SGR), bracketed paste: the reseeded
+/// twin must end up with the same input state as a twin fed the stream, so a
+/// viewer seeded from it gets its wheel and clicks back. Without the mouse
+/// flags in the mode capture the twin's tracking is `none`.
+#[test]
+fn term_int_reseed_alt_screen_restores_mouse_and_paste_modes() {
+    let Some(tmux) = tmux_bin() else {
+        eprintln!("SKIP: tmux absent (workspace-test)");
+        return;
+    };
+    let srv = Server::start(&tmux);
+    let stream = srv._dir.file("stream.bin");
+    let bytes: &[u8] = b"NORMAL-ONE\r\n\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004hALT-ONE\r\n";
+    std::fs::write(&stream, bytes).expect("write stream");
+    let ready = srv._dir.file("ready");
+    let pane = srv.new_session(
+        "s",
+        100,
+        30,
+        &ready,
+        &[
+            "sh",
+            "-c",
+            "cat \"$1\"; sleep 300",
+            "_",
+            stream.to_str().unwrap(),
+        ],
+    );
+    let (json, stderr) = run_driver(&DriverParams {
+        sock: &srv.sock,
+        session: "s",
+        tmux: &tmux,
+        cols: 100,
+        rows: 30,
+        pane: &pane,
+        ready: &ready,
+        ref_mode: "file",
+        stream: &stream,
+        scenario: "alt",
+        expect_bytes: bytes.len(),
+        quiescent: None,
+        deadline_secs: 90,
+    });
+    assert_json_ok(&json, &stderr);
+    let input = &json["compare"]["input"];
+    assert_eq!(
+        input["ref"]["tracking"],
+        serde_json::json!("drag"),
+        "the reference twin saw the program enable button-event tracking: {input}"
+    );
+    for key in ["tracking", "encoding", "paste"] {
+        assert_eq!(
+            input["got"][key], input["ref"][key],
+            "the reseeded twin must carry the same {key} as the stream-fed one: {input}"
+        );
+    }
+    assert_eq!(
+        input["got"]["encoding"],
+        serde_json::json!("SGR"),
+        "{input}"
+    );
+    assert_eq!(input["got"]["paste"], serde_json::json!(true), "{input}");
+}
+
 #[test]
 fn term_int_mode_formats_exist_on_pinned_tmux() {
     let Some(tmux) = tmux_bin() else {
@@ -959,6 +1024,12 @@ fn term_int_mode_formats_exist_on_pinned_tmux() {
         "keypad_cursor_flag",
         "keypad_flag",
         "origin_flag",
+        // FSR2: the input-mode tail (EXTRA_MODE_FORMATS).
+        "mouse_standard_flag",
+        "mouse_button_flag",
+        "mouse_all_flag",
+        "mouse_sgr_flag",
+        "bracket_paste_flag",
     ] {
         assert!(
             text.contains(name),

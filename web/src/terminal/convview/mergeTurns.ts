@@ -7,6 +7,7 @@
 // replaced capture reuses ordinals with new ids / a smaller total).
 
 import type { Turn } from "../../api/generated/Turn";
+import { jsonEqual, sameItem } from "./leanTurn";
 
 export interface TurnWindow {
   /** Lowest ordinal the window covers (the REQUESTED bound when known). */
@@ -31,37 +32,28 @@ export interface TurnsTail {
 
 const byOrdinal = (a: Turn, b: Turn) => a.ordinal - b.ordinal;
 
-/** Structural equality of plain JSON values (no allocation; stops at the first difference). */
-function jsonEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (!jsonEqual(a[i], b[i])) return false;
-    return true;
-  }
-  const ka = Object.keys(a);
-  if (ka.length !== Object.keys(b).length) return false;
-  for (const k of ka) {
-    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
-    if (!jsonEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
-  }
-  return true;
-}
-
-/** True when the fetched turn says exactly what the held one says (id, raw lines and items). */
+/**
+ * True when the fetched turn says exactly what the held one says (id, raw lines and items).
+ * TURNSLIM: a lean turn has no `raw_lines` and no `input_view`, and may carry a stub for a
+ * large result body; an absent `raw_lines` on either side is not a difference, and a lean
+ * tool call equals the held full one it stands for (see `sameItem`), so a refetch never
+ * swaps a held full body for a stub.
+ */
 export function sameTurn(a: Turn, b: Turn): boolean {
-  return (
-    a.id === b.id &&
-    a.ordinal === b.ordinal &&
-    a.role === b.role &&
-    a.ts === b.ts &&
-    a.sidechain === b.sidechain &&
-    a.agent_id === b.agent_id &&
-    jsonEqual(a.raw_lines, b.raw_lines) &&
-    jsonEqual(a.items, b.items)
-  );
+  if (
+    a.id !== b.id ||
+    a.ordinal !== b.ordinal ||
+    a.role !== b.role ||
+    a.ts !== b.ts ||
+    a.sidechain !== b.sidechain ||
+    a.agent_id !== b.agent_id
+  ) {
+    return false;
+  }
+  if (a.raw_lines !== undefined && b.raw_lines !== undefined && !jsonEqual(a.raw_lines, b.raw_lines)) return false;
+  if (a.items.length !== b.items.length) return false;
+  for (let i = 0; i < a.items.length; i++) if (!sameItem(a.items[i], b.items[i])) return false;
+  return true;
 }
 
 /**

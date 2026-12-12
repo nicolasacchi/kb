@@ -850,6 +850,8 @@ kb sessions read <id> [--json] [--live] [--follow]
                                     Interpreted terminal transcript reader (header + turns + footer). --live/--follow poll the daemon (W7)
 kb sessions card <id> [--json] [--daemon URL]
                                     A3 — the daemon-rendered session card (`kb-session-card/1`). Prints the daemon's `text` verbatim; the CLI NEVER renders card lanes of its own (the slate-digest precedent). `--json` prints the whole card object. No daemon → a clear error; a missing session → the not-found error other `kb sessions` verbs use. A session heard only from live beats (no capture yet) prints a short live-only card whose `text` says `capture: pending`, never empty lanes as facts (`--json` carries `capture_pending: true`)
+kb sessions brief <id|prefix> [--budget N] [--json] [--daemon URL]
+                                    BRIEF13 — the daemon-rendered session brief (`kb-session-brief/1`): a deterministic, budgeted (default 4000 chars, clamped 500..32000), quote-only summary — did / decided / open / closed / lineage / live / pointers — scoped to the newest capture and chain-aware. Prints the daemon's `text` verbatim; the CLI NEVER renders a brief of its own. `--json` prints the whole object (every list carries `<lane>_total` / `<lane>_truncated`, plus `budget_exceeded`). The id may be a unique prefix of at least 6 chars, resolved by the daemon; an ambiguous prefix prints the candidates and exits non-zero; a missing session → the not-found error other `kb sessions` verbs use. Derived per request, surfaced, never scored
 kb sessions status [--local] [--json] [--no-color]
                                     [--state S,…] [--project P] [--harness H]
                                     [--limit N] [--root DIR] [--daemon URL]
@@ -868,6 +870,10 @@ kb sessions status [--local] [--json] [--no-color]
                                     <reason>`, else `needs you`) in the why column. A quiet
                                     agent-held row also names the last tool it started
                                     (`stalled? · last: Bash 38m`; started, not running; Claude only).
+                                    GLANCE1 — prints the daemon's NAME (its one ladder: native title, kb title,
+                                    first prompt, `<project> · <id8>`) and, for a blocked row, the pending request
+                                    on an indented `request:` line (kind, question or summary, options). `--json`
+                                    includes `name`, `name_source`, `request`.
                                     See docs/live-sessions.md.
 kb sessions show <id> [--json] [--section a,b,..]
                                     Single session detail + memories + artifacts + decisions + effort. OL IDEA3 — a
@@ -1381,6 +1387,54 @@ kb slate wait <n> [--timeout S] [--parent-pid PID] [--json]
                                     new answers and dones on the reading
                                     session's OWN asks in full, so they
                                     arrive with its next prompt.
+kb dispatch ls [--session SID] [--state S,..] [--root d-N] [--kind K,..]
+   [--limit N] [--cursor SEQ]       READ the dispatch ledger (kb-dispatch/1):
+                                    who told which session to do what, and
+                                    what became of it. Newest first; each
+                                    line is rendered by the daemon (the CLI
+                                    composes none) and names the actor
+                                    (`operator` or `claimed`, never
+                                    verified), harness, session id, target,
+                                    kind, derived state and parent/root:
+                                    `d-12 claimed claude session s-ab12 ->
+                                    omp session s-cd34 (repo) send queued
+                                    parent d-9`. Acts only (start, send,
+                                    answer, ask, stop, resume, reply, rule,
+                                    policy); approve/deny/outcome rows feed
+                                    an act's state and its `show` thread.
+                                    `--state refused` matches every
+                                    `refused:<reason>`; an unknown filter
+                                    value is a 400 (exit 1), never ignored.
+                                    `--session` matches a CLAIMED sender or
+                                    the target, plus acts whose parent chain
+                                    passes through one. A next page prints
+                                    its `--cursor` on stderr.
+kb dispatch show <d-N>              one act: derived state, parent, root,
+                                    children and the outcome rows that acted
+                                    on it. Exit 2 on an unknown id.
+kb dispatch wait <d-N> [--timeout S] [--json]
+                                    block until the act is replied to or can
+                                    never be (read-only; subscribes to
+                                    `dispatch.updated` first, then seeds,
+                                    then re-reads on a frame for the act or
+                                    its thread). Exit 0 replied (the only
+                                    positive terminal state) · 1 error
+                                    (including a daemon with `[dispatch]`
+                                    off) · 2 unknown id · 4 still open at
+                                    the timeout (default 3600, 0 = forever;
+                                    the state is named) · 5 gone: refused:*,
+                                    expired, cancelled or ended without a
+                                    reply · 3 unused. `--json` prints
+                                    `{id,state,reason,exit}`.
+kb dispatch watch [--session SID] [--timeout S] [--json]
+                                    follow `dispatch.updated`: seed the seen
+                                    set silently, then print only NEW acts
+                                    and state changes (the connect-time
+                                    event replay prints nothing). Runs until
+                                    interrupted, or `--timeout` seconds.
+                                    Every `kb dispatch` verb takes `--json`
+                                    (the daemon's response verbatim) and
+                                    `--daemon URL`.
 kb desk {offer,update,ls,wait,expire,promote}
                                     ephemeral LLM↔human handoff. Offer a
                                     draft, wait for comments, re-push, or

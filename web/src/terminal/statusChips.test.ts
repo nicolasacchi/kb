@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { statusChips } from "./statusChips";
+import { RENDERER_CHIP, statusChips, withRendererChip } from "./statusChips";
 
 describe("statusChips", () => {
   it("maps every field to a chip in the fixed order", () => {
@@ -79,5 +79,21 @@ describe("statusChips", () => {
   it("keeps markup in a model name as plain text", () => {
     const [chip] = statusChips({ model: "<b>x</b>" });
     expect(chip?.label).toBe("<b>x</b>");
+  });
+});
+
+describe("withRendererChip (FSR2)", () => {
+  it("a classic terminal gets exactly the chips it had (same array, no chip)", () => {
+    const chips = statusChips({ model: "opus" });
+    expect(withRendererChip(chips, undefined)).toBe(chips);
+  });
+  it("a fullscreen terminal leads with the renderer chip and says what it gives up", () => {
+    const chips = statusChips({ model: "opus", branch: "main" });
+    const out = withRendererChip(chips, "fullscreen");
+    expect(out.map((c) => c.id)).toEqual(["renderer", "model", "branch"]);
+    expect(out[0]).toBe(RENDERER_CHIP);
+    expect(RENDERER_CHIP.label).toBe("Full screen");
+    expect(RENDERER_CHIP.title).toContain("Conversation view");
+    expect(chips.map((c) => c.id)).toEqual(["model", "branch"]);
   });
 });

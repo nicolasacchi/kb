@@ -585,6 +585,12 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         .route("/slates/{slug}/close", post(routes::slates::close))
         .route("/slates/{slug}/reopen", post(routes::slates::reopen))
         .route("/slates/{slug}/rotate", post(routes::slates::rotate))
+        // kbt2 DISP12 (sessctl U1.2) — the READ surface of the dispatch
+        // ledger. `auth_bearer` from this tree's layer; each handler
+        // answers an empty 404 when `[dispatch] enabled` is false. Nothing
+        // here writes the ledger or emits an event.
+        .route("/dispatch", get(routes::dispatch_api::list))
+        .route("/dispatch/{id}", get(routes::dispatch_api::show))
         // W3.A/P4 — the projects facet (registry-merged rollup cards).
         // Static, before `/{session_id}`.
         .route("/sessions/projects", get(routes::sessions::projects))
@@ -750,6 +756,13 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         .route(
             "/sessions/{session_id}/children",
             get(routes::session_card::children),
+        )
+        // BRIEF13 — the budgeted, quote-only session brief
+        // (kb-session-brief/1): derived, surfaced-never-scored, persisted
+        // nowhere.
+        .route(
+            "/sessions/{session_id}/brief",
+            get(routes::session_brief::brief),
         )
         // RL-track (v0.18) — reading lists. Multiple named, ordered lists
         // per kb; entries target a whole artifact or an anchored section;
