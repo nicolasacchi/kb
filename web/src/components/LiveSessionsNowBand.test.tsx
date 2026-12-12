@@ -774,4 +774,35 @@ describe("LiveSessionsNowBand - By folder (GLANCE3)", () => {
     fireEvent.click(screen.getByTestId("nowf-show-more"));
     expect(screen.getAllByTestId("nowf-row")).toHaveLength(5);
   });
+  it("adds no second view bar or meta line to the sessions page (they are pinned to one each)", () => {
+    localStorage.clear();
+    renderWithQuery(<LiveSessionsNowBand rows={fleet()} now={NOW_MS} />);
+    expect(document.querySelector("[data-kb-viewbar]")).toBeNull();
+    expect(document.querySelector(".kb-ses__metaline")).toBeNull();
+  });
+});
+
+describe("LiveSessionsNowBand - By folder on a phone (GLANCE3)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("folders are collapsible 44 px heads: the blocked folder starts open, the rest closed but mounted", () => {
+    localStorage.clear();
+    phoneMedia();
+    renderWithQuery(
+      <LiveSessionsNowBand
+        rows={[
+          row({ session_id: "b", state: "working", blocked: true, project: "alpha", cwd: "/w/alpha" }),
+          row({ session_id: "w", state: "working", project: "beta", cwd: "/w/beta" }),
+        ]}
+        now={NOW_MS}
+      />,
+    );
+    const toggles = screen.getAllByTestId("nowf-group-toggle");
+    expect(toggles.map((t) => t.getAttribute("aria-expanded"))).toEqual(["true", "false"]);
+    const bodies = toggles.map((t) => document.getElementById(t.getAttribute("aria-controls") as string));
+    expect(bodies.map((b) => b?.hasAttribute("hidden"))).toEqual([false, true]);
+    fireEvent.click(toggles[1]);
+    expect(toggles[1].getAttribute("aria-expanded")).toBe("true");
+    expect(bodies[1]?.hasAttribute("hidden")).toBe(false);
+  });
 });

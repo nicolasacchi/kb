@@ -517,10 +517,77 @@
   :root:root .kb-nowf {
     display: flex;
     flex-direction: column;
+    flex: 0 1 auto;
     gap: var(--pad-2);
     padding: var(--pad-2) var(--pad-3) var(--pad-3);
     border-bottom: 1px solid var(--rule);
     min-width: 0;
+    /* The page below is a fixed-height column with its own scroller: the band is bounded and scrolls inside. */
+    max-height: 45vh;
+    overflow-y: auto;
+  }
+  :root:root .kb-nowf > * {
+    flex: none;
+  }
+  :root:root .kb-nowf__seg {
+    display: inline-flex;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+  :root:root .kb-nowf__seg-btn {
+    padding: 0 var(--pad-2h);
+    height: var(--ctl-h);
+    border: 0;
+    background: transparent;
+    color: var(--ink-mute);
+    font: inherit;
+    font-size: var(--fs-sm);
+    cursor: pointer;
+  }
+  :root:root .kb-nowf__seg-btn[aria-pressed="true"] {
+    background: var(--bg-card-hi);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  :root:root .kb-nowf__summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    color: var(--ink-mute);
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-nowf__summary > * + *::before {
+    content: "\00b7";
+    margin: 0 var(--pad-2);
+    opacity: 0.6;
+  }
+  :root:root .kb-nowf__group-toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--pad-2);
+    width: 100%;
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2h);
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  :root:root .kb-nowf__group-toggle .kb-nowf__group-name {
+    flex: 1 1 auto;
+  }
+  :root:root .kb-nowf__group-chev {
+    flex: none;
+    transform: rotate(0deg);
+  }
+  :root:root .kb-nowf__group-toggle[aria-expanded="true"] .kb-nowf__group-chev {
+    transform: rotate(90deg);
+  }
+  :root:root .kb-nowf__group-body[hidden] {
+    display: none;
   }
   :root:root .kb-nowf__viewbar {
     min-width: 0;
@@ -530,11 +597,6 @@
     top: 0;
     z-index: var(--z-bar);
     background: var(--bg);
-  }
-  :root:root .kb-nowf__summary .kb-ses__metaline {
-    border-bottom: 0;
-    padding-left: 0;
-    padding-right: 0;
   }
   :root:root .kb-nowf__needyou {
     padding: 0;
@@ -781,19 +843,5 @@
   }
   :root:root .kb-nowf__row {
     padding: var(--pad-2);
-  }
-  :root:root .kb-nowf__summary .kb-ses__metaline {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0 var(--pad-2);
-    min-height: var(--touch-min);
-    color: var(--ink-mute);
-    font-size: var(--fs-xs);
-  }
-  :root:root .kb-nowf__summary .kb-ses__metaline > * + *::before {
-    content: "\00b7";
-    margin-right: var(--pad-2);
-    opacity: 0.6;
   }
 }

@@ -33,11 +33,9 @@ import { Icon } from "@kb/ui/icons";
 import { AttentionMark } from "@kb/ui/AttentionMark";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { Notice } from "@kb/ui/Notice";
-import { ViewBar, type Cluster } from "@kb/ui/ViewBar";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { IconLink } from "./sessions/IconLink";
-import { MetaLine } from "./sessions/MetaLine";
 import LiveSessionRow from "./LiveSessionRow";
 import { getNowView, setNowView, type NowView } from "../lib/nowViewPref";
 import { Info } from "./sessions/Info";
@@ -361,32 +359,30 @@ export default function LiveSessionsNowBand({
   );
 }
 
-const NOW_VIEW_OPTIONS = [
+const NOW_VIEW_OPTIONS: { value: NowView; label: string }[] = [
   { value: "folder", label: "By folder" },
   { value: "state", label: "By state" },
 ];
 
-/// The By folder / By state switch: one segment in the shared ViewBar, remembered in this browser.
+/// The By folder / By state switch: a two-button group, remembered in this browser. Deliberately NOT the shared
+/// ViewBar: the sessions page is pinned to exactly one `[data-kb-viewbar]` and one `.kb-ses__metaline`, and this
+/// band appears on that page whenever a session is live.
 function NowViewBar({ view, onView }: { view: NowView; onView: (v: NowView) => void }) {
-  const clusters: Cluster[] = [
-    {
-      label: "Live sessions",
-      controls: [
-        {
-          id: "now-view",
-          label: "Group live sessions",
-          kind: "segment",
-          options: NOW_VIEW_OPTIONS,
-          value: view,
-          onSelect: (v) => v && onView(v as NowView),
-          attrs: { "data-testid": "now-view-toggle" },
-        },
-      ],
-    },
-  ];
   return (
     <div className="kb-nowf__viewbar" data-testid="now-view-bar">
-      <ViewBar ariaLabel="Live sessions view" clusters={clusters} hideLegends />
+      <div role="group" aria-label="Group live sessions" className="kb-nowf__seg" data-testid="now-view-toggle">
+        {NOW_VIEW_OPTIONS.map((o) => (
+          <button
+            key={o.value}
+            type="button"
+            className="kb-nowf__seg-btn"
+            aria-pressed={view === o.value}
+            onClick={() => onView(o.value)}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -447,7 +443,6 @@ function FolderBand({
       {errorNotice}
       <NowViewBar view={view} onView={onView} />
       <div className="kb-nowf__summary" data-testid="now-summary">
-        <MetaLine>
           {hasBlocked && sum.needYou > 0 ? (
             <button type="button" className="kb-nowf__needyou" data-testid="now-summary-needyou" onClick={scrollToBlocked}>
               {sum.needYou} need you
@@ -457,7 +452,6 @@ function FolderBand({
           )}
           <span data-testid="now-summary-working">{sum.working} working</span>
           <span data-testid="now-summary-idle">{sum.idle} idle</span>
-        </MetaLine>
       </div>
       {mergedByName && (
         <p className="kb-nowf__caption" data-testid="now-folder-caption">
@@ -492,6 +486,11 @@ function FolderGroupSection({
   anchors: Map<string, string>;
 }) {
   const [all, setAll] = useState(false);
+  // Phone: the group head is a 44 px toggle; a folder with a blocked row starts open, the rest closed (the body
+  // stays mounted, `hidden`, like the lanes). Desktop: a plain heading, every group open.
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const open = userOpen ?? group.blocked > 0;
+  const bodyId = `kb-nowf-body-${group.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
   const shown = all || group.hiddenFinished === 0 ? group.rows : group.rows.slice(0, group.rows.length - group.hiddenFinished);
   const title = folderDisplayLabel(group);
   return (
@@ -502,11 +501,31 @@ function FolderGroupSection({
       aria-label={title}
     >
       <h3 className="kb-nowf__group-head">
-        <span className="kb-nowf__group-name" data-testid="nowf-group-name" title={group.parent ? `${group.parent}/${group.label}` : group.label}>
-          {title}
-        </span>
-        <span className="kb-nowf__group-count">{group.rows.length}</span>
+        {phone ? (
+          <button
+            type="button"
+            className="kb-nowf__group-toggle"
+            aria-expanded={open}
+            aria-controls={bodyId}
+            data-testid="nowf-group-toggle"
+            onClick={() => setUserOpen(!open)}
+          >
+            <span className="kb-nowf__group-name" data-testid="nowf-group-name">
+              {title}
+            </span>
+            <span className="kb-nowf__group-count">{group.rows.length}</span>
+            <Icon.Chevron aria-hidden="true" className="kb-nowf__group-chev" />
+          </button>
+        ) : (
+          <>
+            <span className="kb-nowf__group-name" data-testid="nowf-group-name" title={group.parent ? `${group.parent}/${group.label}` : group.label}>
+              {title}
+            </span>
+            <span className="kb-nowf__group-count">{group.rows.length}</span>
+          </>
+        )}
       </h3>
+      <div id={bodyId} className="kb-nowf__group-body" hidden={phone && !open}>
       <ol className="kb-nowf__rows">
         {shown.map((r) => {
           return (
@@ -532,6 +551,7 @@ function FolderGroupSection({
           {all ? "show fewer finished" : `show ${group.hiddenFinished} more finished`}
         </button>
       )}
+      </div>
     </section>
   );
 }
