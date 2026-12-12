@@ -1504,6 +1504,14 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             `session.status` `{session_id, harness}` only when the
                                             merged status changed. Rides `live-status` as `status`,
                                             re-validated under the non-loopback scrub floor.
+                                            re-validated under the non-loopback scrub floor.
+                                            CAPFIX — `status.capture:{state:"ok"|"refused"|"failed",
+                                            reason?:"over_cap"|"timeout"|"error", bytes?, at?}` is the
+                                            capture hook's content-free outcome for the session's
+                                            newest capture attempt (a bad `state` drops the note, a
+                                            bad `reason`/`bytes`/`at` is dropped alone, never a 400).
+                                            `ok` is stored: it clears a refusal. In memory only;
+                                            surfaced (the Conversation view footer), never a state input.
                                             Daemon-wide, NOT `{kb}`-scoped (a
                                             beat arrives before any capture
                                             exists to attribute it to).

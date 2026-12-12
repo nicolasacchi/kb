@@ -489,6 +489,10 @@ impl LiveRegistry {
         if status.branch.is_some() {
             merged.branch = status.branch;
         }
+        // CAPFIX: an `ok` note is STORED so it clears an earlier refusal.
+        if status.capture.is_some() {
+            merged.capture = status.capture;
+        }
         let changed = prev.as_ref() != Some(&merged);
         row.status = Some(merged);
         StatusOutcome {
@@ -1515,6 +1519,46 @@ mod tests {
         let s = stored(&reg, 100).status.unwrap();
         assert_eq!(s.model.as_deref(), Some("m1"));
         assert_eq!(s.context_pct, Some(20));
+    }
+
+    #[test]
+    fn capture_note_merges_and_an_ok_clears_a_refusal() {
+        use kb_core::sessions::live::{CaptureNote, CaptureReason, CaptureState};
+        let reg = LiveRegistry::new();
+        reg.record_beat(row("a", Holder::Agent, 100, 100), 100);
+        let note = |state, reason| LiveStatusInfo {
+            capture: Some(CaptureNote {
+                state,
+                reason,
+                bytes: None,
+                at: None,
+            }),
+            ..Default::default()
+        };
+        reg.record_status("a", "claude", st(Some("m"), Some(5)));
+        let o = reg.record_status(
+            "a",
+            "claude",
+            note(CaptureState::Refused, Some(CaptureReason::OverCap)),
+        );
+        assert!(o.applied && o.changed);
+        let s = stored(&reg, 100).status.unwrap();
+        assert_eq!(s.capture.unwrap().state, CaptureState::Refused);
+        // the other fields are untouched by the capture-only status
+        assert_eq!(s.model.as_deref(), Some("m"));
+        // an ordinary status without a capture note keeps the refusal
+        reg.record_status("a", "claude", st(None, Some(9)));
+        assert_eq!(
+            stored(&reg, 100).status.unwrap().capture.unwrap().state,
+            CaptureState::Refused
+        );
+        // ok clears it (stored, not dropped)
+        let o = reg.record_status("a", "claude", note(CaptureState::Ok, None));
+        assert!(o.changed);
+        assert_eq!(
+            stored(&reg, 100).status.unwrap().capture.unwrap().state,
+            CaptureState::Ok
+        );
     }
 
     #[test]

@@ -18,6 +18,10 @@ trap cleanup EXIT
 # AH1: sandbox HOME/XDG/KB_* before anything can reach a kb (see lib-sandbox.sh).
 . "$SCRIPT_DIR/lib-sandbox.sh"
 kb_test_sandbox "$TMPROOT" || exit 1
+# CAPFIX: the mid-turn capture is spawned detached in production; this file asserts the
+# gate decisions through a mock capture, so run the detached child inline here
+# (test-capture-detached.sh covers the real detach).
+export KB_CAPTURE_SYNC=1
 
 PASS=0
 FAIL=0

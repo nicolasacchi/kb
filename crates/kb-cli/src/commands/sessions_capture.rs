@@ -693,11 +693,18 @@ async fn capture_inner(
         }
     }
     if !skipped_stale {
-        let tmp = PathBuf::from(format!("{}.tmp", out_path.display()));
-        std::fs::write(&tmp, &html)
-            .with_context(|| format!("write capture tmp {}", tmp.display()))?;
-        std::fs::rename(&tmp, &out_path)
-            .with_context(|| format!("finalize capture {}", out_path.display()))?;
+        let tmp = capture_tmp_path(&out_path, std::process::id());
+        let written = std::fs::write(&tmp, &html)
+            .with_context(|| format!("write capture tmp {}", tmp.display()))
+            .and_then(|()| {
+                std::fs::rename(&tmp, &out_path)
+                    .with_context(|| format!("finalize capture {}", out_path.display()))
+            });
+        if let Err(e) = written {
+            // Never leave a half-written staging file behind (it is unique to this process).
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
     }
 
     Ok(CaptureSummary {
@@ -711,6 +718,13 @@ async fn capture_inner(
         secrets_redacted,
         skipped_stale,
     })
+}
+
+/// CAPFIX: the staging path of one capture publish, `<out>.<pid>.tmp`. Still a
+/// `*.tmp` (the watcher's skip pattern), but unique per process so two captures
+/// of one session can never write the same staging file.
+fn capture_tmp_path(out_path: &Path, pid: u32) -> PathBuf {
+    PathBuf::from(format!("{}.{pid}.tmp", out_path.display()))
 }
 
 /// The bash hook's `for f in "$dir"/session-*-"$sid.html"; do [ -f "$f" ] &&
@@ -890,6 +904,22 @@ mod tests {
     use super::super::import::wrap_envelope;
     use super::*;
     use kb_core::sessions::parse_session_html_full;
+
+    #[test]
+    fn two_captures_never_share_a_staging_path_and_it_stays_a_tmp() {
+        let out = Path::new("/c/session-20260101T000000Z-s.html");
+        let a = capture_tmp_path(out, 101);
+        let b = capture_tmp_path(out, 102);
+        assert_ne!(a, b);
+        for p in [&a, &b] {
+            assert!(p.to_string_lossy().ends_with(".tmp"), "{p:?}");
+            assert!(
+                p.to_string_lossy()
+                    .starts_with("/c/session-20260101T000000Z-s.html."),
+                "{p:?}"
+            );
+        }
+    }
 
     fn write(dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);

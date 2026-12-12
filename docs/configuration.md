@@ -472,6 +472,9 @@ matching key.
 | `KB_CAPTURE_LIVE` | unset (off) | `1`/`true`/`yes` turns on mid-session captures: a throttled capture on tool use and compaction, plus ONE interval-bypassing, debounced capture when a `blocked` beat arrives, so a pending question reaches the Conversation and needs-you views. Off by default in the public plugin; each capture costs a re-embed and reindex. |
 | `KB_CAPTURE_MIN_INTERVAL_SECS` | `240` | The throttle between mid-session captures (the blocked capture bypasses it). |
 | `KB_CAPTURE_BLOCKED_DEBOUNCE_SECS` | `20` | Per-session debounce of the blocked-beat capture. |
+| `KB_CAPTURE_DETACHED_BUDGET_SECS` | `120` | CAPFIX: wall budget of the detached capture worker (the mid-turn trigger and Stop's hand-over), independent of the 20 s hook deadline. A timeout is recorded as a failed/timeout outcome. |
+| `KB_CAPTURE_LOCK_WAIT_SECS` | `8` | CAPFIX: how long Stop waits for the per-transcript capture lock before handing its payload to a detached worker instead of dropping it. |
+| `KB_DOCTOR_CAPTURE_LAG_SECS` | `1800` | CAPFIX: `kb doctor --hooks` WARNs when a session's last ok capture is older than its transcript by more than this (transcripts idle for 24 h are ignored). |
 | `KB_STATUS_MIN_INTERVAL_SECS` | `5` | Floor between `status` beats (model, context %, cost, mode, branch); a status is sent only when it changed. |
 | `KB_STATUS_REFRESH_SECS` | `120` | An unchanged status is re-sent this often so the daemon's in-memory row stays fresh. |
 | `KB_BEAT_STATUS` | unset (on) | `0` turns every status send off (the statusLine tee, its companion and the omp extension). `KB_BEAT=0` still stops all beats. |
