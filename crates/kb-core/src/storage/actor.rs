@@ -1199,6 +1199,13 @@ pub enum StorageMsg {
         session_id: String,
         reply: oneshot::Sender<Result<Vec<(String, String)>>>,
     },
+    /// BRIEF13 — newest-capture session ids starting with a prefix
+    /// (`Db::sessions_ids_with_prefix`).
+    SessionsIdsWithPrefix {
+        prefix: String,
+        limit: u32,
+        reply: oneshot::Sender<Result<Vec<(String, String, Option<String>)>>>,
+    },
     /// A3 — resume targets per session id (`Db::sessions_root_of`).
     SessionsRootOf {
         ids: Vec<String>,
@@ -1721,6 +1728,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::SessionsChildrenCount { .. }
             | StorageMsg::SessionsRootOf { .. }
             | StorageMsg::SessionsContinuedIn { .. }
+            | StorageMsg::SessionsIdsWithPrefix { .. }
             | StorageMsg::SessionsChildCounts { .. }
             | StorageMsg::SessionsFolders { .. }
             | StorageMsg::SessionsRecallCoverage { .. }
@@ -3610,6 +3618,13 @@ impl StorageActor {
             }
             StorageMsg::SessionsContinuedIn { session_id, reply } => {
                 let _ = reply.send(self.db.sessions_continued_in(&session_id));
+            }
+            StorageMsg::SessionsIdsWithPrefix {
+                prefix,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(self.db.sessions_ids_with_prefix(&prefix, limit));
             }
             StorageMsg::SessionsRootOf { ids, reply } => {
                 let _ = reply.send(self.db.sessions_root_of(&ids));
@@ -5798,6 +5813,22 @@ impl StorageHandle {
     pub async fn sessions_continued_in(&self, session_id: String) -> Result<Vec<(String, String)>> {
         self.send_and_await(|reply| StorageMsg::SessionsContinuedIn { session_id, reply })
             .await
+    }
+
+    /// BRIEF13 — `(session_id, harness, title)` of the newest-capture
+    /// sessions whose id starts with `prefix` (see
+    /// `Db::sessions_ids_with_prefix`).
+    pub async fn sessions_ids_with_prefix(
+        &self,
+        prefix: String,
+        limit: u32,
+    ) -> Result<Vec<(String, String, Option<String>)>> {
+        self.send_and_await(|reply| StorageMsg::SessionsIdsWithPrefix {
+            prefix,
+            limit,
+            reply,
+        })
+        .await
     }
 
     /// A3 — resume targets per session id (see `Db::sessions_root_of`).
