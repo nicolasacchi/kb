@@ -515,6 +515,84 @@ registering anywhere `kb-memory` is already installed. Design:
   holders and logs; against
   the real planner and `drop-part`; with an older kb it uses
   `tests/fixtures/fake-segment-plan.py`), `tests/test-capture-omp-segments-scale.sh`.
+- **Claude segmented capture (CAPSEG)** - a Claude Code transcript past one
+  segment (16 MiB, `KB_CAPTURE_SEGMENT_BYTES`) - the operator's own sessions
+  pass 55 MB - is captured by `kb-capture.sh` (Stop and its detached worker)
+  as the same ORDERED CHAIN omp uses (V0045 `segment_of`/`segment_idx`),
+  planned by `kb sessions segment-plan --harness claude` and landed by the
+  sourced `kb-capture-claude-seg.sh`, ON BY DEFAULT; `KB_CAPTURE_CLAUDE_SEGMENTS=0`
+  is the kill switch (exactly the CAPFIX behaviour: one capture call, an
+  over-cap transcript refused). A transcript below the threshold takes the
+  unchanged single path (one `kb sessions capture`, no planner call).
+  - **Parts are the original bytes.** The planner cuts BYTE-CONTIGUOUS slices
+    (never mid-record, never a record dropped or rewritten) and only before a
+    human prompt on the live `parentUuid` chain: not a `tool_result` carrier,
+    not `isMeta`, not a sidechain or compaction-summary record, not a synthetic
+    `<...>` wrapper, and not while a `tool_use` issued since the previous
+    prompt is still waiting for its result. Non-chain lines (snapshots,
+    `last-prompt`, queue operations, summaries) ride with the part holding
+    their file position, a rewound branch stays in the slice it sits in, and a
+    `compact_boundary` is preferred as a cut when it fits. There is no hard
+    cut: a stretch with no legal cut stays one large part.
+  - **The chain.** Part 1 keeps the bare session id (the artifact never moves)
+    and is the first slice with NO header, so a below-threshold capture and a
+    chain's part 1 are the same shape. Part k >= 2 is `<id>-pNN`: the verbatim
+    slice behind ONE leading `adapter-meta` header (`sessionId: <id>-pNN`,
+    `harness: claude`, `segmentOf`, `segmentIdx`, `rawSessionId`).
+    `kb sessions recover --chain <id>` drops exactly those headers, so it
+    reproduces the original JSONL byte for byte, which is what `claude -r` reads.
+  - **Only the open tail is rewritten.** A closed part is landed once and keyed
+    (first uuid, last uuid, line count); a capture that finds every closed part
+    landed makes ZERO calls for them, so a turn costs the tail (<= 2 segments),
+    not the session. The tail lands first (the session is searchable at once),
+    then up to `KB_CAPTURE_SEG_FREEZE_PER_PASS` (4) closed parts, oldest first;
+    anything left goes to a detached worker (never the spool: a big transcript is
+    never copied). The planner's checkpoint is validated on every run (size, index
+    checksum, the 4 KiB window before the indexed end, the first-line hash); a
+    transcript Claude rewrites in place is re-indexed, never trusted.
+  - **Subagent sidecars** go to the part whose time range holds their first
+    timestamp (the sidecar files are staged into that part's own scratch
+    directory; workflow journals and TaskOutput snapshots are not staged for a
+    chain).
+  - **Migration and growth order.** Parts always land in ASCENDING order and a
+    pass stops at the first part it cannot land (the per-pass freeze budget or
+    the deadline; the rest goes to a detached worker). A session already
+    captured whole that later crosses the threshold converts in place: part 1 is
+    re-landed FIRST as the first slice (the old whole file would otherwise sit
+    next to a landed tail and show every turn twice), then the closed parts,
+    then the tail. The same order covers ordinary growth that makes a new cut:
+    the old live tail (part N-1) is rewritten shorter as a frozen part BEFORE
+    the new tail lands, so an interrupted pass leaves a shorter conversation
+    (the missing newest stretch lands at the next capture), never the same turn
+    twice. The chain read only widens over the contiguous parts 1..k. Review
+    comments live in the sidecar of the artifact they were made on: part 1 keeps
+    the bare id, so the anchors on turns that stay in part 1 keep resolving
+    against its decoded transcript by the existing anchor ladder; a comment on a
+    turn that moves to a later part cannot follow it (a comment cannot span a cut
+    and there is no cross-artifact move), so it stays on the old artifact as a
+    stale anchor. That anchor behaviour is the existing artifact-id and
+    anchor-resolution machinery, not something the hook adds: it is not covered
+    by a chain-specific test here, and the conversion does not print a count of
+    the comments left behind.
+  - **Over the 48 MiB cap.** The cap is NOT raised and `--allow-oversized` is
+    never passed: every part is checked against it before it is landed, and the
+    capture is refused if one part still exceeds it (the planner cuts near the
+    segment target but has no hard cut, so a stretch with no legal cut can grow
+    past `2 x target` and up to or beyond the cap). The CAPFIX refusal
+    (`refused/over_cap`, the doctor WARN, the Conversation footer) now fires only
+    when segmentation itself is impossible (kill switch, no `kb`, a `kb` without
+    `segment-plan --harness claude`, a planner error, or a stretch with no legal
+    cut that still exceeds the cap), and says so.
+  - **Reads.** `GET /api/sessions/{id}/view`, the conversation projection and
+    its Find, and the card's stats lane read any member id of a chain as ONE
+    conversation (continuous ordinals, `turns_total` of the whole chain, the same
+    `t-<uuid12>` turn ids as the unsegmented transcript); omp chains get the same
+    read. The `claude -r` acceptance of a recovered file is not exercised here:
+    byte equality with the source is the proxy.
+  Tests: `tests/test-capture-claude-segments.sh` (real kb, synthetic transcripts
+  from `tests/fixtures/claude-chain-tool.py`), the planner's own unit tests
+  (`sessions_segment_plan_claude_tests.rs`) and the `/view` chain read in
+  `crates/kb-server/tests/end_to_end.rs`.
 - **One per-session key (v0.45 N4)** - every per-session file name (capture
   file, spool item, throttle lookup, markers) derives from `hook_sid_key`, and
   `kb sessions capture` (`sanitize_sid`) uses the identical algorithm: a plain
