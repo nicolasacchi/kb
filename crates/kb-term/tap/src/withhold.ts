@@ -18,6 +18,17 @@
 // CSI passes verbatim, EXCEPT OSC 52 whose payload never enters the ring
 // path (streamed through the router) and is dropped entirely above 1 MiB.
 //
+// Alt state seeding and the alt-exit mouse reset (FSR2). The alt flag starts
+// false and is otherwise learned only from the stream, so a tap that is
+// (re)started while the pane is ALREADY on the alternate screen would strip
+// the app's next mouse enable as a main-screen one: `setAlt` lets the
+// caller seed it from tmux's own `alternate_on`. With `resetMouseOnAltExit`
+// a leave-alt sequence (?1049/?1047/?47 l) is followed by the mouse resets,
+// so an app that exits or crashes WITHOUT resetting its mouse modes cannot
+// leave the shared viewers in a mouse mode on the main screen (the wheel
+// would stop scrolling the scroll-back). Off by default: the viewers' tap
+// turns it on; the exhaustive split tests keep their byte-exact output.
+//
 // Also tracked here (it sees every CSI): the alt screen (CSI ? 1049/1047/47
 // h|l) and synchronized output (CSI ?2026h/l), which T7 joins use as the
 // quiescent-point signal.
@@ -50,7 +61,29 @@ const OSC52 = '52;';
 
 type State = 'ground' | 'esc' | 'csi' | 'csiOvercap' | 'osc' | 'oscEsc' | 'str' | 'strEsc';
 
+export interface WithholderOpts {
+  /** Initial alternate-screen state (default false). */
+  alt?: boolean;
+  /** Emit the mouse resets after a leave-alt sequence (default false). */
+  resetMouseOnAltExit?: boolean;
+}
+
+/** CSI ? 1000;1002;1003;1005;1006;1015;1016 l, the reset a leave-alt appends. */
+const MOUSE_RESET = [ESC, 0x5b, 0x3f, ...Array.from('1000;1002;1003;1005;1006;1015;1016l', (ch) => ch.charCodeAt(0))];
+
 export class Withholder {
+  private readonly resetMouseOnAltExit: boolean;
+
+  constructor(opts: WithholderOpts = {}) {
+    this.altScreen = opts.alt ?? false;
+    this.resetMouseOnAltExit = opts.resetMouseOnAltExit ?? false;
+  }
+
+  /** Seed (or correct) the alternate-screen flag from outside the stream. */
+  setAlt(on: boolean): void {
+    this.altScreen = on;
+  }
+
   private state: State = 'ground';
   private csi: number[] = [];
   private osc: number[] = [];
@@ -340,13 +373,16 @@ export class Withholder {
     const hasMode = (set: Set<number>) => nums.some((n) => set.has(n));
 
     // Track alt screen + sync mode from the source stream (main and alt).
+    const wasAlt = this.altScreen;
     if (prefix === 0x3f && (final === 0x68 || final === 0x6c)) {
       if (hasMode(ALT_MODES)) this.altScreen = final === 0x68;
       if (hasMode(new Set([SYNC_MODE]))) this.syncModeOn = final === 0x68;
     }
+    const leftAlt = wasAlt && !this.altScreen;
 
     const emit = () => {
       ctx.out.push(ESC, 0x5b, ...body, final);
+      if (leftAlt && this.resetMouseOnAltExit) ctx.out.push(...MOUSE_RESET);
     };
 
     if (this.altScreen) {

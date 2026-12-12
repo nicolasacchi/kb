@@ -29,11 +29,18 @@
 // would save the cursor and overwrite the normal DECSC slot just set.
 // DERIVED BY REASONING, NOT RUN when written: the T1 matrix is the arbiter.
 //
-// Post-filter: the assembled seed is stripped of main-screen mouse enables,
-// kitty-keyboard push/set, ?2031 and never contains queries; mouse removals
-// are counted in withheld.mouse (0 in every T6 test stream -- non-zero
-// means a T3/T7 bug is being papered over and the tests fail on it).
-// ?2026 must be absent (asserted).
+// Post-filter: the serialize body is stripped of mouse enables; kitty-keyboard
+// push/set and ?2031 throw and a seed never contains queries. MAIN-screen
+// seeds never carry a mouse mode (a viewer in a mouse mode on the main
+// screen loses wheel scroll-back), and the removals are counted in
+// withheld.mouse (0 in every T6 test stream -- non-zero means a T3/T7 bug is
+// being papered over and the tests fail on it). ALTERNATE-screen seeds
+// restore the pane's real mouse tracking + encoding in the mode tail, after
+// the alt composition (FSR2): without it a viewer that joins or reloads while
+// a full-screen app (Claude's fullscreen renderer) is up gets no wheel and
+// no clicks until the app next re-arms its mouse. There the body's own mouse
+// enables are replaced by that authoritative tail and not counted, so
+// withheld.mouse stays 0. ?2026 must be absent (asserted).
 //
 // Adapters vs the T6 brief (merged code wins): the T5 factory returns
 // {term, serialize, feed, ...} and its SerializeLike types serialize() as
@@ -233,6 +240,30 @@ function decscusr(st: TwinState): string {
   return `${ESC}[${idx * 2 + (st.cursorBlink ? 1 : 2)} q`;
 }
 
+/** Mouse-restore bytes for an ALT seed: the tracking protocol the twin holds,
+ * then its encoding. When the encoding is unreadable and a protocol is on,
+ * SGR is assumed (every full-screen app that enables tracking asks for it,
+ * and the default encoding cannot address columns past 223). */
+function mouseRestore(st: TwinState): string {
+  const proto: Record<string, number> = { x10: 9, vt200: 1000, drag: 1002, any: 1003 };
+  const n = proto[st.mouse.protocol];
+  if (n === undefined) return '';
+  let s = `${ESC}[?${n}h`;
+  const enc: Record<string, number> = { SGR: 1006, SGR_PIXELS: 1016, UTF8: 1005 };
+  if (st.mouse.encoding === null) s += `${ESC}[?1006h`;
+  else if (enc[st.mouse.encoding] !== undefined) s += `${ESC}[?${enc[st.mouse.encoding]}h`;
+  return s;
+}
+
+function stripMouse(text: string): { text: string; removed: number } {
+  let removed = 0;
+  const out = text.replace(MOUSE_RE, () => {
+    removed++;
+    return '';
+  });
+  return { text: out, removed };
+}
+
 /** Mode byte for `?N` set/reset from a captured mode value. */
 function modeSeq(n: number, on: boolean | string | number): string {
   return `${ESC}[?${n}${on ? 'h' : 'l'}`;
@@ -273,8 +304,14 @@ export function buildSeed(
   if (st.active === 'alternate' && parts.length < 2) {
     throw new Error('seed: alt active but serialize body has no 1049h');
   }
-  const normalPart = parts[0];
-  const altPart = parts[1] ?? '';
+  // Mouse enables in the serialize body are never trusted: main seeds drop
+  // (and count) them, alt seeds drop them and re-emit the twin's real state
+  // in the mode tail below.
+  const strippedNormal = stripMouse(parts[0]);
+  const strippedAlt = stripMouse(parts[1] ?? '');
+  const normalPart = strippedNormal.text;
+  const altPart = strippedAlt.text;
+  const withheldMouse = st.active === 'normal' ? strippedNormal.removed + strippedAlt.removed : 0;
 
   // Charset/glevel fail-closed (typed, see SeedCharsetError): designations
   // cannot be re-emitted from captured state (xterm keeps only the built
@@ -379,6 +416,9 @@ export function buildSeed(
     appended += modeSeq(4, st.modes.insertMode);
     appended += modeSeq(1, st.modes.applicationCursorKeysMode);
     appended += modeSeq(66, st.modes.applicationKeypadMode);
+    // AFTER the alt composition above (?47h + altPart): the pane's mouse
+    // tracking + encoding, alternate screen only.
+    if (st.active === 'alternate') appended += mouseRestore(st);
   }
 
   // Final trailer: absolute cursor placement (origin re-asserted after CUP
@@ -400,14 +440,13 @@ export function buildSeed(
 
   out += appended;
 
-  // Post-filter: strip mouse enables (counted), ?2031 and kitty-keyboard
-  // push/set (throwing: they are never in a legal body -- presence would be
-  // a T3-composition bug, not something to paper over).
-  let withheld = 0;
-  out = out.replace(MOUSE_RE, () => {
-    withheld++;
-    return '';
-  });
+  // Post-filter: ?2031 and kitty-keyboard push/set throw (they are never in
+  // a legal body -- presence would be a T3-composition bug, not something to
+  // paper over). A main seed must also be mouse-free (the body was stripped
+  // above; this catches a tail that grew one).
+  if (st.active === 'normal' && /\x1b\[\?(?:1000|1002|1003|1005|1006|1015|1016)[hl]/.test(out)) {
+    throw new Error('seed: mouse mode in a main-screen seed');
+  }
   for (const re of [FORBIDDEN_RE, /\x1b\[>[\d;]*u/g, /\x1b\[=[\d;]*u/g]) {
     if (re.test(out)) throw new Error('seed: kitty-keyboard/?2031 sequence in serialize body');
   }
@@ -419,6 +458,6 @@ export function buildSeed(
     offset: opts.atOffset,
     scrollbackLines: Math.max(0, st.normal.length - st.rows),
     tailBytes: encoder.encode(early + appended).length,
-    withheld: { mouse: withheld },
+    withheld: { mouse: withheldMouse },
   };
 }

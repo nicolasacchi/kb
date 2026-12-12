@@ -2,7 +2,7 @@
 // command promises the test resolves by hand; a real xterm twin.
 import { test, expect } from 'bun:test';
 import { makeTwin, type Twin } from '../src/twin.ts';
-import { MAX_RESEED_ATTEMPTS, MODE_FORMATS, QUIESCENT_MAX_MS, QUIESCENT_MS, Reseeder, ReseedError, modeRestoreBytes, type ReseedStats } from '../src/reseed.ts';
+import { EXTRA_MODE_FORMATS, MAX_RESEED_ATTEMPTS, MODE_FORMATS, QUIESCENT_MAX_MS, QUIESCENT_MS, Reseeder, ReseedError, inputModeRestoreBytes, modeRestoreBytes, type ReseedStats } from '../src/reseed.ts';
 import { ControlError } from '../src/control.ts';
 import { dumpRows, stateOf } from './support/compare.ts';
 
@@ -116,7 +116,7 @@ test('reseed_sends_A_capture_B_in_one_write', async () => {
       'capture-pane -p -e -J -S - -t %0',
       'capture-pane -p -e -J -S - -a -t %0',
       "display-message -p -t %0 'B #{history_size} #{cursor_x} #{cursor_y}'",
-      `display-message -p -t %0 'M ${MODE_FORMATS.map((f) => `#{${f}}`).join(' ')}'`,
+      `display-message -p -t %0 'M ${MODE_FORMATS.map((f) => `#{${f}}`).join(' ')} ${EXTRA_MODE_FORMATS.map((f) => `x#{${f}}`).join(' ')}'`,
     ]);
     await resolveAttempt(control, ['hello'], ['A 0 5 0'], ['B 0 5 0'], ['M 1 0 23 1 1 0 0 0 0'], ['normal-line']);
     const r = await done;
@@ -267,6 +267,85 @@ test('reseed_restores_alt_screen_region_and_wrap_modes', async () => {
   } finally {
     twin.dispose();
   }
+});
+
+/** The twin's live mouse state: public tracking mode + the internal encoding. */
+function mouseOf(twin: Twin): { tracking: string; encoding: string | null; paste: boolean; focus: boolean } {
+  const modes = twin.term.modes as unknown as { mouseTrackingMode: string; bracketedPasteMode: boolean; sendFocusMode: boolean };
+  const core = (twin.term as unknown as { _core?: { coreMouseService?: { activeEncoding?: string } } })._core;
+  return {
+    tracking: modes.mouseTrackingMode,
+    encoding: core?.coreMouseService?.activeEncoding ?? null,
+    paste: modes.bracketedPasteMode,
+    focus: modes.sendFocusMode,
+  };
+}
+
+test('reseed_restores_mouse_paste_and_focus_on_the_alternate_screen', async () => {
+  const { control, twin, reseeder } = setup();
+  try {
+    // alternate=1; extras: standard=1 button=1 all=0 sgr=1 paste=1 focus=1
+    const mode = ['M 1 0 23 1 1 0 0 0 0 x1 x1 x0 x1 x1 x1'];
+    const done = reseeder.reseed('%0', { quiescentMs: 0 });
+    await tick();
+    await resolveAttempt(control, ['alt-1'], ['A 0 2 1'], ['B 0 2 1'], mode, ['normal-1']);
+    const r = await done;
+    expect(r.mode?.mouseStandard).toBe(true);
+    expect(r.mode?.mouseSgr).toBe(true);
+    expect(stateOf(twin.term as never).activeBuffer).toBe('alternate');
+    const m = mouseOf(twin);
+    expect(m.tracking).toBe('drag'); // 1000 then 1002: the last enable wins
+    expect(m.encoding).toBe('SGR');
+    expect(m.paste).toBe(true);
+    expect(m.focus).toBe(true);
+  } finally {
+    twin.dispose();
+  }
+});
+
+test('reseed_never_restores_mouse_on_the_main_screen_but_restores_paste', async () => {
+  const { control, twin, reseeder } = setup();
+  try {
+    // alternate=0 with every mouse flag set (an app that left mouse on).
+    const mode = ['M 0 0 23 1 1 0 0 0 0 x1 x1 x1 x1 x1 x0'];
+    const done = reseeder.reseed('%0', { quiescentMs: 0 });
+    await tick();
+    await resolveAttempt(control, ['line'], ['A 0 2 1'], ['B 0 2 1'], mode);
+    await done;
+    const m = mouseOf(twin);
+    expect(m.tracking).toBe('none');
+    expect(m.encoding).not.toBe('SGR');
+    expect(m.paste).toBe(true);
+    expect(m.focus).toBe(false);
+  } finally {
+    twin.dispose();
+  }
+});
+
+test('reseed_without_the_extra_mode_fields_restores_no_input_modes', async () => {
+  const { control, twin, reseeder } = setup();
+  try {
+    const done = reseeder.reseed('%0', { quiescentMs: 0 });
+    await tick();
+    // The pre-FSR2 nine-field reply and a reply where tmux lacks every name
+    // (bare `x` tokens) both parse as unknown.
+    await resolveAttempt(control, ['alt-1'], ['A 0 2 1'], ['B 0 2 1'], ['M 1 0 23 1 1 0 0 0 0 x x x x x x'], ['n']);
+    const r = await done;
+    expect(r.mode?.mouseStandard).toBe(null);
+    expect(r.mode?.bracketPaste).toBe(null);
+    expect(mouseOf(twin).tracking).toBe('none');
+    expect(inputModeRestoreBytes(r.mode)).toBe('');
+    expect(inputModeRestoreBytes(null)).toBe('');
+  } finally {
+    twin.dispose();
+  }
+});
+
+test('input_mode_restore_bytes_order_and_alt_gate', () => {
+  const base = { alternateOn: true, scrollTop: 0, scrollBottom: 23, wrap: true, cursor: true, insert: false, keypadCursor: false, keypad: false, origin: false };
+  const all = { ...base, mouseStandard: true, mouseButton: true, mouseAll: true, mouseSgr: true, bracketPaste: true, focus: true };
+  expect(inputModeRestoreBytes(all)).toBe('\x1b[?2004h\x1b[?1004h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h');
+  expect(inputModeRestoreBytes({ ...all, alternateOn: false })).toBe('\x1b[?2004h\x1b[?1004h');
 });
 
 test('reseed_waits_for_quiescence', async () => {

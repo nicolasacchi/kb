@@ -205,6 +205,93 @@ test('mouse-on twin: body enables are filtered and counted', async () => {
   }
 });
 
+async function altSeedFor(stream: string): Promise<{ twin: Twin; text: string; withheld: number; bytes: Uint8Array }> {
+  const twin = makeTwin(40, 12);
+  const seq = enc(stream);
+  await twin.feed(seq);
+  const ground = new GroundTracker();
+  ground.push(seq);
+  const seed = buildSeed(twin, { scrollback: 50000, atOffset: 1, ground, pending: 0 });
+  return { twin, text: Buffer.from(seed.bytes).toString('latin1'), withheld: seed.withheld.mouse, bytes: seed.bytes };
+}
+
+function mouseOf(twin: Twin): { tracking: string; encoding: string | null } {
+  const modes = twin.term.modes as unknown as { mouseTrackingMode: string };
+  const core = (twin.term as unknown as { _core?: { coreMouseService?: { activeEncoding?: string } } })._core;
+  return { tracking: modes.mouseTrackingMode, encoding: core?.coreMouseService?.activeEncoding ?? null };
+}
+
+test('alt seed restores the pane mouse tracking + encoding AFTER the alt composition, uncounted', async () => {
+  const { twin, text, withheld, bytes } = await altSeedFor(`${E}[?1049h${E}[?1000h${E}[?1002h${E}[?1006h${E}[?2004h${E}[?1004hALT`);
+  try {
+    // The twin carries the app's real state.
+    expect(mouseOf(twin)).toEqual({ tracking: 'drag', encoding: 'SGR' });
+    // The tail names ONLY the live protocol (drag) and the encoding (SGR);
+    // the body's own enables are dropped, not duplicated.
+    expect(text.split(`${E}[?1002h`).length - 1).toBe(1);
+    expect(text.split(`${E}[?1006h`).length - 1).toBe(1);
+    expect(text.includes(`${E}[?1000h`)).toBe(false);
+    // Ordered after the alt composition (?47h + the alt body).
+    const alt = text.indexOf(`${E}[?47h`);
+    expect(alt).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf(`${E}[?1002h`)).toBeGreaterThan(alt);
+    expect(text.indexOf(`${E}[?1002h`)).toBeGreaterThan(text.indexOf('ALT'));
+    // 2004 and 1004 ride the same tail (already restored before FSR2).
+    expect(text.includes(`${E}[?2004h`)).toBe(true);
+    expect(text.includes(`${E}[?1004h`)).toBe(true);
+    // Tripwire semantics: an alt seed never trips withheld.mouse.
+    expect(withheld).toBe(0);
+    // A fresh viewer fed the seed ends up in the same mouse state, on alt.
+    const viewer = makeTwin(40, 12);
+    try {
+      await viewer.feed(bytes);
+      expect(mouseOf(viewer)).toEqual({ tracking: 'drag', encoding: 'SGR' });
+      expect(stateOf(viewer.term as never).activeBuffer).toBe('alternate');
+    } finally {
+      viewer.dispose();
+    }
+  } finally {
+    twin.dispose();
+  }
+});
+
+test('alt seed with mouse off emits no mouse sequences; any-motion maps to 1003', async () => {
+  const off = await altSeedFor(`${E}[?1049hALT`);
+  try {
+    expect(off.text.includes(`${E}[?100`)).toBe(false);
+    expect(off.withheld).toBe(0);
+  } finally {
+    off.twin.dispose();
+  }
+  const any = await altSeedFor(`${E}[?1049h${E}[?1003h${E}[?1006hALT`);
+  try {
+    expect(any.text.includes(`${E}[?1003h`)).toBe(true);
+    expect(any.text.includes(`${E}[?1006h`)).toBe(true);
+    expect(any.withheld).toBe(0);
+  } finally {
+    any.twin.dispose();
+  }
+});
+
+test('main seed after a leaked mouse mode strips it and counts it (the alt rule does not leak to main)', async () => {
+  // An app that enabled mouse on the alt screen and left it on across a
+  // return to the main screen: the viewer must not inherit it.
+  const { twin, text, bytes } = await altSeedFor(`${E}[?1049h${E}[?1000h${E}[?1006hALT${E}[?1049lMAIN`);
+  try {
+    expect(stateOf(twin.term as never).activeBuffer).toBe('normal');
+    for (const pat of ['1000', '1002', '1003', '1006']) expect(text.includes(`${E}[?${pat}`)).toBe(false);
+    const viewer = makeTwin(40, 12);
+    try {
+      await viewer.feed(bytes);
+      expect(mouseOf(viewer).tracking).toBe('none');
+    } finally {
+      viewer.dispose();
+    }
+  } finally {
+    twin.dispose();
+  }
+});
+
 test('deterministic bytes for a fixed stream+offset (golden sha256)', async () => {
   const seq = `${E}[?2026h${E}[H${E}[2J${E}[3J${E}[1;31mhello${E}[?2026l${E}[3;10r${'x'.repeat(40)}`;
   const twin = makeTwin(40, 12);
