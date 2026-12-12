@@ -357,7 +357,7 @@ fn action_bucket(action: &str) -> u8 {
     }
 }
 
-async fn files_lane(
+pub(super) async fn files_lane(
     state: &Arc<KbHandles>,
     session: &SessionOut,
     session_id: &str,
@@ -414,7 +414,7 @@ async fn files_lane(
     }
 }
 
-async fn decisions_lane(
+pub(super) async fn decisions_lane(
     state: &Arc<KbHandles>,
     session: &SessionOut,
     session_id: &str,
@@ -451,7 +451,7 @@ async fn decisions_lane(
     }
 }
 
-async fn commits_lane(
+pub(super) async fn commits_lane(
     state: &Arc<KbHandles>,
     session: &SessionOut,
     session_id: &str,
@@ -1055,7 +1055,7 @@ fn summary_from(
     }
 }
 
-async fn summary_lane(
+pub(super) async fn summary_lane(
     state: &Arc<KbHandles>,
     session: &SessionOut,
     session_id: &str,
@@ -1154,7 +1154,7 @@ async fn slate_lane(
     }
 }
 
-fn live_lane(state: &Arc<KbHandles>, session_id: &str) -> LiveLane {
+pub(super) fn live_lane(state: &Arc<KbHandles>, session_id: &str) -> LiveLane {
     let now_unix = chrono::Utc::now().timestamp();
     // `snapshot` is sync and drops its guard before returning (invariant
     // #15: no guard crosses an await); reduced to owned values here.
@@ -1348,7 +1348,7 @@ async fn stats_lane(state: &Arc<KbHandles>, session: &SessionOut, session_id: &s
     }
 }
 
-async fn outcome_lane(
+pub(super) async fn outcome_lane(
     session: &SessionOut,
     files_rows: &[FileRow],
     commit_rows: &[CommitRow],
@@ -1503,7 +1503,7 @@ const LIVE_ONLY_TITLE_MAX_CHARS: usize = kb_core::sessions::OUTCOME_WIRE_MAX_CHA
 /// a registry row that outlives its capture (a deleted capture) keeps
 /// answering `capture_pending` until the registry sweeps it, at most
 /// `live_registry::REGISTRY_TTL_SECS` after its last beat.
-fn live_only_card(
+pub(super) fn live_only_card(
     state: &Arc<KbHandles>,
     peer: Option<std::net::IpAddr>,
     source: crate::middleware::IdentitySource,

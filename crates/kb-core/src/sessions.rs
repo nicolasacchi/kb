@@ -50,6 +50,10 @@ pub mod card;
 /// and the presence windows. Re-exported below, so every consumer says
 /// `kb_core::sessions::HARNESS_DEFAULT`, never a literal.
 pub mod constants;
+/// BRIEF13 — `kb-session-brief/1`: the budgeted, quote-only machine summary of
+/// one session (wire types + the budgeter; the route that fills it is
+/// kb-server's). Not `handoff::brief`.
+pub mod session_brief;
 
 /// AH3 — the one verified per-harness resume-command table.
 pub mod resume;
