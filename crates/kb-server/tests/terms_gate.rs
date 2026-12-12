@@ -1445,7 +1445,11 @@ async fn every_relay_carries_the_exact_runner_request() {
 
     assert_eq!(
         drive(&fake, addr, "GET", "", "").await,
-        vec![serde_json::json!({"op": "list"})]
+        // The rows, then the capability ping (FSR2).
+        vec![
+            serde_json::json!({"op": "list"}),
+            serde_json::json!({"op": "ping"})
+        ]
     );
     assert_eq!(
         drive(
