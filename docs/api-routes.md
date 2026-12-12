@@ -211,6 +211,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/sessions/threads/save` | `routes::sessions::save_thread` |
 | GET | `/api/sessions/work` | `routes::sessions::work` |
 | GET | `/api/sessions/{session_id}` | `routes::sessions::get` |
+| GET | `/api/sessions/{session_id}/brief` | `routes::session_brief::brief` |
 | GET | `/api/sessions/{session_id}/card` | `routes::session_card::card` |
 | GET | `/api/sessions/{session_id}/children` | `routes::session_card::children` |
 | GET | `/api/sessions/{session_id}/comments` | `routes::sessions::session_comments` |
