@@ -218,6 +218,9 @@ pub fn classify_codex_session(
         last_tool: None,
         last_tool_at: None,
         background: None,
+        name: None,
+        name_source: None,
+        request: None,
     })
 }
 

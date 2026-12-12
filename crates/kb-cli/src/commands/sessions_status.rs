@@ -36,8 +36,8 @@
 
 use anyhow::{bail, Result};
 use kb_core::sessions::live::{
-    is_tool_label, BackgroundCounts, Confidence, Holder, LivePolicy, LiveSession, LiveState,
-    StateSource,
+    is_tool_label, BackgroundCounts, BlockedRequest, Confidence, Holder, LivePolicy, LiveSession,
+    LiveState, NameSource, StateSource,
 };
 use kb_core::sessions::live_adapters::{self, LiveRoots};
 use kb_core::sessions::HARNESSES;
@@ -222,6 +222,13 @@ fn live_session_from_wire(v: &serde_json::Value) -> Option<LiveSession> {
         // AH7 — the SAME parser the daemon applies at intake: no
         // hand-written rules here, so a skewed daemon cannot widen them.
         background: BackgroundCounts::from_wire(&v["background"]),
+        // GLANCE1 — the daemon's own ladder result and request, re-validated
+        // by the SAME parser the daemon applies; the CLI adds no rule.
+        name: v["name"].as_str().and_then(|n| {
+            kb_core::sessions::live::scrub_line_opt(n, kb_core::sessions::live::LIVE_NAME_MAX_CHARS)
+        }),
+        name_source: v["name_source"].as_str().and_then(NameSource::parse),
+        request: BlockedRequest::from_wire(&v["request"]),
     })
 }
 
@@ -522,7 +529,13 @@ fn print_lane(name: &str, rows: &[&LiveSession], no_color: bool, now_unix: i64) 
     for r in rows {
         let elapsed = fmt_elapsed(r.since_secs);
         let project = r.project.as_deref().unwrap_or("-");
-        let title = r.title.as_deref().unwrap_or("(no title)");
+        // GLANCE1 — the NAME column is the daemon's own ladder result; a row
+        // without one (`--local`, an older daemon) keeps the old title text.
+        let title = r
+            .name
+            .as_deref()
+            .or(r.title.as_deref())
+            .unwrap_or("(no title)");
         let sid8: String = r.session_id.chars().take(8).collect();
         let glyph = harness_glyph(&r.harness);
         // Safe to share the slot: tool evidence is never shown on a Waiting
@@ -543,8 +556,30 @@ fn print_lane(name: &str, rows: &[&LiveSession], no_color: bool, now_unix: i64) 
                 dim_tail(&line, &tag)
             }
         );
+        // GLANCE1 — a blocked row with a pending request shows it on an
+        // indented line under the row (the daemon's fields, verbatim).
+        if let Some(req) = r.request.as_ref() {
+            println!("          {}", request_line(req));
+        }
     }
     println!();
+}
+
+/// GLANCE1 — `request: question (AskUserQuestion): Which database? [pg | sqlite]`.
+/// Kind, optional tool, the question else the summary, then the options.
+/// Pure rendering of the daemon's already-scrubbed fields.
+fn request_line(r: &BlockedRequest) -> String {
+    let mut s = format!("request: {}", r.kind.as_str());
+    if let Some(t) = r.tool.as_deref() {
+        s.push_str(&format!(" ({t})"));
+    }
+    if let Some(t) = r.question.as_deref().or(r.summary.as_deref()) {
+        s.push_str(&format!(": {t}"));
+    }
+    if let Some(o) = r.options.as_ref().filter(|o| !o.is_empty()) {
+        s.push_str(&format!(" [{}]", o.join(" | ")));
+    }
+    s
 }
 
 /// Humanised elapsed time: `45s` / `12m` / `1h23m` / `2d` — the exact
@@ -613,6 +648,9 @@ mod tests {
             last_tool: None,
             last_tool_at: None,
             background: None,
+            name: None,
+            name_source: None,
+            request: None,
         }
     }
 
@@ -930,5 +968,60 @@ mod tests {
             background_tag(bg(0, 0, 1).as_ref()).as_deref(),
             Some("bg: 1 other")
         );
+    }
+    #[test]
+    fn request_line_renders_kind_tool_question_or_summary_and_options() {
+        use kb_core::sessions::live::RequestKind;
+        let q = BlockedRequest {
+            kind: RequestKind::Question,
+            tool: Some("AskUserQuestion".to_string()),
+            summary: Some("ignored when a question exists".to_string()),
+            question: Some("Which database?".to_string()),
+            options: Some(vec!["pg".to_string(), "sqlite".to_string()]),
+        };
+        assert_eq!(
+            request_line(&q),
+            "request: question (AskUserQuestion): Which database? [pg | sqlite]"
+        );
+        let p = BlockedRequest {
+            kind: RequestKind::Permission,
+            tool: Some("Bash".to_string()),
+            summary: Some("cargo test".to_string()),
+            question: None,
+            options: None,
+        };
+        assert_eq!(request_line(&p), "request: permission (Bash): cargo test");
+        let bare = BlockedRequest {
+            kind: RequestKind::Plan,
+            tool: None,
+            summary: None,
+            question: None,
+            options: Some(Vec::new()),
+        };
+        assert_eq!(request_line(&bare), "request: plan");
+    }
+
+    #[test]
+    fn live_session_from_wire_reads_name_source_and_request_with_the_server_rules() {
+        let wire = |extra: serde_json::Value| {
+            let mut v = serde_json::json!({
+                "session_id": "s1", "harness": "claude", "holder": "agent",
+                "state": "working", "source": "hook", "confidence": "observed",
+            });
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            live_session_from_wire(&v).unwrap()
+        };
+        let r = wire(serde_json::json!({
+            "name": "fix\u{1b}[31m login", "name_source": "native",
+            "request": {"kind": "plan", "summary": "Proceed?"},
+        }));
+        // control characters never reach the terminal
+        assert_eq!(r.name.as_deref(), Some("fix[31m login"));
+        assert_eq!(r.name_source, Some(NameSource::Native));
+        assert_eq!(r.request.unwrap().summary.as_deref(), Some("Proceed?"));
+        let none = wire(serde_json::json!({"name_source": "bogus", "request": {"kind": "bogus"}}));
+        assert!(none.name.is_none() && none.name_source.is_none() && none.request.is_none());
     }
 }
