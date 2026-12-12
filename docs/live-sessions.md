@@ -180,6 +180,32 @@ shows it as `status` on `live-status`, re-validated for non-loopback readers.
 `session.status` (session id and harness only) fires when the merged status
 changed; repeating an identical status emits nothing. An `end` beat clears it.
 
+## Request and name
+
+A `blocked` beat may carry `detail.request`: `{kind: "permission"|"question"|"plan",
+tool?, summary?, question?, options?}` (summary at most 120 characters, question
+240, up to four options of 80). A later `blocked` beat without one keeps it until
+the unblock, so a generic Notification beat does not erase what a tool-specific
+beat said; `tool` beats keep it, and the unblock, `end` or any other event clears
+it. Harnesses that cannot supply the text (Claude permission prompts) send kind
+and tool only. A beat may also carry a top-level `first_prompt` (at most 70
+characters, sent once; the first one wins and `end` clears it), and a `status`
+beat may carry a top-level `title`, the harness's own session name.
+
+Every string is flattened to one line, capped, and secrets-scrubbed on the way
+in; if a token pattern survives the scrub the whole request (or the whole prompt
+hint) is dropped, never a partial. Nothing is persisted: it is registry memory,
+shown and never scored, and it cannot change the derived state.
+
+`live-status` rows carry `request`, `name` and `name_source`. The name comes from
+one ladder in the daemon: the harness's native title (`native`), then the kb
+title, then the first prompt (`derived`), then `<project> · <first 8 chars of the
+id>` (`fallback`). Non-loopback callers get the request and name re-validated and
+re-scrubbed; a name that fails falls to the next rung. `session.state` fires when
+the request changes while the row stays blocked and carries only `request_kind`
+(`permission|question|plan`), never any text. `kb sessions status` prints the
+name in its NAME column and the request on an indented line under a blocked row.
+
 ## `kb sessions status`
 
 ```
