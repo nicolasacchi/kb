@@ -1057,6 +1057,7 @@ test('viewers_busy_join_writes_its_state_to_the_debug_sink', async () => {
   expect(line).toContain('twinOffset=0 head=6');
   expect(line).toContain('twinPaused=true');
   expect(line).toContain('syncOn=false');
+  expect(line).toMatch(/lastFeedAgoMs=\d+$/);
   server.setTwinPaused(false);
   await server.close();
 });

@@ -262,6 +262,67 @@ async fn diagnose_stream(id: &str) -> String {
     out
 }
 
+/// Facts for a first join that kept being refused: the runner's `list`
+/// answer (does it still know the session, is the pane alive) and the
+/// harness/tmux processes with their state and age (is the producer blocked,
+/// exited, or gone). A stream that stalls mid-frame leaves the tap's sync flag
+/// set, so "who stopped writing" is the question the busy lines cannot answer.
+async fn diagnose_producer() -> String {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut out = String::new();
+    if let Some((sock, _)) = DIAG_PATHS.get() {
+        match tokio::net::UnixStream::connect(sock).await {
+            Ok(mut s) => {
+                let _ = s.write_all(b"{\"op\":\"list\"}\n").await;
+                let mut r = tokio::io::BufReader::new(s);
+                let mut line = String::new();
+                let got =
+                    tokio::time::timeout(Duration::from_secs(3), r.read_line(&mut line)).await;
+                let line: String = line.chars().take(1_500).collect();
+                out.push_str(&format!("runner list reply: {got:?} {line:?}\n"));
+            }
+            Err(e) => out.push_str(&format!("runner socket connect: {e}\n")),
+        }
+    }
+    match std::process::Command::new("ps")
+        .args(["-eo", "pid,ppid,stat,etime,args"])
+        .output()
+    {
+        Ok(o) => out.push_str(&format!(
+            "producer processes:\n{}",
+            producer_ps_lines(&String::from_utf8_lossy(&o.stdout))
+        )),
+        Err(e) => out.push_str(&format!("ps unavailable: {e}\n")),
+    }
+    out
+}
+
+/// The `ps` lines that concern the fake harness or a tmux server/client.
+fn producer_ps_lines(ps: &str) -> String {
+    let mut out = String::new();
+    for l in ps.lines() {
+        if l.contains("fake_harness") || l.contains("tmux") {
+            out.push_str(l.trim());
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[test]
+fn producer_ps_lines_keeps_only_harness_and_tmux() {
+    let ps = [
+        "  PID  PPID STAT ELAPSED COMMAND",
+        " 11 1 S 00:50 python3 fake_harness.py --seed 1",
+        " 12 1 S 00:51 tmux -C attach",
+        " 13 1 S 00:51 bash",
+    ]
+    .join("\n");
+    let got = producer_ps_lines(&ps);
+    assert!(got.contains("fake_harness") && got.contains("tmux -C"));
+    assert!(!got.contains("bash"));
+}
+
 /// Connect with a fresh ticket, retrying transient upstream-open
 /// failures (the tap/pane startup race) until `deadline`; on
 /// exhaustion panics with the last handshake outcome so a failed
@@ -483,9 +544,10 @@ async fn first_join_with_busy_retry(addr: std::net::SocketAddr, id: &str) -> (Ws
             }
             FirstRound::Fatal => {
                 history.push(round.seen.clone());
+                let producer = diagnose_producer().await;
                 panic!(
                     "the relay surfaced a terminal error frame before any binary: {}\n\
-                     attempts saw {history:?}\n{}",
+                     attempts saw {history:?}\n{}\n{producer}",
                     round.surfaced_error.as_deref().unwrap_or(""),
                     tap_stderr_tail()
                 );
