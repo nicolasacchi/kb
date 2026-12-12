@@ -14,6 +14,7 @@ pub mod chunk;
 pub mod coderefs;
 pub mod config;
 pub mod corkboard;
+pub mod dispatch;
 pub mod docs_query;
 pub mod embed;
 pub mod embed_ipc;
