@@ -93,4 +93,48 @@ test.describe("By folder", () => {
 
     expect(writes, "the page must send no write of its own").toEqual([]);
   });
+
+  // GLANCE1's wire: a blocked beat's `detail.request` rides the real route, and the page shows it in the daemon's
+  // words: the kind badge, the text, the options as plain text. Nothing here is a control that writes.
+  test("shows the real request for each kind, options as text, and follows a changed request", async ({ page, request }) => {
+    const kinds = [
+      { kind: "permission", sid: `e2e-glance-req-perm-${STAMP}`, dir: `e2e-glance-perm-${STAMP}`, req: { kind: "permission", tool: "Bash", summary: `npm run build ${STAMP}` }, text: `npm run build ${STAMP}` },
+      { kind: "question", sid: `e2e-glance-req-q-${STAMP}`, dir: `e2e-glance-q-${STAMP}`, req: { kind: "question", question: `Which database ${STAMP}?`, options: ["Postgres", "SQLite", "MySQL"] }, text: `Which database ${STAMP}?` },
+      { kind: "plan", sid: `e2e-glance-req-plan-${STAMP}`, dir: `e2e-glance-plan-${STAMP}`, req: { kind: "plan", summary: `Refactor the parser ${STAMP}` }, text: `Refactor the parser ${STAMP}` },
+    ];
+    try {
+      for (const k of kinds) {
+        await beat(request, k.sid, k.dir, "start");
+        await beat(request, k.sid, k.dir, "blocked", { reason: "needs input", request: k.req });
+      }
+      const writes: string[] = [];
+      page.on("request", (req) => {
+        if (req.method() !== "GET" && /\/api\/(sessions|terms)/.test(req.url())) writes.push(`${req.method()} ${req.url()}`);
+      });
+      await page.goto(`${BASE}/sessions`);
+      for (const k of kinds) {
+        const row = page.locator(`[data-testid="nowf-group"][data-folder="${k.dir}"]`).getByTestId("nowf-row");
+        await expect(row).toHaveCount(1);
+        await expect(row.getByTestId("nowf-kind")).toHaveText(k.kind);
+        await expect(row.getByTestId("nowf-request-text")).toHaveText(k.text);
+        if (k.kind === "permission") await expect(row.getByTestId("nowf-request-tool")).toContainText("Bash");
+      }
+      // Options are text only: three list items, no button or link inside the list.
+      const qrow = page.locator(`[data-testid="nowf-group"][data-folder="${kinds[1].dir}"]`).getByTestId("nowf-row");
+      await expect(qrow.getByTestId("nowf-option")).toHaveText(["Postgres", "SQLite", "MySQL"]);
+      await expect(qrow.getByTestId("nowf-options").locator("button, a, input, [role=button]")).toHaveCount(0);
+
+      // A changed request on the same blocked session refreshes the row (session.state, or the poll as backstop).
+      await beat(request, kinds[1].sid, kinds[1].dir, "blocked", {
+        reason: "needs input",
+        request: { kind: "question", question: `Which cache ${STAMP}?`, options: ["Redis"] },
+      });
+      await expect(qrow.getByTestId("nowf-request-text")).toHaveText(`Which cache ${STAMP}?`, { timeout: 20_000 });
+      await expect(qrow.getByTestId("nowf-option")).toHaveText(["Redis"]);
+
+      expect(writes, "the page must send no write of its own").toEqual([]);
+    } finally {
+      for (const k of kinds) await beat(request, k.sid, k.dir, "end");
+    }
+  });
 });

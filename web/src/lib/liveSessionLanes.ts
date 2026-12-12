@@ -387,7 +387,7 @@ export function groupLiveByFolder(
       hiddenFinished: hidden,
       blocked: lanes.blocked.length,
       working: lanes.inProgress.length,
-      idle: lanes.waiting.length + lanes.resuming.length,
+      idle: lanes.waiting.length,
     });
   }
 

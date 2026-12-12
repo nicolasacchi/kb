@@ -410,8 +410,10 @@ function FolderBand({
   errorNotice: ReactNode;
 }) {
   const { groups, mergedByName } = groupLiveByFolder(rows);
-  // A quiet fleet costs zero visual noise, as in By state: no toggle, no summary, no empty card (the page's own
-  // empty state and one view bar / one meta line are pinned by sessions.desk.dom.test).
+  // A quiet fleet costs zero visual noise, as in By state: no toggle, no summary and no empty card. The design
+  // asked for an honest empty card; LiveSessionsNowBand.test.tsx ("renders nothing (no wrapper element) when there
+  // are no rows", on main before this unit, default view) pins that the band renders nothing, and the page has its
+  // own empty state, so the card is deliberately not drawn.
   if (groups.length === 0) return <>{errorNotice}</>;
   const sum = liveSummary(rows);
   // The Header chip's deep links (`#kb-now-blocked`, `#kb-now-waiting`, `#kb-now-resuming`) land on the first
