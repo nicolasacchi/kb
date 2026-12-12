@@ -2358,6 +2358,117 @@ pub fn view_finish(carry: &mut ViewCarry) -> Vec<ViewEvent> {
     out
 }
 
+// --- TAILCORE: the provisional snapshot + the stable-id contract -----------
+
+/// The turns [`view_finish`] WOULD emit for `carry` as it stands, computed
+/// without finishing it: the held-back Command lookahead, the still-open
+/// turn and any leftover interstitial items, in that order, with exactly the
+/// ids and ordinals `view_finish` would mint.
+///
+/// This is the terminal tier's PROVISIONAL view of the in-progress turn.
+/// It clones ONLY those three pieces (`pending_command`, the open turn,
+/// `pending_pre_items`); the seen-uuid ring, the usage ledger and the task
+/// registry are never touched and the carry is unchanged afterwards, so
+/// calling it once per poll costs the size of one turn, not of the
+/// transcript.
+///
+/// **Id contract.** A turn seeded by a record that carries a `uuid` has the
+/// same id here as it will have once it closes (its id is minted when it
+/// opens, from that uuid). A turn without any uuid gets a
+/// [`fallback_turn_id`] built from its ORDINAL, and ordinals restart at 1
+/// after [`view_bootstrap`], so such an id is only stable inside one carry:
+/// see [`TurnStability`], which tells a caller which ids it may match
+/// against a capture.
+pub fn view_snapshot(carry: &ViewCarry) -> Vec<Turn> {
+    let mut out = Vec::new();
+    if let Some(t) = &carry.pending_command {
+        out.push(t.clone());
+    }
+    let mut ordinal = carry.ordinal;
+    if let Some(open) = &carry.open {
+        if open.items.is_empty() {
+            // Ghost elimination, as in `close_open`: the ordinal is reclaimed.
+            ordinal = ordinal.saturating_sub(1);
+        } else {
+            out.push(open.clone().close());
+        }
+    }
+    if !carry.pending_pre_items.is_empty() {
+        ordinal += 1;
+        out.push(Turn {
+            id: fallback_turn_id(ordinal, carry.last_ts.as_deref().unwrap_or("")),
+            ordinal,
+            role: Role::Assistant,
+            ts: carry.last_ts.clone(),
+            sidechain: false,
+            agent_id: None,
+            items: carry.pending_pre_items.clone(),
+            raw_lines: Vec::new(),
+        });
+    }
+    out
+}
+
+/// Which turn ids are DERIVED FROM A RECORD UUID (and therefore equal the id
+/// the same turn has in a capture) versus minted by [`fallback_turn_id`]
+/// (ordinal-based, restarting after a bootstrap, never comparable with a
+/// capture's ids).
+///
+/// A fallback id and a uuid id have the same shape, so the distinction is
+/// made from the INPUT: every line fed to the carry is registered through
+/// [`TurnStability::observe`], and an id is stable iff it is the
+/// `turn_id_from_uuid` of some observed record uuid. The set is a bounded
+/// FIFO: an id older than [`TurnStability::CAP`] observed uuids is
+/// forgotten and so reads as UNstable, the safe direction (an unstable turn
+/// is simply never matched against a capture).
+#[derive(Debug, Clone, Default)]
+pub struct TurnStability {
+    order: VecDeque<String>,
+    set: HashSet<String>,
+}
+
+impl TurnStability {
+    /// How many distinct uuid-derived ids are remembered.
+    pub const CAP: usize = 16_384;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register the uuid-bearing records of `lines` (complete JSONL lines).
+    /// Only the `uuid` field is read; nothing else is parsed or retained.
+    pub fn observe(&mut self, lines: &str) {
+        use serde::Deserialize;
+        #[derive(Deserialize)]
+        struct OnlyUuid {
+            uuid: Option<String>,
+        }
+        for line in lines.lines() {
+            let t = line.trim();
+            if t.is_empty() || !t.contains("\"uuid\"") {
+                continue;
+            }
+            let Ok(OnlyUuid { uuid: Some(u) }) = serde_json::from_str::<OnlyUuid>(t) else {
+                continue;
+            };
+            let id = turn_id_from_uuid(&u);
+            if self.set.insert(id.clone()) {
+                self.order.push_back(id);
+            }
+        }
+        while self.order.len() > Self::CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.set.remove(&old);
+            }
+        }
+    }
+
+    /// True iff `id` is derived from an observed record uuid.
+    pub fn is_stable(&self, id: &str) -> bool {
+        self.set.contains(id)
+    }
+}
+
 /// Bootstrap a carry from a byte WINDOW (e.g. the tail of a live transcript)
 /// without emitting anything — best-effort priming (mode/task-registry state
 /// built from the window may be incomplete when the window doesn't start at
@@ -6756,5 +6867,249 @@ mod conversation_tests {
         );
         let ex = &by_word.find.unwrap().matches[0].excerpt;
         assert!(!ex.contains("sk-") && !ex.contains("ABCDEF"), "{ex}");
+    }
+}
+
+/// TAILCORE — the provisional snapshot and the stable-id contract. Kept in
+/// its own module so the unit's tests sit beside its one code region.
+#[cfg(test)]
+mod tailcore_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn fixture(name: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/session_fixtures")
+            .join(format!("{name}.jsonl"));
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read fixture {name}: {e}"))
+    }
+
+    fn uu(n: u32) -> String {
+        format!("{n:08x}-0000-4000-8000-000000000000")
+    }
+
+    fn user(n: u32, text: &str) -> String {
+        format!(
+            r#"{{"type":"user","uuid":"{}","timestamp":"2026-05-27T08:00:{:02}Z","message":{{"role":"user","content":"{text}"}}}}"#,
+            uu(n),
+            n % 60
+        )
+    }
+
+    fn asst(n: u32, rid: &str, text: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","uuid":"{}","timestamp":"2026-05-27T08:00:{:02}Z","message":{{"id":"{rid}","role":"assistant","content":[{{"type":"text","text":"{text}"}}]}}}}"#,
+            uu(n),
+            n % 60
+        )
+    }
+
+    /// A transcript whose records carry no `uuid` at all.
+    fn no_uuid_fixture() -> Vec<String> {
+        vec![
+            r#"{"type":"user","timestamp":"2026-05-27T08:00:01Z","message":{"role":"user","content":"first question"}}"#.to_string(),
+            r#"{"type":"assistant","timestamp":"2026-05-27T08:00:02Z","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"first answer"}]}}"#.to_string(),
+            r#"{"type":"user","timestamp":"2026-05-27T08:00:03Z","message":{"role":"user","content":"second question"}}"#.to_string(),
+            r#"{"type":"assistant","timestamp":"2026-05-27T08:00:04Z","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"second answer"}]}}"#.to_string(),
+        ]
+    }
+
+    fn ids(turns: &[Turn]) -> Vec<String> {
+        turns.iter().map(|t| t.id.clone()).collect()
+    }
+
+    fn closed(events: Vec<ViewEvent>) -> Vec<Turn> {
+        events
+            .into_iter()
+            .filter_map(|e| match e {
+                ViewEvent::TurnClosed(t) => Some(t),
+                ViewEvent::TaskUpdated(_) => None,
+            })
+            .collect()
+    }
+
+    fn json_of(turns: &[Turn]) -> String {
+        serde_json::to_string(turns).unwrap()
+    }
+
+    /// The core equivalence: at EVERY prefix of a transcript, the snapshot is
+    /// exactly what `view_finish` produces on a clone, and the carry is left
+    /// byte-for-byte as it was. Chunked at several sizes, over every
+    /// synthetic fixture plus a no-uuid one.
+    #[test]
+    fn snapshot_equals_view_finish_on_a_clone_at_every_prefix_and_never_mutates() {
+        let mut docs: Vec<(String, Vec<String>)> = [
+            "synthetic-workflow-heavy",
+            "synthetic-kb-commands",
+            "synthetic-husk",
+            "synthetic-images",
+        ]
+        .iter()
+        .map(|n| {
+            (
+                n.to_string(),
+                fixture(n).lines().map(str::to_string).collect(),
+            )
+        })
+        .collect();
+        docs.push(("no-uuid".to_string(), no_uuid_fixture()));
+        for (name, lines) in docs {
+            for chunk in [1usize, 2, 3, 7] {
+                let mut carry = ViewCarry::default();
+                let mut all_closed: Vec<Turn> = Vec::new();
+                for piece in lines.chunks(chunk) {
+                    all_closed.extend(closed(carry.ingest(&piece.join("\n"))));
+                    let before = format!("{carry:?}");
+                    let snap = view_snapshot(&carry);
+                    assert_eq!(
+                        before,
+                        format!("{carry:?}"),
+                        "{name}@{chunk}: the snapshot must not change the carry"
+                    );
+                    let mut clone = carry.clone();
+                    let finished = closed(view_finish(&mut clone));
+                    assert_eq!(
+                        json_of(&snap),
+                        json_of(&finished),
+                        "{name}@{chunk}: snapshot must equal view_finish on a clone"
+                    );
+                }
+                // And folding the snapshot's turns onto the closed ones
+                // equals the whole-document constructor (the equivalence
+                // golden, extended to the mid-turn snapshot).
+                all_closed.extend(view_snapshot(&carry));
+                all_closed.sort_by_key(|t| t.ordinal);
+                let whole = session_view(
+                    &lines.join("\n"),
+                    &TailBlocks::default(),
+                    &ViewOptions::default(),
+                );
+                let whole_ids = ids(&whole.turns);
+                assert_eq!(ids(&all_closed), whole_ids, "{name}@{chunk}: ids");
+            }
+        }
+    }
+
+    /// A uuid-seeded open turn has the SAME id provisional and closed.
+    #[test]
+    fn a_provisional_turn_keeps_its_id_when_it_closes() {
+        let mut carry = ViewCarry::default();
+        let mut stab = TurnStability::new();
+        let first = [user(1, "question"), asst(2, "m1", "partial answer")].join("\n");
+        stab.observe(&first);
+        let events = closed(carry.ingest(&first));
+        assert!(
+            events.is_empty() || events.iter().all(|t| t.id != turn_id_from_uuid(&uu(2))),
+            "the assistant turn is still open"
+        );
+        let snap = view_snapshot(&carry);
+        let provisional = snap.last().expect("the open turn is in the snapshot");
+        assert_eq!(provisional.id, turn_id_from_uuid(&uu(2)));
+        assert!(stab.is_stable(&provisional.id));
+
+        // The turn closes when the next human record arrives.
+        let next = user(3, "next question");
+        stab.observe(&next);
+        let closed_now = closed(carry.ingest(&next));
+        let landed = closed_now
+            .iter()
+            .find(|t| t.role == Role::Assistant)
+            .expect("the assistant turn closed");
+        assert_eq!(landed.id, provisional.id, "provisional id == closed id");
+        assert_eq!(landed.ordinal, provisional.ordinal);
+    }
+
+    /// Turns with no uuid anywhere get ordinal-derived ids that do NOT
+    /// survive a bootstrap: they are reported unstable and the very same
+    /// turn carries a different id in a bootstrapped carry.
+    #[test]
+    fn a_turn_without_a_uuid_is_unstable_and_its_id_moves_after_a_bootstrap() {
+        let lines = no_uuid_fixture();
+        let mut stab = TurnStability::new();
+        stab.observe(&lines.join("\n"));
+        let mut full = ViewCarry::default();
+        let mut turns = closed(full.ingest(&lines.join("\n")));
+        turns.extend(view_snapshot(&full));
+        assert!(turns.len() >= 3, "{}", json_of(&turns));
+        for t in &turns {
+            assert!(!stab.is_stable(&t.id), "{} must be unstable", t.id);
+        }
+        // The same last turn seen through a carry that bootstrapped from the
+        // second half of the file only: its ordinals restart, so the id moves.
+        let late = view_bootstrap(&lines[2..].join("\n"));
+        let late_turns = view_snapshot(&late);
+        assert_eq!(
+            late_turns.len(),
+            1,
+            "only the open turn survives a bootstrap"
+        );
+        assert_ne!(
+            late_turns.last().map(|t| &t.id),
+            turns.last().map(|t| &t.id),
+            "an ordinal-based id is only meaningful inside one carry"
+        );
+    }
+
+    /// A snapshot taken after the first record that opens a fallback turn
+    /// (pre-items / unparseable line) and before the first uuid line.
+    #[test]
+    fn a_snapshot_between_pre_items_and_the_first_uuid_line_is_unstable_then_stable() {
+        let mut carry = ViewCarry::default();
+        let mut stab = TurnStability::new();
+        // A mode record first: it becomes an interstitial pre-item with no
+        // uuid, so the only thing a snapshot can show is the leftover turn.
+        let mode = r#"{"type":"permission-mode","permissionMode":"plan"}"#;
+        stab.observe(mode);
+        assert!(closed(carry.ingest(mode)).is_empty());
+        let snap = view_snapshot(&carry);
+        assert_eq!(snap.len(), 1, "{}", json_of(&snap));
+        assert!(!stab.is_stable(&snap[0].id), "no uuid has been seen yet");
+        let mut clone = carry.clone();
+        assert_eq!(
+            json_of(&snap),
+            json_of(&closed(view_finish(&mut clone))),
+            "same as finishing a clone"
+        );
+
+        // An unparseable line opens a fallback turn: still unstable.
+        let garbage = "this is not json";
+        assert!(closed(carry.ingest(garbage)).is_empty());
+        let snap = view_snapshot(&carry);
+        assert!(snap.iter().all(|t| !stab.is_stable(&t.id)));
+
+        // The first uuid line arrives: the new turn is uuid-derived.
+        let rec = user(1, "hello");
+        stab.observe(&rec);
+        let landed = closed(carry.ingest(&rec));
+        let last = landed.last().expect("a human record lands closed");
+        assert_eq!(last.id, turn_id_from_uuid(&uu(1)));
+        assert!(stab.is_stable(&last.id));
+        assert!(
+            landed.len() >= 2 && !stab.is_stable(&landed[0].id),
+            "the fallback turn that was open closes first, still unstable"
+        );
+    }
+
+    #[test]
+    fn an_empty_carry_has_an_empty_snapshot() {
+        assert!(view_snapshot(&ViewCarry::default()).is_empty());
+    }
+
+    #[test]
+    fn stability_forgets_the_oldest_ids_beyond_its_cap() {
+        let mut s = TurnStability::new();
+        let n = TurnStability::CAP + 50;
+        let lines: String = (0..n as u32)
+            .map(|i| format!("{{\"uuid\":\"{}\"}}\n", uu(i + 1)))
+            .collect();
+        s.observe(&lines);
+        assert!(!s.is_stable(&turn_id_from_uuid(&uu(1))), "oldest forgotten");
+        assert!(
+            s.is_stable(&turn_id_from_uuid(&uu(n as u32))),
+            "newest kept"
+        );
+        // Lines without a uuid, blank lines and junk are ignored.
+        s.observe("\n   \nnot json \"uuid\"\n{\"type\":\"x\"}\n");
+        assert!(s.is_stable(&turn_id_from_uuid(&uu(n as u32))));
     }
 }
