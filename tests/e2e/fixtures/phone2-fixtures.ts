@@ -170,7 +170,7 @@ export async function cleanupStalePhone2(request: APIRequestContext): Promise<st
     const rows = ((await r.json()) as { sessions?: { session_id: string; kb?: string; artifact_id?: string }[] }).sessions ?? [];
     // A child whose parent is already gone is listed as a root: delete it by its own row.
     for (const row of rows.filter((x) => x.session_id.startsWith("phone2-child-") && x.artifact_id)) {
-      await del(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${row.artifact_id}`);
+      await del(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${row.artifact_id}?purge=true`);
     }
     for (const row of rows.filter((x) => x.session_id.startsWith("phone2-parent-"))) {
       const kids = await request.get(`${BASE}/api/sessions/${encodeURIComponent(row.session_id)}/children`);
@@ -180,10 +180,10 @@ export async function cleanupStalePhone2(request: APIRequestContext): Promise<st
           const d = await request.get(`${BASE}/api/sessions/${encodeURIComponent(k.session_id)}`);
           if (!d.ok()) continue;
           const j = (await d.json()) as { artifact_id?: string; kb?: string };
-          if (j.artifact_id) await del(`${BASE}/api/kb/${j.kb ?? row.kb ?? "mem"}/artifacts/${j.artifact_id}`);
+          if (j.artifact_id) await del(`${BASE}/api/kb/${j.kb ?? row.kb ?? "mem"}/artifacts/${j.artifact_id}?purge=true`);
         }
       }
-      if (row.artifact_id) await del(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${row.artifact_id}`);
+      if (row.artifact_id) await del(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${row.artifact_id}?purge=true`);
     }
   });
   // Deleting a session artifact reaches the list asynchronously: wait (bounded) until it is gone, so
