@@ -237,6 +237,9 @@ export type SessionCard = {
   slate: SlateLane,
   children: ChildrenLane,
   terminal: TerminalLane,
+  /// DISP14 — dispatch counts for this session; additive, absent from an
+  /// older daemon. Counts and one flag only (no text of any act).
+  control?: ControlLane,
   /// STATSX4 — additive; absent from an older daemon.
   stats?: StatsLane,
 };
@@ -467,6 +470,18 @@ export type TerminalLane = {
   blocked?: boolean,
   admitted: boolean,
   via?: string,
+};
+
+/// DISP14 — the card's `control` lane (`kb_core::sessions::card::ControlLane`).
+export type ControlLane = {
+  available: boolean,
+  reason?: string,
+  pending_in: number,
+  pending_out: number,
+  queued_in: number,
+  sent: number,
+  received: number,
+  hands_off: boolean,
 };
 
 export type ChildrenResponse = {

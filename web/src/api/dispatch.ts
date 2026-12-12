@@ -1,0 +1,169 @@
+// DISP14 — the Dispatch board's wire. Hand-written types mirroring
+// `crates/kb-server/src/routes/dispatch_api.rs` (the read routes) and
+// `routes/dispatch_ops.rs` (the operator-only mutations); neither is
+// ts-exported, so this file is the one place the shapes live.
+//
+// Reads ride the plain bearer/loopback admission and answer an EMPTY 404 when
+// `[dispatch]` is off: that is a VALUE here (`{kind: "off"}`), never a throw.
+// Mutations carry the terminal-tier intent header (the literals are the ones
+// `api/terms.ts` exports, pinned against `terminal/gate.rs`); the browser adds
+// the exact `Origin` itself. A refusal throws `DispatchApiError` carrying the
+// server's problem+json `code` and detail so the board can caption it.
+
+import { currentDaemonBase } from "./base";
+import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "./terms";
+
+export type DispatchKind =
+  | "start"
+  | "send"
+  | "answer"
+  | "ask"
+  | "stop"
+  | "resume"
+  | "reply"
+  | "rule"
+  | "policy";
+
+/** `operator` or `claimed`. There is never a `verified`. */
+export type ActorLabel = "operator" | "claimed";
+
+export interface DispatchActor {
+  label: ActorLabel;
+  kind: "operator" | "session" | "unknown";
+  id: string;
+  harness: string;
+  strength: string;
+}
+
+export interface DispatchTarget {
+  session_id?: string;
+  term_id?: string;
+  harness: string;
+  cwd_basename: string;
+}
+
+export interface DispatchBody {
+  scrubbed: string;
+  sha256: string;
+  len: number;
+}
+
+/** One act of `GET /api/dispatch` (the stored row plus its derived fields). */
+export interface DispatchAct {
+  seq: number;
+  id: string;
+  at: number;
+  kind: DispatchKind;
+  actor: DispatchActor;
+  to?: DispatchTarget;
+  parent: string | null;
+  depth: number;
+  root: string;
+  body?: DispatchBody;
+  consent: string;
+  /** Derived, never stored: `pending-operator|queued|delivered|seen|replied|refused:<why>|expired|cancelled|ended`. */
+  state: string;
+  unconfirmed: boolean;
+  /** The daemon-rendered one line. */
+  text: string;
+}
+
+export interface DispatchList {
+  items: DispatchAct[];
+  next_cursor: number | null;
+}
+
+export interface DispatchPolicy {
+  paused: boolean;
+  hands_off: string[];
+}
+
+/** A read's outcome: data, "dispatch is off" (bodiless 404), or a refusal. */
+export type DispatchRead<T> =
+  | { kind: "ok"; data: T }
+  | { kind: "off" }
+  | { kind: "denied"; status: number };
+
+export class DispatchApiError extends Error {
+  readonly status: number;
+  /** problem+json `code` (`dispatch-not-pending`, …) or null. */
+  readonly code: string | null;
+  constructor(status: number, code: string | null, message: string) {
+    super(message);
+    this.name = "DispatchApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function readJson<T>(path: string, signal?: AbortSignal): Promise<DispatchRead<T>> {
+  const res = await fetch(`${currentDaemonBase()}${path}`, {
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (res.status === 404) return { kind: "off" };
+  if (res.status === 401 || res.status === 403) return { kind: "denied", status: res.status };
+  if (!res.ok) throw await opError(res);
+  return { kind: "ok", data: (await res.json()) as T };
+}
+
+/** `GET /api/dispatch` newest first. `state` is the server's csv filter. */
+export function fetchDispatchList(
+  opts: { state?: string; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<DispatchRead<DispatchList>> {
+  const q = new URLSearchParams();
+  if (opts.state) q.set("state", opts.state);
+  q.set("limit", String(opts.limit ?? 200));
+  return readJson<DispatchList>(`/api/dispatch?${q.toString()}`, signal);
+}
+
+/** `GET /api/dispatch/policy`: the global pause flag and the hands-off sessions. */
+export function fetchDispatchPolicy(signal?: AbortSignal): Promise<DispatchRead<DispatchPolicy>> {
+  return readJson<DispatchPolicy>("/api/dispatch/policy", signal);
+}
+
+async function opError(res: Response): Promise<DispatchApiError> {
+  let code: string | null = null;
+  let message = `${res.status} ${res.statusText}`;
+  try {
+    const p = (await res.json()) as { code?: string; title?: string; detail?: string };
+    if (typeof p.code === "string") code = p.code;
+    if (typeof p.detail === "string" && p.detail) message = p.detail;
+    else if (typeof p.title === "string") message = p.title;
+  } catch {
+    // A bodiless 404 (tier off) or an unparseable body: the status line is the message.
+  }
+  return new DispatchApiError(res.status, code, message);
+}
+
+/** The 200 body of every operator mutation: the rows appended (empty for a no-op). */
+export interface DispatchOpResult {
+  ids: string[];
+  state?: string;
+}
+
+async function operatorPost(path: string, body?: unknown): Promise<DispatchOpResult> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
+  };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(`${currentDaemonBase()}${path}`, {
+    method: "POST",
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw await opError(res);
+  return (await res.json()) as DispatchOpResult;
+}
+
+const act = (id: string, verb: string) => `/api/dispatch/${encodeURIComponent(id)}/${verb}`;
+
+export const approveAct = (id: string) => operatorPost(act(id, "approve"));
+export const denyAct = (id: string) => operatorPost(act(id, "deny"));
+export const stopChain = (root: string) => operatorPost(act(root, "stop-chain"));
+export const setPaused = (paused: boolean) =>
+  operatorPost(paused ? "/api/dispatch/pause" : "/api/dispatch/resume");
+export const setHandsOff = (sessionId: string, on: boolean) =>
+  operatorPost("/api/dispatch/hands-off", { session_id: sessionId, on });

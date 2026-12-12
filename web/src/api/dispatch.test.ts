@@ -1,0 +1,99 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  DispatchApiError,
+  approveAct,
+  fetchDispatchList,
+  fetchDispatchPolicy,
+  setHandsOff,
+  setPaused,
+  stopChain,
+} from "./dispatch";
+import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "./terms";
+
+afterEach(() => vi.unstubAllGlobals());
+
+function stubFetch(res: Response) {
+  const f = vi.fn(async () => res);
+  vi.stubGlobal("fetch", f);
+  return f;
+}
+
+describe("reads", () => {
+  it("answers `off` for the bodiless 404 of a daemon with dispatch off, never a throw", async () => {
+    stubFetch(new Response(null, { status: 404 }));
+    expect(await fetchDispatchList()).toEqual({ kind: "off" });
+    stubFetch(new Response(null, { status: 404 }));
+    expect(await fetchDispatchPolicy()).toEqual({ kind: "off" });
+  });
+
+  it("answers `denied` for 401 and 403", async () => {
+    stubFetch(new Response("no", { status: 403 }));
+    expect(await fetchDispatchList()).toEqual({ kind: "denied", status: 403 });
+    stubFetch(new Response("no", { status: 401 }));
+    expect(await fetchDispatchList()).toEqual({ kind: "denied", status: 401 });
+  });
+
+  it("asks for the newest 200 and passes the state filter through", async () => {
+    const f = stubFetch(new Response(JSON.stringify({ items: [], next_cursor: null }), { status: 200 }));
+    const r = await fetchDispatchList({ state: "pending-operator" });
+    expect(r.kind).toBe("ok");
+    expect(String(f.mock.calls[0][0])).toBe("/api/dispatch?state=pending-operator&limit=200");
+  });
+
+  it("throws on a server error so the board can say degraded", async () => {
+    stubFetch(new Response("{}", { status: 500 }));
+    await expect(fetchDispatchList()).rejects.toBeInstanceOf(DispatchApiError);
+  });
+});
+
+describe("operator mutations", () => {
+  it("POST with the terminal intent header and no Authorization", async () => {
+    const f = stubFetch(new Response(JSON.stringify({ ids: ["d-9"], state: "queued" }), { status: 200 }));
+    const r = await approveAct("d-1");
+    expect(r).toEqual({ ids: ["d-9"], state: "queued" });
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/dispatch/d-1/approve");
+    expect(init.method).toBe("POST");
+    const h = init.headers as Record<string, string>;
+    expect(h[TERMINAL_INTENT_HEADER]).toBe(TERMINAL_INTENT_VALUE);
+    expect(h.Authorization).toBeUndefined();
+    expect(init.body).toBeUndefined();
+  });
+
+  it("uses the six routes with the right bodies", async () => {
+    const f = stubFetch(new Response(JSON.stringify({ ids: [] }), { status: 200 }));
+    await setPaused(true);
+    await setPaused(false);
+    await stopChain("d-4");
+    await setHandsOff("s-1", true);
+    const calls = f.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map((c) => c[0])).toEqual([
+      "/api/dispatch/pause",
+      "/api/dispatch/resume",
+      "/api/dispatch/d-4/stop-chain",
+      "/api/dispatch/hands-off",
+    ]);
+    expect(calls[3][1].body).toBe(JSON.stringify({ session_id: "s-1", on: true }));
+    expect((calls[3][1].headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+  });
+
+  it("surfaces the server's refusal code and detail", async () => {
+    stubFetch(
+      new Response(JSON.stringify({ code: "dispatch-not-pending", detail: "dispatch-not-pending: d-1 is queued" }), {
+        status: 409,
+      }),
+    );
+    const e = await approveAct("d-1").catch((x) => x);
+    expect(e).toBeInstanceOf(DispatchApiError);
+    expect(e.status).toBe(409);
+    expect(e.code).toBe("dispatch-not-pending");
+    expect(e.message).toContain("d-1 is queued");
+  });
+
+  it("keeps a bodiless 404 (a tier that is off) as a code-less error", async () => {
+    stubFetch(new Response(null, { status: 404 }));
+    const e = await approveAct("d-1").catch((x) => x);
+    expect(e.status).toBe(404);
+    expect(e.code).toBeNull();
+  });
+});

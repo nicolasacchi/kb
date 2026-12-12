@@ -268,6 +268,12 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     ]);
   });
 
+  // DISP14 — one arm: the dispatch prefix and the session card (its control lane).
+  it("dispatch.updated invalidates [\"dispatch\"] and the session cards, nothing else", () => {
+    emit("dispatch.updated", { seq: 3, id: "d-3", kind: "approve", of: "d-1", root: "d-1", state: "queued" });
+    expect(keys()).toEqual([["dispatch"], ["sessions", "card"]]);
+  });
+
   // T14 — each term.* lifecycle kind invalidates ["terms"] and nothing
   // under ["sessions"] (the kinds fire only on a CHANGE; no burst gate).
   it.each(["term.created", "term.ended", "term.state"])(
