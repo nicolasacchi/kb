@@ -1184,6 +1184,77 @@ GET  /api/sessions/{session_id}/children    A3 — paged children of one
                                             the same predicate the card's
                                             children lane uses. 404 when
                                             no kb holds the session.
+GET  /api/sessions/{session_id}/brief       BRIEF13 — the budgeted session brief
+     [?budget=N]                            (`kb-session-brief/1`): a deterministic,
+                                            QUOTE-ONLY machine summary of one
+                                            session, built from the card's
+                                            per-lane readers plus the interpreted
+                                            transcript, scoped to the NEWEST
+                                            capture and chain-aware (a segmented
+                                            session reads as one: stored rows
+                                            fold across parts without double
+                                            counting, the view spans the chain,
+                                            the closing text is the tail part's).
+                                            Lanes: `did` (opening prompt with its
+                                            turn id, user turns, files touched
+                                            with action counts, commits, the
+                                            checks verdict and checks), `decided`
+                                            (the session's decision rows), `open`
+                                            (pending asks from the conversation
+                                            projection, `not_committed`, failing
+                                            checks), `closed` (the closing text
+                                            QUOTED with its turn id and stop
+                                            reason; `source` says `view` or, when
+                                            the transcript cannot be read,
+                                            `stored`), `lineage` (root, parent,
+                                            segment chain, child and continuation
+                                            counts), `live` (only when the
+                                            registry has a row) and `pointers`
+                                            (`resume`, `card_url`, `view_url`).
+                                            `?budget=` is in characters, default
+                                            4000, clamped to 500..32000 (garbage
+                                            means the default, never a 400).
+                                            `text` and every list obey it by a
+                                            fixed priority (header, closed, open,
+                                            decided, did, lineage, live,
+                                            pointers); the header and pointers
+                                            always ship. Each list carries
+                                            `<lane>_total` (exact) and
+                                            `<lane>_truncated`; `budget_exceeded`
+                                            is true when even the header and
+                                            pointers overflow, and the optional
+                                            lanes then say `available: false`
+                                            with reason `over budget`. Every
+                                            string is a stored value (possibly
+                                            cut with an ellipsis) or a fixed
+                                            label: no composed prose, no "next
+                                            step", no model. Off loopback every
+                                            quoted string passes the secrets-only
+                                            scrub, exactly as `/view` forces
+                                            `scrub.secrets`; `scrubbed` echoes it.
+                                            A failing reader degrades its lane
+                                            (`available: false` + `reason`),
+                                            never a 500. A sid with a registry
+                                            row and no capture answers 200 with
+                                            `capture_pending: true`, the header,
+                                            `live` and `pointers` from the row
+                                            under the live-status scrub floor and
+                                            every capture lane `available:
+                                            false, reason: "no capture yet"`. The
+                                            `{session_id}` is an exact id, else
+                                            (at least 6 chars of `[0-9a-zA-Z-]`)
+                                            a unique prefix of a newest-capture
+                                            id resolved across kbs: several
+                                            matches answer 409
+                                            (`urn:kb:errors:ambiguous-session`)
+                                            with up to 10 `candidates`
+                                            (`session_id`, `kb`, `harness`,
+                                            `title`), none answers 404. Derived
+                                            per request, persisted nowhere,
+                                            surfaced and never scored; the daemon
+                                            fills `text` and the CLI prints it
+                                            verbatim. CLI: `kb sessions brief
+                                            <id|prefix> [--budget N] [--json]`.
 GET  /api/sessions/{session_id}/memories    Full memory rows for the session
                                             (transcript itself excluded).
 GET  /api/sessions/{session_id}/recalls     MI-W4.2c — the PULL side of
