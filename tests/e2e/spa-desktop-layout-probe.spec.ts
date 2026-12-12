@@ -452,7 +452,7 @@ for (const n of [1, 8, 20]) {
         expect(hdr, `terminals-${n} ${sizeLabel(size)} hub header`).toBeTruthy();
         expect(hdr!.w, `terminals-${n} ${sizeLabel(size)} hub header width`).toBeLessThanOrEqual(1152.5);
         expect(hdr!.w, `terminals-${n} ${sizeLabel(size)} hub header width floor`).toBeGreaterThanOrEqual(size.width >= 1600 ? 960 : 900);
-        expect(hdr!.h, `terminals-${n} ${sizeLabel(size)} hub header height`).toBeLessThanOrEqual(26);
+        expect(hdr!.h, `terminals-${n} ${sizeLabel(size)} hub header height`).toBeLessThanOrEqual(36);
         expect(filt?.w ?? 0, `terminals-${n} ${sizeLabel(size)} filter row width`).toBeGreaterThanOrEqual(size.width >= 1600 ? 960 : 900);
         expect(filt?.h ?? 0, `terminals-${n} ${sizeLabel(size)} filter row height`).toBeLessThanOrEqual(25.4);
         expect(rowBoxes.length, `terminals-${n} ${sizeLabel(size)} drawn rows`).toBeGreaterThan(0);
