@@ -323,7 +323,8 @@ async fn absent_origin_with_intent_is_admitted_on_get() {
         assert_eq!(resp.status().as_u16(), 200, "GET {suffix}, no Origin");
     }
     let before = fake.conns.load(Ordering::SeqCst);
-    assert_eq!(before, 4, "each admitted GET dialled the runner once");
+    // The list read dials twice (the rows, then the capability ping); every other GET once.
+    assert_eq!(before, 5, "each admitted GET dialled the runner once, the list twice");
     let resp = c
         .get(format!("{}/api/terms", base_url(addr)))
         .send()
@@ -374,7 +375,8 @@ async fn get_gate_table_over_every_get_route() {
         assert_eq!(resp.status().as_u16(), 200, "{suffix} own origin");
     }
     let admitted = fake.conns.load(Ordering::SeqCst);
-    assert_eq!(admitted, 16);
+    // 4 suffixes x 4 admitted GETs, plus one capability ping behind each of the 4 list reads (FSR2).
+    assert_eq!(admitted, 20);
 
     for suffix in ["", "/abcd1234/read", "/abcd1234/history", "/abcd1234/grid"] {
         // Refused: no intent (with and without an Origin).
