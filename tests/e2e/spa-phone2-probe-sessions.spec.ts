@@ -49,16 +49,40 @@ function assertCaps(rows: Row[], surface: string, size: Size): void {
   }
 }
 
+// GLANCE3: live beats so the sweep, overflow and cap checks cover the Now band's By folder rows: one blocked
+// (with a permission reason) and one working session in two folders. Ended again in afterAll.
+const LIVE_STAMP = Date.now();
+const LIVE = [
+  { sid: `e2e-p2probe-blocked-${LIVE_STAMP}`, dir: `p2probe-alpha-${LIVE_STAMP}` },
+  { sid: `e2e-p2probe-working-${LIVE_STAMP}`, dir: `p2probe-beta-${LIVE_STAMP}` },
+];
+async function liveBeat(request: import("@playwright/test").APIRequestContext, sid: string, dir: string, event: string, detail?: object) {
+  await request.post(`${BASE}/api/sessions/beat`, {
+    data: {
+      v: 1,
+      session_id: sid,
+      harness: "claude",
+      event,
+      at: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+      cwd: `/work/${dir}`,
+      ...(detail ? { detail } : {}),
+    },
+  });
+}
+
 let seed: Phone2Seed | null = null;
 test.beforeAll(async ({ playwright }) => {
   test.setTimeout(120_000);
   const request = await playwright.request.newContext();
+  for (const l of LIVE) await liveBeat(request, l.sid, l.dir, "start").catch(() => undefined);
+  await liveBeat(request, LIVE[0].sid, LIVE[0].dir, "blocked", { reason: "Claude needs your permission to use Bash", tool: "Bash" }).catch(() => undefined);
   seed = await seedPhone2(request).catch(() => null);
   console.log(`PHUI2-PROBE seed sessions: session=${seed?.session ? "ok" : "null"} slate=${seed?.slate ? seed.slate.kinds.join("+") : "null"} missing=${seed?.missing.join(",") || "none"}`);
   await request.dispose();
 });
 test.afterAll(async ({ playwright }) => {
   const request = await playwright.request.newContext();
+  for (const l of LIVE) await liveBeat(request, l.sid, l.dir, "end").catch(() => undefined);
   await cleanupPhone2(request, seed);
   await request.dispose();
 });
