@@ -1059,5 +1059,577 @@
    }
   ],
   "expect": "refused:unspecified"
+ },
+ {
+  "name": "delivered outcome without approve stays pending-operator",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "operator"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "outcome",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "state": "delivered",
+    "consent": "free"
+   }
+  ],
+  "expect": "pending-operator",
+  "expect_flag": true
+ },
+ {
+  "name": "seen outcome without approve stays pending-operator",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "operator"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "outcome",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "state": "seen",
+    "consent": "free"
+   }
+  ],
+  "expect": "pending-operator",
+  "expect_flag": true
+ },
+ {
+  "name": "replied outcome without approve stays pending-operator",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "operator"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "outcome",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "state": "replied",
+    "consent": "free"
+   }
+  ],
+  "expect": "pending-operator",
+  "expect_flag": true
+ },
+ {
+  "name": "queued outcome without approve stays pending-operator",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "operator"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "outcome",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "state": "queued",
+    "consent": "free"
+   }
+  ],
+  "expect": "pending-operator",
+  "expect_flag": true
+ },
+ {
+  "name": "approve then delivered is not a consent bypass",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "operator"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "approve",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "consent": "free"
+   },
+   {
+    "seq": 3,
+    "id": "d-3",
+    "at": 1003,
+    "kind": "outcome",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "state": "delivered",
+    "consent": "free"
+   }
+  ],
+  "expect": "delivered",
+  "expect_flag": false
+ },
+ {
+  "name": "delivered outcome before approve in seq order is ignored even when listed after it",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "operator"
+   },
+   {
+    "seq": 3,
+    "id": "d-3",
+    "at": 1003,
+    "kind": "approve",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "consent": "free"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "outcome",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "state": "delivered",
+    "consent": "free"
+   }
+  ],
+  "expect": "queued",
+  "expect_flag": true
+ },
+ {
+  "name": "outcome listed before a deny but with a higher seq leaves the act refused",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 3,
+    "id": "d-3",
+    "at": 1003,
+    "kind": "outcome",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "state": "delivered",
+    "consent": "free"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "deny",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "consent": "free"
+   },
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "operator"
+   }
+  ],
+  "expect": "refused:denied",
+  "expect_flag": false
+ },
+ {
+  "name": "outcome listed before a stop but with a higher seq leaves the act cancelled",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 4,
+    "id": "d-4",
+    "at": 1004,
+    "kind": "outcome",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "state": "seen",
+    "consent": "free"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "stop",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "consent": "free"
+   },
+   {
+    "seq": 3,
+    "id": "d-3",
+    "at": 1003,
+    "kind": "outcome",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "state": "delivered",
+    "consent": "free"
+   },
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "operator"
+   }
+  ],
+  "expect": "cancelled",
+  "expect_flag": false
+ },
+ {
+  "name": "unknown strength is read and treated as claimed",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "verified"
+    },
+    "consent": "free"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "outcome",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "verified"
+    },
+    "of": "d-1",
+    "state": "delivered",
+    "consent": "free"
+   }
+  ],
+  "expect": "delivered",
+  "expect_flag": false
+ },
+ {
+  "name": "unknown from kind row is read and its approve is skipped",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "operator"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "approve",
+    "from": {
+     "kind": "robot",
+     "id": "r-1",
+     "harness": "x",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "consent": "free"
+   }
+  ],
+  "expect": "pending-operator",
+  "expect_flag": false
+ },
+ {
+  "name": "unknown from kind row may still deny",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "operator"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "deny",
+    "from": {
+     "kind": "robot",
+     "id": "r-1",
+     "harness": "x",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "consent": "free"
+   }
+  ],
+  "expect": "refused:denied",
+  "expect_flag": false
+ },
+ {
+  "name": "unknown consent derives pending-operator",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "maybe"
+   }
+  ],
+  "expect": "pending-operator",
+  "expect_flag": false
+ },
+ {
+  "name": "unknown consent delivered outcome without approve is a bypass",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "maybe"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "outcome",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "state": "delivered",
+    "consent": "free"
+   }
+  ],
+  "expect": "pending-operator",
+  "expect_flag": true
+ },
+ {
+  "name": "unknown consent approved then delivered advances",
+  "row_seq": 1,
+  "rows": [
+   {
+    "seq": 1,
+    "id": "d-1",
+    "at": 1001,
+    "kind": "send",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "consent": "maybe"
+   },
+   {
+    "seq": 2,
+    "id": "d-2",
+    "at": 1002,
+    "kind": "approve",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "consent": "free"
+   },
+   {
+    "seq": 3,
+    "id": "d-3",
+    "at": 1003,
+    "kind": "outcome",
+    "from": {
+     "kind": "session",
+     "id": "s-1",
+     "harness": "claude",
+     "strength": "claimed"
+    },
+    "of": "d-1",
+    "state": "delivered",
+    "consent": "free"
+   }
+  ],
+  "expect": "delivered",
+  "expect_flag": false
  }
 ]
