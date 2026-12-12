@@ -1032,6 +1032,12 @@ pub struct KbHandles {
     /// capture exists, so there is no kb to attribute it to yet) — see
     /// `crate::live_registry`.
     pub live_registry: Arc<crate::live_registry::LiveRegistry>,
+    /// kbt2 DISP12 — the dispatch ledger handle, opened lazily on first use
+    /// (never at boot: a daemon with `[dispatch]` off must not touch the
+    /// `dispatch/` dir). ONE shared instance, so the one ledger lock is
+    /// shared by every caller. Use [`KbHandles::dispatch_ledger`]; the
+    /// ledger API is BLOCKING, so call it from `spawn_blocking`.
+    pub dispatch_ledger: std::sync::OnceLock<Arc<kb_core::dispatch::DispatchLedger>>,
     /// SL2 (kb-slate/1, design §7 "Storage" → "Lock") — the per-slate
     /// mutation lock + cached head seq + per-session rate window. Daemon-
     /// wide, NOT per-kb: a slate keys on a PROJECT, and a project maps to
@@ -1299,6 +1305,23 @@ impl KbHandles {
             .clone()
     }
 
+    /// kbt2 DISP12 — the shared dispatch ledger, opened on first use.
+    /// BLOCKING (reads the ledger file): call from `spawn_blocking`. Two
+    /// racing first calls may both open, but only one instance is kept and
+    /// both callers get it, so there is exactly one ledger lock.
+    pub fn dispatch_ledger(&self) -> kb_core::Result<Arc<kb_core::dispatch::DispatchLedger>> {
+        if let Some(l) = self.dispatch_ledger.get() {
+            return Ok(l.clone());
+        }
+        let opened = Arc::new(kb_core::dispatch::DispatchLedger::open(&self.paths)?);
+        let _ = self.dispatch_ledger.set(opened);
+        Ok(self
+            .dispatch_ledger
+            .get()
+            .cloned()
+            .expect("set or already set"))
+    }
+
     /// SL2 — get-or-create the per-SLATE mutation lock (invariant #6's
     /// SLATE amendment names this method). Delegates to
     /// [`crate::slate_registry::SlateRegistry::lock_for`], which owns the
@@ -1392,6 +1415,7 @@ impl KbHandles {
             view_cache: Arc::new(crate::replay_cache::ReplayCache::default()),
             live_tail_cache: Arc::new(crate::live_tail_cache::LiveTailCache::default()),
             live_registry: Arc::new(crate::live_registry::LiveRegistry::new()),
+            dispatch_ledger: std::sync::OnceLock::new(),
             slates: Arc::new(crate::slate_registry::SlateRegistry::new()),
         }
     }

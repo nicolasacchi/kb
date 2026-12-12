@@ -1,0 +1,427 @@
+//! kbt2 DISP12 — `kb dispatch ls|show|wait|watch` end to end.
+//!
+//! Part one boots the in-process daemon over a hand-seeded ledger and drives
+//! the real binary (exit-code table, daemon-rendered text, `--json`). Part
+//! two is a fake daemon that speaks just enough HTTP and SSE to pin the
+//! follow loops (`wait` re-reading on a frame, `watch` seed-then-diff and the
+//! connect-time replay).
+use crate::common;
+
+use assert_cmd::Command;
+use kb_core::dispatch::{
+    Actor, Consent, DispatchLedger, FromKind, Kind, NewRow, OutcomeState, Strength, Target,
+};
+use kb_core::paths::KbPaths;
+use kb_core::types::KbName;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn session(id: &str, harness: &str) -> Actor {
+    Actor {
+        kind: FromKind::Session,
+        id: id.into(),
+        harness: harness.into(),
+        strength: Strength::Claimed,
+    }
+}
+
+fn operator() -> Actor {
+    Actor {
+        kind: FromKind::Operator,
+        id: "operator".into(),
+        harness: String::new(),
+        strength: Strength::Operator,
+    }
+}
+
+fn to(sid: &str, harness: &str) -> Option<Target> {
+    Some(Target {
+        session_id: Some(sid.into()),
+        term_id: None,
+        harness: harness.into(),
+        cwd_basename: "repo".into(),
+    })
+}
+
+/// d-1 send s-aa11->s-bb22 (delivered; open) · d-2 outcome delivered ·
+/// d-3 reply (replied via d-4) · d-4 outcome replied · d-5 send operator-
+/// consent (denied via d-6) · d-6 deny · d-7 send expired (d-8) · d-9 send
+/// cancelled (d-10) · d-11 send ended (d-12, d-13).
+fn seed(paths: &KbPaths) {
+    let l = DispatchLedger::open(paths).unwrap();
+    let mut n = NewRow::new(100, Kind::Send, session("s-aa11", "claude"));
+    n.consent = Consent::Free;
+    n.to = to("s-bb22", "omp");
+    n.body_raw = Some("hello");
+    l.append(n).unwrap();
+    let out = |l: &DispatchLedger, at, of: &str, st| {
+        let mut o = NewRow::new(at, Kind::Outcome, operator());
+        o.of = Some(of.into());
+        o.state = Some(st);
+        l.append(o).unwrap();
+    };
+    out(&l, 101, "d-1", OutcomeState::Delivered);
+    let mut n = NewRow::new(102, Kind::Reply, session("s-bb22", "omp"));
+    n.consent = Consent::Free;
+    n.to = to("s-aa11", "claude");
+    n.parent = Some("d-1".into());
+    n.root = Some("d-1".into());
+    n.depth = 1;
+    n.body_raw = Some("done");
+    l.append(n).unwrap();
+    out(&l, 103, "d-3", OutcomeState::Replied);
+    let mut n = NewRow::new(104, Kind::Send, session("s-aa11", "claude"));
+    n.consent = Consent::Operator;
+    n.to = to("s-cc33", "codex");
+    n.body_raw = Some("risky");
+    l.append(n).unwrap();
+    let mut d = NewRow::new(105, Kind::Deny, operator());
+    d.of = Some("d-5".into());
+    l.append(d).unwrap();
+    for (at, outs) in [
+        (106, vec![OutcomeState::Expired]),
+        (108, vec![OutcomeState::Cancelled]),
+        (110, vec![OutcomeState::Delivered, OutcomeState::Ended]),
+    ] {
+        let mut n = NewRow::new(at, Kind::Send, session("s-ee55", "claude"));
+        n.consent = Consent::Free;
+        n.to = to("s-ff66", "omp");
+        n.body_raw = Some("noise");
+        let sent = l.append(n).unwrap();
+        for (i, st) in outs.into_iter().enumerate() {
+            out(&l, at + 1 + i as i64, &sent.id, st);
+        }
+    }
+}
+
+async fn boot(enabled: bool) -> (tempfile::TempDir, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("corpus");
+    std::fs::create_dir_all(&source).unwrap();
+    let daemon_name = format!(
+        "cli-dispatch-{}",
+        tmp.path().file_name().unwrap().to_string_lossy()
+    );
+    let mut kb_map = BTreeMap::new();
+    kb_map.insert(KbName::new("smoke").unwrap(), common::kb_section(source));
+    let mut cfg = common::base_config(&daemon_name, kb_map);
+    cfg.dispatch.enabled = Some(enabled);
+    let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
+    seed(&paths);
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
+        .await
+        .expect("serve");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    (tmp, format!("http://{addr}"))
+}
+
+fn kb(tmp: &tempfile::TempDir, url: &str, args: &[&str]) -> Command {
+    let cache = tmp.path().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let mut cmd = Command::cargo_bin("kb").unwrap();
+    cmd.env("KB_TEST_HTTP_TIMEOUT_SECS", common::http_timeout_secs())
+        .env("XDG_CACHE_HOME", &cache)
+        .env_remove("KB_SESSION_ID")
+        .args(args)
+        .args(["--daemon", url]);
+    cmd
+}
+
+fn run(tmp: &tempfile::TempDir, url: &str, args: &[&str]) -> (i32, String, String) {
+    let out = kb(tmp, url, args).output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ls_prints_the_daemons_text_with_actor_harness_session_target_and_state() {
+    let (tmp, url) = boot(true).await;
+    let (code, out, _) = run(&tmp, &url, &["dispatch", "ls"]);
+    assert_eq!(code, 0, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 6, "six acts: {out}");
+    assert!(lines[0].starts_with("d-11 "), "newest first: {out}");
+    let d1 = lines.iter().find(|l| l.starts_with("d-1 ")).unwrap();
+    for want in [
+        "claimed",
+        "claude",
+        "s-aa11",
+        "omp",
+        "s-bb22",
+        "(repo)",
+        "send",
+        "delivered",
+    ] {
+        assert!(d1.contains(want), "{want} missing from {d1}");
+    }
+    assert!(!out.contains("verified"));
+
+    // Filters ride the query string.
+    let (code, out, _) = run(&tmp, &url, &["dispatch", "ls", "--state", "refused"]);
+    assert_eq!(code, 0);
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.contains("refused:denied"), "{out}");
+    let (_, out, _) = run(&tmp, &url, &["dispatch", "ls", "--session", "s-aa11"]);
+    assert_eq!(out.lines().count(), 3, "d-1, d-3 (to) and d-5: {out}");
+    // A bad filter is the daemon's 400, exit 1.
+    let (code, _, err) = run(&tmp, &url, &["dispatch", "ls", "--state", "bogus"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("unknown state"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ls_paginates_with_a_printed_cursor_and_json_is_verbatim() {
+    let (tmp, url) = boot(true).await;
+    let (code, out, err) = run(&tmp, &url, &["dispatch", "ls", "--limit", "2"]);
+    assert_eq!(code, 0);
+    assert_eq!(out.lines().count(), 2);
+    assert!(err.contains("kb dispatch ls --cursor"), "{err}");
+    let (_, out, _) = run(&tmp, &url, &["dispatch", "ls", "--limit", "2", "--json"]);
+    let v: Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(v["items"].as_array().unwrap().len(), 2);
+    assert!(v["next_cursor"].is_u64());
+    assert_eq!(v["items"][0]["actor"]["label"], "claimed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn show_prints_the_act_its_thread_and_children_and_exits_2_on_unknown() {
+    let (tmp, url) = boot(true).await;
+    let (code, out, _) = run(&tmp, &url, &["dispatch", "show", "d-1"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.starts_with("d-1 claimed claude session s-aa11"),
+        "{out}"
+    );
+    assert!(out.contains("outcome delivered"), "the thread: {out}");
+    assert!(out.contains("child d-3"), "the child: {out}");
+    let (code, out, _) = run(&tmp, &url, &["dispatch", "show", "d-1", "--json"]);
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["state"], "delivered");
+    let (code, _, err) = run(&tmp, &url, &["dispatch", "show", "d-404"]);
+    assert_eq!(code, 2, "{err}");
+    let (code, out, _) = run(&tmp, &url, &["dispatch", "show", "d-404", "--json"]);
+    assert_eq!(code, 2);
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["exit"], 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wait_exit_codes_replied_0_open_4_unknown_2_and_5_for_every_gone_state() {
+    let (tmp, url) = boot(true).await;
+    // d-3 is replied: 0.
+    let (code, out, _) = run(&tmp, &url, &["dispatch", "wait", "d-3", "--timeout", "5"]);
+    assert_eq!(code, 0, "{out}");
+    let (_, out, _) = run(
+        &tmp,
+        &url,
+        &["dispatch", "wait", "d-3", "--timeout", "5", "--json"],
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap(),
+        json!({"id": "d-3", "state": "replied", "reason": null, "exit": 0})
+    );
+    // refused / expired / cancelled / ended: 5.
+    for (id, state) in [
+        ("d-5", "refused:denied"),
+        ("d-7", "expired"),
+        ("d-9", "cancelled"),
+        ("d-11", "ended"),
+    ] {
+        let (code, out, _) = run(
+            &tmp,
+            &url,
+            &["dispatch", "wait", id, "--timeout", "5", "--json"],
+        );
+        assert_eq!(code, 5, "{id}: {out}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["state"], state, "{id}");
+        assert_eq!(v["exit"], 5);
+    }
+    // d-1 stays delivered (open): 4 at the timeout, with the state named.
+    let (code, out, err) = run(&tmp, &url, &["dispatch", "wait", "d-1", "--timeout", "1"]);
+    assert_eq!(code, 4, "{out} {err}");
+    assert!(err.contains("still open (delivered)"), "{err}");
+    let (_, out, _) = run(
+        &tmp,
+        &url,
+        &["dispatch", "wait", "d-1", "--timeout", "1", "--json"],
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap(),
+        json!({"id": "d-1", "state": "delivered", "reason": "timeout", "exit": 4})
+    );
+    // Unknown id: 2.
+    let (code, _, _) = run(&tmp, &url, &["dispatch", "wait", "d-404", "--timeout", "5"]);
+    assert_eq!(code, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_disabled_daemon_is_an_honest_error_exit_1() {
+    let (tmp, url) = boot(false).await;
+    for args in [
+        vec!["dispatch", "ls"],
+        vec!["dispatch", "show", "d-1"],
+        vec!["dispatch", "wait", "d-1", "--timeout", "1"],
+    ] {
+        let (code, _, err) = run(&tmp, &url, &args);
+        assert_eq!(code, 1, "{args:?}: {err}");
+        assert!(err.contains("not enabled"), "{args:?}: {err}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A fake daemon for the follow loops.
+// ---------------------------------------------------------------------------
+
+struct Fake {
+    url: String,
+    list_hits: Arc<AtomicUsize>,
+    show_hits: Arc<AtomicUsize>,
+}
+
+fn item(id: &str, state: &str) -> Value {
+    json!({"id": id, "state": state, "seq": 1,
+           "text": format!("{id} claimed claude session s-aa11 -> omp session s-bb22 (repo) send {state}")})
+}
+
+fn frame(id: &str) -> String {
+    let payload = json!({"v": 1, "payload": {"seq": 1, "id": id, "root": "d-1", "state": "x"}});
+    format!("id: 1\nevent: dispatch.updated\ndata: {payload}\n\n")
+}
+
+/// `list` decides the `/api/dispatch` body from the hit number (1-based);
+/// `show` the `/api/dispatch/d-1` body. The SSE route sends a replay frame
+/// immediately and a second one after `second_frame_ms`.
+async fn fake(
+    list: impl Fn(usize) -> Value + Send + Sync + 'static,
+    show: impl Fn(usize) -> Value + Send + Sync + 'static,
+    second_frame_ms: u64,
+) -> Fake {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let list_hits = Arc::new(AtomicUsize::new(0));
+    let show_hits = Arc::new(AtomicUsize::new(0));
+    let (lh, sh) = (list_hits.clone(), show_hits.clone());
+    let list = Arc::new(list);
+    let show = Arc::new(show);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let (lh, sh, list, show) = (lh.clone(), sh.clone(), list.clone(), show.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let line = head.lines().next().unwrap_or("").to_string();
+                let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                let json_resp = |body: Value| {
+                    let b = body.to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                };
+                if path.starts_with("/api/events") {
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\n\r\n",
+                        )
+                        .await;
+                    let _ = sock.write_all(frame("d-1").as_bytes()).await;
+                    tokio::time::sleep(Duration::from_millis(second_frame_ms)).await;
+                    let _ = sock.write_all(frame("d-2").as_bytes()).await;
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                    return;
+                }
+                let resp = if path.starts_with("/api/dispatch/") {
+                    json_resp(show(sh.fetch_add(1, Ordering::SeqCst) + 1))
+                } else if path.starts_with("/api/dispatch") {
+                    json_resp(list(lh.fetch_add(1, Ordering::SeqCst) + 1))
+                } else {
+                    json_resp(json!({}))
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    Fake {
+        url,
+        list_hits,
+        show_hits,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wait_follows_the_sse_frame_and_exits_0_when_the_act_is_replied() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Seed read: open. The replay frame is for d-1 too, so the first re-read
+    // still sees queued; the second frame's re-read sees replied.
+    let fake = fake(
+        |_| json!({"items": [], "next_cursor": null}),
+        |n| {
+            let mut v = item("d-1", if n >= 3 { "replied" } else { "queued" });
+            v["root"] = json!("d-1");
+            v["thread"] = json!([]);
+            v
+        },
+        600,
+    )
+    .await;
+    let (code, out, err) = run(
+        &tmp,
+        &fake.url,
+        &["dispatch", "wait", "d-1", "--timeout", "15"],
+    );
+    assert_eq!(code, 0, "{out} {err}");
+    assert!(
+        fake.show_hits.load(Ordering::SeqCst) >= 3,
+        "seed + replay + live frame"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watch_seeds_silently_ignores_the_replay_and_prints_only_new_and_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Reads 1..=3 (seed, the drain after connect, the replay frame) all see
+    // d-1 queued. The read after the second, live frame sees d-1 delivered
+    // and a new d-2.
+    let fake = fake(
+        |n| {
+            if n <= 3 {
+                json!({"items": [item("d-1", "queued")], "next_cursor": null})
+            } else {
+                json!({"items": [item("d-2", "queued"), item("d-1", "delivered")], "next_cursor": null})
+            }
+        },
+        |_| json!({}),
+        700,
+    )
+    .await;
+    let (code, out, err) = run(&tmp, &fake.url, &["dispatch", "watch", "--timeout", "4"]);
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "only the change and the new act: {out}");
+    assert!(
+        lines[0].starts_with("d-1 ") && lines[0].ends_with("delivered"),
+        "{out}"
+    );
+    assert!(
+        lines[1].starts_with("d-2 ") && lines[1].ends_with("queued"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("d-1 claimed claude session s-aa11 -> omp session s-bb22 (repo) send queued"),
+        "the seeded state is never printed: {out}"
+    );
+    assert!(fake.list_hits.load(Ordering::SeqCst) >= 4);
+}

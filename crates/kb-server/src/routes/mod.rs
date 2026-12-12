@@ -151,6 +151,7 @@ pub mod context;
 pub mod daycard;
 pub mod desk;
 pub mod dispatch;
+pub mod dispatch_api;
 pub mod docs;
 pub mod docs_asof;
 pub mod download;

@@ -18,6 +18,7 @@ pub mod context;
 pub mod daemon;
 pub mod daycard;
 pub mod desk;
+pub mod dispatch;
 pub mod doctor;
 pub mod download;
 pub mod events;

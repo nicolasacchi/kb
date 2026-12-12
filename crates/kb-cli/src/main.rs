@@ -541,6 +541,21 @@ enum Cmd {
         #[command(subcommand)]
         action: SlateAction,
     },
+    // Provenance: DISP12
+    /// `kb dispatch`: read the dispatch ledger — who told which session to
+    /// do what, and what became of it. Every line names the actor (`operator`
+    /// or `claimed`, never verified), harness, session id, target and derived
+    /// state; the daemon renders the text, this verb prints it. Read-only:
+    /// nothing here sends, approves or cancels. Needs `[dispatch] enabled`.
+    Dispatch {
+        #[command(subcommand)]
+        action: DispatchAction,
+        /// Print the daemon's JSON verbatim (`wait`: `{id,state,reason,exit}`).
+        #[arg(long, global = true)]
+        json: bool,
+        #[arg(long, global = true)]
+        daemon: Option<String>,
+    },
     /// Embedding-model lifecycle. Manages the XDG cache and
     /// per-kb model selection in kb.toml.
     Model {
@@ -4550,6 +4565,56 @@ pub(crate) struct SlateCommon {
     json: bool,
 }
 
+// Provenance: DISP12
+#[derive(Subcommand, Debug)]
+enum DispatchAction {
+    /// Acts, newest first (approve/deny/outcome rows feed an act's state and
+    /// its `show` thread; they are not list items).
+    Ls {
+        /// Acts sent or received by this CLAIMED session id, plus acts
+        /// whose parent chain passes through one.
+        #[arg(long)]
+        session: Option<String>,
+        /// csv of derived states; `refused` matches every `refused:<reason>`.
+        #[arg(long)]
+        state: Option<String>,
+        /// Only the thread under this root act (`d-<n>`).
+        #[arg(long)]
+        root: Option<String>,
+        /// csv of act kinds: start,send,answer,ask,stop,resume,reply,rule,policy.
+        #[arg(long)]
+        kind: Option<String>,
+        /// Page size (default 50, max 200).
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Seq to page from (exclusive), as printed by the previous page.
+        #[arg(long)]
+        cursor: Option<u64>,
+    },
+    /// One act: its derived state, parent/root, children and the outcome rows
+    /// that acted on it.
+    Show { id: String },
+    /// Block until the act is replied to or can never be. Exit 0 replied · 1
+    /// error · 2 unknown id · 4 still open at the timeout · 5 gone (refused,
+    /// expired, cancelled, ended); 3 is unused.
+    Wait {
+        id: String,
+        /// Seconds (default 3600; 0 = forever).
+        #[arg(long, default_value_t = 3600)]
+        timeout: u64,
+    },
+    /// Follow `dispatch.updated`: print new acts and state changes (the
+    /// current ledger is seeded silently first).
+    Watch {
+        /// Only acts of this claimed session (and its threads).
+        #[arg(long)]
+        session: Option<String>,
+        /// Stop after this many seconds (default: run until interrupted).
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
+}
+
 #[derive(Subcommand, Debug)]
 enum SlateAction {
     /// The digest — read this first, and again after /compact.
@@ -7959,6 +8024,40 @@ async fn main() -> Result<()> {
                 ModelAction::Rm { name, force } => commands::model::ModelArgs::Rm { name, force },
             };
             commands::model::run(args, cli.config.as_ref()).await
+        }
+        Cmd::Dispatch {
+            action,
+            json,
+            daemon,
+        } => {
+            use commands::dispatch as dp;
+            let bearer = read_bearer();
+            let (d, b) = (daemon.as_deref(), bearer.as_deref());
+            match action {
+                DispatchAction::Ls {
+                    session,
+                    state,
+                    root,
+                    kind,
+                    limit,
+                    cursor,
+                } => {
+                    let args = dp::LsArgs {
+                        session,
+                        state,
+                        root,
+                        kind,
+                        limit,
+                        cursor,
+                    };
+                    dp::ls(args, json, d, b).await
+                }
+                DispatchAction::Show { id } => dp::show(&id, json, d, b).await,
+                DispatchAction::Wait { id, timeout } => dp::wait(&id, timeout, json, d, b).await,
+                DispatchAction::Watch { session, timeout } => {
+                    dp::watch(session.as_deref(), timeout, json, d, b).await
+                }
+            }
         }
         Cmd::Slate { common, action } => {
             let bearer = read_bearer();

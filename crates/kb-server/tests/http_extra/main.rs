@@ -10,6 +10,7 @@ mod common;
 mod artifact_asof;
 mod changes;
 mod coderefs;
+mod dispatch;
 mod docs_asof;
 mod events_filters;
 mod exclusions;
