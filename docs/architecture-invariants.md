@@ -401,6 +401,15 @@ with `Cache-Control: no-store`, nothing persisted and no CLI verb; it takes no
 `path` and no root other than `cwd`, and a runner that predates the op answers
 501 `runner-too-old`.
 
+*TAILCORE addendum (2026-12-11): one more `gate_read` read.* `GET
+/api/terms/{id}/conversation/tail` (the Conversation view's live tail, runner op
+`fs_tail`) is one more `gate_read` route: the handler's first statement, tier
+enabled, intent header, exact-if-present `Origin`, `Sec-Fetch-Site`, token
+callers refused, no loopback bypass, no CLI verb, `Cache-Control: no-store`, and
+a refused or malformed request never dials the runner. Its session comes only
+from the live registry's verified binding (#11), never from the client. The
+posture it carries, and exactly in what sense, is written in #11.
+
 ### 5. `<template id="kb-prompt">` convention
 
 The per-artifact prompt bundle. `kb_core::parser::extract` reads it; the outbound
@@ -1877,7 +1886,44 @@ chips) and an explicit label, never a write target, resume token, send gate,
 needs-you banner or notification, so the hint stays derived and unverified end to
 end. (7) `GET /api/terms` carries `max_terms` and `live_count`, derived per
 request from the runner's list by the one function the launch cap uses; nothing
-is persisted. (8) *CONVVIEW 2026-12:* the terminal's scroll-back Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere; the newest turn is shown only as far as the last capture and the view says so; find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD. (9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards.
+is persisted. (8) *CONVVIEW 2026-12:* the terminal's scroll-back Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere; the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD.
+
+*TAILCORE amendment (2026-12-11, operator ruling): the terminal tier's tail is the
+one sanctioned sibling of the loopback-only live lane.* `/presence` and
+`/{id}/live` are untouched and stay loopback-only HARD. Beside them,
+`GET /api/terms/{id}/conversation/tail?after=&from=` (runner op `fs_tail`) answers
+what the bound session's transcript holds beyond the last capture, including the
+turn still being written as `provisional`. Its rules: (1) the gate is the terminal
+tier's own (#4: operator intent, no token, no loopback bypass), not the live
+lane's; (2) the session is the live registry's VERIFIED binding for that terminal
+(`binding::claim_verified`), never the cwd `session_hint` and never a client
+value, so an unbound or hint-only terminal answers `unbound`; (3) the transcript
+is read on the host by the runner (contained beneath the harness's projects
+folder, Claude only), never through a mount into the container; (4) a forced
+SECRETS scrub floor, the same scrubber the capture path uses, runs over every
+delta before it reaches the interpreter or the cache, so nothing the daemon holds
+was ever unscrubbed, and per-delta scrubbing equals whole-document scrubbing
+because every delta ends at a newline and every JSONL record starts with `{`;
+(5) derived per request, persisted nowhere, no event, no log or marker file
+carrying transcript text, its own small per-terminal cache (not the `/live` one,
+so scrubbed and unscrubbed state never share a store); (6) capture wins by turn
+id: the tail contributes only turns after the capture's newest turn (plus that
+turn when it is still being written), an id minted from a restarting ordinal is
+marked `stable:false` and never matched against a capture, and a capture the
+window cannot reach is `gap:true`, never filled in; (7) version skew is not an
+error: a runner that predates the op, or none reachable, is a 200
+`tail-unavailable`. **In what sense this is "the same tier as the PTY bytes":**
+the same gate and the same audience (the operator at the terminal, through the
+terminal tier's operator-intent routes), and a posture the operator ruled on
+2026-12-11. It is not an equivalence of content. Only secrets are scrubbed: file
+paths, prompts, reasoning and tool output are NOT, and the transcript holds
+reasoning and full tool output the PTY screen never showed, so the content is
+wider than the screen; the scrub is the same secrets-only floor `/view` forces for a
+non-loopback caller, and nothing more. This is
+the terminal tier's own graduation (operator intent plus a forced secrets floor,
+no token), distinct from the live lane's loopback-only posture and from the LSC
+live-status lane's token-plus-scrub one.
+(9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards.
 
 *POINTER amendment (2026-11-16, operator ruling; the lane is planned, not
 built).* "Never auto-injected" is narrowed from episodic EXISTENCE to
@@ -2455,6 +2501,16 @@ invalidate the listing prefix `["term","files",termId,"up"]` (the `up` root of
 the listing key) after a write. Turn notes (CONV3), the palette chord (CMDKEYS)
 and the quick-reply fallback list are browser-local like bookmarks and never
 enter the cache.
+
+*TAILCORE addendum (2026-12-11): the tail poll.* `["term","conversation","tail",
+termId]` (the Conversation view's live tail, `GET /api/terms/{id}/conversation/tail`)
+is registered here and reserved for the client unit, which does not exist yet. It
+will be a finite-stale poll with no SSE tie (a short `staleTime`, a few seconds
+`refetchInterval` while the view is visible and a slower one while hidden), merged
+by turn id under the held capture windows and dropped when a capture lands. The
+server answers idle polls from a cache and reads the runner at most once a second
+per terminal, so the poll cadence is the client's to choose. Terminal bytes still
+never enter the cache; the key holds interpreted, scrubbed turns only.
 
 ### 24. One SSE connection per daemon per BROWSER — a SharedWorker owns the streams (SW-track)
 

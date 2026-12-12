@@ -875,6 +875,32 @@ pub enum Request {
         /// Session id.
         id: String,
     },
+    /// Read the in-progress transcript of a harness session on the host
+    /// (TAILCORE): the Conversation tail's source. Claude only. The runner
+    /// resolves `<claude root>/projects/<slug(cwd)>/<session_id>.jsonl`
+    /// (bounded glob fallback) with the kernel's containment, and answers
+    /// [`FsTailData`]. `from = None` is a backward window of `max_bytes`
+    /// (at most 16 MiB); `from = Some(offset)` is a delta (at most 512 KiB)
+    /// that only counts while `inode` still matches the file. READ-ONLY. An
+    /// older runner answers `bad-request` (unknown variant `fs_tail`).
+    FsTail {
+        /// Harness; only `claude` is served, any other is `bad-request`.
+        harness: Harness,
+        /// The harness session id (a plain token; never a path).
+        session_id: String,
+        /// The session's working directory (derives the project folder
+        /// name; empty means "look in every project folder").
+        cwd: String,
+        /// Resume offset of an earlier read, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<u64>,
+        /// The inode the earlier read saw (a changed inode = a replaced file).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inode: Option<u64>,
+        /// Byte budget of a backward window (clamped to 16 MiB).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u64>,
+    },
     /// Tell the tap that `viewer` just typed (T18). The phone's composer,
     /// key bar and choice bar travel over REST, not the WebSocket, so the
     /// relay reports the typing device here; the tap releases an OSC 52
@@ -943,6 +969,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "fs_get",
     "fs_diff",
     "fs_recent",
+    "fs_tail",
     "typed",
     "stream",
 ];
@@ -1134,6 +1161,29 @@ pub struct FsRecentData {
     /// Entries left out by the hard denies (dotenv, key material, git
     /// objects) or because their name cannot be represented.
     pub skipped: u32,
+}
+
+/// Success payload for `fs_tail` (TAILCORE). The lines are the transcript's
+/// own bytes, unscrubbed: the runner never inspects or logs them, and the
+/// relay scrubs them before anything leaves the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsTailData {
+    /// The file's inode at read time.
+    pub inode: u64,
+    /// The file's size at read time.
+    pub size: u64,
+    /// Source offset of the first byte of `lines`.
+    pub start_offset: u64,
+    /// Offset the next delta read resumes from.
+    pub next_offset: u64,
+    /// The request's `from`/`inode` no longer matched (the file shrank or
+    /// was replaced) so `lines` is a fresh backward window.
+    pub truncated_restart: bool,
+    /// An unterminated line over the fragment guard was dropped.
+    #[serde(default)]
+    pub fragment_dropped: bool,
+    /// Complete, newline-terminated JSONL lines (possibly empty).
+    pub lines: String,
 }
 
 /// Header payload of a successful `fs_get` reply. The envelope line

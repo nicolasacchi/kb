@@ -495,6 +495,10 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         // kbt2 CHGDIFF — the working-tree diff of one file against HEAD
         // (terminal tier; `gate_read` runs in the handler).
         .route("/terms/{id}/diff", get(terminal::files_diff::diff))
+        .route(
+            "/terms/{id}/conversation/tail",
+            get(terminal::conv_tail::tail),
+        )
         // kbt2 FXSAVE — the verbatim original of a kept file (same gate and
         // download shape as `/file`; the path comes only from the artifact id).
         .route(
