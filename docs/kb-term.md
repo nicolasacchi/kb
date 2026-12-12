@@ -1008,16 +1008,42 @@ the query is never stored or put in a URL. Esc with text in the box clears it an
 returns the keyboard to the terminal; Esc with an empty box returns the keyboard
 to the terminal, and the next Esc closes the view.
 
+**Live tail.** For a Claude terminal with a verified binding and a host runner that
+supports it, the view also reads what the session's transcript holds beyond the last
+capture, so the newest turns (and the one still being written) show up without waiting
+for a capture. While the agent is working the view asks the daemon every 3 seconds
+(`GET /api/terms/{id}/conversation/tail`, always with the newest captured turn it
+holds); it also reads once when the agent hands the turn back, and once when a finished
+turn is not captured (the footer is stale, or the capture was refused or failed, as with
+a transcript over the capture cap, where the tail is the only fresh source). It does not
+ask while the view is closed or the browser tab is hidden. The newest turn
+carries an "in progress" mark while it is being written and grows in place; its Copy
+button is disabled until it closes, and a reader who has scrolled up is never moved
+(a reader at the end follows it). A capture always wins by turn id: when one lands, the
+tail is dropped up to it. If the tail cannot be joined to the capture (the daemon could
+not read back far enough) the view draws no tail turn and says "At least N newer turns not shown
+until the next capture". Find searches the live turns too, and the coverage caption says
+how many ("includes N live turns"). The footer reads "Live - N s behind" while working;
+with a refused capture it keeps its refusal text and adds "Live tail on". When the tail is
+unavailable (an older host runner, a harness that is not Claude, no verified binding, or
+any error) the view behaves exactly as without it, with no message, and asks again no
+sooner than every 60 seconds. This is the transcript as the harness wrote it, scrubbed of
+secrets only: paths, prompts, reasoning and tool output are not scrubbed, which is more of
+the operator's content than the scrubbed capture shows; the route sits behind the same
+terminal gate as the terminal's own bytes. It is derived per request, stored nowhere, and
+adds no stream.
+
 **What it does not know.**
 
-- The answer still being written is only in the terminal. While the agent works the
-  view says so ("The current answer is only in the terminal.", with **Show raw
-  scrollback.**) and the footer reads "In progress"; a working session that has
-  gone quiet reads "stalled?".
-- The newest turn is shown only as far as the last capture. The footer says how old
-  that capture is and adds "Live capture may be off: new turns appear after the
-  next capture."; when a finished turn's capture is more than two minutes behind,
-  the footer is marked stale and automatic opening stays off.
+- Without the live tail (above), the answer still being written is only in the
+  terminal. While the agent works the view says so ("The current answer is only in
+  the terminal.", with **Show raw scrollback.**) and the footer reads "In progress";
+  a working session that has gone quiet reads "stalled?".
+- Without the live tail, the newest turn is shown only as far as the last capture.
+  The footer says how old that capture is and adds "Live capture may be off: new
+  turns appear after the next capture."; when a finished turn's capture is more than
+  two minutes behind, the footer is marked stale and automatic opening stays off.
+  With the live tail on, the view reaches as far as the tail does (see **Live tail**).
 - Subagent turns are not shown; the "Showing the last N of M turns" line counts
   them as "subagent turns not shown".
 - A terminal bound only by working folder (the rail's presumed binding) shows the
