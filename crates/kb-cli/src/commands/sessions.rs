@@ -2853,6 +2853,77 @@ pub async fn session_card(
     Ok(())
 }
 
+/// `kb sessions brief <id-or-prefix> [--budget N] [--json]` (BRIEF13) - GET
+/// the daemon-rendered `kb-session-brief/1` and print its `text` verbatim
+/// (human), or the whole brief JSON (`--json`). The CLI NEVER renders a
+/// brief of its own: the daemon fills `text` and the CLI only prints it.
+/// The daemon resolves a unique id prefix; an ambiguous prefix (409) prints
+/// the candidates and fails; a missing session aborts with the same
+/// not-found error other `kb sessions` verbs use.
+pub async fn session_brief(
+    session_id: &str,
+    budget: Option<usize>,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    let url = require_daemon(daemon, bearer).await?;
+    let client = http::client_with_timeout_and_bearer(30, bearer)?;
+    let resp = client
+        .get(format!("{url}{}", session_brief_path(session_id, budget)))
+        .send()
+        .await?;
+    if resp.status().as_u16() == 409 {
+        let body: serde_json::Value = resp.json().await.unwrap_or_default();
+        bail!("{}", ambiguous_brief_message(session_id, &body));
+    }
+    let brief: serde_json::Value = resp
+        .error_for_status()
+        .with_context(|| format!("session {session_id} not found"))?
+        .json()
+        .await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&brief)?);
+        return Ok(());
+    }
+    let text = brief
+        .get("text")
+        .and_then(|t| t.as_str())
+        .ok_or_else(|| anyhow!("session brief reply has no `text` field"))?;
+    print!("{text}");
+    Ok(())
+}
+
+/// The brief route for one session (PURE: pinned by a unit test). `budget`
+/// is passed through verbatim; the daemon clamps it.
+pub(crate) fn session_brief_path(session_id: &str, budget: Option<usize>) -> String {
+    let base = format!(
+        "/api/sessions/{}/brief",
+        http::encode_path_segment(session_id)
+    );
+    match budget {
+        Some(n) => format!("{base}?budget={n}"),
+        None => base,
+    }
+}
+
+/// The 409 body's candidates as printable lines (PURE).
+pub(crate) fn ambiguous_brief_message(prefix: &str, body: &serde_json::Value) -> String {
+    let mut out = format!("session id prefix {prefix:?} is ambiguous; candidates:");
+    if let Some(list) = body.get("candidates").and_then(|c| c.as_array()) {
+        for c in list {
+            out.push_str(&format!(
+                "\n  {}  {}  {}  {}",
+                c["session_id"].as_str().unwrap_or("?"),
+                c["harness"].as_str().unwrap_or("?"),
+                c["kb"].as_str().unwrap_or("?"),
+                c["title"].as_str().unwrap_or("")
+            ));
+        }
+    }
+    out
+}
+
 /// The card route for one session (PURE: pinned by a unit test).
 pub(crate) fn session_card_path(session_id: &str) -> String {
     format!(
@@ -2945,6 +3016,35 @@ mod tests {
     fn session_card_path_names_the_card_route_of_one_session() {
         assert_eq!(session_card_path("sess-1"), "/api/sessions/sess-1/card");
         assert_eq!(session_card_path("a/b"), "/api/sessions/a%2Fb/card");
+    }
+
+    /// BRIEF13 - the brief route builder is pure; the budget rides verbatim.
+    #[test]
+    fn session_brief_path_names_the_brief_route_of_one_session() {
+        assert_eq!(
+            session_brief_path("sess-1", None),
+            "/api/sessions/sess-1/brief"
+        );
+        assert_eq!(
+            session_brief_path("sess-1", Some(800)),
+            "/api/sessions/sess-1/brief?budget=800"
+        );
+        assert_eq!(
+            session_brief_path("a/b", Some(1)),
+            "/api/sessions/a%2Fb/brief?budget=1"
+        );
+    }
+
+    #[test]
+    fn ambiguous_brief_message_lists_every_candidate() {
+        let body = serde_json::json!({"candidates": [
+            {"session_id": "abc-1", "kb": "k", "harness": "claude", "title": "T one"},
+            {"session_id": "abc-2", "kb": "k", "harness": "omp", "title": null}
+        ]});
+        let m = ambiguous_brief_message("abc", &body);
+        assert!(m.starts_with("session id prefix \"abc\" is ambiguous"));
+        assert!(m.contains("\n  abc-1  claude  k  T one"));
+        assert!(m.contains("\n  abc-2  omp  k  "));
     }
 
     #[test]

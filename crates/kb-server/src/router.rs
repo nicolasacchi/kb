@@ -751,6 +751,13 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
             "/sessions/{session_id}/children",
             get(routes::session_card::children),
         )
+        // BRIEF13 — the budgeted, quote-only session brief
+        // (kb-session-brief/1): derived, surfaced-never-scored, persisted
+        // nowhere.
+        .route(
+            "/sessions/{session_id}/brief",
+            get(routes::session_brief::brief),
+        )
         // RL-track (v0.18) — reading lists. Multiple named, ordered lists
         // per kb; entries target a whole artifact or an anchored section;
         // read state derived from reading progress. Cross-kb GET fan-out;
