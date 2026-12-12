@@ -468,7 +468,8 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
         }
         "slate.deleted" => json!({"type": kind, "payload": ["slug"]}),
         "dispatch.updated" => json!({"type": kind, "payload": [
-            "seq", "id", "kind", "of?", "root", "state", "from_session?", "to_session?"
+            "seq", "id", "kind", "of?", "root", "state", "from_session?", "to_session?",
+            "act_from_session?", "act_to_session?"
         ]}),
         "session.state" => json!({"type": kind, "payload": SESSION_STATE_KEYS}),
         "session.status" => json!({"type": kind, "payload": SESSION_STATUS_KEYS}),
