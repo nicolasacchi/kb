@@ -25,6 +25,7 @@ import {
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
 import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
+import { useConvTail } from "../../hooks/useConvTail";
 import { useConvTurns } from "../../hooks/useConvTurns";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSessionCommits, useSessionFiles } from "../../hooks/useSessionRefs";
@@ -55,6 +56,9 @@ import { TERM_FONT_FAMILY } from "../fonts";
 import { readTermFontPx, useConvTheme } from "./convTheme";
 import { createOverscrollGate } from "./overscrollGate";
 import { heldCount } from "./mergeTurns";
+import { mergeTail, newestHeldId, reuseTail, type MergedTail } from "./mergeTail";
+import { ConvProvisionalContext } from "./tailContext";
+import { gapLine, TAIL_BANNER, tailFooterText } from "./tailText";
 import "./convview.css";
 import "./convphone.css";
 
@@ -176,10 +180,34 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   const captureGenRef = useRef(captureGen);
   captureGenRef.current = captureGen;
 
+  const kind = footerKind(live, captureGen);
+  const working = isWorkingRow(live) && kind !== "blocked";
+  const capFail = captureFailure(live);
+
+  // TAILSPA: the captured turns, then what the live tail adds (see mergeTail). With the tail off or
+  // unavailable the merge is empty and everything below is the capture-only view, unchanged.
+  const captured = useMemo(() => (turns.value?.windows ?? []).flatMap((w) => w.turns), [turns.value]);
+  const heldNewest = useMemo(() => newestHeldId(captured), [captured]);
+  const tail = useConvTail(termId, sid, {
+    open: true,
+    working,
+    // A finished turn no capture holds (stale, or a refused capture) is read once, without a poll.
+    catchUp: kind === "stale" || kind === "capture-refused",
+    ready: turns.value !== undefined,
+    after: heldNewest,
+  });
+  const prevMerge = useRef<MergedTail | undefined>(undefined);
+  const merged = useMemo(() => {
+    const m = reuseTail(prevMerge.current, mergeTail(captured, tail.result, { sid }));
+    prevMerge.current = m;
+    return m;
+  }, [captured, tail.result, sid]);
+  const tailOn = tail.state === "ok" && tail.result !== undefined;
+  const liveTurns = useMemo(() => [...merged.replacements.values(), ...merged.turns], [merged]);
   const grouped = useMemo(() => {
-    const all = (turns.value?.windows ?? []).flatMap((w) => w.turns);
-    return groupTurns(all);
-  }, [turns.value]);
+    if (merged.turns.length === 0 && merged.replacements.size === 0) return groupTurns(captured);
+    return groupTurns([...captured.map((t) => merged.replacements.get(t.id) ?? t), ...merged.turns]);
+  }, [captured, merged]);
   const counts = useMemo(() => countByKind(grouped.blocks), [grouped.blocks]);
 
   const linkCtx = useMemo<LinkCtx>(() => {
@@ -198,10 +226,6 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
     }
     return { files: fileMap, commits: shas, commitSubjects: subjects };
   }, [files.data, commits.data]);
-
-  const kind = footerKind(live, captureGen);
-  const working = isWorkingRow(live) && kind !== "blocked";
-  const capFail = captureFailure(live);
 
   const feedWheel = useCallback(
     (dy: number): void => {
@@ -313,6 +337,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   else if (kind === "stalled") footerText = `${STALLED_LABEL} ${live?.last_line ?? ""}`.trim();
   else if (kind === "capture-refused") footerText = captureFailureText(capFail ?? { state: "failed" }, captureGen, now);
   else footerText = freshnessText(captureGen, now);
+  footerText = tailFooterText(kind, footerText, tailOn && tail.result ? { asOfUnix: tail.result.asOfUnix } : null, working, Date.now());
   // PHUICONV: the phone's footer is ONE line; the long wording (live capture may be off, the stalled
   // explanation) moves to title and aria-label so nothing it said is lost.
   const footerFull =
@@ -374,6 +399,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
         sid={sid}
         onHighlight={setHighlight}
         jumpTo={(id: string) => listRef.current?.jumpTo(id) ?? false}
+        {...(liveTurns.length > 0 ? { liveTurns } : {})}
         {...(phone ? { phone: true } : {})}
       />
       {props.toolbarSlot}
@@ -446,7 +472,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
               </p>
             ) : (
               <p className="kb-convview__banner" data-testid="convview-banner" role="status">
-                {WORKING_BANNER}{" "}
+                {tailOn ? TAIL_BANNER : WORKING_BANNER}{" "}
                 <button
                   type="button"
                   className="kb-convview__linkbtn"
@@ -478,6 +504,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
               No turns captured yet.
             </p>
           ) : null}
+          <ConvProvisionalContext.Provider value={merged.provisionalId ?? null}>
           <ConvViewList
             ref={listRef}
             harness={props.harness}
@@ -494,7 +521,14 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
             place={place}
             onPlace={onPlace}
             onAtEnd={setAtEnd}
+            {...(tailOn ? { followKey: `${tail.result?.asOfUnix ?? 0}:${merged.turns.length}:${merged.provisionalId ?? ""}` } : {})}
           />
+          </ConvProvisionalContext.Provider>
+          {merged.gap ? (
+            <p className="kb-convview__note" data-testid="convview-tail-gap" role="status">
+              {gapLine(merged.hidden)}
+            </p>
+          ) : null}
           {phone ? (
             // PHUICONV: no tail row and no return hint on the phone. Latest floats over the bottom centre
             // of the list only while it is scrolled away from its end, and never in compact mode.
@@ -541,6 +575,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
               className={`kb-convview__footer kb-convview__footer--phone${kind === "stale" ? " kb-convview__footer--stale" : ""}`}
               data-testid="convview-footer"
               data-state={kind}
+              {...(tailOn ? { "data-tail": "on" } : {})}
               title={footerFull}
               aria-label={footerFull}
             >
@@ -570,6 +605,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
               className={`kb-convview__footer${kind === "stale" ? " kb-convview__footer--stale" : ""}`}
               data-testid="convview-footer"
               data-state={kind}
+              {...(tailOn ? { "data-tail": "on" } : {})}
               title={kind === "stalled" ? STALLED_TITLE : undefined}
             >
               {footerText}
