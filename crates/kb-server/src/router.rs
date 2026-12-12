@@ -591,6 +591,11 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         // here writes the ledger or emits an event.
         .route("/dispatch", get(routes::dispatch_api::list))
         .route("/dispatch/{id}", get(routes::dispatch_api::show))
+        // kbt2 DISP22 (sessctl U2.2) — `kind=start`: the first WRITE route of
+        // the dispatch tier. Same `auth_bearer`, same empty 404 when
+        // `[dispatch] enabled` is false; the handler classifies the caller
+        // (operator through the SPA gate, else a claimed agent).
+        .route("/dispatch", post(routes::dispatch_start::start))
         // W3.A/P4 — the projects facet (registry-merged rollup cards).
         // Static, before `/{session_id}`.
         .route("/sessions/projects", get(routes::sessions::projects))

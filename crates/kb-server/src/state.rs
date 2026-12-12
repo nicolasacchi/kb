@@ -1038,6 +1038,10 @@ pub struct KbHandles {
     /// shared by every caller. Use [`KbHandles::dispatch_ledger`]; the
     /// ledger API is BLOCKING, so call it from `spawn_blocking`.
     pub dispatch_ledger: std::sync::OnceLock<Arc<kb_core::dispatch::DispatchLedger>>,
+    /// kbt2 DISP22 — the `kind=start` lock and the lazily built delivery
+    /// service (its in-memory raw-text queue). See
+    /// `routes::dispatch_start::StartState`.
+    pub dispatch_start: crate::routes::dispatch_start::StartState,
     /// SL2 (kb-slate/1, design §7 "Storage" → "Lock") — the per-slate
     /// mutation lock + cached head seq + per-session rate window. Daemon-
     /// wide, NOT per-kb: a slate keys on a PROJECT, and a project maps to
@@ -1416,6 +1420,7 @@ impl KbHandles {
             live_tail_cache: Arc::new(crate::live_tail_cache::LiveTailCache::default()),
             live_registry: Arc::new(crate::live_registry::LiveRegistry::new()),
             dispatch_ledger: std::sync::OnceLock::new(),
+            dispatch_start: Default::default(),
             slates: Arc::new(crate::slate_registry::SlateRegistry::new()),
         }
     }
