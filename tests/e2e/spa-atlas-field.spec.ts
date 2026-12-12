@@ -107,16 +107,66 @@ test.describe("atlas — the operator field", () => {
     // Logical (600×360) → CSS pixels: default zoom 1 / pan 0, same math
     // spa-atlas.spec.ts uses for its dot clicks. `page.mouse` coordinates
     // are VIEWPORT-relative and the field bar pushes the canvas down past
-    // 720px, so scroll it into view first and take the box after.
-    await canvas.scrollIntoViewIfNeeded();
-    const box = (await canvas.boundingBox())!;
-    const [lx, ly] = before!.split(",").map(Number);
-    const fromX = box.x + (box.width * lx) / 600;
-    const fromY = box.y + (box.height * ly) / 360;
-    await page.mouse.move(fromX, fromY);
-    await page.mouse.down();
-    await page.mouse.move(fromX + 90, fromY + 50, { steps: 10 });
-    await page.mouse.up();
+    // 720px, so scroll it into view first and take the box after. The field
+    // bar's count line can still grow after the settle above (the disagreement
+    // query answers late), so the dot, the box and the drag end are re-read and
+    // re-checked right before the press, and the press waits for the one
+    // observable proof that hit-testing is live on the dot: place mode shows a
+    // `grab` cursor only once `findHit` answers for the pointer position, and a
+    // press on a miss returns silently (no drag, no ghost, no error).
+    const viewport = page.viewportSize()!;
+    const putRequests: string[] = [];
+    page.on("request", (rq) => {
+      if (rq.method() === "PUT" && rq.url().includes("/atlas/field")) putRequests.push(rq.url());
+    });
+    let fromX = 0;
+    let fromY = 0;
+    let lastState: Record<string, unknown> = {};
+    const aim = async (): Promise<boolean> => {
+      await canvas.scrollIntoViewIfNeeded();
+      const box = await canvas.boundingBox();
+      const dot = await canvas.getAttribute("data-first-dot");
+      if (!box || !dot) return false;
+      const [lx, ly] = dot.split(",").map(Number);
+      fromX = box.x + (box.width * lx) / 600;
+      fromY = box.y + (box.height * ly) / 360;
+      const inside =
+        fromX >= 0 && fromY >= 0 && fromX + 90 <= viewport.width && fromY + 50 <= viewport.height;
+      if (!inside) {
+        // Scroll the PAGE (never a wheel event: the canvas zooms on wheel) so the drag fits; the next poll re-reads.
+        await page.evaluate((dy) => window.scrollBy(0, dy), fromY - viewport.height / 2);
+      }
+      await page.mouse.move(fromX, fromY);
+      const cursor = await canvas.evaluate((el) => getComputedStyle(el).cursor);
+      lastState = { box, dot, before, viewport, fromX, fromY, inside, cursor };
+      return inside && cursor === "grab";
+    };
+    try {
+      await expect.poll(aim, { message: "hit-testing is live on the dot and the drag fits the viewport" }).toBe(true);
+      const putSeen = page.waitForRequest(
+        (rq) => rq.method() === "PUT" && rq.url().includes("/atlas/field"),
+        { timeout: 15_000 },
+      );
+      await page.mouse.down();
+      await page.mouse.move(fromX + 90, fromY + 50, { steps: 10 });
+      await page.mouse.up();
+      await putSeen;
+    } catch (e) {
+      await test.info().attach("atlas-place-state.json", {
+        contentType: "application/json",
+        body: JSON.stringify(
+          {
+            ...lastState,
+            ghosts: await canvas.getAttribute("data-atlas-field-ghosts"),
+            bar: await page.locator(".atlas-field").innerText().catch(() => null),
+            putRequests,
+          },
+          null,
+          2,
+        ),
+      });
+      throw e;
+    }
 
     // One ghost is drawn for the placement...
     await expect

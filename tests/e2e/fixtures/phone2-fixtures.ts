@@ -141,7 +141,75 @@ async function slatePost(request: APIRequestContext, slug: string, body: Record<
   return r.status() < 300;
 }
 
+const PHONE2_COMMENT_PREFIX = "phone2 probe:";
+
+/**
+ * Remove every leftover `seedPhone2` set, whatever its tag. `seedPhone2`'s tag is per worker and
+ * `cleanupPhone2` runs in the OWNING worker's `afterAll`; a worker that died (a failed test restarts
+ * it) never cleans, and the next file then measures pages with one extra session, slate post and list
+ * row. The e2e run has one worker, so at the start of a seed everything named `phone2-*` is stale.
+ * Best effort per lane: a lane that cannot be read or deleted is skipped, never thrown.
+ */
+export async function cleanupStalePhone2(request: APIRequestContext): Promise<void> {
+  const quiet = async (f: () => Promise<unknown>) => {
+    try {
+      await f();
+    } catch {
+      /* best effort */
+    }
+  };
+  // Sessions: parents are listed (children collapse under them, so find those through the parent).
+  await quiet(async () => {
+    const r = await request.get(`${BASE}/api/sessions`);
+    if (!r.ok()) return;
+    const rows = ((await r.json()) as { sessions?: { session_id: string; kb?: string; artifact_id?: string }[] }).sessions ?? [];
+    for (const row of rows.filter((x) => x.session_id.startsWith("phone2-parent-"))) {
+      const kids = await request.get(`${BASE}/api/sessions/${encodeURIComponent(row.session_id)}/children`);
+      if (kids.ok()) {
+        const items = ((await kids.json()) as { items?: { session_id: string }[] }).items ?? [];
+        for (const k of items.filter((c) => c.session_id.startsWith("phone2-child-"))) {
+          const d = await request.get(`${BASE}/api/sessions/${encodeURIComponent(k.session_id)}`);
+          if (!d.ok()) continue;
+          const j = (await d.json()) as { artifact_id?: string; session?: { artifact_id?: string } };
+          const id = j.artifact_id ?? j.session?.artifact_id;
+          if (id) await request.delete(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${id}`);
+        }
+      }
+      if (row.artifact_id) await request.delete(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${row.artifact_id}`);
+    }
+  });
+  // Slates.
+  await quiet(async () => {
+    const r = await request.get(`${BASE}/api/slates`);
+    if (!r.ok()) return;
+    const rows = (await r.json()) as { slug: string }[];
+    for (const row of rows.filter((x) => x.slug.startsWith("phone2-probe-"))) {
+      await request.delete(`${BASE}/api/slates/${encodeURIComponent(row.slug)}?purge=true`);
+    }
+  });
+  // Reading lists.
+  await quiet(async () => {
+    const r = await request.get(`${BASE}/api/lists?include_archived=true`);
+    if (!r.ok()) return;
+    const rows = ((await r.json()) as { lists?: { kb: string; id: string; title: string }[] }).lists ?? [];
+    for (const row of rows.filter((x) => x.title.startsWith("phone2 probe list "))) {
+      await request.delete(`${BASE}/api/kb/${row.kb}/lists/${row.id}`);
+    }
+  });
+  // Open probe comments on the kitchen-sink artifact (they inflate the inbox).
+  await quiet(async () => {
+    const id = await kitchenSinkId(request);
+    const r = await request.get(`${BASE}/api/kb/canon/review/${id}`);
+    if (!r.ok()) return;
+    const comments = ((await r.json()) as { comments?: { id: string; body: string; status?: string }[] }).comments ?? [];
+    for (const c of comments.filter((x) => x.body.startsWith(PHONE2_COMMENT_PREFIX) && x.status !== "resolved")) {
+      await request.post(`${BASE}/api/kb/canon/review/${id}/comments/${c.id}/resolve`);
+    }
+  });
+}
+
 export async function seedPhone2(request: APIRequestContext): Promise<Phone2Seed> {
+  await cleanupStalePhone2(request);
   const seed: Phone2Seed = { artifactId: null, commentIds: [], session: null, slate: null, list: null, missing: [] };
 
   try {
