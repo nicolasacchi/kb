@@ -38,6 +38,23 @@ export function stubbedOrdinals(turns: readonly Turn[]): number[] {
 }
 
 /**
+ * The Find coverage arithmetic over the captured turns held and the live tail. A captured turn that a
+ * live turn replaces (same `id`) is searched through the live copy, so a stub there is neither
+ * subtracted from `searchable` nor read whole (`stubs` lists only the ordinals still to be filled).
+ * `liveExtra` counts live turns beyond the capture (a replaced captured turn is already in `held`).
+ */
+export function liveCoverage(
+  heldList: readonly Turn[],
+  liveTurns: readonly Turn[],
+  held: number,
+): { stubs: number[]; searchable: number; liveExtra: number } {
+  const liveIds = new Set(liveTurns.map((t) => t.id));
+  const heldIds = new Set(heldList.map((t) => t.id));
+  const stubs = stubbedOrdinals(heldList.filter((t) => !liveIds.has(t.id)));
+  return { stubs, searchable: held - stubs.length, liveExtra: liveTurns.filter((t) => !heldIds.has(t.id)).length };
+}
+
+/**
  * Size to show for a result's body, in BYTES: the real byte count when the body was left off
  * (`raw_bytes`), else the held body's UTF-16 length (equal to bytes for ASCII; used only as a
  * display and fold-sizing hint, never as a limit).
