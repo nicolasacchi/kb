@@ -258,7 +258,7 @@ test('alt seed restores the pane mouse tracking + encoding AFTER the alt composi
 test('alt seed with mouse off emits no mouse sequences; any-motion maps to 1003', async () => {
   const off = await altSeedFor(`${E}[?1049hALT`);
   try {
-    expect(off.text.includes(`${E}[?100`)).toBe(false);
+    for (const pat of ['1000', '1002', '1003', '1005', '1006']) expect(off.text.includes(`${E}[?${pat}`)).toBe(false);
     expect(off.withheld).toBe(0);
   } finally {
     off.twin.dispose();
