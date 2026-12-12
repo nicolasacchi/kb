@@ -168,7 +168,7 @@ function ItemRow({ turn, item, index, kind, states, expanded, onExpand, linkCtx 
       body = <ConvText text={kind === "mine" ? (item.answer ?? "") : item.prompt} ctx={linkCtx} hitKey={hitKey} />;
       break;
     case "ToolCall":
-      body = <ConvToolLine item={item} ctx={linkCtx} hitKey={hitKey} />;
+      body = <ConvToolLine item={item} ctx={linkCtx} hitKey={hitKey} ordinal={turn.ordinal} />;
       break;
     case "KbCommand":
       body = <ConvText text={`kb ${item.verb} ${item.args}`} ctx={linkCtx} hitKey={hitKey} />;

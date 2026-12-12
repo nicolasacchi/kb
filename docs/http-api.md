@@ -1361,6 +1361,24 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             byte-identical. Nothing is
                                             stored and no terminal bytes are
                                             read.
+                                            `fields=…,lean` (TURNSLIM, opt-in,
+                                            never part of the default) is the
+                                            Conversation view's slim `turns`:
+                                            no `raw_lines`, `side_lanes`,
+                                            `rewound_turns` or per-call
+                                            `input_view`, and on a WINDOWED
+                                            read a tool result body over 8192
+                                            bytes becomes `raw: ""` with
+                                            `raw_truncated: true` and
+                                            `raw_bytes: N` (the preview stays);
+                                            read that turn alone, without
+                                            `lean`, for the whole body
+                                            (`turns=A..A`). `turns=all` with
+                                            `lean` keeps every body whole.
+                                            Every other key is as in the full
+                                            shape; a daemon or caller that
+                                            does not know the token gets the
+                                            full shape.
                                             CLI: `kb sessions read <id>`
                                             (`--json` prints this wire
                                             verbatim; `--full`/`--tail N`/

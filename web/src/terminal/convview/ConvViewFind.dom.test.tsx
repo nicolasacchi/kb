@@ -217,6 +217,38 @@ describe("ConvViewFind", () => {
     await waitFor(() => expect(lastHl(h)?.activeKey).toBe(`${idOf(80)}:0:raw`));
   });
 
+  it("a turn that arrives stubbed after the turns=all load is read whole and searched (coverage stays true)", async () => {
+    const turns = [...session(), toolTurn(100, "late output with NEEDLE-IN-STUB-BODY inside")];
+    const rig = install(turns);
+    rig.srv.turns = turns.slice(0, 100);
+    const h = mount();
+    type(h, "needle-in-stub-body");
+    fireEvent.click(await screen.findByTestId("convview-find-tools", {}, { timeout: 3000 }));
+    await waitFor(() => expect(screen.getByTestId("convview-find-g2-head").textContent).toContain("(100 of 100 turns loaded)"), {
+      timeout: 4000,
+    });
+    // A capture refresh: the server grows by one turn whose big result arrives as a lean stub.
+    rig.srv.turns = turns;
+    const stub = toolTurn(100, "");
+    const call = (stub.items[0] as { result: Record<string, unknown> }).result;
+    call.raw_truncated = true;
+    call.raw_bytes = 9000;
+    act(() => {
+      h.qc.setQueryData<ConvTurnsValue>(convTurnsKey(SID), (prev) => {
+        const cur = prev as ConvTurnsValue;
+        const last = cur.windows[cur.windows.length - 1];
+        return { ...cur, total: 101, windows: [...cur.windows.slice(0, -1), { ...last, to: 100, turns: [...last.turns, stub] }] };
+      });
+    });
+    // The stub is read whole (full shape, no lean token) and its body becomes searchable.
+    await waitFor(() => expect(rig.log.some((c) => spec(c) === "100..100")).toBe(true), { timeout: 4000 });
+    const fill = rig.log.find((c) => spec(c) === "100..100") as string;
+    expect(new URL(fill, "http://x").searchParams.get("fields")).not.toContain("lean");
+    const hit = await screen.findByTestId("convview-find-g2-hit", {}, { timeout: 4000 });
+    expect(hit.getAttribute("data-field")).toBe("raw");
+    expect(screen.getByTestId("convview-find-g2-head").textContent).toContain("(101 of 101 turns loaded)");
+  });
+
   it("Cancel aborts the all-turns load and leaves group 2 closed", async () => {
     const rig = install(session());
     rig.hold.all = true;

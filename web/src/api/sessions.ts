@@ -1236,7 +1236,8 @@ export async function fetchSessionTurns(
   spec: string,
   signal?: AbortSignal,
 ): Promise<SessionTurns> {
-  const params = new URLSearchParams({ fields: "turns", turns: spec });
+  // TURNSLIM: a windowed read asks for the lean shape; `turns=all` (Find over tool output) never does.
+  const params = new URLSearchParams({ fields: spec === "all" ? "turns" : "turns,lean", turns: spec });
   const r = await fetch(viewUrl(sessionId, params), { headers: { Accept: "application/json" }, signal });
   if (r.status === 404) return { turns: [], turnsTotal: 0, turnsReturned: 0 };
   if (!r.ok) throw new Error(`session turns fetch failed: ${r.status}`);
@@ -1257,7 +1258,13 @@ export async function fetchTurnsWithGen(
   n: number | string,
   signal?: AbortSignal,
 ): Promise<TurnsWithGen | null> {
-  const params = new URLSearchParams({ fields: "turns,conversation", conv_limit: "1", turns: String(n) });
+  // TURNSLIM: lean unless the whole transcript was asked for. A daemon that predates the token ignores it.
+  const lean = String(n) !== "all";
+  const params = new URLSearchParams({
+    fields: lean ? "turns,conversation,lean" : "turns,conversation",
+    conv_limit: "1",
+    turns: String(n),
+  });
   const r = await fetch(viewUrl(sessionId, params), { headers: { Accept: "application/json" }, signal });
   if (r.status === 404) return null;
   if (!r.ok) throw new Error(`session turns fetch failed: ${r.status}`);
@@ -1267,6 +1274,19 @@ export async function fetchTurnsWithGen(
     turnsTotal: body.turns_total ?? 0,
     captureGen: body.conversation?.capture_gen ?? "",
   };
+}
+
+/**
+ * TURNSLIM: ONE turn in the FULL shape (no `lean` token), for the on-demand read behind a
+ * truncated tool result's "show full result". `null` on a 404 or when the turn is not there.
+ */
+export async function fetchFullTurn(sessionId: string, ordinal: number, signal?: AbortSignal): Promise<Turn | null> {
+  const params = new URLSearchParams({ fields: "turns", turns: `${ordinal}..${ordinal}` });
+  const r = await fetch(viewUrl(sessionId, params), { headers: { Accept: "application/json" }, signal });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`session turn fetch failed: ${r.status}`);
+  const body = (await r.json()) as Partial<SessionViewResponse>;
+  return (body.turns ?? []).find((t) => t.ordinal === ordinal) ?? null;
 }
 
 /** Cheap freshness probe: no turns, no rows when `heldGen` is still current. */

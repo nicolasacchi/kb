@@ -106,7 +106,7 @@ describe("opening the view", () => {
     });
     const asked = views(rig);
     expect(asked).toHaveLength(1);
-    expect(asked[0].get("fields")).toBe("turns,conversation");
+    expect(asked[0].get("fields")).toBe("turns,conversation,lean");
     expect(asked[0].get("conv_limit")).toBe("1");
     expect(asked[0].get("turns")).toBe(String(OPEN_TURNS));
     expect(OPEN_TURNS).toBeLessThan(WINDOW_TURNS);
