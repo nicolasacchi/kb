@@ -202,9 +202,11 @@ setup_rig loop
 lockdir="$(. "$rig/hooks/kb-hook-lib.sh"; hook_capture_lock_dir)"
 lkey="$(. "$rig/hooks/kb-hook-lib.sh"; hook_capture_key "$tr")"
 mkdir -p "$lockdir"
-( exec 9>"$lockdir/$lkey.cap.lock"; flock 9; sleep 60 ) &
+# The holder announces it holds the lock (readiness file), so no sleep guesses it.
+rm -f "$rig/holder.ready"
+( exec 9>"$lockdir/$lkey.cap.lock"; flock 9; : >"$rig/holder.ready"; exec sleep 60 ) &
 holder_pid=$!
-sleep 1
+wait_for "the lock holder is ready" test -e "$rig/holder.ready"
 loop_bad=0
 for i in $(seq 1 "${HOOK_LOCK_LOOP:-20}"); do
   l0="$(mono_ms)"

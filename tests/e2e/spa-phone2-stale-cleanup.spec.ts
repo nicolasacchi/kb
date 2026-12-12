@@ -42,3 +42,22 @@ test("a seed abandoned by a dead worker is removed by cleanupStalePhone2", async
   await cleanupStalePhone2(request);
   expect(await counts(request)).toEqual({ sessions: 0, slates: 0, lists: 0 });
 });
+
+test("seedPhone2 itself removes a set left by another worker (different tag) and leaves exactly one", async ({ request }) => {
+  await cleanupStalePhone2(request);
+  // A list a dead worker with another tag left behind: the seed's own first step must remove it.
+  const stale = await request.post(`${BASE}/api/kb/canon/lists`, { data: { title: "phone2 probe list zzdeadworker" } });
+  expect(stale.status(), "the stale list is planted").toBeLessThan(300);
+  expect((await counts(request)).lists).toBe(1);
+
+  const seed = await seedPhone2(request);
+  try {
+    expect(seed.missing).toEqual([]);
+    const after = await counts(request);
+    expect(after.lists, "the stale list is gone; only this seed's list remains").toBe(1);
+    expect(after.slates, "one slate").toBe(1);
+    expect(after.sessions, "one parent plus its child, no leftovers").toBeLessThanOrEqual(1);
+  } finally {
+    await cleanupStalePhone2(request);
+  }
+});
