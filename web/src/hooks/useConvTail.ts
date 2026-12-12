@@ -85,6 +85,8 @@ export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvT
       queryFn: async ({ signal }) => {
         const r = await fetchConvTail(termId, after, fromRef.current, signal);
         if (r.available) fromRef.current = r.nextFrom;
+        // The quiet minute starts here, before any render can schedule another tick.
+        else if (r.reason && BACKOFF_REASONS.has(r.reason)) offUntil.set(bk, Date.now() + TAIL_BACKOFF_MS);
         return r;
       },
     },
@@ -93,13 +95,11 @@ export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvT
 
   const data = q.data;
   const updated = q.dataUpdatedAt;
-  // An answer that says "unavailable" for a standing reason silences the poll for a minute.
+  // An answer that says "unavailable" for a standing reason silences the poll for a minute (the
+  // query function records it); this re-renders so the gate closes.
   useEffect(() => {
-    if (!data || data.available || !data.reason || !BACKOFF_REASONS.has(data.reason)) return;
-    if ((offUntil.get(bk) ?? 0) > Date.now()) return;
-    offUntil.set(bk, Date.now() + TAIL_BACKOFF_MS);
-    bump((n) => n + 1);
-  }, [data, updated, bk]);
+    if ((offUntil.get(bk) ?? 0) > Date.now()) bump((n) => n + 1);
+  }, [updated, bk]);
   useEffect(() => {
     const ms = (offUntil.get(bk) ?? 0) - Date.now();
     if (ms <= 0) return;
