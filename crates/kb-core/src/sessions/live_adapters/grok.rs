@@ -243,6 +243,9 @@ pub fn classify_grok_session(
         last_tool: None,
         last_tool_at: None,
         background: None,
+        name: None,
+        name_source: None,
+        request: None,
     })
 }
 

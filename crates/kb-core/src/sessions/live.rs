@@ -198,6 +198,16 @@ pub struct LiveSession {
     /// `--local` adapters never set it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<BackgroundCounts>,
+    /// GLANCE1 — the daemon's one display name (see [`NameSource`]); only
+    /// from the daemon's live-status wire, `--local` adapters never set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// GLANCE1 — which ladder rung produced `name`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name_source: Option<NameSource>,
+    /// GLANCE1 — the pending request of a blocked hook row (daemon wire only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<BlockedRequest>,
 }
 
 /// OL IDEA4 — the ONE label grammar for "which tool" evidence, applied at
@@ -292,6 +302,268 @@ impl BackgroundCounts {
             None
         } else {
             Some(c)
+        }
+    }
+}
+
+/// Longest `summary` a blocked-beat request may carry, in chars.
+pub const REQUEST_SUMMARY_MAX_CHARS: usize = 120;
+/// Longest `question` a blocked-beat request may carry, in chars.
+pub const REQUEST_QUESTION_MAX_CHARS: usize = 240;
+/// Longest single option, in chars.
+pub const REQUEST_OPTION_MAX_CHARS: usize = 80;
+/// Most options a request keeps (the rest are dropped).
+pub const REQUEST_OPTIONS_MAX: usize = 4;
+/// Longest live-row name / first-prompt / native title, in chars.
+pub const LIVE_NAME_MAX_CHARS: usize = 70;
+/// Raw-input bound applied BEFORE the scrub, so a hostile megabyte string is
+/// never fed to the regex set; the final cap is applied after the scrub.
+const LIVE_TEXT_INTAKE_MAX_CHARS: usize = 4096;
+
+/// What [`scrub_line`] made of one string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LineScrub {
+    /// Nothing left after cleaning.
+    Empty,
+    /// A clean, single-line, capped, secrets-scrubbed string.
+    Text(String),
+    /// A credential token pattern survived the scrub: the caller must drop
+    /// the WHOLE unit (request / name), never keep a partial.
+    Secret,
+}
+
+/// The ONE intake/egress text rule for live display text (request strings,
+/// `first_prompt`, a native title, a row `name`): control characters become
+/// spaces (newlines and tabs) or vanish, whitespace collapses to one line,
+/// the secrets-only scrub runs over the WHOLE (pre-cap) string, a surviving
+/// high-precision token pattern is [`LineScrub::Secret`], and only then is
+/// the result capped to `max_chars`. Scrubbing before capping means a token
+/// can never be cut into an unflagged fragment.
+pub fn scrub_line(raw: &str, max_chars: usize) -> LineScrub {
+    let flat: String = raw
+        .chars()
+        .take(LIVE_TEXT_INTAKE_MAX_CHARS)
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect();
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return LineScrub::Empty;
+    }
+    let (scrubbed, _) = scrub_transcript(&flat, &ScrubOptions::secrets_only());
+    if crate::session_scrub::first_secret_token_kind(&scrubbed).is_some() {
+        return LineScrub::Secret;
+    }
+    let capped = super::truncate_chars_ellipsis(scrubbed.trim(), max_chars);
+    if capped.is_empty() {
+        LineScrub::Empty
+    } else {
+        LineScrub::Text(capped)
+    }
+}
+
+/// [`scrub_line`] collapsed to an `Option`: `Empty` and `Secret` are both
+/// `None` (the whole-drop rule for a single string).
+pub fn scrub_line_opt(raw: &str, max_chars: usize) -> Option<String> {
+    match scrub_line(raw, max_chars) {
+        LineScrub::Text(t) => Some(t),
+        LineScrub::Empty | LineScrub::Secret => None,
+    }
+}
+
+/// A tool name safe to broadcast and render: 1..=128 chars of
+/// `[A-Za-z0-9_.:-]`. The ONE grammar for a blocked beat's `tool`.
+pub fn is_beat_tool_name(t: &str) -> bool {
+    (1..=128).contains(&t.len())
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
+}
+
+/// What a blocked session is waiting for.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequestKind {
+    Permission,
+    Question,
+    Plan,
+}
+
+impl RequestKind {
+    /// Parse one of the three lowercase words; anything else is `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "permission" => Some(Self::Permission),
+            "question" => Some(Self::Question),
+            "plan" => Some(Self::Plan),
+            _ => None,
+        }
+    }
+
+    /// The wire word (what `session.state` carries as `request_kind`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Permission => "permission",
+            Self::Question => "question",
+            Self::Plan => "plan",
+        }
+    }
+}
+
+/// The pending request a `blocked` beat may carry: what the session is
+/// waiting for the operator to answer. In-memory only, display only: never a
+/// [`derive_state`] input, never ranked, never persisted. Every string went
+/// through [`scrub_line`]; a surviving token pattern drops the whole request.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct BlockedRequest {
+    pub kind: RequestKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub question: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub options: Option<Vec<String>>,
+}
+
+impl BlockedRequest {
+    /// Shared validator behind [`Self::from_wire`] and [`Self::sanitized`]:
+    /// every present string is scrubbed and capped, an invalid `tool` or any
+    /// `Secret` string drops the whole request, empty strings are absent.
+    fn build(
+        kind: RequestKind,
+        tool: Option<&str>,
+        summary: Option<&str>,
+        question: Option<&str>,
+        options: &[&str],
+    ) -> Option<Self> {
+        let text = |raw: Option<&str>, max: usize| -> Result<Option<String>, ()> {
+            match raw {
+                None => Ok(None),
+                Some(s) => match scrub_line(s, max) {
+                    LineScrub::Text(t) => Ok(Some(t)),
+                    LineScrub::Empty => Ok(None),
+                    LineScrub::Secret => Err(()),
+                },
+            }
+        };
+        let tool = match tool {
+            None => None,
+            Some(t) if is_beat_tool_name(t) => Some(t.to_string()),
+            Some(_) => return None,
+        };
+        let summary = text(summary, REQUEST_SUMMARY_MAX_CHARS).ok()?;
+        let question = text(question, REQUEST_QUESTION_MAX_CHARS).ok()?;
+        let mut opts: Vec<String> = Vec::new();
+        for o in options {
+            // Every option is checked (a secret in the 5th still drops the
+            // whole request), only the first four non-empty are kept.
+            if let Some(t) = text(Some(*o), REQUEST_OPTION_MAX_CHARS).ok()? {
+                if opts.len() < REQUEST_OPTIONS_MAX {
+                    opts.push(t);
+                }
+            }
+        }
+        Some(Self {
+            kind,
+            tool,
+            summary,
+            question,
+            options: if opts.is_empty() { None } else { Some(opts) },
+        })
+    }
+
+    /// Parse the wire `request` object. A malformed shape, an unknown kind or
+    /// a wrong-typed field drops the WHOLE request (never the beat); unknown
+    /// keys are ignored.
+    pub fn from_wire(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        let kind = RequestKind::parse(o.get("kind")?.as_str()?)?;
+        let opt_str = |k: &str| -> Result<Option<&str>, ()> {
+            match o.get(k) {
+                None | Some(Value::Null) => Ok(None),
+                Some(x) => x.as_str().map(Some).ok_or(()),
+            }
+        };
+        let tool = opt_str("tool").ok()?;
+        let summary = opt_str("summary").ok()?;
+        let question = opt_str("question").ok()?;
+        let options: Vec<&str> = match o.get("options") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a.iter().map(Value::as_str).collect::<Option<Vec<&str>>>()?,
+            Some(_) => return None,
+        };
+        Self::build(kind, tool, summary, question, &options)
+    }
+
+    /// Re-run the validators and the scrub over an already-typed request
+    /// (the non-loopback scrub floor). `None` drops the whole request.
+    pub fn sanitized(&self) -> Option<Self> {
+        let options: Vec<&str> = self
+            .options
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        Self::build(
+            self.kind,
+            self.tool.as_deref(),
+            self.summary.as_deref(),
+            self.question.as_deref(),
+            &options,
+        )
+    }
+
+    /// A change fingerprint over kind, tool, summary, question and options.
+    /// Only ever compared for equality inside the daemon; it never reaches a
+    /// wire and carries no text.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut h);
+        h.finish()
+    }
+}
+
+/// Which rung of the daemon's one name ladder produced a row's `name`.
+/// `Operator` is reserved (browser-local hub labels stay client-side) and is
+/// never produced today.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NameSource {
+    Operator,
+    Native,
+    Derived,
+    Fallback,
+}
+
+impl NameSource {
+    /// The wire word.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::Native => "native",
+            Self::Derived => "derived",
+            Self::Fallback => "fallback",
+        }
+    }
+
+    /// Parse one of the four lowercase words.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "operator" => Some(Self::Operator),
+            "native" => Some(Self::Native),
+            "derived" => Some(Self::Derived),
+            "fallback" => Some(Self::Fallback),
+            _ => None,
         }
     }
 }
@@ -992,6 +1264,9 @@ pub fn classify_claude_transcript(
         last_tool,
         last_tool_at,
         background: None,
+        name: None,
+        name_source: None,
+        request: None,
     })
 }
 
@@ -2064,5 +2339,186 @@ mod tests {
             (c.reason, c.bytes, c.at),
             (Some(CaptureReason::Error), None, None)
         );
+    }
+    /// A synthetic classic-PAT-shaped token: long enough for the intake lint
+    /// (floor 20) yet shorter than the transcript scrub's own floor (36), so
+    /// it SURVIVES the scrub and must drop the whole unit.
+    fn survivor_token() -> String {
+        format!("ghp_{}", "A1b2".repeat(6))
+    }
+
+    #[test]
+    fn blocked_request_from_wire_drops_malformed() {
+        use serde_json::json;
+        let ok = BlockedRequest::from_wire(&json!({"kind": "permission", "tool": "Bash"})).unwrap();
+        assert_eq!(
+            (ok.kind, ok.tool.as_deref()),
+            (RequestKind::Permission, Some("Bash"))
+        );
+        for bad in [
+            json!(null),
+            json!("question"),
+            json!([]),
+            json!({}),
+            json!({"kind": "nope"}),
+            json!({"kind": 3}),
+            json!({"kind": "question", "question": 5}),
+            json!({"kind": "question", "summary": ["x"]}),
+            json!({"kind": "question", "options": "pg"}),
+            json!({"kind": "question", "options": ["pg", 2]}),
+            json!({"kind": "permission", "tool": "has space"}),
+            json!({"kind": "permission", "tool": 7}),
+        ] {
+            assert_eq!(BlockedRequest::from_wire(&bad), None, "{bad}");
+        }
+        // unknown keys are ignored; a request with only a kind is valid.
+        let min = BlockedRequest::from_wire(&json!({"kind": "plan", "extra": "x"})).unwrap();
+        assert_eq!((min.kind, min.options), (RequestKind::Plan, None));
+    }
+
+    #[test]
+    fn blocked_request_caps_strips_controls_and_counts_options() {
+        use serde_json::json;
+        let long = "x".repeat(500);
+        let r = BlockedRequest::from_wire(&json!({
+            "kind": "question",
+            "summary": long,
+            "question": format!("Which\u{1b}[31m db\n\tnow?{long}"),
+            "options": ["a", "", "b\u{7}b", "c", "d", "e", "f"],
+        }))
+        .unwrap();
+        assert_eq!(
+            r.summary.as_deref().unwrap().chars().count(),
+            REQUEST_SUMMARY_MAX_CHARS
+        );
+        let q = r.question.as_deref().unwrap();
+        assert_eq!(q.chars().count(), REQUEST_QUESTION_MAX_CHARS);
+        assert!(q.starts_with("Which[31m db now?"), "{q}");
+        assert!(!q.chars().any(char::is_control));
+        assert_eq!(
+            r.options.as_deref().unwrap(),
+            ["a", "bb", "c", "d"].map(String::from)
+        );
+        let wide = "y".repeat(200);
+        let o = BlockedRequest::from_wire(&json!({"kind": "question", "options": [wide]})).unwrap();
+        assert_eq!(
+            o.options.unwrap()[0].chars().count(),
+            REQUEST_OPTION_MAX_CHARS
+        );
+    }
+
+    #[test]
+    fn request_with_secret_token_is_dropped_whole() {
+        use serde_json::json;
+        let tok = survivor_token();
+        // every string field, and an option past the kept four, drops the lot
+        for bad in [
+            json!({"kind": "question", "question": format!("use {tok}?")}),
+            json!({"kind": "permission", "tool": "Bash", "summary": format!("curl -H {tok}")}),
+            json!({"kind": "question", "options": ["a", "b", "c", "d", tok.clone()]}),
+        ] {
+            assert_eq!(BlockedRequest::from_wire(&bad), None, "{bad}");
+        }
+        // the egress floor does the same over an already-typed request
+        let typed = BlockedRequest {
+            kind: RequestKind::Question,
+            tool: None,
+            summary: Some(format!("x {tok}")),
+            question: Some("fine".to_string()),
+            options: None,
+        };
+        assert_eq!(typed.sanitized(), None);
+        assert_eq!(scrub_line(&format!("fix {tok}"), 70), LineScrub::Secret);
+        assert_eq!(scrub_line_opt(&format!("fix {tok}"), 70), None);
+    }
+
+    #[test]
+    fn scrub_line_scrubs_before_capping_and_flattens() {
+        // a token straddling the cap must not become an unflagged fragment
+        let tok = survivor_token();
+        let padded = format!("{}{tok}", "p".repeat(60));
+        assert_eq!(scrub_line(&padded, 70), LineScrub::Secret);
+        assert_eq!(
+            scrub_line("  a \n b\t c ", 70),
+            LineScrub::Text("a b c".to_string())
+        );
+        assert_eq!(scrub_line(" \n\t ", 70), LineScrub::Empty);
+        assert_eq!(
+            scrub_line_opt(&"z".repeat(200), 70)
+                .unwrap()
+                .chars()
+                .count(),
+            70
+        );
+    }
+
+    #[test]
+    fn blocked_request_fingerprint_tracks_content_and_serializes_without_it() {
+        use serde_json::json;
+        let a = BlockedRequest::from_wire(
+            &json!({"kind": "question", "question": "Which db?", "options": ["pg", "sqlite"]}),
+        )
+        .unwrap();
+        let same = a.clone();
+        let other_opt = BlockedRequest::from_wire(
+            &json!({"kind": "question", "question": "Which db?", "options": ["pg", "mysql"]}),
+        )
+        .unwrap();
+        let other_kind = BlockedRequest::from_wire(
+            &json!({"kind": "plan", "question": "Which db?", "options": ["pg", "sqlite"]}),
+        )
+        .unwrap();
+        assert_eq!(a.fingerprint(), same.fingerprint());
+        assert_ne!(a.fingerprint(), other_opt.fingerprint());
+        assert_ne!(a.fingerprint(), other_kind.fingerprint());
+        let v = serde_json::to_value(BlockedRequest::from_wire(&json!({"kind": "plan"})).unwrap())
+            .unwrap();
+        assert_eq!(v, json!({"kind": "plan"}));
+        assert_eq!(
+            serde_json::to_value(NameSource::Fallback).unwrap(),
+            json!("fallback")
+        );
+        assert_eq!(NameSource::parse("derived"), Some(NameSource::Derived));
+        assert_eq!(NameSource::parse("x"), None);
+    }
+
+    // invariant:11 the pending request, first prompt and name provenance are
+    // surfaced, never scored
+    #[test]
+    fn no_ranking_module_reads_live_request() {
+        const RANKERS: &[(&str, &str)] = &[
+            ("memory.rs", include_str!("../memory.rs")),
+            ("fusion.rs", include_str!("../fusion.rs")),
+            ("resurface.rs", include_str!("../resurface.rs")),
+            ("triage.rs", include_str!("../triage.rs")),
+            ("query.rs", include_str!("../query.rs")),
+            ("sessions/projects.rs", include_str!("projects.rs")),
+        ];
+        for (name, src) in RANKERS {
+            for needle in [
+                "BlockedRequest",
+                "first_prompt",
+                "name_source",
+                "NameSource",
+            ] {
+                assert!(
+                    !src.contains(needle),
+                    "{name} names `{needle}` -- the live request, first-prompt hint and name provenance are \
+                     SURFACED, NEVER SCORED: they may be rendered beside a row, never folded into a rank, \
+                     a sort key or a filter"
+                );
+            }
+        }
+        // and derive_state's own signature cannot see them: it takes the two
+        // axes, the clock, the source and the policy, nothing else.
+        let src = include_str!("live.rs");
+        let sig = src
+            .split("pub fn derive_state(")
+            .nth(1)
+            .and_then(|r| r.split(") ->").next())
+            .unwrap();
+        for needle in ["request", "first_prompt", "name", "title"] {
+            assert!(!sig.contains(needle), "derive_state takes `{needle}`");
+        }
     }
 }

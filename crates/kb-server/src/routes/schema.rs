@@ -476,9 +476,11 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
 
 /// The declared payload keys of `session.state`; a `?` suffix marks a key
 /// that is present only sometimes (`blocked_tool` appears only while the
-/// session is blocked and the hook named a valid tool). The emitter is
+/// session is blocked and the hook named a valid tool; `request_kind?` is the
+/// closed `permission|question|plan` word of a pending request and the ONLY
+/// trace of the request on this event). The emitter is
 /// `routes::sessions::session_state_payload`; a test there ties the two.
-pub const SESSION_STATE_KEYS: [&str; 8] = [
+pub const SESSION_STATE_KEYS: [&str; 9] = [
     "session_id",
     "harness",
     "state",
@@ -487,6 +489,7 @@ pub const SESSION_STATE_KEYS: [&str; 8] = [
     "since_unix",
     "blocked",
     "blocked_tool?",
+    "request_kind?",
 ];
 
 /// The declared payload keys of `session.status` (emitted by

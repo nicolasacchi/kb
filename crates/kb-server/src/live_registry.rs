@@ -23,7 +23,8 @@
 //! explained, and corrected" principle (§5) demands.
 
 use kb_core::sessions::live::{
-    derive_state, BackgroundCounts, Confidence, Holder, LivePolicy, LiveState, LiveStatusInfo,
+    derive_state, BackgroundCounts, BlockedRequest, Confidence, Holder, LivePolicy, LiveState,
+    LiveStatusInfo,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -178,6 +179,17 @@ pub struct LiveRow {
     /// (cleared by an `end` beat), and only [`LiveRegistry::record_status`]
     /// writes it.
     pub status: Option<LiveStatusInfo>,
+    /// GLANCE1 — the pending request a `blocked` beat carried (already
+    /// scrubbed at intake). Memory-only, display only, never a `derive_state`
+    /// input. Resolved under the lock by the blocked-flag `match`: `Set` with
+    /// a request stores it, `Set` without one keeps an already-blocked row's
+    /// request (PreToolUse beat then generic Notification beat), `Keep`
+    /// carries it, `Clear` (unblock, end, any other event) drops it.
+    pub request: Option<BlockedRequest>,
+    /// GLANCE1 — the first-prompt hint (<= 70 chars, scrubbed at intake):
+    /// first non-empty wins, carried forward by later beats, cleared by an
+    /// `end` beat. Only ever a name-ladder rung; never a `derive_state` input.
+    pub first_prompt: Option<String>,
 }
 
 /// What [`LiveRegistry::record_status`] did.
@@ -204,6 +216,10 @@ pub struct RecordOutcome {
     /// The `blocked` flag the session carried immediately BEFORE this beat
     /// (`None` for a session's first-ever beat).
     pub previous_blocked: Option<bool>,
+    /// GLANCE1 — the change fingerprint of the request the row carried
+    /// immediately BEFORE this beat (`None` when there was no previous row
+    /// or it carried no request). Compare with `row.request`'s fingerprint.
+    pub previous_request_fp: Option<u64>,
 }
 
 /// What a beat does to the sticky `blocked` flag (OL IDEA1): `blocked` sets
@@ -308,6 +324,10 @@ impl LiveRegistry {
         });
 
         let previous_blocked = g.get(&row.session_id).map(|old| old.blocked);
+        let previous_request_fp = g
+            .get(&row.session_id)
+            .and_then(|old| old.request.as_ref())
+            .map(BlockedRequest::fingerprint);
 
         // Blocked flag (OL IDEA1), resolved under this one lock: Set takes
         // this beat's reason/tool and stamps `since` with the beat's own
@@ -318,6 +338,14 @@ impl LiveRegistry {
             BlockEffect::Set => {
                 row.blocked = true;
                 row.blocked_since_unix = Some(row.last_activity_unix);
+                // GLANCE1 preserve rule: a blocked beat without a request
+                // keeps the request an already-blocked row holds.
+                if row.request.is_none() {
+                    row.request = g
+                        .get(&row.session_id)
+                        .filter(|old| old.blocked)
+                        .and_then(|old| old.request.clone());
+                }
             }
             BlockEffect::Keep => match g.get(&row.session_id).filter(|old| old.blocked) {
                 Some(old) => {
@@ -325,12 +353,14 @@ impl LiveRegistry {
                     row.detail_reason = old.detail_reason.clone();
                     row.blocked_tool = old.blocked_tool.clone();
                     row.blocked_since_unix = old.blocked_since_unix;
+                    row.request = old.request.clone();
                 }
                 None => {
                     row.blocked = false;
                     row.detail_reason = None;
                     row.blocked_tool = None;
                     row.blocked_since_unix = None;
+                    row.request = None;
                 }
             },
             BlockEffect::Clear => {
@@ -338,8 +368,25 @@ impl LiveRegistry {
                 row.detail_reason = None;
                 row.blocked_tool = None;
                 row.blocked_since_unix = None;
+                row.request = None;
             }
         }
+
+        // GLANCE1 — name inputs carried forward under the same lock (the row
+        // is otherwise replaced wholesale by every beat): the native title
+        // survives a later beat that omits it (a non-empty beat title
+        // replaces it), and the first non-empty `first_prompt` wins and
+        // stays until an `end` beat clears it.
+        if row.title.as_deref().is_none_or(|t| t.trim().is_empty()) {
+            row.title = g.get(&row.session_id).and_then(|old| old.title.clone());
+        }
+        row.first_prompt = if row.holder == Holder::Ended {
+            None
+        } else {
+            g.get(&row.session_id)
+                .and_then(|old| old.first_prompt.clone())
+                .or_else(|| row.first_prompt.take())
+        };
 
         // Cap enforcement: only relevant when inserting a KEY THAT DOESN'T
         // ALREADY EXIST (an update to an existing session never grows the
@@ -446,6 +493,7 @@ impl LiveRegistry {
             confidence,
             previous_state,
             previous_blocked,
+            previous_request_fp,
         }
     }
 
@@ -460,6 +508,21 @@ impl LiveRegistry {
         harness: &str,
         status: LiveStatusInfo,
     ) -> StatusOutcome {
+        self.record_status_with_title(session_id, harness, Some(status), None)
+    }
+
+    /// GLANCE1 — [`Self::record_status`] that may also carry the harness's
+    /// native session name (`title`, already scrubbed at intake). Same
+    /// guards: an existing, un-ended row of the same harness only; holder,
+    /// lease, activity and `touched_unix` are never touched. A changed title
+    /// counts as a change (the caller emits `session.status`).
+    pub fn record_status_with_title(
+        &self,
+        session_id: &str,
+        harness: &str,
+        status: Option<LiveStatusInfo>,
+        title: Option<String>,
+    ) -> StatusOutcome {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         // An ended row keeps no status (a late status beat must not
         // resurrect one); a later `start` re-opens the row.
@@ -470,6 +533,17 @@ impl LiveRegistry {
             return StatusOutcome {
                 applied: false,
                 changed: false,
+            };
+        };
+        let mut title_changed = false;
+        if let Some(t) = title {
+            title_changed = row.title.as_deref() != Some(t.as_str());
+            row.title = Some(t);
+        }
+        let Some(status) = status else {
+            return StatusOutcome {
+                applied: true,
+                changed: title_changed,
             };
         };
         let prev = row.status.clone();
@@ -493,7 +567,7 @@ impl LiveRegistry {
         if status.capture.is_some() {
             merged.capture = status.capture;
         }
-        let changed = prev.as_ref() != Some(&merged);
+        let changed = prev.as_ref() != Some(&merged) || title_changed;
         row.status = Some(merged);
         StatusOutcome {
             applied: true,
@@ -643,6 +717,7 @@ impl LiveRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kb_core::sessions::live::RequestKind;
 
     fn row(sid: &str, holder: Holder, last_activity_unix: i64, touched_unix: i64) -> LiveRow {
         LiveRow {
@@ -669,6 +744,8 @@ mod tests {
             term: None,
             term_bound_unix: None,
             status: None,
+            request: None,
+            first_prompt: None,
         }
     }
 
@@ -1605,5 +1682,258 @@ mod tests {
         let out = reg.record_beat(r, 100);
         assert!(out.row.status.is_none());
         assert!(stored(&reg, 100).status.is_none());
+    }
+    fn req(kind: RequestKind, q: &str) -> BlockedRequest {
+        BlockedRequest {
+            kind,
+            tool: Some("AskUserQuestion".to_string()),
+            summary: None,
+            question: Some(q.to_string()),
+            options: Some(vec!["pg".to_string(), "sqlite".to_string()]),
+        }
+    }
+
+    fn blocked_with(sid: &str, at: i64, r: Option<BlockedRequest>) -> LiveRow {
+        let mut row = blocked_row(sid, at);
+        row.request = r;
+        row
+    }
+
+    #[test]
+    fn set_with_a_request_stores_it_and_keep_carries_it() {
+        let reg = LiveRegistry::new();
+        let now = 1_000_000;
+        let out = reg.record_beat_effect(
+            blocked_with("a", now, Some(req(RequestKind::Question, "Which db?"))),
+            now,
+            BlockEffect::Set,
+        );
+        assert_eq!(out.previous_request_fp, None);
+        assert_eq!(
+            stored(&reg, now).request,
+            Some(req(RequestKind::Question, "Which db?"))
+        );
+        reg.record_beat_effect(
+            row("a", Holder::Agent, now + 5, now + 5),
+            now + 5,
+            BlockEffect::Keep,
+        );
+        assert_eq!(
+            stored(&reg, now + 5).request,
+            Some(req(RequestKind::Question, "Which db?"))
+        );
+    }
+
+    #[test]
+    fn set_without_request_keeps_old_request_when_blocked() {
+        let reg = LiveRegistry::new();
+        let now = 1_000_000;
+        let r = req(RequestKind::Question, "Which db?");
+        reg.record_beat_effect(
+            blocked_with("a", now, Some(r.clone())),
+            now,
+            BlockEffect::Set,
+        );
+        // the generic Notification beat arrives second and carries no request
+        let out =
+            reg.record_beat_effect(blocked_with("a", now + 1, None), now + 1, BlockEffect::Set);
+        assert_eq!(out.row.request, Some(r.clone()));
+        assert_eq!(out.previous_request_fp, Some(r.fingerprint()));
+        assert_eq!(stored(&reg, now + 1).request, Some(r));
+        // a NEW request on a later blocked beat replaces it
+        let n = req(RequestKind::Plan, "Proceed?");
+        reg.record_beat_effect(
+            blocked_with("a", now + 2, Some(n.clone())),
+            now + 2,
+            BlockEffect::Set,
+        );
+        assert_eq!(stored(&reg, now + 2).request, Some(n));
+    }
+
+    #[test]
+    fn set_without_request_on_an_unblocked_row_stays_requestless() {
+        let reg = LiveRegistry::new();
+        let now = 1_000_000;
+        reg.record_beat_effect(row("a", Holder::Agent, now, now), now, BlockEffect::Clear);
+        reg.record_beat_effect(blocked_with("a", now + 1, None), now + 1, BlockEffect::Set);
+        assert_eq!(stored(&reg, now + 1).request, None);
+    }
+
+    #[test]
+    fn request_clears_on_unblock_end_and_any_non_blocked_event() {
+        let r = req(RequestKind::Permission, "x");
+        for holder in [Holder::Agent, Holder::Human, Holder::Ended] {
+            let reg = LiveRegistry::new();
+            let now = 1_000_000;
+            reg.record_beat_effect(
+                blocked_with("a", now, Some(r.clone())),
+                now,
+                BlockEffect::Set,
+            );
+            // a request smuggled onto a clearing beat is dropped too
+            let mut next = row("a", holder, now + 1, now + 1);
+            next.request = Some(r.clone());
+            let out = reg.record_beat_effect(next, now + 1, BlockEffect::Clear);
+            assert_eq!(out.row.request, None, "{holder:?}");
+            assert_eq!(stored(&reg, now + 1).request, None, "{holder:?}");
+        }
+        // Keep on a row that is NOT blocked drops a smuggled request as well
+        let reg = LiveRegistry::new();
+        let mut next = row("b", Holder::Agent, 10, 10);
+        next.request = Some(r);
+        reg.record_beat_effect(next, 10, BlockEffect::Keep);
+        assert_eq!(stored(&reg, 10).request, None);
+    }
+
+    #[test]
+    fn first_prompt_carries_once_and_clears_on_end() {
+        let reg = LiveRegistry::new();
+        let now = 1_000_000;
+        let mut p = row("a", Holder::Agent, now, now);
+        p.first_prompt = Some("fix the login redirect".to_string());
+        reg.record_beat(p, now);
+        // later beats without one keep it
+        reg.record_beat(row("a", Holder::Agent, now + 1, now + 1), now + 1);
+        assert_eq!(
+            stored(&reg, now + 1).first_prompt.as_deref(),
+            Some("fix the login redirect")
+        );
+        // first non-empty wins: a later beat's hint never replaces it
+        let mut p2 = row("a", Holder::Human, now + 2, now + 2);
+        p2.first_prompt = Some("something else".to_string());
+        reg.record_beat(p2, now + 2);
+        assert_eq!(
+            stored(&reg, now + 2).first_prompt.as_deref(),
+            Some("fix the login redirect")
+        );
+        // end clears; a later start can set a fresh one
+        reg.record_beat(row("a", Holder::Ended, now + 3, now + 3), now + 3);
+        assert_eq!(stored(&reg, now + 3).first_prompt, None);
+        let mut p3 = row("a", Holder::Agent, now + 4, now + 4);
+        p3.first_prompt = Some("new run".to_string());
+        reg.record_beat(p3, now + 4);
+        assert_eq!(
+            stored(&reg, now + 4).first_prompt.as_deref(),
+            Some("new run")
+        );
+    }
+
+    #[test]
+    fn native_title_survives_a_beat_that_omits_it_and_a_new_one_replaces_it() {
+        let reg = LiveRegistry::new();
+        let now = 1_000_000;
+        let mut a = row("a", Holder::Agent, now, now);
+        a.title = Some("refactor auth".to_string());
+        reg.record_beat(a, now);
+        reg.record_beat(row("a", Holder::Human, now + 1, now + 1), now + 1);
+        assert_eq!(
+            stored(&reg, now + 1).title.as_deref(),
+            Some("refactor auth")
+        );
+        let mut b = row("a", Holder::Agent, now + 2, now + 2);
+        b.title = Some("auth, take two".to_string());
+        reg.record_beat(b, now + 2);
+        assert_eq!(
+            stored(&reg, now + 2).title.as_deref(),
+            Some("auth, take two")
+        );
+        let mut blank = row("a", Holder::Agent, now + 3, now + 3);
+        blank.title = Some("  ".to_string());
+        reg.record_beat(blank, now + 3);
+        assert_eq!(
+            stored(&reg, now + 3).title.as_deref(),
+            Some("auth, take two")
+        );
+    }
+
+    #[test]
+    fn status_beat_title_sets_the_native_title_without_touching_the_row() {
+        let reg = LiveRegistry::new();
+        let now = 1_000_000;
+        // no row: nothing is created
+        let none = reg.record_status_with_title("ghost", "claude", None, Some("t".to_string()));
+        assert_eq!((none.applied, none.changed), (false, false));
+        assert_eq!(reg.len(), 0);
+        reg.record_beat(row("a", Holder::Human, now, now), now);
+        let before = stored(&reg, now);
+        // wrong harness refused
+        let wrong = reg.record_status_with_title("a", "codex", None, Some("t".to_string()));
+        assert_eq!((wrong.applied, wrong.changed), (false, false));
+        let o = reg.record_status_with_title("a", "claude", None, Some("my session".to_string()));
+        assert_eq!((o.applied, o.changed), (true, true));
+        let after = stored(&reg, now);
+        assert_eq!(after.title.as_deref(), Some("my session"));
+        assert_eq!(
+            after.status, None,
+            "a title-only status beat stores no status"
+        );
+        assert_eq!(
+            (
+                after.holder,
+                after.last_activity_unix,
+                after.lease_secs,
+                after.touched_unix
+            ),
+            (
+                before.holder,
+                before.last_activity_unix,
+                before.lease_secs,
+                before.touched_unix
+            )
+        );
+        // an identical title is not a change; a different one is
+        let same =
+            reg.record_status_with_title("a", "claude", None, Some("my session".to_string()));
+        assert_eq!((same.applied, same.changed), (true, false));
+        let diff = reg.record_status_with_title("a", "claude", None, Some("renamed".to_string()));
+        assert!(diff.changed);
+        // title + status together merge both
+        let both = reg.record_status_with_title(
+            "a",
+            "claude",
+            Some(st(Some("m"), Some(5))),
+            Some("renamed".to_string()),
+        );
+        assert!(both.changed);
+        assert_eq!(stored(&reg, now).title.as_deref(), Some("renamed"));
+        assert!(stored(&reg, now).status.is_some());
+    }
+
+    #[test]
+    fn request_first_prompt_and_title_never_change_the_derived_state() {
+        let with = LiveRegistry::new();
+        let without = LiveRegistry::new();
+        let t = 1_000_000;
+        let seq: Vec<(Holder, i64, bool)> = vec![
+            (Holder::Agent, t, false),
+            (Holder::Agent, t + 10, true),
+            (Holder::Human, t + 20, false),
+            (Holder::Agent, t + 3000, true),
+            (Holder::Ended, t + 3020, false),
+        ];
+        for (holder, at, blocked) in seq {
+            let mut a = row("s", holder, at, at);
+            a.title = Some("a name".to_string());
+            a.first_prompt = Some("a prompt".to_string());
+            if blocked {
+                a.blocked = true;
+                a.request = Some(req(RequestKind::Question, "q"));
+            }
+            let mut b = row("s", holder, at, at);
+            b.blocked = blocked;
+            let effect = if blocked {
+                BlockEffect::Set
+            } else {
+                BlockEffect::Clear
+            };
+            let ra = with.record_beat_effect(a, at, effect);
+            let rb = without.record_beat_effect(b, at, effect);
+            assert_eq!((ra.state, ra.confidence), (rb.state, rb.confidence));
+            for off in [5, 5000, 100_000] {
+                let (_, ws, wc) = with.snapshot(at + off).remove(0);
+                let (_, bs, bc) = without.snapshot(at + off).remove(0);
+                assert_eq!((ws, wc), (bs, bc));
+            }
+        }
     }
 }
