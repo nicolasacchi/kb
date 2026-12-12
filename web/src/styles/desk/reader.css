@@ -218,10 +218,14 @@
     box-sizing: border-box;
     padding-right: 38px;
   }
-  @media (min-width: 1101px) {
-    :root:root .detail:not(:has(.detail__panes)) .detail__main:has(> .kb-toc-spy:not(.kb-toc-spy--shrunk)) {
-      box-sizing: border-box;
-      padding-right: 194px;
-    }
+}
+
+/* The wide-viewport half of the Topics gutter, a flat block of its own: a nested @media here is valid CSS but
+ * is the only nested at-rule in the desk sheets, and the sheets imported after this one (comments, sessions,
+ * hub) are not worth betting on how every minifier lowers it. */
+@media (min-width: 1101px) {
+  :root:root .detail:not(:has(.detail__panes)) .detail__main:has(> .kb-toc-spy:not(.kb-toc-spy--shrunk)) {
+    box-sizing: border-box;
+    padding-right: 194px;
   }
 }
