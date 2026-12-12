@@ -80,6 +80,7 @@ pub const NEVER_FORWARD: &[&str] = &[
 /// `extra_passthrough` or caller env: the profile value is authoritative.
 pub const PROFILE_OWNED: &[&str] = &[
     "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+    "CLAUDE_CODE_NO_FLICKER",
     "PI_IMAGE_PROTOCOL",
     "PI_FORCE_IMAGE_PROTOCOL",
     "PI_CONFIG_FILES",

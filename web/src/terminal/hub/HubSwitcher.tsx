@@ -71,6 +71,7 @@ function SwitchRow({
           <AttentionMarks termId={term.id} />
           <span className="kb-hubsw__meta">
             {row.project} · {term.harness}
+            {term.renderer === "fullscreen" ? " · full screen" : null}
           </span>
         </span>
         {live?.last_line ? <span className="kb-hubsw__line">{live.last_line}</span> : null}

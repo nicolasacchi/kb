@@ -11,7 +11,7 @@ import type { LiveStatusInfo } from "../api/generated/LiveStatusInfo";
 
 export interface StatusChip {
   /** Stable key + `data-chip` attribute. */
-  id: "model" | "context" | "cost" | "mode" | "branch";
+  id: "model" | "context" | "cost" | "mode" | "branch" | "renderer";
   /** Plain text, never HTML (rendered as a React text child). */
   label: string;
   /** What the chip is, where it came from, and how fresh it can be. */
@@ -48,4 +48,21 @@ export function statusChips(info: LiveStatusInfo | undefined | null): StatusChip
     out.push({ id: "branch", label: info.branch, title: describe("Git branch") });
   }
   return out;
+}
+
+/**
+ * FSR2: the renderer chip. A terminal launched with Claude's own full-screen
+ * renderer wears it (a classic terminal gets no chip, so its header DOM is
+ * unchanged). It states a fact about THIS terminal from the terminal list, not
+ * a live-status value: it leads the row.
+ */
+export const RENDERER_CHIP: StatusChip = {
+  id: "renderer",
+  label: "Full screen",
+  title: "Claude's full-screen renderer. The Conversation view, the live tail, and Read and Find over scroll-back are not available for this terminal.",
+};
+
+/** `chips` with the renderer chip first when the terminal is fullscreen; otherwise `chips` itself. */
+export function withRendererChip(chips: StatusChip[], renderer: "fullscreen" | undefined): StatusChip[] {
+  return renderer === "fullscreen" ? [RENDERER_CHIP, ...chips] : chips;
 }

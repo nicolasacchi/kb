@@ -193,7 +193,8 @@ vi.mock("./session", () => ({
 
 let liveRows: Array<Record<string, unknown>> = [];
 vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveRows, loading: false }) }));
-vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }) }));
+let termRows: Array<Record<string, unknown>> = [];
+vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: termRows, isLoading: false }) }));
 vi.mock("./cellProbe", () => ({ measureCellRatio: () => ({ cellW: 0.6, cellH: 1.32 }) }));
 vi.mock("./fonts", async (orig) => ({
   ...(await orig<typeof import("./fonts")>()),
@@ -322,6 +323,7 @@ beforeEach(() => {
   filesEnabled = [];
   conversation = { kind: "ok" };
   liveRows = [];
+  termRows = [];
   harness = "claude";
   rail = { termId: "abcd1234", harness: "claude", sid: "s1" };
   seedTurns();
@@ -553,6 +555,15 @@ describe("auto-open", () => {
 
   it("never auto-opens for a harness without the convAutoOpen capability", async () => {
     harness = "codex";
+    const term = await mountPanel();
+    await scrollUpGesture(term, 100);
+    await scrollUpGesture(term, 100);
+    expect(view()).toBeNull();
+    expect(conversationSids.every((s) => s === undefined)).toBe(true);
+  });
+
+  it("FSR2: a full-screen Claude never auto-opens the view and starts no eligibility read", async () => {
+    termRows = [{ id: "abcd1234", renderer: "fullscreen" }];
     const term = await mountPanel();
     await scrollUpGesture(term, 100);
     await scrollUpGesture(term, 100);

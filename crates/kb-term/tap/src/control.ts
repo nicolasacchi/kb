@@ -170,6 +170,20 @@ export function parseGridReply(line: string): GridSize | null {
   return gridFrom(Number(m[1]), Number(m[2]));
 }
 
+/** The pane tmux reports as current and whether it is on the alternate
+ * screen (`#{pane_id} #{alternate_on}`). */
+export interface PaneState {
+  pane: string;
+  alt: boolean;
+}
+
+/** Parse `%3 1` into a PaneState; null for anything else. */
+export function parsePaneStateReply(line: string): PaneState | null {
+  const m = /^(%\d{1,9}) ([01])$/.exec(line.trim());
+  if (m === null) return null;
+  return { pane: m[1], alt: m[2] === '1' };
+}
+
 interface Pending {
   replies: string[];
   resolve: (lines: string[]) => void;
@@ -247,6 +261,14 @@ export class Control {
   async queryGrid(): Promise<GridSize | null> {
     const lines = await this.cmd("display-message -p '#{window_width} #{window_height}'");
     return parseGridReply(lines[0] ?? '');
+  }
+
+  /** Ask tmux which pane is current and whether it is on the alternate
+   * screen (one `display-message`; no client string reaches the command
+   * line). Null when the reply is not that shape. */
+  async queryPaneState(): Promise<PaneState | null> {
+    const lines = await this.cmd("display-message -p '#{pane_id} #{alternate_on}'");
+    return parsePaneStateReply(lines[0] ?? '');
   }
 
   /** Spawn the control attach and write `refresh-client -f pause-after=20`
