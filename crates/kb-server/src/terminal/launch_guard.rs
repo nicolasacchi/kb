@@ -26,6 +26,24 @@ use crate::terminal::gate::Problem;
 /// keys on this type, never the status or the detail text.
 pub(crate) const ERR_TERMINAL_CAP: &str = "urn:kb:errors:terminal-cap";
 
+/// Problem type of a `fullscreen` launch refused because the runner is too
+/// old to know the renderer option (HTTP 409). The SPA hides the choice when
+/// the list lacks `launch_renderers`, so this is the typed backstop for a
+/// launch that raced a runner downgrade.
+pub(crate) const ERR_TERMINAL_RENDERER_UNSUPPORTED: &str =
+    "urn:kb:errors:terminal-renderer-unsupported";
+
+/// The typed 409 for a renderer the runner does not support.
+pub(crate) fn renderer_unsupported() -> Response<Body> {
+    no_store(Problem::response(
+        ERR_TERMINAL_RENDERER_UNSUPPORTED,
+        StatusCode::CONFLICT,
+        "Conflict",
+        "the terminal runner does not support the full-screen renderer; update the runner"
+            .to_string(),
+    ))
+}
+
 /// Longest value (in chars) any audit field carries.
 const AUDIT_FIELD_CAP: usize = 64;
 

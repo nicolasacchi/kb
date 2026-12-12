@@ -34,9 +34,16 @@ export async function installIdentity(
 ): Promise<{ set: (p: IdentityPatch) => void; teardown: Teardown }> {
   const patch: IdentityPatch = { ...initial };
   const teardown = await route(page, "**/api/identity", async (r) => {
-    const res = await r.fetch();
-    const j = (await res.json()) as Record<string, unknown>;
-    await r.fulfill({ response: res, json: { ...j, ...patch } });
+    // The context may go offline or close while this is in flight (the banners seed does exactly
+    // that): `res.json()` then throws "Response has been disposed". Fall back to the daemon's own
+    // answer instead of failing the test from inside a route handler.
+    try {
+      const res = await r.fetch();
+      const j = (await res.json()) as Record<string, unknown>;
+      await r.fulfill({ response: res, json: { ...j, ...patch } });
+    } catch {
+      await r.fallback().catch(() => undefined);
+    }
   });
   return { set: (p) => Object.assign(patch, p), teardown };
 }

@@ -346,7 +346,10 @@ Keep-from-cwd copies a file into the files corpus (#18) only on the operator's
 explicit action. Launch is additionally bounded by `[terminal] max_terms`,
 enforced under ONE daemon-side launch lock (429 `urn:kb:errors:terminal-cap`,
 a runner error on the pre-count fails closed), with one audit line per attempt
-that never carries prompt text or the full cwd. Prompt text and catalogue text
+that never carries prompt text or the full cwd. A Claude launch's `renderer` is a
+closed enum (`classic`|`fullscreen`) validated at the route AND again at the
+runner (Claude only, never with a handoff), never a free-form env: the profile
+owns `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and `CLAUDE_CODE_NO_FLICKER`. Prompt text and catalogue text
 are never logged, evented or indexed; `term.prompts` (`{project, rev}`) and
 `term.commands` (`{rev}`) carry no text, and the server never sends a queued
 prompt to a terminal.
@@ -488,6 +491,26 @@ scrub CAN strip it on non-loopback (opt-in per kb via
   as a reload). A file with an unknown schema or corrupt JSON is refused with a
   typed 500 and left untouched. Caps: 8192 bytes per prompt, 100 items per
   project, 64 projects, 16 KiB prompt bodies; 64 KiB catalogue bodies.
+- **DISPATCH amendment (2026-12) — the dispatch ledger joins the sidecar family.**
+  `<state>/dispatch/ledger.jsonl` (`kb-dispatch/1`, with rotated
+  `ledger.<gen>.jsonl` archives beside it) has its own daemon-wide lock; `seq`
+  is minted under that lock and is the revision token (dense from 1, continuing
+  across generations); the state of an act (`pending-operator`, `queued`,
+  `delivered`, `seen`, `replied`, `refused:<reason>`, `expired`, `cancelled`,
+  `ended`) is derived at read time from the rows that point at it, never stored
+  and never read from a clock (expiry exists only as an `outcome` row). It is
+  to be mutated only through routes and CLI that are still to come: this
+  release ships the ledger alone, so nothing yet sends a byte to any session.
+  It is never indexed and is registered in `KbPaths::state_members`
+  (daemon-wide, persistent), so backup and restore carry it; `kb reset` removes
+  per-kb targets only and leaves it alone. Text is stored scrubbed with the
+  secrets floor and capped at 32 KiB (the write API takes raw text and keeps
+  only the scrubbed form, its sha256 and its length; an over-cap body is refused,
+  never truncated), and raw queued text is never written to disk. A failed write
+  mints nothing visible, so a caller that writes before it acts delivers
+  nothing on failure. Its rows are surfaced, never scored: no ranking module
+  (memory, fusion, resurface, triage, query, session projects) reads the
+  dispatch module.
 - **NOTES amendment (v0.40 TN1/TN2) — a `private` comment is a NOTE: a comment
   no agent may ever see. The hide rule is STRUCTURAL, not a flag; the tags axis
   rides the same document.** An amendment to #6, not a new slot (same reason

@@ -50,6 +50,19 @@ describe("validateCwd (mirrors the server's free_text + absolute rule)", () => {
   });
 });
 
+describe("launchBody renderer (FSR2)", () => {
+  it("adds renderer only for fullscreen on claude; classic and absent are the same body", () => {
+    expect(launchBody("claude", "/w", undefined, "fullscreen")).toEqual({ harness: "claude", cwd: "/w", renderer: "fullscreen" });
+    expect(launchBody("claude", "/w", "sid", "fullscreen")).toEqual({ harness: "claude", cwd: "/w", resume_sid: "sid", renderer: "fullscreen" });
+    expect("renderer" in launchBody("claude", "/w", undefined, "classic")).toBe(false);
+    expect("renderer" in launchBody("claude", "/w", undefined, undefined)).toBe(false);
+    // Never for another harness, even if a caller asks.
+    for (const h of ["omp", "codex", "opencode", "grok"]) {
+      expect("renderer" in launchBody(h, "/w", undefined, "fullscreen")).toBe(false);
+    }
+  });
+});
+
 describe("launchBody", () => {
   it("New carries no resume_sid; Resume carries exactly the sid", () => {
     expect(launchBody("claude", "/w")).toEqual({ harness: "claude", cwd: "/w" });

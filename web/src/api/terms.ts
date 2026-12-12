@@ -85,7 +85,16 @@ export interface TermRow {
    * later verified beat replaces it with `session_id`.
    */
   session_hint?: TermSessionHint | null;
+  /**
+   * FSR2: the terminal's renderer. Present (as `"fullscreen"`) only for a
+   * Claude terminal launched with Claude's own full-screen renderer; absent
+   * means the classic main-screen renderer (and every older runner).
+   */
+  renderer?: "fullscreen";
 }
+
+/** The Claude renderer choice (`classic` is the default and is never sent). */
+export type Renderer = "classic" | "fullscreen";
 
 /** A guessed session link: same harness and exactly the same cwd. */
 export interface TermSessionHint {
@@ -146,6 +155,12 @@ export interface LaunchResult {
   id: string;
   cols?: number;
   rows?: number;
+  /**
+   * FSR2: only ever `"fullscreen"` (classic is the absent value). Claude
+   * only, never with `handoff_from`; the server and the runner both refuse
+   * anything else.
+   */
+  renderer?: "fullscreen";
 }
 
 /** The `POST /api/terms` body (`terms.rs` `LaunchBody`). */
@@ -161,6 +176,8 @@ export interface LaunchBody {
   resume_sid?: string;
   cols?: number;
   rows?: number;
+  /** FSR2: only ever `"fullscreen"` (classic is the absent value); Claude only, never with `handoff_from`. */
+  renderer?: "fullscreen";
 }
 
 /**
@@ -191,8 +208,9 @@ export async function launchTerm(body: LaunchBody, signal?: AbortSignal): Promis
  * list is refused 403 and no row ever reaches the panel.
  */
 export async function listTerms(signal?: AbortSignal): Promise<TermRow[]> {
-  const { terms, limit } = await listTermsEnvelope(signal);
+  const { terms, limit, launchRenderers } = await listTermsEnvelope(signal);
   setTermsLimit(limit);
+  setLaunchRenderers(launchRenderers);
   return terms;
 }
 
@@ -206,18 +224,49 @@ function nonNegInt(v: unknown): v is number {
 /** `GET /api/terms` with the additive limit fields kept: `limit` is null unless BOTH are valid. */
 export async function listTermsEnvelope(
   signal?: AbortSignal,
-): Promise<{ terms: TermRow[]; limit: TermsLimit | null }> {
+): Promise<{ terms: TermRow[]; limit: TermsLimit | null; launchRenderers: readonly string[] | null }> {
   const res = await fetch(`${currentDaemonBase()}/api/terms`, {
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
     signal,
   });
   if (!res.ok) throw await termsError(res);
-  const body = (await res.json()) as { terms?: TermRow[]; max_terms?: unknown; live_count?: unknown };
+  const body = (await res.json()) as {
+    terms?: TermRow[];
+    max_terms?: unknown;
+    live_count?: unknown;
+    launch_renderers?: unknown;
+  };
   const limit =
     nonNegInt(body.max_terms) && nonNegInt(body.live_count)
       ? { max: body.max_terms, live: body.live_count }
       : null;
-  return { terms: body.terms ?? [], limit };
+  // FSR2: absent (an older runner or daemon, or a failed probe) is `null`:
+  // the launcher then hides the Claude full-screen choice.
+  const launchRenderers =
+    Array.isArray(body.launch_renderers) && body.launch_renderers.every((r) => typeof r === "string")
+      ? (body.launch_renderers as string[])
+      : null;
+  return { terms: body.terms ?? [], limit, launchRenderers };
+}
+
+// The launch renderers the runner reports ride beside the `["terms"]` query
+// like the limit does (same publish-on-read pattern, no new SSE, no new query).
+let launchRenderers: readonly string[] | null = null;
+const rendererListeners = new Set<() => void>();
+
+export function setLaunchRenderers(next: readonly string[] | null): void {
+  const prev = launchRenderers;
+  const same = next === prev || (next !== null && prev !== null && next.length === prev.length && next.every((r, i) => r === prev[i]));
+  if (same) return;
+  launchRenderers = next;
+  rendererListeners.forEach((l) => l());
+}
+export function getLaunchRenderers(): readonly string[] | null {
+  return launchRenderers;
+}
+export function subscribeLaunchRenderers(l: () => void): () => void {
+  rendererListeners.add(l);
+  return () => rendererListeners.delete(l);
 }
 
 // The limit rides beside the `["terms"]` query (whose cache value stays a

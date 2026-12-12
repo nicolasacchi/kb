@@ -16,6 +16,7 @@ mod exclusions;
 mod git_binding;
 mod links_suggest;
 mod recall_dedup;
+mod session_brief;
 mod session_card;
 mod since_visit;
 mod slates;

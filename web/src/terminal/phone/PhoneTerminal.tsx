@@ -98,6 +98,8 @@ export interface PhoneStream {
 export interface PhoneTerminalProps {
   /** The harness name the title row shows (default "Terminal"). */
   harness?: string;
+  /** FSR2: this terminal's renderer; `"fullscreen"` keeps the Conversation view from opening by gesture. */
+  renderer?: "fullscreen";
   term: PhoneTerm | null;
   profile: PhoneProfile | null;
   /** The panel creates the xterm into this host (it exists before the term does). */
@@ -315,6 +317,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     watch,
     mode,
     harness: rail.harness || harness || "",
+    renderer: props.renderer,
     termId: rail.termId,
     sid: rail.sid || undefined,
     presumed: !!rail.presumed,

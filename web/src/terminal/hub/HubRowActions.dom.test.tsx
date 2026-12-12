@@ -201,6 +201,28 @@ describe("Duplicate and Restart", () => {
     expect(p.pins.has("d1")).toBe(false);
   });
 
+  it("FSR2: Duplicate and Restart keep the source terminal's renderer; a classic row sends none", async () => {
+    mount(rowOf(term("f1", { renderer: "fullscreen", session_id: "s-1" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-duplicate"));
+    await waitFor(() => expect(launches()).toHaveLength(1));
+    expect(launches()[0].body).toEqual({ harness: "claude", cwd: "/w/alpha", renderer: "fullscreen" });
+    cleanup();
+    calls = [];
+    mount(rowOf(term("f2", { renderer: "fullscreen", pane_dead: true, session_id: "s-2" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-restart"));
+    await waitFor(() => expect(kills()).toHaveLength(1));
+    expect(launches()[0].body).toEqual({ harness: "claude", cwd: "/w/alpha", resume_sid: "s-2", renderer: "fullscreen" });
+    cleanup();
+    calls = [];
+    mount(rowOf(term("c1", { session_id: "s-3" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-duplicate"));
+    await waitFor(() => expect(launches()).toHaveLength(1));
+    expect("renderer" in (launches()[0].body as object)).toBe(false);
+  });
+
   it("Restart is disabled, with the reason, when there is no session to resume", () => {
     mount(rowOf(term("d1", { pane_dead: true })));
     openMenu();

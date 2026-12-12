@@ -190,7 +190,7 @@ function validViewerId(value: unknown, t: string): string {
 
 export class TapServer {
   readonly ring: Ring;
-  readonly withholder = new Withholder();
+  readonly withholder = new Withholder({ resetMouseOnAltExit: true });
   epoch: string;
   readonly sockPath: string;
   stats = { joins: 0, degradedJoins: 0 };

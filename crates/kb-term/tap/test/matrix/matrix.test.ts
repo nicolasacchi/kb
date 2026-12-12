@@ -261,6 +261,8 @@ async function runVariantStream(variant: Variant, spec: StreamSpec): Promise<voi
         // pending: 0, stated explicitly: twin.feed above is awaited, so no
         // feed is in flight (gate-fed callers pass gate.pending instead).
         const seed = buildSeed(twin, { scrollback: 50000, atOffset: j.off, ground, pending: 0 });
+        // Tripwire: 0 on every matrix stream. Main seeds never carry a mouse
+        // mode and alt seeds restore the twin's real state without counting.
         if (seed.withheld.mouse !== 0) throw new Error(`withheld.mouse=${seed.withheld.mouse}`);
         await viewer.feed(seed.bytes);
         // stage A

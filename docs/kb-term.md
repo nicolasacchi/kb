@@ -205,7 +205,12 @@ order matters; several of the rules exist because an earlier order leaked.
    keyboard push/pop/set sequences, and routes OSC 52 clipboard writes to the
    viewer that typed most recently (a 10 s window) instead of the shared
    stream. On the alternate screen everything passes. This stage also tracks
-   alt-screen and synchronized-output state, which the join rule uses.
+   alt-screen and synchronized-output state, which the join rule uses. A tap
+   started while the pane is already on the alternate screen asks tmux
+   (`#{alternate_on}`) and seeds that state, so the program's next mouse
+   enable is not stripped as a main-screen one. A leave-alt sequence is
+   followed by the mouse resets, so a program that exits or crashes without
+   resetting its modes cannot leave the viewers in a mouse mode.
 7. **Number** the surviving bytes by absolute byte offset, then feed the twin,
    the ring and the viewers.
 
@@ -495,7 +500,8 @@ time of writing (the profiles module is the authority):
 | harness | fresh-launch flags | profile env | resume tail | exit sequence | status |
 |---|---|---|---|---|---|
 | `omp` | none | `PI_FORCE_IMAGE_PROTOCOL=kitty`, `PI_CONFIG_FILES=<private overlay>` | `-r <sid>` | Ctrl-C, 300 ms, Ctrl-C, 300 ms, Ctrl-D | marked verified in the table's source comment |
-| `claude` | none | `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` | `-r <sid>` | text `/exit`, Enter | exit sequence not verified; the cgroup kill is the backstop |
+| `claude` | none | `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (the default `classic` renderer) | `-r <sid>` | text `/exit`, Enter | exit sequence not verified; the cgroup kill is the backstop |
+| `claude`, `renderer: fullscreen` | none | `CLAUDE_CODE_NO_FLICKER=1` and the disable flag above is **absent** (and unset in the wrapper, in case the tmux server inherited it) | `-r <sid>` | text `/exit`, Enter | see [Claude full-screen renderer](#claude-full-screen-renderer) |
 | `codex` | `--no-alt-screen` | none | `resume <sid>` | Ctrl-C, 300 ms, Ctrl-C | not verified; the cgroup kill is the backstop |
 | `grok` | `--minimal --no-alt-screen` | none | `-r <sid>` plus `--cwd <cwd>` for an absolute clean cwd | Ctrl-C, 300 ms, Ctrl-C | **experimental** |
 | `opencode` | `--mini` | none | `--session <sid>` | Ctrl-C, 300 ms, Ctrl-C | **experimental** |
@@ -1963,17 +1969,63 @@ What works, as observed on the real stack (tmux with `mouse off`, the tap,
 
 Known limits:
 
-- A viewer that joins (or reloads) while the program is idle on the alternate
-  screen is seeded without the mouse modes: the tap strips them from every seed
-  and the reseed capture has no mouse flag. Keys work and the screen is right,
-  but the wheel and click reach the program only after it enables its mouse modes
-  again (many programs do on a resize or a key). Fixing this needs a runner change
-  and is tracked as a separate unit.
+- **Join and reload mid-alt.** A viewer that joins (or reloads) while the program
+  is idle on the alternate screen is seeded with the pane's real mouse tracking
+  (`1000`, `1002` or `1003`) and encoding (`1006`), bracketed paste and focus
+  reporting (from the live twin), in the seed's mode tail after the alternate-screen composition. The
+  reseed (a tap restart, a pause) reads the same state from tmux
+  (`mouse_standard_flag`, `mouse_button_flag`, `mouse_all_flag`,
+  `mouse_sgr_flag`, `bracket_paste_flag`; tmux 3.7c has no focus-reporting
+  format, so a reseed does not restore `?1004`). Mouse modes are restored
+  only while the alternate screen is active; a main-screen seed never carries
+  them. This needs the runner release that ships this change; an older runner
+  still seeds without the mouse modes, and the wheel and click then reach the
+  program only after it enables them again (many programs do on a resize or a
+  key).
 - The Conversation view stays refused on the alternate screen, and Find and Read
   cover only the visible screen (Read is refused on a phone).
 - tmux with `mouse off` is the pinned configuration; the viewer's reports pass
   through the hidden control-mode client unchanged.
 - Programs that repaint without `?2026` synchronized output may flicker.
+
+## Claude full-screen renderer
+
+Claude can render on the alternate screen (its own full-screen renderer, with
+its own scroll, selection and mouse handling). kb-term keeps the classic
+main-screen renderer as the default, because the Conversation view, the live
+tail, and Read and Find over scroll-back all work from the main screen's
+scroll-back. A Claude terminal can be launched with `renderer: "fullscreen"`
+instead (the launcher's "Full screen (Claude)" choice, desktop dialog and phone
+sheet alike). The option is a closed enum (`classic` | `fullscreen`), Claude
+only, never combined with a handoff (a handoff always stays classic), validated
+at the route and again at the runner, and it never takes a free-form env
+variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
+`CLAUDE_CODE_NO_FLICKER`.
+
+- **What it gives up**, per terminal: the Conversation view (it never
+  auto-opens, and the More row is disabled with the reason "Not available in
+  full screen"), the live tail, and Read and Find over scroll-back. A
+  full-screen terminal wears a "Full screen" chip in its header and a
+  `full screen` mark in the hub rows.
+- **Persisted and listed.** The renderer is recorded as the tmux option
+  `@kb_renderer` (only for `fullscreen`; absent means classic) and rides the
+  terminal list as `renderer`, so a reload, another tab and the hub know it.
+  Restart and Duplicate from the hub keep the terminal's renderer.
+- **Version skew.** The runner reports the renderers it can launch in its
+  `ping` reply (`launch_renderers`); the daemon relays them as
+  `launch_renderers` on the terminal list. The launcher offers the choice only
+  when `fullscreen` is listed, so against an older runner there is no choice
+  and no error; a `fullscreen` launch that reaches an older runner anyway is
+  refused with problem type `urn:kb:errors:terminal-renderer-unsupported`
+  (409). A newer runner behind an older daemon sees an absent field, which is
+  classic.
+- **tmux focus events.** Claude prints a hint line when tmux `focus-events` is
+  off. The pinned configuration deliberately does not turn it on; the hint is a
+  known cosmetic limit of this renderer.
+- **Not measured yet** (follow-ups): the copy path of a selection made inside
+  full-screen Claude (a native tool, the tmux paste buffer or OSC 52), `claude
+  -r` under the full-screen renderer, and a crash exit without resets (the tap
+  does reset the mouse modes on a leave-alt).
 
 ## Known limits and unverified
 
