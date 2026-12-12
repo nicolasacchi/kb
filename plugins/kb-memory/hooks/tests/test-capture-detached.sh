@@ -41,6 +41,26 @@ wait_for() {
 calls() { wc -l <"$MOCK_KB_LOG" 2>/dev/null | tr -d ' '; }
 calls_is() { [ "$(calls)" = "$1" ]; }
 now_ms() { date +%s%3N; }
+# mono_ms: a clock a wall-clock step (NTP slew on a CI VM) cannot move; used by
+# the early-return detector. Falls back to the wall clock where /proc is absent.
+mono_ms() {
+  local up
+  if [ -r /proc/uptime ] && read -r up _ </proc/uptime && [ -n "${up#*.}" ]; then
+    printf '%s' "$(( ${up%.*} * 1000 + 10#${up#*.} * 10 ))"
+  else
+    now_ms
+  fi
+}
+# judge_wait <elapsed_ms> <wait_ms> <holder_ended 0|1>: the verdict on a bounded
+# lock wait, causal rather than a wall-clock window. A wait that returned
+# earlier than (wait - 100 ms) WHILE the holder was still running is an early
+# return (a product defect); a holder that ended before the wait returned means
+# the rig was starved, not the hook, and is reported as such.
+judge_wait() {
+  if [ "$3" = 1 ]; then echo "holder-ended-first"
+  elif [ "$1" -lt $(( $2 - 100 )) ]; then echo "early"
+  else echo "ok"; fi
+}
 
 setup_rig() {
   rig="$TMPROOT/$1"
@@ -58,13 +78,16 @@ while [ $# -gt 0 ]; do
 done
 snap="$(cat "$T")"
 echo "start $$" >>"$MOCK_KB_LOG"
+echo "start $$ $(date +%s%3N)" >>"${MOCK_KB_LOG}.events"
 [ -z "${MOCK_KB_SLEEP:-}" ] || sleep "$MOCK_KB_SLEEP"
+echo "end $$ $(date +%s%3N)" >>"${MOCK_KB_LOG}.events"
 printf '%s' "$snap" >"$O/published.tmp.$$" && mv -f "$O/published.tmp.$$" "$O/published.txt"
 exit "${MOCK_KB_RC:-0}"
 KB
   chmod +x "$rig/bin/kb" "$rig/hooks/kb-beat.sh"
   export MOCK_KB_LOG="$rig/kb.log"
   : >"$MOCK_KB_LOG"
+  : >"${MOCK_KB_LOG}.events"
   export KB_SESSIONS_DIR="$rig/sessions" KB_CAPTURE_SPOOL="$rig/spool" KB_CAPTURE_LOCKS="$rig/locks"
   export KB_CAPTURE_LIVE=1 KB_CAPTURE_MIN_INTERVAL_SECS=0
   unset KB_CAPTURE_SYNC MOCK_KB_SLEEP MOCK_KB_RC KB_CAPTURE_NO_FLOCK KB_CAPTURE_LOCK_WAIT_SECS \
@@ -74,6 +97,13 @@ KB
   payload="{\"session_id\":\"sess-d1\",\"transcript_path\":\"$tr\",\"cwd\":\"$rig\"}"
 }
 trigger() { printf '%s' "$payload" | PATH="$rig/bin:$PATH" bash "$rig/hooks/kb-capture-throttle.sh"; }
+# stop_traced: the same Stop, with an xtrace (EPOCHREALTIME-stamped) kept in
+# $rig/stop.xtrace so a failure can print where the time went.
+stop_traced() {
+  printf '%s' "$payload" | PS4='+ ${EPOCHREALTIME:-?} ' BASH_XTRACEFD=8 PATH="$rig/bin:$PATH" \
+    bash -x "$rig/hooks/kb-capture.sh" 8>"$rig/stop.xtrace" 2>/dev/null
+}
+holder_ended() { grep -q '^end ' "${MOCK_KB_LOG}.events" 2>/dev/null; }
 stop() { printf '%s' "$payload" | PATH="$rig/bin:$PATH" bash "$rig/hooks/kb-capture.sh"; }
 published() { cat "$rig/sessions/published.txt" 2>/dev/null; }
 pub_is() { [ "$(published)" = "$1" ]; }
@@ -126,15 +156,29 @@ for mode in flock mkdir; do
   echo "-- Stop with the lock held for longer than its wait hands over, exact counts --"
   setup_rig "handover-$mode"
   [ "$mode" = mkdir ] && export KB_CAPTURE_NO_FLOCK=1
-  export MOCK_KB_SLEEP=3
+  # The holder sleeps far longer than any plausible scheduling stall, so load
+  # can never push Stop's return past the holder's end: the upper bound is the
+  # CAUSAL "the holder has not ended when Stop returns", not a wall-clock window.
+  export MOCK_KB_SLEEP=8
   trigger
   wait_for "slow capture running" calls_is 1
   printf 'v2' >"$tr"
   unset MOCK_KB_SLEEP
-  t0="$(now_ms)"
-  KB_CAPTURE_LOCK_WAIT_SECS=1 stop
-  el=$(( $(now_ms) - t0 ))
-  [ "$el" -ge 900 ] && [ "$el" -lt 2900 ] && ok "Stop waited its bounded second (${el} ms), not the whole capture" || bad "Stop waited ${el} ms"
+  w0="$(now_ms)"
+  t0="$(mono_ms)"
+  KB_CAPTURE_LOCK_WAIT_SECS=1 stop_traced
+  el=$(( $(mono_ms) - t0 ))
+  wel=$(( $(now_ms) - w0 ))
+  ended=0
+  holder_ended && ended=1
+  verdict="$(judge_wait "$el" 1000 "$ended")"
+  if [ "$verdict" = ok ]; then
+    ok "Stop waited its bounded second (${el} ms monotonic) and returned while the holder still ran"
+  else
+    bad "Stop wait verdict '$verdict': ${el} ms monotonic, ${wel} ms wall, holder ended=${ended}"
+    echo "--- holder events (start/end <pid> <wall ms>) ---"; cat "${MOCK_KB_LOG}.events"
+    echo "--- stop xtrace ---"; cat "$rig/stop.xtrace" 2>/dev/null
+  fi
   check "Stop itself captured nothing yet" "1" "$(calls)"
   wait_for "the handed-over worker captured once the lock freed" calls_is 2
   wait_for "and the final content is v2" pub_is v2
@@ -142,6 +186,38 @@ for mode in flock mkdir; do
   check "exactly one extra capture" "2" "$(calls)"
 done
 unset KB_CAPTURE_NO_FLOCK
+
+echo "== the bounded lock wait never returns early (flock, repeated) =="
+# Negative control: a Stop stand-in that returns at once while the holder runs
+# MUST be judged early, else the detector above is vacuous.
+c0="$(mono_ms)"
+true
+cel=$(( $(mono_ms) - c0 ))
+check "negative control: an immediate return is judged early" "early" "$(judge_wait "$cel" 1000 0)"
+check "negative control: a full wait is judged ok" "ok" "$(judge_wait 1000 1000 0)"
+check "negative control: a starved rig is not blamed on the hook" "holder-ended-first" "$(judge_wait 5 1000 1)"
+# The product function itself, against a real flock holder, N times: a wait of
+# 300 ms must last >= 200 ms every time and report busy (126).
+setup_rig loop
+lockdir="$(. "$rig/hooks/kb-hook-lib.sh"; hook_capture_lock_dir)"
+lkey="$(. "$rig/hooks/kb-hook-lib.sh"; hook_capture_key "$tr")"
+mkdir -p "$lockdir"
+( exec 9>"$lockdir/$lkey.cap.lock"; flock 9; sleep 60 ) &
+holder_pid=$!
+sleep 1
+loop_bad=0
+for i in $(seq 1 "${HOOK_LOCK_LOOP:-20}"); do
+  l0="$(mono_ms)"
+  lrc=0
+  ( . "$rig/hooks/kb-hook-lib.sh"; hook_capture_lock_run "$tr" 300 true ) || lrc=$?
+  lel=$(( $(mono_ms) - l0 ))
+  if [ "$lrc" != 126 ] || [ "$(judge_wait "$lel" 300 0)" != ok ]; then
+    loop_bad=$((loop_bad + 1))
+    echo "iteration $i: rc=$lrc elapsed=${lel} ms"
+  fi
+done
+kill "$holder_pid" 2>/dev/null
+check "hook_capture_lock_run: ${HOOK_LOCK_LOOP:-20} bounded waits all busy and none early" "0" "$loop_bad"
 
 echo "== a stale mkdir lock is reclaimed =="
 setup_rig stale
