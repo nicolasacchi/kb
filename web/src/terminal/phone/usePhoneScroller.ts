@@ -23,6 +23,7 @@ import {
 import { writeFont } from "./fontSteps";
 import { linkAtCell, linkSpansRows, openExternal, type LinkRange, type RowSource } from "../links";
 import { setPressedLine } from "./pressedLine";
+import { PGDN, PGUP, sgrClick, sgrWheel, wantsWheelReports, type AltState } from "../altState";
 
 /** The slice of xterm's Terminal the scroller touches (a fake in tests). */
 export interface ScrollTerm {
@@ -66,6 +67,16 @@ export interface PhoneScrollerArgs {
   onManual?: () => void;
   /** Which event calls `onTapFocus`: the synthesized `click` (default) or the pointerup itself. */
   focusOn?: "click" | "pointerup";
+  /**
+   * ALTSCREEN1 - bytes for the PROGRAM while a full-screen program is up. With
+   * `altState` also given, a drag (and its momentum) on the alternate screen
+   * becomes SGR wheel reports at the touch cell when mouse tracking is on, else
+   * PgUp/PgDn; a still tap becomes a click report. Absent = the normal-screen
+   * path for every touch, byte for byte.
+   */
+  onAltInput?: (bytes: string) => void;
+  /** ALTSCREEN1 - read at event time: which screen is up and what mouse the program asked for. */
+  altState?: () => AltState;
 }
 
 /** A still tap arms the click for this long. */
@@ -184,6 +195,10 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
   tapFocusRef.current = args.onTapFocus;
   const manualRef = useRef(args.onManual);
   manualRef.current = args.onManual;
+  const altInputRef = useRef(args.onAltInput);
+  altInputRef.current = args.onAltInput;
+  const altStateRef = useRef(args.altState);
+  altStateRef.current = args.altState;
   const tapFocusOn = args.onTapFocus !== undefined;
   const focusOn = args.focusOn ?? "click";
   longPressRef.current = args.onLongPress;
@@ -195,6 +210,9 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
     let drag: Drag | null = null;
     let pinch: { d0: number; startFont: number } | null = null;
     let acc = 0;
+    let altKeyAcc = 0;
+    /** ALTSCREEN1: the last touch point, where a wheel report lands. */
+    let lastPt = { x: 0, y: 0 };
     let raf = 0;
     let pressTimer: ReturnType<typeof setTimeout> | null = null;
     let closeConfirm: (() => void) | null = null;
@@ -219,8 +237,48 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
     };
     const activity = (): void => activityRef.current?.();
 
+    /** The alternate-screen state when the scroller is wired to hand bytes to the program, else null. */
+    const altNow = (): AltState | null => {
+      if (!altInputRef.current) return null;
+      const st = altStateRef.current?.();
+      return st && st.alt ? st : null;
+    };
+    const screenCell = (x: number, y: number): { col: number; row: number } => {
+      const screen = term.element?.querySelector(".xterm-screen");
+      const cols = term.cols ?? 80;
+      const hit = screen ? cellAt(x, y, screen.getBoundingClientRect(), cols, term.rows) : null;
+      return hit ? { col: hit.x, row: hit.row + 1 } : { col: Math.ceil(cols / 2), row: Math.ceil(term.rows / 2) };
+    };
+    /** ALTSCREEN1: finger travel dy on the alternate screen goes to the program, never to scrollLines. */
+    const applyAltDy = (dy: number, st: AltState): boolean => {
+      const send = altInputRef.current;
+      if (!send) return false;
+      const step = accumulateLines(acc, dy, measureCellHeight(term));
+      acc = step.acc;
+      if (step.lines === 0) return true;
+      // Finger down (lines > 0) reveals earlier content: wheel up / PgUp.
+      const up = step.lines > 0;
+      if (wantsWheelReports(st) && st.sgr) {
+        const { col, row } = screenCell(lastPt.x, lastPt.y);
+        const n = Math.min(Math.abs(step.lines), 8);
+        for (let i = 0; i < n; i += 1) send(sgrWheel(up, col, row, term.cols ?? 80, term.rows));
+      } else {
+        // No mouse: a page key per half screen of travel (the lines stay carried).
+        const page = Math.max(1, Math.floor(term.rows / 2));
+        altKeyAcc += step.lines;
+        while (Math.abs(altKeyAcc) >= page) {
+          send(altKeyAcc > 0 ? PGUP : PGDN);
+          altKeyAcc += altKeyAcc > 0 ? -page : page;
+        }
+      }
+      activity();
+      return true;
+    };
+
     /** Scroll by finger travel dy; false when the view did not move. */
     const applyDy = (dy: number): boolean => {
+      const alt = altNow();
+      if (alt) return applyAltDy(dy, alt);
       const step = accumulateLines(acc, dy, measureCellHeight(term));
       acc = step.acc;
       if (step.lines === 0) return true;
@@ -253,6 +311,7 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
 
     const onDown = (e: PointerEvent): void => {
       ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      lastPt = { x: e.clientX, y: e.clientY };
       try {
         viewport.setPointerCapture(e.pointerId);
       } catch {
@@ -275,6 +334,7 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
           samples: [{ t: performance.now(), y: e.clientY }],
         };
         acc = 0;
+        altKeyAcc = 0;
         pressTimer = setTimeout(() => {
           pressTimer = null;
           if (drag && drag.axis === null && ptrs.size === 1) {
@@ -294,6 +354,7 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
     const onMove = (e: PointerEvent): void => {
       if (!ptrs.has(e.pointerId)) return;
       ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      lastPt = { x: e.clientX, y: e.clientY };
       if (pinch && ptrs.size === 2) {
         if (pinch.d0 > 0) {
           manualRef.current?.();
@@ -348,6 +409,18 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
         // A browser-cancelled gesture is not a tap and never flings.
         if (e.type === "pointercancel") return;
         if (!d.noTap && d.axis === null && isStillTap(e.clientX - d.x0, e.clientY - d.y0, performance.now() - d.t0)) {
+          // ALTSCREEN1: with the mouse on, a tap on the alternate screen is the program's click,
+          // never a link open (the long-press timer did not fire, so this is not a Read press).
+          const alt = altNow();
+          if (alt && alt.mouse !== "none" && alt.sgr) {
+            const { col, row } = screenCell(e.clientX, e.clientY);
+            altInputRef.current?.(sgrClick(col, row, term.cols ?? 80, term.rows));
+            if (tapFocusOn) {
+              if (focusOn === "pointerup") tapFocusRef.current?.();
+              else tapArmedAt = performance.now();
+            }
+            return;
+          }
           if (!tapAt(e.clientX, e.clientY) && tapFocusOn) {
             if (focusOn === "pointerup") tapFocusRef.current?.();
             else tapArmedAt = performance.now();

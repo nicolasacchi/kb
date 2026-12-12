@@ -50,4 +50,4 @@ executed = 41 # kbt2 FLOORS5: witness 47 executed, floor 6 under (was 40)
 # T25 - the real-stack terminal end-to-end lane (tests/e2e/spa-terminal-stack.spec.ts,
 # the `term-e2e` job, KB_E2E_TERMINAL=1). FILESE2E witness: 66 executed, floor 60.
 [term-e2e]
-executed = 60
+executed = 69 # ALTSCREEN1: witness 75 executed, floor 6 under (was 60)

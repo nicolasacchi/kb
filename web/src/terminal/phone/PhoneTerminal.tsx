@@ -45,6 +45,7 @@ import { TermStateOverlay } from "../TermStateOverlay";
 import { useTouchGuard } from "../useScrollPin";
 import { useTermRail } from "../rail/context";
 import { usePhoneConvView, type PhoneConvCloseWhy, type PhoneConvTerm } from "./usePhoneConvView";
+import { altStateOf } from "../altState";
 import "./phone.css";
 
 const NO_CHIPS: StatusChip[] = [];
@@ -324,6 +325,26 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // A refused requestFullscreen (no user activation, a policy) leaves no state change at all:
   // say so after a short grace instead of failing silently.
   const [fsNote, setFsNote] = useState<string | null>(null);
+  // ALTSCREEN1: Read walks the normal screen's buffer, which a full-screen program is covering. Say so, do not
+  // open a stale transcript. The note clears itself.
+  const [altNote, setAltNote] = useState(false);
+  useEffect(() => {
+    if (!altNote) return;
+    const id = window.setTimeout(() => setAltNote(false), 4000);
+    return () => window.clearTimeout(id);
+  }, [altNote]);
+  const requestMode = useCallback(
+    (m: PhoneMode): void => {
+      if (m === "read" && altStateOf(termRef.current).alt) {
+        setAltNote(true);
+        return;
+      }
+      onMode(m);
+    },
+    [onMode],
+  );
+  const readAltState = useCallback(() => altStateOf(termRef.current), []);
+  const sendAlt = useCallback((bytes: string): void => void sendInput?.(bytes), [sendInput]);
   const fsOnRef = useRef(false);
   fsOnRef.current = fs.on;
   useEffect(() => {
@@ -419,7 +440,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     term: mode === "watch" ? term : null,
     wrap,
     viewport,
-    onLongPress: () => onMode("read"),
+    onLongPress: () => requestMode("read"),
+    ...(sendInput ? { onAltInput: sendAlt, altState: readAltState } : {}),
     onActivity: refresh,
     onFont: setFont,
     // CVPHONE: a manual drag also arms the Conversation view's trigger (with the proxy off too).
@@ -499,7 +521,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           switcher,
           binding,
           mode,
-          onMode,
+          onMode: requestMode,
           moreOpen,
           onMore: () => (moreOpen ? closeMore() : setMoreOpen(true)),
           moreRef: moreBtn,
@@ -507,6 +529,11 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
         }}
       />
       <div className="kb-term-phone__watch" hidden={mode === "read"} ref={setWatch}>
+        {altNote ? (
+          <span className="kb-term-phone__crop kb-term-phone__note" data-testid="kb-term-phone-alt-note" role="status">
+            Read is unavailable in a full-screen program
+          </span>
+        ) : null}
         {fsNote !== null ? (
           <span className="kb-term-phone__crop kb-term-phone__note" data-testid="kb-term-phone-fs-note" role="status">
             {fsNote}
