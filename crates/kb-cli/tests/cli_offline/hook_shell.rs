@@ -283,6 +283,24 @@ fn capture_throttle_agrees_with_the_rust_capture_file_name() {
     run_with_real_kb("test-capture-throttle.sh");
 }
 
+/// CAPFIX - a transcript over the 48 MiB cap (or a failed/timed-out capture) is
+/// recorded as a typed, content-free outcome: a host-local marker for
+/// `kb doctor --hooks` plus one `status.capture` beat on a change, one clearing
+/// beat on the first ok, none on a routine ok. Fake `kb` and fake beat only.
+#[test]
+fn a_refused_or_failed_capture_is_recorded_and_beaten_content_free() {
+    run("test-capture-refusal.sh");
+}
+
+/// CAPFIX - the mid-turn capture runs detached and single-flight; Stop and the
+/// detached worker share one per-transcript lock (flock and the mkdir fallback),
+/// Stop hands over when the lock stays busy, and the corpus file never goes
+/// backwards. Real processes, fake `kb`.
+#[test]
+fn the_mid_turn_capture_is_detached_single_flight_and_ordered_with_stop() {
+    run("test-capture-detached.sh");
+}
+
 /// FUDOCTOR - a spooled capture too large to land inside the Stop hook's own
 /// replay slice drains in a detached, locked, bounded background replay; the
 /// hook itself returns at its slice. Fake `kb` only (the replay is simulated).

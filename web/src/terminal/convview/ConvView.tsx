@@ -28,7 +28,7 @@ import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel"
 import { useConvTurns } from "../../hooks/useConvTurns";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSessionCommits, useSessionFiles } from "../../hooks/useSessionRefs";
-import { freshnessText, LIVE_CAPTURE_HINT } from "../rail/conversationRows";
+import { captureFailureText, freshnessText, LIVE_CAPTURE_HINT } from "../rail/conversationRows";
 import { ConvHighlightContext, keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvViewDivider } from "./ConvViewDivider";
@@ -42,6 +42,8 @@ import {
   chipCount,
   CONV_COMPACT_BELOW_PX,
   footerKind,
+  captureFailure,
+  isWorkingRow,
   statesFromPrefs,
   STALE_CAPTURE_SECS,
   WORKING_BANNER,
@@ -198,7 +200,8 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   }, [files.data, commits.data]);
 
   const kind = footerKind(live, captureGen);
-  const working = kind === "working";
+  const working = isWorkingRow(live) && kind !== "blocked";
+  const capFail = captureFailure(live);
 
   const feedWheel = useCallback(
     (dy: number): void => {
@@ -308,6 +311,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   if (kind === "blocked") footerText = blockedFooter(props.harness);
   else if (kind === "working") footerText = live?.last_line ? `In progress: ${live.last_line}` : "In progress";
   else if (kind === "stalled") footerText = `${STALLED_LABEL} ${live?.last_line ?? ""}`.trim();
+  else if (kind === "capture-refused") footerText = captureFailureText(capFail ?? { state: "failed" }, captureGen, now);
   else footerText = freshnessText(captureGen, now);
   // PHUICONV: the phone's footer is ONE line; the long wording (live capture may be off, the stalled
   // explanation) moves to title and aria-label so nothing it said is lost.
