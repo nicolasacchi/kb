@@ -797,7 +797,7 @@ async function resetLog() {
 const blockedOf = (l: string[]) => l.filter((x) => x.includes("kb-beat.sh omp blocked"));
 const unblockedOf = (l: string[]) => l.filter((x) => x.includes("kb-beat.sh omp unblocked"));
 
-test("an ask call raises one blocked beat, no throttle or pretool, never reads the input", async () => {
+test("an ask call raises one blocked beat with its question, no throttle or pretool", async () => {
   await resetLog();
   const h = makePi();
   await h.get("tool_call")(askEvt("call-1"), mainCtx);
@@ -807,8 +807,105 @@ test("an ask call raises one blocked beat, no throttle or pretool, never reads t
   expect(p.tool_name).toBe("ask");
   expect(p.message).toBe("ask: waiting for your answer");
   expect(l.filter((x) => x.includes("kb-beat-throttle.sh") || x.includes("kb-beat-pretool.sh")).length).toBe(0);
-  expect(readFileSync(CALLS, "utf8")).not.toContain("ASK-MARKER");
+  expect(p.kb_request).toEqual({ kind: "question", tool: "ask", question: "ASK-MARKER" });
   expect(readFileSync(CAPTURE_CALLS, "utf8")).not.toContain("ASK-MARKER");
+});
+
+// ---- GLANCE2: the blocked beats carry the pending request ----
+test("ask passes the first question and at most four option labels (strings or {label})", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("tool_call")(
+    {
+      type: "tool_call", toolName: "ask", toolCallId: "g1",
+      input: { questions: [{ question: "Q".repeat(400) + "\nsecond line", options: ["a", { label: "b" }, "c", { label: "d" }, "e", 7] }] },
+    },
+    mainCtx,
+  );
+  const p = payload(blockedOf(await calls())[0]);
+  expect(p.kb_request.kind).toBe("question");
+  expect(p.kb_request.question.length).toBe(240);
+  expect(p.kb_request.options).toEqual(["a", "b", "c", "d"]);
+});
+
+test("ask with a missing or unknown input shape keeps the old message and sends kind + tool only", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("tool_call")({ type: "tool_call", toolName: "ask", toolCallId: "g2" }, mainCtx);
+  await h.get("tool_call")({ type: "tool_call", toolName: "ask", toolCallId: "g3", input: { questions: "nope" } }, mainCtx);
+  const l = blockedOf(await calls());
+  expect(l.length).toBe(2);
+  for (const line of l) {
+    const p = payload(line);
+    expect(p.message).toBe("ask: waiting for your answer");
+    expect(p.kb_request).toEqual({ kind: "question", tool: "ask" });
+  }
+});
+
+test("tool approval carries a permission request with a one-line summary capped at 120", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("tool_approval_requested")(
+    { type: "tool_approval_requested", toolName: "bash", reason: "run this\nthen that " + "R".repeat(200), toolCallId: "g4" },
+    mainCtx,
+  );
+  const p = payload(blockedOf(await calls())[0]);
+  expect(p.kb_request.kind).toBe("permission");
+  expect(p.kb_request.tool).toBe("bash");
+  expect(p.kb_request.summary.length).toBe(120);
+  expect(p.kb_request.summary.startsWith("run this then that RRR")).toBe(true);
+  await h.get("tool_approval_resolved")({ type: "tool_approval_resolved", toolCallId: "g4" }, mainCtx);
+});
+
+test("plan review carries the plan title as the question and never the plan text", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("plan_review_requested")(
+    { type: "plan_review_requested", reviewId: "r1", title: "Refactor the loader", plan: "PLAN-BODY-MARKER", path: "/x/plan.md" },
+    mainCtx,
+  );
+  const l = blockedOf(await calls());
+  const p = payload(l[0]);
+  expect(p.kb_request).toEqual({ kind: "plan", tool: "plan_review", question: "Refactor the loader" });
+  expect(l[0]).not.toContain("PLAN-BODY-MARKER");
+  await h.get("plan_review_resolved")({ type: "plan_review_resolved", reviewId: "r1" }, mainCtx);
+});
+
+test("KB_BEAT_CONTENT=0 sends kind + tool only for ask, approval and plan", async () => {
+  await resetLog();
+  process.env.KB_BEAT_CONTENT = "0";
+  try {
+    const h = makePi();
+    await h.get("tool_call")(askEvt("g5"), mainCtx);
+    await h.get("tool_approval_requested")(apprReq("g6"), mainCtx);
+    await h.get("plan_review_requested")({ type: "plan_review_requested", reviewId: "r2", title: "T" }, mainCtx);
+    const l = await calls();
+    const reqs = blockedOf(l).map((x) => payload(x).kb_request);
+    expect(reqs).toEqual([
+      { kind: "question", tool: "ask" },
+      { kind: "permission", tool: "bash" },
+      { kind: "plan", tool: "plan_review" },
+    ]);
+    expect(readFileSync(CALLS, "utf8")).not.toContain("ASK-MARKER");
+  } finally {
+    delete process.env.KB_BEAT_CONTENT;
+  }
+});
+
+test("a status beat carries the session title as a top-level field when omp exposes one", async () => {
+  await resetLog();
+  const h = makePi();
+  const titled: any = {
+    ...mainCtx,
+    sessionManager: { ...mainCtx.sessionManager, getSessionName: () => "Synthetic omp title" },
+  };
+  await h.get("session_start")({ type: "session_start" }, titled);
+  await Bun.sleep(500);
+  const st = (await calls()).filter((x) => x.includes("kb-beat.sh omp status"));
+  expect(st.length).toBeGreaterThan(0);
+  const p = payload(st[st.length - 1]);
+  expect(p.title).toBe("Synthetic omp title");
+  expect("title" in p.status).toBe(false);
 });
 
 test("the matching tool_result clears the ask block once; others and repeats do nothing", async () => {
