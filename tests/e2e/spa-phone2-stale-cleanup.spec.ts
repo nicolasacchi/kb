@@ -10,6 +10,12 @@ import { cleanupStalePhone2, seedPhone2 } from "./fixtures/phone2-fixtures";
 
 type Counts = { sessions: number; slates: number; lists: number };
 
+/** The phone2 session rows still listed, for the failure message. */
+async function leftoverSessions(request: APIRequestContext): Promise<string> {
+  const s = (await (await request.get(`${BASE}/api/sessions`)).json()) as { sessions?: { session_id: string; kb: string; artifact_id: string; child_count?: number }[] };
+  return JSON.stringify((s.sessions ?? []).filter((x) => x.session_id.startsWith("phone2-")));
+}
+
 async function counts(request: APIRequestContext): Promise<Counts> {
   const s = (await (await request.get(`${BASE}/api/sessions`)).json()) as { sessions?: { session_id: string }[] };
   const sl = (await (await request.get(`${BASE}/api/slates`)).json()) as { slug: string }[];
@@ -22,8 +28,8 @@ async function counts(request: APIRequestContext): Promise<Counts> {
 }
 
 test("a seed abandoned by a dead worker is removed by cleanupStalePhone2", async ({ request }) => {
-  await cleanupStalePhone2(request);
-  expect(await counts(request), "nothing left over before the seed").toEqual({ sessions: 0, slates: 0, lists: 0 });
+  const log = await cleanupStalePhone2(request);
+  expect(await counts(request), `nothing left over before the seed (cleanup: ${log.join("; ")}; still listed: ${await leftoverSessions(request)})`).toEqual({ sessions: 0, slates: 0, lists: 0 });
 
   const seed = await seedPhone2(request);
   expect(seed.missing, "the seed itself must be complete for this check to mean anything").toEqual([]);

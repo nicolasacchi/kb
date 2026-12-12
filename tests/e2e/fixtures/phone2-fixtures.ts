@@ -150,7 +150,12 @@ const PHONE2_COMMENT_PREFIX = "phone2 probe:";
  * row. The e2e run has one worker, so at the start of a seed everything named `phone2-*` is stale.
  * Best effort per lane: a lane that cannot be read or deleted is skipped, never thrown.
  */
-export async function cleanupStalePhone2(request: APIRequestContext): Promise<void> {
+export async function cleanupStalePhone2(request: APIRequestContext): Promise<string[]> {
+  const log: string[] = [];
+  const del = async (url: string) => {
+    const r = await request.delete(url);
+    log.push(`DELETE ${url.replace(BASE, "")} -> ${r.status()}`);
+  };
   const quiet = async (f: () => Promise<unknown>) => {
     try {
       await f();
@@ -165,7 +170,7 @@ export async function cleanupStalePhone2(request: APIRequestContext): Promise<vo
     const rows = ((await r.json()) as { sessions?: { session_id: string; kb?: string; artifact_id?: string }[] }).sessions ?? [];
     // A child whose parent is already gone is listed as a root: delete it by its own row.
     for (const row of rows.filter((x) => x.session_id.startsWith("phone2-child-") && x.artifact_id)) {
-      await request.delete(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${row.artifact_id}`);
+      await del(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${row.artifact_id}`);
     }
     for (const row of rows.filter((x) => x.session_id.startsWith("phone2-parent-"))) {
       const kids = await request.get(`${BASE}/api/sessions/${encodeURIComponent(row.session_id)}/children`);
@@ -175,10 +180,10 @@ export async function cleanupStalePhone2(request: APIRequestContext): Promise<vo
           const d = await request.get(`${BASE}/api/sessions/${encodeURIComponent(k.session_id)}`);
           if (!d.ok()) continue;
           const j = (await d.json()) as { artifact_id?: string; kb?: string };
-          if (j.artifact_id) await request.delete(`${BASE}/api/kb/${j.kb ?? row.kb ?? "mem"}/artifacts/${j.artifact_id}`);
+          if (j.artifact_id) await del(`${BASE}/api/kb/${j.kb ?? row.kb ?? "mem"}/artifacts/${j.artifact_id}`);
         }
       }
-      if (row.artifact_id) await request.delete(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${row.artifact_id}`);
+      if (row.artifact_id) await del(`${BASE}/api/kb/${row.kb ?? "mem"}/artifacts/${row.artifact_id}`);
     }
   });
   // Deleting a session artifact reaches the list asynchronously: wait (bounded) until it is gone, so
@@ -198,7 +203,7 @@ export async function cleanupStalePhone2(request: APIRequestContext): Promise<vo
     if (!r.ok()) return;
     const rows = (await r.json()) as { slug: string }[];
     for (const row of rows.filter((x) => x.slug.startsWith("phone2-probe-"))) {
-      await request.delete(`${BASE}/api/slates/${encodeURIComponent(row.slug)}?purge=true`);
+      await del(`${BASE}/api/slates/${encodeURIComponent(row.slug)}?purge=true`);
     }
   });
   // Reading lists.
@@ -207,7 +212,7 @@ export async function cleanupStalePhone2(request: APIRequestContext): Promise<vo
     if (!r.ok()) return;
     const rows = ((await r.json()) as { lists?: { kb: string; id: string; title: string }[] }).lists ?? [];
     for (const row of rows.filter((x) => x.title.startsWith("phone2 probe list "))) {
-      await request.delete(`${BASE}/api/kb/${row.kb}/lists/${row.id}`);
+      await del(`${BASE}/api/kb/${row.kb}/lists/${row.id}`);
     }
   });
   // Open probe comments on the kitchen-sink artifact (they inflate the inbox).
@@ -220,6 +225,7 @@ export async function cleanupStalePhone2(request: APIRequestContext): Promise<vo
       await request.post(`${BASE}/api/kb/canon/review/${id}/comments/${c.id}/resolve`);
     }
   });
+  return log;
 }
 
 export async function seedPhone2(request: APIRequestContext): Promise<Phone2Seed> {
