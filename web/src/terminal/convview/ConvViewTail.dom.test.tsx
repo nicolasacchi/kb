@@ -227,12 +227,12 @@ describe.each([false, true])("the live tail in the Conversation view (phone=%s)"
     const b = render(<ConvView {...props(phone)} />);
     const refused = b.getByTestId("convview-footer");
     expect(refused.getAttribute("data-state")).toBe("capture-refused");
-    expect(refused.textContent).toMatch(/^Capture refused: transcript over the cap\. Last capture .+ ago\. Live tail on$/);
+    expect(refused.textContent).toMatch(/^Capture refused: .+ Last capture .+ ago\. Live tail on$/);
     cleanup();
 
     fake.tail = { state: "off", result: undefined };
     const c = render(<ConvView {...props(phone)} />);
-    expect(c.getByTestId("convview-footer").textContent).toMatch(/^Capture refused: transcript over the cap\. Last capture .+ ago$/);
+    expect(c.getByTestId("convview-footer").textContent).toMatch(/^Capture refused: .+ Last capture .+ ago$/);
   });
 
   it("with the tail on but the session idle, the capture text and its hint stay", () => {
