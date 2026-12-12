@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { Icon } from "@kb/ui/icons";
 import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
 import type { ConvMatch } from "../../api/generated/ConvMatch";
+import type { Turn } from "../../api/generated/Turn";
 import { useConvFind, FIND_MIN_CHARS, normalizeFindQuery } from "../../hooks/useConvFind";
 import { useConvTurns } from "../../hooks/useConvTurns";
 import { heldCount } from "./mergeTurns";
@@ -30,7 +31,16 @@ export interface ConvViewFindProps {
    * close button; absent = the desktop slot, unchanged.
    */
   phone?: boolean;
+  /**
+   * TAILSPA: the live tail's turns (those beyond the last capture, plus the in-progress turn's fresher
+   * version). They join the loaded set that is searched; absent = capture-only.
+   */
+  liveTurns?: readonly Turn[];
 }
+
+const NO_TURNS: readonly Turn[] = [];
+/** A match in the live tail: found in the browser, over turns the daemon's whole-session find cannot know. */
+type LiveMatch = ConvMatch & { live: true };
 
 const SCAN_DEBOUNCE_MS = 250;
 const SETTLE_MS = 50;
@@ -86,13 +96,25 @@ function FindBody(props: ConvViewFindProps): ReactElement {
 
   // Group 1: the server find (its own 250 ms debounce; a superseded answer is never shown).
   const find = useConvFind(sid, query, false, true);
-  const g1: ConvMatch[] = find.status === "ok" && find.result?.kind === "ok" ? find.result.find.matches : [];
+  const g1Server: ConvMatch[] = find.status === "ok" && find.result?.kind === "ok" ? find.result.find.matches : [];
   const g1Truncated = find.status === "ok" && find.result?.kind === "ok" ? find.result.find.truncated : false;
 
   // The held turns share the view's cache key, so a window loaded here lands in the view too.
   const turns = useConvTurns(sid, { enabled: true });
-  const turnList = useMemo(() => turns.value?.windows.flatMap((w) => w.turns) ?? [], [turns.value]);
+  const heldList = useMemo(() => turns.value?.windows.flatMap((w) => w.turns) ?? [], [turns.value]);
+  const liveTurns = props.liveTurns ?? NO_TURNS;
+  // The live tail joins the loaded set (a fresher in-progress turn replaces the captured one).
+  const turnList = useMemo(() => {
+    if (liveTurns.length === 0) return heldList;
+    const ids = new Set(liveTurns.map((t) => t.id));
+    return [...heldList.filter((t) => !ids.has(t.id)), ...liveTurns];
+  }, [heldList, liveTurns]);
   const held = heldCount(turns.value);
+  // Live turns beyond the capture (a replaced captured turn is already counted in `held`).
+  const liveExtra = useMemo(() => {
+    const ids = new Set(heldList.map((t) => t.id));
+    return liveTurns.filter((t) => !ids.has(t.id)).length;
+  }, [heldList, liveTurns]);
 
   // Group 2: a debounced scan over an index built once per held value and opt-in.
   const [scanQ, setScanQ] = useState("");
@@ -105,6 +127,15 @@ function FindBody(props: ConvViewFindProps): ReactElement {
     return () => window.clearTimeout(t);
   }, [normQ, asked]);
   const dq = asked ? scanQ : "";
+  // Prompts and answers of the live turns, found in the browser and listed after the daemon's matches.
+  const liveHits = useMemo((): LiveMatch[] => {
+    if (liveTurns.length === 0 || dq === "") return [];
+    const seen = new Set(g1Server.map((m) => m.id));
+    return scan(buildIndex(liveTurns, { includeTools: false }), dq)
+      .hits.filter((h, i, all) => !seen.has(h.turnId) && all.findIndex((x) => x.turnId === h.turnId) === i)
+      .map((h) => ({ n: h.ordinal, id: h.turnId, field: h.field, excerpt: h.excerpt, live: true }));
+  }, [liveTurns, dq, g1Server]);
+  const g1: Array<ConvMatch | LiveMatch> = useMemo(() => (liveHits.length === 0 ? g1Server : [...g1Server, ...liveHits]), [g1Server, liveHits]);
   const index = useMemo(() => (toolsOn ? buildIndex(turnList, { includeTools: true }) : []), [turnList, toolsOn]);
   const g2 = useMemo(() => (toolsOn && dq !== "" ? scan(index, dq) : { hits: [] as ScanHit[], capped: false }), [index, dq, toolsOn]);
   const g2Fresh = dq === normQ;
@@ -192,6 +223,13 @@ function FindBody(props: ConvViewFindProps): ReactElement {
       }
       const m = cur.g1[i];
       if (!m) return;
+      if ("live" in m) {
+        // A live turn is always in the list; its ordinal is the view's own, so nothing is loaded for it.
+        const live = latest.current.props.liveTurns?.find((t) => t.id === m.id);
+        setActiveKey(live ? hitKeyFor(live, latest.current.normQ) : null);
+        finishJump(latest.current.props.jumpTo(m.id), noteKey);
+        return;
+      }
       let loaded = false;
       const from = cur.turns.loadedFrom;
       if (from !== undefined && m.n < from) {
@@ -339,7 +377,7 @@ function FindBody(props: ConvViewFindProps): ReactElement {
                     onMouseDown={keepFocus}
                     onClick={() => void activate(1, i)}
                   >
-                    <span className="kb-convfind__ord">{`#${m.n}`}</span>
+                    <span className="kb-convfind__ord">{"live" in m ? "live" : `#${m.n}`}</span>
                     <span className="kb-convfind__excerpt">{m.excerpt}</span>
                   </button>
                   {notes[`g1:${i}`] ? <span className="kb-convfind__rownote">{notes[`g1:${i}`]}</span> : null}
@@ -352,7 +390,7 @@ function FindBody(props: ConvViewFindProps): ReactElement {
             {toolsOn ? (
               <>
                 <h3 className="kb-convfind__head" data-testid="convview-find-g2-head">
-                  {`${coverageCaption(held, turns.total)}${g2Fresh ? ` - ${g2.hits.length}${g2.capped ? "+" : ""}` : ""}`}
+                  {`${coverageCaption(held, turns.total, liveExtra)}${g2Fresh ? ` - ${g2.hits.length}${g2.capped ? "+" : ""}` : ""}`}
                 </h3>
                 {held < turns.total ? <p className="kb-convfind__note">{`Only ${held} of ${turns.total} turns could be searched.`}</p> : null}
                 {!g2Fresh ? <p className="kb-convfind__note">Searching...</p> : null}

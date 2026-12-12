@@ -932,3 +932,17 @@
 .kb-convview[data-compact] .kb-convview__scroll {
   padding-block: 4px;
 }
+
+/* TAILSPA: the turn still being written wears its mark at all times (the head is otherwise hover-only). */
+.kb-convview__turnhead--prov {
+  opacity: 1;
+}
+
+.kb-convview__prov {
+  color: var(--kbcv-accent);
+}
+
+.kb-convview__turnhead--prov .kb-convview__copy[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}

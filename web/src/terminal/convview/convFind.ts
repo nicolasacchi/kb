@@ -167,8 +167,17 @@ export function hitKeyFor(turn: Turn, query: string): string | null {
   return null;
 }
 
-/** "Tool output and other text (N of M turns loaded)", or the plain form when everything is held. */
-export function coverageCaption(held: number, total: number): string {
+/**
+ * "Tool output and other text (N of M turns loaded)", or the plain form when everything is held.
+ * `live` counts the turns the live tail adds beyond the capture: they are searched too, so they are
+ * in both numbers, and the caption says so ("includes N live turns").
+ */
+export function coverageCaption(held: number, total: number, live = 0): string {
+  if (live > 0) {
+    const h = held + live;
+    const t = Math.max(total, held) + live;
+    return `Tool output and other text (${h} of ${t} turns loaded, includes ${live} live ${live === 1 ? "turn" : "turns"})`;
+  }
   if (total > 0 && held < total) return `Tool output and other text (${held} of ${total} turns loaded)`;
   return `Tool output and other text (${total || held} of ${total || held} turns loaded)`;
 }

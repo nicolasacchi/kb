@@ -1,0 +1,112 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CONV_TAIL_SCHEMA, fetchConvTail, parseTail, unavailableTail } from "./convTail";
+import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "./terms";
+
+interface Call {
+  url: string;
+  init?: RequestInit;
+}
+
+function mockFetch(handler: () => Response | Promise<Response>): Call[] {
+  const calls: Call[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string | URL, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return handler();
+    }),
+  );
+  return calls;
+}
+
+const body = (over: Record<string, unknown> = {}) => ({
+  schema: CONV_TAIL_SCHEMA,
+  available: true,
+  session_id: "sid-1",
+  turns: [
+    {
+      id: "t-aaaaaaaaaaaa",
+      ordinal: 0,
+      role: "assistant",
+      ts: null,
+      sidechain: false,
+      agent_id: null,
+      items: [{ item: "Prose", text: "synthetic" }],
+      raw_lines: [],
+      provisional: true,
+      stable: true,
+    },
+  ],
+  capture_newest_turn_id: "t-bbbbbbbbbbbb",
+  next_from: 77,
+  size: 99,
+  gap: false,
+  as_of_unix: 1_700_000_000,
+  ...over,
+});
+
+const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("fetchConvTail", () => {
+  it("asks the tail route with the intent header, `after` and `from`, and never ?raw", async () => {
+    const calls = mockFetch(() => json(200, body()));
+    const r = await fetchConvTail("term-1", "t-bbbbbbbbbbbb", 12);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("/api/terms/term-1/conversation/tail?after=t-bbbbbbbbbbbb&from=12");
+    expect(calls[0].url).not.toContain("raw");
+    const h = calls[0].init?.headers as Record<string, string>;
+    expect(h[TERMINAL_INTENT_HEADER]).toBe(TERMINAL_INTENT_VALUE);
+    expect(r.available).toBe(true);
+    expect(r.requestedAfter).toBe("t-bbbbbbbbbbbb");
+    expect(r.nextFrom).toBe(77);
+    expect(r.asOfUnix).toBe(1_700_000_000);
+    expect(r.turns[0].provisional).toBe(true);
+  });
+
+  it("omits `after` only when none is held, and `from` when unknown", async () => {
+    const calls = mockFetch(() => json(200, body()));
+    await fetchConvTail("term-1", null, undefined);
+    expect(calls[0].url).toBe("/api/terms/term-1/conversation/tail");
+  });
+
+  it("an unavailable answer keeps its closed reason", async () => {
+    mockFetch(() => json(200, { schema: CONV_TAIL_SCHEMA, available: false, reason: "unsupported-harness", session_id: "s", turns: [], capture_newest_turn_id: null, next_from: 0, size: 0, gap: false, as_of_unix: 5 }));
+    const r = await fetchConvTail("term-1", "t-bbbbbbbbbbbb", undefined);
+    expect(r.available).toBe(false);
+    expect(r.reason).toBe("unsupported-harness");
+    expect(r.turns).toEqual([]);
+  });
+
+  it.each([
+    ["a 500", () => json(500, { title: "x" })],
+    ["a 400", () => json(400, { title: "x" })],
+    ["a 404", () => new Response(null, { status: 404 })],
+    ["a body off the contract", () => json(200, { hello: "world" })],
+    ["a wrong schema", () => json(200, body({ schema: "kb-conv-tail/9" }))],
+    ["turns that are not turns", () => json(200, body({ turns: [{ id: 3 }] }))],
+  ])("%s is tail-unavailable and never throws", async (_n, h) => {
+    mockFetch(h);
+    const r = await fetchConvTail("term-1", "t-bbbbbbbbbbbb", undefined);
+    expect(r).toEqual(unavailableTail("t-bbbbbbbbbbbb"));
+    expect(r.reason).toBe("tail-unavailable");
+  });
+
+  it("a network failure is tail-unavailable and never throws", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("network down");
+      }),
+    );
+    const r = await fetchConvTail("term-1", null, undefined);
+    expect(r.available).toBe(false);
+    expect(r.reason).toBe("tail-unavailable");
+  });
+
+  it("an unknown reason word degrades to tail-unavailable", () => {
+    const r = parseTail({ schema: CONV_TAIL_SCHEMA, available: false, reason: "surprise" }, null);
+    expect(r.reason).toBe("tail-unavailable");
+  });
+});
