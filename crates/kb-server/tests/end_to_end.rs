@@ -105,6 +105,7 @@ fn fixture_corpus_with(
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
 
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
@@ -4788,6 +4789,7 @@ async fn folders_route_returns_tree_with_counts() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -5236,6 +5238,7 @@ async fn boot_with_cross_link_corpus() -> (tempfile::TempDir, std::net::SocketAd
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -5478,6 +5481,7 @@ async fn boot_with_same_folder_cohabiting_corpus(
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -7337,6 +7341,7 @@ async fn boot_with_nested_fixture() -> (tempfile::TempDir, std::net::SocketAddr)
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -7532,6 +7537,7 @@ async fn boot_with_deep_nested_fixture() -> (tempfile::TempDir, std::net::Socket
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -7776,6 +7782,7 @@ async fn boot_with_walk_up_shadowing_fixture() -> (tempfile::TempDir, std::net::
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -7897,6 +7904,7 @@ async fn boot_with_walk_up_root_only_assets_fixture() -> (tempfile::TempDir, std
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -8058,6 +8066,7 @@ async fn boot_with_walk_up_cohabit_fixture() -> (tempfile::TempDir, std::net::So
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -8251,6 +8260,7 @@ async fn boot_with_walk_up_two_kb_fixture() -> (tempfile::TempDir, std::net::Soc
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -8689,6 +8699,7 @@ async fn boot_with_two_kbs_files(
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -10060,6 +10071,7 @@ async fn lookup_reports_ambiguity_with_candidates() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -10373,6 +10385,7 @@ async fn daemon_brings_up_two_kbs_with_different_disk_dims() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
 
     // Daemon must bring up both kbs without erroring on the dim mix.
@@ -10480,6 +10493,7 @@ async fn daemon_startup_fails_when_kb_dim_mismatches_configured_model() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
 
     let result = kb_server::serve_on_random_port_with_paths(cfg, paths).await;
@@ -10582,6 +10596,7 @@ async fn daemon_resolves_defaults_embedding_model_for_dim_check() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
 
     let err = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -10675,6 +10690,7 @@ async fn daemon_per_kb_embedding_model_wins_over_defaults() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
 
     let err = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -10725,6 +10741,7 @@ async fn daemon_refuses_public_bind_without_token() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let err = kb_server::serve_with_paths(cfg, paths.config_file(), paths)
         .await
@@ -10921,6 +10938,7 @@ async fn boot_with_multifolder_fixture() -> (tempfile::TempDir, std::net::Socket
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -11794,6 +11812,7 @@ async fn atlas_points_omits_memory_fields_for_non_memory_scoped_kb() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -13816,6 +13835,7 @@ async fn boot_with_tagged_fixture() -> (tempfile::TempDir, std::net::SocketAddr)
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -14747,6 +14767,7 @@ async fn boot_kb_with_default_search_category(
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -14958,6 +14979,7 @@ async fn default_search_category_does_not_leak_into_scope_all() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -18489,6 +18511,7 @@ async fn boot_links_fixture() -> (tempfile::TempDir, std::net::SocketAddr) {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -19697,6 +19720,7 @@ async fn boot_git_corpus() -> (tempfile::TempDir, std::net::SocketAddr, String) 
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -19880,6 +19904,7 @@ async fn boot_git_corpus_nested() -> (tempfile::TempDir, std::net::SocketAddr, S
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -22422,6 +22447,7 @@ fn fixture_inbox_kbs() -> (tempfile::TempDir, KbConfig, KbPaths) {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     (tmp, cfg, paths)
@@ -23196,6 +23222,7 @@ async fn relocate_folder_rename_remaps_nested_docs() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -23785,6 +23812,7 @@ async fn boot_memory_corpus_scoring_v2(
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -24381,6 +24409,7 @@ async fn tombstone_era_route_returns_the_persisted_marker() {
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
+        dispatch: Default::default(),
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     std::fs::create_dir_all(&paths.state).unwrap();
