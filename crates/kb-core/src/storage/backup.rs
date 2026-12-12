@@ -1085,6 +1085,9 @@ mod tests {
                 ["slates", rest @ ..] => rest
                     .iter()
                     .fold(self.paths.state.join("slates"), |a, s| a.join(s)),
+                ["dispatch", rest @ ..] => rest
+                    .iter()
+                    .fold(self.paths.dispatch_dir(), |a, s| a.join(s)),
                 other => panic!("write_packed: unmapped path {other:?}"),
             };
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1403,6 +1406,10 @@ mod tests {
             paths.term_commands_file(),
             b"{\"schema\":\"kb-term-commands/1\",\"rev\":1,\"harnesses\":{},\"hidden\":{\"claude\":[\"help\"]}}",
         );
+        write(
+            paths.dispatch_ledger_file(),
+            b"{\"seq\":1,\"id\":\"d-1\",\"at\":1,\"kind\":\"send\",\"from\":{\"kind\":\"operator\",\"strength\":\"operator\"}}\n",
+        );
         write(paths.saved_queries_file(), b"[]");
         write(paths.memory_policy_file(), b"{}");
         write(paths.tombstone_era_file(), b"{\"era\":1}");
@@ -1437,6 +1444,7 @@ mod tests {
             "slates/proj/ledger.jsonl",
             "term-prompts/proj.json",
             "term-commands.json",
+            "dispatch/ledger.jsonl",
             "saved-queries.json",
             "memory-policy.json",
             "tombstone-era.json",
@@ -1478,6 +1486,93 @@ mod tests {
         assert_eq!(
             std::fs::read(extract.join("term-commands.json")).unwrap(),
             std::fs::read(paths.term_commands_file()).unwrap()
+        );
+        // kbt2 DISP11: the dispatch ledger round-trips byte for byte.
+        assert_eq!(
+            std::fs::read(extract.join("dispatch/ledger.jsonl")).unwrap(),
+            std::fs::read(paths.dispatch_ledger_file()).unwrap()
+        );
+    }
+
+    /// kbt2 DISP11 — a real ledger (rotated, so an archive exists too) rides
+    /// the tarball, the restored tree opens, and the next append continues
+    /// at head+1 with no gap and no reuse.
+    #[tokio::test]
+    async fn dispatch_ledger_survives_backup_and_restore_and_continues_at_head_plus_one() {
+        use crate::dispatch::{Actor, DispatchLedger, FromKind, Kind, NewRow, Strength};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "daemon");
+        let kb = KbName::new("notes").unwrap();
+        std::fs::create_dir_all(paths.kb_state(&kb)).unwrap();
+        {
+            let mut db = crate::storage::sqlite::Db::open(&paths.kb_sqlite(&kb)).unwrap();
+            db.history_record_search("hello", 1_700_000_000, "operator")
+                .unwrap();
+        }
+        let actor = || Actor {
+            kind: FromKind::Operator,
+            id: "operator".into(),
+            harness: String::new(),
+            strength: Strength::Operator,
+        };
+        let ledger = DispatchLedger::open_with(&paths, 300).unwrap();
+        for i in 0..6 {
+            let mut n = NewRow::new(i, Kind::Send, actor());
+            n.body_raw = Some("restore me");
+            ledger.append(n).unwrap();
+        }
+        assert!(paths.dispatch_archive_file(1).is_file());
+        let want_current = std::fs::read(paths.dispatch_ledger_file()).unwrap();
+        let want_archive = std::fs::read(paths.dispatch_archive_file(1)).unwrap();
+
+        let out = write_kb_export(&paths, &kb).await.unwrap();
+        let listing = list_tar(&out);
+        assert!(listing.iter().any(|l| l == "dispatch/ledger.jsonl"));
+        assert!(listing.iter().any(|l| l == "dispatch/ledger.1.jsonl"));
+
+        let restored_root = tmp.path().join("restored");
+        let restored = KbPaths::rooted_at(&restored_root, "daemon");
+        std::fs::create_dir_all(&restored.state).unwrap();
+        assert!(Command::new("tar")
+            .arg("-xzf")
+            .arg(&out)
+            .arg("-C")
+            .arg(&restored.state)
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(
+            std::fs::read(restored.dispatch_ledger_file()).unwrap(),
+            want_current
+        );
+        assert_eq!(
+            std::fs::read(restored.dispatch_archive_file(1)).unwrap(),
+            want_archive
+        );
+        let reopened = DispatchLedger::open_with(&restored, 300).unwrap();
+        let mut n = NewRow::new(99, Kind::Send, actor());
+        n.body_raw = Some("after restore");
+        assert_eq!(reopened.append(n).unwrap().seq, 7);
+        let all = reopened.read_all_generations().unwrap();
+        assert_eq!(
+            all.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            (1..=7).collect::<Vec<u64>>()
+        );
+    }
+
+    /// kbt2 DISP11 — a dispatch append newer than the last tarball is a
+    /// change for the kb that carries the daemon members, and for no other.
+    #[test]
+    fn a_dispatch_append_unskips_only_the_kb_that_carries_daemon_members() {
+        let f = SkipFixture::new(Some(1_700_003_600));
+        f.write_packed(&["dispatch", "ledger.jsonl"], b"{}\n");
+        assert!(
+            !should_skip_scheduled_backup(&f.paths, &f.kb, true),
+            "the designated kb must export a newer dispatch ledger"
+        );
+        assert!(
+            should_skip_scheduled_backup(&f.paths, &f.kb, false),
+            "a kb that does not carry daemon members must not export for a dispatch append"
         );
     }
 
