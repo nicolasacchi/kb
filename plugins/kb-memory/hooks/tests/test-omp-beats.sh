@@ -880,11 +880,12 @@ test("KB_BEAT_CONTENT=0 sends kind + tool only for ask, approval and plan", asyn
     await h.get("tool_approval_requested")(apprReq("g6"), mainCtx);
     await h.get("plan_review_requested")({ type: "plan_review_requested", reviewId: "r2", title: "T" }, mainCtx);
     const l = await calls();
-    const reqs = blockedOf(l).map((x) => payload(x).kb_request);
+    // the beat stubs run concurrently, so the log order is not the call order
+    const reqs = blockedOf(l).map((x) => payload(x).kb_request).sort((a: any, b: any) => a.kind.localeCompare(b.kind));
     expect(reqs).toEqual([
-      { kind: "question", tool: "ask" },
       { kind: "permission", tool: "bash" },
       { kind: "plan", tool: "plan_review" },
+      { kind: "question", tool: "ask" },
     ]);
     expect(readFileSync(CALLS, "utf8")).not.toContain("ASK-MARKER");
   } finally {
