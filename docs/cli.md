@@ -1383,6 +1383,54 @@ kb slate wait <n> [--timeout S] [--parent-pid PID] [--json]
                                     new answers and dones on the reading
                                     session's OWN asks in full, so they
                                     arrive with its next prompt.
+kb dispatch ls [--session SID] [--state S,..] [--root d-N] [--kind K,..]
+   [--limit N] [--cursor SEQ]       READ the dispatch ledger (kb-dispatch/1):
+                                    who told which session to do what, and
+                                    what became of it. Newest first; each
+                                    line is rendered by the daemon (the CLI
+                                    composes none) and names the actor
+                                    (`operator` or `claimed`, never
+                                    verified), harness, session id, target,
+                                    kind, derived state and parent/root:
+                                    `d-12 claimed claude session s-ab12 ->
+                                    omp session s-cd34 (repo) send queued
+                                    parent d-9`. Acts only (start, send,
+                                    answer, ask, stop, resume, reply, rule,
+                                    policy); approve/deny/outcome rows feed
+                                    an act's state and its `show` thread.
+                                    `--state refused` matches every
+                                    `refused:<reason>`; an unknown filter
+                                    value is a 400 (exit 1), never ignored.
+                                    `--session` matches a CLAIMED sender or
+                                    the target, plus acts whose parent chain
+                                    passes through one. A next page prints
+                                    its `--cursor` on stderr.
+kb dispatch show <d-N>              one act: derived state, parent, root,
+                                    children and the outcome rows that acted
+                                    on it. Exit 2 on an unknown id.
+kb dispatch wait <d-N> [--timeout S] [--json]
+                                    block until the act is replied to or can
+                                    never be (read-only; subscribes to
+                                    `dispatch.updated` first, then seeds,
+                                    then re-reads on a frame for the act or
+                                    its thread). Exit 0 replied (the only
+                                    positive terminal state) · 1 error
+                                    (including a daemon with `[dispatch]`
+                                    off) · 2 unknown id · 4 still open at
+                                    the timeout (default 3600, 0 = forever;
+                                    the state is named) · 5 gone: refused:*,
+                                    expired, cancelled or ended without a
+                                    reply · 3 unused. `--json` prints
+                                    `{id,state,reason,exit}`.
+kb dispatch watch [--session SID] [--timeout S] [--json]
+                                    follow `dispatch.updated`: seed the seen
+                                    set silently, then print only NEW acts
+                                    and state changes (the connect-time
+                                    event replay prints nothing). Runs until
+                                    interrupted, or `--timeout` seconds.
+                                    Every `kb dispatch` verb takes `--json`
+                                    (the daemon's response verbatim) and
+                                    `--daemon URL`.
 kb desk {offer,update,ls,wait,expire,promote}
                                     ephemeral LLM↔human handoff. Offer a
                                     draft, wait for comments, re-push, or

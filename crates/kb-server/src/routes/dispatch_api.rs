@@ -1,0 +1,1034 @@
+//! kbt2 DISP12 (sessctl unit U1.2) — the READ surface of the `kb-dispatch/1`
+//! ledger: `GET /api/dispatch`, `GET /api/dispatch/{id}` and the
+//! `dispatch.updated` event payload helper.
+//!
+//! (The sibling module `routes::dispatch` is the top-level Host fallback and
+//! has nothing to do with this one.)
+//!
+//! What this module is and is not:
+//!
+//! - It WRITES NOTHING. Both routes read the ledger file through
+//!   `DispatchLedger::read_rows` and fold it with the pure
+//!   `kb_core::dispatch::derive_state`; no route here appends a row, emits an
+//!   event or delivers a byte to any session. [`emit_updated`] exists for the
+//!   later write path to call exactly once per append (#24); no read calls it.
+//! - Both routes ride `auth_bearer` (mounted in the `/api` tree), and both
+//!   answer an EMPTY 404, exactly like an unknown route, when
+//!   `[dispatch] enabled` is false. The flag is read per request (a config
+//!   edit restarts in process, #13) and BEFORE the ledger is opened, so a
+//!   disabled daemon never creates a `dispatch/` directory.
+//! - Every row names WHO did WHAT to WHOM: the `actor` object carries the
+//!   stored `strength` as its `label` (`operator` or `claimed`; there is no
+//!   `verified` anywhere) beside the harness and the session id, and the
+//!   daemon renders the one-line `text` once from the same typed struct, so
+//!   the CLI composes none.
+//! - A state is never stored: it is derived here, per act, from the rows
+//!   that point at it (`of`). To stay linear, each act is folded over a LEAN
+//!   copy of its own acting rows (no bodies), not over the whole ledger.
+//! - Off loopback the stored text is re-scrubbed with the secrets floor
+//!   before it leaves (the ledger scrubbed it once at write time; this is the
+//!   second layer for rows an older scrub missed). `body.len` and `sha256`
+//!   stay the stored values.
+//!
+//! List items are the ACT kinds (start, send, answer, ask, stop, resume,
+//! reply, rule, policy). `approve`, `deny` and `outcome` rows are not list
+//! items: they feed an act's derived state and its `thread`.
+//!
+//! The `session` filter matches a CLAIMED sender (`from.id` of a session
+//! actor) or the target session, and includes every act whose parent chain
+//! passes through such an act.
+
+use crate::middleware::is_loopback_origin;
+use crate::state::KbHandles;
+use axum::{
+    body::Body,
+    extract::{ConnectInfo, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, Response, StatusCode},
+    response::IntoResponse,
+    Json,
+};
+use kb_core::dispatch::{
+    derive_state, seen_is_unconfirmed, Actor, Answers, Body as RowBody, Consent, FromKind, Kind,
+    OutcomeState, Row, Strength, Target,
+};
+use kb_core::events::EventBus;
+use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+/// Default page size of `GET /api/dispatch`.
+pub const LIST_DEFAULT: usize = 50;
+/// Largest page size; a larger `limit` is clamped to this.
+pub const LIST_MAX: usize = 200;
+/// Steps a parent chain is followed before giving up (the ledger caps depth
+/// at 3; the bound only protects against a corrupt cycle).
+const CHAIN_BOUND: usize = 16;
+
+/// The kinds that are list items, with their wire words.
+const ACT_KINDS: [(&str, Kind); 9] = [
+    ("start", Kind::Start),
+    ("send", Kind::Send),
+    ("answer", Kind::Answer),
+    ("ask", Kind::Ask),
+    ("stop", Kind::Stop),
+    ("resume", Kind::Resume),
+    ("reply", Kind::Reply),
+    ("rule", Kind::Rule),
+    ("policy", Kind::Policy),
+];
+
+/// The derived-state words a `state=` filter accepts (`refused` matches every
+/// `refused:<reason>`; `refused:<reason>` matches exactly one).
+const STATE_WORDS: [&str; 9] = [
+    "pending-operator",
+    "queued",
+    "delivered",
+    "seen",
+    "replied",
+    "refused",
+    "expired",
+    "cancelled",
+    "ended",
+];
+
+fn is_act(k: Kind) -> bool {
+    ACT_KINDS.iter().any(|(_, a)| *a == k)
+}
+
+fn kind_word(k: Kind) -> &'static str {
+    ACT_KINDS
+        .iter()
+        .find(|(_, a)| *a == k)
+        .map(|(w, _)| *w)
+        .unwrap_or(match k {
+            Kind::Approve => "approve",
+            Kind::Deny => "deny",
+            Kind::Outcome => "outcome",
+            _ => "unknown",
+        })
+}
+
+fn outcome_word(s: OutcomeState) -> &'static str {
+    match s {
+        OutcomeState::Queued => "queued",
+        OutcomeState::Delivered => "delivered",
+        OutcomeState::Seen => "seen",
+        OutcomeState::Replied => "replied",
+        OutcomeState::Refused => "refused",
+        OutcomeState::Expired => "expired",
+        OutcomeState::Cancelled => "cancelled",
+        OutcomeState::Ended => "ended",
+        OutcomeState::Unknown => "unknown",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Wire types
+// ---------------------------------------------------------------------------
+
+/// Who did it. `label` comes from the STORED strength only: a row whose
+/// strength is `claimed` stays `claimed` whatever its kind says.
+#[derive(Debug, Clone, Serialize)]
+pub struct ActorWire {
+    pub label: &'static str,
+    pub kind: FromKind,
+    pub id: String,
+    pub harness: String,
+    pub strength: Strength,
+}
+
+fn actor_wire(a: &Actor) -> ActorWire {
+    ActorWire {
+        // An unknown strength (a newer binary's row) reads as `claimed`.
+        label: match a.strength.effective() {
+            Strength::Operator => "operator",
+            Strength::Claimed | Strength::Unknown => "claimed",
+        },
+        kind: a.kind,
+        id: a.id.clone(),
+        harness: a.harness.clone(),
+        strength: a.strength,
+    }
+}
+
+/// An act: the stored row plus its derived fields (no `text`).
+#[derive(Debug, Clone, Serialize)]
+pub struct ActFields {
+    pub seq: u64,
+    pub id: String,
+    pub at: i64,
+    pub kind: Kind,
+    pub actor: ActorWire,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<Target>,
+    pub parent: Option<String>,
+    pub depth: u8,
+    /// The thread root: the stored `root`, else the top of the parent chain,
+    /// else the act itself.
+    pub root: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<RowBody>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Answers>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
+    pub consent: Consent,
+    /// Derived, never stored: `pending-operator|queued|delivered|seen|
+    /// replied|refused:<reason>|expired|cancelled|ended`.
+    pub state: String,
+    /// True when `seen` rests on an outcome flagged `unconfirmed`.
+    pub unconfirmed: bool,
+}
+
+/// One list item: an act plus its one-line, daemon-rendered text.
+#[derive(Debug, Clone, Serialize)]
+pub struct ActWire {
+    #[serde(flatten)]
+    pub act: ActFields,
+    pub text: String,
+}
+
+/// A row that acts on an act: approve, deny, stop or outcome.
+#[derive(Debug, Clone, Serialize)]
+pub struct ThreadRowWire {
+    pub seq: u64,
+    pub id: String,
+    pub at: i64,
+    pub kind: Kind,
+    pub actor: ActorWire,
+    /// For an `outcome` row, the state it reports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<OutcomeState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub text: String,
+}
+
+/// A child act: id, kind and derived state, in seq order.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChildWire {
+    pub id: String,
+    pub kind: Kind,
+    pub state: String,
+    pub text: String,
+}
+
+/// `GET /api/dispatch` — acts newest first.
+#[derive(Debug, Clone, Serialize)]
+pub struct ListWire {
+    pub items: Vec<ActWire>,
+    /// The seq to pass as `cursor` for the next page; null at the end.
+    pub next_cursor: Option<u64>,
+}
+
+/// `GET /api/dispatch/{id}` — the act, its thread, its children, and the
+/// whole rendering as `text` (act line first).
+#[derive(Debug, Clone, Serialize)]
+pub struct ShowWire {
+    #[serde(flatten)]
+    pub act: ActFields,
+    pub children: Vec<ChildWire>,
+    pub thread: Vec<ThreadRowWire>,
+    pub text: String,
+}
+
+#[derive(Serialize)]
+struct Problem {
+    #[serde(rename = "type")]
+    type_: String,
+    title: &'static str,
+    status: u16,
+    detail: String,
+    code: &'static str,
+}
+
+fn problem(status: StatusCode, code: &'static str, detail: impl Into<String>) -> Response<Body> {
+    let body = Problem {
+        type_: format!("urn:kb:errors:{code}"),
+        title: status.canonical_reason().unwrap_or("Error"),
+        status: status.as_u16(),
+        detail: format!("{code}: {}", detail.into()),
+        code,
+    };
+    let mut resp = (status, Json(body)).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/problem+json"),
+    );
+    resp
+}
+
+fn no_store_json<T: Serialize>(body: T) -> Response<Body> {
+    let mut resp = (StatusCode::OK, Json(body)).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// The empty 404 an unknown route gives.
+fn disabled_404() -> Response<Body> {
+    let mut resp = Response::new(Body::empty());
+    *resp.status_mut() = StatusCode::NOT_FOUND;
+    resp
+}
+
+// ---------------------------------------------------------------------------
+// Index + derivation
+// ---------------------------------------------------------------------------
+
+/// The ledger rows indexed for the reads below.
+struct Index<'a> {
+    by_id: HashMap<&'a str, &'a Row>,
+    /// `of` target id -> rows acting on it, in seq order.
+    acting: HashMap<&'a str, Vec<&'a Row>>,
+    /// parent id -> child ACTS, in seq order.
+    children: HashMap<&'a str, Vec<&'a Row>>,
+}
+
+impl<'a> Index<'a> {
+    fn new(rows: &'a [Row]) -> Self {
+        let mut sorted: Vec<&Row> = rows.iter().collect();
+        sorted.sort_by_key(|r| r.seq);
+        let mut by_id = HashMap::new();
+        let mut acting: HashMap<&str, Vec<&Row>> = HashMap::new();
+        let mut children: HashMap<&str, Vec<&Row>> = HashMap::new();
+        for r in sorted {
+            by_id.insert(r.id.as_str(), r);
+            if let Some(of) = r.of.as_deref() {
+                acting.entry(of).or_default().push(r);
+            }
+            if let Some(p) = r.parent.as_deref() {
+                if is_act(r.kind) {
+                    children.entry(p).or_default().push(r);
+                }
+            }
+        }
+        Index {
+            by_id,
+            acting,
+            children,
+        }
+    }
+
+    /// A copy of `r` without its text fields: all `derive_state` reads.
+    fn lean(r: &Row) -> Row {
+        Row {
+            seq: r.seq,
+            id: r.id.clone(),
+            at: r.at,
+            kind: r.kind,
+            from: r.from.clone(),
+            to: None,
+            parent: None,
+            depth: r.depth,
+            root: None,
+            body: None,
+            answers: None,
+            rule_id: None,
+            of: r.of.clone(),
+            state: r.state,
+            reason: r.reason.clone(),
+            consent: r.consent,
+        }
+    }
+
+    /// `(derived state wire string, unconfirmed)` of an act.
+    fn state_of(&self, r: &Row) -> (String, bool) {
+        let mut sub = vec![Self::lean(r)];
+        if let Some(acts) = self.acting.get(r.id.as_str()) {
+            sub.extend(acts.iter().map(|a| Self::lean(a)));
+        }
+        let state = derive_state(r.seq, &sub)
+            .map(|s| s.as_wire())
+            .unwrap_or_else(|| "unknown".into());
+        (state, seen_is_unconfirmed(r.seq, &sub))
+    }
+
+    fn root_of(&self, r: &Row) -> String {
+        if let Some(root) = &r.root {
+            return root.clone();
+        }
+        let mut cur = r;
+        for _ in 0..CHAIN_BOUND {
+            match cur
+                .parent
+                .as_deref()
+                .and_then(|p| self.by_id.get(p).copied())
+            {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        match (&cur.root, cur.parent.as_deref()) {
+            (Some(root), _) => root.clone(),
+            (None, Some(p)) => p.to_string(),
+            (None, None) => cur.id.clone(),
+        }
+    }
+
+    /// True when `r`, or any act up its parent chain, is a direct match for
+    /// the session: a claimed session sender or the target session.
+    fn session_matches(&self, r: &Row, sid: &str) -> bool {
+        let mut cur = r;
+        for _ in 0..CHAIN_BOUND {
+            if direct_session_match(cur, sid) {
+                return true;
+            }
+            match cur
+                .parent
+                .as_deref()
+                .and_then(|p| self.by_id.get(p).copied())
+            {
+                Some(p) => cur = p,
+                None => return false,
+            }
+        }
+        false
+    }
+}
+
+fn direct_session_match(r: &Row, sid: &str) -> bool {
+    (r.from.kind == FromKind::Session && r.from.id == sid)
+        || r.to.as_ref().and_then(|t| t.session_id.as_deref()) == Some(sid)
+}
+
+// ---------------------------------------------------------------------------
+// Rendering (the ONE place a line is composed; the CLI prints it)
+// ---------------------------------------------------------------------------
+
+fn who(a: &ActorWire) -> String {
+    match a.kind {
+        FromKind::Operator => format!("{} operator", a.label),
+        FromKind::Session => {
+            let h = if a.harness.is_empty() {
+                "?"
+            } else {
+                a.harness.as_str()
+            };
+            format!("{} {h} session {}", a.label, a.id)
+        }
+        FromKind::Unknown => {
+            let id = if a.id.is_empty() { "?" } else { a.id.as_str() };
+            format!("{} unknown actor {id}", a.label)
+        }
+    }
+}
+
+fn target_text(to: &Option<Target>) -> String {
+    let Some(t) = to else {
+        return "-".into();
+    };
+    let harness = if t.harness.is_empty() {
+        "?"
+    } else {
+        t.harness.as_str()
+    };
+    let mut s = match (&t.session_id, &t.term_id) {
+        (Some(sid), _) => format!("{harness} session {sid}"),
+        (None, Some(term)) => format!("{harness} term {term}"),
+        (None, None) => format!("{harness} new session"),
+    };
+    if !t.cwd_basename.is_empty() {
+        s.push_str(&format!(" ({})", t.cwd_basename));
+    }
+    s
+}
+
+fn act_text(f: &ActFields) -> String {
+    let mut s = format!(
+        "{} {} -> {} {} {}",
+        f.id,
+        who(&f.actor),
+        target_text(&f.to),
+        kind_word(f.kind),
+        f.state
+    );
+    if f.unconfirmed {
+        s.push_str(" (unconfirmed)");
+    }
+    if let Some(p) = &f.parent {
+        s.push_str(&format!("  parent {p}"));
+        if &f.root != p {
+            s.push_str(&format!(" root {}", f.root));
+        }
+    }
+    s
+}
+
+fn thread_text(t: &ThreadRowWire) -> String {
+    let mut s = format!("{} {} {}", t.id, who(&t.actor), kind_word(t.kind));
+    if let Some(st) = t.state {
+        s.push(' ');
+        s.push_str(outcome_word(st));
+    }
+    if let Some(r) = &t.reason {
+        s.push_str(&format!(" ({r})"));
+    }
+    s
+}
+
+fn scrub_text(s: &mut String) {
+    if s.is_empty() {
+        return;
+    }
+    let (clean, _) = scrub_transcript(s, &ScrubOptions::secrets_only());
+    *s = clean;
+}
+
+impl ActFields {
+    fn build(ix: &Index<'_>, r: &Row) -> Self {
+        let (state, unconfirmed) = ix.state_of(r);
+        ActFields {
+            seq: r.seq,
+            id: r.id.clone(),
+            at: r.at,
+            kind: r.kind,
+            actor: actor_wire(&r.from),
+            to: r.to.clone(),
+            parent: r.parent.clone(),
+            depth: r.depth,
+            root: ix.root_of(r),
+            body: r.body.clone(),
+            answers: r.answers.clone(),
+            rule_id: r.rule_id.clone(),
+            consent: r.consent,
+            state,
+            unconfirmed,
+        }
+    }
+
+    /// The off-loopback second scrub: every stored free-text field.
+    fn rescrub(&mut self) {
+        if let Some(b) = &mut self.body {
+            scrub_text(&mut b.scrubbed);
+        }
+        if let Some(a) = &mut self.answers {
+            scrub_text(&mut a.args_scrubbed);
+            if let Some(q) = &mut a.question {
+                scrub_text(q);
+            }
+        }
+        scrub_text(&mut self.state);
+    }
+}
+
+fn act_wire(ix: &Index<'_>, r: &Row, loopback: bool) -> ActWire {
+    let mut act = ActFields::build(ix, r);
+    let mut text = act_text(&act);
+    if !loopback {
+        act.rescrub();
+        scrub_text(&mut text);
+    }
+    ActWire { act, text }
+}
+
+fn thread_wire(r: &Row, loopback: bool) -> ThreadRowWire {
+    let mut t = ThreadRowWire {
+        seq: r.seq,
+        id: r.id.clone(),
+        at: r.at,
+        kind: r.kind,
+        actor: actor_wire(&r.from),
+        state: r.state,
+        reason: r.reason.clone(),
+        text: String::new(),
+    };
+    t.text = thread_text(&t);
+    if !loopback {
+        if let Some(reason) = &mut t.reason {
+            scrub_text(reason);
+        }
+        scrub_text(&mut t.text);
+    }
+    t
+}
+
+// ---------------------------------------------------------------------------
+// Filters
+// ---------------------------------------------------------------------------
+
+/// Parsed `GET /api/dispatch` query. Every value is validated; an unknown
+/// value is a 400, never ignored.
+#[derive(Debug, Default, Clone)]
+pub struct Filters {
+    pub session: Option<String>,
+    pub states: Vec<String>,
+    pub root: Option<String>,
+    pub kinds: Vec<Kind>,
+    pub limit: usize,
+    pub cursor: Option<u64>,
+}
+
+fn valid_id(s: &str) -> bool {
+    s.strip_prefix("d-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Parse the query pairs. `Err((code, detail))` is a 400.
+pub fn parse_filters(q: &HashMap<String, String>) -> Result<Filters, (&'static str, String)> {
+    const KNOWN: [&str; 6] = ["session", "state", "root", "kind", "limit", "cursor"];
+    if let Some(k) = q.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+        return Err(("bad-filter", format!("unknown parameter {k:?}")));
+    }
+    let mut f = Filters {
+        limit: LIST_DEFAULT,
+        ..Filters::default()
+    };
+    if let Some(s) = q.get("session") {
+        if s.is_empty() || s.len() > 200 {
+            return Err(("bad-filter", "session must be a non-empty id".into()));
+        }
+        f.session = Some(s.clone());
+    }
+    if let Some(s) = q.get("state") {
+        for tok in s.split(',').map(str::trim) {
+            let ok = STATE_WORDS.contains(&tok)
+                || tok.strip_prefix("refused:").is_some_and(|r| !r.is_empty());
+            if !ok {
+                return Err(("bad-filter", format!("unknown state {tok:?}")));
+            }
+            f.states.push(tok.to_string());
+        }
+    }
+    if let Some(s) = q.get("root") {
+        if !valid_id(s) {
+            return Err((
+                "bad-filter",
+                format!("root must look like d-<n>, got {s:?}"),
+            ));
+        }
+        f.root = Some(s.clone());
+    }
+    if let Some(s) = q.get("kind") {
+        for tok in s.split(',').map(str::trim) {
+            match ACT_KINDS.iter().find(|(w, _)| *w == tok) {
+                Some((_, k)) => f.kinds.push(*k),
+                None => return Err(("bad-filter", format!("unknown kind {tok:?}"))),
+            }
+        }
+    }
+    if let Some(s) = q.get("limit") {
+        match s.parse::<usize>() {
+            Ok(n) if n >= 1 => f.limit = n.min(LIST_MAX),
+            _ => return Err(("bad-filter", "limit must be a positive integer".into())),
+        }
+    }
+    if let Some(s) = q.get("cursor") {
+        match s.parse::<u64>() {
+            Ok(n) => f.cursor = Some(n),
+            Err(_) => return Err(("bad-filter", "cursor must be a seq number".into())),
+        }
+    }
+    Ok(f)
+}
+
+fn state_matches(state: &str, wanted: &[String]) -> bool {
+    wanted.is_empty()
+        || wanted.iter().any(|w| {
+            if w == "refused" {
+                state.starts_with("refused:")
+            } else {
+                state == w
+            }
+        })
+}
+
+/// Build one page of the list. PURE over `rows`.
+pub fn build_list(rows: &[Row], f: &Filters, loopback: bool) -> ListWire {
+    let ix = Index::new(rows);
+    let mut acts: Vec<&Row> = rows.iter().filter(|r| is_act(r.kind)).collect();
+    acts.sort_by_key(|r| std::cmp::Reverse(r.seq));
+    let mut items = Vec::new();
+    let mut more = false;
+    for r in acts {
+        if f.cursor.is_some_and(|c| r.seq >= c) {
+            continue;
+        }
+        if !f.kinds.is_empty() && !f.kinds.contains(&r.kind) {
+            continue;
+        }
+        if let Some(root) = &f.root {
+            if &ix.root_of(r) != root {
+                continue;
+            }
+        }
+        if let Some(sid) = &f.session {
+            if !ix.session_matches(r, sid) {
+                continue;
+            }
+        }
+        if !f.states.is_empty() && !state_matches(&ix.state_of(r).0, &f.states) {
+            continue;
+        }
+        if items.len() == f.limit {
+            more = true;
+            break;
+        }
+        items.push(act_wire(&ix, r, loopback));
+    }
+    let next_cursor = if more {
+        items.last().map(|i| i.act.seq)
+    } else {
+        None
+    };
+    ListWire { items, next_cursor }
+}
+
+/// Build the show response for `id`, or `None` for an unknown id or a row
+/// that is not an act.
+pub fn build_show(rows: &[Row], id: &str, loopback: bool) -> Option<ShowWire> {
+    let ix = Index::new(rows);
+    let r = *ix.by_id.get(id)?;
+    if !is_act(r.kind) {
+        return None;
+    }
+    let mut wire = act_wire(&ix, r, loopback);
+    let thread: Vec<ThreadRowWire> = ix
+        .acting
+        .get(id)
+        .map(|v| v.iter().map(|t| thread_wire(t, loopback)).collect())
+        .unwrap_or_default();
+    let children: Vec<ChildWire> = ix
+        .children
+        .get(id)
+        .map(|v| {
+            v.iter()
+                .map(|c| {
+                    let w = act_wire(&ix, c, loopback);
+                    ChildWire {
+                        id: w.act.id.clone(),
+                        kind: w.act.kind,
+                        state: w.act.state.clone(),
+                        text: w.text,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut text = std::mem::take(&mut wire.text);
+    for t in &thread {
+        text.push_str(&format!("\n  {}", t.text));
+    }
+    for c in &children {
+        text.push_str(&format!("\n  child {}", c.text));
+    }
+    Some(ShowWire {
+        act: wire.act,
+        children,
+        thread,
+        text,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+async fn read_rows(state: &Arc<KbHandles>) -> Result<Vec<Row>, Response<Body>> {
+    let st = state.clone();
+    let res =
+        tokio::task::spawn_blocking(move || st.dispatch_ledger().and_then(|l| l.read_rows())).await;
+    match res {
+        Ok(Ok(rows)) => Ok(rows),
+        Ok(Err(e)) => Err(problem(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dispatch-read-failed",
+            e.to_string(),
+        )),
+        Err(e) => Err(problem(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dispatch-read-failed",
+            e.to_string(),
+        )),
+    }
+}
+
+fn loopback_of(state: &KbHandles, peer: SocketAddr, headers: &HeaderMap) -> bool {
+    is_loopback_origin(
+        Some(peer.ip()),
+        headers,
+        &state.origin.trusted_proxies.load(),
+    )
+}
+
+/// `GET /api/dispatch` — acts, newest first, paginated and filtered.
+pub async fn list(
+    State(state): State<Arc<KbHandles>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response<Body> {
+    if !state.config.read().await.dispatch.enabled() {
+        return disabled_404();
+    }
+    let filters = match parse_filters(&q) {
+        Ok(f) => f,
+        Err((code, detail)) => return problem(StatusCode::BAD_REQUEST, code, detail),
+    };
+    let loopback = loopback_of(&state, peer, &headers);
+    let rows = match read_rows(&state).await {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let page = tokio::task::spawn_blocking(move || build_list(&rows, &filters, loopback))
+        .await
+        .unwrap_or(ListWire {
+            items: Vec::new(),
+            next_cursor: None,
+        });
+    no_store_json(page)
+}
+
+/// `GET /api/dispatch/{id}` — one act, its derived state, children and thread.
+pub async fn show(
+    State(state): State<Arc<KbHandles>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response<Body> {
+    if !state.config.read().await.dispatch.enabled() {
+        return disabled_404();
+    }
+    let unknown = || {
+        problem(
+            StatusCode::NOT_FOUND,
+            "dispatch-unknown",
+            format!("no dispatch act {id:?}"),
+        )
+    };
+    if !valid_id(&id) {
+        return unknown();
+    }
+    let loopback = loopback_of(&state, peer, &headers);
+    let rows = match read_rows(&state).await {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let want = id.clone();
+    match tokio::task::spawn_blocking(move || build_show(&rows, &want, loopback))
+        .await
+        .ok()
+        .flatten()
+    {
+        Some(w) => no_store_json(w),
+        None => unknown(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The `dispatch.updated` event payload
+// ---------------------------------------------------------------------------
+
+/// The payload of `dispatch.updated`: ids and the derived state of the
+/// affected act ONLY. Never a body, args, question or reason text (#24: the
+/// event says "something changed, re-read"; the text rides the routes above,
+/// behind their gate).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UpdatedPayload {
+    pub seq: u64,
+    pub id: String,
+    pub kind: Kind,
+    /// The act this row acts on (approve, deny, stop, outcome).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
+    /// The thread root of the affected act.
+    pub root: String,
+    /// Derived state of the affected act: the `of` target when there is one,
+    /// else the row itself.
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_session: Option<String>,
+}
+
+/// Build the payload for the row just appended. `rows` is the ledger
+/// INCLUDING `row`.
+pub fn updated_payload(row: &Row, rows: &[Row]) -> UpdatedPayload {
+    let ix = Index::new(rows);
+    let affected: &Row = row
+        .of
+        .as_deref()
+        .and_then(|of| ix.by_id.get(of).copied())
+        .unwrap_or(row);
+    let state = ix.state_of(affected).0;
+    UpdatedPayload {
+        seq: row.seq,
+        id: row.id.clone(),
+        kind: row.kind,
+        of: row.of.clone(),
+        root: ix.root_of(affected),
+        state,
+        from_session: (row.from.kind == FromKind::Session && !row.from.id.is_empty())
+            .then(|| row.from.id.clone()),
+        to_session: affected
+            .to
+            .as_ref()
+            .and_then(|t| t.session_id.clone())
+            .or_else(|| row.to.as_ref().and_then(|t| t.session_id.clone())),
+    }
+}
+
+/// Emit `dispatch.updated` for one appended row. The write path calls this
+/// exactly once per append (#24); no read route calls it.
+pub fn emit_updated(bus: &EventBus, row: &Row, rows: &[Row]) -> u64 {
+    let payload = serde_json::to_value(updated_payload(row, rows)).unwrap_or_default();
+    bus.emit("dispatch.updated", payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kb_core::dispatch::{Actor, Body as RowBody};
+
+    fn actor(kind: FromKind, id: &str, harness: &str, strength: Strength) -> Actor {
+        Actor {
+            kind,
+            id: id.into(),
+            harness: harness.into(),
+            strength,
+        }
+    }
+
+    fn row(seq: u64, kind: Kind) -> Row {
+        Row {
+            seq,
+            id: format!("d-{seq}"),
+            at: 1_000 + seq as i64,
+            kind,
+            from: actor(FromKind::Session, "s-aa11", "claude", Strength::Claimed),
+            to: Some(Target {
+                session_id: Some("s-bb22".into()),
+                term_id: None,
+                harness: "omp".into(),
+                cwd_basename: "repo".into(),
+            }),
+            parent: None,
+            depth: 0,
+            root: None,
+            body: Some(RowBody {
+                scrubbed: format!("BODYTEXT-{seq}"),
+                sha256: "0".repeat(64),
+                len: 10,
+            }),
+            answers: None,
+            rule_id: None,
+            of: None,
+            state: None,
+            reason: None,
+            consent: Consent::Free,
+        }
+    }
+
+    fn outcome(seq: u64, of: &str, state: OutcomeState) -> Row {
+        let mut r = row(seq, Kind::Outcome);
+        r.body = None;
+        r.to = None;
+        r.of = Some(of.into());
+        r.state = Some(state);
+        r.from = actor(FromKind::Operator, "operator", "", Strength::Operator);
+        r
+    }
+
+    #[test]
+    fn payload_keys_are_ids_and_state_only_and_never_body_text() {
+        let mut send = row(1, Kind::Send);
+        send.body.as_mut().unwrap().scrubbed = "PLANTED-SECRET-IN-BODY".into();
+        send.reason = Some("PLANTED-SECRET-IN-REASON".into());
+        let out = outcome(2, "d-1", OutcomeState::Delivered);
+        let rows = vec![send, out.clone()];
+        let p = updated_payload(&out, &rows);
+        let v = serde_json::to_value(&p).unwrap();
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["id", "kind", "of", "root", "seq", "state", "to_session"],
+            "an operator outcome has no from_session; the rest are fixed"
+        );
+        assert_eq!(v["state"], "delivered", "state of the AFFECTED act");
+        assert_eq!(v["of"], "d-1");
+        assert_eq!(v["to_session"], "s-bb22");
+        let s = v.to_string();
+        assert!(!s.contains("PLANTED"), "no body or reason text: {s}");
+        assert!(!s.contains("BODYTEXT"), "{s}");
+
+        // The act's own row names its sender.
+        let p = updated_payload(&rows[0], &rows);
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["from_session"], "s-aa11");
+        assert!(v.get("of").is_none());
+        assert!(!v.to_string().contains("PLANTED"));
+    }
+
+    #[test]
+    fn emit_updated_emits_one_frame_with_the_typed_payload() {
+        let bus = EventBus::new(16, 16);
+        let send = row(1, Kind::Send);
+        let rows = vec![send.clone()];
+        emit_updated(&bus, &send, &rows);
+        let frames = bus.snapshot_since(0);
+        let dispatch: Vec<_> = frames
+            .iter()
+            .filter(|e| e.type_ == "dispatch.updated")
+            .collect();
+        assert_eq!(dispatch.len(), 1, "exactly one frame per call");
+        assert_eq!(dispatch[0].payload["id"], "d-1");
+        assert_eq!(dispatch[0].payload["state"], "queued");
+    }
+
+    #[test]
+    fn text_names_actor_harness_session_target_and_state() {
+        let send = row(1, Kind::Send);
+        let rows = vec![send];
+        let list = build_list(&rows, &parse_filters(&HashMap::new()).unwrap(), true);
+        let t = &list.items[0].text;
+        for want in [
+            "d-1", "claimed", "claude", "s-aa11", "s-bb22", "omp", "(repo)", "send", "queued",
+        ] {
+            assert!(t.contains(want), "{want} missing from {t}");
+        }
+        assert!(!t.contains("verified"));
+        assert!(!t.contains("BODYTEXT"), "the line carries no body text");
+    }
+
+    #[test]
+    fn label_comes_from_stored_strength_not_kind() {
+        let mut r = row(1, Kind::Send);
+        r.from = actor(FromKind::Operator, "operator", "", Strength::Claimed);
+        let w = actor_wire(&r.from);
+        assert_eq!(w.label, "claimed");
+    }
+
+    #[test]
+    fn filters_reject_unknown_values() {
+        let q = |k: &str, v: &str| {
+            let mut m = HashMap::new();
+            m.insert(k.to_string(), v.to_string());
+            parse_filters(&m)
+        };
+        assert!(q("state", "nonsense").is_err());
+        assert!(q("state", "refused:denied,queued").is_ok());
+        assert!(q("kind", "approve").is_err(), "approve is not an act kind");
+        assert!(q("root", "x-1").is_err());
+        assert!(q("limit", "0").is_err());
+        assert!(q("cursor", "abc").is_err());
+        assert!(q("bogus", "1").is_err());
+        assert_eq!(q("limit", "9999").unwrap().limit, LIST_MAX);
+    }
+
+    #[test]
+    fn root_follows_the_parent_chain_without_a_stored_root() {
+        let a = row(1, Kind::Start);
+        let mut b = row(2, Kind::Send);
+        b.parent = Some("d-1".into());
+        let mut c = row(3, Kind::Send);
+        c.parent = Some("d-2".into());
+        let rows = vec![a, b, c];
+        let ix = Index::new(&rows);
+        assert_eq!(ix.root_of(&rows[2]), "d-1");
+        assert_eq!(ix.root_of(&rows[0]), "d-1");
+    }
+}

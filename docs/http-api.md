@@ -2954,6 +2954,20 @@ DELETE /api/slates/{slug}?purge=true        LOOPBACK-ONLY hard delete of the who
                                             # or a supersede) or null. slate.deleted {slug} on purge.
                                             # Filter server-side with `?filter=slug:<slug>` on /api/events.
 
+# dispatch — kb-dispatch/1, the READ surface (kbt2 DISP12). The ledger is
+# <state>/dispatch/ledger.jsonl (append-only, one row per act or outcome; see
+# kb_core::dispatch). Both routes ride `auth_bearer` and are an EMPTY 404
+# (like an unknown route, checked per request before the ledger is opened)
+# unless `[dispatch] enabled = true`. They write nothing and emit nothing.
+GET  /api/dispatch[?session=&state=&root=&kind=&limit=&cursor=]
+                                            acts, NEWEST first: `{items:[act…], next_cursor}`. Acts are the kinds start|send|answer|ask|stop|resume|reply|rule|policy; approve, deny and outcome rows are NOT items, they feed an act's derived `state` and its `thread`. Filters AND together and an unknown value or parameter is a 400 `bad-filter`, never ignored: `session` = a CLAIMED sender (`from.id` of a session actor) or the target `to.session_id`, plus every act whose parent chain passes through one; `state` = csv of pending-operator|queued|delivered|seen|replied|refused|refused:<reason>|expired|cancelled|ended (`refused` matches every `refused:*`); `root` = `d-<n>`; `kind` = csv of the act kinds. `limit` default 50, clamped to 200; `cursor` = a seq, exclusive; `next_cursor` is null at the end. Each item carries the stored row plus `actor {label, kind, id, harness, strength}` (`label` is `operator` or `claimed`, from the STORED strength only; there is no `verified`), `root`, derived `state`, `unconfirmed` (a `seen` resting on an unconfirmed outcome) and `text`: ONE line the daemon renders (actor label, harness, session id, target, kind, state, parent/root) that the CLI prints verbatim. Off loopback the stored free text (`body.scrubbed`, `answers.*`, reasons) is re-scrubbed with the secrets floor before it leaves; `body.len` and `sha256` stay the stored values. CLI: `kb dispatch ls`.
+GET  /api/dispatch/{id}                     one act (`d-<seq>`): the same fields plus `children` (id, kind, state, text, in seq order), `thread` (every row whose `of` is this act: approve|deny|stop|outcome, each with `at`, `actor`, `state`, `reason`) and `text` (the act line, then the thread and children). 404 `dispatch-unknown` for an absent id, a malformed id or a row that is not an act. CLI: `kb dispatch show|wait`.
+                                            # SSE: dispatch.updated {seq, id, kind, of?, root, state, from_session?, to_session?}
+                                            # is emitted by the WRITE path ONCE PER APPEND, never per read (#24).
+                                            # ids and the derived state of the affected act ONLY: never body,
+                                            # args, question or reason text. Filter server-side with
+                                            # `?filter=session:<sid>` (matches from_session or to_session).
+
 # v0.2 — comments + graph
 GET  /api/kb/{kb}/review/{id}[?visibility=public|all]
                                             kb-comments/1 JSON + ETag (read).

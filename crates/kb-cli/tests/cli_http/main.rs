@@ -12,6 +12,7 @@ mod changes;
 mod comments;
 mod desk;
 mod diff_between_epoch;
+mod dispatch;
 mod download;
 mod events;
 mod exclude;
