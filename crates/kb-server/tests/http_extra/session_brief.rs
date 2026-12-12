@@ -1150,13 +1150,13 @@ async fn transcript_and_stored_kinds_cannot_inject_lines() {
         let art = format!("art-{sid}");
         let mut db = open_db(&paths);
         db.sessions_upsert(&r).unwrap();
-        let mut c = commit_row(&art, sid, 1, sha, "fix parser clock");
+        let c = commit_row(&art, sid, 1, sha, "fix parser clock");
         assert!(
             ["commit", "push", "tag"].contains(&ckind),
             "kind is a CHECK-constrained enum"
         );
         db.session_commits_replace(&art, &[c]).unwrap();
-        let mut d = decision_row(&art, sid, 1, "Which db?", "sqlite");
+        let d = decision_row(&art, sid, 1, "Which db?", "sqlite");
         assert!(["question", "plan"].contains(&dkind));
         db.session_decisions_replace(&art, &[d]).unwrap();
     };
