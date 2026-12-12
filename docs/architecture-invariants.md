@@ -1792,7 +1792,7 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   for a loopback-only gate to protect; a tokenless non-loopback request gets
   the ordinary 401.
 - **`session.state` fires ONLY on a CHANGE of the derived view `(state,
-  blocked)`, per invariant #24.** `routes::sessions::beat` builds the frame
+  blocked)` or of the pending request's fingerprint (GLANCE1), per invariant #24.** `routes::sessions::beat` builds the frame
   with `session_state_payload`, which compares `RecordOutcome::previous_state`
   and `previous_blocked` (what `derive_state` and the row would have reported
   immediately before this beat, against the SAME `now_unix`) to the
@@ -1809,7 +1809,7 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   (`block_effect`). Registered in `routes/schema.rs`'s `V0_0_1_TYPES` +
   `per_type` (`SESSION_STATE_KEYS`, tied to the builder by a test); payload
   is `{session_id, harness, state, holder, project, since_unix, blocked,
-  blocked_tool?}` — `blocked_tool` is a validated tool-name token, and the
+  blocked_tool?, request_kind?}` — `blocked_tool` is a validated tool-name token, and the
   payload is deliberately NOT `title`/`last_line`/`detail_reason` (free text
   leaks in only through the request/response bodies above, never the SSE
   broadcast).
@@ -1886,7 +1886,7 @@ chips) and an explicit label, never a write target, resume token, send gate,
 needs-you banner or notification, so the hint stays derived and unverified end to
 end. (7) `GET /api/terms` carries `max_terms` and `live_count`, derived per
 request from the runner's list by the one function the launch cap uses; nothing
-is persisted. (8) *CONVVIEW 2026-12:* the terminal's scroll-back Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere; the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD.
+is persisted. (8) *CONVVIEW 2026-12:* the terminal's scroll-back Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere; the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD. (9) *GLANCE1 2026-12:* a `blocked` beat may carry `detail.request` (`{kind: permission|question|plan, tool?, summary? <=120, question? <=240, options? <=4 x <=80}`) and any beat a top-level `first_prompt` (<=70, once); a `status` beat may carry a validated top-level `title` (the harness's native session name). Every string is flattened to one line, capped by chars and secrets-scrubbed at intake (the whole unit is dropped when a high-precision token pattern survives the scrub, never a partial), then re-validated and re-scrubbed by the non-loopback scrub floor. They are memory-only fields on the registry row (never persisted): a request is stored by a blocked beat, kept by a later blocked beat that carries none (so a generic Notification beat never erases it), carried by `tool` beats, and cleared by the unblock, `end` or any other event; `first_prompt` is first-non-empty-wins and cleared by `end`; the native title survives later beats that omit it. They are surfaced and never scored: `derive_state` and every ranking module are blind to them (a source-scan test over the ranking modules pins it). `session.state` fires on a changed request fingerprint (kind, tool, summary, question, options hashed in the registry; the hash never leaves it) and carries only the closed `request_kind` word, so no request text ever rides SSE; `live-status` carries `request`, `name` and `name_source`. `name` comes from ONE daemon ladder, native beat title, then the kb title, then the first prompt (beat hint, else the capture's), then `<project> · <first 8 chars of id>`, labelled `native|derived|fallback` (`operator` is reserved and never produced); the CLI renders the daemon's field and re-derives nothing. The beat route has no `deny_unknown_fields` on the body or on `detail`, so an older daemon ignores all of these fields and answers 200.
 
 *TAILCORE amendment (2026-12-11, operator ruling): the terminal tier's tail is the
 one sanctioned sibling of the loopback-only live lane.* `/presence` and

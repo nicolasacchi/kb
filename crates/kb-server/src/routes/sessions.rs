@@ -30,8 +30,8 @@ use kb_core::sessions::resume_command;
 // beat route/registry never re-derive state logic).
 use kb_core::sessions::live::{
     background_visible, derive_state, is_tool_label, tool_evidence_visible, tool_label,
-    BackgroundCounts, Holder, LivePolicy, LiveState, LiveStatusInfo, StateSource,
-    BACKGROUND_COUNT_MAX,
+    BackgroundCounts, BlockedRequest, Holder, LivePolicy, LiveState, LiveStatusInfo, NameSource,
+    StateSource, BACKGROUND_COUNT_MAX,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -556,6 +556,61 @@ pub(crate) fn display_name_of(
             let short: String = session_id.chars().take(8).collect();
             format!("session {short}")
         })
+}
+
+/// GLANCE1 — the ONE live-row name ladder, best rung first, always ending in
+/// the fallback: native beat title (`native`) > kb title, then first prompt
+/// (`derived`) > `<project> · <first 8 chars of id>` (`fallback`; the id alone
+/// when the project is unknown). Every text rung goes through the 70-char
+/// single-line scrub; a rung that is empty or carries a surviving token
+/// pattern is skipped. `operator` is reserved and never produced. The CLI and
+/// SPA render the winner; nothing re-derives it.
+pub(crate) fn live_name_rungs(
+    native: Option<&str>,
+    kb_title: Option<&str>,
+    first_prompt: Option<&str>,
+    project: Option<&str>,
+    session_id: &str,
+) -> Vec<(NameSource, String)> {
+    use kb_core::sessions::live::{scrub_line_opt, LIVE_NAME_MAX_CHARS};
+    let mut out: Vec<(NameSource, String)> = Vec::new();
+    if let Some(n) = native.and_then(|t| scrub_line_opt(t, LIVE_NAME_MAX_CHARS)) {
+        out.push((NameSource::Native, n));
+    }
+    for raw in [kb_title, first_prompt].into_iter().flatten() {
+        if let Some(n) = scrub_line_opt(raw, LIVE_NAME_MAX_CHARS) {
+            out.push((NameSource::Derived, n));
+        }
+    }
+    out.push((NameSource::Fallback, fallback_name(project, session_id)));
+    out
+}
+
+/// GLANCE1 — a Tier-0 (capture) row's ladder: it has no native title, so its
+/// own kb title, then its first user prompt (both `derived`), else the fallback.
+fn tier0_name_rungs(
+    kb_title: Option<&str>,
+    first_user_prompt: Option<&str>,
+    project: Option<&str>,
+    session_id: &str,
+) -> Vec<(NameSource, String)> {
+    live_name_rungs(None, kb_title, first_user_prompt, project, session_id)
+}
+
+/// GLANCE1 — the ladder's last rung.
+fn fallback_name(project: Option<&str>, session_id: &str) -> String {
+    let short: String = session_id.chars().take(8).collect();
+    match project.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => {
+            let p = kb_core::sessions::live::scrub_line_opt(p, 40).unwrap_or_default();
+            if p.is_empty() {
+                short
+            } else {
+                format!("{p} · {short}")
+            }
+        }
+        None => short,
+    }
 }
 
 impl SessionOut {
@@ -8785,6 +8840,12 @@ pub struct BeatBody {
     /// [`LiveStatusInfo::from_wire`], never a 400.
     #[serde(default)]
     pub status: Option<serde_json::Value>,
+    /// GLANCE1 — a one-line hint of the operator's first prompt (<= 70 chars),
+    /// sent once on the first `prompt` beat. Memory-only; scrubbed at intake
+    /// by [`sanitize_first_prompt`] and used only as a name-ladder rung. On a
+    /// `status` beat `title` carries the harness's native session name.
+    #[serde(default)]
+    pub first_prompt: Option<String>,
 }
 
 /// The `200` body of a `status` beat.
@@ -8843,6 +8904,11 @@ pub struct BeatDetail {
     /// reason to 400 the beat.
     #[serde(default)]
     pub background: Option<serde_json::Value>,
+    /// GLANCE1 — the pending request of a `blocked` beat. A `Value` for the
+    /// same reason `background` is: a malformed shape is dropped by
+    /// [`sanitize_request`], never a reason to 400 the beat.
+    #[serde(default)]
+    pub request: Option<serde_json::Value>,
 }
 
 /// Longest path/root/project string a beat may carry (bytes).
@@ -8982,6 +9048,26 @@ fn sanitize_background(event: &str, detail: Option<&BeatDetail>) -> Option<Backg
         .and_then(BackgroundCounts::from_wire)
 }
 
+/// GLANCE1 — the pending request a beat may carry: `blocked` only, parsed by
+/// the ONE [`BlockedRequest::from_wire`] (strict shape, scrubbed, dropped
+/// whole when a token pattern survives). Anything malformed is a silent drop;
+/// the beat is always accepted.
+fn sanitize_request(event: &str, detail: Option<&BeatDetail>) -> Option<BlockedRequest> {
+    if event != "blocked" {
+        return None;
+    }
+    detail?.request.as_ref().and_then(BlockedRequest::from_wire)
+}
+
+/// GLANCE1 — a beat's `first_prompt` / a status beat's native `title`:
+/// single line, at most [`kb_core::sessions::live::LIVE_NAME_MAX_CHARS`]
+/// chars, secrets-scrubbed, dropped whole when a token pattern survives.
+fn sanitize_first_prompt(raw: Option<&str>) -> Option<String> {
+    raw.and_then(|s| {
+        kb_core::sessions::live::scrub_line_opt(s, kb_core::sessions::live::LIVE_NAME_MAX_CHARS)
+    })
+}
+
 /// OL IDEA4 — what a beat does to the row's remembered last-started tool.
 /// `start|prompt|turn_end|end` clear it (a turn boundary); a `tool` beat
 /// with `detail.phase == "start"` starts it, the name reduced through
@@ -9026,9 +9112,7 @@ pub(crate) fn block_effect(event: &str) -> crate::live_registry::BlockEffect {
 /// A tool name safe to broadcast and render: 1..=128 chars of
 /// `[A-Za-z0-9_.:-]`.
 fn valid_tool_name(t: &str) -> bool {
-    (1..=128).contains(&t.len())
-        && t.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
+    kb_core::sessions::live::is_beat_tool_name(t)
 }
 
 /// The `(detail_reason, blocked_tool)` a beat stores: on a `blocked` event
@@ -9055,14 +9139,22 @@ fn blocked_detail(event: &str, detail: Option<&BeatDetail>) -> (Option<String>, 
 }
 
 /// The `session.state` SSE payload for one beat, or `None` when the derived
-/// view `(state, blocked)` did not change. Never carries free text
+/// view `(state, blocked)` AND the pending request's fingerprint did not
+/// change (a changed request on an already-blocked row fires too, carrying
+/// only the `request_kind` enum). Never carries free text
 /// (`detail_reason`, `title`, `last_line`, `cwd`); `blocked_tool` is a
 /// validated token and appears only on a blocked row.
 pub(crate) fn session_state_payload(
     outcome: &crate::live_registry::RecordOutcome,
 ) -> Option<serde_json::Value> {
+    let request_fp = outcome
+        .row
+        .request
+        .as_ref()
+        .map(BlockedRequest::fingerprint);
     if (outcome.previous_state, outcome.previous_blocked)
         == (Some(outcome.state), Some(outcome.row.blocked))
+        && outcome.previous_request_fp == request_fp
     {
         return None;
     }
@@ -9078,6 +9170,11 @@ pub(crate) fn session_state_payload(
     if outcome.row.blocked {
         if let Some(t) = &outcome.row.blocked_tool {
             v["blocked_tool"] = serde_json::Value::String(t.clone());
+        }
+        // GLANCE1 — the closed enum word only; the request text never rides
+        // SSE (a subscriber that wants it reads `live-status`).
+        if let Some(r) = &outcome.row.request {
+            v["request_kind"] = serde_json::Value::String(r.kind.as_str().to_string());
         }
     }
     Some(v)
@@ -9266,14 +9363,20 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     };
 
     if is_status {
-        let (applied, changed) = match body.status.as_ref().and_then(LiveStatusInfo::from_wire) {
-            Some(info) => {
-                let o = state
-                    .live_registry
-                    .record_status(&body.session_id, &body.harness, info);
-                (o.applied, o.changed)
-            }
-            None => (false, false),
+        // GLANCE1 — a status beat may also carry the harness's native session
+        // name as its top-level `title` (the statusLine `session_name`).
+        let info = body.status.as_ref().and_then(LiveStatusInfo::from_wire);
+        let native_title = sanitize_first_prompt(body.title.as_deref());
+        let (applied, changed) = if info.is_none() && native_title.is_none() {
+            (false, false)
+        } else {
+            let o = state.live_registry.record_status_with_title(
+                &body.session_id,
+                &body.harness,
+                info,
+                native_title,
+            );
+            (o.applied, o.changed)
         };
         if changed {
             if let Ok(payload) = serde_json::to_value(SessionStatusPayload {
@@ -9307,6 +9410,11 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     let effect = block_effect(&body.event);
     let tool_update = tool_update_for(&body.event, body.detail.as_ref(), at_unix, now_unix);
     let background = sanitize_background(&body.event, body.detail.as_ref());
+    let request = sanitize_request(&body.event, body.detail.as_ref());
+    let first_prompt = sanitize_first_prompt(body.first_prompt.as_deref());
+    // The row's title is the same native-name hint as a status beat's: one
+    // line, capped, scrubbed, dropped whole on a surviving token.
+    let native_beat_title = sanitize_first_prompt(body.title.as_deref());
     let terminal_enabled = state.config.read().await.terminal.enabled();
     // A non-string `term` claim (a `Value`) extracts to `None` here, so it
     // is dropped like any other unverified claim — never a 400.
@@ -9338,7 +9446,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         pid: body.pid,
         cwd: body.cwd,
         model: body.model,
-        title: body.title,
+        title: native_beat_title,
         last_line,
         blocked,
         detail_reason,
@@ -9352,6 +9460,8 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         term,
         term_bound_unix: None,
         status: None,
+        request,
+        first_prompt,
     };
 
     let outcome =
@@ -9470,6 +9580,29 @@ pub struct LiveStatusRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub status: Option<LiveStatusInfo>,
+    /// GLANCE1: the pending request of a blocked hook row (kind, tool, one-line
+    /// summary, question, up to four options). Memory-only, display only,
+    /// scrubbed at intake and re-scrubbed off loopback. Blocked hook rows only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub request: Option<BlockedRequest>,
+    /// GLANCE1: the row's one display name from the daemon's ladder (native
+    /// beat title, then kb title, then first prompt, then `<project> · <id8>`).
+    /// Always present from the daemon; optional in the type so older fixtures
+    /// compile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub name: Option<String>,
+    /// GLANCE1: which rung produced `name`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub name_source: Option<NameSource>,
+    /// GLANCE1: the ladder's remaining candidates, best first, ending in the
+    /// fallback. Not serialised: it exists so the non-loopback scrub can fall
+    /// to the next rung when a name fails its re-scrub.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts-export", ts(skip))]
+    pub name_rungs: Vec<(NameSource, String)>,
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -9632,7 +9765,106 @@ fn redact_for_non_loopback(row: &mut LiveStatusRow) {
     }
     // STATREG — re-run the status validators; an emptied status is dropped.
     row.status = row.status.take().and_then(|s| s.sanitized());
+    // GLANCE1 — the pending request is re-validated, re-capped and RE-SCRUBBED
+    // (every string); a surviving token pattern drops the whole request.
+    row.request = row.request.take().and_then(|r| r.sanitized());
+    // GLANCE1 — the raw `title` rides the same floor as `name`: a hook row's
+    // native title is re-scrubbed and dropped whole when a token survives.
+    if row.source == StateSource::Hook {
+        row.title = row.title.take().and_then(|t| {
+            kb_core::sessions::live::scrub_line_opt(
+                &t,
+                kb_core::sessions::live::LIVE_NAME_MAX_CHARS,
+            )
+        });
+    }
+    // GLANCE1 — the name falls to the next ladder rung when its re-scrub
+    // finds a token; the fallback rung always survives.
+    let candidates = if row.name_rungs.is_empty() {
+        match (row.name.take(), row.name_source) {
+            (Some(n), src) => vec![(src.unwrap_or(NameSource::Derived), n)],
+            (None, _) => Vec::new(),
+        }
+    } else {
+        std::mem::take(&mut row.name_rungs)
+    };
+    row.name_rungs = Vec::new();
+    if row.name.is_some() || !candidates.is_empty() || row.name_source.is_some() {
+        let picked = candidates.into_iter().find_map(|(src, n)| {
+            kb_core::sessions::live::scrub_line_opt(
+                &n,
+                kb_core::sessions::live::LIVE_NAME_MAX_CHARS,
+            )
+            .map(|n| (src, n))
+        });
+        let (src, n) = picked.unwrap_or_else(|| {
+            (
+                NameSource::Fallback,
+                fallback_name(row.project.as_deref(), &row.session_id),
+            )
+        });
+        row.name = Some(n);
+        row.name_source = Some(src);
+    }
 }
+/// One `sessions_get_many` hit reduced to the name-ladder inputs:
+/// `(session_id, kb title, first user prompt)`.
+type NameLookup = (String, Option<String>, Option<String>);
+
+/// GLANCE1 — fold the per-kb lookups (submission order) into one map. Merged
+/// PER FIELD: the first kb with a title supplies it and the first kb with a
+/// first prompt supplies that, so a kb that knows the session but has neither
+/// never hides a usable rung held by a later kb.
+fn merge_name_lookups(
+    per_kb: Vec<Vec<NameLookup>>,
+) -> HashMap<String, (Option<String>, Option<String>)> {
+    let mut known: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    for (sid, title, prompt) in per_kb.into_iter().flatten() {
+        let e = known.entry(sid).or_insert((None, None));
+        if e.0.is_none() {
+            e.0 = title;
+        }
+        if e.1.is_none() {
+            e.1 = prompt;
+        }
+    }
+    known
+}
+
+/// GLANCE1 — pure half of the hook-row name pass: native title (the row's
+/// carried beat title), then the kb title, then the beat `first_prompt` (else
+/// the capture's first user prompt), then the fallback. Sets `name`,
+/// `name_source` and the retained `name_rungs` on every hook row.
+fn apply_hook_names(
+    rows: &mut [LiveStatusRow],
+    known: &HashMap<String, (Option<String>, Option<String>)>,
+    beat_first: &HashMap<String, String>,
+) {
+    for r in rows.iter_mut() {
+        if r.source != StateSource::Hook {
+            continue;
+        }
+        let (kb_title, kb_prompt) = match known.get(&r.session_id) {
+            Some((t, p)) => (t.as_deref(), p.as_deref()),
+            None => (None, None),
+        };
+        let first = beat_first
+            .get(&r.session_id)
+            .map(String::as_str)
+            .or(kb_prompt);
+        let rungs = live_name_rungs(
+            r.title.as_deref(),
+            kb_title,
+            first,
+            r.project.as_deref(),
+            &r.session_id,
+        );
+        r.name = rungs.first().map(|(_, n)| n.clone());
+        r.name_source = rungs.first().map(|(s, _)| *s);
+        r.name_rungs = rungs;
+    }
+}
+
 /// A3 — point every registry (hook) row at its `sessions_root_of` target
 /// (its tree root, its segment head, else itself). A row with no lookup
 /// result keeps the resume it was built with (drop-on-error). Pure half
@@ -9774,6 +10006,12 @@ pub async fn live_status(
     };
     // Tier 1: every registry row, fresh-derived against now_unix.
     let known_ids = state.live_registry.known_session_ids();
+    // GLANCE1 — the beat `first_prompt` hints, by session id (a name-ladder
+    // rung; read nowhere else).
+    let beat_first_prompts: HashMap<String, String> = snap
+        .iter()
+        .filter_map(|(r, _, _)| r.first_prompt.clone().map(|p| (r.session_id.clone(), p)))
+        .collect();
     let mut rows: Vec<LiveStatusRow> = snap
         .into_iter()
         .map(|(mut r, live_state, confidence)| {
@@ -9820,6 +10058,12 @@ pub async fn live_status(
                 background: r.background.filter(|_| background_visible(live_state)),
                 term,
                 status: r.status,
+                request: r.request.filter(|_| r.blocked),
+                // GLANCE1 — filled by the name pass below, once the kb-title
+                // lookup has run (one batched call for every hook row).
+                name: None,
+                name_source: None,
+                name_rungs: Vec::new(),
             }
         })
         .collect();
@@ -9893,6 +10137,19 @@ pub async fn live_status(
                         resume_id.as_deref().unwrap_or(&row.session_id),
                         row.cwd.as_deref(),
                     );
+                    let capture_project = row
+                        .project_key
+                        .clone()
+                        .or_else(|| derive_project(row.cwd.as_deref()));
+                    // GLANCE1 — a capture row names itself from its own kb
+                    // title and first prompt (both `derived`), else the
+                    // fallback; it has no native title.
+                    let name_rungs = tier0_name_rungs(
+                        row.title.as_deref(),
+                        row.first_user_prompt.as_deref(),
+                        capture_project.as_deref(),
+                        &row.session_id,
+                    );
                     LiveStatusRow {
                         resume,
                         resume_id,
@@ -9924,6 +10181,10 @@ pub async fn live_status(
                         background: None,
                         term: None,
                         status: None,
+                        request: None,
+                        name: name_rungs.first().map(|(_, n)| n.clone()),
+                        name_source: name_rungs.first().map(|(s, _)| *s),
+                        name_rungs,
                     }
                 })
                 .collect()
@@ -9971,6 +10232,40 @@ pub async fn live_status(
                 }
             }
             apply_registry_roots(&mut rows, &roots);
+        }
+    }
+    // GLANCE1 — the name ladder for hook rows: ONE batched `sessions_get_many`
+    // across all kbs (drop-on-error), then the one ladder. The first kb that
+    // knows a session wins, as for the root lookup above.
+    {
+        let hook_ids: Vec<String> = rows
+            .iter()
+            .filter(|r| r.source == StateSource::Hook)
+            .map(|r| r.session_id.clone())
+            .collect();
+        if !hook_ids.is_empty() {
+            let hook_ids_ref = &hook_ids;
+            let mut futs: Vec<super::CorpusFut<'_, Vec<NameLookup>>> = Vec::new();
+            for (kb_name, ctx) in state.kbs.iter() {
+                futs.push(Box::pin(async move {
+                    match ctx.storage.sessions_get_many(hook_ids_ref.clone()).await {
+                        Ok(found) => found
+                            .into_iter()
+                            .map(|r| (r.session_id, r.title, r.first_user_prompt))
+                            .collect::<Vec<NameLookup>>(),
+                        Err(e) => {
+                            tracing::warn!(
+                                kb = %kb_name,
+                                error = %e,
+                                "sessions_get_many failed in live_status name pass"
+                            );
+                            Vec::new()
+                        }
+                    }
+                }));
+            }
+            let known = merge_name_lookups(super::buffered_join(futs, state.fanout_cap).await);
+            apply_hook_names(&mut rows, &known, &beat_first_prompts);
         }
     }
 
@@ -10211,6 +10506,10 @@ mod lsc2_tests {
             background: None,
             term: None,
             status: None,
+            request: None,
+            name: None,
+            name_source: None,
+            name_rungs: Vec::new(),
         }
     }
 
@@ -10598,12 +10897,25 @@ mod lsc2_tests {
         tool: Option<&str>,
         at: i64,
     ) -> Option<serde_json::Value> {
+        drive_with(reg, event, tool, at, None)
+    }
+
+    /// [`drive`] with a wire `detail.request` (parsed exactly like the route).
+    fn drive_with(
+        reg: &crate::live_registry::LiveRegistry,
+        event: &str,
+        tool: Option<&str>,
+        at: i64,
+        request: Option<serde_json::Value>,
+    ) -> Option<serde_json::Value> {
         let (holder, blocked) = map_event(event).unwrap();
         let d = BeatDetail {
             reason: blocked.then(|| "Claude needs your permission to use Bash".to_string()),
             tool: tool.map(str::to_string),
+            request,
             ..Default::default()
         };
+        let request = sanitize_request(event, Some(&d));
         let (detail_reason, blocked_tool) = blocked_detail(event, Some(&d));
         let row = crate::live_registry::LiveRow {
             session_id: "s".to_string(),
@@ -10629,6 +10941,8 @@ mod lsc2_tests {
             term: None,
             term_bound_unix: None,
             status: None,
+            request,
+            first_prompt: None,
         };
         let out = reg.record_beat_effect(row, at, block_effect(event));
         session_state_payload(&out)
@@ -10668,8 +10982,27 @@ mod lsc2_tests {
         let reg = crate::live_registry::LiveRegistry::new();
         drive(&reg, "start", None, 1_000);
         let b = drive(&reg, "blocked", Some("Bash"), 1_001).unwrap();
-        let text = b.to_string();
+        let rq = drive_with(
+            &reg,
+            "blocked",
+            Some("AskUserQuestion"),
+            1_002,
+            Some(serde_json::json!({
+                "kind": "question", "tool": "AskUserQuestion",
+                "summary": "request-summary-marker",
+                "question": "request-question-marker?",
+                "options": ["request-option-marker"],
+            })),
+        )
+        .unwrap();
+        assert_eq!(rq["request_kind"], serde_json::json!("question"));
+        let text = format!("{b}{rq}");
         for banned in [
+            "request-summary-marker",
+            "request-question-marker",
+            "request-option-marker",
+            "\"options\"",
+            "\"question\":",
             "detail_reason",
             "title",
             "last_line",
@@ -10687,6 +11020,14 @@ mod lsc2_tests {
         drive(&reg, "start", None, 1_000);
         let blocked = drive(&reg, "blocked", Some("Bash"), 1_001).unwrap();
         let plain = drive(&reg, "unblocked", None, 1_002).unwrap();
+        let with_request = drive_with(
+            &reg,
+            "blocked",
+            Some("AskUserQuestion"),
+            1_003,
+            Some(serde_json::json!({"kind": "question", "question": "Which db?"})),
+        )
+        .unwrap();
         let mut declared_all: Vec<String> = super::super::schema::SESSION_STATE_KEYS
             .iter()
             .map(|k| k.trim_end_matches('?').to_string())
@@ -10703,7 +11044,10 @@ mod lsc2_tests {
         };
         declared_all.sort();
         declared_required.sort();
-        assert_eq!(keys(&blocked), declared_all);
+        assert_eq!(keys(&with_request), declared_all);
+        let mut without_request = declared_all.clone();
+        without_request.retain(|k| k != "request_kind");
+        assert_eq!(keys(&blocked), without_request);
         assert_eq!(keys(&plain), declared_required);
     }
 
@@ -10757,6 +11101,377 @@ mod lsc2_tests {
         assert_eq!(parsed.event, "prompt");
     }
 
+    /// A synthetic classic-PAT-shaped token that survives the transcript
+    /// scrub (shorter than its floor) but trips the intake lint.
+    fn glance_token() -> String {
+        format!("ghp_{}", "A1b2".repeat(6))
+    }
+
+    #[test]
+    fn beat_detail_ignores_unknown_fields() {
+        // An older daemon (or this one, facing a newer hook) must accept a
+        // `detail` with keys it does not know: no `deny_unknown_fields`.
+        let json = serde_json::json!({
+            "v": 1, "session_id": "s1", "harness": "claude", "event": "blocked",
+            "at": "2026-08-21T20:41:02Z",
+            "detail": {"tool": "Bash", "future_detail_key": {"nested": [1, 2]}},
+            "first_prompt": "hello",
+        });
+        let parsed: BeatBody = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.detail.unwrap().tool.as_deref(), Some("Bash"));
+        assert_eq!(parsed.first_prompt.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn blocked_request_is_accepted_on_blocked_beats_only_and_drops_malformed() {
+        let d = BeatDetail {
+            request: Some(serde_json::json!({"kind": "question", "question": "Which?"})),
+            ..Default::default()
+        };
+        assert!(sanitize_request("blocked", Some(&d)).is_some());
+        for ev in ["start", "prompt", "tool", "turn_end", "unblocked", "end"] {
+            assert!(sanitize_request(ev, Some(&d)).is_none(), "{ev}");
+        }
+        assert!(sanitize_request("blocked", None).is_none());
+        for bad in [
+            serde_json::json!("question"),
+            serde_json::json!({"kind": "weird"}),
+            serde_json::json!({"kind": "question", "options": 4}),
+        ] {
+            let d = BeatDetail {
+                request: Some(bad.clone()),
+                ..Default::default()
+            };
+            assert!(sanitize_request("blocked", Some(&d)).is_none(), "{bad}");
+        }
+        let tok = glance_token();
+        let d = BeatDetail {
+            request: Some(
+                serde_json::json!({"kind": "permission", "summary": format!("run {tok}")}),
+            ),
+            ..Default::default()
+        };
+        assert!(sanitize_request("blocked", Some(&d)).is_none());
+    }
+
+    #[test]
+    fn first_prompt_and_status_title_are_single_line_capped_and_dropped_on_a_token() {
+        assert_eq!(
+            sanitize_first_prompt(Some("  fix\nthe\tlogin  ")).as_deref(),
+            Some("fix the login")
+        );
+        let long = sanitize_first_prompt(Some(&"w".repeat(300))).unwrap();
+        assert_eq!(
+            long.chars().count(),
+            kb_core::sessions::live::LIVE_NAME_MAX_CHARS
+        );
+        assert_eq!(sanitize_first_prompt(Some("   ")), None);
+        assert_eq!(sanitize_first_prompt(None), None);
+        assert_eq!(
+            sanitize_first_prompt(Some(&format!("use {}", glance_token()))),
+            None
+        );
+    }
+
+    #[test]
+    fn session_state_fires_on_a_changed_request_and_carries_only_the_kind() {
+        let reg = crate::live_registry::LiveRegistry::new();
+        let q = serde_json::json!({"kind": "question", "question": "Which database?", "options": ["pg", "sqlite"]});
+        drive(&reg, "start", None, 1_000).expect("first beat");
+        let b = drive_with(
+            &reg,
+            "blocked",
+            Some("AskUserQuestion"),
+            1_001,
+            Some(q.clone()),
+        )
+        .expect("blocked edge fires");
+        assert_eq!(b["request_kind"], serde_json::json!("question"));
+        // the generic beat that follows keeps the request: no frame
+        assert!(drive(&reg, "blocked", Some("AskUserQuestion"), 1_002).is_none());
+        // an identical request again: no frame
+        assert!(drive_with(&reg, "blocked", Some("AskUserQuestion"), 1_003, Some(q)).is_none());
+        // a request that differs only in its OPTIONS (fingerprint-only
+        // change: state and blocked are unchanged) fires, with the enum only
+        let changed = serde_json::json!({"kind": "question", "question": "Which database?", "options": ["pg", "mysql"]});
+        let c = drive_with(
+            &reg,
+            "blocked",
+            Some("AskUserQuestion"),
+            1_004,
+            Some(changed),
+        )
+        .expect("a changed request fires");
+        assert_eq!(c["request_kind"], serde_json::json!("question"));
+        assert_eq!(c["blocked"], serde_json::json!(true));
+        let text = c.to_string();
+        for banned in ["Which database", "pg", "mysql", "options", "question\":"] {
+            assert!(!text.contains(banned), "{banned} leaked into {text}");
+        }
+        // a different kind fires with the new word
+        let p = drive_with(
+            &reg,
+            "blocked",
+            Some("ExitPlanMode"),
+            1_005,
+            Some(serde_json::json!({"kind": "plan", "summary": "Proceed?"})),
+        )
+        .expect("kind change fires");
+        assert_eq!(p["request_kind"], serde_json::json!("plan"));
+        // unblocking clears it and carries no request_kind
+        let u = drive(&reg, "unblocked", None, 1_006).expect("unblock edge fires");
+        assert!(u.get("request_kind").is_none());
+    }
+
+    #[test]
+    fn request_with_secret_token_is_dropped_whole_off_loopback() {
+        let tok = glance_token();
+        let mut r = row(LiveState::Working, 10, "a");
+        r.blocked = true;
+        r.request = Some(BlockedRequest {
+            kind: kb_core::sessions::live::RequestKind::Question,
+            tool: None,
+            summary: Some(format!("curl {tok}")),
+            question: Some("Which?".to_string()),
+            options: Some(vec!["a".to_string()]),
+        });
+        redact_for_non_loopback(&mut r);
+        assert!(r.request.is_none());
+        // a clean request survives with its shape, re-capped and flattened
+        let mut ok = row(LiveState::Working, 10, "a");
+        ok.blocked = true;
+        ok.request = Some(BlockedRequest {
+            kind: kb_core::sessions::live::RequestKind::Question,
+            tool: Some("Ask".to_string()),
+            summary: None,
+            question: Some(format!("a\nb {}", "q".repeat(400))),
+            options: Some((0..9).map(|i| format!("o{i}")).collect()),
+        });
+        redact_for_non_loopback(&mut ok);
+        let req = ok.request.unwrap();
+        assert_eq!(req.question.as_deref().unwrap().chars().count(), 240);
+        assert!(req.question.as_deref().unwrap().starts_with("a b q"));
+        assert_eq!(req.options.unwrap().len(), 4);
+        // an out-of-grammar tool drops the request on the floor too
+        let mut bad = row(LiveState::Working, 10, "a");
+        bad.request = Some(BlockedRequest {
+            kind: kb_core::sessions::live::RequestKind::Permission,
+            tool: Some("bad tool".to_string()),
+            summary: None,
+            question: None,
+            options: None,
+        });
+        redact_for_non_loopback(&mut bad);
+        assert!(bad.request.is_none());
+    }
+
+    #[test]
+    fn name_ladder_covers_all_four_rungs() {
+        let rungs = live_name_rungs(
+            Some("my name"),
+            Some("kb title"),
+            Some("first prompt"),
+            Some("proj"),
+            "0123456789abcdef",
+        );
+        assert_eq!(
+            rungs,
+            vec![
+                (NameSource::Native, "my name".to_string()),
+                (NameSource::Derived, "kb title".to_string()),
+                (NameSource::Derived, "first prompt".to_string()),
+                (NameSource::Fallback, "proj · 01234567".to_string()),
+            ]
+        );
+        // rung 2 absent: the kb title wins; then the first prompt; then fallback
+        let r = live_name_rungs(
+            None,
+            Some("kb title"),
+            Some("fp"),
+            Some("proj"),
+            "0123456789ab",
+        );
+        assert_eq!(r[0], (NameSource::Derived, "kb title".to_string()));
+        let r = live_name_rungs(None, None, Some("fp"), Some("proj"), "0123456789ab");
+        assert_eq!(r[0], (NameSource::Derived, "fp".to_string()));
+        let r = live_name_rungs(None, Some("  "), None, Some("proj"), "0123456789ab");
+        assert_eq!(
+            r,
+            vec![(NameSource::Fallback, "proj · 01234567".to_string())]
+        );
+        // no project: the short id alone
+        let r = live_name_rungs(None, None, None, None, "0123456789ab");
+        assert_eq!(r, vec![(NameSource::Fallback, "01234567".to_string())]);
+        // every text rung is single-line and capped at 70
+        let r = live_name_rungs(
+            Some(&format!("a\nb{}", "z".repeat(200))),
+            None,
+            None,
+            None,
+            "x",
+        );
+        assert_eq!(r[0].1.chars().count(), 70);
+        assert!(!r[0].1.contains('\n'));
+        // a token in a rung skips it (never a partial)
+        let r = live_name_rungs(
+            Some(&format!("k {}", glance_token())),
+            Some("ok"),
+            None,
+            None,
+            "x",
+        );
+        assert_eq!(r[0], (NameSource::Derived, "ok".to_string()));
+        // `operator` is reserved: no input produces it
+        assert!(r.iter().all(|(s, _)| *s != NameSource::Operator));
+    }
+
+    #[test]
+    fn merge_name_lookups_merges_per_field_first_kb_wins() {
+        let merged = merge_name_lookups(vec![
+            vec![
+                ("s1".into(), None, None),
+                ("s2".into(), Some("t-a".into()), None),
+            ],
+            vec![
+                ("s1".into(), Some("t-b".into()), Some("p-b".into())),
+                ("s2".into(), Some("t-b".into()), Some("p-b".into())),
+            ],
+            vec![("s1".into(), Some("t-c".into()), Some("p-c".into()))],
+        ]);
+        assert_eq!(merged["s1"], (Some("t-b".into()), Some("p-b".into())));
+        assert_eq!(merged["s2"], (Some("t-a".into()), Some("p-b".into())));
+    }
+
+    #[test]
+    fn tier0_name_rungs_use_kb_title_then_first_prompt_then_fallback() {
+        let r = tier0_name_rungs(Some("kb t"), Some("first p"), Some("proj"), "abcdef0123");
+        assert_eq!(r[0], (NameSource::Derived, "kb t".to_string()));
+        assert_eq!(r[1], (NameSource::Derived, "first p".to_string()));
+        let r = tier0_name_rungs(None, Some("first p"), Some("proj"), "abcdef0123");
+        assert_eq!(r[0], (NameSource::Derived, "first p".to_string()));
+        let r = tier0_name_rungs(None, None, Some("proj"), "abcdef0123");
+        assert_eq!(
+            r,
+            vec![(NameSource::Fallback, "proj · abcdef01".to_string())]
+        );
+    }
+
+    #[test]
+    fn redact_for_non_loopback_drops_a_hook_title_carrying_a_token() {
+        let mut r = row(LiveState::Working, 10, "a");
+        r.title = Some(format!("deploy with ghp_{}", "A1b2".repeat(6)));
+        redact_for_non_loopback(&mut r);
+        assert_eq!(r.title, None);
+        let mut ok = row(LiveState::Working, 10, "b");
+        ok.title = Some("fix login".into());
+        redact_for_non_loopback(&mut ok);
+        assert_eq!(ok.title.as_deref(), Some("fix login"));
+    }
+
+    #[test]
+    fn apply_hook_names_joins_the_kb_title_and_both_first_prompts() {
+        let mk = |sid: &str, title: Option<&str>| {
+            let mut r = row(LiveState::Working, 10, sid);
+            r.title = title.map(str::to_string);
+            r
+        };
+        let mut rows = vec![
+            mk("a-native-0001", Some("nat")),
+            mk("b-kbtitle-001", None),
+            mk("c-beatfp-0001", None),
+            mk("d-capfp-00001", None),
+            mk("e-nothing-001", None),
+        ];
+        let mut cap = mk("f-capture-001", None);
+        cap.source = StateSource::Capture;
+        rows.push(cap);
+        let mut known: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+        known.insert("a-native-0001".into(), (Some("kb a".into()), None));
+        known.insert(
+            "b-kbtitle-001".into(),
+            (Some("kb b".into()), Some("cap b".into())),
+        );
+        known.insert("d-capfp-00001".into(), (None, Some("cap d".into())));
+        let mut beat: HashMap<String, String> = HashMap::new();
+        beat.insert("c-beatfp-0001".into(), "beat c".into());
+        beat.insert("b-kbtitle-001".into(), "beat b".into());
+        apply_hook_names(&mut rows, &known, &beat);
+        let got: Vec<(String, NameSource)> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.name.clone().unwrap_or_default(),
+                    r.name_source.unwrap_or(NameSource::Operator),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("nat".to_string(), NameSource::Native),
+                ("kb b".to_string(), NameSource::Derived),
+                ("beat c".to_string(), NameSource::Derived),
+                ("cap d".to_string(), NameSource::Derived),
+                ("kb · e-nothin".to_string(), NameSource::Fallback),
+                // a capture row is the Tier-0 closure's business, untouched here
+                (String::new(), NameSource::Operator),
+            ]
+        );
+    }
+
+    #[test]
+    fn redact_falls_a_tainted_name_to_the_next_rung() {
+        let tok = glance_token();
+        let mut r = row(LiveState::Working, 10, "abcdefgh-ijkl");
+        r.name_rungs = vec![
+            (NameSource::Native, format!("deploy {tok}")),
+            (NameSource::Derived, "fix login".to_string()),
+            (NameSource::Fallback, "kb · abcdefgh".to_string()),
+        ];
+        r.name = Some(format!("deploy {tok}"));
+        r.name_source = Some(NameSource::Native);
+        redact_for_non_loopback(&mut r);
+        assert_eq!(
+            (r.name.as_deref(), r.name_source),
+            (Some("fix login"), Some(NameSource::Derived))
+        );
+        assert!(r.name_rungs.is_empty());
+        // every rung tainted: the fallback is rebuilt from project + id
+        let mut all = row(LiveState::Working, 10, "abcdefgh-ijkl");
+        all.name_rungs = vec![(NameSource::Native, format!("x {tok}"))];
+        all.name = Some(format!("x {tok}"));
+        all.name_source = Some(NameSource::Native);
+        redact_for_non_loopback(&mut all);
+        assert_eq!(
+            (all.name.as_deref(), all.name_source),
+            (Some("kb · abcdefgh"), Some(NameSource::Fallback))
+        );
+        // a row with no name at all is left without one (byte-identical wire)
+        let mut none = row(LiveState::Working, 10, "z");
+        redact_for_non_loopback(&mut none);
+        assert!(none.name.is_none() && none.name_source.is_none());
+    }
+
+    #[test]
+    fn live_status_row_wire_omits_new_fields_when_absent_and_names_the_present_ones() {
+        let r = row(LiveState::Working, 10, "a");
+        let v = serde_json::to_value(&r).unwrap();
+        for k in ["request", "name", "name_source", "name_rungs"] {
+            assert!(v.get(k).is_none(), "{k} must be absent when unset: {v}");
+        }
+        let mut n = row(LiveState::Working, 10, "a");
+        n.name = Some("fix login".to_string());
+        n.name_source = Some(NameSource::Derived);
+        n.name_rungs = vec![(NameSource::Derived, "fix login".to_string())];
+        let v = serde_json::to_value(&n).unwrap();
+        assert_eq!(v["name"], "fix login");
+        assert_eq!(v["name_source"], "derived");
+        assert!(
+            v.get("name_rungs").is_none(),
+            "the rung list never rides the wire"
+        );
+    }
+
     #[test]
     fn beat_body_accepts_the_exact_kb_beat_sh_shape() {
         // Mirrors kb-beat.sh's `jq -n` body construction verbatim (minus
@@ -10793,6 +11508,7 @@ mod lsc2_tests {
             worktree: None,
             phase: None,
             background: None,
+            request: None,
         }
     }
 
@@ -10952,6 +11668,8 @@ mod lsc2_tests {
             term: None,
             term_bound_unix: None,
             status: None,
+            request: None,
+            first_prompt: None,
         };
         let a = reg.record_beat(
             mk("a", sanitize_touches("tool", with.detail.as_ref(), 500)),
@@ -11194,6 +11912,8 @@ mod lsc2_tests {
             term: None,
             term_bound_unix: None,
             status: None,
+            request: None,
+            first_prompt: None,
         };
         reg.record_beat_effect(row, at, block_effect(event))
     }
@@ -11391,6 +12111,8 @@ mod lsc2_tests {
                 term: term.map(str::to_string),
                 term_bound_unix: None,
                 status: None,
+                request: None,
+                first_prompt: None,
             };
             reg.record_beat_term(r, now, crate::live_registry::BlockEffect::Clear, is_start)
         };
@@ -12716,6 +13438,10 @@ mod evidence_wire_tests {
             background: None,
             term: None,
             status: None,
+            request: None,
+            name: None,
+            name_source: None,
+            name_rungs: Vec::new(),
         }
     }
 

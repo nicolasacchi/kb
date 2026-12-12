@@ -868,6 +868,10 @@ kb sessions status [--local] [--json] [--no-color]
                                     <reason>`, else `needs you`) in the why column. A quiet
                                     agent-held row also names the last tool it started
                                     (`stalled? · last: Bash 38m`; started, not running; Claude only).
+                                    GLANCE1 — prints the daemon's NAME (its one ladder: native title, kb title,
+                                    first prompt, `<project> · <id8>`) and, for a blocked row, the pending request
+                                    on an indented `request:` line (kind, question or summary, options). `--json`
+                                    includes `name`, `name_source`, `request`.
                                     See docs/live-sessions.md.
 kb sessions show <id> [--json] [--section a,b,..]
                                     Single session detail + memories + artifacts + decisions + effort. OL IDEA3 — a

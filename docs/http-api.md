@@ -1520,11 +1520,13 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             at 4096 sessions. Fires
                                             `session.state` SSE only when the
                                             derived view `(state, blocked)`
+                                            or the pending-request fingerprint
                                             actually CHANGES (never per beat,
                                             #24); the payload is
                                             `{session_id, harness, state,
                                             holder, project, since_unix,
-                                            blocked, blocked_tool?}`, never
+                                            blocked, blocked_tool?,
+                                            request_kind?}`, never
                                             free text. `blocked` is STICKY
                                             (OL IDEA1): a `blocked` beat sets
                                             it, a `tool` beat keeps it,
@@ -1549,6 +1551,7 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             an older beat never replaces a
                                             newer one. No event is emitted for
                                             it and the SSE payload never
+                                            carries it.
                                             AH7 — on `turn_end` ONLY,
                                             `detail.background` `{agent, shell,
                                             other}` (unsigned integers <= 99,
@@ -1559,7 +1562,32 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             clears it, it never changes the derived
                                             state, and it is not in the
                                             `session.state` payload.
-                                            carries it. Response
+                                            GLANCE1 — on `blocked` ONLY,
+                                            `detail.request` `{kind:
+                                            permission|question|plan, tool?,
+                                            summary? (<=120), question?
+                                            (<=240), options? (<=4 x <=80)}`
+                                            and, on any beat, a top-level
+                                            `first_prompt` (<=70, once) are
+                                            kept in memory, flattened to one
+                                            line and secrets-scrubbed; a token
+                                            pattern that survives drops the
+                                            WHOLE request/prompt (a malformed
+                                            shape is dropped silently, never a
+                                            400). A later `blocked` beat with
+                                            no request keeps it; the unblock,
+                                            `end` or any other event clears
+                                            it. A `status` beat may carry a
+                                            top-level `title` (the harness's
+                                            native session name). Unknown
+                                            fields (body or `detail`) are
+                                            ignored, so an older daemon
+                                            answers 200. `session.state` also
+                                            fires when only the request
+                                            changes (a fingerprint) and then
+                                            carries `request_kind?` (the enum
+                                            word) and no text.
+                                            Response
                                             `{ok, session_id, state, holder,
                                             confidence}`. `auth_bearer` — see
                                             invariant #11's LSC amendment for
@@ -1604,7 +1632,17 @@ GET  /api/sessions/live-status              LSC-2 — the merged cockpit read:
                                             without `--cwd`) rather than a 403.
                                             A blocked row also carries
                                             `blocked_tool?` and
-                                            `blocked_since_unix?`. OL IDEA4:
+                                            `blocked_since_unix?`, and
+                                            GLANCE1 `request?` (kind, tool?,
+                                            summary?, question?, options?;
+                                            re-scrubbed off loopback, dropped
+                                            whole on a surviving token). Every
+                                            row carries `name` (the one daemon
+                                            ladder: native beat title, kb
+                                            title, first prompt, `<project> ·
+                                            <id8>`) and `name_source`
+                                            (`native|derived|fallback`; `operator`
+                                            is reserved). OL IDEA4:
                                             a quiet agent-held hook row also
                                             carries `last_tool?` (a label,
                                             never arguments) and

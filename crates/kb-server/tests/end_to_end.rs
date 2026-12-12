@@ -28690,3 +28690,241 @@ async fn segmented_claude_session_reads_as_one_conversation_through_view_card_an
         assert_eq!(o, w, "{sid}: continuous ordinals like the whole session");
     }
 }
+
+// --- GLANCE1: blocked-beat request, first_prompt, the one name ladder -------
+
+/// Like `post_beat`, with the whole beat body supplied (top-level
+/// `first_prompt`, `title`, `status`, ...). Always carries session, harness,
+/// event, `at` and a cwd.
+async fn post_beat_body(
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    sid: &str,
+    event: &str,
+    extra: serde_json::Value,
+) {
+    let mut body = serde_json::json!({
+        "v": 1, "session_id": sid, "harness": "claude", "event": event,
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "cwd": "/work/demo/repo/sub",
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    let resp = client
+        .post(url(addr, "/api/sessions/beat"))
+        .header("Origin", ORIGIN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status().as_u16(),
+        200,
+        "beat {event}: {:?}",
+        resp.text().await
+    );
+}
+
+async fn read_events(client: &reqwest::Client, addr: std::net::SocketAddr) -> String {
+    use futures::StreamExt;
+    let resp = client.get(url(addr, "/api/events")).send().await.unwrap();
+    let mut buf = String::new();
+    let mut stream = resp.bytes_stream();
+    let _ = tokio::time::timeout(Duration::from_millis(800), async {
+        while let Some(chunk) = stream.next().await {
+            if let Ok(bytes) = chunk {
+                buf.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    })
+    .await;
+    buf
+}
+
+#[tokio::test]
+async fn blocked_request_and_name_ladder_flow_through_beat_live_status_and_sse() {
+    let (_tmp, addr) = boot_with_token().await;
+    let client = reqwest::Client::new();
+    let sid = "glance-sid-0001-aaaa";
+    let q1 = serde_json::json!({
+        "kind": "question", "tool": "AskUserQuestion",
+        "question": "Which database?", "options": ["pg", "sqlite"],
+    });
+
+    post_beat_body(&client, addr, sid, "start", serde_json::json!({})).await;
+    // no first prompt yet: the fallback rung
+    let r0 = live_status_row(&client, addr, sid, false).await;
+    assert_eq!(r0["name"], "sub · glance-s", "{r0}");
+    assert_eq!(r0["name_source"], "fallback");
+    assert!(r0.get("request").is_none());
+
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "prompt",
+        serde_json::json!({"first_prompt": "fix the login\nredirect"}),
+    )
+    .await;
+    // a later prompt hint never replaces the first
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "prompt",
+        serde_json::json!({"first_prompt": "something else"}),
+    )
+    .await;
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "blocked",
+        serde_json::json!({"detail": {"reason": "Claude needs your input", "tool": "AskUserQuestion", "request": q1}}),
+    )
+    .await;
+    // the generic Notification beat arrives second and must not erase it
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "blocked",
+        serde_json::json!({"detail": {"reason": "Claude needs your input"}}),
+    )
+    .await;
+    // an identical request again: not a change
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "blocked",
+        serde_json::json!({"detail": {"tool": "AskUserQuestion", "request": q1}}),
+    )
+    .await;
+
+    let row = live_status_row(&client, addr, sid, false).await;
+    assert_eq!(row["name"], "fix the login redirect", "{row}");
+    assert_eq!(row["name_source"], "derived");
+    assert_eq!(row["blocked"], true);
+    assert_eq!(row["request"], q1, "{row}");
+    assert_eq!(
+        row["cwd"], "/work/demo/repo/sub",
+        "loopback keeps the full cwd"
+    );
+
+    // The bearer, non-loopback floor: scrubbed cwd, request and name intact.
+    let scrubbed = live_status_row(&client, addr, sid, true).await;
+    assert_eq!(scrubbed["cwd"], "sub");
+    assert_eq!(scrubbed["request"], q1);
+    assert_eq!(scrubbed["name"], "fix the login redirect");
+
+    // A changed request fires session.state again (fingerprint), carrying
+    // only the enum.
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "blocked",
+        serde_json::json!({"detail": {"request": {"kind": "plan", "summary": "Proceed with the refactor?"}}}),
+    )
+    .await;
+    // The harness's native name wins the ladder; a status beat carries it.
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "status",
+        serde_json::json!({"title": "login work", "status": {"model": "m"}}),
+    )
+    .await;
+    let named = live_status_row(&client, addr, sid, false).await;
+    assert_eq!(named["name"], "login work", "{named}");
+    assert_eq!(named["name_source"], "native");
+    assert_eq!(named["request"]["kind"], "plan");
+
+    post_beat_body(&client, addr, sid, "unblocked", serde_json::json!({})).await;
+    let cleared = live_status_row(&client, addr, sid, false).await;
+    assert!(cleared.get("request").is_none(), "{cleared}");
+    assert_eq!(
+        cleared["name"], "login work",
+        "the native title survives later beats"
+    );
+
+    // A request carrying a token-shaped string is dropped whole, beat still 200.
+    let sid2 = "glance-sid-0002-bbbb";
+    let tok = format!("ghp_{}", "A1b2".repeat(6));
+    post_beat_body(&client, addr, sid2, "start", serde_json::json!({})).await;
+    post_beat_body(
+        &client,
+        addr,
+        sid2,
+        "blocked",
+        serde_json::json!({
+            "first_prompt": format!("deploy with {tok}"),
+            "detail": {"request": {"kind": "question", "question": format!("use {tok}?")}},
+        }),
+    )
+    .await;
+    let leaked = live_status_row(&client, addr, sid2, false).await;
+    assert_eq!(leaked["blocked"], true);
+    assert!(leaked.get("request").is_none(), "{leaked}");
+    assert_eq!(leaked["name_source"], "fallback", "{leaked}");
+
+    // SSE: start, the blocked edge with request_kind, the plan change, the
+    // unblocked edge -- the repeats and the generic beat emit nothing, and no
+    // request text ever rides the bus.
+    let buf = read_events(&client, addr).await;
+    let frames = session_state_frames(&buf, sid);
+    let kinds: Vec<(bool, Option<&str>)> = frames
+        .iter()
+        .map(|f| (f["blocked"].as_bool().unwrap(), f["request_kind"].as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (false, None),
+            (true, Some("question")),
+            (true, Some("plan")),
+            (false, None)
+        ],
+        "{frames:?}"
+    );
+    for banned in [
+        "Which database",
+        "Proceed with",
+        "sqlite",
+        "login work",
+        "fix the login",
+        tok.as_str(),
+    ] {
+        assert!(!buf.contains(banned), "{banned} leaked onto SSE:\n{buf}");
+    }
+    let leaked_frames = session_state_frames(&buf, sid2);
+    assert!(leaked_frames
+        .iter()
+        .all(|f| f.get("request_kind").is_none()));
+}
+
+#[tokio::test]
+async fn beat_route_tolerates_unknown_detail_fields_like_an_older_daemon_would_see() {
+    let (_tmp, addr) = boot().await;
+    let client = reqwest::Client::new();
+    // Fields a future hook might add are ignored, never a 400 (no
+    // deny_unknown_fields on the body or on `detail`).
+    post_beat_body(
+        &client,
+        addr,
+        "glance-compat",
+        "blocked",
+        serde_json::json!({
+            "brand_new_top_level": 1,
+            "detail": {"tool": "Bash", "brand_new": {"x": 1}, "request": "not-an-object"},
+        }),
+    )
+    .await;
+    let row = live_status_row(&client, addr, "glance-compat", false).await;
+    assert_eq!(row["blocked"], true);
+    assert_eq!(row["blocked_tool"], "Bash");
+    assert!(row.get("request").is_none(), "{row}");
+}
