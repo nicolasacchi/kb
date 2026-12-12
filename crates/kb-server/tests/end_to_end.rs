@@ -28817,8 +28817,15 @@ async fn turnslim_default_shape_golden() {
     }
     // Captured from the post-change default branch (whose struct and field order are the
     // pre-change ones); a future change to the default bytes must update these on purpose.
-    const GOLDEN: [u64; 3] = [13040229177098873259, 16693755424213357018, 13615071741527634080];
-    assert_eq!(got, GOLDEN, "default turns bodies (40, all, 20..60) changed");
+    const GOLDEN: [u64; 3] = [
+        13040229177098873259,
+        16693755424213357018,
+        13615071741527634080,
+    ];
+    assert_eq!(
+        got, GOLDEN,
+        "default turns bodies (40, all, 20..60) changed"
+    );
 }
 
 #[tokio::test]
