@@ -1034,11 +1034,6 @@ pub struct KbHandles {
     pub live_registry: Arc<crate::live_registry::LiveRegistry>,
     /// kbt2 DISP12 — the dispatch ledger handle, opened lazily on first use
     /// (never at boot: a daemon with `[dispatch]` off must not touch the
-    /// `dispatch/` dir). One shared instance, so the one ledger lock is
-    /// shared by every caller. Use [`KbHandles::dispatch_ledger`].
-    pub dispatch_ledger: std::sync::OnceLock<Arc<kb_core::dispatch::DispatchLedger>>,
-    /// kbt2 DISP12 — the dispatch ledger handle, opened lazily on first use
-    /// (never at boot: a daemon with `[dispatch]` off must not touch the
     /// `dispatch/` dir). ONE shared instance, so the one ledger lock is
     /// shared by every caller. Use [`KbHandles::dispatch_ledger`]; the
     /// ledger API is BLOCKING, so call it from `spawn_blocking`.
