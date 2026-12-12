@@ -94,7 +94,6 @@ pub fn base_config(daemon_name: &str, kb: BTreeMap<KbName, KbSection>) -> KbConf
         projects: Default::default(),
         sessions: Default::default(),
         terminal: Default::default(),
-    dispatch: Default::default(),
         dispatch: Default::default(),
     }
 }
