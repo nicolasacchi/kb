@@ -39,13 +39,16 @@
 //                                    beat (kb-beat-pretool.sh, name only); an
 //                                    edit/write also reports its `input.path`
 //                                    (OL PRES4). The `ask` tool instead raises
-//                                    a blocked beat (opt out: KB_BEAT_ASK=0).
+//                                    a blocked beat (opt out: KB_BEAT_ASK=0)
+//                                    carrying the first question + <=4 options.
 //   tool_result                    ≈ (no Claude analogue) — clears an ask block
 //                                    (unblocked beat once no block is open).
-//   tool_approval_requested        ≈ Notification — blocked beat.
+//   tool_approval_requested        ≈ Notification — blocked beat (request:
+//                                    permission, tool + one-line reason).
 //   tool_approval_resolved         ≈ (no Claude analogue) — unblocked beat.
 //   plan_review_requested          ≈ (no Claude analogue) — blocked beat
-//                                    (tool_name plan_review; no plan text).
+//                                    (tool_name plan_review; the plan TITLE only,
+//                                    never the plan text).
 //   plan_review_resolved           ≈ (no Claude analogue) — unblocked beat
 //                                    once no block is open.
 //   mode_changed                   ≈ (no Claude analogue) — plan mode as
@@ -130,7 +133,53 @@ export type OmpStatus = {
   context_pct?: number;
   branch?: string;
   permission_mode?: "plan" | "default";
+  /** omp's session title, when it exposes one. Rides inside the dedupe object
+   *  (a title change alone sends) but goes out as the TOP-LEVEL beat `title`. */
+  title?: string;
 };
+
+/**
+ * Free text for a beat: one line, control characters dropped, whitespace
+ * collapsed, at most `max` characters. "" for anything that is not a string.
+ * KB_BEAT_CONTENT=0 sends no free text at all, so callers gate on contentOn().
+ */
+export function oneLine(raw: unknown, max: number): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/[\t\r\n]/g, " ")
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+const contentOn = () => process.env.KB_BEAT_CONTENT !== "0";
+
+/**
+ * The `kb_request` a blocked beat carries (kb-beat.sh re-validates and re-caps
+ * it): kind + tool always, the text fields only when content is on. Every
+ * field is read defensively; an unknown event shape yields kind + tool only.
+ */
+export function blockRequest(
+  kind: "permission" | "question" | "plan",
+  tool: string,
+  text: { summary?: unknown; question?: unknown; options?: unknown },
+): Record<string, unknown> {
+  const r: Record<string, unknown> = { kind };
+  if (tool) r.tool = tool;
+  if (!contentOn()) return r;
+  const summary = oneLine(text.summary, 120);
+  if (summary) r.summary = summary;
+  const question = oneLine(text.question, 240);
+  if (question) r.question = question;
+  if (Array.isArray(text.options)) {
+    const opts = text.options
+      .map((o: any) => oneLine(typeof o === "string" ? o : o?.label, 80))
+      .filter((o: string) => o.length > 0)
+      .slice(0, 4);
+    if (opts.length) r.options = opts;
+  }
+  return r;
+}
 
 /**
  * Whether a status beat should be sent now (the claude tee's rule, kept pure):
@@ -943,6 +992,14 @@ export default function kbMemoryOmp(pi: {
           const b = g.code === 0 ? g.stdout.trim() : "";
           if (b) next.branch = b;
         } catch {}
+        // The session title, only when omp's session manager exposes one.
+        if (contentOn()) {
+          try {
+            const sm = ctx?.sessionManager;
+            const t = oneLine(sm?.getSessionName?.() ?? sm?.getSessionTitle?.(), 70);
+            if (t) next.title = t;
+          } catch {}
+        }
         const now = Date.now();
         const last = statusSent.get(info.sid);
         const minMs = envSecs("KB_STATUS_MIN_INTERVAL_SECS", 5) * 1000;
@@ -953,8 +1010,9 @@ export default function kbMemoryOmp(pi: {
         if (!ok) return;
         statusSent.set(info.sid, { status: next, ms: now });
         statusInflight.delete(info.sid);
+        const { title, ...st } = next;
         await run(join(HOOKS, "kb-beat.sh"), ["omp", "status"], {
-          input: { session_id: info.sid, cwd: info.cwd, status: next },
+          input: { session_id: info.sid, cwd: info.cwd, status: st, ...(title ? { title } : {}) },
           timeoutMs: 5_000,
         });
       } catch {
@@ -2325,9 +2383,16 @@ export default function kbMemoryOmp(pi: {
       if (info.isSub) return;
       if (!info.sid) return;
       // omp's ask form hands the turn to the human: raise the blocked beat
-      // (cleared by the matching tool_result). event.input is never read.
+      // (cleared by the matching tool_result). Its first question and up to four
+      // option labels ride as the request; an unknown input shape sends the
+      // old constant message with kind + tool only.
       if (event?.toolName === "ask" && process.env.KB_BEAT_ASK !== "0") {
-        beat("blocked", info, { message: "ask: waiting for your answer", tool_name: "ask" });
+        const q0 = Array.isArray((event as any)?.input?.questions) ? (event as any).input.questions[0] : undefined;
+        beat("blocked", info, {
+          message: "ask: waiting for your answer",
+          tool_name: "ask",
+          kb_request: blockRequest("question", "ask", { question: q0?.question, options: q0?.options }),
+        });
         openBlock(info, "ask:" + String(event?.toolCallId ?? "?"));
         liveCapture(info, true);
         return;
@@ -2377,6 +2442,9 @@ export default function kbMemoryOmp(pi: {
       beat("blocked", info, {
         message: `${tool}: ${reason}`.slice(0, 120),
         ...(typeof event?.toolName === "string" && event.toolName ? { tool_name: event.toolName } : {}),
+        kb_request: blockRequest("permission", typeof event?.toolName === "string" ? event.toolName : "", {
+          summary: event?.reason,
+        }),
       });
       openBlock(info, "approval:" + String(event?.toolCallId ?? "?"));
       liveCapture(info, true);
@@ -2394,8 +2462,8 @@ export default function kbMemoryOmp(pi: {
   });
 
   // Plan review hands the turn to the human like an approval: raise the
-  // blocked beat, clear it on the explicit resolved event. Title, plan text,
-  // path, options and choice are never read.
+  // blocked beat, clear it on the explicit resolved event. Only the plan TITLE
+  // is read (as the request question); plan text, path, options and choice never.
   pi.on("plan_review_requested", async (event, ctx) => {
     try {
       if (!HOOKS || kbOff()) return;
@@ -2404,6 +2472,7 @@ export default function kbMemoryOmp(pi: {
       beat("blocked", info, {
         message: "plan review: waiting for your choice",
         tool_name: "plan_review",
+        kb_request: blockRequest("plan", "plan_review", { question: (event as any)?.title }),
       });
       openBlock(info, "plan:" + String(event?.reviewId ?? "?"));
       liveCapture(info, true);

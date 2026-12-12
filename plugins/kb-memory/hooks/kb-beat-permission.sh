@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# kb-beat-permission.sh -- Claude's PermissionRequest hook, OBSERVE ONLY (GLANCE2).
+# It tells the live board WHAT is waiting for the operator: a blocked beat whose
+# `detail.request` is {kind: "permission", tool, summary}, where summary is the
+# Bash command's first line, else the file tool's `file_path`, else nothing.
+#
+# It never decides. It prints NOTHING to stdout and exits 0 on EVERY path (no
+# JSON decision, never exit 2), so Claude Code's own permission dialog is
+# unchanged. The beat's own stdout (the KB_BEAT_DRYRUN body) goes to
+# ${KB_BEAT_PERMISSION_LOG:-/dev/null}, so even a dry run prints nothing here.
+# stderr is silenced for the whole script.
+#
+# The beat is the same detached, time-bounded curl kb-beat.sh always sends. A
+# hung or dead daemon cannot slow the dialog beyond that script's own return.
+# Kill switches: KB_BEAT=0, KB_BEAT_HEARTBEAT=0 (shared with the other mid-turn
+# beats), no KB_SESSIONS_DIR, no jq. KB_BEAT_CONTENT=0 sends kind + tool only.
+#
+# Usage: kb-beat-permission.sh   (stdin = the PermissionRequest payload)
+set -u
+exec 2>/dev/null
+
+case "${KB_BEAT:-}" in
+  0 | false | FALSE | no | NO) exit 0 ;;
+esac
+case "${KB_BEAT_HEARTBEAT:-}" in
+  0 | false | FALSE | no | NO) exit 0 ;;
+esac
+[ -n "${KB_SESSIONS_DIR:-}" ] || exit 0
+command -v jq >/dev/null 2>&1 || exit 0
+
+HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 0
+BEAT_SH="$HOOK_DIR/kb-beat.sh"
+[ -r "$BEAT_SH" ] || exit 0
+
+input="$(cat 2>/dev/null)" || input=""
+[ -n "$input" ] || exit 0
+
+content=1
+[ "${KB_BEAT_CONTENT:-}" != "0" ] || content=0
+
+beat_in="$(printf '%s' "$input" | jq -c --argjson content "$content" '
+  def clean: if type != "string" then ""
+    else gsub("[\t\r\n]"; " ") | gsub("[\u0001-\u001f\u007f]"; "") | gsub("\\s+"; " ")
+         | sub("^ +"; "") | sub(" +$"; "") end;
+  if type != "object" then empty
+  elif (.session_id | type) != "string" or .session_id == "" then empty
+  elif (.tool_name | type) != "string" or (.tool_name | test("^[A-Za-z0-9_.:-]{1,128}$") | not) then empty
+  else
+    (.tool_input | if type == "object" then . else {} end) as $ti
+    | (if $content == 0 then ""
+       elif .tool_name == "Bash" then
+         ([ $ti.command | strings | split("\n")[] | clean | select(length > 0) ] | .[0] // "")
+       else ($ti.file_path | clean) end | .[0:120]) as $summary
+    | { session_id, cwd, model, transcript_path, permission_mode, agent_id,
+        hook_event_name: "PermissionRequest", tool_name,
+        kb_request: ({kind: "permission", tool: .tool_name}
+                     + (if $summary != "" then {summary: $summary} else {} end)) }
+    | with_entries(select(.value != null))
+  end' 2>/dev/null)" || beat_in=""
+[ -n "$beat_in" ] || exit 0
+
+printf '%s' "$beat_in" | "$BEAT_SH" claude blocked >>"${KB_BEAT_PERMISSION_LOG:-/dev/null}" 2>/dev/null
+exit 0

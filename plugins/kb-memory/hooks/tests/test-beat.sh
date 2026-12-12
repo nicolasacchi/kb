@@ -1347,6 +1347,250 @@ o="$(printf '%s' '{"session_id":"s-oa-8","cwd":"/work/demo","last_assistant_mess
 o="$(printf '%s' "$OMPD" | env KB_BEAT_DRYRUN=1 "$NOLIB/kb-beat.sh" omp turn_end 2>/dev/null)"
 [ "$(jget "$o" '.event')" = "turn_end" ] && ok "omp turn_end still beats with kb-hook-lib.sh missing" || bad "omp turn_end without lib (got: $o)"
 
+# =====================================================================
+# GLANCE2: the blocked beat carries what is pending (request), the first prompt
+# and the title. PreToolUse (AskUserQuestion / ExitPlanMode), the observe-only
+# PermissionRequest hook, kb-beat.sh's own validation, KB_BEAT_CONTENT=0.
+# =====================================================================
+PERM="$HOOKS_DIR/kb-beat-permission.sh"
+g2_pre() { # <payload> [env...] -> dry-run body (or empty)
+  local payload="$1"
+  shift
+  printf '%s' "$payload" | env KB_BEAT_DRYRUN=1 "$@" "$PRETOOL" claude 2>/dev/null
+}
+g2_ask() { # <sid> <question> <n-options>
+  jq -nc --arg sid "$1" --arg q "$2" --argjson n "$3" \
+    '{session_id:$sid,cwd:"/work/demo",hook_event_name:"PreToolUse",tool_name:"AskUserQuestion",
+      tool_input:{questions:[{question:$q,header:"H",multiSelect:false,
+        options:[range($n) | {label:("opt-\(.)"),description:"d"}]},{question:"SECOND-Q",options:[]}]}}'
+}
+LONGQ="$(printf 'Q%.0s' $(seq 1 400))"
+
+o="$(g2_pre "$(g2_ask g2-a1 "$LONGQ" 6)")"
+if [ "$(jget "$o" '.event')" = "blocked" ] && [ "$(jget "$o" '.detail.request.kind')" = "question" ] \
+   && [ "$(jget "$o" '.detail.request.tool')" = "AskUserQuestion" ] \
+   && [ "$(jget "$o" '.detail.request.question | length')" = "240" ] \
+   && [ "$(jget "$o" '.detail.request.options | length')" = "4" ] \
+   && [ "$(jget "$o" '.detail.request.options[0]')" = "opt-0" ] \
+   && [ "$(jget "$o" '.detail.tool')" = "AskUserQuestion" ]; then
+  ok "pretool AskUserQuestion: a blocked beat, kind question, first question capped at 240, 4 options"
+else
+  bad "pretool AskUserQuestion (got: $o)"
+fi
+case "$o" in *SECOND-Q*) bad "only the FIRST question is sent" ;; *) ok "pretool AskUserQuestion: only the first question is sent" ;; esac
+
+# two asks inside the 180 s dedupe window both send, and no tool marker is written
+o1="$(g2_pre "$(g2_ask g2-a2 "first?" 2)")"
+o2="$(g2_pre "$(g2_ask g2-a2 "second?" 2)")"
+if [ "$(jget "$o1" '.detail.request.question')" = "first?" ] && [ "$(jget "$o2" '.detail.request.question')" = "second?" ]; then
+  ok "pretool: two AskUserQuestions inside the dedupe window both send"
+else
+  bad "pretool ask dedupe (got: $o1 | $o2)"
+fi
+if ls "$XDG_CACHE_HOME"/kb/beat-tool-* >/dev/null 2>&1 && grep -l AskUserQuestion "$XDG_CACHE_HOME"/kb/beat-tool-* >/dev/null 2>&1; then
+  bad "pretool ask must not write the same-tool marker"
+else
+  ok "pretool ask writes no same-tool marker"
+fi
+
+pl="$(jq -nc '{session_id:"g2-p1",cwd:"/work/demo",tool_name:"ExitPlanMode",
+  tool_input:{plan:"\n  ## Plan: ship the loader  \nPLAN-BODY-MARKER step one\nstep two",planFilePath:"/x/plan.md"}}')"
+o="$(g2_pre "$pl")"
+if [ "$(jget "$o" '.detail.request.kind')" = "plan" ] \
+   && [ "$(jget "$o" '.detail.request.question')" = "Plan: ship the loader" ] \
+   && [ "$(jget "$o" '.detail.request | has("options")')" = "false" ]; then
+  ok "pretool ExitPlanMode: kind plan, the first non-empty line only (leading # stripped)"
+else
+  bad "pretool ExitPlanMode (got: $o)"
+fi
+case "$o" in *PLAN-BODY-MARKER* | */x/plan.md*) bad "the plan body or path appeared in the beat" ;; *) ok "ExitPlanMode: the plan body never appears in the beat" ;; esac
+
+# any other tool stays a plain tool-start beat: no request, tool_input never read
+o="$(g2_pre "$(jq -nc '{session_id:"g2-b1",cwd:"/work/demo",tool_name:"Bash",tool_input:{command:"echo TOOL-INPUT-MARKER"}}')")"
+if [ "$(jget "$o" '.event')" = "tool" ] && [ "$(jget "$o" '.detail | has("request")')" = "false" ]; then
+  ok "pretool: a Bash PreToolUse sends no request"
+else
+  bad "pretool Bash (got: $o)"
+fi
+case "$o" in *TOOL-INPUT-MARKER*) bad "Bash tool_input leaked" ;; *) ok "pretool: Bash tool_input never appears in the beat" ;; esac
+
+# a subagent's ask sends nothing; the kill switches still hold
+o="$(g2_pre "$(g2_ask g2-s1 "sub?" 2 | jq -c '.agent_id="sub-1"')")"
+[ -z "$o" ] && ok "pretool: a subagent AskUserQuestion sends nothing" || bad "subagent ask (got: $o)"
+o="$(g2_pre "$(g2_ask g2-k1 "q?" 2)" KB_BEAT=0)"
+[ -z "$o" ] && ok "pretool: KB_BEAT=0 silences the ask branch" || bad "KB_BEAT=0 ask (got: $o)"
+o="$(g2_pre "$(g2_ask g2-k2 "q?" 2)" KB_BEAT_TOOLS=0)"
+[ -z "$o" ] && ok "pretool: KB_BEAT_TOOLS=0 silences the ask branch" || bad "KB_BEAT_TOOLS=0 ask (got: $o)"
+
+# the beat built for an ask still passes the real Notification filter downstream
+o="$(printf '%s' '{"session_id":"g2-n1","cwd":"/w","notification_type":"idle_prompt"}' | env KB_BEAT_DRYRUN=1 "$BEAT" claude blocked 2>/dev/null)"
+[ -z "$o" ] && ok "a plain idle_prompt Notification still sends nothing" || bad "idle_prompt (got: $o)"
+
+# --- kb-beat.sh claude blocked: PermissionRequest + kb_request -----------------
+o="$(beat_dryrun claude blocked '{"session_id":"g2-r1","cwd":"/w","hook_event_name":"PermissionRequest","tool_name":"mcp__srv__do.it:x","tool_input":{"command":"MARK"}}')"
+if [ "$(jget "$o" '.event')" = "blocked" ] && [ "$(jget "$o" '.detail.tool')" = "mcp__srv__do.it:x" ]; then
+  ok "kb-beat.sh: a PermissionRequest input passes the Notification filter (MCP tool name kept)"
+else
+  bad "PermissionRequest filter (got: $o)"
+fi
+case "$o" in *MARK*) bad "tool_input leaked through kb-beat.sh" ;; *) ok "kb-beat.sh never copies tool_input" ;; esac
+
+o="$(beat_dryrun claude blocked '{"session_id":"g2-r2","cwd":"/w","hook_event_name":"PermissionRequest","tool_name":"Bash","kb_request":"junk"}')"
+if [ "$(jget "$o" '.event')" = "blocked" ] && [ "$(jget "$o" '.detail | has("request")')" = "false" ]; then
+  ok "kb-beat.sh: a malformed kb_request is dropped and the beat still sends"
+else
+  bad "malformed kb_request (got: $o)"
+fi
+o="$(beat_dryrun claude blocked '{"session_id":"g2-r3","cwd":"/w","hook_event_name":"PermissionRequest","tool_name":"Bash","kb_request":{"kind":"delete-everything","summary":"x"}}')"
+[ "$(jget "$o" '.detail | has("request")')" = "false" ] && ok "kb-beat.sh: an unknown request kind is dropped" || bad "unknown kind (got: $o)"
+
+o="$(beat_dryrun claude blocked "$(jq -nc --arg big "$(printf 'S%.0s' $(seq 1 300))" \
+  '{session_id:"g2-r4",cwd:"/w",hook_event_name:"PermissionRequest",tool_name:"Bash",
+    kb_request:{kind:"permission",tool:"bad tool!",summary:$big,question:$big,options:["a","b","c","d","e"],extra:"x"}}')")"
+if [ "$(jget "$o" '.detail.request.summary | length')" = "120" ] && [ "$(jget "$o" '.detail.request.question | length')" = "240" ] \
+   && [ "$(jget "$o" '.detail.request.options | length')" = "4" ] \
+   && [ "$(jget "$o" '.detail.request | has("tool")')" = "false" ] && [ "$(jget "$o" '.detail.request | has("extra")')" = "false" ]; then
+  ok "kb-beat.sh re-caps a hook-built request (120/240/4), drops a bad tool token and unknown keys"
+else
+  bad "request re-cap (got: $o)"
+fi
+
+# kb_request is read on a blocked beat only: other events never carry it
+o="$(beat_dryrun claude tool '{"session_id":"g2-r5","cwd":"/w","kb_request":{"kind":"permission","summary":"x"}}')"
+[ "$(jget "$o" '.detail.request // "none"')" = "none" ] && ok "kb_request is ignored on a non-blocked event" || bad "kb_request on tool (got: $o)"
+
+# --- the PermissionRequest hook: observe only ----------------------------------
+g2_perm() { # <payload> [env...] -> "<stdout>|<rc>"; the beat body goes to $PLOG
+  local payload="$1" out rc
+  shift
+  : >"$PLOG"
+  out="$(printf '%s' "$payload" | env KB_BEAT_DRYRUN=1 KB_BEAT_PERMISSION_LOG="$PLOG" "$@" "$PERM" 2>/dev/null)"
+  rc=$?
+  printf '%s|%s' "$out" "$rc"
+}
+PLOG="$TMPROOT/perm.log"
+pp() { jq -nc --arg t "$1" --argjson ti "$2" '{session_id:"g2-perm",cwd:"/work/demo",hook_event_name:"PermissionRequest",tool_name:$t,tool_input:$ti}'; }
+LONGC="$(printf 'C%.0s' $(seq 1 300))"
+g2_row() { # <label> <payload> <expected summary or NONE>
+  local r
+  r="$(g2_perm "$2")"
+  if [ "$r" != "|0" ]; then bad "permission hook ($1): stdout must be empty and exit 0 (got: $r)"; return; fi
+  local b want="$3" got
+  b="$(cat "$PLOG")"
+  got="$(jget "$b" '.detail.request.summary // "NONE"')"
+  if [ "$(jget "$b" '.detail.request.kind')" = "permission" ] && [ "$got" = "$want" ] && [ "$(jget "$b" '.event')" = "blocked" ]; then
+    ok "permission hook ($1): empty stdout, exit 0, request summary as expected"
+  else
+    bad "permission hook ($1) (want [$want] got [$got]; body: $b)"
+  fi
+}
+g2_row "Bash multi-line" "$(pp Bash '{"command":"ls -la\necho two"}')" "ls -la"
+g2_row "Edit file_path" "$(pp Edit '{"file_path":"/work/demo/src/a.rs","old_string":"SECRET"}')" "/work/demo/src/a.rs"
+g2_row "Read file_path" "$(pp Read '{"file_path":"/work/demo/README.md"}')" "/work/demo/README.md"
+g2_row "MCP tool, no summary" "$(pp mcp__srv__do.it '{"arg":"X"}')" "NONE"
+g2_row "300-char command capped at 120" "$(pp Bash "$(jq -nc --arg c "$LONGC" '{command:$c}')")" "$(printf 'C%.0s' $(seq 1 120))"
+g2_row "control chars stripped" "$(pp Bash "$(jq -nc --arg c "$(printf 'echo\a hi\tthere')" '{command:$c}')")" "echo hi there"
+g2_perm "$(pp mcp__srv__do.it '{}')" >/dev/null
+[ "$(jget "$(cat "$PLOG")" '.detail.tool')" = "mcp__srv__do.it" ] && ok "permission hook: an MCP tool name survives into detail.tool" || bad "MCP tool name (got: $(cat "$PLOG"))"
+# the secret-bearing tool_input of a file tool never travels, only file_path
+g2_perm "$(pp Edit '{"file_path":"/p/a","new_string":"EDIT-BODY-MARKER"}')" >/dev/null
+case "$(cat "$PLOG")" in *EDIT-BODY-MARKER*) bad "edit body leaked into the beat" ;; *) ok "permission hook: tool_input bodies never travel" ;; esac
+
+# EVERY path prints nothing and exits 0
+nostdout_row() { # <label> <expected "|0"> <result>
+  [ "$3" = "|0" ] && ok "permission hook: $1 -> empty stdout, exit 0" || bad "permission hook $1 (got: $3)"
+}
+GOOD="$(pp Bash '{"command":"ls"}')"
+nostdout_row "KB_BEAT=0" x "$(g2_perm "$GOOD" KB_BEAT=0)"
+nostdout_row "KB_BEAT_HEARTBEAT=0" x "$(g2_perm "$GOOD" KB_BEAT_HEARTBEAT=0)"
+r="$(printf '%s' "$GOOD" | env -u KB_SESSIONS_DIR KB_BEAT_DRYRUN=1 "$PERM" 2>/dev/null; echo "|$?")"
+nostdout_row "no KB_SESSIONS_DIR" x "$r"
+nostdout_row "empty stdin" x "$(g2_perm "")"
+nostdout_row "malformed JSON" x "$(g2_perm "{not json")"
+nostdout_row "non-object JSON" x "$(g2_perm '[1,2]')"
+nostdout_row "string JSON" x "$(g2_perm '"Bash"')"
+nostdout_row "missing tool_name" x "$(g2_perm '{"session_id":"g2-perm","tool_input":{}}')"
+nostdout_row "invalid tool_name token" x "$(g2_perm '{"session_id":"g2-perm","tool_name":"a b;c"}')"
+nostdout_row "missing session_id" x "$(g2_perm '{"tool_name":"Bash"}')"
+# daemon unreachable / curl failing: a real (non-dry-run) send with a failing curl shim
+FAILBIN="$TMPROOT/failbin"
+mkdir -p "$FAILBIN"
+printf '#!/usr/bin/env bash\nexit 7\n' >"$FAILBIN/curl"
+chmod +x "$FAILBIN/curl"
+r="$(printf '%s' "$GOOD" | env -u KB_BEAT_DRYRUN PATH="$FAILBIN:$PATH" KB_DAEMON_URL=http://127.0.0.1:9 "$PERM" 2>/dev/null; echo "|$?")"
+sleep 0.3
+nostdout_row "daemon unreachable (curl fails)" x "$r"
+# no jq on PATH at all
+NOJQBIN="$TMPROOT/nojqbin"
+mkdir -p "$NOJQBIN"
+for b in cat dirname bash env; do ln -sf "$(command -v "$b")" "$NOJQBIN/$b"; done
+r="$(printf '%s' "$GOOD" | PATH="$NOJQBIN" "$PERM" 2>/dev/null; echo "|$?")"
+nostdout_row "no jq" x "$r"
+# even a dry run prints nothing on stdout (the body goes to the log)
+r="$(printf '%s' "$GOOD" | env KB_BEAT_DRYRUN=1 "$PERM" 2>/dev/null; echo "|$?")"
+nostdout_row "KB_BEAT_DRYRUN=1 without a log" x "$r"
+
+# --- hooks.json wiring ---------------------------------------------------------
+if jq -e '
+     (.hooks.PermissionRequest | length) == 1
+     and (.hooks.PermissionRequest[0] | has("matcher") | not)
+     and (.hooks.PermissionRequest[0].hooks | length) == 1
+     and (.hooks.PermissionRequest[0].hooks[0].command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/kb-beat-permission.sh\"")
+     and (.hooks.PermissionRequest[0].hooks[0].timeout == 5)
+     and (.hooks.PreToolUse | length) == 1 and (.hooks.PreToolUse[0].hooks | length) == 1
+   ' "$HOOKS_JSON" >/dev/null 2>&1; then
+  ok "hooks.json: a matcher-less PermissionRequest group, PreToolUse still one group with one command"
+else
+  bad "hooks.json PermissionRequest wiring"
+fi
+
+# --- first_prompt --------------------------------------------------------------
+fp() { beat_dryrun claude prompt "$(jq -nc --arg sid "$1" --arg p "$2" '{session_id:$sid,cwd:"/w",prompt:$p}')" "${@:3}"; }
+o="$(fp g2-f1 "$(printf 'fix the\n   loader   %s' "$(printf 'x%.0s' $(seq 1 100))")")"
+fpv="$(jget "$o" '.first_prompt')"
+if [ "${#fpv}" = 70 ] && [ "${fpv:0:16}" = "fix the loader x" ]; then
+  ok "first_prompt: one line, whitespace collapsed, capped at 70"
+else
+  bad "first_prompt shape (got ${#fpv}: $fpv)"
+fi
+o="$(fp g2-f1 "second prompt")"
+[ "$(jget "$o" 'has("first_prompt")')" = "false" ] && ok "first_prompt: not sent on the second prompt" || bad "second prompt (got: $o)"
+beat_dryrun claude end '{"session_id":"g2-f1","cwd":"/w"}' >/dev/null
+o="$(fp g2-f1 "after the end")"
+[ "$(jget "$o" '.first_prompt')" = "after the end" ] && ok "first_prompt: resets after end" || bad "reset after end (got: $o)"
+beat_dryrun claude start '{"session_id":"g2-f1","cwd":"/w"}' >/dev/null
+o="$(fp g2-f1 "after a restart")"
+[ "$(jget "$o" '.first_prompt')" = "after a restart" ] && ok "first_prompt: resets at start" || bad "reset at start (got: $o)"
+o="$(beat_dryrun claude turn_end '{"session_id":"g2-f2","cwd":"/w","prompt":"not a prompt event"}')"
+[ "$(jget "$o" 'has("first_prompt")')" = "false" ] && ok "first_prompt: never on any other event" || bad "first_prompt on turn_end (got: $o)"
+o="$(beat_dryrun omp prompt '{"session_id":"g2-f3","cwd":"/w","prompt":"omp prompt"}')"
+[ "$(jget "$o" 'has("first_prompt")')" = "false" ] && ok "first_prompt: claude only" || bad "first_prompt on omp (got: $o)"
+
+# --- KB_BEAT_CONTENT=0: no free text at all ------------------------------------------
+NC="KB_BEAT_CONTENT=0"
+oq="$(g2_pre "$(g2_ask g2-c1 "a question?" 3)" $NC)"
+op="$(g2_pre "$pl" $NC)"
+: >"$PLOG"
+g2_perm "$(pp Bash '{"command":"ls -la"}')" $NC >/dev/null
+om="$(cat "$PLOG")"
+o1="$(fp g2-c2 "secret prompt" $NC)"
+os="$(printf '%s' '{"session_id":"g2-c3","title":"a title","status":{"model":"m1"}}' | env KB_BEAT_DRYRUN=1 $NC "$BEAT" claude status 2>/dev/null)"
+allclean=1
+for body in "$oq" "$op" "$om" "$o1" "$os"; do
+  [ -n "$body" ] || allclean=0
+  for k in summary question options first_prompt title; do
+    [ "$(printf '%s' "$body" | jq "[.. | objects | has(\"$k\")] | any" 2>/dev/null)" = "false" ] || allclean=0
+  done
+done
+if [ "$allclean" = 1 ] && [ "$(jget "$oq" '.detail.request.kind')" = "question" ] \
+   && [ "$(jget "$om" '.detail.request.tool')" = "Bash" ] && [ "$(jget "$op" '.detail.request.kind')" = "plan" ]; then
+  ok "KB_BEAT_CONTENT=0: question, plan, permission, prompt and status bodies carry no free text (kind and tool survive)"
+else
+  bad "KB_BEAT_CONTENT=0 (q=$oq p=$op m=$om pr=$o1 s=$os)"
+fi
+o="$(printf '%s' '{"session_id":"g2-c4","title":"a title"}' | env KB_BEAT_DRYRUN=1 "$BEAT" claude status 2>/dev/null)"
+[ "$(jget "$o" '.title')" = "a title" ] && ok "a title-only status beat sends the title (content on)" || bad "title-only status (got: $o)"
+
 echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

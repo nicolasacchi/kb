@@ -314,6 +314,75 @@ touch "$TMPROOT/afile"
 printf '%s' "$(fixture status-full.json s-nocache)" | XDG_CACHE_HOME="$TMPROOT/afile" KB_STATUS_NOW=5000 "$TEE" -- cat >/dev/null
 wait_count 1 && ok "an unwritable cache dir still sends" || bad "unwritable cache dir suppressed the beat"
 
+# --- 9. GLANCE2: statusLine session_name rides as a TOP-LEVEL title ----------------
+: >"$SHIM_LOG"
+j="$(fixture claude-statusline.json s-title)"
+tee_call "$j" KB_STATUS_NOW=6000
+wait_count 1
+last="$(tail -1 "$SHIM_LOG")"
+if [ "$(printf '%s' "$last" | jq -r '.title')" = "synthetic-session" ] \
+   && [ "$(printf '%s' "$last" | jq -r '.status | has("title")')" = "false" ]; then
+  ok "session_name becomes the top-level title, not a status field"
+else
+  bad "title forwarding (got: $last)"
+fi
+
+# a title change ALONE (status object unchanged) sends once the floor passed
+j2="$(printf '%s' "$j" | jq -c '.session_name="renamed  session"')"
+tee_call "$j2" KB_STATUS_NOW=6010
+wait_count 2
+last="$(tail -1 "$SHIM_LOG")"
+if [ "$(count)" = 2 ] && [ "$(printf '%s' "$last" | jq -r '.title')" = "renamed session" ]; then
+  ok "a title-only change passes the floor/dedupe marker and sends"
+else
+  bad "title-only change (count=$(count) got: $last)"
+fi
+
+# an unchanged title inside the refresh interval is deduped
+tee_call "$j2" KB_STATUS_NOW=6020
+[ "$(count)" = 2 ] && ok "an unchanged title is deduped" || bad "unchanged title resent (count=$(count))"
+
+# a payload that carries ONLY a name still beats (no model / cost / context)
+: >"$SHIM_LOG"
+only="$(jq -nc --arg d "$TMPROOT/nogit" '{session_id:"s-titleonly",session_name:"just a name",cwd:$d}')"
+mkdir -p "$TMPROOT/nogit"
+tee_call "$only" KB_STATUS_NOW=6100
+wait_count 1
+last="$(tail -1 "$SHIM_LOG")"
+if [ "$(printf '%s' "$last" | jq -r '.title')" = "just a name" ] && [ "$(printf '%s' "$last" | jq -r 'has("status")')" = "false" ]; then
+  ok "a title-only status payload is valid and sends"
+else
+  bad "title-only payload (got: $last)"
+fi
+
+# title is one line, <=70, control chars stripped
+: >"$SHIM_LOG"
+long="$(printf 'N%.0s' $(seq 1 100))"
+j3="$(printf '%s' "$j" | jq -c --arg n "a"$'\a'"b${long}" '.session_id="s-title-cap" | .session_name=$n')"
+tee_call "$j3" KB_STATUS_NOW=6200
+wait_count 1
+t="$(tail -1 "$SHIM_LOG" | jq -r '.title')"
+if [ "${#t}" = 70 ] && [ "${t:0:2}" = "ab" ]; then
+  ok "title is capped at 70 and control characters are stripped"
+else
+  bad "title cap (got ${#t}: $t)"
+fi
+
+# KB_BEAT_CONTENT=0: no title, and the rest of the status still sends
+: >"$SHIM_LOG"
+tee_call "$(fixture claude-statusline.json s-title-nc)" KB_STATUS_NOW=6300 KB_BEAT_CONTENT=0
+wait_count 1
+last="$(tail -1 "$SHIM_LOG")"
+if [ "$(printf '%s' "$last" | jq -r 'has("title")')" = "false" ] && [ "$(printf '%s' "$last" | jq -r '.status.model')" != "null" ]; then
+  ok "KB_BEAT_CONTENT=0 drops the title but still sends the status"
+else
+  bad "content=0 title (got: $last)"
+fi
+
+# the wrapped command is untouched by the title work (stdout + exit code)
+out="$(printf '%s' "$j" | "$TEE" -- bash -c 'printf "OUT"; exit 4'; echo "rc=$?")"
+[ "$out" = "OUTrc=4" ] && ok "title forwarding leaves stdout and the exit code unchanged" || bad "pass-through with title ([$out])"
+
 echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]
