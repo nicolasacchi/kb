@@ -141,9 +141,10 @@ pub struct ActorWire {
 
 fn actor_wire(a: &Actor) -> ActorWire {
     ActorWire {
-        label: match a.strength {
+        // An unknown strength (a newer binary's row) reads as `claimed`.
+        label: match a.strength.effective() {
             Strength::Operator => "operator",
-            Strength::Claimed => "claimed",
+            Strength::Claimed | Strength::Unknown => "claimed",
         },
         kind: a.kind,
         id: a.id.clone(),
