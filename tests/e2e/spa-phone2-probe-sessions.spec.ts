@@ -117,7 +117,11 @@ test("sessions: list, Q14 sticky day head against the Spine", async ({ page }, i
         const spine = document.querySelector<HTMLElement>(".kb-head");
         if (!head || !spine) return null;
         const scrollable = document.documentElement.scrollHeight - window.innerHeight;
-        window.scrollTo(0, Math.min(180, Math.max(0, scrollable)));
+        // GLANCE5: the Now band is no longer a bounded scroller, so live rows push the list down; scroll
+        // until the day head has stuck 60px under the Spine (never less than the old 180px).
+        const headDocTop = head.getBoundingClientRect().top + window.scrollY;
+        const want = Math.max(180, headDocTop - spine.getBoundingClientRect().bottom + 60);
+        window.scrollTo(0, Math.min(want, Math.max(0, scrollable)));
         const hb = head.getBoundingClientRect();
         const sb = spine.getBoundingClientRect();
         const hit = document.elementFromPoint(hb.left + hb.width / 2, hb.top + Math.min(8, hb.height / 2));
