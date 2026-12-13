@@ -48,6 +48,22 @@ function actions(over: Partial<DispatchActions> = {}): DispatchActions {
 }
 
 describe("NeedsYou", () => {
+  it("shows an answer act's tool, question and args before Approve, and blocks a contentless act", () => {
+    const ans = act(7, {
+      kind: "answer",
+      body: undefined,
+      answers: { tool: "Bash", args_sha: "ab", args_scrubbed: "rm -rf build", question: "Allow this command?" },
+    });
+    const empty = act(8, { kind: "answer", body: undefined });
+    render(<NeedsYou acts={[ans, empty]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={2_000_000} />);
+    const rows = screen.getAllByTestId("dispatch-needs-row");
+    expect(within(rows[0]).getByTestId("dispatch-needs-tool").textContent).toBe("Bash");
+    expect(within(rows[0]).getByTestId("dispatch-needs-question").textContent).toBe("Allow this command?");
+    expect(within(rows[0]).getByTestId("dispatch-needs-text").textContent).toBe("rm -rf build");
+    expect((within(rows[0]).getByRole("button", { name: "Approve d-7" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((within(rows[1]).getByRole("button", { name: "Approve d-8" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("shows the full scrubbed text and both buttons for each pending act", () => {
     const onApprove = vi.fn();
     const onDeny = vi.fn();
@@ -109,7 +125,7 @@ describe("SenderChip", () => {
   });
 
   it("labels the operator as operator", () => {
-    const op = act(2, { actor: { label: "operator", kind: "operator", id: "nik", harness: "", strength: "operator" } });
+    const op = act(2, { actor: { label: "operator", kind: "operator", id: "operator-1", harness: "", strength: "operator" } });
     const { container } = render(<SenderChip act={op} />);
     expect((container.querySelector(".kb-dispatch__chip") as HTMLElement).className).toContain("kb-dispatch__chip--operator");
   });

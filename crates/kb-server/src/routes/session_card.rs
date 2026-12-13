@@ -1720,6 +1720,7 @@ pub async fn card(
         slate,
         children,
         stats,
+        control,
     ) = tokio::join!(
         summary_lane(&state, &session, &session_id),
         files_lane(&state, &session, &session_id),
@@ -1732,7 +1733,8 @@ pub async fn card(
         async { live_lane(&state, &session_id) },
         slate_lane(&state, &session, Some(peer), &headers, &session_id),
         children_lane(&state, &session),
-        stats_lane(&state, &session, &session_id)
+        stats_lane(&state, &session, &session_id),
+        control_lane(&state, &session_id)
     );
 
     let outcome = outcome_lane(
@@ -1755,7 +1757,6 @@ pub async fn card(
         &session_id,
         root_sid.as_deref(),
     );
-    let control = control_lane(&state, &session_id).await;
 
     let mut card = SessionCard {
         schema: SESSION_CARD_SCHEMA.to_string(),

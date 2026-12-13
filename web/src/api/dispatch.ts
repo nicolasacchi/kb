@@ -48,6 +48,14 @@ export interface DispatchBody {
   len: number;
 }
 
+/** An `answer` act's subject: the tool, its scrubbed arguments, the question. */
+export interface DispatchAnswers {
+  tool: string;
+  args_sha: string;
+  args_scrubbed: string;
+  question?: string;
+}
+
 /** One act of `GET /api/dispatch` (the stored row plus its derived fields). */
 export interface DispatchAct {
   seq: number;
@@ -60,6 +68,7 @@ export interface DispatchAct {
   depth: number;
   root: string;
   body?: DispatchBody;
+  answers?: DispatchAnswers;
   consent: string;
   /** Derived, never stored: `pending-operator|queued|delivered|seen|replied|refused:<why>|expired|cancelled|ended`. */
   state: string;

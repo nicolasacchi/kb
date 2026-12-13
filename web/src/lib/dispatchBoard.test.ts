@@ -87,9 +87,9 @@ describe("labels", () => {
     const claimed = senderParts(act(1));
     expect(claimed).toEqual({ label: "claimed", who: "claude s-1" });
     const op = senderParts(
-      act(2, { actor: { label: "operator", kind: "operator", id: "nik", harness: "", strength: "operator" } }),
+      act(2, { actor: { label: "operator", kind: "operator", id: "operator-1", harness: "", strength: "operator" } }),
     );
-    expect(op).toEqual({ label: "operator", who: "nik" });
+    expect(op).toEqual({ label: "operator", who: "operator-1" });
     // Any label this client does not know reads as the restrictive one.
     const odd = senderParts(act(3, { actor: { label: "verified" as never, kind: "session", id: "x", harness: "", strength: "?" } }));
     expect(odd.label).toBe("claimed");

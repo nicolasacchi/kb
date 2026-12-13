@@ -554,6 +554,14 @@ pub async fn stop_chain(
     if let Err(e) = state_of(&rows, &root) {
         return e;
     }
+    // A mid-chain id names no thread: refuse rather than a silent no-op.
+    if build_show(&rows, &root, true).is_some_and(|w| w.act.root != root) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "dispatch-bad-request",
+            format!("{root:?} is not a thread root"),
+        );
+    }
     let targets = stop_targets(&rows, &root).unwrap_or_default();
     let news: Vec<NewRow<'static>> = targets
         .into_iter()

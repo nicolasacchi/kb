@@ -16,6 +16,7 @@ use kb_core::dispatch::{
     Actor, Consent, DispatchLedger, FromKind, Kind, NewRow, OutcomeState, Strength, Target,
 };
 use kb_core::paths::KbPaths;
+use kb_core::storage::sqlite::{Db, SessionRow};
 use kb_core::types::KbName;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -565,15 +566,20 @@ async fn deny_takes_a_pending_or_queued_act_and_refuses_the_rest() {
 async fn a_bearer_token_can_never_append_an_approve_row() {
     let (_tmp, addr, paths) = boot(true, true, seed).await;
     let before = ledger_bytes(&paths);
-    let resp = reqwest::Client::new()
-        .post(url(addr, "/api/dispatch/d-1/approve"))
-        .header("Authorization", format!("Bearer {TOKEN}"))
-        .header("Origin", origin(addr))
-        .header("X-Kb-Intent", "terminal")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status().as_u16(), 403);
+    for (path, body) in all_routes() {
+        let mut req = reqwest::Client::new()
+            .post(url(addr, path))
+            .header("Authorization", format!("Bearer {TOKEN}"))
+            .header("Origin", origin(addr))
+            .header("X-Kb-Intent", "terminal");
+        if let Some(b) = body {
+            req = req
+                .header("Content-Type", "application/json")
+                .body(b.to_string());
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 403, "{path}");
+    }
     assert_eq!(ledger_bytes(&paths), before);
     assert_eq!(state_of(addr, "d-1").await, "pending-operator");
 }
@@ -743,6 +749,16 @@ async fn stop_chain_404s_on_an_unknown_or_non_act_root() {
     assert_eq!(ledger_bytes(&paths), before);
 }
 
+#[tokio::test]
+async fn stop_chain_400s_on_a_mid_chain_act() {
+    let (_tmp, addr, paths) = boot(true, true, seed).await;
+    let before = ledger_bytes(&paths);
+    // d-5 is a child of the d-4 thread.
+    let resp = op_post(addr, "/api/dispatch/d-5/stop-chain", None, &[], &[]).await;
+    assert_eq!(problem_code(resp, 400).await, "dispatch-bad-request");
+    assert_eq!(ledger_bytes(&paths), before);
+}
+
 // ---------------------------------------------------------------------------
 // The card `control` lane
 // ---------------------------------------------------------------------------
@@ -830,6 +846,35 @@ async fn card_control_lane_counts_on_empty_and_hands_off() {
             "row text leaked into the card: {leak}"
         );
     }
+}
+
+/// The capture-backed path (a `sessions` row exists) carries the same lane.
+#[tokio::test]
+async fn card_control_lane_on_a_capture_backed_card() {
+    let (_tmp, addr, paths) = boot(true, true, seed).await;
+    {
+        let mut db = Db::open(&paths.kb_sqlite(&KbName::new("smoke").unwrap())).unwrap();
+        db.sessions_upsert(&SessionRow {
+            artifact_id: "art-bb22".into(),
+            session_id: "s-bb22".into(),
+            started_at: 1_000,
+            ended_at: 1_600,
+            source_relative: "sessions/session-1000-s-bb22.html".into(),
+            harness: "claude".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let c = card(addr, "s-bb22").await;
+    assert_ne!(c["capture_pending"], true, "{c}");
+    assert_eq!(c["artifact_id"], "art-bb22");
+    assert_eq!(
+        c["control"],
+        serde_json::json!({
+            "available": true, "pending_in": 1, "pending_out": 1, "queued_in": 0,
+            "sent": 2, "received": 1, "hands_off": false
+        })
+    );
 }
 
 #[tokio::test]

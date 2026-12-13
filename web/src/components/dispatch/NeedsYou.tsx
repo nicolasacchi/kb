@@ -33,6 +33,9 @@ export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, now }: Need
             const busy = actions.busy(`approve:${a.id}`) || actions.busy(`deny:${a.id}`);
             const err = actions.error(`approve:${a.id}`) ?? actions.error(`deny:${a.id}`);
             const text = a.body?.scrubbed ?? "";
+            const ans = a.answers;
+            // An answer act carries its content in `answers`, not a body.
+            const reviewable = Boolean(text) || Boolean(ans);
             return (
               <li key={a.id} className="kb-dispatch__need" data-testid="dispatch-needs-row" data-act-id={a.id}>
                 <div className="kb-dispatch__need-head">
@@ -45,15 +48,29 @@ export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, now }: Need
                   <span className="kb-dispatch__target">{targetText(a)}</span>
                   <span className="kb-dispatch__age">{relativeAge(a.at, now)}</span>
                 </div>
+                {ans && (
+                  <dl className="kb-dispatch__answers" data-testid="dispatch-needs-answers">
+                    <dt>Tool</dt>
+                    <dd data-testid="dispatch-needs-tool">{ans.tool}</dd>
+                    {ans.question && (
+                      <>
+                        <dt>Question</dt>
+                        <dd data-testid="dispatch-needs-question">{ans.question}</dd>
+                      </>
+                    )}
+                  </dl>
+                )}
                 <pre className="kb-dispatch__text" data-testid="dispatch-needs-text" tabIndex={0} aria-label={`Text of ${a.id}`}>
-                  {text || "(no text)"}
+                  {ans ? ans.args_scrubbed : text || "(no text)"}
                 </pre>
-                <p className="kb-dispatch__hint">Scrubbed text as stored, {a.body?.len ?? 0} bytes. Nothing is sent until you approve.</p>
+                <p className="kb-dispatch__hint">
+                  {ans ? "Scrubbed arguments as stored." : `Scrubbed text as stored, ${a.body?.len ?? 0} bytes.`} Nothing is sent until you approve.
+                </p>
                 <div className="kb-dispatch__btns">
                   <button
                     type="button"
                     className="kb-dispatch__btn kb-dispatch__btn--approve"
-                    disabled={!canAct || busy}
+                    disabled={!canAct || busy || !reviewable}
                     onClick={() => onApprove(a.id)}
                     aria-label={`Approve ${a.id}`}
                   >
