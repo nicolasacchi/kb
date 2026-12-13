@@ -40,6 +40,12 @@ describe("reads", () => {
     expect(String(f.mock.calls[0][0])).toBe("/api/dispatch?state=pending-operator&limit=200");
   });
 
+  it("passes the session and root filters through as query params (DISP24)", async () => {
+    const f = stubFetch(new Response(JSON.stringify({ items: [], next_cursor: null }), { status: 200 }));
+    await fetchDispatchList({ session: "s-1", root: "d-9", limit: 50 });
+    expect(String(f.mock.calls[0][0])).toBe("/api/dispatch?session=s-1&root=d-9&limit=50");
+  });
+
   it("throws on a server error so the board can say degraded", async () => {
     stubFetch(new Response("{}", { status: 500 }));
     await expect(fetchDispatchList()).rejects.toBeInstanceOf(DispatchApiError);
