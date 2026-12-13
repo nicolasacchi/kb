@@ -462,16 +462,20 @@ function FolderBand({
           {FOLDER_CAPTION}
         </p>
       )}
-      {groups.map((g) => (
-        <FolderGroupSection
-          key={g.key}
-          group={g}
-          now={now}
-          terminalAdmitted={terminalAdmitted}
-          phone={phone}
-          anchors={anchors}
-        />
-      ))}
+      {/* GLANCE4: the groups sit in their own wrapper so the sticky top bar keeps the whole band as its containing
+          block while the wrapper lays the groups out in columns on a wide screen. */}
+      <div className="kb-nowf__groups">
+        {groups.map((g) => (
+          <FolderGroupSection
+            key={g.key}
+            group={g}
+            now={now}
+            terminalAdmitted={terminalAdmitted}
+            phone={phone}
+            anchors={anchors}
+          />
+        ))}
+      </div>
     </div>
   );
 }

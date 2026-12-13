@@ -72,6 +72,52 @@ describe("desk/sessions.css", () => {
     expect(css).toMatch(/\.kb-ses__row-btn:focus-visible \{\s*outline: 2px solid var\(--accent\);/);
   });
 
+  // GLANCE4 - the By folder Now band uses the height it has.
+  const rule = (sel: string): string => {
+    const i = css.indexOf(`:root:root ${sel} {`);
+    expect(i, sel).toBeGreaterThanOrEqual(0);
+    return css.slice(i, css.indexOf("}", i));
+  };
+
+  it("bounds the Now band by the viewport, never by a fixed pixel or 45vh cap", () => {
+    const band = rule(".kb-nowf");
+    expect(band).toMatch(/max-height:\s*calc\(100dvh - var\(--kb-now-chrome\)\)/);
+    expect(band).toMatch(/--kb-now-chrome:\s*\d+px;/);
+    expect(band).not.toMatch(/max-height:\s*\d+px/);
+    expect(band).not.toContain("45vh");
+    expect(band).toContain("overflow-y: auto");
+    expect(band).toContain("flex: 0 0 auto");
+  });
+
+  it("keeps the band's counts bar sticky at the top", () => {
+    const top = rule(".kb-nowf__top");
+    expect(top).toContain("position: sticky");
+    expect(top).toContain("top: 0");
+  });
+
+  it("lays whole folder groups out in columns from 1280px, nested in the one 861px block", () => {
+    const wide = blocks(css.slice(css.indexOf("@media (min-width: 861px) {") + 10), /min-width:\s*1280px/);
+    expect(wide).toHaveLength(1);
+    expect(wide[0]).toMatch(/\.kb-nowf__groups \{[^}]*display: grid;/);
+    expect(wide[0]).toContain("grid-template-columns: repeat(auto-fill");
+    expect(wide[0]).toMatch(/\.kb-nowf__group \{[^}]*break-inside: avoid;/);
+  });
+
+  it("makes a row one 32px line with an ellipsised summary and a compact group head", () => {
+    expect(rule(".kb-nowf__row")).toContain("min-height: 32px");
+    expect(rule(".kb-nowf__line1")).toContain("flex-wrap: nowrap");
+    // A working row never wraps; only a blocked row's request block may take a second line.
+    expect(rule(".kb-nowf__row")).toContain("flex-wrap: nowrap");
+    expect(rule(".kb-nowf__row.is-blocked")).toContain("flex-wrap: wrap");
+    const line2 = rule(".kb-nowf__line2");
+    expect(line2).toContain("flex: 1 1 0");
+    expect(line2).toContain("min-width: 0");
+    expect(rule(".kb-nowf__row > .kb-nowf__links")).toContain("flex: none");
+    const doing = css.slice(css.indexOf(".kb-nowf__line2 .kb-nowf__doing {"));
+    expect(doing.slice(0, doing.indexOf("}"))).toContain("text-overflow: ellipsis");
+    expect(rule(".kb-nowf__group-head")).toContain("font-size: var(--fs-sm)");
+  });
+
   it("uses no type-size literal below 12px", () => {
     expect(css).not.toMatch(/font(-size)?:[^;]*[^\d.](\d|1[01])(\.\d+)?px/);
   });

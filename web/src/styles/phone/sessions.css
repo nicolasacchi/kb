@@ -529,6 +529,10 @@
   :root:root .kb-nowf > * {
     flex: none;
   }
+  /* GLANCE4: the groups' wrapper dissolves on a phone; the groups stack as before. */
+  :root:root .kb-nowf__groups {
+    display: contents;
+  }
   :root:root .kb-nowf__seg {
     display: inline-flex;
     border: 1px solid var(--rule);
