@@ -227,6 +227,9 @@ export async function cornerSamples(page: Page, sel: string): Promise<{ box: Box
       return r.width > 0 && r.height > 0;
     });
     if (!el) return null;
+    // GLANCE5: a page that grows (live rows above the list) can leave the control below the fold; only then bring it into view.
+    const r0 = el.getBoundingClientRect();
+    if (r0.top < 0 || r0.bottom > window.innerHeight) (el as HTMLElement).scrollIntoView({ block: "center" });
     const r = el.getBoundingClientRect();
     const q = (n: number) => Math.round(n * 10) / 10;
     const pts: [string, number, number][] = [
