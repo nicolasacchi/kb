@@ -999,8 +999,12 @@ pub async fn show(
     } else {
         null()
     };
+    // TOUCHFIX — the touched-artifact scan can outlast the client on a large
+    // capture: a failed or `pending` fetch is a caption, never a failed
+    // command (the other sections keep `?`).
     let touches: serde_json::Value = if want("touches") {
-        fetch("touches").await?
+        let fetched: Result<serde_json::Value, reqwest::Error> = fetch("touches").await;
+        fetched.unwrap_or_else(|_| serde_json::json!({ "pending": true }))
     } else {
         null()
     };
@@ -1316,7 +1320,9 @@ pub async fn show(
             }
         }
     }
-    if want("touches") {
+    if want("touches") && touches["pending"].as_bool().unwrap_or(false) {
+        println!("\ntouched artifacts: still being computed (run again shortly)");
+    } else if want("touches") {
         let touched = touches["artifact_ids"].as_array();
         println!(
             "\ntouched artifacts ({}, {})",
