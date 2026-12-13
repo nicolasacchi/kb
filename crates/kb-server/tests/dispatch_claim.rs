@@ -617,7 +617,12 @@ async fn another_harness_outside_kb_term_is_still_refused_and_so_is_an_act_await
     .await;
     assert_eq!(st, 409, "{v}");
     assert_eq!(problem_type(&v), "urn:kb:errors:not-in-kb-term");
-    let (st, v) = claim(s.addr, "d-2", "omp-ext-2").await;
+    let last_send = ledger_rows(&s.paths)
+        .into_iter()
+        .rfind(|r| r.kind == Kind::Send)
+        .expect("the stranger's act")
+        .id;
+    let (st, v) = claim(s.addr, &last_send, "omp-ext-2").await;
     assert_eq!(st, 409, "nothing was held: {v}");
     assert_eq!(s.fake.count("paste"), 0);
 }
