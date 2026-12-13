@@ -1551,6 +1551,74 @@ async fn stopping_a_queued_act_cancels_it_and_a_strangers_stop_changes_nothing()
     assert_eq!(problem_type(&v), "urn:kb:errors:not-stoppable");
 }
 
+/// An operator route (`pause`, `deny`, `stop-chain`) with the SPA headers.
+async fn operator_post(addr: std::net::SocketAddr, path: &str) -> u16 {
+    reqwest::Client::new()
+        .post(format!("http://{addr}/api/dispatch/{path}"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// Operator ruling 2026-12-13: a global pause refuses every agent write
+/// except `stop`, and the operator's own Deny and Stop chain keep working.
+#[tokio::test]
+async fn a_stop_is_admitted_during_a_global_pause_and_every_other_verb_is_refused() {
+    let s = boot(Opts::on(), seed_chain).await;
+    up(&s, "parent-1", "tparent", true).await;
+    up(&s, "child-1", "tchild", false).await;
+    up(&s, "stranger-1", "tstr", true).await;
+    let (_, v) = post_start(
+        s.addr,
+        &send_body("child-1", "held while busy", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(v["state"], "queued", "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+
+    assert_eq!(operator_post(s.addr, "pause").await, 200);
+
+    // Text acts stay refused under the pause.
+    let (st, v) = post_start(s.addr, &send_body("child-1", "more", Some("parent-1")), false).await;
+    assert_eq!(st, 503, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:dispatch-paused");
+
+    // A stranger's stop is still only recorded, and the operator can deny it.
+    let (st, v) = post_start(s.addr, &stop_body(&id, Some("stranger-1")), false).await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let pending = v["id"].as_str().unwrap().to_string();
+    assert_eq!(show(s.addr, &id).await["state"], "queued");
+    assert_eq!(
+        operator_post(s.addr, &format!("{pending}/deny")).await,
+        200,
+        "the operator's Deny works while paused"
+    );
+
+    // The sender's own stop of its queued act is admitted and cancels it.
+    let (st, v) = post_start(s.addr, &stop_body(&id, Some("parent-1")), false).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(show(s.addr, &id).await["state"], "cancelled");
+
+    // So is the stop of a running own child: no key, no kill.
+    let (st, v) = post_start(s.addr, &stop_body("d-1", Some("parent-1")), false).await;
+    assert_eq!(st, 202, "{v}");
+    assert!(v["text"].as_str().unwrap().contains("no key was sent"), "{v}");
+    assert_eq!(s.fake.count("kill"), 0);
+    assert_eq!(s.fake.count("paste"), 0, "nothing was typed under the pause");
+
+    // The operator's Stop chain works while paused too.
+    assert_eq!(operator_post(s.addr, "d-1/stop-chain").await, 200);
+}
+
 #[tokio::test]
 async fn stopping_a_running_child_sends_no_key_and_closes_its_chain() {
     let s = boot(Opts::on(), seed_chain).await;

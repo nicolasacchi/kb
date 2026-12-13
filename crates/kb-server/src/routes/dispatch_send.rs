@@ -13,7 +13,8 @@
 //! 2. Resolve the target and decide CONSENT from the ledger alone.
 //! 3. LEDGER FIRST: append the act row. A failed append delivers nothing.
 //!    Every refusal appends `outcome{refused, reason}` after it.
-//! 4. Refusals, in order: global pause (503), rate cap (429), self-send,
+//! 4. Refusals, in order: global pause (503; a `stop` is admitted during a
+//!    pause, every other verb is refused), rate cap (429), self-send,
 //!    unknown / unbound target, target outside kb-term, stopped chain,
 //!    duplicate, cycle. A refusal closes the act.
 //! 5. Consent. The operator is `free`. An agent is `free` only on its own
@@ -571,9 +572,11 @@ async fn accepted(cx: &Cx<'_>, id: &str, extra: Option<&str>) -> Response<Body> 
 }
 
 /// The checks every text act and stop shares: the global pause, then the
-/// per-sender rate cap (the operator is exempt from the cap).
-fn base_refusal(cx: &Cx<'_>) -> Option<&'static str> {
-    if PolicyView::from_rows(&cx.rows).paused() {
+/// per-sender rate cap (the operator is exempt from the cap). A `stop` is
+/// admitted during a pause (operator ruling 2026-12-13): it types nothing
+/// and only takes work away, so `pause_applies` is false for it.
+fn base_refusal(cx: &Cx<'_>, pause_applies: bool) -> Option<&'static str> {
+    if pause_applies && PolicyView::from_rows(&cx.rows).paused() {
         return Some("dispatch-paused");
     }
     if !cx.operator && recent_acts(&cx.rows, &cx.actor, cx.now) >= RATE_PER_MIN_PER_SENDER as usize
@@ -586,7 +589,7 @@ fn base_refusal(cx: &Cx<'_>) -> Option<&'static str> {
 /// Every refusal of a text act that precedes consent, in order. `Some` when
 /// the act was refused (row written, answer ready).
 async fn text_refusal(cx: &Cx<'_>, act: &Row, res: &Resolved) -> Option<Response<Body>> {
-    if let Some(reason) = base_refusal(cx) {
+    if let Some(reason) = base_refusal(cx, true) {
         return Some(refused(cx, act, reason, None).await);
     }
     if let (Some(s), Some(t)) = (cx.sender_sid.as_deref(), res.sid.as_deref()) {
@@ -845,7 +848,7 @@ async fn do_stop(cx: &Cx<'_>, of: &str) -> Response<Body> {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if let Some(reason) = base_refusal(cx) {
+    if let Some(reason) = base_refusal(cx, false) {
         return refused(cx, &stop, reason, None).await;
     }
     if !stoppable {

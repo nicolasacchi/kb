@@ -1463,8 +1463,9 @@ kb dispatch stop <d-N>              STOP an act: a queued act of yours is
                                     is delivered to it or its descendants.
                                     An act that is not yours is recorded
                                     `pending-operator` and nothing changes.
+                                    A stop is accepted during a global pause.
                                     Exit 0 accepted · 1 error · 2 unknown act
-                                    · 3 refused (a final act, a pause).
+                                    · 3 refused (a final act, the rate cap).
 kb dispatch reply <d-N> <TEXT...|->
                                     ANSWER an act that was addressed to you;
                                     the text goes to that act's sender and
