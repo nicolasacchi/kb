@@ -433,7 +433,14 @@ async fn report(
     seam(addr, id, "report", &b, &[]).await
 }
 
-const XFF: [(&str, &str); 1] = [("X-Forwarded-For", "203.0.113.9")];
+/// A forged non-loopback client WITH the daemon's bearer token: past
+/// `auth_bearer` (which would 401 a token-less outsider first), so the
+/// handler's own loopback-only rule is what answers.
+const TOKEN: &str = "test-token-fixture-deadbeef";
+const XFF: [(&str, &str); 2] = [
+    ("X-Forwarded-For", "203.0.113.9"),
+    ("Authorization", "Bearer test-token-fixture-deadbeef"),
+];
 
 async fn show(addr: std::net::SocketAddr, id: &str) -> Value {
     let resp = reqwest::Client::new()
@@ -777,7 +784,25 @@ async fn only_the_claiming_session_reports_and_only_once_with_a_closed_reason() 
 
 #[tokio::test]
 async fn a_non_loopback_caller_is_refused_on_both_routes_and_the_hold_is_intact() {
-    let (s, id) = held("loopback only").await;
+    let s = boot(opts_on(), |paths| {
+        std::fs::create_dir_all(&paths.config).unwrap();
+        std::fs::write(paths.token_file(), TOKEN).unwrap();
+    })
+    .await;
+    omp_up(s.addr, "omp-ext-1").await;
+    let (st, v) = op_send(s.addr, "omp-ext-1", "loopback only").await;
+    assert_eq!(st, 202, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    // Without the token a forged outsider never even reaches the handler.
+    let (st, _) = seam(
+        s.addr,
+        &id,
+        "claim",
+        &json!({"session_id": "omp-ext-1"}),
+        &[("X-Forwarded-For", "203.0.113.9")],
+    )
+    .await;
+    assert_eq!(st, 401);
     let (st, v) = seam(
         s.addr,
         &id,
