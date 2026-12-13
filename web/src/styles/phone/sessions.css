@@ -860,4 +860,26 @@
     min-height: var(--touch-min);
     min-width: var(--touch-min);
   }
+
+  /* ── DISP24: the control banner and the controlled chip ─────────────────────────────────────────────
+     The banner sits in normal flow above the terminal stage (never fixed or sticky), so it cannot cover
+     the input bar or the choice bar; every control in it is a 44 px target. */
+  :root:root .kb-ctlbanner {
+    position: static;
+    padding: var(--pad-2);
+  }
+  :root:root .kb-ctlbanner .kb-dispatch__btn,
+  :root:root .kb-ctlbanner .kb-ctlbanner__more {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-ctlbanner .kb-dispatch__btn {
+    width: auto;
+  }
+  :root:root .kb-dispatch-controlled {
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2);
+  }
 }
