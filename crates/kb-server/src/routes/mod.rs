@@ -153,6 +153,7 @@ pub mod desk;
 pub mod dispatch;
 pub mod dispatch_api;
 pub mod dispatch_ops;
+pub mod dispatch_send;
 pub mod dispatch_start;
 pub mod docs;
 pub mod docs_asof;

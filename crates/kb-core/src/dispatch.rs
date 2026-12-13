@@ -768,6 +768,10 @@ impl Serialize for DerivedState {
 ///   only before delivery, `ended` from anywhere except `replied`;
 /// - terminal states and `replied` are sticky: a later row never changes
 ///   them;
+/// - a `reply` row whose `of` is the act moves a `delivered` or `seen` act to
+///   `replied`, provided the reply is itself live (derived `queued`,
+///   `delivered`, `seen` or `replied`); a pending, refused, expired or
+///   cancelled reply changes nothing;
 /// - expiry exists only as an `outcome` row; unknown kinds and unknown
 ///   outcome states are ignored.
 pub fn derive_state(row_seq: u64, rows: &[Row]) -> Option<DerivedState> {
@@ -819,6 +823,25 @@ fn fold(row_seq: u64, rows: &[Row]) -> Option<(DerivedState, bool)> {
             Kind::Stop => {
                 if undelivered {
                     state = DerivedState::Cancelled;
+                }
+            }
+            Kind::Reply => {
+                // A reply to this act counts once the act is delivered, and
+                // only while the reply is itself live: a reply still waiting
+                // for the operator, or one that was refused, expired or
+                // cancelled, never flips the act it answers.
+                let live = matches!(
+                    fold(r.seq, rows),
+                    Some((
+                        DerivedState::Queued
+                            | DerivedState::Delivered
+                            | DerivedState::Seen
+                            | DerivedState::Replied,
+                        _
+                    ))
+                );
+                if live && matches!(state, DerivedState::Delivered | DerivedState::Seen) {
+                    state = DerivedState::Replied;
                 }
             }
             Kind::Outcome => {
@@ -884,6 +907,80 @@ pub fn seen_is_unconfirmed(row_seq: u64, rows: &[Row]) -> bool {
         .filter(|r| r.seq > row_seq && r.of.as_deref() == Some(target.id.as_str()))
         .filter(|r| r.kind == Kind::Outcome && r.state == Some(OutcomeState::Seen))
         .any(|r| r.reason.as_deref() == Some("unconfirmed"))
+}
+
+// ---------------------------------------------------------------------------
+// Chains (pure, read time, never stored)
+// ---------------------------------------------------------------------------
+
+/// The session a `start` act bound: the newest `delivered` outcome row of
+/// `start_id` that names a session. `None` while the start is unbound.
+pub fn bound_child(rows: &[Row], start_id: &str) -> Option<String> {
+    rows.iter()
+        .filter(|o| {
+            o.kind == Kind::Outcome
+                && o.state == Some(OutcomeState::Delivered)
+                && o.of.as_deref() == Some(start_id)
+        })
+        .filter_map(|o| o.to.as_ref().and_then(|t| t.session_id.clone()))
+        .next_back()
+}
+
+/// Every session that descends from `sid` through `start` acts: the bound
+/// children of the starts `sid` made, then theirs, at most [`MAX_DEPTH`]
+/// levels down. `sid` itself is never in the set.
+pub fn descendants(rows: &[Row], sid: &str) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let mut frontier = vec![sid.to_string()];
+    for _ in 0..MAX_DEPTH {
+        let mut next = Vec::new();
+        for parent in &frontier {
+            for start in rows.iter().filter(|r| {
+                r.kind == Kind::Start && r.from.kind == FromKind::Session && r.from.id == *parent
+            }) {
+                if let Some(child) = bound_child(rows, &start.id) {
+                    if child != sid && out.insert(child.clone()) {
+                        next.push(child);
+                    }
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    out
+}
+
+/// The sessions no further act may be delivered to: the bound child of every
+/// DELIVERED `start` that a free `stop` row names (`of`), and that child's
+/// descendants. A stop of an undelivered start cancels the act instead and
+/// marks nothing.
+pub fn stopped_sessions(rows: &[Row]) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    for stop in rows
+        .iter()
+        .filter(|r| r.kind == Kind::Stop && r.consent.effective() == Consent::Free)
+    {
+        let Some(of) = stop.of.as_deref() else {
+            continue;
+        };
+        let Some(start) = rows.iter().find(|r| r.kind == Kind::Start && r.id == of) else {
+            continue;
+        };
+        if !matches!(
+            derive_state(start.seq, rows),
+            Some(DerivedState::Delivered | DerivedState::Seen | DerivedState::Replied)
+        ) {
+            continue;
+        }
+        if let Some(child) = bound_child(rows, &start.id) {
+            out.extend(descendants(rows, &child));
+            out.insert(child);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1591,6 +1688,100 @@ mod tests {
             ),
         ];
         assert!(!seen_is_unconfirmed(1, &confirmed));
+    }
+
+    // -- chains -------------------------------------------------------------
+
+    /// Append a free `start` from `from`, bound (delivered) to `child`.
+    fn bound_start(l: &DispatchLedger, at: i64, from: &str, child: &str) -> Row {
+        let mut n = NewRow::new(at, Kind::Start, session(from));
+        n.consent = Consent::Free;
+        n.body_raw = Some("go");
+        let act = l.append(n).unwrap();
+        let mut o = NewRow::new(at + 1, Kind::Outcome, operator());
+        o.of = Some(act.id.clone());
+        o.state = Some(OutcomeState::Delivered);
+        o.to = Some(Target {
+            session_id: Some(child.into()),
+            term_id: Some("t-1".into()),
+            harness: "claude".into(),
+            cwd_basename: String::new(),
+        });
+        l.append(o).unwrap();
+        act
+    }
+
+    #[test]
+    fn descendants_follow_bound_children_transitively_and_stop_at_the_depth_bound() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
+        bound_start(&l, 1, "a", "b");
+        bound_start(&l, 3, "b", "c");
+        bound_start(&l, 5, "c", "d");
+        bound_start(&l, 7, "d", "e");
+        // An unbound start (no delivered outcome) binds nobody.
+        let mut n = NewRow::new(9, Kind::Start, session("a"));
+        n.consent = Consent::Free;
+        n.body_raw = Some("pending");
+        l.append(n).unwrap();
+        let rows = l.read_rows().unwrap();
+        let d = descendants(&rows, "a");
+        let mut got: Vec<&str> = d.iter().map(String::as_str).collect();
+        got.sort_unstable();
+        assert_eq!(got, ["b", "c", "d"], "three levels, never the fourth");
+        assert!(descendants(&rows, "b").contains("c"));
+        assert!(!descendants(&rows, "b").contains("a"), "never an ancestor");
+        assert!(descendants(&rows, "stranger").is_empty());
+        assert!(!descendants(&rows, "a").contains("a"));
+    }
+
+    #[test]
+    fn a_start_cycle_cannot_loop_descendants() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
+        bound_start(&l, 1, "a", "b");
+        bound_start(&l, 3, "b", "a");
+        let rows = l.read_rows().unwrap();
+        let d = descendants(&rows, "a");
+        assert!(d.contains("b") && !d.contains("a"), "{d:?}");
+    }
+
+    #[test]
+    fn stopped_sessions_names_the_child_and_its_descendants_of_a_delivered_start_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
+        let first = bound_start(&l, 1, "a", "b");
+        bound_start(&l, 3, "b", "c");
+        let queued = {
+            let mut n = NewRow::new(5, Kind::Start, session("a"));
+            n.consent = Consent::Free;
+            n.body_raw = Some("queued");
+            l.append(n).unwrap()
+        };
+        // A free stop of the queued start cancels it and marks nothing; a
+        // stop row that waits for the operator (no `of`) marks nothing.
+        let mut s = NewRow::new(6, Kind::Stop, session("a"));
+        s.consent = Consent::Free;
+        s.of = Some(queued.id.clone());
+        l.append(s).unwrap();
+        let mut s = NewRow::new(7, Kind::Stop, session("x"));
+        s.consent = Consent::Operator;
+        s.parent = Some(first.id.clone());
+        l.append(s).unwrap();
+        assert!(stopped_sessions(&l.read_rows().unwrap()).is_empty());
+        let mut s = NewRow::new(8, Kind::Stop, session("a"));
+        s.consent = Consent::Free;
+        s.of = Some(first.id.clone());
+        l.append(s).unwrap();
+        let rows = l.read_rows().unwrap();
+        let mut got: Vec<String> = stopped_sessions(&rows).into_iter().collect();
+        got.sort();
+        assert_eq!(got, ["b", "c"]);
+        // The stop of a delivered start leaves the start delivered.
+        assert_eq!(
+            derive_state(first.seq, &rows),
+            Some(DerivedState::Delivered)
+        );
     }
 
     // -- never scored -------------------------------------------------------
