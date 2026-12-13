@@ -161,6 +161,39 @@ describe("ActList", () => {
   });
 });
 
+describe("ActList chain summary (DISP24)", () => {
+  const chain = [
+    act(1, { kind: "start", state: "delivered" }),
+    act(2, { parent: "d-1", root: "d-1", depth: 1, state: "queued" }),
+    act(3, { parent: "d-2", root: "d-1", depth: 2, state: "pending-operator" }),
+    act(9, { state: "replied" }),
+  ];
+
+  it("renders one summary row per chain, ahead of its first act, with the counts", () => {
+    render(<ActList rows={threadRows(chain)} acts={chain} canAct actions={actions()} onStopChain={() => {}} />);
+    const sums = screen.getAllByTestId("dispatch-chain");
+    expect(sums.map((s) => s.getAttribute("data-root")).sort()).toEqual(["d-1", "d-9"]);
+    const first = sums.find((s) => s.getAttribute("data-root") === "d-1") as HTMLElement;
+    expect(first.textContent).toContain("claude s-1");
+    expect(within(first).getByTestId("dispatch-chain-stats").textContent).toBe("2 children · 3 open · depth 2");
+    // The summary precedes the root act in the list.
+    const list = screen.getByTestId("dispatch-acts");
+    const items = [...list.children];
+    expect(items.indexOf(first)).toBe(items.indexOf(screen.getAllByTestId("dispatch-act").find((a) => a.getAttribute("data-act-id") === "d-1") as HTMLElement) - 1);
+  });
+
+  it("keeps Stop chain in the summary row, named by its root, and only for a chain with an undelivered act", () => {
+    const onStop = vi.fn();
+    render(<ActList rows={threadRows(chain)} acts={chain} canAct actions={actions()} onStopChain={onStop} />);
+    const buttons = screen.getAllByRole("button", { name: /Stop chain/ });
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Stop chain d-1"]);
+    expect(buttons[0].textContent).toBe("Stop chain");
+    expect(buttons[0].closest("[data-testid='dispatch-chain']")?.getAttribute("data-root")).toBe("d-1");
+    fireEvent.click(buttons[0]);
+    expect(onStop).toHaveBeenCalledWith("d-1");
+  });
+});
+
 describe("PolicyBar", () => {
   const toggles = [
     { id: "s-1", harness: "claude", handsOff: true },

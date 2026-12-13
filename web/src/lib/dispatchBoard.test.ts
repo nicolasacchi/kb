@@ -2,7 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { DispatchAct, DispatchKind } from "../api/dispatch";
 import {
   MAX_INDENT,
+  bannerActs,
+  boardHref,
+  buildBoardFilter,
   chainStoppable,
+  chainSummaries,
+  controlledSessions,
+  filterActs,
+  parseBoardFilter,
+  stopChainConfirmBody,
   mergeActs,
   needsYou,
   senderParts,
@@ -137,5 +145,110 @@ describe("controls", () => {
     const merged = mergeActs([a, act(2)], [b]);
     expect(merged.map((x) => x.id)).toEqual(["d-2", "d-1"]);
     expect(merged[1].state).toBe("queued");
+  });
+});
+
+describe("DISP24 board filter", () => {
+  it("parses session and root, drops anything that is not a plain id token", () => {
+    expect(parseBoardFilter("")).toEqual({});
+    expect(parseBoardFilter("?session=s-demo.1_x")).toEqual({ session: "s-demo.1_x" });
+    expect(parseBoardFilter("session=s-1&root=d-9")).toEqual({ session: "s-1", root: "d-9" });
+    expect(parseBoardFilter("?session=a%20b&root=d%2F9")).toEqual({});
+    expect(parseBoardFilter("?session=&root=")).toEqual({});
+    expect(parseBoardFilter(`?session=${"x".repeat(129)}`)).toEqual({});
+    expect(parseBoardFilter(`?session=${"x".repeat(128)}`)).toEqual({ session: "x".repeat(128) });
+    expect(parseBoardFilter("?other=1&root=d-1")).toEqual({ root: "d-1" });
+  });
+
+  it("builds a canonical query and round-trips", () => {
+    expect(buildBoardFilter({})).toBe("");
+    expect(buildBoardFilter({ session: "s-1" })).toBe("session=s-1");
+    expect(buildBoardFilter({ root: "d-9", session: "s-1" })).toBe("session=s-1&root=d-9");
+    expect(buildBoardFilter({ session: "bad token" })).toBe("");
+    for (const f of [{}, { session: "s-1" }, { root: "d-2" }, { session: "s-1", root: "d-2" }]) {
+      expect(parseBoardFilter(buildBoardFilter(f))).toEqual(f);
+    }
+    expect(boardHref({})).toBe("/dispatch");
+    expect(boardHref({ session: "s-1" })).toBe("/dispatch?session=s-1");
+  });
+
+  it("filters by chain root, and by session as sender or target of any act of a chain", () => {
+    const acts = [
+      act(1, { actor: { label: "claimed", kind: "session", id: "s-a", harness: "claude", strength: "claimed" }, to: { session_id: "s-b", harness: "omp", cwd_basename: "" } }),
+      act(2, { parent: "d-1", root: "d-1", depth: 1, actor: { label: "claimed", kind: "session", id: "s-b", harness: "omp", strength: "claimed" }, to: { session_id: "s-c", harness: "omp", cwd_basename: "" } }),
+      act(3, { to: { session_id: "s-z", harness: "omp", cwd_basename: "" } }),
+    ];
+    expect(filterActs(acts, {}).map((a) => a.id)).toEqual(["d-1", "d-2", "d-3"]);
+    expect(filterActs(acts, { root: "d-1" }).map((a) => a.id)).toEqual(["d-1", "d-2"]);
+    expect(filterActs(acts, { session: "s-c" }).map((a) => a.id)).toEqual(["d-1", "d-2"]);
+    expect(filterActs(acts, { session: "s-z" }).map((a) => a.id)).toEqual(["d-3"]);
+    expect(filterActs(acts, { session: "s-none" })).toEqual([]);
+    expect(filterActs(acts, { session: "s-z", root: "d-1" })).toEqual([]);
+  });
+});
+
+describe("DISP24 chain summaries", () => {
+  const chain = [
+    act(1, { kind: "start", state: "delivered" }),
+    act(2, { parent: "d-1", root: "d-1", depth: 1, state: "queued" }),
+    act(3, { parent: "d-2", root: "d-1", depth: 2, state: "pending-operator" }),
+    act(4, { parent: "d-3", root: "d-1", depth: 3, state: "replied" }),
+    act(5, { state: "cancelled" }),
+    act(6, { kind: "policy", root: "d-6" }),
+  ];
+
+  it("counts children, open, undelivered and depth per root, skipping policy rows", () => {
+    const sums = chainSummaries(chain);
+    expect(sums.map((s) => s.root)).toEqual(["d-1", "d-5"]);
+    expect(sums[0]).toEqual({ root: "d-1", actor: "claude s-1", children: 3, open: 3, undelivered: 2, depth: 3 });
+    expect(sums[1]).toEqual({ root: "d-5", actor: "claude s-5", children: 0, open: 0, undelivered: 0, depth: 0 });
+  });
+
+  it("falls back to the oldest act of a chain whose root is off the page", () => {
+    const orphan = [act(8, { parent: "d-2", root: "d-2", depth: 1 }), act(9, { parent: "d-8", root: "d-2", depth: 2 })];
+    const [s] = chainSummaries(orphan);
+    expect(s.root).toBe("d-2");
+    expect(s.actor).toBe("claude s-8");
+    expect(s.children).toBe(1);
+  });
+});
+
+describe("DISP24 stop-chain confirm text", () => {
+  it("says how many undelivered acts stop and that terminals are not killed", () => {
+    expect(stopChainConfirmBody(0, "d-1")).toBe(
+      "No act in chain d-1 is waiting to be delivered, so nothing will be cancelled. Acts already delivered are not recalled, and running terminals are NOT killed.",
+    );
+    expect(stopChainConfirmBody(1, "d-1")).toBe(
+      "This cancels 1 undelivered act in chain d-1. Acts already delivered are not recalled, and running terminals are NOT killed.",
+    );
+    expect(stopChainConfirmBody(2, "d-1")).toBe(
+      "This cancels 2 undelivered acts in chain d-1. Acts already delivered are not recalled, and running terminals are NOT killed.",
+    );
+  });
+});
+
+describe("DISP24 controlled sessions and banner acts", () => {
+  it("names the sessions with a pending-operator or queued deliverable act addressed to them", () => {
+    const acts = [
+      act(1, { state: "queued", to: { session_id: "s-a", harness: "omp", cwd_basename: "" } }),
+      act(2, { state: "pending-operator", to: { session_id: "s-b", harness: "omp", cwd_basename: "" } }),
+      act(3, { state: "delivered", to: { session_id: "s-c", harness: "omp", cwd_basename: "" } }),
+      act(4, { state: "queued", to: { harness: "omp", cwd_basename: "" } }),
+      act(5, { state: "queued", kind: "policy", to: { session_id: "s-d", harness: "omp", cwd_basename: "" } }),
+    ];
+    expect([...controlledSessions(acts)].sort()).toEqual(["s-a", "s-b"]);
+    expect(controlledSessions([]).size).toBe(0);
+  });
+
+  it("lists in-flight acts addressed to the session, newest first, never another session's", () => {
+    const to = (sid: string) => ({ session_id: sid, harness: "omp", cwd_basename: "" });
+    const acts = [
+      act(1, { state: "queued", to: to("s-a") }),
+      act(2, { state: "delivered", to: to("s-a") }),
+      act(3, { state: "replied", to: to("s-a") }),
+      act(4, { state: "queued", to: to("s-b") }),
+      act(5, { state: "pending-operator", to: to("s-a") }),
+    ];
+    expect(bannerActs(acts, "s-a").map((a) => a.id)).toEqual(["d-5", "d-2", "d-1"]);
   });
 });
