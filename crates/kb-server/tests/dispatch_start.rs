@@ -1001,8 +1001,35 @@ fn seed_chain(paths: &KbPaths) {
 /// (a fresh `start` holds the session `working`).
 async fn up(s: &Stack, sid: &str, term: &str, idle: bool) {
     s.fake.rows.lock().unwrap().push(row(term));
-    prime_directory(s.addr).await;
-    beat(s.addr, sid, "start", Some(term)).await;
+    // The binding is verified against the daemon's terminal directory; wait
+    // until the listing shows the session bound, re-claiming with a fresh
+    // directory and a `start` beat while it does not (never a fixed sleep).
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        prime_directory(s.addr).await;
+        beat(s.addr, sid, "start", Some(term)).await;
+        let listing: Value = reqwest::Client::new()
+            .get(format!("http://{}/api/terms", s.addr))
+            .header("Origin", format!("http://{}", s.addr))
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let bound = listing["terms"]
+            .as_array()
+            .is_some_and(|ts| ts.iter().any(|t| t["id"] == term && t["session_id"] == sid));
+        if bound {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{sid} never bound to {term}: {listing}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     if idle {
         beat(s.addr, sid, "turn_end", Some(term)).await;
     }
