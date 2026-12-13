@@ -1621,7 +1621,11 @@ async fn a_stop_is_admitted_during_a_global_pause_and_every_other_verb_is_refuse
         "{v}"
     );
     assert_eq!(s.fake.count("kill"), 0);
-    assert_eq!(s.fake.count("paste"), 0, "nothing was typed under the pause");
+    assert_eq!(
+        s.fake.count("paste"),
+        0,
+        "nothing was typed under the pause"
+    );
 
     // The operator's Stop chain works while paused too.
     assert_eq!(operator_post(s.addr, "d-1/stop-chain").await, 200);
