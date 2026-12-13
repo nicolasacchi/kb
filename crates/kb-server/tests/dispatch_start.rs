@@ -984,15 +984,15 @@ fn reply_body(of: &str, text: &str, sid: Option<&str>) -> Value {
     b
 }
 
-/// parent-1 -> child-1 (d-1, terminal t-child) -> gc-1 (d-3, terminal t-gc).
+/// parent-1 -> child-1 (d-1, terminal tchild) -> gc-1 (d-3, terminal tgc).
 fn seed_chain(paths: &KbPaths) {
     let l = DispatchLedger::open(paths).unwrap();
-    let d1 = seed_delivered(&l, agent("parent-1"), (None, 1, None), "t-child", "child-1");
+    let d1 = seed_delivered(&l, agent("parent-1"), (None, 1, None), "tchild", "child-1");
     seed_delivered(
         &l,
         agent("child-1"),
         (Some(d1.id.as_str()), 2, Some(d1.id.as_str())),
-        "t-gc",
+        "tgc",
         "gc-1",
     );
 }
@@ -1037,10 +1037,10 @@ async fn up(s: &Stack, sid: &str, term: &str, idle: bool) {
 
 /// The chain, the parent and a stranger, all idle and in kb-term.
 async fn chain_up(s: &Stack) {
-    up(s, "parent-1", "t-parent", true).await;
-    up(s, "child-1", "t-child", true).await;
-    up(s, "gc-1", "t-gc", true).await;
-    up(s, "stranger-1", "t-str", true).await;
+    up(s, "parent-1", "tparent", true).await;
+    up(s, "child-1", "tchild", true).await;
+    up(s, "gc-1", "tgc", true).await;
+    up(s, "stranger-1", "tstr", true).await;
 }
 
 async fn show(addr: std::net::SocketAddr, id: &str) -> Value {
@@ -1314,9 +1314,9 @@ async fn an_identical_send_within_the_window_is_a_duplicate() {
 #[tokio::test]
 async fn a_blocked_target_is_409_with_nothing_typed() {
     let s = boot(Opts::on(), seed_chain).await;
-    up(&s, "parent-1", "t-parent", true).await;
-    up(&s, "child-1", "t-child", true).await;
-    beat(s.addr, "child-1", "blocked", Some("t-child")).await;
+    up(&s, "parent-1", "tparent", true).await;
+    up(&s, "child-1", "tchild", true).await;
+    beat(s.addr, "child-1", "blocked", Some("tchild")).await;
     let (st, v) = post_start(s.addr, &send_body("child-1", "hi", Some("parent-1")), false).await;
     assert_eq!(st, 409, "{v}");
     assert_eq!(problem_type(&v), "urn:kb:errors:target-blocked");
@@ -1357,9 +1357,9 @@ async fn a_hands_off_target_is_409_and_a_global_pause_is_503() {
         );
     })
     .await;
-    up(&s, "parent-1", "t-parent", true).await;
-    up(&s, "child-1", "t-child", true).await;
-    up(&s, "gc-1", "t-gc", true).await;
+    up(&s, "parent-1", "tparent", true).await;
+    up(&s, "child-1", "tchild", true).await;
+    up(&s, "gc-1", "tgc", true).await;
     let (st, v) = post_start(s.addr, &send_body("child-1", "hi", Some("parent-1")), false).await;
     assert_eq!(st, 409, "{v}");
     assert_eq!(problem_type(&v), "urn:kb:errors:hands-off");
@@ -1375,8 +1375,8 @@ async fn a_hands_off_target_is_409_and_a_global_pause_is_503() {
         policy_row(&DispatchLedger::open(paths).unwrap(), "pause", None);
     })
     .await;
-    up(&p, "parent-1", "t-parent", true).await;
-    up(&p, "child-1", "t-child", true).await;
+    up(&p, "parent-1", "tparent", true).await;
+    up(&p, "child-1", "tchild", true).await;
     let (st, v) = post_start(p.addr, &send_body("child-1", "hi", Some("parent-1")), false).await;
     assert_eq!(st, 503, "{v}");
     assert_eq!(problem_type(&v), "urn:kb:errors:dispatch-paused");
@@ -1399,7 +1399,7 @@ async fn unknown_unbound_and_outside_kb_term_targets_are_refused_by_name() {
         l.append(n).unwrap();
     })
     .await;
-    up(&s, "parent-1", "t-parent", true).await;
+    up(&s, "parent-1", "tparent", true).await;
     // Known to the registry, but not running in kb-term.
     beat(s.addr, "plain-1", "start", None).await;
     let (st, v) = post_start(
@@ -1447,9 +1447,9 @@ async fn unknown_unbound_and_outside_kb_term_targets_are_refused_by_name() {
 #[tokio::test]
 async fn a_busy_target_holds_the_act_and_its_turn_end_beat_delivers_then_marks_it_seen_once() {
     let s = boot(Opts::on(), seed_chain).await;
-    up(&s, "parent-1", "t-parent", true).await;
+    up(&s, "parent-1", "tparent", true).await;
     // Working: a fresh start beat, no turn_end yet.
-    up(&s, "child-1", "t-child", false).await;
+    up(&s, "child-1", "tchild", false).await;
     let (st, v) = post_start(
         s.addr,
         &send_body("child-1", "when you are free", Some("parent-1")),
@@ -1462,7 +1462,7 @@ async fn a_busy_target_holds_the_act_and_its_turn_end_beat_delivers_then_marks_i
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(s.fake.count("paste"), 0, "nothing typed while it works");
 
-    beat(s.addr, "child-1", "turn_end", Some("t-child")).await;
+    beat(s.addr, "child-1", "turn_end", Some("tchild")).await;
     until("the held message is typed at turn_end", || {
         s.fake.count("enter") == 1
     })
@@ -1479,15 +1479,15 @@ async fn a_busy_target_holds_the_act_and_its_turn_end_beat_delivers_then_marks_i
 
     // The beat that delivered it did not mark it seen; the next one does,
     // once, and says so.
-    beat(s.addr, "child-1", "prompt", Some("t-child")).await;
+    beat(s.addr, "child-1", "prompt", Some("tchild")).await;
     until("seen is recorded", || {
         ledger_rows(&s.paths)
             .iter()
             .any(|r| r.of.as_deref() == Some(id.as_str()) && r.state == Some(OutcomeState::Seen))
     })
     .await;
-    beat(s.addr, "child-1", "turn_end", Some("t-child")).await;
-    beat(s.addr, "child-1", "prompt", Some("t-child")).await;
+    beat(s.addr, "child-1", "turn_end", Some("tchild")).await;
+    beat(s.addr, "child-1", "prompt", Some("tchild")).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let seen: Vec<Row> = ledger_rows(&s.paths)
         .into_iter()
@@ -1503,9 +1503,9 @@ async fn a_busy_target_holds_the_act_and_its_turn_end_beat_delivers_then_marks_i
 #[tokio::test]
 async fn stopping_a_queued_act_cancels_it_and_a_strangers_stop_changes_nothing() {
     let s = boot(Opts::on(), seed_chain).await;
-    up(&s, "parent-1", "t-parent", true).await;
-    up(&s, "child-1", "t-child", false).await;
-    up(&s, "stranger-1", "t-str", true).await;
+    up(&s, "parent-1", "tparent", true).await;
+    up(&s, "child-1", "tchild", false).await;
+    up(&s, "stranger-1", "tstr", true).await;
     let (_, v) = post_start(
         s.addr,
         &send_body("child-1", "never mind this", Some("parent-1")),
@@ -1537,7 +1537,7 @@ async fn stopping_a_queued_act_cancels_it_and_a_strangers_stop_changes_nothing()
         "{v}"
     );
     assert_eq!(show(s.addr, &id).await["state"], "cancelled");
-    beat(s.addr, "child-1", "turn_end", Some("t-child")).await;
+    beat(s.addr, "child-1", "turn_end", Some("tchild")).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(s.fake.count("paste"), 0, "a stopped act is never typed");
     assert_eq!(show(s.addr, &id).await["state"], "cancelled");
@@ -1677,13 +1677,13 @@ async fn sent_text_reaches_the_runner_only_never_disk_or_a_log() {
             &l,
             agent("aud-parent"),
             (None, 1, None),
-            "t-aud",
+            "taud",
             "aud-child",
         );
     })
     .await;
-    up(&s, "aud-parent", "t-aud-parent", true).await;
-    up(&s, "aud-child", "t-aud", true).await;
+    up(&s, "aud-parent", "taudparent", true).await;
+    up(&s, "aud-child", "taud", true).await;
     let sentinel = format!("ghp_{}", "q7W8e9R0t1".repeat(4).get(..36).unwrap());
     let (st, v) = post_start(
         s.addr,
