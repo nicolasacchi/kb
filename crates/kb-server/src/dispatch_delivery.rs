@@ -2028,7 +2028,11 @@ mod tests {
             let second = r.svc.submit(seq, paste_op("once"));
             tokio::pin!(second);
             tokio::select! {
-                res = &mut second => res,
+                res = &mut second => {
+                    // Refused up front, without reading: let the first go.
+                    gate.notify_one();
+                    res
+                }
                 _ = entered.notified() => {
                     // The second submit holds a stale `queued` read. Let the
                     // first finish completely, then let the second go on.
