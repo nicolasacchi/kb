@@ -528,9 +528,12 @@ impl DispatchLedger {
             }
         }
         if let Some(raw) = new.body_raw {
-            // After trimming leading whitespace: "\n/clear" is a command too.
+            // After trimming leading whitespace: "\n@x" is a mention too. A
+            // leading `/` is allowed since the 2026-12-13 operator ruling
+            // (slash commands may be delegated; the routes own the
+            // single-line rule).
             let t = raw.trim_start();
-            if new.kind.delivers_text() && (t.starts_with('/') || t.starts_with('@')) {
+            if new.kind.delivers_text() && t.starts_with('@') {
                 return Err(Error::BadRequest("body-slash-prefix".into()));
             }
         }
@@ -1128,7 +1131,7 @@ mod tests {
         }
         let exact = "y".repeat(BODY_MAX_BYTES);
         assert!(l.append(send(1, &exact)).is_ok());
-        for bad in ["/clear", "@file"] {
+        for bad in ["@file"] {
             for kind in [Kind::Send, Kind::Resume, Kind::Ask, Kind::Reply] {
                 let mut n = NewRow::new(1, kind, session("s-1"));
                 n.body_raw = Some(bad);
@@ -1138,13 +1141,17 @@ mod tests {
                 }
             }
         }
-        // A `start` body may begin with a slash (it is a task, not a paste).
+        // A body may begin with a slash (operator ruling 2026-12-13: slash
+        // commands may be delegated), for a start and for a text act.
         let mut n = NewRow::new(1, Kind::Start, session("s-1"));
         n.body_raw = Some("/tmp/x is the target");
         assert!(l.append(n).is_ok());
-        // Refusals minted nothing: the only seqs are the two successes.
+        let mut n = NewRow::new(1, Kind::Send, session("s-1"));
+        n.body_raw = Some("/clear");
+        assert!(l.append(n).is_ok());
+        // Refusals minted nothing: the only seqs are the three successes.
         let seqs: Vec<u64> = l.read_rows().unwrap().iter().map(|r| r.seq).collect();
-        assert_eq!(seqs, vec![1, 2]);
+        assert_eq!(seqs, vec![1, 2, 3]);
         // A basename with a slash is refused.
         let mut n = NewRow::new(1, Kind::Start, session("s-1"));
         n.to = Some(Target {
@@ -1533,7 +1540,7 @@ mod tests {
     fn the_prefix_refusal_runs_after_trimming_leading_whitespace() {
         let tmp = tempfile::tempdir().unwrap();
         let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
-        for bad in ["\n/clear", "  @x", "\t\n /y", "\u{a0}/z"] {
+        for bad in ["\n@clear", "  @x", "\t\n @y", "\u{a0}@z"] {
             for kind in [Kind::Send, Kind::Resume, Kind::Ask, Kind::Reply] {
                 let mut n = NewRow::new(1, kind, session("s-1"));
                 n.body_raw = Some(bad);
