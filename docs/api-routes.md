@@ -19,7 +19,14 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/desk` | `routes::desk::list` |
 | GET | `/api/dispatch` | `routes::dispatch_api::list` |
 | POST | `/api/dispatch` | `routes::dispatch_start::start` |
+| POST | `/api/dispatch/hands-off` | `routes::dispatch_ops::hands_off` |
+| POST | `/api/dispatch/pause` | `routes::dispatch_ops::pause` |
+| GET | `/api/dispatch/policy` | `routes::dispatch_ops::policy` |
+| POST | `/api/dispatch/resume` | `routes::dispatch_ops::resume` |
 | GET | `/api/dispatch/{id}` | `routes::dispatch_api::show` |
+| POST | `/api/dispatch/{id}/approve` | `routes::dispatch_ops::approve` |
+| POST | `/api/dispatch/{id}/deny` | `routes::dispatch_ops::deny` |
+| POST | `/api/dispatch/{root}/stop-chain` | `routes::dispatch_ops::stop_chain` |
 | GET | `/api/events` | `routes::events::get` |
 | GET | `/api/events.schema.json` | `routes::schema::enum_get` |
 | GET | `/api/events/schema/{kind}/{version}` | `routes::schema::per_type` |
@@ -286,4 +293,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_276 routes._
+_283 routes._

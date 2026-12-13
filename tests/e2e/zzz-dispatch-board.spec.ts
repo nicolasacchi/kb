@@ -1,0 +1,164 @@
+import { test, expect } from "@playwright/test";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+// DISP14 - the Dispatch board end to end: a daemon of its own (port 4740) with
+// `[dispatch]` and `[terminal]` both on, a hand-seeded SYNTHETIC ledger holding
+// one act that waits for the operator, and a real browser that opens /dispatch,
+// reads the full text, clicks Approve and watches the row leave Needs-you and
+// read `queued` - with exactly one approve row appended to the ledger.
+//
+// A daemon of its own, not the shared one: the shared daemon runs with both
+// tiers off, and turning them on there would move every other spec's DOM.
+// Named `zzz-` like the other specs that add state the rest never expect.
+
+const REPO_ROOT = resolve(__dirname, "..", "..");
+const KB_SERVER_BIN = resolve(REPO_ROOT, "target", "fast", "kb-server");
+const SPA_DIST = resolve(REPO_ROOT, "web", "dist");
+const PORT = 4740;
+const BASE = `http://127.0.0.1:${PORT}`;
+const DAEMON = "dispatch-e2e";
+const PENDING_TEXT = "please run the migration for the demo project, then report the row count";
+
+let proc: ChildProcess | null = null;
+let ledgerPath = "";
+
+function row(o: Record<string, unknown>): string {
+  return JSON.stringify(o);
+}
+
+function ledgerLines(): string[] {
+  return readFileSync(ledgerPath, "utf-8")
+    .split("\n")
+    .filter((l) => l.trim() !== "");
+}
+
+async function waitForDaemon(timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`${BASE}/api/identity`);
+      if (r.ok) return true;
+    } catch {
+      // not up yet
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return false;
+}
+
+test.beforeAll(async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "kb-dispatch-e2e-"));
+  const source = join(tmp, "corpus");
+  mkdirSync(source, { recursive: true });
+  writeFileSync(join(source, "seed.md"), "# seed\n\none doc\n", "utf-8");
+  const cfg = join(tmp, "kb.toml");
+  writeFileSync(
+    cfg,
+    `[daemon]
+name = "${DAEMON}"
+
+[server]
+addr = "127.0.0.1:${PORT}"
+
+[defaults]
+disable_embedder_fallback = true
+
+[terminal]
+enabled = true
+
+[dispatch]
+enabled = true
+
+[kb.demo]
+path = "${source}"
+`,
+    "utf-8",
+  );
+  // KB_HOME = <tmp>/{state,config,cache}; the daemon's state is <state>/<name>.
+  const dispatchDir = join(tmp, "state", DAEMON, "dispatch");
+  mkdirSync(dispatchDir, { recursive: true });
+  mkdirSync(join(tmp, "config"), { recursive: true });
+  mkdirSync(join(tmp, "cache"), { recursive: true });
+  ledgerPath = join(dispatchDir, "ledger.jsonl");
+  const zeros = "0".repeat(64);
+  writeFileSync(
+    ledgerPath,
+    [
+      row({
+        seq: 1,
+        id: "d-1",
+        at: 1_700_000_000,
+        kind: "send",
+        from: { kind: "session", id: "s-demo-aa11", harness: "claude", strength: "claimed" },
+        to: { session_id: "s-demo-bb22", harness: "omp", cwd_basename: "demo" },
+        depth: 0,
+        body: { scrubbed: PENDING_TEXT, sha256: zeros, len: PENDING_TEXT.length },
+        consent: "operator",
+      }),
+      "",
+    ].join("\n"),
+    "utf-8",
+  );
+
+  proc = spawn(KB_SERVER_BIN, ["--config", cfg], {
+    env: {
+      ...process.env,
+      KB_HOME: tmp,
+      KB_SPA_DIST: SPA_DIST,
+      RUST_LOG: "warn",
+    },
+    stdio: "ignore",
+  });
+  const ok = await waitForDaemon(30_000);
+  if (!ok) {
+    proc.kill("SIGTERM");
+    throw new Error(`dispatch daemon on :${PORT} never came up`);
+  }
+});
+
+test.afterAll(() => {
+  proc?.kill("SIGTERM");
+  proc = null;
+});
+
+test.describe("dispatch board", () => {
+  test("approve a hand-seeded pending act", async ({ page }) => {
+    await page.goto(`${BASE}/dispatch`);
+    await expect(page.getByTestId("dispatch-board")).toBeVisible();
+
+    // Needs-you lists the act with its FULL scrubbed text and a claimed sender.
+    const need = page.getByTestId("dispatch-needs-row");
+    await expect(need).toHaveCount(1);
+    await expect(need.getByTestId("dispatch-needs-text")).toHaveText(PENDING_TEXT);
+    await expect(need.getByTestId("dispatch-sender")).toContainText("claimed");
+    await expect(need.getByTestId("dispatch-sender")).toContainText("s-demo-aa11");
+    await expect(need).toContainText("s-demo-bb22");
+    // The act is also in the list, pending.
+    const act = page.locator('[data-testid="dispatch-act"][data-act-id="d-1"]');
+    await expect(act.getByTestId("dispatch-state")).toHaveAttribute("data-state", "pending-operator");
+
+    const before = ledgerLines().length;
+    await need.getByRole("button", { name: /Approve d-1/ }).click();
+
+    // The row leaves Needs-you and reads queued, with no reload (SSE re-read).
+    await expect(page.getByTestId("dispatch-needs-row")).toHaveCount(0, { timeout: 10_000 });
+    await expect(act.getByTestId("dispatch-state")).toHaveAttribute("data-state", "queued");
+
+    // Exactly one approve row, written by the operator.
+    const lines = ledgerLines();
+    expect(lines.length).toBe(before + 1);
+    const added = JSON.parse(lines[lines.length - 1]);
+    expect(added.kind).toBe("approve");
+    expect(added.of).toBe("d-1");
+    expect(added.from.kind).toBe("operator");
+    expect(added.from.strength).toBe("operator");
+  });
+
+  test("the sessions page links to the board when dispatch is on", async ({ page }) => {
+    await page.goto(`${BASE}/sessions`);
+    await expect(page.getByTestId("sessions-dispatch-link")).toBeVisible();
+  });
+});

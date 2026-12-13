@@ -1228,6 +1228,92 @@ fn terminal_lane(
     }
 }
 
+/// DISP14 -- the `control` lane: dispatch counts for one session, folded
+/// from the ledger rows. PURE over `rows`; counts and one flag only, no text
+/// of any row and no other session's id. An act counts once as `sent` (its
+/// claimed sender is this session) and once as `received` (its target is this
+/// session). Only acts that can be delivered (start, send, answer, ask,
+/// resume, reply) count: the operator's policy, stop and rule rows are not
+/// dispatches to or from a session. SURFACED, NEVER SCORED.
+pub(crate) fn control_lane_from_rows(
+    rows: &[kb_core::dispatch::Row],
+    session_id: &str,
+) -> ControlLane {
+    use kb_core::dispatch::{derive_state, DerivedState, FromKind, Kind};
+    let deliverable = |k: Kind| {
+        matches!(
+            k,
+            Kind::Start | Kind::Send | Kind::Answer | Kind::Ask | Kind::Resume | Kind::Reply
+        )
+    };
+    // `of` target id -> acting rows, so each fold sees only its own rows.
+    let mut acting: std::collections::HashMap<&str, Vec<&kb_core::dispatch::Row>> =
+        std::collections::HashMap::new();
+    for r in rows {
+        if let Some(of) = r.of.as_deref() {
+            acting.entry(of).or_default().push(r);
+        }
+    }
+    let lean = |r: &kb_core::dispatch::Row| kb_core::dispatch::Row {
+        body: None,
+        answers: None,
+        to: None,
+        ..r.clone()
+    };
+    let mut lane = ControlLane {
+        available: true,
+        ..Default::default()
+    };
+    for r in rows.iter().filter(|r| deliverable(r.kind)) {
+        let sent = r.from.kind == FromKind::Session && r.from.id == session_id;
+        let received = r.to.as_ref().and_then(|t| t.session_id.as_deref()) == Some(session_id);
+        if !sent && !received {
+            continue;
+        }
+        let mut sub = vec![lean(r)];
+        if let Some(a) = acting.get(r.id.as_str()) {
+            sub.extend(a.iter().map(|x| lean(x)));
+        }
+        let st = derive_state(r.seq, &sub);
+        if sent {
+            lane.sent += 1;
+            if st == Some(DerivedState::PendingOperator) {
+                lane.pending_out += 1;
+            }
+        }
+        if received {
+            lane.received += 1;
+            match st {
+                Some(DerivedState::PendingOperator) => lane.pending_in += 1,
+                Some(DerivedState::Queued) => lane.queued_in += 1,
+                _ => {}
+            }
+        }
+    }
+    lane.hands_off = crate::dispatch_delivery::PolicyView::from_rows(rows).is_hands_off(session_id);
+    lane
+}
+
+/// DISP14 -- the card's `control` lane. Off -> unavailable with the reason;
+/// an unreadable ledger drops this lane only (#28 drop-on-error).
+pub(super) async fn control_lane(state: &Arc<KbHandles>, session_id: &str) -> ControlLane {
+    if !state.config.read().await.dispatch.enabled() {
+        return ControlLane::unavailable("dispatch disabled");
+    }
+    let st = state.clone();
+    let sid = session_id.to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        st.dispatch_ledger()
+            .and_then(|l| l.read_rows())
+            .map(|rows| control_lane_from_rows(&rows, &sid))
+    })
+    .await;
+    match res {
+        Ok(Ok(lane)) => lane,
+        _ => ControlLane::unavailable("dispatch ledger unreadable"),
+    }
+}
+
 fn map_check(c: crate::routes::sessions::SessionCheckOut) -> CardCheckOut {
     CardCheckOut {
         label: c.label,
@@ -1557,6 +1643,9 @@ pub(super) fn live_only_card(
         blocked: Some(row.blocked),
     };
     let terminal = terminal_lane(state, peer, source, session_id, None);
+    // The ledger read is async (the `card` handler fills it and re-renders
+    // `text`); this sync builder, shared with the brief, leaves it unfilled.
+    let control = ControlLane::unavailable("not computed");
     let mut card = SessionCard {
         schema: SESSION_CARD_SCHEMA.to_string(),
         session_id: session_id.to_string(),
@@ -1577,6 +1666,7 @@ pub(super) fn live_only_card(
         slate: SlateLane::unavailable(CAPTURE_PENDING_REASON),
         children: ChildrenLane::unavailable(CAPTURE_PENDING_REASON),
         terminal,
+        control,
         stats: StatsLane::unavailable(CAPTURE_PENDING_REASON),
     };
     card.text = render_text(&card);
@@ -1601,7 +1691,11 @@ pub async fn card(
         // a hook beat still gets a (live-only) card; a sid known to neither
         // stays a 404.
         return match live_only_card(&state, Some(peer.ip()), identity.source, &session_id) {
-            Some(card) => Json(card).into_response(),
+            Some(mut card) => {
+                card.control = control_lane(&state, &session_id).await;
+                card.text = render_text(&card);
+                Json(card).into_response()
+            }
             None => {
                 error_to_problem_json(&kb_core::Error::NotFound(format!("session {session_id}")))
             }
@@ -1626,6 +1720,7 @@ pub async fn card(
         slate,
         children,
         stats,
+        control,
     ) = tokio::join!(
         summary_lane(&state, &session, &session_id),
         files_lane(&state, &session, &session_id),
@@ -1638,7 +1733,8 @@ pub async fn card(
         async { live_lane(&state, &session_id) },
         slate_lane(&state, &session, Some(peer), &headers, &session_id),
         children_lane(&state, &session),
-        stats_lane(&state, &session, &session_id)
+        stats_lane(&state, &session, &session_id),
+        control_lane(&state, &session_id)
     );
 
     let outcome = outcome_lane(
@@ -1682,6 +1778,7 @@ pub async fn card(
         slate,
         children,
         terminal,
+        control,
         stats,
     };
     card.text = render_text(&card);
