@@ -1624,6 +1624,8 @@ jobs:
         run: |
           bun --version
           bash plugins/kb-memory/hooks/tests/test-omp-slate.sh
+          # DISP34 - the dispatch extension channel (watch child, gates, delivery seam).
+          bash plugins/kb-memory/hooks/tests/test-omp-dispatch.sh
           # v0.45 OC - the capture spawn path: owned (own process group),
           # terminated on timeout/abort, omp's group never signalled.
           bash plugins/kb-memory/hooks/tests/test-omp-capture-lifecycle.sh
