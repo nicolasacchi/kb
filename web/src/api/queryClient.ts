@@ -630,6 +630,14 @@ export function startSseInvalidationBridge(): () => void {
     // diverged from the card. Same kinds, same low rate.
     invalidate(["session"]);
   });
+  // DISP14 — dispatch.updated fires once per ledger append (ids and derived
+  // state only). The whole ["dispatch"] prefix re-reads (list, pending, policy,
+  // the sessions-page probe), and the session card's `control` lane counts the
+  // same rows. No burst gate: appends are operator- or agent-paced.
+  on("dispatch.updated", () => {
+    invalidate(["dispatch"]);
+    invalidate(["sessions", "card"]);
+  });
   // T14 — term lifecycle/state changes re-list the terminals. The kinds
   // are registered server-side in routes/schema.rs (TERM_*_KEYS); they
   // fire only on a lifecycle/state CHANGE, so no burst gate is needed.

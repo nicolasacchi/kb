@@ -11,6 +11,7 @@ mod artifact_asof;
 mod changes;
 mod coderefs;
 mod dispatch;
+mod dispatch_ops;
 mod docs_asof;
 mod events_filters;
 mod exclusions;
