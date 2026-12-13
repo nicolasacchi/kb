@@ -799,6 +799,200 @@ export function slatePushPlan(state: SlatePushState, nowMs: number): SlatePushPl
   return { action: "deliver", waitMs: 0 };
 }
 
+// ======================================================================
+// DISP34 — the dispatch extension channel (pure parts)
+//
+// A session addressed by a dispatch act can be reached two ways: the kb-term
+// runner paste (the daemon's delivery service, primary for every omp session
+// inside kb-term) and this extension channel (omp OUTSIDE kb-term only).
+// Everything below is pure or injected; the process wiring lives in its own
+// marked region inside the default export. The act text never comes from the
+// watch stream (ids only): it is fetched with `kb dispatch show <id> --json`
+// at delivery time and is never written to disk or to any log.
+// ======================================================================
+
+/** Act kinds this channel may ever deliver. NOT `start` (its first prompt rides the runner), NOT `stop`. */
+export const DISPATCH_DELIVER_KINDS = ["send", "resume", "ask", "reply", "answer"] as const;
+
+/** Re-probe `GET /api/dispatch` at most this often after a negative answer. */
+export const DISPATCH_REPROBE_MS = 300_000;
+
+/** `kb dispatch show` output above this is refused, not truncated. */
+export const DISPATCH_SHOW_CAP_BYTES = 65_536;
+
+/** argv of the ONE watch child (the global `--json` makes it a one-item-per-line stream). */
+export function dispatchWatchArgs(sid: string): string[] {
+  return ["dispatch", "watch", "--json", "--session", sid];
+}
+
+/** The channel is off in this process (env only; the daemon probe is separate). */
+export function dispatchEnvAllows(env: Record<string, string | undefined>): boolean {
+  if (env.KB_DISPATCH === "0") return false;
+  // A kb-term launch sets KB_TERM_ID: the runner paste is primary there, and
+  // the extension must never double-deliver.
+  if (env.KB_TERM_ID) return false;
+  return true;
+}
+
+/** Same grammar as the daemon's `plain_token`: no space, control or shell metacharacter, at most 128 bytes. */
+export function dispatchPlainToken(s: unknown): s is string {
+  return typeof s === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(s);
+}
+
+export type DispatchFrom = { kind?: string; id?: string; harness?: string };
+
+/**
+ * The marker line, line 1 of a delivered act: the daemon's own grammar
+ * (`routes/dispatch_start.rs::marker`). A bad act id yields null (refuse).
+ */
+export function dispatchMarker(id: string, from: DispatchFrom | null | undefined): string | null {
+  if (!dispatchPlainToken(id)) return null;
+  if (from?.kind === "operator") return `[kb-dispatch ${id} from operator]`;
+  if (from?.kind === "session" && dispatchPlainToken(from.id)) {
+    const h = dispatchPlainToken(from.harness) ? from.harness : "unknown";
+    return `[kb-dispatch ${id} from ${h} session ${from.id} (claimed)]`;
+  }
+  return `[kb-dispatch ${id} from unknown (claimed)]`;
+}
+
+/** One `kb dispatch watch --json` line: `{id, kind}` only for an act this session must consider. */
+export function dispatchWatchLine(
+  line: string,
+  ownSid: string,
+): { id: string; kind: string } | null {
+  if (!ownSid) return null;
+  let v: any;
+  try {
+    v = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object") return null;
+  if (typeof v.id !== "string" || typeof v.kind !== "string") return null;
+  if (!(DISPATCH_DELIVER_KINDS as readonly string[]).includes(v.kind)) return null;
+  if (v.state !== "queued") return null;
+  if (v.to?.session_id !== ownSid) return null;
+  // No self-direction.
+  if (v.actor?.id === ownSid) return null;
+  return { id: v.id, kind: v.kind };
+}
+
+export type DispatchAct = {
+  id: string;
+  kind: string;
+  body: string;
+  from: DispatchFrom;
+};
+
+/**
+ * `kb dispatch show <id> --json` stdout -> a deliverable act, or null. Not
+ * queued, not addressed to this session, an unknown kind, an oversized
+ * output or a bad id all answer null (the daemon owns every refusal).
+ */
+export function dispatchActFromShow(
+  stdout: string,
+  ownSid: string,
+  expectId?: string,
+): DispatchAct | null {
+  if (!ownSid || stdout.length > DISPATCH_SHOW_CAP_BYTES) return null;
+  let v: any;
+  try {
+    v = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object") return null;
+  if (!dispatchPlainToken(v.id) || (expectId !== undefined && v.id !== expectId)) return null;
+  if (v.state !== "queued") return null;
+  if (v.to?.session_id !== ownSid) return null;
+  if (typeof v.kind !== "string" || !(DISPATCH_DELIVER_KINDS as readonly string[]).includes(v.kind)) {
+    return null;
+  }
+  if (v.actor?.id === ownSid) return null;
+  const body = v.body?.scrubbed;
+  if (typeof body !== "string" || !body.trim()) return null;
+  return {
+    id: v.id,
+    kind: v.kind,
+    body,
+    from: { kind: v.actor?.kind, id: v.actor?.id, harness: v.actor?.harness },
+  };
+}
+
+export type DispatchPlan =
+  | { method: "sendMessage"; triggerTurn: true }
+  | { method: "sendMessage"; triggerTurn: false; deliverAs: "followUp" };
+
+/**
+ * Idle -> start a turn. Busy -> queue after the turn (observed on omp 19.4.11:
+ * followUp lands at the next turn boundary). NEVER steer/aside/nextTurn: steer
+ * lands mid-run and backgrounds a foreground bash; aside/nextTurn were not
+ * observed.
+ */
+export function dispatchDeliveryPlan(state: { idle: boolean; kind?: string }): DispatchPlan {
+  return state.idle
+    ? { method: "sendMessage", triggerTurn: true }
+    : { method: "sendMessage", triggerTurn: false, deliverAs: "followUp" };
+}
+
+/**
+ * What the daemon would have to offer for the extension to be a delivery
+ * path: claim an act (only its target session, only from `queued`) and report
+ * the outcome. Neither exists on main, so `dispatchSeam()` is null and
+ * `dispatchDeliver` sends nothing.
+ */
+export type DispatchSeam = {
+  claim(id: string): Promise<boolean> | boolean;
+  report(id: string, outcome: "delivered" | "seen"): Promise<void> | void;
+};
+
+export function dispatchSeam(): DispatchSeam | null {
+  return null;
+}
+
+export type DispatchIo = {
+  idle(): boolean;
+  send(message: any, options: any): void;
+  debug(line: string): void;
+};
+
+export type DispatchResult = "no-seam" | "not-claimed" | "refused" | "sent";
+
+/** The ONLY delivery path: claim first, send once, then report. No seam, no send. */
+export async function dispatchDeliver(
+  act: DispatchAct,
+  seam: DispatchSeam | null,
+  io: DispatchIo,
+): Promise<DispatchResult> {
+  if (!seam) {
+    io.debug(`[kb-dispatch] ${act.id}: no delivery seam on this daemon, nothing sent`);
+    return "no-seam";
+  }
+  const marker = dispatchMarker(act.id, act.from);
+  if (!marker) return "refused";
+  let claimed = false;
+  try {
+    claimed = (await seam.claim(act.id)) === true;
+  } catch {}
+  if (!claimed) return "not-claimed";
+  const plan = dispatchDeliveryPlan({ idle: io.idle(), kind: act.kind });
+  const options: Record<string, unknown> = { triggerTurn: plan.triggerTurn };
+  if (!plan.triggerTurn) options.deliverAs = plan.deliverAs;
+  io.send(
+    {
+      customType: "kb-dispatch",
+      content: capText(`${marker}\n${act.body}`),
+      display: true,
+      attribution: "agent",
+    },
+    options,
+  );
+  try {
+    await seam.report(act.id, "delivered");
+  } catch {}
+  return "sent";
+}
+
 export default function kbMemoryOmp(pi: {
   on(event: string, handler: (event: any, ctx: any) => Promise<unknown>): void;
   registerTool?(tool: any): void;
@@ -2260,6 +2454,191 @@ export default function kbMemoryOmp(pi: {
     });
   }
 
+  // ============================================================ DISP34 region
+  // The dispatch watch child: ONE `kb dispatch watch --json --session <sid>`
+  // per process, separate from (and never touching) the slate pusher above.
+  // A strict no-op unless the channel is allowed (env), a session id is known
+  // and one probe of the daemon's dispatch list answers 200.
+  type DispatchWatch = {
+    sid: string;
+    child: ReturnType<typeof spawn> | null;
+    buf: string;
+    stopped: boolean;
+    restarting: boolean;
+    backoffMs: number;
+    timer: ReturnType<typeof setTimeout> | null;
+    note: string;
+    /** Act ids already attempted: one delivery attempt per id for the process lifetime of this watch. */
+    seen: Set<string>;
+    /** Acts are handled one at a time, in watch order. */
+    chain: Promise<unknown>;
+  };
+  let dispatchWatch: DispatchWatch | null = null;
+  let dispatchProbing = false;
+  let dispatchNegativeAt = 0;
+
+  const dispatchDebug = (line: string) => {
+    if (process.env.KB_DISPATCH_DEBUG !== "1") return;
+    try {
+      process.stderr.write(`${line}\n`);
+    } catch {}
+  };
+
+  /** Fetch the act once; null unless it is still deliverable to THIS session. */
+  const fetchDispatchAct = async (w: DispatchWatch, id: string): Promise<DispatchAct | null> => {
+    const r = await run(KB, ["dispatch", "show", id, "--json"], { timeoutMs: 5_000 }).catch(
+      () => null,
+    );
+    if (!r || r.code !== 0) return null;
+    return dispatchActFromShow(r.stdout, w.sid, id);
+  };
+
+  const onDispatchLine = (w: DispatchWatch, line: string) => {
+    const hit = dispatchWatchLine(line, w.sid);
+    if (!hit || w.seen.has(hit.id)) return;
+    w.seen.add(hit.id);
+    const turn = w.chain.then(async () => {
+      if (w.stopped) return;
+      const act = await fetchDispatchAct(w, hit.id);
+      if (!act || w.stopped) return;
+      await dispatchDeliver(act, dispatchSeam(), {
+        idle: () => {
+          try {
+            return latestCtx?.isIdle?.() === true;
+          } catch {
+            return false;
+          }
+        },
+        send: (message, options) => pi.sendMessage?.(message, options),
+        debug: dispatchDebug,
+      });
+    });
+    w.chain = turn.catch(() => undefined);
+  };
+
+  const spawnDispatchWatch = (w: DispatchWatch) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(KB, dispatchWatchArgs(w.sid), { stdio: ["ignore", "pipe", "pipe"] });
+    } catch {
+      w.note = "kb could not be started";
+      return;
+    }
+    w.child = child;
+    w.buf = "";
+    const startedAt = Date.now();
+    child.stdout?.on("data", (d: any) => {
+      w.buf += String(d);
+      if (w.buf.length > 262_144) w.buf = w.buf.slice(-8_192);
+      const parts = w.buf.split("\n");
+      w.buf = parts.pop() ?? "";
+      for (const l of parts) onDispatchLine(w, l);
+    });
+    child.stderr?.on("data", (d: any) => {
+      const s = String(d).trim();
+      if (s) w.note = s.split("\n").pop()!.slice(0, 200);
+    });
+    const gone = () => {
+      if (w.child !== child) return;
+      w.child = null;
+      if (w.stopped) return;
+      w.restarting = true;
+      const lived = Date.now() - startedAt;
+      const delay = lived > 60_000 ? 5_000 : w.backoffMs;
+      w.backoffMs = lived > 60_000 ? 5_000 : Math.min(w.backoffMs * 2, 60_000);
+      const t = setTimeout(() => {
+        w.restarting = false;
+        w.timer = null;
+        // Re-probe before every respawn: a daemon that switched dispatch off
+        // ends the child's life without a restart loop.
+        if (!w.stopped) void probeAndSpawnDispatch(w);
+      }, delay);
+      (t as any)?.unref?.();
+      w.timer = t;
+    };
+    child.on("close", gone);
+    child.on("error", gone);
+    try {
+      child.unref();
+      (child.stdout as any)?.unref?.();
+      (child.stderr as any)?.unref?.();
+    } catch {}
+  };
+
+  const probeAndSpawnDispatch = async (w: DispatchWatch) => {
+    if (dispatchProbing) return;
+    dispatchProbing = true;
+    let on = false;
+    try {
+      const r = await run(KB, ["dispatch", "ls", "--json", "--limit", "1"], {
+        timeoutMs: 8_000,
+      }).catch(() => null);
+      on = !!r && r.code === 0;
+    } finally {
+      dispatchProbing = false;
+    }
+    if (w.stopped || dispatchWatch !== w) return;
+    if (!on) {
+      // Dispatch off, daemon down or no `kb`: nothing started, nothing said.
+      dispatchNegativeAt = Date.now();
+      return;
+    }
+    dispatchNegativeAt = 0;
+    if (!w.child) spawnDispatchWatch(w);
+  };
+
+  const startDispatch = (info: { sid: string; isSub?: boolean }) => {
+    try {
+      if (kbOff() || !info.sid || info.isSub) return;
+      if (!dispatchEnvAllows(process.env)) return;
+      if (dispatchWatch && dispatchWatch.sid !== info.sid) stopDispatch();
+      if (dispatchWatch) {
+        // Already running or restarting; after a negative probe, retry no
+        // more often than every DISPATCH_REPROBE_MS.
+        if (dispatchWatch.child || dispatchWatch.restarting || dispatchProbing) return;
+        if (dispatchNegativeAt && Date.now() - dispatchNegativeAt < DISPATCH_REPROBE_MS) return;
+        void probeAndSpawnDispatch(dispatchWatch);
+        return;
+      }
+      const w: DispatchWatch = {
+        sid: info.sid,
+        child: null,
+        buf: "",
+        stopped: false,
+        restarting: false,
+        backoffMs: 5_000,
+        timer: null,
+        note: "",
+        seen: new Set(),
+        chain: Promise.resolve(),
+      };
+      dispatchWatch = w;
+      void probeAndSpawnDispatch(w);
+    } catch {}
+  };
+
+  const stopDispatch = () => {
+    try {
+      const w = dispatchWatch;
+      if (!w) return;
+      dispatchWatch = null;
+      w.stopped = true;
+      if (w.timer) {
+        try {
+          clearTimeout(w.timer);
+        } catch {}
+        w.timer = null;
+      }
+      const c = w.child;
+      w.child = null;
+      try {
+        c?.kill("SIGTERM");
+      } catch {}
+      w.seen.clear();
+    } catch {}
+  };
+  // ========================================================== end DISP34 region
+
   // =================================================================== handlers
   pi.on("session_start", async (_event, ctx) => {
     try {
@@ -2282,6 +2661,7 @@ export default function kbMemoryOmp(pi: {
       // the `before_agent_start` call below is a harmless second attempt for
       // a harness that gives us no usable session id until the first prompt.
       startPush(info);
+      startDispatch(info);
     } catch {}
   });
 
@@ -2295,6 +2675,7 @@ export default function kbMemoryOmp(pi: {
       const info = await sessionInfo(ctx);
       for (const sid of [...pushers.keys()]) if (sid !== info.sid) stopPush(sid);
       startPush(info);
+      startDispatch(info);
     } catch {}
   };
   pi.on("session_switch", onSessionSwapped);
@@ -2308,6 +2689,7 @@ export default function kbMemoryOmp(pi: {
 
     beat("prompt", info);
     startPush(info);
+    startDispatch(info);
 
     // Wake and recall run CONCURRENTLY, not in sequence. omp aborts an
     // extension handler at EXTENSION_HANDLER_TIMEOUT_MS (30 s) and DISCARDS
@@ -2658,6 +3040,8 @@ export default function kbMemoryOmp(pi: {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    // DISP34: the dispatch watch child dies first, before any await.
+    stopDispatch();
     try {
       if (kbOff()) return;
       const info = await sessionInfo(ctx);
