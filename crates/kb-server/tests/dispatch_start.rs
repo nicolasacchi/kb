@@ -500,9 +500,14 @@ async fn an_agent_is_never_labelled_operator_and_the_operator_never_claimed() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 202);
-    let v: Value = resp.json().await.unwrap();
-    assert_eq!(v["state"], "pending-operator", "{v}");
+    // The origin middleware refuses a foreign Origin outright: it is never
+    // recorded as an operator act (nor as anything else).
+    assert_eq!(resp.status().as_u16(), 403);
+    let starts = ledger_rows(&s.paths)
+        .iter()
+        .filter(|r| r.kind == Kind::Start)
+        .count();
+    assert_eq!(starts, 2, "the forged request left no row");
 }
 
 #[tokio::test]
