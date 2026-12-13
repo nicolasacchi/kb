@@ -640,7 +640,25 @@ export default function AtlasView({
         const results = await Promise.all(
           top.map(async (r) => {
             try {
-              const t = await fetchSessionTouches(r.session_id, ctrl.signal);
+              let t = await fetchSessionTouches(r.session_id, ctrl.signal);
+              // TOUCHFIX — a still-scanning transcript answers `pending`
+              // (empty lists). One retry after 8 s, then it counts as no
+              // ids this pass: no retry storm.
+              if (t.pending) {
+                await new Promise<void>((resolve) => {
+                  const timer = setTimeout(resolve, 8_000);
+                  ctrl.signal.addEventListener(
+                    "abort",
+                    () => {
+                      clearTimeout(timer);
+                      resolve();
+                    },
+                    { once: true },
+                  );
+                });
+                if (ctrl.signal.aborted) throw new Error("aborted");
+                t = await fetchSessionTouches(r.session_id, ctrl.signal);
+              }
               // CT-A6 — `artifacts` (per-row confidence) is additive
               // alongside `artifact_ids`; fall back to an empty fuzzy set
               // on an older/cached response that lacks it.

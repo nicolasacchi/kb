@@ -8,7 +8,7 @@
 // page 1) rather than the bridge's refetch-all-pages-in-place — the
 // bridge therefore carries no ["sessions"] mapping.
 
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   useInfiniteQuery,
   useQuery,
@@ -292,10 +292,42 @@ const EMPTY_COMMENTS_RES: SessionCommentsResponse = {
   raised: [],
 };
 
+/// TOUCHFIX — `/touches` answers `pending: true` while a large transcript is
+/// still being scanned (the daemon finishes the scan in the background and the
+/// next request is a cache hit). The detail query re-reads at most this many
+/// times, this far apart, then stops: no SSE, no standing poll.
+export const TOUCHES_PENDING_RETRY_MS = 8_000;
+export const TOUCHES_PENDING_MAX_RETRIES = 5;
+
+/// Pure: the `refetchInterval` for a detail query whose touches lane may be
+/// pending. `seenPending` counts the pending answers received so far (the
+/// first one is the initial fetch, not a retry).
+export function touchesRetryInterval(
+  touches: TouchesResponse | null | undefined,
+  seenPending: number,
+): number | false {
+  if (!touches?.pending) return false;
+  return seenPending <= TOUCHES_PENDING_MAX_RETRIES
+    ? TOUCHES_PENDING_RETRY_MS
+    : false;
+}
+
 export function useSessionDetail(sessionId: string | null): UseSessionDetail {
+  // The last touches answer + how many pending ones in a row, kept in a ref
+  // (not read off `query.state.data`, which would make the query's type
+  // depend on its own refetchInterval).
+  const pendingSeen = useRef<{
+    sid: string | null;
+    n: number;
+    last: TouchesResponse | null;
+  }>({ sid: null, n: 0, last: null });
   const q = useQuery({
     queryKey: ["session", sessionId] as const,
     enabled: !!sessionId,
+    refetchInterval: () =>
+      pendingSeen.current.sid === sessionId
+        ? touchesRetryInterval(pendingSeen.current.last, pendingSeen.current.n)
+        : false,
     queryFn: async ({ signal }) => {
       const sid = sessionId as string;
       const [
@@ -321,6 +353,12 @@ export function useSessionDetail(sessionId: string | null): UseSessionDetail {
         fetchSessionResearch(sid, signal),
         fetchSessionComments(sid, signal),
       ]);
+      const prev = pendingSeen.current;
+      pendingSeen.current = {
+        sid,
+        n: touches.pending && prev.sid === sid ? prev.n + 1 : touches.pending ? 1 : 0,
+        last: touches,
+      };
       return {
         detail,
         memories,

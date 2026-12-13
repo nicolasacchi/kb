@@ -1007,6 +1007,9 @@ pub struct KbHandles {
     /// Backs the SPA atlas-overlay's "show sessions" toggle which
     /// re-fetches the same top-N transcripts on each render.
     pub touches_cache: Arc<crate::touches_cache::TouchesCache>,
+    /// TOUCHFIX — the detached single-flight scans feeding `touches_cache`
+    /// (memory-only; see `crate::touches_scan`).
+    pub touches_flights: Arc<crate::touches_scan::TouchesFlights>,
     /// W3.R-b — small LRU memoising the per-session replay timeline
     /// (`GET /api/sessions/{sid}/replay`). Keyed on `(kb, artifact_id,
     /// mtime_unix, scrub-posture)`; a re-indexed capture invalidates on
@@ -1415,6 +1418,7 @@ impl KbHandles {
             state_instance,
             embed_cache: Arc::new(embed_cache),
             touches_cache: Arc::new(crate::touches_cache::TouchesCache::default()),
+            touches_flights: Arc::new(crate::touches_scan::TouchesFlights::from_env()),
             replay_cache: Arc::new(crate::replay_cache::ReplayCache::default()),
             view_cache: Arc::new(crate::replay_cache::ReplayCache::default()),
             live_tail_cache: Arc::new(crate::live_tail_cache::LiveTailCache::default()),
