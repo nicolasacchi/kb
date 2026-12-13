@@ -848,3 +848,209 @@ async fn wait_until_exit_codes_reached_0_timeout_4_refused_3_gone_5_unknown_2() 
     let (code, _, _) = run(&tmp, &url, &["dispatch", "wait", "d-1", "--until", "soon"]);
     assert_ne!(code, 0);
 }
+
+// ---------------------------------------------------------------------------
+// DISP35: claim / report (the omp extension's seam)
+// ---------------------------------------------------------------------------
+
+struct SeamFake {
+    url: String,
+    /// `(request line, body)` of every `POST /api/dispatch/<id>/<verb>`.
+    seen: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+}
+
+/// Answers `POST /api/dispatch/{id}/claim|report` with `status`/`reply`;
+/// every other request is a bare 200 (the CLI's daemon probe).
+async fn seam_fake(status: u16, reply: String) -> SeamFake {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let (s2, reply) = (s2.clone(), reply.clone());
+            tokio::spawn(async move {
+                let (head, body) = read_request(&mut sock).await;
+                let first = head.lines().next().unwrap_or("").to_string();
+                let resp = if first.starts_with("POST /api/dispatch/") {
+                    let line = first.trim_end_matches(" HTTP/1.1").to_string();
+                    s2.lock()
+                        .unwrap()
+                        .push((line, serde_json::from_str(&body).unwrap_or(Value::Null)));
+                    format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                } else {
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}".to_string()
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    SeamFake { url, seen }
+}
+
+const CLAIMED: &str = r#"{"id":"d-3","text":"[kb-dispatch d-3 from operator]\nhello omp"}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claim_posts_the_session_and_prints_only_the_composed_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = seam_fake(200, CLAIMED.to_string()).await;
+    let (code, out, err) = run(
+        &tmp,
+        &fake.url,
+        &["dispatch", "claim", "d-3", "--session", "s-9"],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "[kb-dispatch d-3 from operator]\nhello omp\n");
+    // --json prints the answer, nothing invented.
+    let (code, out, _) = run(
+        &tmp,
+        &fake.url,
+        &["dispatch", "claim", "d-3", "--session", "s-9", "--json"],
+    );
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["id"], "d-3");
+    assert_eq!(v["text"], "[kb-dispatch d-3 from operator]\nhello omp");
+    // The identity is the explicit --session, never KB_SESSION_ID.
+    let out = kb(
+        &tmp,
+        &fake.url,
+        &["dispatch", "claim", "d-3", "--session", "s-9"],
+    )
+    .env("KB_SESSION_ID", "someone-else")
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    for (line, body) in fake.seen.lock().unwrap().iter() {
+        assert_eq!(line, "POST /api/dispatch/d-3/claim");
+        assert_eq!(body, &json!({"session_id": "s-9"}));
+    }
+    assert_eq!(fake.seen.lock().unwrap().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn report_posts_the_outcome_and_the_closed_reason() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = seam_fake(200, r#"{"id":"d-3","state":"delivered"}"#.to_string()).await;
+    let (code, out, err) = run(
+        &tmp,
+        &fake.url,
+        &[
+            "dispatch",
+            "report",
+            "d-3",
+            "--session",
+            "s-9",
+            "--outcome",
+            "delivered",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "delivered\n");
+    let (code, _, _) = run(
+        &tmp,
+        &fake.url,
+        &[
+            "dispatch",
+            "report",
+            "d-3",
+            "--session",
+            "s-9",
+            "--outcome",
+            "failed",
+            "--reason",
+            "send-error",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(
+        fake.seen.lock().unwrap().clone(),
+        vec![
+            (
+                "POST /api/dispatch/d-3/report".to_string(),
+                json!({"session_id": "s-9", "outcome": "delivered"})
+            ),
+            (
+                "POST /api/dispatch/d-3/report".to_string(),
+                json!({"session_id": "s-9", "outcome": "failed", "reason": "send-error"})
+            ),
+        ]
+    );
+    // A bad outcome and a missing --session are usage errors before any request.
+    let before = fake.seen.lock().unwrap().len();
+    for args in [
+        vec![
+            "dispatch",
+            "report",
+            "d-3",
+            "--session",
+            "s-9",
+            "--outcome",
+            "seen",
+        ],
+        vec!["dispatch", "report", "d-3", "--outcome", "delivered"],
+        vec!["dispatch", "claim", "d-3"],
+    ] {
+        let (code, _, _) = run(&tmp, &fake.url, &args);
+        assert_eq!(code, 2, "{args:?}");
+    }
+    assert_eq!(fake.seen.lock().unwrap().len(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claim_and_report_exit_codes_refused_3_unknown_2_error_1() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (status, urn, want) in [
+        (409, "claim-refused", 3),
+        (409, "bound-to-kb-term", 3),
+        (409, "hands-off", 3),
+        (403, "not-target", 3),
+        (403, "not-claimer", 3),
+        (403, "loopback-only", 3),
+        (429, "rate-cap", 3),
+        (503, "dispatch-paused", 3),
+        (404, "dispatch-unknown", 2),
+        (400, "bad-request", 1),
+        (500, "dispatch-failed", 1),
+    ] {
+        let reply = json!({
+            "type": format!("urn:kb:errors:{urn}"), "status": status,
+            "detail": format!("d-3 refused: {urn}"),
+        })
+        .to_string();
+        for args in [
+            vec!["dispatch", "claim", "d-3", "--session", "s-9"],
+            vec![
+                "dispatch",
+                "report",
+                "d-3",
+                "--session",
+                "s-9",
+                "--outcome",
+                "delivered",
+            ],
+        ] {
+            let fake = seam_fake(status, reply.clone()).await;
+            let (code, out, err) = run(&tmp, &fake.url, &args);
+            assert_eq!(code, want, "{status} {urn} {args:?}: {out} {err}");
+            assert!(err.contains(urn), "the detail is shown: {err}");
+            assert!(out.is_empty(), "nothing on stdout: {out}");
+        }
+    }
+    // An empty 404 is the tier being off.
+    let fake = seam_fake(404, String::new()).await;
+    let (code, _, err) = run(
+        &tmp,
+        &fake.url,
+        &["dispatch", "claim", "d-3", "--session", "s-9"],
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains("not enabled"), "{err}");
+}

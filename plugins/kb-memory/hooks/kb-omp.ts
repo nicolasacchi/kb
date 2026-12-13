@@ -936,18 +936,79 @@ export function dispatchDeliveryPlan(state: { idle: boolean; kind?: string }): D
 }
 
 /**
- * What the daemon would have to offer for the extension to be a delivery
- * path: claim an act (only its target session, only from `queued`) and report
- * the outcome. Neither exists on main, so `dispatchSeam()` is null and
- * `dispatchDeliver` sends nothing.
+ * The daemon's claim/report seam (DISP35). `claim` takes the act's text from
+ * the daemon ONCE (the daemon composes it: marker line plus raw text, a slash
+ * command alone) or answers null when the act cannot be claimed (not queued,
+ * not ours, claimed already, paused, bound to kb-term, ...). `report` says
+ * what happened to it: `delivered`, or `failed` with a reason from the
+ * daemon's closed set.
  */
 export type DispatchSeam = {
-  claim(id: string): Promise<boolean> | boolean;
-  report(id: string, outcome: "delivered" | "seen"): Promise<void> | void;
+  claim(id: string): Promise<string | null> | string | null;
+  report(id: string, outcome: "delivered" | "failed", reason?: string): Promise<void> | void;
 };
 
-export function dispatchSeam(): DispatchSeam | null {
-  return null;
+/** Reasons the daemon accepts for a failed delivery. */
+export type DispatchFailReason = "extension-failed" | "not-idle" | "send-error" | "unsupported";
+
+/** `claim` answers above this are refused, not truncated. */
+export const DISPATCH_CLAIM_CAP_BYTES = 262_144;
+
+export type DispatchExec = (args: string[]) => Promise<{ code: number; stdout: string }>;
+
+/** argv of `kb dispatch claim` (the global `--json` makes the answer one JSON document). */
+export function dispatchClaimArgs(id: string, sid: string): string[] {
+  return ["dispatch", "claim", id, "--session", sid, "--json"];
+}
+
+/** argv of `kb dispatch report`. */
+export function dispatchReportArgs(
+  id: string,
+  sid: string,
+  outcome: "delivered" | "failed",
+  reason?: string,
+): string[] {
+  const a = ["dispatch", "report", id, "--session", sid, "--outcome", outcome];
+  if (outcome === "failed") a.push("--reason", reason ?? "extension-failed");
+  a.push("--json");
+  return a;
+}
+
+/**
+ * `kb dispatch claim --json` stdout -> the text to inject, or null. Any
+ * other shape, a different act id, an empty or oversized text is null: the
+ * daemon owns every refusal and we never guess.
+ */
+export function dispatchClaimText(stdout: string, expectId: string): string | null {
+  if (stdout.length > DISPATCH_CLAIM_CAP_BYTES) return null;
+  let v: any;
+  try {
+    v = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object" || v.id !== expectId) return null;
+  if (typeof v.text !== "string" || !v.text.trim()) return null;
+  return v.text;
+}
+
+/**
+ * The real seam: two `kb` verbs through `exec` (the CLI speaks HTTP, the
+ * extension never does). Nothing here writes the text anywhere.
+ */
+export function makeDispatchSeam(sid: string, exec: DispatchExec): DispatchSeam {
+  return {
+    async claim(id) {
+      if (!dispatchPlainToken(id) || !dispatchPlainToken(sid)) return null;
+      const r = await exec(dispatchClaimArgs(id, sid)).catch(() => null);
+      if (!r || r.code !== 0) return null;
+      return dispatchClaimText(r.stdout, id);
+    },
+    async report(id, outcome, reason) {
+      if (!dispatchPlainToken(id) || !dispatchPlainToken(sid)) return;
+      await exec(dispatchReportArgs(id, sid, outcome, reason)).catch(() => null);
+    },
+  };
 }
 
 export type DispatchIo = {
@@ -956,9 +1017,18 @@ export type DispatchIo = {
   debug(line: string): void;
 };
 
-export type DispatchResult = "no-seam" | "not-claimed" | "refused" | "sent";
+export type DispatchResult = "no-seam" | "not-claimed" | "refused" | "sent" | "send-failed";
 
-/** The ONLY delivery path: claim first, send once, then report. No seam, no send. */
+/** The failure reason a throwing `send` reports: `unsupported` when it says so, else `send-error`. */
+function dispatchSendFailure(e: unknown): DispatchFailReason {
+  return (e as any)?.kbDispatchReason === "unsupported" ? "unsupported" : "send-error";
+}
+
+/**
+ * The ONLY delivery path: claim first (the daemon hands over the text once),
+ * send once, then report. No seam, no send; a refused claim sends nothing; a
+ * throwing send reports `failed` and sends nothing more.
+ */
 export async function dispatchDeliver(
   act: DispatchAct,
   seam: DispatchSeam | null,
@@ -968,29 +1038,77 @@ export async function dispatchDeliver(
     io.debug(`[kb-dispatch] ${act.id}: no delivery seam on this daemon, nothing sent`);
     return "no-seam";
   }
-  const marker = dispatchMarker(act.id, act.from);
-  if (!marker) return "refused";
-  let claimed = false;
+  if (!dispatchMarker(act.id, act.from)) return "refused";
+  let text: string | null = null;
   try {
-    claimed = (await seam.claim(act.id)) === true;
+    text = (await seam.claim(act.id)) ?? null;
   } catch {}
-  if (!claimed) return "not-claimed";
+  if (typeof text !== "string" || !text) return "not-claimed";
   const plan = dispatchDeliveryPlan({ idle: io.idle(), kind: act.kind });
   const options: Record<string, unknown> = { triggerTurn: plan.triggerTurn };
   if (!plan.triggerTurn) options.deliverAs = plan.deliverAs;
-  io.send(
-    {
-      customType: "kb-dispatch",
-      content: capText(`${marker}\n${act.body}`),
-      display: true,
-      attribution: "agent",
-    },
-    options,
-  );
+  try {
+    io.send(
+      {
+        customType: "kb-dispatch",
+        content: capText(text),
+        display: true,
+        attribution: "agent",
+      },
+      options,
+    );
+  } catch (e) {
+    try {
+      await seam.report(act.id, "failed", dispatchSendFailure(e));
+    } catch {}
+    return "send-failed";
+  }
   try {
     await seam.report(act.id, "delivered");
   } catch {}
   return "sent";
+}
+
+/**
+ * The watch child's first restart delay: 5 s, or `KB_DISPATCH_BACKOFF_MS`
+ * (a positive integer, at most 60 s) so a test need not wait five seconds.
+ * The doubling and the 60 s cap are unchanged.
+ */
+export function dispatchBackoffStartMs(env: Record<string, string | undefined>): number {
+  const n = Number(env.KB_DISPATCH_BACKOFF_MS);
+  return Number.isInteger(n) && n > 0 && n <= 60_000 ? n : 5_000;
+}
+
+/** Longest unterminated stdout line the watch child may buffer. */
+export const DISPATCH_LINE_CAP = 262_144;
+
+/**
+ * Feed one stdout chunk into the line buffer. Complete lines are returned; a
+ * partial line that outgrows [`DISPATCH_LINE_CAP`] is DROPPED together with
+ * everything up to the next newline (never kept as a torn tail), so the
+ * buffer is bounded and a torn fragment is never parsed as a line.
+ */
+export function dispatchFeed(
+  st: { buf: string; skipping: boolean },
+  chunk: string,
+): string[] {
+  const out: string[] = [];
+  let rest = chunk;
+  if (st.skipping) {
+    const nl = rest.indexOf("\n");
+    if (nl < 0) return out;
+    rest = rest.slice(nl + 1);
+    st.skipping = false;
+  }
+  st.buf += rest;
+  const parts = st.buf.split("\n");
+  st.buf = parts.pop() ?? "";
+  for (const l of parts) if (l.length <= DISPATCH_LINE_CAP) out.push(l);
+  if (st.buf.length > DISPATCH_LINE_CAP) {
+    st.buf = "";
+    st.skipping = true;
+  }
+  return out;
 }
 
 export default function kbMemoryOmp(pi: {
@@ -2463,6 +2581,8 @@ export default function kbMemoryOmp(pi: {
     sid: string;
     child: ReturnType<typeof spawn> | null;
     buf: string;
+    /** Dropping the rest of an over-long line up to its newline. */
+    skipping: boolean;
     stopped: boolean;
     restarting: boolean;
     backoffMs: number;
@@ -2493,6 +2613,12 @@ export default function kbMemoryOmp(pi: {
     return dispatchActFromShow(r.stdout, w.sid, id);
   };
 
+  /** `kb` through the shared runner; stdout is only ever parsed, never logged. */
+  const dispatchExec: DispatchExec = async (args) => {
+    const r = await run(KB, args, { timeoutMs: 10_000 }).catch(() => null);
+    return r ? { code: r.code, stdout: r.stdout } : { code: 1, stdout: "" };
+  };
+
   const onDispatchLine = (w: DispatchWatch, line: string) => {
     const hit = dispatchWatchLine(line, w.sid);
     if (!hit || w.seen.has(hit.id)) return;
@@ -2501,7 +2627,7 @@ export default function kbMemoryOmp(pi: {
       if (w.stopped) return;
       const act = await fetchDispatchAct(w, hit.id);
       if (!act || w.stopped) return;
-      await dispatchDeliver(act, dispatchSeam(), {
+      await dispatchDeliver(act, makeDispatchSeam(w.sid, dispatchExec), {
         idle: () => {
           try {
             return latestCtx?.isIdle?.() === true;
@@ -2509,7 +2635,14 @@ export default function kbMemoryOmp(pi: {
             return false;
           }
         },
-        send: (message, options) => pi.sendMessage?.(message, options),
+        send: (message, options) => {
+          if (typeof pi.sendMessage !== "function") {
+            const e: any = new Error("sendMessage is not available");
+            e.kbDispatchReason = "unsupported";
+            throw e;
+          }
+          pi.sendMessage(message, options);
+        },
         debug: dispatchDebug,
       });
     });
@@ -2526,13 +2659,10 @@ export default function kbMemoryOmp(pi: {
     }
     w.child = child;
     w.buf = "";
+    w.skipping = false;
     const startedAt = Date.now();
     child.stdout?.on("data", (d: any) => {
-      w.buf += String(d);
-      if (w.buf.length > 262_144) w.buf = w.buf.slice(-8_192);
-      const parts = w.buf.split("\n");
-      w.buf = parts.pop() ?? "";
-      for (const l of parts) onDispatchLine(w, l);
+      for (const l of dispatchFeed(w, String(d))) onDispatchLine(w, l);
     });
     child.stderr?.on("data", (d: any) => {
       const s = String(d).trim();
@@ -2544,8 +2674,9 @@ export default function kbMemoryOmp(pi: {
       if (w.stopped) return;
       w.restarting = true;
       const lived = Date.now() - startedAt;
-      const delay = lived > 60_000 ? 5_000 : w.backoffMs;
-      w.backoffMs = lived > 60_000 ? 5_000 : Math.min(w.backoffMs * 2, 60_000);
+      const first = dispatchBackoffStartMs(process.env);
+      const delay = lived > 60_000 ? first : w.backoffMs;
+      w.backoffMs = lived > 60_000 ? first : Math.min(w.backoffMs * 2, 60_000);
       const t = setTimeout(() => {
         w.restarting = false;
         w.timer = null;
@@ -2604,9 +2735,10 @@ export default function kbMemoryOmp(pi: {
         sid: info.sid,
         child: null,
         buf: "",
+        skipping: false,
         stopped: false,
         restarting: false,
-        backoffMs: 5_000,
+        backoffMs: dispatchBackoffStartMs(process.env),
         timer: null,
         note: "",
         seen: new Set(),
