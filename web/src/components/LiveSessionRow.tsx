@@ -274,7 +274,7 @@ export default function LiveSessionRow({
       {(lastTool || lastLine || background || waiting) && (
         <div className="kb-nowf__line2">
           {lastTool ? (
-            <span className="kb-nowf__doing" data-testid="nowf-doing" title={LAST_TOOL_TITLE}>
+            <span className="kb-nowf__doing" data-testid="nowf-doing" title={`${lastTool} (${LAST_TOOL_TITLE})`}>
               {lastTool}
             </span>
           ) : (

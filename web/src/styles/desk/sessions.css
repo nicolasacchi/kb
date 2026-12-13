@@ -506,7 +506,7 @@
     position: relative;
     display: flex;
     flex-direction: row;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     gap: 0 var(--pad-2);
     min-width: 0;
@@ -514,6 +514,9 @@
     padding: var(--pad-1) var(--pad-2h);
     border-bottom: 1px dotted var(--rule);
     font-size: var(--fs-sm);
+  }
+  :root:root .kb-nowf__row.is-blocked {
+    flex-wrap: wrap;
   }
   :root:root .kb-nowf__row:last-child {
     border-bottom: 0;
@@ -537,7 +540,8 @@
     flex-wrap: nowrap;
   }
   :root:root .kb-nowf__line2 {
-    flex: 1 1 8rem;
+    flex: 1 1 0;
+    min-width: 0;
     flex-wrap: nowrap;
   }
   :root:root .kb-nowf__line2 .kb-nowf__doing {

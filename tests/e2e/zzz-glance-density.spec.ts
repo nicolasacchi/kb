@@ -11,6 +11,7 @@ const SESSIONS = DIRS.flatMap((dir, i) => [0, 1].map((n) => ({ sid: `e2e-density
 const BLOCKED = SESSIONS[0];
 
 async function beat(request: APIRequestContext, sid: string, dir: string, event: string, detail?: object) {
+  // `tool` beats carry a tool name so the row has a real summary slot.
   const r = await request.post(`${BASE}/api/sessions/beat`, {
     data: {
       v: 1,
@@ -32,6 +33,8 @@ test.describe("Now band density", () => {
 
   test.beforeAll(async ({ request }) => {
     for (const s of SESSIONS) await beat(request, s.sid, s.dir, "start");
+    // A real summary on every non-blocked row, so the height bound covers a row with its summary slot.
+    for (const s of SESSIONS.slice(1)) await beat(request, s.sid, s.dir, "tool", { tool: "Bash", phase: "start" });
     await beat(request, BLOCKED.sid, BLOCKED.dir, "blocked", {
       reason: "Claude needs your permission to use Bash",
       tool: "Bash",
@@ -85,6 +88,30 @@ test.describe("Now band density", () => {
     await expect(blocked.getByTestId("nowf-request-text")).toHaveText("Claude needs your permission to use Bash");
     // The counts bar is part of the band's top.
     await expect(page.getByTestId("now-summary")).toBeVisible();
+  });
+
+  test("1440x900: the counts bar stays at the band top while the band scrolls", async ({ page, request }) => {
+    const extra = Array.from({ length: 14 }, (_, i) => ({ sid: `e2e-density-x${i}-${STAMP}`, dir: `e2e-density-x${i}-${STAMP}` }));
+    try {
+      for (const s of extra) await beat(request, s.sid, s.dir, "start");
+      await page.setViewportSize({ width: 1440, height: 700 });
+      await page.goto(`${BASE}/sessions`);
+      const band = page.getByTestId("sessions-now-band");
+      await expect(band).toBeVisible();
+      await expect(page.locator(`[data-testid="nowf-group"][data-folder="${extra[13].dir}"]`)).toBeAttached();
+      const m = await page.evaluate(() => {
+        const b = document.querySelector('[data-testid="sessions-now-band"]') as HTMLElement;
+        const before = (document.querySelector('[data-testid="now-summary"]') as HTMLElement).getBoundingClientRect().top - b.getBoundingClientRect().top;
+        b.scrollTop = b.scrollHeight;
+        const after = (document.querySelector('[data-testid="now-summary"]') as HTMLElement).getBoundingClientRect().top - b.getBoundingClientRect().top;
+        return { scrolled: b.scrollTop, overflow: b.scrollHeight > b.clientHeight, before, after };
+      });
+      expect(m.overflow).toBe(true);
+      expect(m.scrolled).toBeGreaterThan(0);
+      expect(Math.abs(m.after - m.before)).toBeLessThanOrEqual(2);
+    } finally {
+      for (const s of extra) await beat(request, s.sid, s.dir, "end");
+    }
   });
 
   test("390x844: every target in the band is at least 44px high", async ({ browser }) => {

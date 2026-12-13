@@ -276,6 +276,13 @@ describe("LiveSessionRow - identity, state and links", () => {
     expect(screen.queryByTestId("nowf-request-source")).toBeNull();
   });
 
+  it("GLANCE4: the last-tool summary carries its own text in the title", () => {
+    mount(row({ session_id: "w2", holder: "agent", last_tool: "Bash", last_tool_at: NOW_SECS - 30 }));
+    const summary = screen.getByTestId("nowf-doing");
+    expect(summary.textContent).toMatch(/^last: Bash/);
+    expect(summary.getAttribute("title")).toContain(summary.textContent ?? "never");
+  });
+
   it("GLANCE4: only a blocked row takes the request block, with at most four option chips", () => {
     mount(blockedRow({ request: REQ({ options: ["a", "b", "c", "d", "e"] }) }));
     expect(screen.getByTestId("nowf-request")).toBeTruthy();

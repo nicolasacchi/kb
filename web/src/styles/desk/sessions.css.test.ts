@@ -106,6 +106,13 @@ describe("desk/sessions.css", () => {
   it("makes a row one 32px line with an ellipsised summary and a compact group head", () => {
     expect(rule(".kb-nowf__row")).toContain("min-height: 32px");
     expect(rule(".kb-nowf__line1")).toContain("flex-wrap: nowrap");
+    // A working row never wraps; only a blocked row's request block may take a second line.
+    expect(rule(".kb-nowf__row")).toContain("flex-wrap: nowrap");
+    expect(rule(".kb-nowf__row.is-blocked")).toContain("flex-wrap: wrap");
+    const line2 = rule(".kb-nowf__line2");
+    expect(line2).toContain("flex: 1 1 0");
+    expect(line2).toContain("min-width: 0");
+    expect(rule(".kb-nowf__row > .kb-nowf__links")).toContain("flex: none");
     const doing = css.slice(css.indexOf(".kb-nowf__line2 .kb-nowf__doing {"));
     expect(doing.slice(0, doing.indexOf("}"))).toContain("text-overflow: ellipsis");
     expect(rule(".kb-nowf__group-head")).toContain("font-size: var(--fs-sm)");
