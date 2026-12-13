@@ -880,7 +880,7 @@ async fn do_stop(cx: &Cx<'_>, of: &str) -> Response<Body> {
     if let Err(e) = closed {
         tracing::warn!(act = %stop.id, error = %e, "dispatch stop outcome failed");
     }
-    AuditCtx::from_row(&stop).emit("stopped");
+    AuditCtx::from_row(&stop).emit("stop-recorded");
     let after = read_rows(cx.ledger)
         .await
         .ok()
