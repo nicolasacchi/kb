@@ -349,12 +349,31 @@
     padding: var(--pad-2) var(--pad-3) var(--pad-3);
     border-bottom: 1px solid var(--rule);
     min-width: 0;
-    /* The page below is a fixed-height column with its own scroller: the band is bounded and scrolls inside. */
-    max-height: 45vh;
+    /* GLANCE4: the band grows to its content and is bounded by the viewport minus the page chrome (top bar, page
+       head and the room the history list keeps below). --kb-now-chrome is that allowance, an estimate; the band
+       scrolls inside only when its content really exceeds the rest. An empty or short band stays content-height. */
+    --kb-now-chrome: 320px;
+    max-height: calc(100dvh - var(--kb-now-chrome));
     overflow-y: auto;
   }
   :root:root .kb-nowf > * {
     flex: none;
+  }
+  /* The groups' own wrapper: it dissolves below 1280px, so the groups stack exactly as before. */
+  :root:root .kb-nowf__groups {
+    display: contents;
+  }
+  @media (min-width: 1280px) {
+    /* Columns of whole groups; the sticky top bar stays outside the grid so the band is its containing block. */
+    :root:root .kb-nowf__groups {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+      gap: var(--pad-2);
+      align-items: start;
+    }
+    :root:root .kb-nowf__group {
+      break-inside: avoid;
+    }
   }
   :root:root .kb-nowf__seg {
     display: inline-flex;
@@ -460,7 +479,7 @@
     margin: 0;
     padding: var(--pad-1) var(--pad-2h);
     border-bottom: 1px solid var(--rule);
-    font-size: var(--fs-md);
+    font-size: var(--fs-sm);
     font-weight: 600;
     text-transform: none;
     letter-spacing: normal;
@@ -484,10 +503,13 @@
   :root:root .kb-nowf__row {
     position: relative;
     display: flex;
-    flex-direction: column;
-    gap: var(--pad-1);
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--pad-2);
     min-width: 0;
-    padding: var(--pad-2) var(--pad-2h);
+    min-height: 32px;
+    padding: var(--pad-1) var(--pad-2h);
     border-bottom: 1px dotted var(--rule);
     font-size: var(--fs-sm);
   }
@@ -506,14 +528,50 @@
     gap: var(--pad-1) var(--pad-2);
     min-width: 0;
   }
+  /* GLANCE4: one line per row: identity, then ONE flexible summary slot (ellipsis, full text in its title), then
+     the links at the right. Only a blocked row's request block takes a second line. */
+  :root:root .kb-nowf__line1 {
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+  }
+  :root:root .kb-nowf__line2 {
+    flex: 1 1 8rem;
+    flex-wrap: nowrap;
+  }
+  :root:root .kb-nowf__line2 .kb-nowf__doing {
+    flex: 1 1 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: block;
+    overflow-wrap: normal;
+  }
+  :root:root .kb-nowf__line2 .kb-nowf__waiting,
+  :root:root .kb-nowf__line2 .kb-nowf__bg {
+    flex: none;
+    white-space: nowrap;
+  }
+  :root:root .kb-nowf__row > .kb-nowf__request {
+    order: 3;
+    flex: 0 0 100%;
+    margin: var(--pad-1) 0;
+  }
+  :root:root .kb-nowf__row > .kb-nowf__links {
+    margin-left: auto;
+    flex-wrap: nowrap;
+    flex: none;
+  }
   :root:root .kb-nowf__harness {
     flex: none;
     color: var(--ink-mute);
   }
   :root:root .kb-nowf__name {
     min-width: 0;
+    max-width: 22ch;
     font-weight: 600;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   :root:root .kb-nowf__name.is-fallback {
     color: var(--ink-mute);
@@ -630,6 +688,7 @@
   :root:root .kb-nowf__link {
     color: var(--accent);
     font-size: var(--fs-xs);
+    white-space: nowrap;
   }
   :root:root .kb-nowf__showmore {
     display: block;

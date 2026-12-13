@@ -824,3 +824,32 @@ describe("LiveSessionsNowBand - By folder on a phone (GLANCE3)", () => {
     window.location.hash = "";
   });
 });
+
+describe("LiveSessionsNowBand - density (GLANCE4)", () => {
+  const rows = () => [
+    row({ session_id: "w", state: "working", project: "beta", cwd: "/work/beta" }),
+    row({ session_id: "b", state: "working", blocked: true, blocked_since_unix: NOW_SECS - 60, project: "alpha", cwd: "/work/alpha", detail_reason: "needs ok" }),
+  ];
+
+  it("keeps the counts summary inside the sticky top bar", () => {
+    localStorage.clear();
+    renderWithQuery(<LiveSessionsNowBand rows={rows()} now={NOW_MS} />);
+    const top = screen.getByTestId("sessions-now-band").querySelector(".kb-nowf__top")!;
+    expect(top.contains(screen.getByTestId("now-summary"))).toBe(true);
+    expect(top.contains(screen.getByTestId("now-view-toggle"))).toBe(true);
+  });
+
+  it("wraps the groups in one wrapper so the top bar is not a grid item", () => {
+    localStorage.clear();
+    renderWithQuery(<LiveSessionsNowBand rows={rows()} now={NOW_MS} />);
+    const wrap = screen.getByTestId("sessions-now-band").querySelector(".kb-nowf__groups")!;
+    expect(wrap.querySelectorAll("[data-testid='nowf-group']")).toHaveLength(2);
+    expect(wrap.querySelector(".kb-nowf__top")).toBeNull();
+  });
+
+  it("with no live session renders no band wrapper at all (no blank box)", () => {
+    localStorage.clear();
+    renderWithQuery(<LiveSessionsNowBand rows={[]} now={NOW_MS} />);
+    expect(screen.queryByTestId("sessions-now-band")).toBeNull();
+  });
+});
