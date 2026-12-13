@@ -685,3 +685,166 @@ async fn new_against_the_real_daemon_records_a_refused_act_and_exits_3() {
     assert_eq!(code, 1);
     assert!(err.contains("not enabled"), "{err}");
 }
+
+// ------------------------------------------------------------ DISP23
+
+const SENT: &str = r#"{"id":"d-9","state":"delivered","text":"d-9 claimed claude session sess-9 -> claude session child-1 (proj) send delivered\nwait: kb dispatch wait d-9"}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_stop_and_reply_post_typed_bodies_and_print_the_daemons_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = post_fake(202, SENT.to_string()).await;
+    let want_text = "d-9 claimed claude session sess-9 -> claude session child-1 (proj) send delivered\nwait: kb dispatch wait d-9\n";
+    for args in [
+        vec!["dispatch", "send", "d-1", "hello", "child"],
+        vec!["dispatch", "stop", "d-4"],
+        vec!["dispatch", "reply", "d-2", "all", "done"],
+    ] {
+        let out = kb(&tmp, &fake.url, &args)
+            .env("KB_SESSION_ID", "sess-9")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            want_text,
+            "the daemon's text, verbatim"
+        );
+    }
+    assert_eq!(
+        fake.bodies.lock().unwrap().clone(),
+        vec![
+            json!({"kind": "send", "to": "d-1", "text": "hello child", "session_id": "sess-9"}),
+            json!({"kind": "stop", "of": "d-4", "session_id": "sess-9"}),
+            json!({"kind": "reply", "of": "d-2", "text": "all done", "session_id": "sess-9"}),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_and_reply_read_stdin_normalise_line_ends_and_invent_no_sender() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = post_fake(202, SENT.to_string()).await;
+    for (verb, id) in [("send", "child-1"), ("reply", "d-2")] {
+        let out = kb(&tmp, &fake.url, &["dispatch", verb, id, "-"])
+            .write_stdin("line one\r\nline two\rend\n")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{verb}: {out:?}");
+    }
+    assert_eq!(
+        fake.bodies.lock().unwrap().clone(),
+        vec![
+            json!({"kind": "send", "to": "child-1", "text": "line one\nline two\nend\n"}),
+            json!({"kind": "reply", "of": "d-2", "text": "line one\nline two\nend\n"}),
+        ],
+        "no KB_SESSION_ID: no claimed sender"
+    );
+    // --json prints the body verbatim.
+    let (code, out, _) = run(
+        &tmp,
+        &fake.url,
+        &["dispatch", "send", "child-1", "hi", "--json"],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["id"], "d-9");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_stop_and_reply_exit_codes() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (status, urn, want) in [
+        (409, "cycle", 3),
+        (409, "duplicate", 3),
+        (409, "target-blocked", 3),
+        (409, "hands-off", 3),
+        (409, "not-in-kb-term", 3),
+        (429, "rate-cap", 3),
+        (503, "dispatch-paused", 3),
+        (404, "unknown-target", 3),
+        (404, "dispatch-unknown", 2),
+        (400, "bad-request", 1),
+        (500, "dispatch-failed", 1),
+    ] {
+        let reply = json!({
+            "type": format!("urn:kb:errors:{urn}"), "status": status,
+            "detail": format!("d-3 refused: {urn}"),
+        })
+        .to_string();
+        for args in [
+            vec!["dispatch", "send", "child-1", "hi"],
+            vec!["dispatch", "stop", "d-3"],
+            vec!["dispatch", "reply", "d-3", "hi"],
+        ] {
+            let fake = post_fake(status, reply.clone()).await;
+            let (code, out, err) = run(&tmp, &fake.url, &args);
+            assert_eq!(code, want, "{status} {urn} {args:?}: {out} {err}");
+            assert!(err.contains(urn), "the detail is shown: {err}");
+            assert!(out.is_empty(), "nothing on stdout: {out}");
+        }
+    }
+    // An empty 404 is the tier being off.
+    let fake = post_fake(404, String::new()).await;
+    let (code, _, err) = run(&tmp, &fake.url, &["dispatch", "send", "child-1", "hi"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("not enabled"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wait_until_exit_codes_reached_0_timeout_4_refused_3_gone_5_unknown_2() {
+    let (tmp, url) = boot(true).await;
+    let wait = |id: &str, until: &str| {
+        run(
+            &tmp,
+            &url,
+            &["dispatch", "wait", id, "--until", until, "--timeout", "1"],
+        )
+    };
+    // d-1 is delivered: delivered is reached, seen and replied never are.
+    assert_eq!(wait("d-1", "delivered").0, 0);
+    let (code, _, err) = wait("d-1", "seen");
+    assert_eq!(code, 4, "{err}");
+    assert!(err.contains("still open (delivered)"), "{err}");
+    assert_eq!(wait("d-1", "replied").0, 4);
+    assert_eq!(wait("d-1", "terminal").0, 4);
+    // d-3 is replied: every target is reached.
+    for until in ["delivered", "seen", "replied", "terminal"] {
+        assert_eq!(wait("d-3", until).0, 0, "{until}");
+    }
+    // d-5 is refused:denied: 3 whatever was asked for.
+    for until in ["delivered", "seen", "replied", "terminal"] {
+        let (code, out, err) = wait("d-5", until);
+        assert_eq!(code, 3, "{until}: {out} {err}");
+        assert!(err.contains("refused:denied"), "{err}");
+    }
+    let (code, out, _) = run(
+        &tmp,
+        &url,
+        &[
+            "dispatch",
+            "wait",
+            "d-5",
+            "--until",
+            "delivered",
+            "--timeout",
+            "1",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 3);
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap(),
+        json!({"id": "d-5", "state": "refused:denied", "reason": "denied", "exit": 3})
+    );
+    // expired / cancelled / ended: 5.
+    for id in ["d-7", "d-9", "d-11"] {
+        assert_eq!(wait(id, "delivered").0, 5, "{id}");
+    }
+    assert_eq!(wait("d-404", "delivered").0, 2);
+    // Without --until the table is unchanged: refused is 5.
+    let (code, _, _) = run(&tmp, &url, &["dispatch", "wait", "d-5", "--timeout", "1"]);
+    assert_eq!(code, 5);
+    // A bad --until is a usage error before any request.
+    let (code, _, _) = run(&tmp, &url, &["dispatch", "wait", "d-1", "--until", "soon"]);
+    assert_ne!(code, 0);
+}
