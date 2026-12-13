@@ -8,6 +8,8 @@ import { TermShell } from "./TermShell";
 const closeReq = vi.hoisted(() => vi.fn());
 vi.mock("@kb/ui/useCloseRequest", () => ({ useCloseRequest: closeReq }));
 vi.mock("./rail/registerTabs", () => ({}));
+// DISP24: the control banner (a query consumer) has its own tests; here the shell is pinned without a client.
+vi.mock("../components/dispatch/ControlBanner", () => ({ ControlBanner: () => null }));
 vi.mock("./needs/NeedsYouBanner", () => ({ NeedsYouBanner: () => null }));
 import { registerRailTab, resetRailTabs } from "./rail/registry";
 import { useTermRail } from "./rail/context";

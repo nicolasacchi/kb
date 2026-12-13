@@ -30,6 +30,7 @@ import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { usePhonePanel } from "../hooks/useIsMobile";
 import { isRailTabId, railTabs, type RailTab, type RailTabId } from "./rail/registry";
 import { TermRailContext, type TermRailContextValue } from "./rail/context";
+import { ControlBanner } from "../components/dispatch/ControlBanner";
 import { NeedsYouBanner } from "./needs/NeedsYouBanner";
 import { requestPendingJump } from "./needs/pendingJump";
 import { useNeedsTop } from "./needs/useNeedsTop";
@@ -339,6 +340,9 @@ export function TermShell(props: TermShellProps): ReactElement {
         <div className="kb-termshell__needs" data-testid="term-needs-slot" ref={needsSlotRef}>
           <NeedsYouBanner onJump={jumpToPending} />
         </div>
+        {/* DISP24: who is doing what to this session. Verified binding only (a cwd guess is not a session), in flow
+            above the pane, and no DOM node at all while dispatch is off or there is nothing to show. */}
+        {props.sid && props.presumed !== true ? <ControlBanner sid={props.sid} phone={phone} /> : null}
         <div className="kb-termshell__body">
           <div className="kb-termshell__pane">{props.children}</div>
           {phone ? null : (

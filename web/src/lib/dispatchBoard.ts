@@ -152,3 +152,143 @@ export function mergeActs(...lists: readonly (readonly DispatchAct[])[]): Dispat
   for (const list of lists) for (const a of list) byId.set(a.id, a);
   return [...byId.values()].sort((a, b) => b.seq - a.seq);
 }
+
+// ---------------------------------------------------------------------------
+// DISP24 - the per-session filter, the chain summary, the stop-chain wording
+// and the "controlled" set. All pure; everything is surfaced, never scored.
+// ---------------------------------------------------------------------------
+
+/** The board's URL filter: one session, or one chain root. Both are optional. */
+export interface BoardFilter {
+  session?: string;
+  root?: string;
+}
+
+const FILTER_TOKEN = /^[A-Za-z0-9._-]{1,128}$/;
+
+/** Parse `?session=&root=`: anything that is not a plain id token is dropped, never repaired. */
+export function parseBoardFilter(search: string): BoardFilter {
+  const q = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const out: BoardFilter = {};
+  const session = q.get("session");
+  if (session !== null && FILTER_TOKEN.test(session)) out.session = session;
+  const root = q.get("root");
+  if (root !== null && FILTER_TOKEN.test(root)) out.root = root;
+  return out;
+}
+
+/** The query string (no leading `?`, empty for no filter) of a filter; invalid tokens are dropped. */
+export function buildBoardFilter(f: BoardFilter): string {
+  const q = new URLSearchParams();
+  if (f.session !== undefined && FILTER_TOKEN.test(f.session)) q.set("session", f.session);
+  if (f.root !== undefined && FILTER_TOKEN.test(f.root)) q.set("root", f.root);
+  return q.toString();
+}
+
+/** The board URL for a filter (`/dispatch` or `/dispatch?session=...`). */
+export function boardHref(f: BoardFilter): string {
+  const qs = buildBoardFilter(f);
+  return qs ? `/dispatch?${qs}` : "/dispatch";
+}
+
+/**
+ * The acts a filter keeps. `root`: that chain. `session`: every chain in which
+ * the session is a claimed sender or the target of any act (so the answer to a
+ * question sits beside the question). No filter keeps everything.
+ */
+export function filterActs(acts: readonly DispatchAct[], f: BoardFilter): DispatchAct[] {
+  let out = acts.slice();
+  if (f.root !== undefined) {
+    const root = f.root;
+    out = out.filter((a) => a.root === root);
+  }
+  if (f.session !== undefined) {
+    const sid = f.session;
+    const roots = new Set<string>();
+    for (const a of out) {
+      if ((a.actor.kind === "session" && a.actor.id === sid) || a.to?.session_id === sid) roots.add(a.root);
+    }
+    out = out.filter((a) => roots.has(a.root));
+  }
+  return out;
+}
+
+export interface ChainSummary {
+  root: string;
+  /** The root act's sender as shown (the oldest act of the chain when the root is off the page). */
+  actor: string;
+  /** Acts in the chain other than the root. */
+  children: number;
+  /** Acts still in flight: pending-operator, queued, delivered or seen. */
+  open: number;
+  /** Acts Stop chain would cancel: pending-operator or queued. */
+  undelivered: number;
+  /** The deepest stored depth in the chain. */
+  depth: number;
+}
+
+const IN_FLIGHT = ["pending-operator", "queued", "delivered", "seen"];
+
+/** One summary per chain root among the board rows, in first-seen order of `acts`. */
+export function chainSummaries(acts: readonly DispatchAct[]): ChainSummary[] {
+  const byRoot = new Map<string, DispatchAct[]>();
+  for (const a of acts) {
+    if (!isBoardRow(a)) continue;
+    const list = byRoot.get(a.root) ?? [];
+    list.push(a);
+    byRoot.set(a.root, list);
+  }
+  const out: ChainSummary[] = [];
+  for (const [root, list] of byRoot) {
+    const rootAct = list.find((a) => a.id === root) ?? list.slice().sort((x, y) => x.seq - y.seq)[0];
+    if (!rootAct) continue;
+    const deliverable = list.filter(isDeliverable);
+    out.push({
+      root,
+      actor: senderParts(rootAct).who,
+      children: list.filter((a) => a !== rootAct).length,
+      open: deliverable.filter((a) => IN_FLIGHT.includes(a.state)).length,
+      undelivered: deliverable.filter((a) => a.state === "pending-operator" || a.state === "queued").length,
+      depth: list.reduce((m, a) => Math.max(m, a.depth), 0),
+    });
+  }
+  return out;
+}
+
+/** The Stop chain dialog's body: how many undelivered acts stop, and what does not stop. */
+export function stopChainConfirmBody(undelivered: number, root: string): string {
+  const what =
+    undelivered === 0
+      ? `No act in chain ${root} is waiting to be delivered, so nothing will be cancelled.`
+      : undelivered === 1
+        ? `This cancels 1 undelivered act in chain ${root}.`
+        : `This cancels ${undelivered} undelivered acts in chain ${root}.`;
+  return `${what} Acts already delivered are not recalled, and running terminals are NOT killed.`;
+}
+
+/** The sessions that have an open (pending-operator or queued) act addressed to them. */
+export function controlledSessions(acts: readonly DispatchAct[]): Set<string> {
+  const out = new Set<string>();
+  for (const a of acts) {
+    if (!isDeliverable(a)) continue;
+    if (a.state !== "pending-operator" && a.state !== "queued") continue;
+    if (a.to?.session_id) out.add(a.to.session_id);
+  }
+  return out;
+}
+
+/** The acts the control banner lists for `sid`: addressed to it, in flight, newest first. */
+export function bannerActs(acts: readonly DispatchAct[], sid: string): DispatchAct[] {
+  return acts
+    .filter(
+      (a) =>
+        isDeliverable(a) &&
+        a.to?.session_id === sid &&
+        (a.state === "pending-operator" || a.state === "queued" || a.state === "delivered"),
+    )
+    .sort((x, y) => y.seq - x.seq);
+}
+
+/** The one string both the board and the banner show when the caller cannot use the operator routes. */
+export const READ_ONLY_TEXT =
+  "Read-only: approving, denying, pausing and stopping need the terminal tier ([terminal] enabled) for this caller.";

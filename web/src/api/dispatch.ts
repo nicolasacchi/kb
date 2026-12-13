@@ -118,11 +118,13 @@ async function readJson<T>(path: string, signal?: AbortSignal): Promise<Dispatch
 
 /** `GET /api/dispatch` newest first. `state` is the server's csv filter. */
 export function fetchDispatchList(
-  opts: { state?: string; limit?: number } = {},
+  opts: { state?: string; limit?: number; session?: string; root?: string } = {},
   signal?: AbortSignal,
 ): Promise<DispatchRead<DispatchList>> {
   const q = new URLSearchParams();
   if (opts.state) q.set("state", opts.state);
+  if (opts.session) q.set("session", opts.session);
+  if (opts.root) q.set("root", opts.root);
   q.set("limit", String(opts.limit ?? 200));
   return readJson<DispatchList>(`/api/dispatch?${q.toString()}`, signal);
 }

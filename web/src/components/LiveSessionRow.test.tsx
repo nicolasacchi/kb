@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import LiveSessionRow, { resolveRequest } from "./LiveSessionRow";
@@ -287,5 +287,62 @@ describe("LiveSessionRow - identity, state and links", () => {
     mount(blockedRow({ request: REQ({ options: ["a", "b", "c", "d", "e"] }) }));
     expect(screen.getByTestId("nowf-request")).toBeTruthy();
     expect(screen.getAllByTestId("nowf-option")).toHaveLength(4);
+  });
+});
+
+// DISP24 - the "controlled" chip: one shared read for the whole band, only once the dispatch probe answered 200.
+describe("LiveSessionRow - the controlled chip", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stubDispatch(probeStatus: number, open: object[]) {
+    const f = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("state=")) return new Response(JSON.stringify({ items: open, next_cursor: null }), { status: 200 });
+      if (probeStatus !== 200) return new Response(null, { status: probeStatus });
+      return new Response(JSON.stringify({ items: [], next_cursor: null }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", f);
+    return f;
+  }
+
+  const openAct = (to: string, state = "queued") => ({
+    seq: 1,
+    id: "d-1",
+    at: 1,
+    kind: "send",
+    actor: { label: "claimed", kind: "session", id: "s-x", harness: "claude", strength: "claimed" },
+    to: { session_id: to, harness: "claude", cwd_basename: "" },
+    parent: null,
+    depth: 0,
+    root: "d-1",
+    consent: "operator",
+    state,
+    unconfirmed: false,
+    text: "",
+  });
+
+  it("shows a chip linking to the filtered board when an open act is addressed to the row's session", async () => {
+    stubDispatch(200, [openAct("c1")]);
+    mount(row({ session_id: "c1" }));
+    const chip = await screen.findByTestId("nowf-controlled");
+    expect(chip.textContent).toBe("controlled");
+    expect(chip.getAttribute("href")).toBe("/dispatch?session=c1");
+  });
+
+  it("shows no chip for a session nothing is addressed to", async () => {
+    const f = stubDispatch(200, [openAct("someone-else")]);
+    mount(row({ session_id: "c1" }));
+    await waitFor(() => expect(f.mock.calls.some((c) => String(c[0]).includes("state="))).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId("nowf-controlled")).toBeNull();
+  });
+
+  it("makes no open-acts request and shows no chip when dispatch is off", async () => {
+    const f = stubDispatch(404, [openAct("c1")]);
+    mount(row({ session_id: "c1" }));
+    await waitFor(() => expect(f.mock.calls.some((c) => String(c[0]).startsWith("/api/dispatch?limit=1"))).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(f.mock.calls.filter((c) => String(c[0]).includes("state="))).toEqual([]);
+    expect(screen.queryByTestId("nowf-controlled")).toBeNull();
   });
 });
