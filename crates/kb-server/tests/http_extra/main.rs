@@ -20,6 +20,7 @@ mod links_suggest;
 mod recall_dedup;
 mod session_brief;
 mod session_card;
+mod session_touches;
 mod since_visit;
 mod slates;
 mod slo;

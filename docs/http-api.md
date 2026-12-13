@@ -1289,6 +1289,17 @@ GET  /api/sessions/{session_id}/touches     Artifact ids the transcript body
                                             source-relative path substring =
                                             fuzzy). LRU-cached on
                                             (kb, artifact_id, mtime_unix).
+                                            The scan runs detached and
+                                            single-flight, so a client that
+                                            gives up does not cancel it. After
+                                            a bounded wait (6 s) a scan still
+                                            running answers 200 with empty
+                                            lists and `pending: true` (absent
+                                            on a completed answer); the next
+                                            request after it finishes is a
+                                            cache hit. A segmented session
+                                            (chain of captures) is scanned
+                                            part by part and unioned.
 GET  /api/sessions/{session_id}/readings    RP — what the HUMAN read in the SPA
                                             during the session's time window
                                             (history opens + read %), the
