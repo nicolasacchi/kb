@@ -138,6 +138,7 @@ pub(crate) async fn ensure_service(
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {
                     sv.tick().await;
                     sv.sweep().await;
+                    sv.expire_pending().await;
                 }
             }
         }
@@ -266,6 +267,31 @@ pub(crate) fn compose_paste(act_id: &str, from: &Actor, harness: &str, text: &st
     } else {
         format!("{}\n{}", marker(act_id, from, harness), text)
     }
+}
+
+/// The text an OPERATOR-EDITED pending act pastes (DISP31): the marker line
+/// still names the ORIGINAL sender and adds `edited by operator`, so the
+/// target can tell the words are not (all) the sender's. A slash command is
+/// pasted alone, as in [`compose_paste`]; the ledger row and the board carry
+/// the edit.
+pub(crate) fn compose_paste_edited(
+    act_id: &str,
+    from: &Actor,
+    harness: &str,
+    text: &str,
+) -> String {
+    if is_slash_command(text) {
+        text.to_string()
+    } else {
+        format!("{}\n{}", marker_edited(act_id, from, harness), text)
+    }
+}
+
+/// [`marker`] with `, edited by operator` before the closing bracket. The
+/// plain [`marker`] is unchanged (the omp extension mirrors its grammar).
+pub(crate) fn marker_edited(act_id: &str, from: &Actor, harness: &str) -> String {
+    let m = marker(act_id, from, harness);
+    format!("{}, edited by operator]", m.trim_end_matches(']'))
 }
 
 /// An id that may appear in the marker line: a plain token (no control or
@@ -742,6 +768,16 @@ pub async fn start(
         return refusal_response(&act.id, v.reason());
     }
     if consent != Consent::Free {
+        // DISP31: the raw prompt and cwd wait in memory for the operator's
+        // tap (the ledger holds the scrubbed copy only).
+        svc.hold_pending(
+            act.seq,
+            crate::dispatch_delivery::PendingHold {
+                raw_text: parsed.prompt.clone(),
+                cwd: Some(parsed.cwd.clone()),
+                held_at: act.at,
+            },
+        );
         AuditCtx::from_row(&act).emit("pending-operator");
         let reply = compose(
             &ledger,
@@ -763,58 +799,125 @@ pub async fn start(
     // 5. The launch lock: list -> count -> launch, shared with POST
     //    /api/terms. The service launches inside it.
     let text = compose_paste(&act.id, &actor, &actor.harness, &parsed.prompt);
-    let submitted = {
-        let _launch_guard = state.terminals.launch_lock.lock().await;
-        if max_terms == 0 {
-            refuse_row(&state, &ledger, &act, "terminal-cap", now).await;
-            return cap_refusal(0, 0);
-        }
-        let runner = runner_for(&state).await;
-        let items = match runner.call(&RunnerRequest::List {}).await {
-            Ok(RunnerReply::Ok { data }) => parse_term_items(&data),
-            _ => None,
+    let submitted = match launch_start(
+        &state,
+        &ledger,
+        &svc,
+        &LaunchCx {
+            act: &act,
+            rows: &rows,
+            harness,
+            cwd: &parsed.cwd,
+            text,
+            max_terms,
+            now,
+        },
+    )
+    .await
+    {
+        Launch::Refused(resp) => return resp,
+        Launch::Submitted(r) => r,
+    };
+    start_reply(&state, &ledger, &act, submitted, loopback, now).await
+}
+
+/// What [`launch_start`] needs. `rows` is the ledger WITHOUT the act itself
+/// (before it was appended, or before its approve row), so the act is not
+/// counted as its own sibling.
+pub(crate) struct LaunchCx<'a> {
+    pub act: &'a Row,
+    pub rows: &'a [Row],
+    pub harness: Harness,
+    pub cwd: &'a str,
+    pub text: String,
+    pub max_terms: u64,
+    pub now: i64,
+}
+
+/// How [`launch_start`] ended.
+pub(crate) enum Launch {
+    /// A cap or the runner refused: the refusal row is written and this is
+    /// the answer.
+    Refused(Response<Body>),
+    /// The service took the act (or refused it itself).
+    Submitted(Result<SubmitOutcome, SubmitError>),
+}
+
+/// The launch block of a start, shared by `kind=start` and the operator's
+/// approve of a pending start: list -> count -> launch under the launch
+/// lock, with the terminal cap and (for a non-operator sender) the
+/// children cap re-checked at this moment.
+pub(crate) async fn launch_start(
+    state: &Arc<KbHandles>,
+    ledger: &Arc<DispatchLedger>,
+    svc: &Arc<DeliveryService>,
+    cx: &LaunchCx<'_>,
+) -> Launch {
+    let (act, rows, now) = (cx.act, cx.rows, cx.now);
+    let operator = act.from.kind == FromKind::Operator;
+    let _launch_guard = state.terminals.launch_lock.lock().await;
+    if cx.max_terms == 0 {
+        refuse_row(state, ledger, act, "terminal-cap", now).await;
+        return Launch::Refused(cap_refusal(0, 0));
+    }
+    let runner = runner_for(state).await;
+    let items = match runner.call(&RunnerRequest::List {}).await {
+        Ok(RunnerReply::Ok { data }) => parse_term_items(&data),
+        _ => None,
+    };
+    let Some(items) = items else {
+        refuse_row(state, ledger, act, "runner-unavailable", now).await;
+        return Launch::Refused(refusal_response(&act.id, "runner-unavailable"));
+    };
+    if !operator {
+        let live: HashSet<String> = items
+            .iter()
+            .filter(|i| i.extra.get("pane_dead") != Some(&serde_json::Value::Bool(true)))
+            .map(|i| i.id.clone())
+            .collect();
+        // A dispatched child counts its chain's root; any other agent counts
+        // its own open starts, so first-level fan-out is bounded too.
+        let open = match &act.root {
+            Some(root) => open_children(rows, root, &live),
+            None => open_own_starts(rows, &act.from, &live),
         };
-        let Some(items) = items else {
-            refuse_row(&state, &ledger, &act, "runner-unavailable", now).await;
-            return refusal_response(&act.id, "runner-unavailable");
-        };
-        if !operator {
-            let live: HashSet<String> = items
-                .iter()
-                .filter(|i| i.extra.get("pane_dead") != Some(&serde_json::Value::Bool(true)))
-                .map(|i| i.id.clone())
-                .collect();
-            // `rows` was read before this act was appended, so the act is
-            // not counted as its own sibling. A dispatched child counts its
-            // chain's root; any other agent counts its own open starts, so
-            // first-level fan-out is bounded too.
-            let open = match &act.root {
-                Some(root) => open_children(&rows, root, &live),
-                None => open_own_starts(&rows, &actor, &live),
-            };
-            if open >= MAX_CHILDREN_PER_ROOT {
-                refuse_row(&state, &ledger, &act, "children-cap", now).await;
-                return refusal_response(&act.id, "children-cap");
-            }
+        if open >= MAX_CHILDREN_PER_ROOT {
+            refuse_row(state, ledger, act, "children-cap", now).await;
+            return Launch::Refused(refusal_response(&act.id, "children-cap"));
         }
-        let live = count_live(&items);
-        if at_cap(live, max_terms) {
-            refuse_row(&state, &ledger, &act, "terminal-cap", now).await;
-            return cap_refusal(live, max_terms);
-        }
+    }
+    let live = count_live(&items);
+    if at_cap(live, cx.max_terms) {
+        refuse_row(state, ledger, act, "terminal-cap", now).await;
+        return Launch::Refused(cap_refusal(live, cx.max_terms));
+    }
+    Launch::Submitted(
         svc.submit(
             act.seq,
             Op::Start {
-                harness,
-                cwd: parsed.cwd.clone(),
-                text,
+                harness: cx.harness,
+                cwd: cx.cwd.to_string(),
+                text: cx.text.clone(),
             },
         )
-        .await
-    };
+        .await,
+    )
+}
+
+/// The 202/refusal answer for a submitted start. An error from the service
+/// closes the act row with a named outcome so it never sits `queued`
+/// holding a child slot.
+pub(crate) async fn start_reply(
+    state: &Arc<KbHandles>,
+    ledger: &Arc<DispatchLedger>,
+    act: &Row,
+    submitted: Result<SubmitOutcome, SubmitError>,
+    loopback: bool,
+    now: i64,
+) -> Response<Body> {
     match submitted {
         Ok(SubmitOutcome::Held | SubmitOutcome::Delivered) => {
-            match compose(&ledger, &act.id, loopback, None).await {
+            match compose(ledger, &act.id, loopback, None).await {
                 Some(r) => no_store_json(StatusCode::ACCEPTED, &r),
                 None => problem(
                     ERR_INTERNAL,
@@ -824,14 +927,12 @@ pub async fn start(
             }
         }
         Ok(SubmitOutcome::Refused(reason)) => refusal_response(&act.id, &reason),
-        // The act row is already in the ledger: close it with a named
-        // outcome so it never sits `queued` holding a child slot.
         Err(SubmitError::Invalid(why)) => {
-            refuse_row(&state, &ledger, &act, "invalid-request", now).await;
+            refuse_row(state, ledger, act, "invalid-request", now).await;
             bad_request(why)
         }
         Err(SubmitError::NotApproved | SubmitError::NotQueued) => {
-            refuse_row(&state, &ledger, &act, "not-launchable", now).await;
+            refuse_row(state, ledger, act, "not-launchable", now).await;
             problem(
                 ERR_INTERNAL,
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -840,7 +941,7 @@ pub async fn start(
         }
         Err(SubmitError::Ledger(e)) => {
             tracing::warn!(act = %act.id, error = %e, "dispatch ledger failed during launch");
-            refuse_row(&state, &ledger, &act, "ledger-error", now).await;
+            refuse_row(state, ledger, act, "ledger-error", now).await;
             internal_problem()
         }
     }

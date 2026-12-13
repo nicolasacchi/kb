@@ -209,6 +209,26 @@ fn seed(paths: &KbPaths) {
     l.append(o).unwrap();
 }
 
+/// `seed` plus d-9: a RECENT pending `ask` (a kind that carries no text and
+/// has no delivery path yet, so an approve is exactly one row) and d-10: a
+/// recent pending `send` whose raw text lives nowhere (what a daemon restart
+/// leaves behind).
+fn seed_recent(paths: &KbPaths) {
+    seed(paths);
+    let l = DispatchLedger::open(paths).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let mut n = NewRow::new(now, Kind::Ask, session("s-cc33", "codex"));
+    n.to = Some(target("s-dd44", "claude", "repo"));
+    n.consent = Consent::Operator;
+    n.body_raw = Some("which branch should I use?");
+    l.append(n).unwrap();
+    let mut n = NewRow::new(now, Kind::Send, session("s-aa11", "claude"));
+    n.to = Some(target("s-bb22", "omp", "repo"));
+    n.consent = Consent::Operator;
+    n.body_raw = Some("text that only lived in memory");
+    l.append(n).unwrap();
+}
+
 fn url(addr: std::net::SocketAddr, path: &str) -> String {
     format!("http://{addr}{path}")
 }
@@ -482,30 +502,29 @@ async fn a_bad_hands_off_body_is_refused_by_the_gate_first() {
 
 #[tokio::test]
 async fn approve_appends_one_operator_row_and_one_frame_and_clears_pending() {
-    let (_tmp, addr, paths) = boot(true, true, seed).await;
+    let (_tmp, addr, paths) = boot(true, true, seed_recent).await;
     let sse = Sse::start(addr).await;
-    // An outcome row alone never cleared it (seeded): still pending.
-    assert_eq!(state_of(addr, "d-1").await, "pending-operator");
+    assert_eq!(state_of(addr, "d-9").await, "pending-operator");
     let lines_before = ledger_lines(&paths).len();
 
-    let v = ok_post(addr, "/api/dispatch/d-1/approve", None).await;
-    assert_eq!(v["ids"], serde_json::json!(["d-9"]));
+    let v = ok_post(addr, "/api/dispatch/d-9/approve", None).await;
+    assert_eq!(v["ids"], serde_json::json!(["d-11"]));
     assert_eq!(v["state"], "queued");
-    assert_eq!(state_of(addr, "d-1").await, "queued");
+    assert_eq!(state_of(addr, "d-9").await, "queued");
 
     let lines = ledger_lines(&paths);
     assert_eq!(lines.len(), lines_before + 1, "exactly one new ledger line");
     let row = lines.last().unwrap();
     assert_eq!(row["kind"], "approve");
-    assert_eq!(row["of"], "d-1");
+    assert_eq!(row["of"], "d-9");
     assert_eq!(row["from"]["kind"], "operator");
     assert_eq!(row["from"]["strength"], "operator");
 
     let frames = sse.frames().await;
     assert_eq!(frames.len(), 1, "one frame per append: {frames:?}");
-    assert!(frames[0].contains("\"of\":\"d-1\""), "{}", frames[0]);
+    assert!(frames[0].contains("\"of\":\"d-9\""), "{}", frames[0]);
     assert!(
-        !frames[0].contains("migration"),
+        !frames[0].contains("branch"),
         "the frame carries ids and state only: {}",
         frames[0]
     );
@@ -513,7 +532,7 @@ async fn approve_appends_one_operator_row_and_one_frame_and_clears_pending() {
 
 #[tokio::test]
 async fn approve_refuses_what_is_not_pending_and_appends_nothing() {
-    let (_tmp, addr, paths) = boot(true, true, seed).await;
+    let (_tmp, addr, paths) = boot(true, true, seed_recent).await;
     let sse = Sse::start(addr).await;
     let before = ledger_bytes(&paths);
     // queued (d-3), delivered (d-7), a non-act row (d-8), unknown, malformed.
@@ -531,10 +550,43 @@ async fn approve_refuses_what_is_not_pending_and_appends_nothing() {
     }
     assert_eq!(ledger_bytes(&paths), before);
     // Approving twice: the second is not pending any more.
-    ok_post(addr, "/api/dispatch/d-1/approve", None).await;
-    let resp = op_post(addr, "/api/dispatch/d-1/approve", None, &[], &[]).await;
+    ok_post(addr, "/api/dispatch/d-9/approve", None).await;
+    let resp = op_post(addr, "/api/dispatch/d-9/approve", None, &[], &[]).await;
     assert_eq!(problem_code(resp, 409).await, "dispatch-not-pending");
     assert_eq!(sse.frames().await.len(), 1, "refused requests emit nothing");
+}
+
+/// DISP31: an approve that cannot release the act writes NO approve row.
+/// A text-bearing act whose raw text is gone is 409 `text-lost` (the ledger
+/// holds only the scrubbed copy); a body on an act that carries no text is
+/// 400; one past the 5-minute window is 409 `expired`, with an `expired`
+/// outcome (no approve row).
+#[tokio::test]
+async fn approve_that_cannot_release_writes_no_approve_row() {
+    let (_tmp, addr, paths) = boot(true, true, seed_recent).await;
+    let sse = Sse::start(addr).await;
+    // d-10: recent, but its raw text was never in this process.
+    let before = ledger_bytes(&paths);
+    let resp = op_post(addr, "/api/dispatch/d-10/approve", None, &[], &[]).await;
+    assert_eq!(problem_code(resp, 409).await, "text-lost");
+    assert_eq!(ledger_bytes(&paths), before, "nothing was written");
+    assert_eq!(state_of(addr, "d-10").await, "pending-operator");
+    // `text` on an act that carries none.
+    let resp = op_post(addr, "/api/dispatch/d-9/approve", Some(r#"{"text":"x"}"#), &[], &[]).await;
+    assert_eq!(problem_code(resp, 400).await, "dispatch-bad-request");
+    assert_eq!(ledger_bytes(&paths), before);
+    // d-1 is from 1970: expired. Only the expiry row is written.
+    let resp = op_post(addr, "/api/dispatch/d-1/approve", None, &[], &[]).await;
+    assert_eq!(problem_code(resp, 409).await, "expired");
+    assert_eq!(state_of(addr, "d-1").await, "expired");
+    assert!(
+        ledger_lines(&paths).iter().all(|r| r["kind"] != "approve"),
+        "no approve row anywhere"
+    );
+    assert!(
+        sse.frames().await.len() == 1,
+        "only the expiry row emitted a frame"
+    );
 }
 
 #[tokio::test]
