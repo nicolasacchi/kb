@@ -2131,6 +2131,8 @@ async fn approval_rechecks_pause_hands_off_blocked_stopped_and_a_gone_target() {
     let s = boot(Opts::on(), seed_chain).await;
     chain_up(&s).await;
     let id = pending_send(&s, "e").await;
+    // The session ends and its terminal is gone from the runner's list.
+    beat(s.addr, "child-1", "end", Some("tchild")).await;
     s.fake.rows.lock().unwrap().clear();
     prime_directory(s.addr).await;
     let (st, v) = approve(s.addr, &id, None).await;
