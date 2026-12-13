@@ -84,6 +84,7 @@ describe("useSessionDetail touches retry", () => {
     expect(result.current.touches?.pending).toBe(true);
     await advance(TOUCHES_PENDING_RETRY_MS);
     await advance(TOUCHES_PENDING_RETRY_MS);
+    await advance(50);
     expect(h.touches).toHaveBeenCalledTimes(3);
     expect(result.current.touches?.pending).toBeUndefined();
     expect(result.current.touches?.artifact_ids).toEqual(["aaaaaaaaaaaa"]);
