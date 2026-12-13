@@ -149,16 +149,6 @@ struct Opts {
     max_terms: Option<u64>,
 }
 
-impl Opts {
-    fn on() -> Self {
-        Opts {
-            dispatch: true,
-            terminal: true,
-            max_terms: None,
-        }
-    }
-}
-
 struct Stack {
     _tmp: tempfile::TempDir,
     _dir: tempfile::TempDir,
