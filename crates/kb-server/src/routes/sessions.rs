@@ -1156,6 +1156,13 @@ pub struct TouchesResponse {
     /// aggregate `confidence` are unchanged, this just gives a consumer
     /// per-row precision instead of only a whole-scan rollup.
     pub artifacts: Vec<kb_core::sessions::TouchedArtifact>,
+    /// TOUCHFIX — `true` only when the scan is still running after the bounded
+    /// wait: the lists are then empty and the next request after the scan
+    /// finishes is a cache hit. Absent (not `false`) on a completed answer, so
+    /// completed responses are byte-identical to before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub pending: Option<bool>,
 }
 
 /// `GET /api/sessions` — every memory-session row across every kb,
@@ -6584,11 +6591,15 @@ pub async fn recalls(
 /// came from a literal 12-hex id, `Fuzzy` when any hit came from a
 /// source-relative path substring match.
 ///
-/// Cache-first: the LRU is keyed on `(kb, artifact_id, mtime_unix)`,
-/// so a re-indexed transcript automatically gets a fresh scan. The
-/// transcript read goes through `spawn_blocking` because session HTML
-/// can be multi-MB (full Stop-hook capture); doing the read on the
-/// tokio worker would block the runtime.
+/// TOUCHFIX — the scan runs as a DETACHED, single-flight task per
+/// `(kb, artifact_id, mtime_unix)` (`crate::touches_scan`): a client that
+/// gives up no longer cancels it, concurrent callers share one scan, and the
+/// result always lands in the LRU. The request waits a bounded time
+/// (`TOUCHES_WAIT`); when the scan is still running it answers 200 with
+/// `pending: true` and empty lists, and the next request after completion is a
+/// cache hit. A segmented session (V0045 chain of >= 2 captures, as CAPSEG
+/// writes for a long Claude session) is scanned part by part and the results
+/// are unioned, like `/view` and the card read the chain as one conversation.
 pub async fn touches(
     State(state): State<Arc<KbHandles>>,
     Path(session_id): Path<String>,
@@ -6629,22 +6640,140 @@ pub async fn touches(
         .into_iter()
         .flatten()
         .next();
-    let Some((kb, artifact_id, transcript_path, mtime_unix)) = located else {
+    let Some(located) = located else {
         return error_to_problem_json(&kb_core::Error::NotFound(format!("session {session_id}")));
     };
 
-    // 2) Cache hit returns immediately.
-    if let Some(cached) = state.touches_cache.get(&kb, &artifact_id, mtime_unix) {
+    // 2) The chain: every capture of a segmented session, in the same kb.
+    let mut targets: Vec<LocatedSession> = vec![located.clone()];
+    if let Some(ctx) = kb_core::types::KbName::new(&located.0)
+        .ok()
+        .and_then(|n| state.kbs.get(&n))
+    {
+        let chain = ctx
+            .storage
+            .sessions_chain(session_id.clone())
+            .await
+            .unwrap_or_default();
+        if chain.len() >= 2 {
+            let mut parts: Vec<LocatedSession> = Vec::new();
+            for p in &chain {
+                if let Ok(Some(row)) = ctx.storage.sessions_get(p.session_id.clone()).await {
+                    parts.push((
+                        located.0.clone(),
+                        row.artifact_id,
+                        ctx.source_path.join(&row.source_relative),
+                        row.ended_at,
+                    ));
+                }
+            }
+            if !parts.is_empty() {
+                targets = parts;
+            }
+        }
+    }
+
+    // 3) One detached single-flight scan per part, awaited concurrently.
+    let waits = targets.iter().map(|(kb, artifact_id, path, mtime)| {
+        let scan_state = Arc::clone(&state);
+        let scan_path = path.clone();
+        let scan_kb = kb.clone();
+        let scan_sid = session_id.clone();
+        state.touches_flights.get_or_scan(
+            &state.touches_cache,
+            kb,
+            artifact_id,
+            *mtime,
+            move || scan_transcript(scan_state, scan_kb, scan_sid, scan_path),
+        )
+    });
+    let outcomes = futures::future::join_all(waits).await;
+
+    if outcomes
+        .iter()
+        .any(|o| matches!(o, crate::touches_scan::Outcome::Pending))
+    {
         return Json(TouchesResponse {
-            artifact_ids: cached.artifact_ids,
-            confidence: cached.confidence,
-            artifacts: cached.artifacts,
+            artifact_ids: Vec::new(),
+            confidence: kb_core::sessions::TouchesConfidence::Exact,
+            artifacts: Vec::new(),
+            pending: Some(true),
         })
         .into_response();
     }
+    let mut done: Vec<crate::touches_cache::CachedTouches> = Vec::new();
+    for o in outcomes {
+        if let crate::touches_scan::Outcome::Done(v) = o {
+            done.push(v);
+        }
+    }
+    // A plain session (or a chain of one) answers exactly as before.
+    if targets.len() == 1 {
+        return match done.pop() {
+            Some(c) => Json(TouchesResponse {
+                artifact_ids: c.artifact_ids,
+                confidence: c.confidence,
+                artifacts: c.artifacts,
+                pending: None,
+            })
+            .into_response(),
+            None => Json(TouchesResponse {
+                artifact_ids: Vec::new(),
+                confidence: kb_core::sessions::TouchesConfidence::Exact,
+                artifacts: Vec::new(),
+                pending: None,
+            })
+            .into_response(),
+        };
+    }
+    Json(union_touches(done)).into_response()
+}
 
-    // 3) Read the transcript HTML off the tokio worker. Multi-MB
-    //    files are realistic; spawn_blocking keeps the runtime clear.
+/// TOUCHFIX — union the per-part scans of a segmented session: ids deduped
+/// (BTreeMap order, as a single scan), a row is `Exact` when ANY part proved
+/// it literally, the aggregate is `Fuzzy` iff any part's aggregate was.
+fn union_touches(parts: Vec<crate::touches_cache::CachedTouches>) -> TouchesResponse {
+    use kb_core::sessions::{TouchedArtifact, TouchesConfidence};
+    let mut by_id: std::collections::BTreeMap<String, TouchesConfidence> =
+        std::collections::BTreeMap::new();
+    let mut fuzzy = false;
+    for p in parts {
+        fuzzy |= p.confidence == TouchesConfidence::Fuzzy;
+        for a in p.artifacts {
+            let slot = by_id.entry(a.id).or_insert(a.confidence);
+            if a.confidence == TouchesConfidence::Exact {
+                *slot = TouchesConfidence::Exact;
+            }
+        }
+    }
+    let artifacts: Vec<TouchedArtifact> = by_id
+        .into_iter()
+        .map(|(id, confidence)| TouchedArtifact { id, confidence })
+        .collect();
+    TouchesResponse {
+        artifact_ids: artifacts.iter().map(|a| a.id.clone()).collect(),
+        confidence: if fuzzy {
+            TouchesConfidence::Fuzzy
+        } else {
+            TouchesConfidence::Exact
+        },
+        artifacts,
+        pending: None,
+    }
+}
+
+/// The detached scan body for one capture: read the transcript off the tokio
+/// worker, snapshot every kb's known docs from the gallery memo (PF-R1;
+/// invariant #15's `docs::gallery_snapshot`; slim id + source_relative
+/// projection, the full corpus, no body or embeddings), and run the pure
+/// extractor on the blocking pool. `None` = the transcript could not be read
+/// (answered empty, never cached).
+async fn scan_transcript(
+    state: Arc<KbHandles>,
+    kb: String,
+    session_id: String,
+    transcript_path: std::path::PathBuf,
+) -> Option<crate::touches_cache::CachedTouches> {
     let read_result =
         tokio::task::spawn_blocking(move || std::fs::read_to_string(&transcript_path)).await;
     let transcript = match read_result {
@@ -6654,45 +6783,17 @@ pub async fn touches(
                 kb = %kb, session_id = %session_id, error = %e,
                 "transcript read failed",
             );
-            return Json(TouchesResponse {
-                artifact_ids: Vec::new(),
-                confidence: kb_core::sessions::TouchesConfidence::Exact,
-                artifacts: Vec::new(),
-            })
-            .into_response();
+            return None;
         }
         Err(join_err) => {
             tracing::warn!(
                 kb = %kb, session_id = %session_id, error = %join_err,
                 "spawn_blocking joined with error",
             );
-            return Json(TouchesResponse {
-                artifact_ids: Vec::new(),
-                confidence: kb_core::sessions::TouchesConfidence::Exact,
-                artifacts: Vec::new(),
-            })
-            .into_response();
+            return None;
         }
     };
 
-    // 4) Build the known-doc index from every kb's gallery row-set memo
-    //    (PF-R1; invariant #15's `docs::gallery_snapshot`) instead of an
-    //    independent `list_docs(50_000)` actor pull per kb. Slim
-    //    projection (id + source_relative only — no body, no embeddings).
-    //
-    //    NB — this DROPS the previous 50k-per-kb safety cap ("so a
-    //    runaway corpus can't OOM the scan"): the shared memo always holds
-    //    the FULL corpus (`list_docs(u32::MAX)`, same as every other
-    //    gallery-memo consumer — `/docs`, `/facets`, `/edges`, `/resurface`,
-    //    `/desk`, `/daycard`). In the common case this is a pure win: the
-    //    memo is usually already warm from a higher-traffic route, so this
-    //    becomes an `Arc::clone` instead of its own bounded actor round-
-    //    trip. On a cold miss against a corpus over 50k docs, this now
-    //    pulls the whole corpus rather than a bounded slice — more memory
-    //    on that one miss, but MORE docs become "known" to
-    //    `extract_touched_ids` below (strictly better match coverage, not
-    //    worse — no known doc is ever excluded that the old 50k window
-    //    would have included).
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::sessions::KnownDoc>>> = Vec::new();
     for (_, ctx) in state.kbs.iter() {
         futs.push(Box::pin(async move {
@@ -6711,34 +6812,32 @@ pub async fn touches(
                 .collect()
         }));
     }
-    // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
-    // byte-identical to the old hardcoded `super::FANOUT_CAP`).
     let known: Vec<kb_core::sessions::KnownDoc> = super::buffered_join(futs, state.fanout_cap)
         .await
         .into_iter()
         .flatten()
         .collect();
 
-    let (artifacts, confidence) = kb_core::sessions::extract_touched_ids(&transcript, &known);
+    let scanned = tokio::task::spawn_blocking(move || {
+        kb_core::sessions::extract_touched_ids(&transcript, &known)
+    })
+    .await;
+    let (artifacts, confidence) = match scanned {
+        Ok(v) => v,
+        Err(join_err) => {
+            tracing::warn!(
+                kb = %kb, session_id = %session_id, error = %join_err,
+                "touches extraction joined with error",
+            );
+            return None;
+        }
+    };
     let artifact_ids: Vec<String> = artifacts.iter().map(|a| a.id.clone()).collect();
-
-    state.touches_cache.put(
-        &kb,
-        &artifact_id,
-        mtime_unix,
-        crate::touches_cache::CachedTouches {
-            artifact_ids: artifact_ids.clone(),
-            confidence,
-            artifacts: artifacts.clone(),
-        },
-    );
-
-    Json(TouchesResponse {
+    Some(crate::touches_cache::CachedTouches {
         artifact_ids,
         confidence,
         artifacts,
     })
-    .into_response()
 }
 
 #[cfg(test)]
@@ -6765,6 +6864,7 @@ mod touches_wire_tests {
                     confidence: TouchesConfidence::Fuzzy,
                 },
             ],
+            pending: None,
         };
         let v = serde_json::to_value(&body).unwrap();
         assert_eq!(v["confidence"], serde_json::json!("fuzzy"));
@@ -6772,6 +6872,61 @@ mod touches_wire_tests {
         assert_eq!(v["artifacts"][0]["confidence"], serde_json::json!("exact"));
         assert_eq!(v["artifacts"][1]["id"], serde_json::json!("000000000000"));
         assert_eq!(v["artifacts"][1]["confidence"], serde_json::json!("fuzzy"));
+    }
+
+    #[test]
+    fn pending_is_absent_unless_true() {
+        let mut body = TouchesResponse {
+            artifact_ids: Vec::new(),
+            confidence: TouchesConfidence::Exact,
+            artifacts: Vec::new(),
+            pending: None,
+        };
+        let v = serde_json::to_value(&body).unwrap();
+        assert!(v.get("pending").is_none(), "completed answer has no key");
+        body.pending = Some(true);
+        let v = serde_json::to_value(&body).unwrap();
+        assert_eq!(v["pending"], serde_json::json!(true));
+        assert_eq!(v["artifact_ids"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn chain_union_dedups_and_exact_wins() {
+        let part = |rows: &[(&str, TouchesConfidence)]| crate::touches_cache::CachedTouches {
+            artifact_ids: rows.iter().map(|r| r.0.to_string()).collect(),
+            confidence: if rows.iter().any(|r| r.1 == TouchesConfidence::Fuzzy) {
+                TouchesConfidence::Fuzzy
+            } else {
+                TouchesConfidence::Exact
+            },
+            artifacts: rows
+                .iter()
+                .map(|r| TouchedArtifact {
+                    id: r.0.to_string(),
+                    confidence: r.1,
+                })
+                .collect(),
+        };
+        let u = union_touches(vec![
+            part(&[
+                ("bbbbbbbbbbbb", TouchesConfidence::Fuzzy),
+                ("aaaaaaaaaaaa", TouchesConfidence::Exact),
+            ]),
+            part(&[
+                ("bbbbbbbbbbbb", TouchesConfidence::Exact),
+                ("cccccccccccc", TouchesConfidence::Exact),
+            ]),
+        ]);
+        assert_eq!(
+            u.artifact_ids,
+            vec!["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"]
+        );
+        assert!(u
+            .artifacts
+            .iter()
+            .all(|a| a.confidence == TouchesConfidence::Exact));
+        assert_eq!(u.confidence, TouchesConfidence::Fuzzy, "any part fuzzy");
+        assert!(u.pending.is_none());
     }
 }
 
