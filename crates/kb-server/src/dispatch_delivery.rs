@@ -9,10 +9,15 @@
 //! Contract:
 //!
 //! - The act row exists BEFORE delivery (the caller appended it). `submit`
-//!   re-reads the ledger, requires the derived state to be `queued`, appends
-//!   an `outcome{queued}` row and only then touches the runner. Every later
-//!   step appends exactly one `outcome` row: `delivered`, `refused:<reason>`,
-//!   `expired` (`ttl` or `restart`) or `cancelled`.
+//!   reserves the act's seq in the in-memory active set FIRST (a second
+//!   submit for a seq that is active, held, delivered or terminal is refused
+//!   `NotQueued` with no row), then re-reads the ledger, requires the derived
+//!   state to be `queued`, appends an `outcome{queued}` row and only then
+//!   touches the runner. Every later step appends exactly one `outcome` row:
+//!   `delivered`, `refused:<reason>` or `expired` (`ttl` or `restart`). The
+//!   service NEVER appends `cancelled`: a `stop` row written elsewhere
+//!   derives that state, and a held entry whose act was stopped (or denied)
+//!   meanwhile just drops its text and appends nothing.
 //! - Raw text lives only in an in-memory queue keyed by act seq. It is never
 //!   written to disk, a log, an event or an index: the ledger holds the
 //!   scrubbed copy the CALLER appended, this module formats no text and no
@@ -38,14 +43,23 @@
 //! `hands-on`; `to.session_id` scopes hands-off; the newest row per scope wins
 //! by seq.
 //!
-//! Inputs recorded for the later `new`/first-message unit (NOT implemented
-//! here): a freshly launched harness in a new hooked folder shows a trust
-//! dialog that needs Down+Enter, its prompt is ready only some seconds after
-//! launch and its SessionStart beat arrives later still. A first message
-//! after `start` must therefore wait for the `start` beat plus quiet and
-//! handle the dialog; a positional-prompt launch is unobserved. The
-//! `[kb-dispatch d-N ...]` marker line is composed by the caller; this
-//! service pastes exactly the text it is given.
+//! `Op::Start` (kbt2 DISP22) launches a harness through the runner and keeps
+//! the act `queued` while the first prompt waits for READINESS: the child's
+//! `start` beat has bound a session to the terminal (seen by polling the
+//! probe on [`DeliveryService::tick`]), the binding is not `blocked`, and the
+//! terminal has been QUIET for [`START_SETTLE_SECS`] (measured from the later
+//! of the first sight of the binding and the session's last beat). The
+//! derived live state is deliberately NOT a condition: a `start` beat holds
+//! the session `Working` for the whole stall window (45 minutes) although a
+//! fresh session is idle at its prompt, so "not working" could never be true
+//! for a new session (the live spike pasted a first prompt within seconds of
+//! the SessionStart beat). A blocked target (a trust dialog shows first in a
+//! new hooked folder: it needs Down+Enter, which nothing here ever sends) or
+//! a terminal that is not ready within [`START_READY_SECS`] ends
+//! `refused:target-blocked`; the terminal is left running for the operator.
+//! A positional-prompt launch is unobserved. The `[kb-dispatch d-N ...]`
+//! marker line is composed by the caller; this service pastes exactly the
+//! text it is given.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -54,16 +68,24 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use kb_core::dispatch::{
     derive_state, Actor, Consent, DerivedState, DispatchLedger, FromKind, Kind, NewRow,
-    OutcomeState, Row, Strength, Target, QUEUE_TTL_SECS,
+    OutcomeState, Row, Strength, Target, BODY_MAX_BYTES, QUEUE_TTL_SECS,
 };
 use kb_core::sessions::live::LiveState;
 
 use crate::state::KbHandles;
+use crate::terminal::binding::is_valid_term_id;
 use crate::terminal::runner_client::RunnerError;
 use crate::terminal::wire::{Harness, RunnerReply, RunnerRequest};
 
 /// The hidden-client viewer the relay uses for every input call.
 const SPA_VIEWER: &str = "spa";
+
+/// Seconds the child's binding must have been seen (not blocked, not
+/// working) before the first prompt of a `start` is pasted.
+pub const START_SETTLE_SECS: i64 = 3;
+/// Seconds after launch within which a `start` terminal must become ready,
+/// else the act ends `refused:target-blocked`.
+pub const START_READY_SECS: i64 = 60;
 
 /// Act kinds the service can find `queued` at boot.
 const ACT_KINDS: [Kind; 7] = [
@@ -104,6 +126,8 @@ pub struct TargetFacts {
     pub blocked: bool,
     /// The bound session's derived live state.
     pub state: Option<LiveState>,
+    /// Unix seconds of the bound session's last beat.
+    pub last_activity_unix: Option<i64>,
 }
 
 /// The target probe seam (the live registry's `term_gate`).
@@ -133,6 +157,88 @@ impl Clock for SystemClock {
     }
 }
 
+/// Side effects a daemon wants on a service step. Both default to nothing.
+pub trait Hooks: Send + Sync {
+    /// The runner confirmed a launch (`term.created` for the SPA).
+    fn launched(&self, _term_id: &str, _harness: &str, _cols: u16, _rows: u16) {}
+    /// A row was appended to the ledger (`dispatch.updated`, once per row).
+    /// Runs on the blocking pool, right after the append.
+    fn appended(&self, _row: &Row) {}
+}
+
+/// No side effects.
+pub struct NoHooks;
+
+impl Hooks for NoHooks {}
+
+/// The real hooks: `term.created` and `dispatch.updated` on the bus.
+pub struct LiveHooks(pub Arc<KbHandles>, pub Arc<DispatchLedger>);
+
+impl Hooks for LiveHooks {
+    fn launched(&self, term_id: &str, harness: &str, cols: u16, rows: u16) {
+        crate::terminal::events::emit_created(&self.0, term_id, harness, cols, rows);
+    }
+    fn appended(&self, row: &Row) {
+        if let Ok(rows) = self.1.read_rows() {
+            crate::routes::dispatch_api::emit_updated(&self.0.bus, row, &rows);
+        }
+    }
+}
+
+/// What one audit line may carry about an act: ids and labels, never the
+/// text and never a full path.
+#[derive(Debug, Clone)]
+pub struct AuditCtx {
+    act_id: String,
+    kind: String,
+    from_kind: String,
+    from_id: String,
+    strength: String,
+    harness: String,
+    cwd_base: String,
+}
+
+impl AuditCtx {
+    /// Reduce an act row to its audit facts.
+    pub fn from_row(r: &Row) -> Self {
+        let cap = |s: &str| s.chars().take(64).collect::<String>();
+        AuditCtx {
+            act_id: r.id.clone(),
+            kind: format!("{:?}", r.kind).to_lowercase(),
+            from_kind: format!("{:?}", r.from.kind).to_lowercase(),
+            from_id: cap(&r.from.id),
+            strength: match r.from.strength.effective() {
+                Strength::Operator => "operator",
+                _ => "claimed",
+            }
+            .to_string(),
+            harness: r.to.as_ref().map(|t| cap(&t.harness)).unwrap_or_default(),
+            cwd_base: r
+                .to
+                .as_ref()
+                .map(|t| cap(&t.cwd_basename))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The one audit line per act, at its end. Free strings go through Debug
+    /// so a control character cannot forge a second line.
+    pub fn emit(&self, reason: &str) {
+        tracing::info!(
+            target: "kb_server::dispatch::audit",
+            act = %self.act_id,
+            kind = %self.kind,
+            from_kind = %self.from_kind,
+            from_id = ?self.from_id,
+            strength = %self.strength,
+            harness = ?self.harness,
+            cwd_base = ?self.cwd_base,
+            reason = ?reason,
+            "dispatch act"
+        );
+    }
+}
+
 /// The real runner: the relay's `UnixRunner`, built per call from config.
 pub struct LiveRunner(pub Arc<KbHandles>);
 
@@ -153,14 +259,18 @@ pub struct LiveProbe(pub Arc<KbHandles>);
 
 impl TargetProbe for LiveProbe {
     fn gate(&self, term_id: &str) -> TargetFacts {
-        let g = self
+        let now = chrono::Utc::now().timestamp();
+        let g = self.0.live_registry.term_gate(term_id, now);
+        let last_activity_unix = self
             .0
             .live_registry
-            .term_gate(term_id, chrono::Utc::now().timestamp());
+            .session_for_term(term_id, now)
+            .map(|(row, _, _)| row.last_activity_unix);
         TargetFacts {
             bound_session: g.bound,
             blocked: g.blocked,
             state: g.state,
+            last_activity_unix,
         }
     }
 }
@@ -204,6 +314,16 @@ pub enum Op {
         /// Target terminal id.
         term_id: String,
     },
+    /// Launch a harness, then paste `text` (marker line + prompt) as its
+    /// first message once the child is READY (see the module doc).
+    Start {
+        /// Harness to run.
+        harness: Harness,
+        /// Working directory.
+        cwd: String,
+        /// The raw first message. Memory only.
+        text: String,
+    },
 }
 
 impl fmt::Debug for Op {
@@ -224,6 +344,11 @@ impl fmt::Debug for Op {
                 .field("text_len", &text.len())
                 .finish(),
             Op::Kill { term_id } => f.debug_struct("Kill").field("term_id", term_id).finish(),
+            Op::Start { harness, text, .. } => f
+                .debug_struct("Start")
+                .field("harness", harness)
+                .field("text_len", &text.len())
+                .finish(),
         }
     }
 }
@@ -249,6 +374,9 @@ pub enum SubmitError {
     NotQueued,
     /// The ledger could not be read or appended to; nothing was delivered.
     Ledger(String),
+    /// The op failed the service's own validation (term id grammar, text
+    /// over the 32 KiB paste cap); nothing was reserved or appended.
+    Invalid(&'static str),
 }
 
 /// The newest-wins policy state read from `policy` rows.
@@ -308,6 +436,18 @@ struct Entry {
     pasted: bool,
     /// The act row's target session, when it named one.
     session: Option<String>,
+    /// What the audit line says about the act.
+    audit: AuditCtx,
+    /// `Op::Start` only: the terminal the runner created.
+    launched: Option<Launched>,
+    /// `Op::Start` only: the bound session and when it was first seen ready.
+    bound: Option<(String, i64)>,
+}
+
+/// A terminal a `Start` launched.
+struct Launched {
+    term_id: String,
+    at: i64,
 }
 
 impl fmt::Debug for Entry {
@@ -317,6 +457,7 @@ impl fmt::Debug for Entry {
             .field("op", &self.op)
             .field("enq_at", &self.enq_at)
             .field("pasted", &self.pasted)
+            .field("launched", &self.launched.as_ref().map(|l| &l.term_id))
             .finish()
     }
 }
@@ -329,6 +470,8 @@ struct Queue {
     active: HashSet<u64>,
 }
 
+// A transient value moved straight into the held map; boxing buys nothing.
+#[allow(clippy::large_enum_variant)]
 enum Step {
     Done(SubmitOutcome),
     Hold(Entry),
@@ -339,12 +482,14 @@ enum Trigger {
     Submit,
     TurnEnd,
     Sweep,
+    Tick,
 }
 
 enum Plan {
     Launch(RunnerRequest),
     Paste(String, String),
     Kill(String),
+    Start,
 }
 
 /// The delivery service. Cheap to share behind an `Arc`.
@@ -354,8 +499,13 @@ pub struct DeliveryService {
     probe: Arc<dyn TargetProbe>,
     switch: Arc<dyn DispatchSwitch>,
     clock: Arc<dyn Clock>,
+    hooks: Arc<dyn Hooks>,
     /// A std mutex, never held across an `.await`.
     queue: Mutex<Queue>,
+    /// Test seam: parks the NEXT ledger read after it has read, so a test
+    /// can interleave a second submit between a read and what follows it.
+    #[cfg(test)]
+    read_park: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 fn daemon_actor() -> Actor {
@@ -408,19 +558,29 @@ impl DeliveryService {
             probe,
             switch,
             clock,
+            hooks: Arc::new(NoHooks),
             queue: Mutex::new(Queue::default()),
+            #[cfg(test)]
+            read_park: Mutex::new(None),
         }
+    }
+
+    /// Replace the (default empty) side-effect hooks.
+    pub fn with_hooks(mut self, hooks: Arc<dyn Hooks>) -> Self {
+        self.hooks = hooks;
+        self
     }
 
     /// Build the production service over the daemon's handles.
     pub fn live(state: Arc<KbHandles>, ledger: Arc<DispatchLedger>) -> Self {
         Self::new(
-            ledger,
+            ledger.clone(),
             Arc::new(LiveRunner(state.clone())),
             Arc::new(LiveProbe(state.clone())),
-            Arc::new(ConfigSwitch(state)),
+            Arc::new(ConfigSwitch(state.clone())),
             Arc::new(SystemClock),
         )
+        .with_hooks(Arc::new(LiveHooks(state, ledger)))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
@@ -429,9 +589,18 @@ impl DeliveryService {
 
     async fn read_rows(&self) -> Result<Vec<Row>, String> {
         let l = self.ledger.clone();
-        tokio::task::spawn_blocking(move || l.read_rows().map_err(|e| e.to_string()))
+        let rows = tokio::task::spawn_blocking(move || l.read_rows().map_err(|e| e.to_string()))
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        {
+            let park = self.read_park.lock().unwrap().take();
+            if let Some((entered, release)) = park {
+                entered.notify_one();
+                release.notified().await;
+            }
+        }
+        rows
     }
 
     /// Append one outcome row for `act_id`. Returns the error text on failure.
@@ -441,25 +610,31 @@ impl DeliveryService {
         state: OutcomeState,
         reason: Option<&str>,
         term_id: Option<&str>,
+        session_id: Option<&str>,
     ) -> Result<(), String> {
         let l = self.ledger.clone();
+        let hooks = self.hooks.clone();
         let at = self.clock.now_unix();
         let act_id = act_id.to_string();
         let reason = reason.map(str::to_string);
         let term_id = term_id.map(str::to_string);
+        let session_id = session_id.map(str::to_string);
         tokio::task::spawn_blocking(move || {
             let mut row = NewRow::new(at, Kind::Outcome, daemon_actor());
             row.of = Some(act_id);
             row.state = Some(state);
             row.reason = reason;
             row.consent = Consent::Free;
-            if let Some(t) = term_id {
+            if term_id.is_some() || session_id.is_some() {
                 row.to = Some(Target {
-                    term_id: Some(t),
+                    term_id,
+                    session_id,
                     ..Target::default()
                 });
             }
-            l.append(row).map(|_| ()).map_err(|e| e.to_string())
+            let stored = l.append(row).map_err(|e| e.to_string())?;
+            hooks.appended(&stored);
+            Ok(())
         })
         .await
         .map_err(|e| e.to_string())?
@@ -468,7 +643,10 @@ impl DeliveryService {
     /// Append a terminal-ish outcome; a failure is logged (code only), the
     /// in-memory text is dropped regardless.
     async fn finish_row(&self, e: &Entry, state: OutcomeState, reason: Option<&str>) {
-        if let Err(err) = self.append_outcome(&e.act_id, state, reason, None).await {
+        if let Err(err) = self
+            .append_outcome(&e.act_id, state, reason, None, None)
+            .await
+        {
             tracing::warn!(act = %e.act_id, error = %err, "dispatch outcome append failed");
         }
     }
@@ -480,9 +658,68 @@ impl DeliveryService {
         Step::Done(SubmitOutcome::Refused(reason.to_string()))
     }
 
+    /// The service's own validation of an op, before anything is reserved or
+    /// appended.
+    fn validate(op: &Op) -> Result<(), &'static str> {
+        match op {
+            Op::PasteEnter { term_id, text } => {
+                if !is_valid_term_id(term_id) {
+                    return Err("bad-term-id");
+                }
+                if text.len() > BODY_MAX_BYTES {
+                    return Err("text-too-large");
+                }
+            }
+            Op::Kill { term_id } => {
+                if !is_valid_term_id(term_id) {
+                    return Err("bad-term-id");
+                }
+            }
+            Op::Start { cwd, text, .. } => {
+                if cwd.is_empty() {
+                    return Err("bad-cwd");
+                }
+                if text.len() > BODY_MAX_BYTES {
+                    return Err("text-too-large");
+                }
+            }
+            Op::Launch { .. } => {}
+        }
+        Ok(())
+    }
+
     /// Take the act in. `act_seq` must be a `queued` act row; `op` carries
-    /// the raw text. Appends `queued`, then attempts delivery once.
+    /// the raw text. Reserves the seq FIRST (so two concurrent submits for
+    /// one act cannot both pass), appends `queued`, then attempts delivery
+    /// once. The reservation is released on every exit except `Held`.
     pub async fn submit(&self, act_seq: u64, op: Op) -> Result<SubmitOutcome, SubmitError> {
+        Self::validate(&op).map_err(SubmitError::Invalid)?;
+        if !self.lock().active.insert(act_seq) {
+            return Err(SubmitError::NotQueued);
+        }
+        let admitted = self.admit(act_seq).await;
+        let (act_id, session, audit) = match admitted {
+            Ok(v) => v,
+            Err(e) => {
+                self.lock().active.remove(&act_seq);
+                return Err(e);
+            }
+        };
+        let entry = Entry {
+            act_id,
+            op,
+            enq_at: self.clock.now_unix(),
+            pasted: false,
+            session,
+            audit,
+            launched: None,
+            bound: None,
+        };
+        Ok(self.drive(act_seq, entry, Trigger::Submit).await)
+    }
+
+    /// Read the ledger, require a `queued` act and append `queued`.
+    async fn admit(&self, act_seq: u64) -> Result<(String, Option<String>, AuditCtx), SubmitError> {
         let rows = self.read_rows().await.map_err(SubmitError::Ledger)?;
         let act = rows
             .iter()
@@ -496,27 +733,27 @@ impl DeliveryService {
             Some(DerivedState::PendingOperator) => return Err(SubmitError::NotApproved),
             _ => return Err(SubmitError::NotQueued),
         }
-        if !self.lock().active.insert(act_seq) {
-            return Err(SubmitError::NotQueued);
-        }
         let act_id = act.id.clone();
         let session = act.to.as_ref().and_then(|t| t.session_id.clone());
-        if let Err(e) = self
-            .append_outcome(&act_id, OutcomeState::Queued, None, None)
+        let audit = AuditCtx::from_row(act);
+        self.append_outcome(&act_id, OutcomeState::Queued, None, None, None)
             .await
-        {
-            self.lock().active.remove(&act_seq);
-            return Err(SubmitError::Ledger(e));
+            .map_err(SubmitError::Ledger)?;
+        Ok((act_id, session, audit))
+    }
+
+    /// One attempt: run, audit a finished act once, settle the queue.
+    async fn drive(&self, seq: u64, e: Entry, trig: Trigger) -> SubmitOutcome {
+        let audit = e.audit.clone();
+        let step = self.run(seq, e, trig).await;
+        if let Step::Done(o) = &step {
+            audit.emit(match o {
+                SubmitOutcome::Delivered => "delivered",
+                SubmitOutcome::Refused(r) => r.as_str(),
+                SubmitOutcome::Held => "held",
+            });
         }
-        let entry = Entry {
-            act_id,
-            op,
-            enq_at: self.clock.now_unix(),
-            pasted: false,
-            session,
-        };
-        let step = self.run(act_seq, entry, Trigger::Submit).await;
-        Ok(self.settle(act_seq, step))
+        self.settle(seq, step)
     }
 
     fn settle(&self, seq: u64, step: Step) -> SubmitOutcome {
@@ -548,6 +785,10 @@ impl DeliveryService {
                                 self.probe.gate(term_id).bound_session.as_deref()
                                     == Some(session_id)
                             }
+                            Op::Start { .. } => e.launched.as_ref().is_some_and(|l| {
+                                self.probe.gate(&l.term_id).bound_session.as_deref()
+                                    == Some(session_id)
+                            }),
                             Op::Launch { .. } => false,
                         }
                 })
@@ -579,6 +820,28 @@ impl DeliveryService {
         self.attempt_all(taken, Trigger::Sweep).await
     }
 
+    /// The readiness pass: re-run every held `Start` whose terminal was
+    /// launched. The daemon's 1 s loop calls it; nothing is spawned here.
+    pub async fn tick(&self) -> Vec<(u64, SubmitOutcome)> {
+        let taken: Vec<(u64, Entry)> = {
+            let mut q = self.lock();
+            let keys: Vec<u64> = q
+                .held
+                .iter()
+                .filter(|(_, e)| matches!(e.op, Op::Start { .. }) && e.launched.is_some())
+                .map(|(k, _)| *k)
+                .collect();
+            keys.into_iter()
+                .filter_map(|k| q.held.remove(&k).map(|e| (k, e)))
+                .collect()
+        };
+        self.attempt_all(taken, Trigger::Tick)
+            .await
+            .into_iter()
+            .filter(|(_, o)| *o != SubmitOutcome::Held)
+            .collect()
+    }
+
     async fn attempt_all(
         &self,
         taken: Vec<(u64, Entry)>,
@@ -586,8 +849,8 @@ impl DeliveryService {
     ) -> Vec<(u64, SubmitOutcome)> {
         let mut out = Vec::new();
         for (seq, e) in taken {
-            let step = self.run(seq, e, trig).await;
-            out.push((seq, self.settle(seq, step)));
+            let o = self.drive(seq, e, trig).await;
+            out.push((seq, o));
         }
         out
     }
@@ -596,6 +859,7 @@ impl DeliveryService {
     /// `pending-operator` acts are untouched. Returns the count.
     pub async fn expire_on_boot(&self) -> Result<usize, String> {
         let l = self.ledger.clone();
+        let hooks = self.hooks.clone();
         let at = self.clock.now_unix();
         tokio::task::spawn_blocking(move || -> Result<usize, String> {
             let rows = l.read_rows().map_err(|e| e.to_string())?;
@@ -609,7 +873,8 @@ impl DeliveryService {
                 row.state = Some(OutcomeState::Expired);
                 row.reason = Some("restart".into());
                 row.consent = Consent::Free;
-                l.append(row).map_err(|e| e.to_string())?;
+                let stored = l.append(row).map_err(|e| e.to_string())?;
+                hooks.appended(&stored);
                 n += 1;
             }
             Ok(n)
@@ -623,8 +888,16 @@ impl DeliveryService {
         let now = self.clock.now_unix();
         let rows = match self.read_rows().await {
             Ok(r) => r,
-            // Unreadable ledger: keep holding; the TTL ends it later.
-            Err(_) => return Step::Hold(e),
+            Err(_) => {
+                // Unreadable ledger: keep holding until the TTL, then drop
+                // the raw text and expire IN MEMORY (no row can be trusted
+                // to land). Only the act id is logged.
+                if now - e.enq_at >= QUEUE_TTL_SECS {
+                    tracing::warn!(act = %e.act_id, "dispatch ledger unreadable past the ttl; text dropped");
+                    return Step::Done(SubmitOutcome::Refused("expired".into()));
+                }
+                return Step::Hold(e);
+            }
         };
         match derive_state(seq, &rows) {
             Some(DerivedState::Queued) => {}
@@ -647,8 +920,16 @@ impl DeliveryService {
             return self.refuse(&e, "dispatch-paused").await;
         }
         let mut scopes: Vec<String> = e.session.iter().cloned().collect();
-        if let Op::PasteEnter { term_id, .. } | Op::Kill { term_id } = &e.op {
-            scopes.extend(self.probe.gate(term_id).bound_session);
+        match &e.op {
+            Op::PasteEnter { term_id, .. } | Op::Kill { term_id } => {
+                scopes.extend(self.probe.gate(term_id).bound_session);
+            }
+            Op::Start { .. } => {
+                if let Some(l) = &e.launched {
+                    scopes.extend(self.probe.gate(&l.term_id).bound_session);
+                }
+            }
+            Op::Launch { .. } => {}
         }
         if scopes.iter().any(|s| policy.is_hands_off(s)) {
             return self.refuse(&e, "hands-off").await;
@@ -656,14 +937,44 @@ impl DeliveryService {
         self.execute(e, trig).await
     }
 
-    async fn delivered(&self, e: &Entry, term_id: Option<&str>) -> Step {
+    async fn delivered(&self, e: &Entry, term_id: Option<&str>, session_id: Option<&str>) -> Step {
         if let Err(err) = self
-            .append_outcome(&e.act_id, OutcomeState::Delivered, None, term_id)
+            .append_outcome(
+                &e.act_id,
+                OutcomeState::Delivered,
+                None,
+                term_id,
+                session_id,
+            )
             .await
         {
             tracing::warn!(act = %e.act_id, error = %err, "dispatch outcome append failed");
         }
         Step::Done(SubmitOutcome::Delivered)
+    }
+
+    /// Launch request for `harness` in `cwd` with the runner's defaults.
+    fn launch_request(harness: Harness, cwd: &str, resume_sid: Option<String>) -> RunnerRequest {
+        RunnerRequest::Launch {
+            harness,
+            argv: None,
+            resume_sid,
+            cwd: cwd.to_string(),
+            cols: None,
+            rows: None,
+            env: None,
+            exit_keys: None,
+            handoff_from: None,
+            renderer: None,
+        }
+    }
+
+    /// The runner's launch confirm: a valid terminal id, or `None`.
+    fn launched_id(data: &serde_json::Value) -> Option<String> {
+        data.get("id")
+            .and_then(|v| v.as_str())
+            .filter(|id| is_valid_term_id(id))
+            .map(str::to_string)
     }
 
     async fn execute(&self, mut e: Entry, trig: Trigger) -> Step {
@@ -672,31 +983,18 @@ impl DeliveryService {
                 harness,
                 cwd,
                 resume_sid,
-            } => Plan::Launch(RunnerRequest::Launch {
-                harness: *harness,
-                argv: None,
-                resume_sid: resume_sid.clone(),
-                cwd: cwd.clone(),
-                cols: None,
-                rows: None,
-                env: None,
-                exit_keys: None,
-                handoff_from: None,
-                renderer: None,
-            }),
+            } => Plan::Launch(Self::launch_request(*harness, cwd, resume_sid.clone())),
             Op::PasteEnter { term_id, text } => Plan::Paste(term_id.clone(), text.clone()),
             Op::Kill { term_id } => Plan::Kill(term_id.clone()),
+            Op::Start { .. } => Plan::Start,
         };
         match plan {
             Plan::Launch(req) => match self.runner.call(&req).await {
                 Err(c) => self.refuse(&e, call_reason(c)).await,
                 Ok(RunnerReply::Err { code, .. }) => self.refuse(&e, &map_code(&code)).await,
-                Ok(RunnerReply::Ok { data }) => match data.get("id").and_then(|v| v.as_str()) {
-                    Some(id) if !id.is_empty() => {
-                        let id = id.to_string();
-                        self.delivered(&e, Some(&id)).await
-                    }
-                    _ => self.refuse(&e, "runner-bad-reply").await,
+                Ok(RunnerReply::Ok { data }) => match Self::launched_id(&data) {
+                    Some(id) => self.delivered(&e, Some(&id), None).await,
+                    None => self.refuse(&e, "runner-bad-reply").await,
                 },
             },
             Plan::Kill(term) => {
@@ -715,7 +1013,7 @@ impl DeliveryService {
                                 viewer: SPA_VIEWER.to_string(),
                             })
                             .await;
-                        self.delivered(&e, Some(&term)).await
+                        self.delivered(&e, Some(&term), None).await
                     }
                 }
             }
@@ -727,49 +1025,147 @@ impl DeliveryService {
                 if trig == Trigger::Submit && facts.state == Some(LiveState::Working) {
                     return Step::Hold(e);
                 }
-                if !e.pasted {
-                    let _ = self
-                        .runner
-                        .call(&RunnerRequest::ViewerOpen {
-                            id: term.clone(),
-                            viewer: SPA_VIEWER.to_string(),
-                        })
-                        .await;
-                    let req = RunnerRequest::Paste {
-                        id: term.clone(),
-                        viewer: SPA_VIEWER.to_string(),
-                        text,
-                    };
-                    match self.runner.call(&req).await {
-                        Err(c) => return self.refuse(&e, call_reason(c)).await,
-                        Ok(RunnerReply::Err { code, .. }) => {
-                            if is_busy(&code) {
-                                return Step::Hold(e);
-                            }
-                            return self.refuse(&e, &map_code(&code)).await;
-                        }
-                        Ok(RunnerReply::Ok { .. }) => e.pasted = true,
-                    }
-                }
-                let req = RunnerRequest::Enter {
-                    id: term.clone(),
-                    viewer: SPA_VIEWER.to_string(),
-                    blocked: false,
-                    from_composer: true,
-                };
-                match self.runner.call(&req).await {
-                    Err(c) => self.refuse(&e, call_reason(c)).await,
-                    Ok(RunnerReply::Err { code, .. }) => {
-                        if is_busy(&code) {
-                            return Step::Hold(e);
-                        }
-                        // The paste landed: the text stays in the input
-                        // line and no cleanup key is sent.
-                        self.refuse(&e, &map_code(&code)).await
-                    }
-                    Ok(RunnerReply::Ok { .. }) => self.delivered(&e, Some(&term)).await,
-                }
+                self.paste_enter(e, term, text, None).await
             }
+            Plan::Start => {
+                let now = self.clock.now_unix();
+                // Step 1: the launch (once).
+                if e.launched.is_none() {
+                    let Op::Start { harness, cwd, .. } = &e.op else {
+                        return self.refuse(&e, "runner-bad-reply").await;
+                    };
+                    let harness = *harness;
+                    let req = Self::launch_request(harness, cwd, None);
+                    return match self.runner.call(&req).await {
+                        Err(c) => self.refuse(&e, call_reason(c)).await,
+                        Ok(RunnerReply::Err { code, .. }) => {
+                            self.refuse(&e, &map_code(&code)).await
+                        }
+                        Ok(RunnerReply::Ok { data }) => match Self::launched_id(&data) {
+                            Some(id) => {
+                                let dim = |k: &str, d: u16| {
+                                    data.get(k)
+                                        .and_then(|v| v.as_u64())
+                                        .and_then(|v| u16::try_from(v).ok())
+                                        .unwrap_or(d)
+                                };
+                                self.hooks.launched(
+                                    &id,
+                                    harness.as_str(),
+                                    dim("cols", 120),
+                                    dim("rows", 40),
+                                );
+                                e.launched = Some(Launched {
+                                    term_id: id,
+                                    at: now,
+                                });
+                                Step::Hold(e)
+                            }
+                            None => self.refuse(&e, "runner-bad-reply").await,
+                        },
+                    };
+                }
+                let (term, launched_at) = match &e.launched {
+                    Some(l) => (l.term_id.clone(), l.at),
+                    None => return self.refuse(&e, "runner-bad-reply").await,
+                };
+                let text = match &e.op {
+                    Op::Start { text, .. } => text.clone(),
+                    _ => String::new(),
+                };
+                // The paste already landed: only the Enter is retried.
+                if e.pasted {
+                    let sid = e.bound.as_ref().map(|b| b.0.clone());
+                    return self.paste_enter(e, term, text, sid).await;
+                }
+                // Step 2: readiness. A blocked target is NEVER typed into.
+                let facts = self.probe.gate(&term);
+                if facts.blocked {
+                    return self.refuse(&e, "target-blocked").await;
+                }
+                match facts.bound_session {
+                    Some(sid) => {
+                        let seen = match e.bound.as_ref() {
+                            Some((s, t)) if *s == sid => Some(*t),
+                            _ => None,
+                        };
+                        let first_seen = match seen {
+                            Some(t) => t,
+                            None => {
+                                e.bound = Some((sid.clone(), now));
+                                now
+                            }
+                        };
+                        // Quiet since the later of the first sight and the
+                        // session's last beat.
+                        let quiet_from =
+                            first_seen.max(facts.last_activity_unix.unwrap_or(i64::MIN));
+                        if now - quiet_from >= START_SETTLE_SECS {
+                            return self.paste_enter(e, term, text, Some(sid)).await;
+                        }
+                    }
+                    None => e.bound = None,
+                }
+                if now - launched_at >= START_READY_SECS {
+                    // Not ready in time: the terminal stays running for the
+                    // operator (a trust dialog is theirs to answer).
+                    return self.refuse(&e, "target-blocked").await;
+                }
+                Step::Hold(e)
+            }
+        }
+    }
+
+    /// Open the hidden viewer (best effort, idempotent: before the paste AND
+    /// before an Enter-only retry), paste once, send Enter.
+    async fn paste_enter(
+        &self,
+        mut e: Entry,
+        term: String,
+        text: String,
+        session: Option<String>,
+    ) -> Step {
+        let _ = self
+            .runner
+            .call(&RunnerRequest::ViewerOpen {
+                id: term.clone(),
+                viewer: SPA_VIEWER.to_string(),
+            })
+            .await;
+        if !e.pasted {
+            let req = RunnerRequest::Paste {
+                id: term.clone(),
+                viewer: SPA_VIEWER.to_string(),
+                text,
+            };
+            match self.runner.call(&req).await {
+                Err(c) => return self.refuse(&e, call_reason(c)).await,
+                Ok(RunnerReply::Err { code, .. }) => {
+                    if is_busy(&code) {
+                        return Step::Hold(e);
+                    }
+                    return self.refuse(&e, &map_code(&code)).await;
+                }
+                Ok(RunnerReply::Ok { .. }) => e.pasted = true,
+            }
+        }
+        let req = RunnerRequest::Enter {
+            id: term.clone(),
+            viewer: SPA_VIEWER.to_string(),
+            blocked: false,
+            from_composer: true,
+        };
+        match self.runner.call(&req).await {
+            Err(c) => self.refuse(&e, call_reason(c)).await,
+            Ok(RunnerReply::Err { code, .. }) => {
+                if is_busy(&code) {
+                    return Step::Hold(e);
+                }
+                // The paste landed: the text stays in the input
+                // line and no cleanup key is sent.
+                self.refuse(&e, &map_code(&code)).await
+            }
+            Ok(RunnerReply::Ok { .. }) => self.delivered(&e, Some(&term), session.as_deref()).await,
         }
     }
 }
@@ -803,6 +1199,10 @@ mod tests {
         calls: Mutex<Vec<RunnerRequest>>,
         script: Mutex<Script>,
         queued: Mutex<VecDeque<Result<RunnerReply, CallError>>>,
+        /// When set, a `paste` call parks here until the gate is notified.
+        gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+        /// Notified when a gated `paste` has arrived.
+        entered: Arc<tokio::sync::Notify>,
     }
 
     impl FakeRunner {
@@ -811,6 +1211,8 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 script: Mutex::new(Box::new(|_| None)),
                 queued: Mutex::new(VecDeque::new()),
+                gate: Mutex::new(None),
+                entered: Arc::new(tokio::sync::Notify::new()),
             })
         }
         fn set(&self, f: Script) {
@@ -866,10 +1268,22 @@ mod tests {
             let scripted = (self.script.lock().unwrap())(req);
             let queued = self.queued.lock().unwrap().pop_front();
             let reply = scripted.or(queued).unwrap_or_else(|| match req {
-                RunnerRequest::Launch { .. } => ok(serde_json::json!({"id": "t-new"})),
+                RunnerRequest::Launch { .. } => ok(serde_json::json!({"id": "tnew"})),
                 _ => ok(serde_json::json!({})),
             });
-            Box::pin(async move { reply })
+            let gate = if matches!(req, RunnerRequest::Paste { .. }) {
+                self.gate.lock().unwrap().clone()
+            } else {
+                None
+            };
+            let entered = self.entered.clone();
+            Box::pin(async move {
+                if let Some(g) = gate {
+                    entered.notify_one();
+                    g.notified().await;
+                }
+                reply
+            })
         }
     }
 
@@ -944,7 +1358,7 @@ mod tests {
     fn target(sid: &str) -> Target {
         Target {
             session_id: Some(sid.into()),
-            term_id: Some("t-1".into()),
+            term_id: Some("t1".into()),
             ..Target::default()
         }
     }
@@ -991,7 +1405,7 @@ mod tests {
 
     fn paste_op(text: &str) -> Op {
         Op::PasteEnter {
-            term_id: "t-1".into(),
+            term_id: "t1".into(),
             text: text.into(),
         }
     }
@@ -1036,7 +1450,7 @@ mod tests {
         let rows = r.rows();
         let d = rows.last().unwrap();
         assert_eq!(d.state, Some(OutcomeState::Delivered));
-        assert_eq!(d.to.as_ref().unwrap().term_id.as_deref(), Some("t-new"));
+        assert_eq!(d.to.as_ref().unwrap().term_id.as_deref(), Some("tnew"));
     }
 
     #[tokio::test]
@@ -1066,7 +1480,7 @@ mod tests {
             .submit(
                 seq,
                 Op::Kill {
-                    term_id: "t-1".into(),
+                    term_id: "t1".into(),
                 },
             )
             .await
@@ -1182,7 +1596,11 @@ mod tests {
         let out = r.svc.on_turn_end("sess-1").await;
         assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
         assert_eq!(r.runner.pasted_texts(), ["once"], "never pasted twice");
-        assert_eq!(r.runner.ops(), ["viewer_open", "paste", "enter", "enter"]);
+        assert_eq!(
+            r.runner.ops(),
+            ["viewer_open", "paste", "enter", "viewer_open", "enter"],
+            "the retry re-opens the hidden viewer before Enter"
+        );
     }
 
     #[tokio::test]
@@ -1429,6 +1847,26 @@ mod tests {
             enq_at: 1,
             pasted: false,
             session: None,
+            audit: AuditCtx::from_row(&Row {
+                seq: 1,
+                id: "d-1".into(),
+                at: 1,
+                kind: Kind::Send,
+                from: sender(),
+                to: None,
+                parent: None,
+                depth: 0,
+                root: None,
+                body: None,
+                answers: None,
+                rule_id: None,
+                of: None,
+                state: None,
+                reason: None,
+                consent: Consent::Free,
+            }),
+            launched: None,
+            bound: None,
         };
         let s = format!("{op:?} {e:?}");
         assert!(!s.contains(secret), "{s}");
@@ -1522,5 +1960,443 @@ mod tests {
             .filter_map(|x| x.body.as_ref().map(|b| b.scrubbed.clone()))
             .collect();
         assert!(!bodies.is_empty());
+    }
+
+    // -- DISP22 carries -----------------------------------------------------
+
+    #[tokio::test]
+    async fn concurrent_submits_for_one_act_deliver_once() {
+        let r = rig();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *r.runner.gate.lock().unwrap() = Some(gate.clone());
+        let seq = r.send("once");
+        let first = r.svc.submit(seq, paste_op("once"));
+        let second = async {
+            r.runner.entered.notified().await;
+            // The first submit is parked inside the runner: its seq is
+            // reserved, so a second submit is refused with no new row.
+            let before = r.rows().len();
+            let res = r.svc.submit(seq, paste_op("once")).await;
+            assert_eq!(res, Err(SubmitError::NotQueued));
+            assert_eq!(r.rows().len(), before, "no row for the refused submit");
+            gate.notify_one();
+        };
+        let (a, _) = tokio::join!(first, second);
+        assert_eq!(a.unwrap(), SubmitOutcome::Delivered);
+        assert_eq!(r.runner.pasted_texts(), ["once"], "one delivery");
+        assert_eq!(
+            r.tail(0).iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(),
+            vec![
+                (Kind::Send, None),
+                (Kind::Outcome, Some(OutcomeState::Queued)),
+                (Kind::Outcome, Some(OutcomeState::Delivered)),
+            ]
+        );
+        // A delivered act, a refused act and an expired act are never
+        // submitted again.
+        assert_eq!(
+            r.svc.submit(seq, paste_op("once")).await,
+            Err(SubmitError::NotQueued)
+        );
+        assert_eq!(r.rows().len(), 3);
+    }
+
+    /// The real race: a second submit that has already READ `queued` while
+    /// the first is in flight must not deliver again once the first has
+    /// finished and released its reservation. With the old order (read the
+    /// ledger, then reserve) the second one reserves after the first is
+    /// gone and pastes a second time; reserving before the read refuses it
+    /// up front.
+    #[tokio::test]
+    async fn a_second_submit_that_read_queued_cannot_deliver_after_the_first_finishes() {
+        let r = rig();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *r.runner.gate.lock().unwrap() = Some(gate.clone());
+        let seq = r.send("once");
+        let a_done = AtomicBool::new(false);
+        let first = async {
+            let res = r.svc.submit(seq, paste_op("once")).await;
+            a_done.store(true, Ordering::SeqCst);
+            res
+        };
+        let driver = async {
+            r.runner.entered.notified().await;
+            // Park the next ledger read right after it has read.
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            *r.svc.read_park.lock().unwrap() = Some((entered.clone(), release.clone()));
+            let second = r.svc.submit(seq, paste_op("once"));
+            tokio::pin!(second);
+            tokio::select! {
+                res = &mut second => {
+                    // Refused up front, without reading: let the first go.
+                    gate.notify_one();
+                    res
+                }
+                _ = entered.notified() => {
+                    // The second submit holds a stale `queued` read. Let the
+                    // first finish completely, then let the second go on.
+                    *r.runner.gate.lock().unwrap() = None;
+                    gate.notify_one();
+                    while !a_done.load(Ordering::SeqCst) {
+                        tokio::task::yield_now().await;
+                    }
+                    release.notify_one();
+                    second.await
+                }
+            }
+        };
+        let (a, b) = tokio::join!(first, driver);
+        assert_eq!(a.unwrap(), SubmitOutcome::Delivered);
+        assert_eq!(b, Err(SubmitError::NotQueued));
+        assert_eq!(r.runner.pasted_texts(), ["once"], "one paste, ever");
+        assert_eq!(
+            r.tail(0).iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(),
+            vec![
+                (Kind::Send, None),
+                (Kind::Outcome, Some(OutcomeState::Queued)),
+                (Kind::Outcome, Some(OutcomeState::Delivered)),
+            ],
+            "no second queued row"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_admission_releases_the_reservation() {
+        let r = rig();
+        let pending = r.act(Kind::Send, Consent::Operator, Some("wait"));
+        assert_eq!(
+            r.svc.submit(pending, paste_op("wait")).await,
+            Err(SubmitError::NotApproved)
+        );
+        // Approve it, and the very same seq can now be submitted.
+        let id = r.rows()[0].id.clone();
+        let mut ap = NewRow::new(950, Kind::Approve, daemon_actor());
+        ap.of = Some(id);
+        ap.from.kind = FromKind::Operator;
+        r.ledger.append(ap).unwrap();
+        assert_eq!(
+            r.svc.submit(pending, paste_op("wait")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+    }
+
+    #[tokio::test]
+    async fn unreadable_ledger_past_the_ttl_drops_the_text_and_expires_in_memory() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        let seq = r.send("secret-ish text");
+        assert_eq!(
+            r.svc
+                .submit(seq, paste_op("secret-ish text"))
+                .await
+                .unwrap(),
+            SubmitOutcome::Held
+        );
+        // The ledger path becomes a directory: every read now fails.
+        let path = r.ledger.ledger_path();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        // Before the TTL: held, nothing typed.
+        assert_eq!(
+            r.svc.on_turn_end("sess-1").await,
+            vec![(seq, SubmitOutcome::Held)],
+            "an unreadable ledger keeps holding before the ttl"
+        );
+        assert!(r.runner.ops().is_empty());
+        r.clock.0.store(1_000 + QUEUE_TTL_SECS, Ordering::SeqCst);
+        let out = r.svc.sweep().await;
+        assert_eq!(out, vec![(seq, SubmitOutcome::Refused("expired".into()))]);
+        assert!(r.runner.ops().is_empty(), "expired text is never typed");
+        // The text is gone and the seq is released.
+        assert!(r.svc.sweep().await.is_empty());
+        assert!(r.svc.on_turn_end("sess-1").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_service_validates_term_ids_and_the_paste_cap() {
+        let r = rig();
+        let seq = r.send("x");
+        let before = r.rows().len();
+        let long = "a".repeat(33);
+        for bad in ["", "T1", "t-1", "a b", "../x", long.as_str()] {
+            let op = Op::PasteEnter {
+                term_id: bad.into(),
+                text: "x".into(),
+            };
+            assert_eq!(
+                r.svc.submit(seq, op).await,
+                Err(SubmitError::Invalid("bad-term-id")),
+                "{bad:?}"
+            );
+            let op = Op::Kill {
+                term_id: bad.into(),
+            };
+            assert_eq!(
+                r.svc.submit(seq, op).await,
+                Err(SubmitError::Invalid("bad-term-id")),
+                "{bad:?}"
+            );
+        }
+        let over = "x".repeat(BODY_MAX_BYTES + 1);
+        assert_eq!(
+            r.svc.submit(seq, paste_op(&over)).await,
+            Err(SubmitError::Invalid("text-too-large"))
+        );
+        assert_eq!(r.rows().len(), before, "no row for a refused op");
+        assert!(r.runner.ops().is_empty(), "no runner call");
+        // Exactly 32 KiB is fine, and the refused attempts reserved nothing.
+        let exact = "x".repeat(BODY_MAX_BYTES);
+        let seq2 = r.act(Kind::Send, Consent::Free, Some("short"));
+        assert_eq!(
+            r.svc.submit(seq2, paste_op(&exact)).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(
+            r.svc.submit(seq, paste_op("x")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+    }
+
+    // -- DISP22 start ---------------------------------------------------------
+
+    fn start_op(text: &str) -> Op {
+        Op::Start {
+            harness: Harness::Claude,
+            cwd: "/tmp/x".into(),
+            text: text.into(),
+        }
+    }
+
+    fn start_act(r: &Rig) -> u64 {
+        r.act(Kind::Start, Consent::Free, Some("prompt"))
+    }
+
+    fn unbind(r: &Rig) {
+        *r.probe.0.lock().unwrap() = TargetFacts::default();
+    }
+
+    #[tokio::test]
+    async fn start_launches_first_and_pastes_only_after_readiness() {
+        let r = rig();
+        unbind(&r);
+        let seq = start_act(&r);
+        let out = r.svc.submit(seq, start_op("[m]\nhello")).await.unwrap();
+        assert_eq!(out, SubmitOutcome::Held);
+        assert_eq!(r.runner.ops(), ["launch"]);
+        assert_eq!(r.state(seq), "queued", "the launch alone is not delivery");
+        // The start beat has not arrived: tick for a long while, no paste.
+        for dt in [1, 5, 20, 40] {
+            r.clock.0.store(1_000 + dt, Ordering::SeqCst);
+            assert!(r.svc.tick().await.is_empty());
+        }
+        assert_eq!(r.runner.ops(), ["launch"], "zero paste calls while unbound");
+        assert!(r.runner.pasted_texts().is_empty());
+        // The beat binds the session: settle clock starts at the first sight.
+        r.set_state(Some(LiveState::Waiting), false);
+        r.clock.0.store(1_050, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty());
+        r.clock.0.store(1_052, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty(), "still settling");
+        assert_eq!(r.runner.ops(), ["launch"]);
+        r.clock.0.store(1_053, Ordering::SeqCst);
+        let out = r.svc.tick().await;
+        assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
+        assert_eq!(r.runner.ops(), ["launch", "viewer_open", "paste", "enter"]);
+        assert_eq!(r.runner.pasted_texts(), ["[m]\nhello"]);
+        assert_eq!(
+            r.tail(0).iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(),
+            vec![
+                (Kind::Start, None),
+                (Kind::Outcome, Some(OutcomeState::Queued)),
+                (Kind::Outcome, Some(OutcomeState::Delivered)),
+            ]
+        );
+        let rows = r.rows();
+        let d = rows.last().unwrap().to.clone().unwrap();
+        assert_eq!(d.term_id.as_deref(), Some("tnew"));
+        assert_eq!(d.session_id.as_deref(), Some("sess-1"), "bound child");
+        assert_eq!(r.state(seq), "delivered");
+        assert!(r.svc.tick().await.is_empty(), "nothing left held");
+    }
+
+    #[tokio::test]
+    async fn a_beat_resets_the_quiet_clock_and_a_working_state_does_not_block() {
+        let r = rig();
+        unbind(&r);
+        let seq = start_act(&r);
+        r.svc.submit(seq, start_op("hi")).await.unwrap();
+        // A fresh session derives `working` from its start beat: not a
+        // reason to wait.
+        r.set_state(Some(LiveState::Working), false);
+        r.clock.0.store(1_010, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty());
+        // A beat at 1013 restarts the quiet window.
+        r.probe.0.lock().unwrap().last_activity_unix = Some(1_013);
+        r.clock.0.store(1_013, Ordering::SeqCst);
+        assert!(
+            r.svc.tick().await.is_empty(),
+            "the 1010 sight is not enough"
+        );
+        r.clock.0.store(1_015, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty());
+        assert_eq!(r.runner.ops(), ["launch"]);
+        r.clock.0.store(1_016, Ordering::SeqCst);
+        assert_eq!(r.svc.tick().await, vec![(seq, SubmitOutcome::Delivered)]);
+    }
+
+    #[tokio::test]
+    async fn a_blocked_child_is_refused_and_no_key_is_ever_sent() {
+        let r = rig();
+        unbind(&r);
+        let seq = start_act(&r);
+        r.svc.submit(seq, start_op("hi")).await.unwrap();
+        r.set_state(Some(LiveState::Waiting), true);
+        r.clock.0.store(1_010, Ordering::SeqCst);
+        let out = r.svc.tick().await;
+        assert_eq!(
+            out,
+            vec![(seq, SubmitOutcome::Refused("target-blocked".into()))]
+        );
+        assert_eq!(r.runner.ops(), ["launch"], "no paste, enter, keys or kill");
+        assert_eq!(r.state(seq), "refused:target-blocked");
+    }
+
+    #[tokio::test]
+    async fn a_child_that_never_binds_is_refused_after_the_ready_window() {
+        let r = rig();
+        unbind(&r);
+        let seq = start_act(&r);
+        r.svc.submit(seq, start_op("hi")).await.unwrap();
+        r.clock
+            .0
+            .store(1_000 + START_READY_SECS - 1, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty());
+        r.clock.0.store(1_000 + START_READY_SECS, Ordering::SeqCst);
+        let out = r.svc.tick().await;
+        assert_eq!(
+            out,
+            vec![(seq, SubmitOutcome::Refused("target-blocked".into()))]
+        );
+        assert_eq!(r.runner.ops(), ["launch"], "the terminal is left running");
+        assert_eq!(r.state(seq), "refused:target-blocked");
+    }
+
+    #[tokio::test]
+    async fn start_launch_failures_and_bad_ids_refuse() {
+        let r = rig();
+        r.runner.set(Box::new(|q| match q {
+            RunnerRequest::Launch { .. } => Some(err("invalid-harness")),
+            _ => None,
+        }));
+        let seq = start_act(&r);
+        assert_eq!(
+            r.svc.submit(seq, start_op("hi")).await.unwrap(),
+            SubmitOutcome::Refused("runner-invalid-harness".into())
+        );
+        let r = rig();
+        r.runner.set(Box::new(|q| match q {
+            RunnerRequest::Launch { .. } => Some(ok(serde_json::json!({"id": "Bad Id"}))),
+            _ => None,
+        }));
+        let seq = start_act(&r);
+        assert_eq!(
+            r.svc.submit(seq, start_op("hi")).await.unwrap(),
+            SubmitOutcome::Refused("runner-bad-reply".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn start_pause_after_launch_refuses_without_typing() {
+        let r = rig();
+        unbind(&r);
+        let seq = start_act(&r);
+        r.svc.submit(seq, start_op("hi")).await.unwrap();
+        r.policy("pause", None);
+        r.set_state(Some(LiveState::Waiting), false);
+        r.clock.0.store(1_010, Ordering::SeqCst);
+        assert_eq!(
+            r.svc.tick().await,
+            vec![(seq, SubmitOutcome::Refused("dispatch-paused".into()))]
+        );
+        assert_eq!(r.runner.ops(), ["launch"]);
+    }
+
+    #[derive(Default)]
+    struct CountHooks {
+        launched: Mutex<Vec<String>>,
+        appended: Mutex<Vec<(u64, String)>>,
+    }
+    impl Hooks for CountHooks {
+        fn launched(&self, id: &str, harness: &str, _c: u16, _r: u16) {
+            self.launched
+                .lock()
+                .unwrap()
+                .push(format!("{id}:{harness}"));
+        }
+        fn appended(&self, row: &Row) {
+            self.appended
+                .lock()
+                .unwrap()
+                .push((row.seq, row.id.clone()));
+        }
+    }
+
+    #[tokio::test]
+    async fn hooks_see_the_launch_and_every_appended_row() {
+        let r = rig();
+        let hooks = Arc::new(CountHooks::default());
+        let svc = DeliveryService::new(
+            r.ledger.clone(),
+            r.runner.clone(),
+            r.probe.clone(),
+            r.switch.clone(),
+            r.clock.clone(),
+        )
+        .with_hooks(hooks.clone());
+        unbind(&r);
+        let seq = start_act(&r);
+        svc.submit(seq, start_op("hi")).await.unwrap();
+        assert_eq!(*hooks.launched.lock().unwrap(), ["tnew:claude"]);
+        r.set_state(Some(LiveState::Waiting), false);
+        r.clock.0.store(1_010, Ordering::SeqCst);
+        svc.tick().await;
+        r.clock.0.store(1_013, Ordering::SeqCst);
+        svc.tick().await;
+        let seqs: Vec<u64> = hooks.appended.lock().unwrap().iter().map(|x| x.0).collect();
+        assert_eq!(seqs, vec![2, 3], "queued then delivered, one call each");
+    }
+
+    #[tokio::test]
+    async fn the_audit_line_names_the_act_and_never_the_text() {
+        let buf = LogBuf(Arc::new(Mutex::new(Vec::new())));
+        let sub = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        let _g = tracing::subscriber::set_default(sub);
+        let sentinel = "AUDIT-SENTINEL-PROMPT-7731";
+        let r = rig();
+        unbind(&r);
+        let seq = start_act(&r);
+        r.svc
+            .submit(seq, start_op(&format!("[m]\n{sentinel}")))
+            .await
+            .unwrap();
+        r.set_state(Some(LiveState::Waiting), false);
+        r.clock.0.store(1_010, Ordering::SeqCst);
+        r.svc.tick().await;
+        r.clock.0.store(1_013, Ordering::SeqCst);
+        r.svc.tick().await;
+        let log = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        let audit: Vec<&str> = log.lines().filter(|l| l.contains("dispatch act")).collect();
+        assert_eq!(audit.len(), 1, "one audit line per act: {log}");
+        for want in ["d-1", "start", "session", "claimed", "s-1", "delivered"] {
+            assert!(audit[0].contains(want), "{want} missing: {}", audit[0]);
+        }
+        assert!(!log.contains(sentinel), "text in the log");
+        let mut hits = Vec::new();
+        walk(r._tmp.path(), sentinel.as_bytes(), &mut hits);
+        assert!(hits.is_empty(), "text on disk: {hits:?}");
     }
 }

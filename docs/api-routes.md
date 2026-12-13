@@ -18,6 +18,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/context` | `routes::context::get` |
 | GET | `/api/desk` | `routes::desk::list` |
 | GET | `/api/dispatch` | `routes::dispatch_api::list` |
+| POST | `/api/dispatch` | `routes::dispatch_start::start` |
 | POST | `/api/dispatch/hands-off` | `routes::dispatch_ops::hands_off` |
 | POST | `/api/dispatch/pause` | `routes::dispatch_ops::pause` |
 | GET | `/api/dispatch/policy` | `routes::dispatch_ops::policy` |
@@ -292,4 +293,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_282 routes._
+_283 routes._

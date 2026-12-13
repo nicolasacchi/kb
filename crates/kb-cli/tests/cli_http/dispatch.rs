@@ -425,3 +425,263 @@ async fn watch_seeds_silently_ignores_the_replay_and_prints_only_new_and_changed
     );
     assert!(fake.list_hits.load(Ordering::SeqCst) >= 4);
 }
+
+// ---------------------------------------------------------------------------
+// kbt2 DISP22 — `kb dispatch new`. A fake daemon captures the POST; the real
+// in-process daemon answers the end-to-end cases.
+// ---------------------------------------------------------------------------
+
+struct PostFake {
+    url: String,
+    bodies: Arc<std::sync::Mutex<Vec<Value>>>,
+}
+
+/// Read one HTTP request (headers + Content-Length body) off `sock`.
+async fn read_request(sock: &mut tokio::net::TcpStream) -> (String, String) {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = sock.read(&mut chunk).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+            let len = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if buf.len() >= end + 4 + len {
+                break;
+            }
+        }
+    }
+    let end = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(buf.len());
+    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    let body = String::from_utf8_lossy(&buf[(end + 4).min(buf.len())..]).into_owned();
+    (head, body)
+}
+
+/// `POST /api/dispatch` answers `status` with `reply`; every other request
+/// is a bare 200 (the CLI's daemon probe).
+async fn post_fake(status: u16, reply: String) -> PostFake {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let b2 = bodies.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let (b2, reply) = (b2.clone(), reply.clone());
+            tokio::spawn(async move {
+                let (head, body) = read_request(&mut sock).await;
+                let first = head.lines().next().unwrap_or("").to_string();
+                let resp = if first.starts_with("POST /api/dispatch ") {
+                    b2.lock()
+                        .unwrap()
+                        .push(serde_json::from_str(&body).unwrap_or(Value::Null));
+                    format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                } else {
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}".to_string()
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    PostFake { url, bodies }
+}
+
+const ACCEPTED: &str = r#"{"id":"d-7","state":"queued","text":"d-7 claimed claude session sess-9 -> omp new session (proj) start queued\nwait: kb dispatch wait d-7"}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_posts_a_typed_start_and_prints_the_daemons_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = post_fake(202, ACCEPTED.to_string()).await;
+    let out = kb(
+        &tmp,
+        &fake.url,
+        &[
+            "dispatch",
+            "new",
+            "--cwd",
+            "/work/proj",
+            "--harness",
+            "omp",
+            "say",
+            "hi",
+            "there",
+        ],
+    )
+    .env("KB_SESSION_ID", "sess-9")
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{:?}", out);
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(
+        stdout,
+        "d-7 claimed claude session sess-9 -> omp new session (proj) start queued\nwait: kb dispatch wait d-7\n",
+        "the daemon's text, verbatim"
+    );
+    let bodies = fake.bodies.lock().unwrap().clone();
+    assert_eq!(
+        bodies,
+        vec![json!({
+            "kind": "start", "harness": "omp", "cwd": "/work/proj",
+            "prompt": "say hi there", "session_id": "sess-9",
+        })]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_reads_the_prompt_from_stdin_and_forwards_the_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = post_fake(202, ACCEPTED.to_string()).await;
+    let out = kb(
+        &tmp,
+        &fake.url,
+        &[
+            "dispatch",
+            "new",
+            "--cwd",
+            "/work/proj",
+            "--harness",
+            "claude",
+            "--parent-session",
+            "sess-0",
+            "-",
+        ],
+    )
+    .write_stdin("line one\nline two\n")
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{:?}", out);
+    let bodies = fake.bodies.lock().unwrap().clone();
+    assert_eq!(
+        bodies,
+        vec![json!({
+            "kind": "start", "harness": "claude", "cwd": "/work/proj",
+            "prompt": "line one\nline two\n", "parent_session": "sess-0",
+        })],
+        "no KB_SESSION_ID: no claimed sender is invented"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_json_prints_the_body_and_a_bad_harness_is_a_usage_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = post_fake(202, ACCEPTED.to_string()).await;
+    let (code, out, _) = run(
+        &tmp,
+        &fake.url,
+        &[
+            "dispatch",
+            "new",
+            "--cwd",
+            "/w",
+            "--harness",
+            "omp",
+            "--json",
+            "go",
+        ],
+    );
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(v["id"], "d-7");
+    assert_eq!(v["state"], "queued");
+    let before = fake.bodies.lock().unwrap().len();
+    let (code, _, err) = run(
+        &tmp,
+        &fake.url,
+        &["dispatch", "new", "--cwd", "/w", "--harness", "codex", "go"],
+    );
+    assert_ne!(code, 0, "{err}");
+    assert_eq!(
+        fake.bodies.lock().unwrap().len(),
+        before,
+        "refused by clap before any request"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_exit_codes_refusals_are_3_and_errors_are_1() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (status, want, urn) in [
+        (429, 3, "rate-cap"),
+        (409, 3, "target-blocked"),
+        (503, 3, "dispatch-paused"),
+        (400, 1, "bad-request"),
+        (500, 1, "dispatch-failed"),
+    ] {
+        let reply = json!({
+            "type": format!("urn:kb:errors:{urn}"), "status": status,
+            "detail": format!("d-3 refused: {urn}"),
+        })
+        .to_string();
+        let fake = post_fake(status, reply).await;
+        let (code, out, err) = run(
+            &tmp,
+            &fake.url,
+            &["dispatch", "new", "--cwd", "/w", "--harness", "omp", "go"],
+        );
+        assert_eq!(code, want, "{status}: {out} {err}");
+        assert!(err.contains(urn), "{status}: the detail is shown: {err}");
+        assert!(out.is_empty(), "{status}: nothing on stdout: {out}");
+    }
+    // An empty 404: the tier is off.
+    let fake = post_fake(404, String::new()).await;
+    let (code, _, err) = run(
+        &tmp,
+        &fake.url,
+        &["dispatch", "new", "--cwd", "/w", "--harness", "omp", "go"],
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains("not enabled"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_against_the_real_daemon_records_a_refused_act_and_exits_3() {
+    // The seeded daemon has `[dispatch]` on and `[terminal]` off: the act is
+    // recorded (ledger first), then refused with a named reason.
+    let (tmp, url) = boot(true).await;
+    let (code, out, err) = run(
+        &tmp,
+        &url,
+        &[
+            "dispatch",
+            "new",
+            "--cwd",
+            "/work/proj",
+            "--harness",
+            "omp",
+            "hello",
+        ],
+    );
+    assert_eq!(code, 3, "{out} {err}");
+    assert!(err.contains("terminal-disabled"), "{err}");
+    let (_, ls, _) = run(&tmp, &url, &["dispatch", "ls", "--kind", "start", "--json"]);
+    let v: Value = serde_json::from_str(&ls).unwrap();
+    let newest = &v["items"][0];
+    assert_eq!(newest["kind"], "start");
+    assert_eq!(newest["state"], "refused:terminal-disabled");
+    assert_eq!(newest["actor"]["label"], "claimed", "never operator");
+    assert_eq!(newest["actor"]["kind"], "unknown", "no KB_SESSION_ID");
+    // A disabled daemon is an honest error.
+    let (tmp2, url2) = boot(false).await;
+    let (code, _, err) = run(
+        &tmp2,
+        &url2,
+        &["dispatch", "new", "--cwd", "/w", "--harness", "omp", "go"],
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains("not enabled"), "{err}");
+}
