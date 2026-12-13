@@ -1146,6 +1146,10 @@ hermetic like the other hook suites. Live e2e:
 sessions corpus and a hidden `kb-memory-context` message in the session
 JSONL.
 
+### omp's dispatch extension channel (DISP34)
+
+When the daemon answers `kb dispatch ls --json --limit 1` with 200 (`[dispatch]` is on), `kb-omp.ts` starts ONE child, `kb dispatch watch --json --session <own session id>`, separate from the slate push child, restarted with backoff (5 s doubling to 60 s, re-probing before each respawn) and killed first at `session_shutdown`. With no daemon, dispatch off, no `kb`, `KB_DISPATCH=0`, or `KB_TERM_ID` set (an omp session launched by kb-term), nothing is started and nothing is printed; after a negative probe it asks again at most every five minutes. Inside kb-term the daemon's runner paste is the only delivery path, so the extension never double-delivers. For an act addressed to this session (kinds send, resume, ask, reply, answer; never start or stop; never one this session sent) the extension ignores the watch stream's text, fetches the act with `kb dispatch show <id> --json` once per act id, and goes on only while it is still `queued`. Delivery would be `pi.sendMessage` carrying the daemon's marker line (`[kb-dispatch d-N from <harness> session <id> (claimed)]`) then the text: `triggerTurn` when idle, `deliverAs: "followUp"` when busy, never `steer`. It is inert until the daemon offers a way to claim an act and report `delivered`: with no such seam the extension sends nothing and, under `KB_DISPATCH_DEBUG=1` only, writes one text-free line to stderr. Act text is never written to disk or a log. Test: `tests/test-omp-dispatch.sh` (bun, fake `kb`).
+
 ## Grok distill-pending relay (MI-W0.3)
 
 Grok Build sessions run headless — nothing reads a Stop-time
