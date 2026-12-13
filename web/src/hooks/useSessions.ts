@@ -8,7 +8,7 @@
 // page 1) rather than the bridge's refetch-all-pages-in-place — the
 // bridge therefore carries no ["sessions"] mapping.
 
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   useInfiniteQuery,
   useQuery,
@@ -292,10 +292,39 @@ const EMPTY_COMMENTS_RES: SessionCommentsResponse = {
   raised: [],
 };
 
+/// TOUCHFIX — `/touches` answers `pending: true` while a large transcript is
+/// still being scanned (the daemon finishes the scan in the background and the
+/// next request is a cache hit). The detail query re-reads at most this many
+/// times, this far apart, then stops: no SSE, no standing poll.
+export const TOUCHES_PENDING_RETRY_MS = 8_000;
+export const TOUCHES_PENDING_MAX_RETRIES = 5;
+
+/// Pure: the `refetchInterval` for a detail query whose touches lane may be
+/// pending. `seenPending` counts the pending answers received so far (the
+/// first one is the initial fetch, not a retry).
+export function touchesRetryInterval(
+  touches: TouchesResponse | null | undefined,
+  seenPending: number,
+): number | false {
+  if (!touches?.pending) return false;
+  return seenPending <= TOUCHES_PENDING_MAX_RETRIES
+    ? TOUCHES_PENDING_RETRY_MS
+    : false;
+}
+
 export function useSessionDetail(sessionId: string | null): UseSessionDetail {
+  const pendingSeen = useRef<{ sid: string | null; n: number }>({
+    sid: null,
+    n: 0,
+  });
   const q = useQuery({
     queryKey: ["session", sessionId] as const,
     enabled: !!sessionId,
+    refetchInterval: (query) =>
+      touchesRetryInterval(
+        query.state.data?.touches,
+        pendingSeen.current.sid === sessionId ? pendingSeen.current.n : 0,
+      ),
     queryFn: async ({ signal }) => {
       const sid = sessionId as string;
       const [
@@ -321,6 +350,8 @@ export function useSessionDetail(sessionId: string | null): UseSessionDetail {
         fetchSessionResearch(sid, signal),
         fetchSessionComments(sid, signal),
       ]);
+      if (pendingSeen.current.sid !== sid) pendingSeen.current = { sid, n: 0 };
+      pendingSeen.current.n = touches.pending ? pendingSeen.current.n + 1 : 0;
       return {
         detail,
         memories,
