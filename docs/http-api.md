@@ -1460,7 +1460,11 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             Every other key is as in the full
                                             shape; a daemon or caller that
                                             does not know the token gets the
-                                            full shape.
+                                            full shape. A segmented chain
+                                            read through any member id takes
+                                            the lean shape too, with the
+                                            chain's `turns_total` and its
+                                            `segment`.
                                             CLI: `kb sessions read <id>`
                                             (`--json` prints this wire
                                             verbatim; `--full`/`--tail N`/
@@ -3011,11 +3015,13 @@ DELETE /api/slates/{slug}?purge=true        LOOPBACK-ONLY hard delete of the who
 GET  /api/dispatch[?session=&state=&root=&kind=&limit=&cursor=]
                                             acts, NEWEST first: `{items:[act…], next_cursor}`. Acts are the kinds start|send|answer|ask|stop|resume|reply|rule|policy; approve, deny and outcome rows are NOT items, they feed an act's derived `state` and its `thread`. Filters AND together and an unknown value or parameter is a 400 `bad-filter`, never ignored: `session` = a CLAIMED sender (`from.id` of a session actor) or the target `to.session_id`, plus every act whose parent chain passes through one; `state` = csv of pending-operator|queued|delivered|seen|replied|refused|refused:<reason>|expired|cancelled|ended (`refused` matches every `refused:*`); `root` = `d-<n>`; `kind` = csv of the act kinds. `limit` default 50, clamped to 200; `cursor` = a seq, exclusive; `next_cursor` is null at the end. Each item carries the stored row plus `actor {label, kind, id, harness, strength}` (`label` is `operator` or `claimed`, from the STORED strength only; there is no `verified`), `root`, derived `state`, `unconfirmed` (a `seen` resting on an unconfirmed outcome) and `text`: ONE line the daemon renders (actor label, harness, session id, target, kind, state, parent/root) that the CLI prints verbatim. Off loopback the stored free text (`body.scrubbed`, `answers.*`, reasons) is re-scrubbed with the secrets floor before it leaves; `body.len` and `sha256` stay the stored values. CLI: `kb dispatch ls`.
 GET  /api/dispatch/{id}                     one act (`d-<seq>`): the same fields plus `children` (id, kind, state, text, in seq order), `thread` (every row whose `of` is this act: approve|deny|stop|outcome, each with `at`, `actor`, `state`, `reason`) and `text` (the act line, then the thread and children). 404 `dispatch-unknown` for an absent id, a malformed id or a row that is not an act. CLI: `kb dispatch show|wait`.
-                                            # SSE: dispatch.updated {seq, id, kind, of?, root, state, from_session?, to_session?}
+                                            # SSE: dispatch.updated {seq, id, kind, of?, root, state, from_session?, to_session?, act_from_session?, act_to_session?}
                                             # is emitted by the WRITE path ONCE PER APPEND, never per read (#24).
                                             # ids and the derived state of the affected act ONLY: never body,
                                             # args, question or reason text. Filter server-side with
-                                            # `?filter=session:<sid>` (matches from_session or to_session).
+                                            # `?filter=session:<sid>` (matches from_session, to_session, act_from_session or act_to_session:
+                                            # the last two are the AFFECTED act's sender and target, so an outcome for an act the
+                                            # session sent matches too).
 
 # dispatch — the OPERATOR-ONLY mutations (kbt2 DISP14) and the policy read. Each
 # mutation is gated IN THE HANDLER by the terminal-tier gate, unchanged: an exact
