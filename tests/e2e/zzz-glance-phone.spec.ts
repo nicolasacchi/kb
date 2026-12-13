@@ -71,7 +71,9 @@ test.describe("Now band on a phone", () => {
 
       for (const dir of DIRS) {
         const toggle = page.locator(`[data-testid="nowf-group"][data-folder="${dir}"] [data-testid="nowf-group-toggle"]`);
-        await toggle.scrollIntoViewIfNeeded();
+        // Centre the head between the Spine and the tab bar. scrollIntoViewIfNeeded would leave a head that is
+        // inside the 844 px viewport but under the fixed tab bar where it is, which a user cannot tap.
+        await toggle.evaluate((el) => el.scrollIntoView({ block: "center" }));
         const box = await toggle.boundingBox();
         expect(box, dir).not.toBeNull();
         // Not under the fixed Spine at the top, nor the tab bar at the bottom.
