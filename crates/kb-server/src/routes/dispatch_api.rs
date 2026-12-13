@@ -477,6 +477,25 @@ fn scrub_text(s: &mut String) {
     *s = clean;
 }
 
+impl ActorWire {
+    /// The off-loopback second scrub of the stored identity strings.
+    fn rescrub(&mut self) {
+        scrub_text(&mut self.id);
+        scrub_text(&mut self.harness);
+    }
+}
+
+fn rescrub_target(t: &mut Target) {
+    if let Some(s) = &mut t.session_id {
+        scrub_text(s);
+    }
+    if let Some(s) = &mut t.term_id {
+        scrub_text(s);
+    }
+    scrub_text(&mut t.harness);
+    scrub_text(&mut t.cwd_basename);
+}
+
 impl ActFields {
     fn build(ix: &Index<'_>, r: &Row) -> Self {
         let (state, unconfirmed) = ix.state_of(r);
@@ -501,6 +520,13 @@ impl ActFields {
 
     /// The off-loopback second scrub: every stored free-text field.
     fn rescrub(&mut self) {
+        self.actor.rescrub();
+        if let Some(t) = &mut self.to {
+            rescrub_target(t);
+        }
+        if let Some(r) = &mut self.rule_id {
+            scrub_text(r);
+        }
         if let Some(b) = &mut self.body {
             scrub_text(&mut b.scrubbed);
         }
@@ -537,6 +563,7 @@ fn thread_wire(r: &Row, loopback: bool) -> ThreadRowWire {
     };
     t.text = thread_text(&t);
     if !loopback {
+        t.actor.rescrub();
         if let Some(reason) = &mut t.reason {
             scrub_text(reason);
         }
@@ -726,17 +753,25 @@ pub fn build_show(rows: &[Row], id: &str, loopback: bool) -> Option<ShowWire> {
 // Handlers
 // ---------------------------------------------------------------------------
 
+/// A `spawn_blocking` join error (a panicked or cancelled task) is a 500,
+/// never an empty page or a "not found".
+#[allow(clippy::result_large_err)]
+fn join_or_500<T>(res: Result<T, tokio::task::JoinError>) -> Result<T, Response<Body>> {
+    res.map_err(|e| {
+        problem(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dispatch-read-failed",
+            e.to_string(),
+        )
+    })
+}
+
 async fn read_rows(state: &Arc<KbHandles>) -> Result<Vec<Row>, Response<Body>> {
     let st = state.clone();
     let res =
         tokio::task::spawn_blocking(move || st.dispatch_ledger().and_then(|l| l.read_rows())).await;
-    match res {
-        Ok(Ok(rows)) => Ok(rows),
-        Ok(Err(e)) => Err(problem(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "dispatch-read-failed",
-            e.to_string(),
-        )),
+    match join_or_500(res)? {
+        Ok(rows) => Ok(rows),
         Err(e) => Err(problem(
             StatusCode::INTERNAL_SERVER_ERROR,
             "dispatch-read-failed",
@@ -772,13 +807,11 @@ pub async fn list(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let page = tokio::task::spawn_blocking(move || build_list(&rows, &filters, loopback))
-        .await
-        .unwrap_or(ListWire {
-            items: Vec::new(),
-            next_cursor: None,
-        });
-    no_store_json(page)
+    let built = tokio::task::spawn_blocking(move || build_list(&rows, &filters, loopback)).await;
+    match join_or_500(built) {
+        Ok(page) => no_store_json(page),
+        Err(resp) => resp,
+    }
 }
 
 /// `GET /api/dispatch/{id}` — one act, its derived state, children and thread.
@@ -807,13 +840,11 @@ pub async fn show(
         Err(resp) => return resp,
     };
     let want = id.clone();
-    match tokio::task::spawn_blocking(move || build_show(&rows, &want, loopback))
-        .await
-        .ok()
-        .flatten()
-    {
-        Some(w) => no_store_json(w),
-        None => unknown(),
+    let built = tokio::task::spawn_blocking(move || build_show(&rows, &want, loopback)).await;
+    match join_or_500(built) {
+        Ok(Some(w)) => no_store_json(w),
+        Ok(None) => unknown(),
+        Err(resp) => resp,
     }
 }
 
@@ -842,6 +873,13 @@ pub struct UpdatedPayload {
     pub from_session: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to_session: Option<String>,
+    /// The AFFECTED act's sender session (a session-kind actor with an id),
+    /// so a `session:` filter matches an outcome for an act the session sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub act_from_session: Option<String>,
+    /// The AFFECTED act's target session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub act_to_session: Option<String>,
 }
 
 /// Build the payload for the row just appended. `rows` is the ledger
@@ -868,6 +906,9 @@ pub fn updated_payload(row: &Row, rows: &[Row]) -> UpdatedPayload {
             .as_ref()
             .and_then(|t| t.session_id.clone())
             .or_else(|| row.to.as_ref().and_then(|t| t.session_id.clone())),
+        act_from_session: (affected.from.kind == FromKind::Session && !affected.from.id.is_empty())
+            .then(|| affected.from.id.clone()),
+        act_to_session: affected.to.as_ref().and_then(|t| t.session_id.clone()),
     }
 }
 
@@ -945,12 +986,24 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["id", "kind", "of", "root", "seq", "state", "to_session"],
+            [
+                "act_from_session",
+                "act_to_session",
+                "id",
+                "kind",
+                "of",
+                "root",
+                "seq",
+                "state",
+                "to_session"
+            ],
             "an operator outcome has no from_session; the rest are fixed"
         );
         assert_eq!(v["state"], "delivered", "state of the AFFECTED act");
         assert_eq!(v["of"], "d-1");
         assert_eq!(v["to_session"], "s-bb22");
+        assert_eq!(v["act_from_session"], "s-aa11", "the act's sender");
+        assert_eq!(v["act_to_session"], "s-bb22");
         let s = v.to_string();
         assert!(!s.contains("PLANTED"), "no body or reason text: {s}");
         assert!(!s.contains("BODYTEXT"), "{s}");
@@ -961,6 +1014,43 @@ mod tests {
         assert_eq!(v["from_session"], "s-aa11");
         assert!(v.get("of").is_none());
         assert!(!v.to_string().contains("PLANTED"));
+    }
+
+    #[test]
+    fn act_sessions_name_the_affected_acts_sender_and_target_not_the_rows() {
+        // An operator outcome for an act a session sent: no from_session of
+        // its own, but the act's sender rides act_from_session.
+        let send = row(1, Kind::Send);
+        let out = outcome(2, "d-1", OutcomeState::Seen);
+        let rows = vec![send.clone(), out.clone()];
+        let p = updated_payload(&out, &rows);
+        assert_eq!(p.from_session, None);
+        assert_eq!(p.act_from_session.as_deref(), Some("s-aa11"));
+        assert_eq!(p.act_to_session.as_deref(), Some("s-bb22"));
+        // An operator-sent act has no act_from_session.
+        let mut start = row(3, Kind::Start);
+        start.from = actor(FromKind::Operator, "operator", "", Strength::Operator);
+        let p = updated_payload(&start, &[start.clone()]);
+        assert_eq!(p.act_from_session, None);
+        // The act's own row names the same pair.
+        let p = updated_payload(&send, &rows);
+        assert_eq!(p.act_from_session.as_deref(), Some("s-aa11"));
+        assert_eq!(p.act_to_session.as_deref(), Some("s-bb22"));
+    }
+
+    #[tokio::test]
+    async fn a_join_error_is_a_500_dispatch_read_failed() {
+        let res = tokio::task::spawn_blocking(|| -> u8 { panic!("boom") }).await;
+        let resp = join_or_500(res).unwrap_err();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["code"], "dispatch-read-failed");
+        assert_eq!(v["status"], 500);
+        let ok = join_or_500(tokio::task::spawn_blocking(|| 7u8).await).unwrap();
+        assert_eq!(ok, 7);
     }
 
     #[test]

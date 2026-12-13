@@ -2877,11 +2877,11 @@ pub async fn session_brief(
         let body: serde_json::Value = resp.json().await.unwrap_or_default();
         bail!("{}", ambiguous_brief_message(session_id, &body));
     }
-    let brief: serde_json::Value = resp
-        .error_for_status()
-        .with_context(|| format!("session {session_id} not found"))?
-        .json()
-        .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        bail!("{}", brief_error_message(status.as_u16(), session_id));
+    }
+    let brief: serde_json::Value = resp.json().await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&brief)?);
         return Ok(());
@@ -2892,6 +2892,23 @@ pub async fn session_brief(
         .ok_or_else(|| anyhow!("session brief reply has no `text` field"))?;
     print!("{text}");
     Ok(())
+}
+
+/// What a non-success, non-409 brief reply means to the operator (PURE):
+/// only a 404 is "not found"; a 401 is the bearer; anything else is the
+/// daemon failing, never a missing session.
+pub(crate) fn brief_error_message(status: u16, session_id: &str) -> String {
+    match status {
+        404 => format!("session {session_id} not found"),
+        401 => "unauthorized (401): the daemon rejected the bearer token (the one `kb token \
+                show` prints)"
+            .to_string(),
+        403 => "forbidden (403): the daemon refused this request".to_string(),
+        s if s >= 500 => {
+            format!("the daemon failed to build the brief for {session_id} (HTTP {s})")
+        }
+        s => format!("unexpected reply from the daemon for {session_id} (HTTP {s})"),
+    }
 }
 
 /// The brief route for one session (PURE: pinned by a unit test). `budget`
@@ -3033,6 +3050,18 @@ mod tests {
             session_brief_path("a/b", Some(1)),
             "/api/sessions/a%2Fb/brief?budget=1"
         );
+    }
+
+    #[test]
+    fn brief_error_message_tells_the_failure_classes_apart() {
+        assert_eq!(brief_error_message(404, "s-1"), "session s-1 not found");
+        assert!(brief_error_message(401, "s-1").starts_with("unauthorized (401)"));
+        assert!(!brief_error_message(401, "s-1").contains("not found"));
+        for st in [500u16, 503] {
+            let m = brief_error_message(st, "s-1");
+            assert!(m.contains(&format!("HTTP {st}")), "{m}");
+            assert!(!m.contains("not found"), "{m}");
+        }
     }
 
     #[test]

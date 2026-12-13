@@ -16,7 +16,7 @@ import type { Turn } from "../../api/generated/Turn";
 import { useConvFind, FIND_MIN_CHARS, normalizeFindQuery } from "../../hooks/useConvFind";
 import { useConvTurns } from "../../hooks/useConvTurns";
 import { heldCount } from "./mergeTurns";
-import { stubbedOrdinals } from "./leanTurn";
+import { liveCoverage } from "./leanTurn";
 import { keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
 import { buildIndex, coverageCaption, hitKeyFor, scan, step, SCAN_CAP, type ScanHit } from "./convFind";
 import "./convFind.css";
@@ -113,15 +113,10 @@ function FindBody(props: ConvViewFindProps): ReactElement {
   const held = heldCount(turns.value);
   // TURNSLIM: a captured turn that arrived after the turns=all load (a capture refresh) may hold a
   // stubbed tool result. It is not searchable until read whole, so it is not counted as loaded and
-  // is filled in while tool-output find is on. Live tail turns are never stubbed or filled.
-  const stubs = useMemo(() => stubbedOrdinals(heldList), [heldList]);
-  const searchable = held - stubs.length;
+  // is filled in while tool-output find is on. Live tail turns are never stubbed or filled; a stub that a live turn
+  // replaces is searched through the live copy (counted in `searchable`, not read whole).
+  const { stubs, searchable, liveExtra } = useMemo(() => liveCoverage(heldList, liveTurns, held), [heldList, liveTurns, held]);
   const fillTried = useRef(new Set<string>());
-  // Live turns beyond the capture (a replaced captured turn is already counted in `held`).
-  const liveExtra = useMemo(() => {
-    const ids = new Set(heldList.map((t) => t.id));
-    return liveTurns.filter((t) => !ids.has(t.id)).length;
-  }, [heldList, liveTurns]);
 
   // Group 2: a debounced scan over an index built once per held value and opt-in.
   const [scanQ, setScanQ] = useState("");

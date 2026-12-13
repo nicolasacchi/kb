@@ -17,7 +17,7 @@ executed = 1106 # kbt2 PH2LIB: witness 1111 executed, floor 5 under (was 1076 at
 executed = 425 # kbt2 PH2CFIND: witness 432 executed, floor 7 under (was 387)
 
 [nextest]
-executed = 6254 # kbt2 FLOORS5: witness 6260 executed, floor 6 under (was 6241)
+executed = 6553 # kbt2 CARRY3: witness 6559 executed, floor 6 under (was 6254)
 
 [web-vitest]
 executed = 6705 # kbt2 TAILSPA: witness 6712 executed, floor 7 under (was 6263 at PH2LIB)
