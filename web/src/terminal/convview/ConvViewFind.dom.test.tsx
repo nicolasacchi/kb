@@ -102,7 +102,7 @@ interface Harness {
   input(): HTMLInputElement;
 }
 
-function mount(jump: (id: string) => boolean = () => true): Harness {
+function mount(jump: (id: string) => boolean = () => true, liveTurns?: readonly Turn[]): Harness {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const onHighlight = vi.fn();
   const jumpTo = vi.fn(jump);
@@ -113,7 +113,7 @@ function mount(jump: (id: string) => boolean = () => true): Harness {
         <textarea className="xterm-helper-textarea" data-testid="xterm" />
         <div data-kb-convview="" onKeyDown={outerKey}>
           <input data-testid="other-input" />
-          <ConvViewFind sid={SID} onHighlight={onHighlight} jumpTo={jumpTo} />
+          <ConvViewFind sid={SID} onHighlight={onHighlight} jumpTo={jumpTo} liveTurns={liveTurns} />
         </div>
       </div>
     </QueryClientProvider>
@@ -247,6 +247,46 @@ describe("ConvViewFind", () => {
     const hit = await screen.findByTestId("convview-find-g2-hit", {}, { timeout: 4000 });
     expect(hit.getAttribute("data-field")).toBe("raw");
     expect(screen.getByTestId("convview-find-g2-head").textContent).toContain("(101 of 101 turns loaded)");
+  });
+
+  it("a stub that a live tail turn replaces is searched via the live copy and never read whole", async () => {
+    const turns = [...session(), toolTurn(100, "late output with NEEDLE-IN-LIVE-BODY inside")];
+    const rig = install(turns);
+    rig.srv.turns = turns.slice(0, 100);
+    // The live tail already carries turn 100 whole; the capture refresh below brings it as a stub.
+    const h = mount(undefined, [toolTurn(100, "late output with NEEDLE-IN-LIVE-BODY inside")]);
+    type(h, "needle-in-live-body");
+    fireEvent.click(await screen.findByTestId("convview-find-tools", {}, { timeout: 3000 }));
+    await waitFor(
+      () => expect(screen.getByTestId("convview-find-g2-head").textContent).toContain("(101 of 101 turns loaded, includes 1 live turn)"),
+      { timeout: 4000 },
+    );
+    rig.srv.turns = turns;
+    const stub = toolTurn(100, "");
+    const call = (stub.items[0] as { result: Record<string, unknown> }).result;
+    call.raw_truncated = true;
+    call.raw_bytes = 9000;
+    act(() => {
+      h.qc.setQueryData<ConvTurnsValue>(convTurnsKey(SID), (prev) => {
+        const cur = prev as ConvTurnsValue;
+        const last = cur.windows[cur.windows.length - 1];
+        return { ...cur, total: 101, windows: [...cur.windows.slice(0, -1), { ...last, to: 100, turns: [...last.turns, stub] }] };
+      });
+    });
+    // The replaced stub is counted as searchable (captured 101, no live extra) ...
+    await waitFor(
+      () => {
+        const head = screen.getByTestId("convview-find-g2-head").textContent ?? "";
+        expect(head).toContain("(101 of 101 turns loaded)");
+        expect(head).not.toContain("includes");
+      },
+      { timeout: 4000 },
+    );
+    // ... and never sent to loadFull, however long the fill effect has had.
+    await new Promise((r) => window.setTimeout(r, 400));
+    expect(rig.log.some((c) => spec(c) === "100..100")).toBe(false);
+    const hit = await screen.findByTestId("convview-find-g2-hit", {}, { timeout: 4000 });
+    expect(hit.getAttribute("data-field")).toBe("raw");
   });
 
   it("Cancel aborts the all-turns load and leaves group 2 closed", async () => {

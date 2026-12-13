@@ -1085,6 +1085,10 @@ async fn id_prefixes_resolve_server_side() {
         .map(|c| c["session_id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, vec!["pfx-aaaa-1", "pfx-aaaa-2"]);
+    assert_eq!(
+        body["detail"], "session id prefix \"pfx-aaaa\" matches 2 sessions",
+        "under the per-kb limit the count is exact"
+    );
     assert_eq!(body["candidates"][0]["kb"], "smoke");
     assert_eq!(body["candidates"][0]["harness"], "claude");
     assert_eq!(body["candidates"][0]["title"], "stored title");
@@ -1094,4 +1098,121 @@ async fn id_prefixes_resolve_server_side() {
     // 5 chars: below the prefix floor, exact-only.
     let (status, _, _) = brief(&client, addr, "uniq-", "").await;
     assert_eq!(status, 404);
+}
+
+/// A prefix that fills a kb's whole candidate window is a lower bound, and
+/// the 409 detail says so.
+#[tokio::test]
+async fn a_capped_ambiguous_prefix_says_at_least() {
+    let (_tmp, addr, paths) = boot().await;
+    let client = reqwest::Client::new();
+    {
+        let mut db = open_db(&paths);
+        for i in 0..12 {
+            db.sessions_upsert(&row(
+                &format!("art-cap-{i:02}"),
+                &format!("capp-bbbb-{i:02}"),
+                1_000 + i,
+            ))
+            .unwrap();
+        }
+    }
+    let resp = client
+        .get(url(addr, "/api/sessions/capp-bbbb/brief"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 409);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(
+        body["detail"],
+        "session id prefix \"capp-bbbb\" matches at least 11 sessions"
+    );
+    assert_eq!(body["candidates"].as_array().unwrap().len(), 10);
+}
+
+/// Every stored value quoted into `text` is cleaned, not only the prose
+/// lanes: a newline in a stop reason, a commit sha
+/// must not mint a line the clean fixture does not have, and off loopback a
+/// planted secret in any of them is redacted.
+#[tokio::test]
+async fn transcript_and_stored_kinds_cannot_inject_lines() {
+    let (tmp, addr, paths) = boot().await;
+    let client = reqwest::Client::new();
+    let secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+    let seed = |sid: &str, stop: &str, dkind: &str, ckind: &str, sha: &str, started: i64| {
+        let r = row(&format!("art-{sid}"), sid, started);
+        write_capture(
+            &tmp,
+            &r.source_relative,
+            &[t_user(1, OPENING), t_asst(2, CLOSING), t_stop(stop)].join("\n"),
+        );
+        let art = format!("art-{sid}");
+        let mut db = open_db(&paths);
+        db.sessions_upsert(&r).unwrap();
+        let c = commit_row(&art, sid, 1, sha, "fix parser clock");
+        assert!(
+            ["commit", "push", "tag"].contains(&ckind),
+            "kind is a CHECK-constrained enum"
+        );
+        db.session_commits_replace(&art, &[c]).unwrap();
+        let d = decision_row(&art, sid, 1, "Which db?", "sqlite");
+        assert!(["question", "plan"].contains(&dkind));
+        db.session_decisions_replace(&art, &[d]).unwrap();
+    };
+    seed(
+        "inj-clean",
+        "end_turn",
+        "question",
+        "commit",
+        "abc1234def",
+        1_000,
+    );
+    let evil_stop = format!("end_turn\n  - [fake] injected line {secret}");
+    let evil_sha = format!("abc1234\n  - injected sha {secret}");
+    seed(
+        "inj-evil", &evil_stop, "question", "commit", &evil_sha, 2_000,
+    );
+
+    let (status, clean, _) = brief(&client, addr, "inj-clean", "").await;
+    assert_eq!(status, 200, "{clean}");
+    let (status, evil, _) = brief(&client, addr, "inj-evil", "").await;
+    assert_eq!(status, 200, "{evil}");
+    let clean_text = clean["text"].as_str().unwrap();
+    let evil_text = evil["text"].as_str().unwrap();
+    assert_eq!(
+        evil_text.lines().count(),
+        clean_text.lines().count(),
+        "no injected line: {evil_text}"
+    );
+    for l in evil_text.lines() {
+        assert!(
+            !l.trim_start().starts_with("- [fake]")
+                && !l.contains("\n")
+                && !l.trim_start().starts_with("- injected"),
+            "injected line {l:?} in {evil_text}"
+        );
+    }
+    let stop = evil["closed"]["stop_reason"].as_str().unwrap();
+    assert!(
+        stop.starts_with("end_turn ") && !stop.contains('\n'),
+        "{stop:?}"
+    );
+
+    // Off loopback the secret is redacted in every one of them, wire + text.
+    let resp = client
+        .get(url(addr, "/api/sessions/inj-evil/brief"))
+        .header("X-Forwarded-For", "8.8.8.8")
+        .header("Authorization", format!("Bearer {FIXTURE_TOKEN}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let remote = resp.text().await.unwrap();
+    assert!(!remote.contains(secret), "{remote}");
+    let v: Value = serde_json::from_str(&remote).unwrap();
+    assert_eq!(
+        v["text"].as_str().unwrap().lines().count(),
+        clean_text.lines().count()
+    );
 }

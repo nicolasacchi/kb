@@ -212,3 +212,57 @@ async fn kb_sessions_brief_no_daemon_is_a_clear_error() {
         .failure()
         .stderr(predicates::str::contains("daemon not reachable"));
 }
+
+/// A stub daemon that answers the identity probe and a canned status per
+/// session id, so the CLI's 401 / 404 / 5xx wording is pinned over a real
+/// HTTP round trip (an in-process daemon never 401s a loopback caller).
+fn stub_daemon() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let line = req.lines().next().unwrap_or("");
+            let (status, body) = if line.contains("/api/identity") {
+                ("200 OK", "{}")
+            } else if line.contains("/unauth-1/") {
+                ("401 Unauthorized", "{}")
+            } else if line.contains("/boom-1/") {
+                ("503 Service Unavailable", "{}")
+            } else {
+                ("404 Not Found", "{}")
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kb_sessions_brief_tells_401_and_5xx_from_not_found() {
+    let fx = boot().await;
+    let stub = stub_daemon();
+    let run = |sid: &str| {
+        let mut cmd = Command::cargo_bin("kb").unwrap();
+        cmd.env("KB_TEST_HTTP_TIMEOUT_SECS", common::http_timeout_secs())
+            .env("XDG_CACHE_HOME", &fx.cache)
+            .args(["sessions", "brief", sid, "--daemon", &stub]);
+        String::from_utf8(cmd.assert().failure().get_output().stderr.clone()).unwrap()
+    };
+    let unauth = run("unauth-1");
+    assert!(unauth.contains("unauthorized (401)"), "{unauth}");
+    assert!(!unauth.contains("not found"), "{unauth}");
+    let boom = run("boom-1");
+    assert!(boom.contains("HTTP 503"), "{boom}");
+    assert!(!boom.contains("not found"), "{boom}");
+    let missing = run("ghost-1");
+    assert!(missing.contains("session ghost-1 not found"), "{missing}");
+}

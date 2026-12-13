@@ -94,12 +94,27 @@ struct AmbiguousProblem {
     candidates: Vec<Candidate>,
 }
 
-fn ambiguous_response(prefix: &str, total: usize, candidates: Vec<Candidate>) -> Response {
+/// The 409 detail. `capped` = some kb returned its whole `CANDIDATE_CAP + 1`
+/// window, so `total` is a lower bound, not a count.
+fn ambiguous_detail(prefix: &str, total: usize, capped: bool) -> String {
+    if capped {
+        format!("session id prefix {prefix:?} matches at least {total} sessions")
+    } else {
+        format!("session id prefix {prefix:?} matches {total} sessions")
+    }
+}
+
+fn ambiguous_response(
+    prefix: &str,
+    total: usize,
+    capped: bool,
+    candidates: Vec<Candidate>,
+) -> Response {
     let body = AmbiguousProblem {
         r#type: "urn:kb:errors:ambiguous-session",
         title: "Conflict",
         status: 409,
-        detail: format!("session id prefix {prefix:?} matches {total} sessions"),
+        detail: ambiguous_detail(prefix, total, capped),
         candidates,
     };
     let mut resp = (StatusCode::CONFLICT, Json(body)).into_response();
@@ -112,7 +127,7 @@ fn ambiguous_response(prefix: &str, total: usize, candidates: Vec<Candidate>) ->
 
 enum Prefix {
     One(String),
-    Many(Vec<Candidate>, usize),
+    Many(Vec<Candidate>, usize, bool),
     None,
 }
 
@@ -139,7 +154,9 @@ async fn resolve_prefix(state: &Arc<KbHandles>, prefix: &str, q: &Quoter) -> Pre
     }
     let mut seen = std::collections::HashSet::new();
     let mut all: Vec<Candidate> = Vec::new();
+    let mut capped = false;
     for (kb, rows) in super::buffered_join(futs, state.fanout_cap).await {
+        capped |= rows.len() > CANDIDATE_CAP;
         for (session_id, harness, title) in rows {
             if seen.insert(session_id.clone()) {
                 all.push(Candidate {
@@ -157,7 +174,7 @@ async fn resolve_prefix(state: &Arc<KbHandles>, prefix: &str, q: &Quoter) -> Pre
         1 => Prefix::One(all.remove(0).session_id),
         n => {
             all.truncate(CANDIDATE_CAP);
-            Prefix::Many(all, n)
+            Prefix::Many(all, n, capped)
         }
     }
 }
@@ -230,10 +247,10 @@ fn pending_asks(view: &SessionView, q: &Quoter) -> Vec<BriefAsk> {
     for r in &tail.rows {
         for a in r.asks.iter().filter(|a| a.pending) {
             out.push(BriefAsk {
-                kind: a.kind.clone(),
+                kind: q.q(&a.kind, CAP_ID),
                 q: q.q(&a.q, CAP_PROMPT),
                 options: a.options.iter().map(|o| q.q(o, CAP_OPTION)).collect(),
-                turn_id: r.id.clone(),
+                turn_id: q.q(&r.id, CAP_ID),
             });
         }
     }
@@ -377,7 +394,7 @@ async fn build_capture_brief(
                 let t = q.q(&a.text, CAP_OPENING);
                 (!t.is_empty()).then(|| Quote {
                     text: t,
-                    turn_id: a.turn_id.clone(),
+                    turn_id: q.opt(&a.turn_id, CAP_ID),
                 })
             }),
             v.header.turns_human,
@@ -431,8 +448,8 @@ async fn build_capture_brief(
                 .iter()
                 .take(PRE_FIT_CAP)
                 .map(|c| BriefCommit {
-                    kind: c.kind.clone(),
-                    sha: c.sha.clone(),
+                    kind: q.q(&c.kind, CAP_ID),
+                    sha: q.opt(&c.sha, CAP_ID),
                     subject: q.opt(&c.subject, CAP_SUBJECT),
                     resolved: c.resolved,
                 })
@@ -461,7 +478,7 @@ async fn build_capture_brief(
                 .iter()
                 .take(PRE_FIT_CAP)
                 .map(|d| BriefDecision {
-                    kind: d.kind.clone(),
+                    kind: q.q(&d.kind, CAP_ID),
                     prompt: q.q(&d.prompt, CAP_PROMPT),
                     answer: q.opt(&d.answer, CAP_ANSWER),
                 })
@@ -519,8 +536,8 @@ async fn build_capture_brief(
                         reason: None,
                         text_truncated: o.text.chars().count() > CAP_CLOSED,
                         text: Some(text),
-                        turn_id: o.turn_id.clone(),
-                        stop_reason: o.stop_reason.clone(),
+                        turn_id: q.opt(&o.turn_id, CAP_ID),
+                        stop_reason: q.opt(&o.stop_reason, CAP_ID),
                         source: Some(SOURCE_VIEW.to_string()),
                     }
                 }
@@ -546,18 +563,23 @@ async fn build_capture_brief(
         LineageLane {
             available: true,
             reason: None,
-            root_session_id: summary.root_session_id.clone(),
-            parent_session_id: summary.parent_session_id.clone(),
+            root_session_id: q.opt(&summary.root_session_id, CAP_ID),
+            parent_session_id: q.opt(&summary.parent_session_id, CAP_ID),
             segment_total: summary.segment_chain.len() as u32,
             segment_truncated: summary.segment_chain.len() > SEGMENT_LIST_CAP,
             segment_chain: summary
                 .segment_chain
                 .iter()
                 .take(SEGMENT_LIST_CAP)
-                .cloned()
+                .map(|id| q.q(id, CAP_ID))
                 .collect(),
             child_total: summary.child_total,
-            continued_from: summary.continued_from.clone(),
+            continued_from: summary.continued_from.as_ref().map(|f| {
+                kb_core::sessions::card::SessionLink {
+                    harness: q.q(&f.harness, CAP_ID),
+                    session_id: q.q(&f.session_id, CAP_ID),
+                }
+            }),
             continued_in_total: summary.continued_in.len() as u32,
         }
     } else {
@@ -637,8 +659,8 @@ pub async fn brief(
             }
             match resolve_prefix(&state, &raw_id, &quoter).await {
                 Prefix::None => return not_found(),
-                Prefix::Many(candidates, total) => {
-                    return ambiguous_response(&raw_id, total, candidates)
+                Prefix::Many(candidates, total, capped) => {
+                    return ambiguous_response(&raw_id, total, capped, candidates)
                 }
                 Prefix::One(full) => match find_session(&state, &full).await {
                     Some(s) => s,
@@ -676,6 +698,33 @@ mod tests {
         let out = off_q.q(&s, 200);
         assert!(!out.contains(secret), "{out}");
         assert!(out.contains("redacted"), "{out}");
+    }
+
+    #[test]
+    fn ambiguous_detail_says_at_least_when_capped() {
+        assert_eq!(
+            ambiguous_detail("abcdef", 11, true),
+            "session id prefix \"abcdef\" matches at least 11 sessions"
+        );
+        assert_eq!(
+            ambiguous_detail("abcdef", 3, false),
+            "session id prefix \"abcdef\" matches 3 sessions"
+        );
+    }
+
+    #[test]
+    fn quoter_cuts_id_fields_and_is_idempotent() {
+        let q = Quoter { scrub: false };
+        let once = q.q("end_turn\n  - [fake] injected line", CAP_ID);
+        assert!(!once.contains('\n'), "{once:?}");
+        let long = "x".repeat(200);
+        let cut = q.q(&long, CAP_ID);
+        assert_eq!(cut.chars().count(), CAP_ID);
+        assert_eq!(
+            clean(&cut, CAP_ID),
+            cut,
+            "clean is idempotent on a cut value"
+        );
     }
 
     #[test]

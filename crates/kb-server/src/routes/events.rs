@@ -13,8 +13,9 @@
 //! v0.24 T1 — `?filter=` honours `run:<id>`, `kb:<name>`, and
 //! `artifact:<id>`; SL2 adds a fourth token, `slug:<slug>`, matched
 //! against `payload.slug` (the slate family); DISP12 adds a fifth,
-//! `session:<sid>`, matched against `payload.from_session` or
-//! `payload.to_session` (`dispatch.updated`). Comma-separated tokens AND
+//! `session:<sid>`, matched against `payload.from_session`,
+//! `payload.to_session`, `payload.act_from_session` or
+//! `payload.act_to_session` (`dispatch.updated`). Comma-separated tokens AND
 //! together. These are for
 //! CLI consumers (`kb events --follow --kb/--artifact`); the SPA's
 //! SharedWorker keeps consuming the UNFILTERED stream per invariant #24.
@@ -235,9 +236,9 @@ struct PayloadFilter {
     /// Events without a `slug` field are dropped, exactly as `kb:` drops
     /// `metrics.tick`. `run:`/`kb:`/`artifact:` are untouched.
     slug: Option<String>,
-    /// kbt2 DISP12 — keep only events whose `payload.from_session` or
-    /// `payload.to_session` equals this session id (`dispatch.updated`).
-    /// Events with neither field are dropped.
+    /// kbt2 DISP12 — keep only events whose `payload.from_session`,
+    /// `to_session`, `act_from_session` or `act_to_session` equals this
+    /// session id (`dispatch.updated`). Events with none of them are dropped.
     session: Option<String>,
 }
 
@@ -281,7 +282,14 @@ fn payload_matches(env: &Envelope, filter: &PayloadFilter) -> bool {
         }
     }
     if let Some(want) = &filter.session {
-        let named = ["from_session", "to_session"].iter().any(|key| {
+        let named = [
+            "from_session",
+            "to_session",
+            "act_from_session",
+            "act_to_session",
+        ]
+        .iter()
+        .any(|key| {
             env.payload
                 .get(key)
                 .and_then(|v| v.as_str())
@@ -443,6 +451,23 @@ mod tests {
             serde_json::json!({"seq": 3, "id": "d-3", "from_session": "s-zz99", "to_session": "s-yy88"}),
         );
         assert!(!payload_matches(&other, &f));
+        // An operator outcome for an act the session SENT (no from_session
+        // of its own) and one for an act aimed at it.
+        let sent = Envelope::new(
+            "dispatch.updated",
+            serde_json::json!({"seq": 4, "id": "d-4", "act_from_session": "s-aa11"}),
+        );
+        assert!(payload_matches(&sent, &f));
+        let targeted = Envelope::new(
+            "dispatch.updated",
+            serde_json::json!({"seq": 5, "id": "d-5", "act_to_session": "s-aa11"}),
+        );
+        assert!(payload_matches(&targeted, &f));
+        let unrelated = Envelope::new(
+            "dispatch.updated",
+            serde_json::json!({"seq": 6, "id": "d-6", "act_from_session": "s-zz99", "act_to_session": "s-yy88"}),
+        );
+        assert!(!payload_matches(&unrelated, &f));
         let none = Envelope::new("metrics.tick", serde_json::json!({"requests_total": 3}));
         assert!(!payload_matches(&none, &f), "no session field is dropped");
     }

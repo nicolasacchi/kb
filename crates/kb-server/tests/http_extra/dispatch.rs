@@ -746,10 +746,103 @@ async fn schema_declares_dispatch_updated_without_any_text_key() {
             "root",
             "state",
             "from_session?",
-            "to_session?"
+            "to_session?",
+            "act_from_session?",
+            "act_to_session?"
         ]
     );
     for k in keys {
         assert!(!["body", "text", "args", "question", "reason"].contains(&k));
+    }
+}
+
+/// Every stored identity string the JSON carries is re-scrubbed off
+/// loopback (and returned as stored on loopback), not only the free text.
+/// `DispatchLedger::append` scrubs these at write time, so the ledger file
+/// is rewritten the way an older scrub would have left it.
+#[tokio::test]
+async fn stored_identity_strings_are_rescrubbed_off_loopback_field_by_field() {
+    let token = |c: char| format!("AKIAABCDEFGHIJKLMNO{c}");
+    // (marker, json pointer, path it is read from)
+    let fields: [(&str, &str, &str, char); 9] = [
+        ("MK_ACTID", "/actor/id", "/api/dispatch/d-1", 'A'),
+        ("MK_ACTHARN", "/actor/harness", "/api/dispatch/d-1", 'B'),
+        ("MK_TOSID", "/to/session_id", "/api/dispatch/d-1", 'C'),
+        ("MK_TOTERM", "/to/term_id", "/api/dispatch/d-1", 'D'),
+        ("MK_TOHARN", "/to/harness", "/api/dispatch/d-1", 'E'),
+        ("MK_TOCWD", "/to/cwd_basename", "/api/dispatch/d-1", 'F'),
+        ("MK_RULE", "/rule_id", "/api/dispatch/d-3", 'G'),
+        ("MK_THRID", "/thread/0/actor/id", "/api/dispatch/d-1", 'H'),
+        (
+            "MK_THRHARN",
+            "/thread/0/actor/harness",
+            "/api/dispatch/d-1",
+            'I',
+        ),
+    ];
+    let (_tmp, addr, _paths) = boot(true, |paths| {
+        let l = DispatchLedger::open(paths).unwrap();
+        let mut n = NewRow::new(100, Kind::Send, session("MK_ACTID", "MK_ACTHARN"));
+        n.to = Some(Target {
+            session_id: Some("MK_TOSID".into()),
+            term_id: Some("MK_TOTERM".into()),
+            harness: "MK_TOHARN".into(),
+            cwd_basename: "MK_TOCWD".into(),
+        });
+        n.consent = Consent::Free;
+        n.body_raw = Some("hello");
+        l.append(n).unwrap();
+        let mut o = NewRow::new(101, Kind::Outcome, session("MK_THRID", "MK_THRHARN"));
+        o.of = Some("d-1".into());
+        o.state = Some(OutcomeState::Delivered);
+        l.append(o).unwrap();
+        let mut r = NewRow::new(102, Kind::Rule, operator());
+        r.rule_id = Some("MK_RULE".into());
+        l.append(r).unwrap();
+        let path = l.ledger_path();
+        let mut raw = std::fs::read_to_string(&path).unwrap();
+        for (marker, _, _, c) in fields {
+            raw = raw.replace(marker, &token(c));
+        }
+        std::fs::write(&path, raw).unwrap();
+    })
+    .await;
+    for (marker, pointer, path, c) in fields {
+        let tok = token(c);
+        let loop_v = get_json(addr, path).await;
+        assert_eq!(
+            loop_v.pointer(pointer).and_then(|v| v.as_str()),
+            Some(tok.as_str()),
+            "{marker}: loopback returns {pointer} as stored: {loop_v}"
+        );
+        let raw = off_loopback(addr, path, true)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!raw.contains(&tok), "{marker}: {pointer} leaked: {raw}");
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        assert!(
+            v.pointer(pointer)
+                .and_then(|x| x.as_str())
+                .is_some_and(|x| x.contains("redacted")),
+            "{marker}: {pointer} is redacted off loopback: {raw}"
+        );
+    }
+    // The list carries the same actor / to / rule_id strings.
+    let raw = off_loopback(addr, "/api/dispatch?limit=200", true)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for (marker, _, _, c) in fields {
+        assert!(
+            !raw.contains(&token(c)),
+            "{marker} leaked in the list: {raw}"
+        );
     }
 }

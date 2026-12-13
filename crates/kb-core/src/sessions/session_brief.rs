@@ -49,6 +49,8 @@ pub const CAP_PATH: usize = 160;
 pub const CAP_SUBJECT: usize = 120;
 pub const CAP_LABEL: usize = 80;
 pub const CAP_OPTION: usize = 60;
+/// Ids, kinds, shas and stop reasons quoted into `text`.
+pub const CAP_ID: usize = 64;
 /// A quote clipped below this many chars is dropped instead.
 pub const QUOTE_MIN_CHARS: usize = 24;
 /// Longest segment chain listed on the wire (the count is always exact).
@@ -484,17 +486,17 @@ fn fit_sections(secs: &[Sec], cap: usize, out: &mut Vec<String>) -> (Vec<usize>,
 
 fn sha7(sha: &Option<String>) -> String {
     sha.as_deref()
-        .map(|s| s.chars().take(7).collect::<String>())
+        .map(|s| clean(s, CAP_ID).chars().take(7).collect::<String>())
         .unwrap_or_default()
 }
 
 fn closed_prefix(c: &ClosedLane) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(t) = &c.turn_id {
-        parts.push(format!("turn {t}"));
+        parts.push(format!("turn {}", clean(t, CAP_ID)));
     }
     if let Some(s) = &c.stop_reason {
-        parts.push(format!("stop {s}"));
+        parts.push(format!("stop {}", clean(s, CAP_ID)));
     }
     if parts.is_empty() {
         "closed: ".to_string()
@@ -505,7 +507,7 @@ fn closed_prefix(c: &ClosedLane) -> String {
 
 fn with_turn(text: &str, turn: &Option<String>) -> String {
     match turn {
-        Some(t) => format!("{text} (turn {t})"),
+        Some(t) => format!("{text} (turn {})", clean(t, CAP_ID)),
         None => text.to_string(),
     }
 }
@@ -578,7 +580,13 @@ pub fn fit(b: &mut SessionBrief) {
                     } else {
                         format!(" [{}]", a.options.join(" | "))
                     };
-                    format!("  - [{}] {}{} (turn {})", a.kind, a.q, opts, a.turn_id)
+                    format!(
+                        "  - [{}] {}{} (turn {})",
+                        clean(&a.kind, CAP_ID),
+                        a.q,
+                        opts,
+                        clean(&a.turn_id, CAP_ID)
+                    )
                 })
                 .collect();
             let nc_items: Vec<String> = b
@@ -642,8 +650,8 @@ pub fn fit(b: &mut SessionBrief) {
                 .items
                 .iter()
                 .map(|d| match &d.answer {
-                    Some(a) => format!("  - [{}] {} -> {}", d.kind, d.prompt, a),
-                    None => format!("  - [{}] {}", d.kind, d.prompt),
+                    Some(a) => format!("  - [{}] {} -> {}", clean(&d.kind, CAP_ID), d.prompt, a),
+                    None => format!("  - [{}] {}", clean(&d.kind, CAP_ID), d.prompt),
                 })
                 .collect();
             let secs = vec![Sec::list(format!("decided ({}):", b.decided.total), items)];
@@ -677,7 +685,7 @@ pub fn fit(b: &mut SessionBrief) {
                 .commits
                 .iter()
                 .map(|c| {
-                    let mut s = format!("  - {}", c.kind);
+                    let mut s = format!("  - {}", clean(&c.kind, CAP_ID));
                     let sha = sha7(&c.sha);
                     if !sha.is_empty() {
                         s.push(' ');
@@ -767,10 +775,10 @@ pub fn fit(b: &mut SessionBrief) {
         if b.lineage.available {
             let mut parts: Vec<String> = Vec::new();
             if let Some(r) = &b.lineage.root_session_id {
-                parts.push(format!("root {r}"));
+                parts.push(format!("root {}", clean(r, CAP_ID)));
             }
             if let Some(p) = &b.lineage.parent_session_id {
-                parts.push(format!("parent {p}"));
+                parts.push(format!("parent {}", clean(p, CAP_ID)));
             }
             if b.lineage.segment_total > 0 {
                 parts.push(format!("parts {}", b.lineage.segment_total));
@@ -779,7 +787,11 @@ pub fn fit(b: &mut SessionBrief) {
                 parts.push(format!("children {}", b.lineage.child_total));
             }
             if let Some(f) = &b.lineage.continued_from {
-                parts.push(format!("continued from {}:{}", f.harness, f.session_id));
+                parts.push(format!(
+                    "continued from {}:{}",
+                    clean(&f.harness, CAP_ID),
+                    clean(&f.session_id, CAP_ID)
+                ));
             }
             if b.lineage.continued_in_total > 0 {
                 parts.push(format!("continued in {}", b.lineage.continued_in_total));
@@ -969,6 +981,19 @@ mod tests {
         assert_eq!(clamp_budget(Some("-9")), 500);
         assert_eq!(clamp_budget(Some("999999")), 32000);
         assert_eq!(clamp_budget(Some(" 1200 ")), 1200);
+    }
+
+    #[test]
+    fn rendered_ids_kinds_and_stop_reasons_cannot_inject_a_line() {
+        let c = ClosedLane {
+            available: true,
+            turn_id: Some("t-1\n  - [fake] a".into()),
+            stop_reason: Some("end_turn\r\n  - [fake] b".into()),
+            ..Default::default()
+        };
+        assert!(!closed_prefix(&c).contains('\n'), "{:?}", closed_prefix(&c));
+        assert!(!sha7(&Some("ab\ncdef012".into())).contains('\n'));
+        assert!(!with_turn("x", &Some("t\n- y".into())).contains('\n'));
     }
 
     #[test]
