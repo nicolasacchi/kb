@@ -165,8 +165,9 @@ export function usePendingCount(enabled: boolean, nowMs: number): number {
     enabled,
   });
   const data = q.data;
-  return useMemo(
-    () => (enabled && data?.kind === "ok" ? pendingCount(data.data.items, nowMs) : 0),
-    [enabled, data, nowMs],
-  );
+  return useMemo(() => {
+    // A page without `items` (a foreign or stubbed answer) counts as nothing, never a throw.
+    const items = enabled && data?.kind === "ok" ? data.data.items : undefined;
+    return Array.isArray(items) ? pendingCount(items, nowMs) : 0;
+  }, [enabled, data, nowMs]);
 }
