@@ -846,3 +846,73 @@ async fn stored_identity_strings_are_rescrubbed_off_loopback_field_by_field() {
         );
     }
 }
+
+/// kbt2 DISP23: a reply row whose `of` is the act flips a delivered act to
+/// `replied`, but only while the reply is itself live. The read route has to
+/// see the rows that act on the reply (its refusal) to know that.
+#[tokio::test]
+async fn a_reply_flips_the_act_it_answers_only_while_the_reply_is_live() {
+    let (_tmp, addr, _paths) = boot(true, |paths| {
+        let l = DispatchLedger::open(paths).unwrap();
+        let free = |mut n: NewRow<'static>| {
+            n.consent = Consent::Free;
+            n
+        };
+        let delivered = |at: i64, of: &str| {
+            let mut o = NewRow::new(at, Kind::Outcome, operator());
+            o.of = Some(of.into());
+            o.state = Some(OutcomeState::Delivered);
+            o
+        };
+        // d-1 answered by a reply that was then refused; d-4 answered by a
+        // live reply; d-7 answered by a reply still waiting for the operator.
+        for (at, from, to, body) in [
+            (100, "s-aa11", "s-bb22", "one"),
+            (110, "s-aa11", "s-bb33", "two"),
+            (120, "s-aa11", "s-bb44", "three"),
+        ] {
+            let mut n = free(NewRow::new(at, Kind::Send, session(from, "claude")));
+            n.to = Some(target(to, "omp", "repo"));
+            n.body_raw = Some(body);
+            l.append(n).unwrap();
+        }
+        // d-1..d-3 are the sends; the rest are outcomes and replies.
+        l.append(delivered(130, "d-1")).unwrap(); // d-4
+        l.append(delivered(131, "d-2")).unwrap(); // d-5
+        l.append(delivered(132, "d-3")).unwrap(); // d-6
+        let mut r = free(NewRow::new(140, Kind::Reply, session("s-bb22", "omp")));
+        r.of = Some("d-1".into());
+        r.to = Some(target("s-aa11", "claude", "work"));
+        r.body_raw = Some("refused later");
+        l.append(r).unwrap(); // d-7
+        let mut o = NewRow::new(141, Kind::Outcome, operator());
+        o.of = Some("d-7".into());
+        o.state = Some(OutcomeState::Refused);
+        o.reason = Some("target-blocked".into());
+        l.append(o).unwrap(); // d-8
+        let mut r = free(NewRow::new(142, Kind::Reply, session("s-bb33", "omp")));
+        r.of = Some("d-2".into());
+        r.to = Some(target("s-aa11", "claude", "work"));
+        r.body_raw = Some("live");
+        l.append(r).unwrap(); // d-9
+        let mut r = NewRow::new(143, Kind::Reply, session("s-bb99", "omp"));
+        r.consent = Consent::Operator;
+        r.of = Some("d-3".into());
+        r.to = Some(target("s-aa11", "claude", "work"));
+        r.body_raw = Some("a stranger");
+        l.append(r).unwrap(); // d-10
+    })
+    .await;
+    assert_eq!(
+        get_json(addr, "/api/dispatch/d-1").await["state"],
+        "delivered"
+    );
+    assert_eq!(
+        get_json(addr, "/api/dispatch/d-2").await["state"],
+        "replied"
+    );
+    assert_eq!(
+        get_json(addr, "/api/dispatch/d-3").await["state"],
+        "delivered"
+    );
+}

@@ -1412,7 +1412,7 @@ kb dispatch ls [--session SID] [--state S,..] [--root d-N] [--kind K,..]
 kb dispatch show <d-N>              one act: derived state, parent, root,
                                     children and the outcome rows that acted
                                     on it. Exit 2 on an unknown id.
-kb dispatch wait <d-N> [--timeout S] [--json]
+kb dispatch wait <d-N> [--until delivered|seen|replied|terminal] [--timeout S] [--json]
                                     block until the act is replied to or can
                                     never be (read-only; subscribes to
                                     `dispatch.updated` first, then seeds,
@@ -1425,8 +1425,55 @@ kb dispatch wait <d-N> [--timeout S] [--json]
                                     the state is named) · 5 gone: refused:*,
                                     expired, cancelled or ended without a
                                     reply · 3 unused here (`new` uses it for a
-                                    refusal). `--json` prints
+                                    refusal). `--until` stops at a state
+                                    instead: `delivered`, `seen` or
+                                    `replied` (each also satisfied by a later
+                                    state) or `terminal` (any final state);
+                                    then exit 0 reached · 3 `refused:*` · 4
+                                    timeout · 5 expired, cancelled or ended ·
+                                    2 unknown id. `--json` prints
                                     `{id,state,reason,exit}`.
+kb dispatch send <SESSION|d-N> <TEXT...|->
+                                    SEND a message to a session of your OWN
+                                    chain: a child you started with `new`
+                                    (by session id, or by the start act
+                                    `d-N`) or a child of theirs. The sender
+                                    is the claimed `KB_SESSION_ID` (never
+                                    verified; `-` reads the text from stdin,
+                                    CRLF becomes LF). The text is pasted
+                                    into the target's terminal behind a
+                                    `[kb-dispatch d-N from ... (claimed)]`
+                                    line, held while the target works and
+                                    typed at its next turn end (a text
+                                    starting with `/` is a single-line
+                                    slash command, pasted alone without
+                                    that line; `@` is refused). Any other
+                                    target is recorded `pending-operator` and
+                                    nothing is delivered. Refused (exit 3): a
+                                    pause, the rate cap, a blocked or
+                                    hands-off target, a stopped chain, a
+                                    duplicate within 60 s, a cycle, an
+                                    unknown target or one outside kb-term.
+                                    Exit 0 accepted (delivered, queued or
+                                    pending-operator) · 1 error.
+kb dispatch stop <d-N>              STOP an act: a queued act of yours is
+                                    cancelled and its text dropped; a running
+                                    child you started is not interrupted and
+                                    no terminal is killed, but nothing more
+                                    is delivered to it or its descendants.
+                                    An act that is not yours is recorded
+                                    `pending-operator` and nothing changes.
+                                    A stop is accepted during a global pause.
+                                    Exit 0 accepted · 1 error · 2 unknown act
+                                    · 3 refused (a final act, the rate cap).
+kb dispatch reply <d-N> <TEXT...|->
+                                    ANSWER an act that was addressed to you;
+                                    the text goes to that act's sender and
+                                    the act becomes `replied`. A reply from a
+                                    session that is not the recipient is
+                                    recorded `pending-operator`. Exit 0
+                                    accepted · 1 error · 2 unknown act · 3
+                                    refused.
 kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...|->
                                     START a new session in DIR with a first
                                     prompt (`-` reads it from stdin; CRLF
@@ -1445,6 +1492,11 @@ kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...
                                     child is ready; a trust dialog or any
                                     blocked state ends `refused:target-
                                     blocked` and is left to the operator.
+                                    A prompt whose first character is `/`
+                                    is a slash command: single line only,
+                                    pasted alone with no marker line (the
+                                    harness reads it only as the first
+                                    thing typed); `@` is refused.
                                     Prints the daemon's text: the act id, its
                                     state and `kb dispatch wait d-N`. Exit 0
                                     accepted (queued or pending-operator) ·
