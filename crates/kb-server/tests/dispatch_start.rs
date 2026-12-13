@@ -1686,12 +1686,7 @@ async fn a_slash_command_is_delegable_and_pasted_alone_without_the_marker() {
     .await;
     assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
     // reply to the act that reached it: also alone.
-    let (st, v) = post_start(
-        s.addr,
-        &reply_body("d-1", "/clear", Some("child-1")),
-        false,
-    )
-    .await;
+    let (st, v) = post_start(s.addr, &reply_body("d-1", "/clear", Some("child-1")), false).await;
     assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
     assert_eq!(
         s.fake.pastes(),
@@ -1700,7 +1695,8 @@ async fn a_slash_command_is_delegable_and_pasted_alone_without_the_marker() {
     // A text that merely contains `/` later, or starts with a space, keeps
     // the marker line.
     for text in ["see /clear", " /clear"] {
-        let (st, _) = post_start(s.addr, &send_body("child-1", text, Some("parent-1")), false).await;
+        let (st, _) =
+            post_start(s.addr, &send_body("child-1", text, Some("parent-1")), false).await;
         assert_eq!(st, 202);
         let last = s.fake.pastes().pop().unwrap();
         assert!(
@@ -1821,7 +1817,11 @@ async fn a_reply_to_an_undelivered_act_is_never_free_and_a_replied_start_stays_s
         false,
     )
     .await;
-    assert_eq!((st, v["state"].as_str()), (202, Some("pending-operator")), "{v}");
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
     let forged = v["id"].as_str().unwrap().to_string();
     // Step 2: child-1 "replies" to it. Never free: the act reached no one.
     let (st, v) = post_start(
@@ -1830,7 +1830,11 @@ async fn a_reply_to_an_undelivered_act_is_never_free_and_a_replied_start_stays_s
         false,
     )
     .await;
-    assert_eq!((st, v["state"].as_str()), (202, Some("pending-operator")), "{v}");
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
     assert!(s.fake.pastes().is_empty(), "{:?}", s.fake.ops());
 
     // A start the child already replied to is still a running child: the
