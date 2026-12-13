@@ -32,7 +32,8 @@
 //!    act on ANY `stop` row that has `of`.
 //! 6. A free `send`/`reply` is pasted through the delivery service
 //!    ([`Op::PasteEnter`]) with the `[kb-dispatch d-N from ...]` marker as
-//!    line one. A busy target holds the act `queued` until its `turn_end`
+//!    line one (a text whose first character is `/` is a slash command: it
+//!    is pasted ALONE, single line only, see `compose_paste`). A busy target holds the act `queued` until its `turn_end`
 //!    beat (the beat route calls the service), a blocked target is refused
 //!    `target-blocked`, a hands-off one `hands-off`.
 //! 7. A free `stop` of a queued act cancels it now (the held text is
@@ -64,7 +65,7 @@ use crate::dispatch_delivery::{
 };
 use crate::middleware::{is_loopback_origin, Identity};
 use crate::routes::dispatch_start::{
-    append_blocking, bad_request, compose, ensure_service, internal_problem, is_act_kind, marker,
+    append_blocking, bad_request, compose, compose_paste, ensure_service, internal_problem, is_act_kind,
     marker_id_ok, no_store_json, problem, prompt_problem, read_rows, recent_acts, refusal_response,
     refuse_row, sender_harness, Lineage, ERR_INTERNAL, ERR_REFUSED,
 };
@@ -620,11 +621,7 @@ async fn deliver(cx: &Cx<'_>, act: &Row, res: &Resolved, text: &str) -> Response
     let Some(term) = res.term.clone() else {
         return refused(cx, act, "not-in-kb-term", None).await;
     };
-    let pasted = format!(
-        "{}\n{}",
-        marker(&act.id, &cx.actor, &cx.actor.harness),
-        text
-    );
+    let pasted = compose_paste(&act.id, &cx.actor, &cx.actor.harness, text);
     let out = cx
         .svc
         .submit(

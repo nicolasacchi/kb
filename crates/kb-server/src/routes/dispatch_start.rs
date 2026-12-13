@@ -226,8 +226,10 @@ pub(crate) fn parse_harness(name: &str) -> Option<Harness> {
 
 /// A prompt the route accepts: 1..=[`PROMPT_MAX_BYTES`] bytes, no control
 /// character but tab and newline (the runner refuses the rest), not
-/// blank, and its first non-space character is not `/` or `@` (a command or
-/// a mention, never a message).
+/// blank, and its first non-space character is not `@` (a mention, never a
+/// message). A text whose very first character is `/` is a slash command
+/// (operator ruling 2026-12-13): it must be a single line, and
+/// [`compose_paste`] delivers it without the marker line.
 pub(crate) fn prompt_problem(prompt: &str) -> Option<&'static str> {
     if prompt.len() > PROMPT_MAX_BYTES {
         return Some("prompt is over the size cap");
@@ -238,10 +240,31 @@ pub(crate) fn prompt_problem(prompt: &str) -> Option<&'static str> {
     {
         return Some("prompt contains a control character (only tab and newline are allowed)");
     }
+    if is_slash_command(prompt) && prompt.contains('\n') {
+        return Some("a prompt starting with `/` must be a single line");
+    }
     match prompt.trim_start().chars().next() {
         None => Some("prompt is empty"),
-        Some('/') | Some('@') => Some("prompt must not start with `/` or `@`"),
+        Some('@') => Some("prompt must not start with `@`"),
         Some(_) => None,
+    }
+}
+
+/// True when the text's very first character is `/`: the harness only
+/// treats it as a slash command when it is the first thing in the input.
+pub(crate) fn is_slash_command(text: &str) -> bool {
+    text.starts_with('/')
+}
+
+/// The text a delivery pastes. Normally the marker line, a newline and the
+/// text. A slash command (see [`is_slash_command`]) is pasted ALONE, with no
+/// marker line, because a marker on line 1 would stop the harness reading
+/// it as a command; the attribution stays in the ledger row and on the board.
+pub(crate) fn compose_paste(act_id: &str, from: &Actor, harness: &str, text: &str) -> String {
+    if is_slash_command(text) {
+        text.to_string()
+    } else {
+        format!("{}\n{}", marker(act_id, from, harness), text)
     }
 }
 
@@ -739,11 +762,7 @@ pub async fn start(
 
     // 5. The launch lock: list -> count -> launch, shared with POST
     //    /api/terms. The service launches inside it.
-    let text = format!(
-        "{}\n{}",
-        marker(&act.id, &actor, &actor.harness),
-        parsed.prompt
-    );
+    let text = compose_paste(&act.id, &actor, &actor.harness, &parsed.prompt);
     let submitted = {
         let _launch_guard = state.terminals.launch_lock.lock().await;
         if max_terms == 0 {
@@ -980,12 +999,30 @@ mod tests {
     }
 
     #[test]
+    fn compose_paste_omits_the_marker_only_for_a_slash_command() {
+        let a = operator();
+        assert_eq!(compose_paste("d-1", &a, "", "/clear"), "/clear");
+        assert_eq!(
+            compose_paste("d-1", &a, "", "hi"),
+            "[kb-dispatch d-1 from operator]\nhi"
+        );
+        assert_eq!(
+            compose_paste("d-1", &a, "", " /clear"),
+            "[kb-dispatch d-1 from operator]\n /clear"
+        );
+    }
+
+    #[test]
     fn prompt_rules() {
         assert_eq!(prompt_problem("hello"), None);
         assert_eq!(prompt_problem("multi\nline"), None);
         assert!(prompt_problem("").is_some());
         assert!(prompt_problem("   \n").is_some());
-        assert!(prompt_problem("/clear").is_some());
+        assert_eq!(prompt_problem("/clear"), None);
+        assert_eq!(prompt_problem("/compact keep the plan"), None);
+        assert!(prompt_problem("/clear\nmore").is_some());
+        assert_eq!(prompt_problem(" /x\nmore"), None);
+        assert!(prompt_problem("@file").is_some());
         assert!(prompt_problem("  \n@file").is_some());
         assert!(prompt_problem("a\0b").is_some());
         assert_eq!(prompt_problem("tab\there"), None);

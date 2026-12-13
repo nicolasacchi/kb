@@ -2546,6 +2546,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn forget_session_on_an_end_beat_drops_the_pending_seen_marks() {
+        let r = rig();
+        let seq = r.send("hello");
+        r.svc.submit(seq, paste_op("hello")).await.unwrap();
+        assert_eq!(r.state(seq), "delivered");
+        // The beat route calls this on an `end` beat.
+        r.svc.forget_session("sess-1");
+        assert_eq!(r.svc.on_beat("sess-1").await, 0, "nothing left to mark");
+        assert_eq!(r.state(seq), "delivered", "no seen row was written");
+        // Forgetting an unknown session is a no-op.
+        r.svc.forget_session("never-seen");
+    }
+
+    #[tokio::test]
     async fn the_beat_that_delivers_a_held_act_does_not_also_mark_it_seen() {
         let r = rig();
         let seq = r.send("later");

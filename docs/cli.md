@@ -1444,7 +1444,10 @@ kb dispatch send <SESSION|d-N> <TEXT...|->
                                     into the target's terminal behind a
                                     `[kb-dispatch d-N from ... (claimed)]`
                                     line, held while the target works and
-                                    typed at its next turn end. Any other
+                                    typed at its next turn end (a text
+                                    starting with `/` is a single-line
+                                    slash command, pasted alone without
+                                    that line; `@` is refused). Any other
                                     target is recorded `pending-operator` and
                                     nothing is delivered. Refused (exit 3): a
                                     pause, the rate cap, a blocked or
@@ -1488,6 +1491,11 @@ kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...
                                     child is ready; a trust dialog or any
                                     blocked state ends `refused:target-
                                     blocked` and is left to the operator.
+                                    A prompt whose first character is `/`
+                                    is a slash command: single line only,
+                                    pasted alone with no marker line (the
+                                    harness reads it only as the first
+                                    thing typed); `@` is refused.
                                     Prints the daemon's text: the act id, its
                                     state and `kb dispatch wait d-N`. Exit 0
                                     accepted (queued or pending-operator) ·

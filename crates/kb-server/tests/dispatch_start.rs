@@ -405,7 +405,9 @@ async fn bad_inputs_are_400_and_never_reach_the_ledger_or_the_runner() {
     }
     cases.push(start_body(""));
     cases.push(start_body("   "));
-    cases.push(start_body("/clear"));
+    // A slash command is one line: a multi-line text starting with `/` is
+    // ambiguous (operator ruling 2026-12-13).
+    cases.push(start_body("/clear\nand more"));
     cases.push(start_body("  @file"));
     // Control bytes the runner would refuse after the terminal was launched.
     cases.push(start_body("line one\r\nline two"));
@@ -1111,7 +1113,8 @@ async fn bad_send_stop_and_reply_inputs_are_400_and_write_nothing() {
     let s = boot(Opts::on(), seed_chain).await;
     let before = ledger_rows(&s.paths).len();
     let mut cases = vec![
-        send_body("child-1", "/clear", Some("parent-1")),
+        send_body("child-1", "/clear\nand more", Some("parent-1")),
+        send_body("child-1", "@file", Some("parent-1")),
         send_body("child-1", "  @file", Some("parent-1")),
         send_body("child-1", "", Some("parent-1")),
         send_body("child-1", "red \u{1b}[31m", Some("parent-1")),
@@ -1121,7 +1124,8 @@ async fn bad_send_stop_and_reply_inputs_are_400_and_write_nothing() {
         send_body("child-1", "hi", Some("a;b")),
         stop_body("child-1", Some("parent-1")),
         stop_body("d-x", Some("parent-1")),
-        reply_body("d-1", "/x", Some("child-1")),
+        reply_body("d-1", "/x\nmore", Some("child-1")),
+        reply_body("d-1", "@x", Some("child-1")),
         reply_body("1", "hi", Some("child-1")),
     ];
     let mut extra = send_body("child-1", "hi", Some("parent-1"));
@@ -1666,6 +1670,93 @@ async fn a_child_replies_to_its_parent_and_a_stranger_cannot() {
     let (st, _) = post_start(s.addr, &stop_body("d-99", Some("child-1")), false).await;
     assert_eq!(st, 404);
     assert_eq!(ledger_rows(&s.paths).len(), before);
+}
+
+#[tokio::test]
+async fn a_slash_command_is_delegable_and_pasted_alone_without_the_marker() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+
+    // send to an own child: the paste is the command alone.
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "/compact keep the plan", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    // reply to the act that reached it: also alone.
+    let (st, v) = post_start(
+        s.addr,
+        &reply_body("d-1", "/clear", Some("child-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    assert_eq!(
+        s.fake.pastes(),
+        vec!["/compact keep the plan".to_string(), "/clear".to_string()]
+    );
+    // A text that merely contains `/` later, or starts with a space, keeps
+    // the marker line.
+    for text in ["see /clear", " /clear"] {
+        let (st, _) = post_start(s.addr, &send_body("child-1", text, Some("parent-1")), false).await;
+        assert_eq!(st, 202);
+        let last = s.fake.pastes().pop().unwrap();
+        assert!(
+            last.starts_with("[kb-dispatch d-") && last.ends_with(&format!("\n{text}")),
+            "{last:?}"
+        );
+    }
+
+    // Not the sender's chain: the same consent as any text. Pending, typed
+    // nowhere, and the full scrubbed text is in the row for the board.
+    let before = s.fake.pastes().len();
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "/exit", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    assert_eq!(s.fake.pastes().len(), before, "nothing typed");
+    let row = rows_of(&s.paths, Kind::Send)
+        .into_iter()
+        .rev()
+        .find(|r| r.from.id == "stranger-1")
+        .unwrap();
+    assert_eq!(row.from.id, "stranger-1");
+    assert_eq!(
+        row.to.as_ref().and_then(|t| t.session_id.as_deref()),
+        Some("child-1")
+    );
+    assert_eq!(row.body.as_ref().unwrap().scrubbed, "/exit");
+    assert_eq!(row.consent, Consent::Operator);
+}
+
+#[tokio::test]
+async fn a_slash_start_is_pasted_alone_after_the_start_beat() {
+    let s = boot(Opts::on(), |_| {}).await;
+    let (st, v) = post_start(s.addr, &start_body("/init"), true).await;
+    assert_eq!(st, 202, "{v}");
+    let term = s.fake.last_term();
+    prime_directory(s.addr).await;
+    beat(s.addr, "child-1", "start", Some(&term)).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    while s.fake.pastes().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "no paste");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(s.fake.pastes(), vec!["/init".to_string()]);
+    let act = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.kind == Kind::Start)
+        .unwrap();
+    assert_eq!(act.body.as_ref().unwrap().scrubbed, "/init");
 }
 
 #[tokio::test]
