@@ -86,7 +86,7 @@ describe("desk/sessions.css", () => {
     expect(band).not.toMatch(/max-height:\s*\d+px/);
     expect(band).not.toContain("45vh");
     expect(band).toContain("overflow-y: auto");
-    expect(band).toContain("flex: 0 1 auto");
+    expect(band).toContain("flex: 0 0 auto");
   });
 
   it("keeps the band's counts bar sticky at the top", () => {
