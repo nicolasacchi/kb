@@ -1072,6 +1072,17 @@ GET  /api/sessions/{session_id}/card        A3 — the ONE read model
                                             reason}` when none, with
                                             `admitted` the caller's own
                                             terminal-tier admission.
+                                            The `control` lane (DISP14) is
+                                            `{available, reason?, pending_in,
+                                            pending_out, queued_in, sent,
+                                            received, hands_off}`: dispatch
+                                            counts for this session derived
+                                            per request from the ledger (counts
+                                            and one flag only, no text, no
+                                            other session's id; surfaced,
+                                            never scored), `{available: false,
+                                            reason: "dispatch disabled"}` when
+                                            `[dispatch]` is off.
                                             kbt2 adds a `stats` lane
                                             (additive): `{available,
                                             reason?, model?, stats?}`
@@ -2996,14 +3007,16 @@ DELETE /api/slates/{slug}?purge=true        LOOPBACK-ONLY hard delete of the who
                                             # or a supersede) or null. slate.deleted {slug} on purge.
                                             # Filter server-side with `?filter=slug:<slug>` on /api/events.
 
-# dispatch — kb-dispatch/1, the READ surface (kbt2 DISP12). The ledger is
-# <state>/dispatch/ledger.jsonl (append-only, one row per act or outcome; see
-# kb_core::dispatch). Both routes ride `auth_bearer` and are an EMPTY 404
-# (like an unknown route, checked per request before the ledger is opened)
-# unless `[dispatch] enabled = true`. They write nothing and emit nothing.
+# dispatch — kb-dispatch/1, the read surface (kbt2 DISP12) and `kind=start`
+# (DISP22). The ledger is <state>/dispatch/ledger.jsonl (append-only, one row
+# per act or outcome; see kb_core::dispatch). Every route rides `auth_bearer`
+# and is an EMPTY 404 (like an unknown route, checked per request before the
+# body is parsed and the ledger is opened) unless `[dispatch] enabled = true`.
+# The two GETs write nothing and emit nothing; the POST writes the ledger.
 GET  /api/dispatch[?session=&state=&root=&kind=&limit=&cursor=]
                                             acts, NEWEST first: `{items:[act…], next_cursor}`. Acts are the kinds start|send|answer|ask|stop|resume|reply|rule|policy; approve, deny and outcome rows are NOT items, they feed an act's derived `state` and its `thread`. Filters AND together and an unknown value or parameter is a 400 `bad-filter`, never ignored: `session` = a CLAIMED sender (`from.id` of a session actor) or the target `to.session_id`, plus every act whose parent chain passes through one; `state` = csv of pending-operator|queued|delivered|seen|replied|refused|refused:<reason>|expired|cancelled|ended (`refused` matches every `refused:*`); `root` = `d-<n>`; `kind` = csv of the act kinds. `limit` default 50, clamped to 200; `cursor` = a seq, exclusive; `next_cursor` is null at the end. Each item carries the stored row plus `actor {label, kind, id, harness, strength}` (`label` is `operator` or `claimed`, from the STORED strength only; there is no `verified`), `root`, derived `state`, `unconfirmed` (a `seen` resting on an unconfirmed outcome) and `text`: ONE line the daemon renders (actor label, harness, session id, target, kind, state, parent/root) that the CLI prints verbatim. Off loopback the stored free text (`body.scrubbed`, `answers.*`, reasons) is re-scrubbed with the secrets floor before it leaves; `body.len` and `sha256` stay the stored values. CLI: `kb dispatch ls`.
 GET  /api/dispatch/{id}                     one act (`d-<seq>`): the same fields plus `children` (id, kind, state, text, in seq order), `thread` (every row whose `of` is this act: approve|deny|stop|outcome, each with `at`, `actor`, `state`, `reason`) and `text` (the act line, then the thread and children). 404 `dispatch-unknown` for an absent id, a malformed id or a row that is not an act. CLI: `kb dispatch show|wait`.
+POST /api/dispatch                          `{kind:"start", harness:"claude"|"omp", cwd, prompt, session_id?, parent_session?}` (unknown fields refused): start a NEW session. Same `auth_bearer` as the reads, plus `[terminal] enabled` (else the act is recorded and refused `terminal-disabled`, 409). The caller is classified by the terminal-tier gate: a request that passes it (SPA Origin + `X-Kb-Intent: terminal`, no token) is the OPERATOR (`strength: operator`); anything else is a claimed agent (`session_id` as sender, none = `kind: unknown`; always `claimed`, never `verified`). The ledger row is appended FIRST (scrubbed body, `to{harness, cwd_basename}`, `parent`/`depth`/`root`); a failed append launches nothing (500). Consent: the operator is free; an agent is free only for a NEW child terminal of its own chain (its `session_id` is live in the registry and `parent_session` is absent or equal); anything else is `pending-operator`: recorded, 202, nothing launched. Caps, all derived from the ledger under one lock shared with `POST /api/terms` (start lock first, then the launch lock): depth 3 (a child of `d-N` is at `depth(d-N)+1`, a new agent root at 1) -> 429 `depth-cap`; 3 concurrent children per root -> 429 `children-cap` (an agent that is not itself a dispatched child has no root, so its own open starts are counted instead); 6 acts per minute per sender, refused ones counted -> 429 `rate-cap`; `[terminal] max_terms` with the same count as the launch route -> 429 `terminal-cap`; a global pause -> 503 `dispatch-paused`. The operator is exempt from depth, children and rate, never from `max_terms`. The operator label rests on the terminal-tier gate (Origin plus intent header), which a local process of the same user can forge: such a caller is labelled `operator` and is exempt from those three caps, so they bound honest agents, not a hostile local process. A refusal appends `outcome{refused, <reason>}` after the act. The terminal is created through the runner (the daemon spawns no process); the first prompt is pasted ONLY after the child's `start` beat has bound a session to the terminal, the session is not `blocked` and has been quiet for 3 s (no beat in that time; the `working` state itself is not a condition, because a start beat holds a session `working` for its whole stall window). It is never typed into a trust dialog or any blocked state: a child not ready within 60 s ends `refused:target-blocked` (409 for a synchronous refusal) and the terminal is left running for the operator. The pasted text is `[kb-dispatch d-N from <harness> session <id> (claimed)]` (or `from operator`) on line 1, then the prompt. `session_id`/`parent_session` must be plain tokens (no space, control or shell metacharacter, at most 128 bytes) and the prompt 1..=31.5 KiB, with no control character other than tab and newline (CR and ESC included) and not starting with `/` or `@`, else 400 `bad-request`. A start that fails after its act row is written (not launchable, ledger error) closes the row with `outcome{refused, invalid-request|not-launchable|ledger-error}`; a 500 detail never carries an internal error string. `202 {id, state, text}`: `text` is rendered by the daemon (the act line and `wait: kb dispatch wait d-N`). One audit log line per act (id, kind, sender, harness, cwd basename, final reason), never the prompt. CLI: `kb dispatch new`.
                                             # SSE: dispatch.updated {seq, id, kind, of?, root, state, from_session?, to_session?, act_from_session?, act_to_session?}
                                             # is emitted by the WRITE path ONCE PER APPEND, never per read (#24).
                                             # ids and the derived state of the affected act ONLY: never body,
@@ -3011,6 +3024,26 @@ GET  /api/dispatch/{id}                     one act (`d-<seq>`): the same fields
                                             # `?filter=session:<sid>` (matches from_session, to_session, act_from_session or act_to_session:
                                             # the last two are the AFFECTED act's sender and target, so an outcome for an act the
                                             # session sent matches too).
+
+# dispatch — the OPERATOR-ONLY mutations (kbt2 DISP14) and the policy read. Each
+# mutation is gated IN THE HANDLER by the terminal-tier gate, unchanged: an exact
+# Origin (absent fails closed), `X-Kb-Intent: terminal`, token callers refused,
+# the loopback bypass does NOT apply; `[terminal] enabled` is therefore needed
+# too. `[dispatch] enabled = false` answers an EMPTY 404 first, before the
+# ledger is opened. Each appends operator-strength rows (`from.kind` operator)
+# and fires `dispatch.updated` once per row. Nothing here delivers text to a
+# terminal. Errors are problem+json: `dispatch-unknown` 404 (absent id,
+# malformed id or a row that is not an act), `dispatch-not-pending` 409,
+# `dispatch-bad-request` 400. 200 body: `{ids:[<new row ids>], state?}`; a
+# no-op (already paused, already hands-off, nothing left to stop) is a 200
+# with `ids: []`, no row and no event.
+POST /api/dispatch/{id}/approve             approve a `pending-operator` act (any other state is a 409); appends one `approve` row, `state` is the act's new derived state. The ONLY writer of an approve row.
+POST /api/dispatch/{id}/deny                deny a `pending-operator` or `queued` act; appends one `deny` row (the act reads `refused:denied`).
+POST /api/dispatch/pause                    pause all dispatch (a `policy` row, reason `pause`); `state` is `paused`.
+POST /api/dispatch/resume                   lift the pause (reason `unpause`); `state` is `running`.
+POST /api/dispatch/hands-off                body `{session_id, on}` (`session_id` a plain token: letters, digits, `-` `_` `.`, at most 128; anything else is a 400): mark one session hands-off or lift it (a `policy` row, reason `hands-off`/`hands-on`, `to.session_id`).
+POST /api/dispatch/{root}/stop-chain        one `stop` row per undelivered (`pending-operator` or `queued`) act in the root's thread, deepest first, each firing its own event. A delivered act is NOT stopped and no live terminal is killed.
+GET  /api/dispatch/policy                   `{paused, hands_off:[session ids]}` folded from the policy rows with the delivery service's own reader; a plain read (not gated beyond `auth_bearer`), 404 when `[dispatch]` is off.
 
 # v0.2 — comments + graph
 GET  /api/kb/{kb}/review/{id}[?visibility=public|all]

@@ -114,7 +114,7 @@ fn not_found(detail: impl Into<String>) -> Response<Body> {
 /// (`None` as `null`, `blocked` as `bool`), never skipped.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TermItem {
-    id: String,
+    pub(crate) id: String,
     pane_pid: Option<i64>,
     #[serde(flatten)]
     pub(crate) extra: serde_json::Map<String, serde_json::Value>,
@@ -150,7 +150,7 @@ struct SessionHint {
 /// neither (malformed): the caller must not replace the directory nor
 /// enrich. A valid array — including an empty one — is `Some`; a record
 /// without an `id` is dropped but its siblings are kept.
-fn parse_term_items(data: &serde_json::Value) -> Option<Vec<TermItem>> {
+pub(crate) fn parse_term_items(data: &serde_json::Value) -> Option<Vec<TermItem>> {
     fn from_values(items: &[serde_json::Value]) -> Vec<TermItem> {
         items
             .iter()
@@ -584,7 +584,7 @@ async fn attach_session_hints(state: &KbHandles, items: &mut [TermItem], now_uni
 }
 
 /// A `resume_sid`/`cwd` value: non-empty, ≤ 512 bytes, no NUL/control.
-fn free_text(value: &str) -> bool {
+pub(crate) fn free_text(value: &str) -> bool {
     !value.is_empty() && value.len() <= 512 && !value.chars().any(|c| c.is_control() || c == '\0')
 }
 
