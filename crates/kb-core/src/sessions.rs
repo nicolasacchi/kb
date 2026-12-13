@@ -3462,18 +3462,101 @@ pub fn extract_touched_ids(
     transcript_text: &str,
     known: &[KnownDoc],
 ) -> (Vec<TouchedArtifact>, TouchesConfidence) {
+    use std::collections::{BTreeMap, HashMap};
     if known.is_empty() {
         return (Vec::new(), TouchesConfidence::Exact);
     }
-    let mut hits: std::collections::BTreeMap<String, TouchesConfidence> =
-        std::collections::BTreeMap::new();
+    let bytes = transcript_text.as_bytes();
+
+    // Pass 1 — literal ids. `str::contains(id)` is a byte-substring test, so
+    // an id may sit inside a longer hex run; every 12-byte window of an ASCII
+    // hex run is therefore a candidate. One walk over the text marks every
+    // known 12-hex id it contains. Ids of any other shape (never produced by
+    // `ArtifactId::from_path`) keep the per-candidate `contains`.
+    let mut literal: HashMap<&[u8], bool> = HashMap::new();
+    for doc in known {
+        if is_hex_id(&doc.id) {
+            literal.entry(doc.id.as_bytes()).or_insert(false);
+        }
+    }
+    if !literal.is_empty() {
+        let mut run_start: Option<usize> = None;
+        for i in 0..=bytes.len() {
+            let hex = bytes.get(i).is_some_and(u8::is_ascii_hexdigit);
+            match (hex, run_start) {
+                (true, None) => run_start = Some(i),
+                (false, Some(s)) => {
+                    run_start = None;
+                    if i - s >= TOUCH_ID_LEN {
+                        for w in bytes[s..i].windows(TOUCH_ID_LEN) {
+                            if let Some(found) = literal.get_mut(w) {
+                                *found = true;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Pass 2 — path needles. Needles of 4+ bytes are located in ONE walk with
+    // a first-two-bytes filter and a 4-byte-prefix bucket; shorter needles
+    // keep `contains`. Duplicated paths (same file in two kbs) share a slot.
+    let mut slot_of: HashMap<&str, usize> = HashMap::new();
+    let mut needles: Vec<&str> = Vec::new();
+    let mut matched: Vec<bool> = Vec::new();
+    for doc in known {
+        let p = doc.source_relative.as_str();
+        if !p.is_empty() && !slot_of.contains_key(p) {
+            slot_of.insert(p, needles.len());
+            needles.push(p);
+            matched.push(false);
+        }
+    }
+    let mut buckets: HashMap<[u8; 4], Vec<usize>> = HashMap::new();
+    let mut first_two = vec![false; 1 << 16];
+    for (i, n) in needles.iter().enumerate() {
+        let nb = n.as_bytes();
+        if nb.len() < 4 {
+            matched[i] = transcript_text.contains(n);
+        } else {
+            buckets
+                .entry([nb[0], nb[1], nb[2], nb[3]])
+                .or_default()
+                .push(i);
+            first_two[(usize::from(nb[0]) << 8) | usize::from(nb[1])] = true;
+        }
+    }
+    if !buckets.is_empty() && bytes.len() >= 4 {
+        for i in 0..=bytes.len() - 4 {
+            if !first_two[(usize::from(bytes[i]) << 8) | usize::from(bytes[i + 1])] {
+                continue;
+            }
+            let key = [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]];
+            if let Some(idxs) = buckets.get(&key) {
+                for &n in idxs {
+                    if !matched[n] && bytes[i..].starts_with(needles[n].as_bytes()) {
+                        matched[n] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut hits: BTreeMap<String, TouchesConfidence> = BTreeMap::new();
     let mut fuzzy = false;
     for doc in known {
-        if !doc.id.is_empty() && transcript_text.contains(&doc.id) {
+        let literal_hit = if is_hex_id(&doc.id) {
+            literal.get(doc.id.as_bytes()).copied().unwrap_or(false)
+        } else {
+            !doc.id.is_empty() && transcript_text.contains(&doc.id)
+        };
+        if literal_hit {
             hits.insert(doc.id.clone(), TouchesConfidence::Exact);
             continue;
         }
-        if !doc.source_relative.is_empty() && transcript_text.contains(&doc.source_relative) {
+        if !doc.source_relative.is_empty() && matched[slot_of[doc.source_relative.as_str()]] {
             // Exact wins if some other `known` entry already matched this
             // same id by literal hit; never downgrade a row already proven.
             hits.entry(doc.id.clone())
@@ -3491,6 +3574,15 @@ pub fn extract_touched_ids(
         .map(|(id, confidence)| TouchedArtifact { id, confidence })
         .collect();
     (artifacts, confidence)
+}
+
+/// Length of an `ArtifactId::from_path` stem.
+const TOUCH_ID_LEN: usize = 12;
+
+/// True for exactly 12 ASCII hex digits (the shape the one-pass window walk
+/// in [`extract_touched_ids`] can answer).
+fn is_hex_id(id: &str) -> bool {
+    id.len() == TOUCH_ID_LEN && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -4723,6 +4815,162 @@ mod tests {
             .find(|a| a.id == "000000000000")
             .expect("fuzzy-hit row present");
         assert_eq!(fuzzy_row.confidence, TouchesConfidence::Fuzzy);
+    }
+
+    /// The pre-TOUCHFIX algorithm, kept verbatim as the differential oracle.
+    fn reference_extract(
+        transcript_text: &str,
+        known: &[KnownDoc],
+    ) -> (Vec<TouchedArtifact>, TouchesConfidence) {
+        if known.is_empty() {
+            return (Vec::new(), TouchesConfidence::Exact);
+        }
+        let mut hits: std::collections::BTreeMap<String, TouchesConfidence> =
+            std::collections::BTreeMap::new();
+        let mut fuzzy = false;
+        for doc in known {
+            if !doc.id.is_empty() && transcript_text.contains(&doc.id) {
+                hits.insert(doc.id.clone(), TouchesConfidence::Exact);
+                continue;
+            }
+            if !doc.source_relative.is_empty() && transcript_text.contains(&doc.source_relative) {
+                hits.entry(doc.id.clone())
+                    .or_insert(TouchesConfidence::Fuzzy);
+                fuzzy = true;
+            }
+        }
+        let confidence = if fuzzy {
+            TouchesConfidence::Fuzzy
+        } else {
+            TouchesConfidence::Exact
+        };
+        (
+            hits.into_iter()
+                .map(|(id, confidence)| TouchedArtifact { id, confidence })
+                .collect(),
+            confidence,
+        )
+    }
+
+    fn same_result(
+        a: &(Vec<TouchedArtifact>, TouchesConfidence),
+        b: &(Vec<TouchedArtifact>, TouchesConfidence),
+    ) -> bool {
+        a.1 == b.1
+            && a.0.len() == b.0.len()
+            && a.0
+                .iter()
+                .zip(&b.0)
+                .all(|(x, y)| x.id == y.id && x.confidence == y.confidence)
+    }
+
+    #[test]
+    fn touches_one_pass_scan_equals_the_per_candidate_reference_on_a_large_fixture() {
+        // Deterministic synthetic transcript (~4 MiB) and 2k known docs.
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let hex = |v: u64| format!("{:012x}", v & 0xFFFF_FFFF_FFFF);
+        let mut known: Vec<KnownDoc> = Vec::new();
+        for i in 0..2000u64 {
+            known.push(KnownDoc {
+                id: hex(next()),
+                source_relative: match i % 5 {
+                    0 => format!("dir{}/file-{i}.html", i % 7),
+                    1 => format!("n{i}.md"),
+                    2 => String::new(),
+                    3 => format!("a/{i}"),
+                    _ => format!("dir{}/file-{}.html", i % 7, i - 1),
+                },
+            });
+        }
+        // Duplicate id across two "kbs", one of them path-only.
+        known.push(KnownDoc {
+            id: known[10].id.clone(),
+            source_relative: "dup/path-only.html".into(),
+        });
+        known.push(KnownDoc {
+            id: "not-a-hex-id".into(),
+            source_relative: "odd.html".into(),
+        });
+        let mut text = String::with_capacity(5 << 20);
+        let filler = "lorem ipsum dolor sit amet, consectetur adipiscing elit ";
+        while text.len() < (4 << 20) {
+            let r = next();
+            match r % 40 {
+                // exact id, alone
+                0 => text.push_str(&format!(" /a/{} ", known[(r >> 8) as usize % 2000].id)),
+                // id glued inside longer hex runs (window boundaries)
+                1 => text.push_str(&format!("dead{}beef", known[(r >> 8) as usize % 2000].id)),
+                // id overlapping a neighbouring hex run on both sides
+                2 => {
+                    let id = &known[(r >> 8) as usize % 2000].id;
+                    text.push_str(&format!("{}{}", &id[6..], &id[..6]));
+                }
+                // path hit
+                3 => text.push_str(&format!(
+                    " see dir{}/file-{}.html ",
+                    (r >> 8) % 7,
+                    (r >> 16) % 2000
+                )),
+                4 => text.push_str(&format!(" n{}.md ", (r >> 8) % 2000)),
+                5 => text.push_str(" dup/path-only.html "),
+                6 => text.push_str(" odd.html not-a-hex-id "),
+                // a partial id (11 of 12) must NOT match
+                7 => text.push_str(&known[(r >> 8) as usize % 2000].id[..11]),
+                _ => text.push_str(filler),
+            }
+        }
+        let new = extract_touched_ids(&text, &known);
+        let old = reference_extract(&text, &known);
+        assert!(!old.0.is_empty(), "fixture must produce hits");
+        assert!(
+            old.0
+                .iter()
+                .any(|a| a.confidence == TouchesConfidence::Exact)
+                && old
+                    .0
+                    .iter()
+                    .any(|a| a.confidence == TouchesConfidence::Fuzzy),
+            "fixture must exercise both tiers"
+        );
+        assert!(
+            same_result(&new, &old),
+            "one-pass scan diverged from reference"
+        );
+    }
+
+    #[test]
+    fn touches_one_pass_scan_matches_reference_on_edge_shapes() {
+        let known = vec![
+            doc("abc123def456", "ab"),
+            doc("ABC123DEF456", "multi\nline.html"),
+            doc("abc123def456", "ünï/cødé.html"),
+            doc("000000000000", "x.html"),
+        ];
+        for text in [
+            "",
+            "abc",
+            "abc123def456",
+            "ABC123DEF456",
+            "xabc123def456y",
+            "abc123def45",
+            "0000000000000000000000000",
+            "ab ünï/cødé.html multi\nline.html x.html",
+            "aabc123def456",
+        ] {
+            assert!(
+                same_result(
+                    &extract_touched_ids(text, &known),
+                    &reference_extract(text, &known)
+                ),
+                "diverged on {text:?}"
+            );
+        }
     }
 
     // --- parse_session_activity (S1) ----------------------------------------

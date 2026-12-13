@@ -21,6 +21,7 @@ pub mod slate_registry;
 pub mod state;
 pub mod terminal;
 pub mod touches_cache;
+pub mod touches_scan;
 
 use anyhow::{Context, Result};
 use kb_core::{
