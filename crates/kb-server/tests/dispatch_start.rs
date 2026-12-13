@@ -405,7 +405,9 @@ async fn bad_inputs_are_400_and_never_reach_the_ledger_or_the_runner() {
     }
     cases.push(start_body(""));
     cases.push(start_body("   "));
-    cases.push(start_body("/clear"));
+    // A slash command is one line: a multi-line text starting with `/` is
+    // ambiguous (operator ruling 2026-12-13).
+    cases.push(start_body("/clear\nand more"));
     cases.push(start_body("  @file"));
     // Control bytes the runner would refuse after the terminal was launched.
     cases.push(start_body("line one\r\nline two"));
@@ -956,4 +958,976 @@ async fn a_pending_start_audit_line_names_the_act_and_never_the_prompt() {
     let mut hits = Vec::new();
     walk(s._tmp.path(), sentinel.as_bytes(), &mut hits);
     assert!(hits.is_empty(), "sentinel on disk: {hits:?}");
+}
+
+// ------------------------------------------------------------ DISP23: send / stop / reply
+
+fn send_body(to: &str, text: &str, sid: Option<&str>) -> Value {
+    let mut b = json!({"kind": "send", "to": to, "text": text});
+    if let Some(s) = sid {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
+fn stop_body(of: &str, sid: Option<&str>) -> Value {
+    let mut b = json!({"kind": "stop", "of": of});
+    if let Some(s) = sid {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
+fn reply_body(of: &str, text: &str, sid: Option<&str>) -> Value {
+    let mut b = json!({"kind": "reply", "of": of, "text": text});
+    if let Some(s) = sid {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
+/// parent-1 -> child-1 (d-1, terminal tchild) -> gc-1 (d-3, terminal tgc).
+fn seed_chain(paths: &KbPaths) {
+    let l = DispatchLedger::open(paths).unwrap();
+    let d1 = seed_delivered(&l, agent("parent-1"), (None, 1, None), "tchild", "child-1");
+    seed_delivered(
+        &l,
+        agent("child-1"),
+        (Some(d1.id.as_str()), 2, Some(d1.id.as_str())),
+        "tgc",
+        "gc-1",
+    );
+}
+
+/// A live session bound to terminal `term`; `idle` adds a `turn_end` beat
+/// (a fresh `start` holds the session `working`).
+async fn up(s: &Stack, sid: &str, term: &str, idle: bool) {
+    s.fake.rows.lock().unwrap().push(row(term));
+    // The binding is verified against the daemon's terminal directory; wait
+    // until the listing shows the session bound, re-claiming with a fresh
+    // directory and a `start` beat while it does not (never a fixed sleep).
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        prime_directory(s.addr).await;
+        beat(s.addr, sid, "start", Some(term)).await;
+        let listing: Value = reqwest::Client::new()
+            .get(format!("http://{}/api/terms", s.addr))
+            .header("Origin", format!("http://{}", s.addr))
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let bound = listing["terms"]
+            .as_array()
+            .is_some_and(|ts| ts.iter().any(|t| t["id"] == term && t["session_id"] == sid));
+        if bound {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{sid} never bound to {term}: {listing}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    if idle {
+        beat(s.addr, sid, "turn_end", Some(term)).await;
+    }
+}
+
+/// The chain, the parent and a stranger, all idle and in kb-term.
+async fn chain_up(s: &Stack) {
+    up(s, "parent-1", "tparent", true).await;
+    up(s, "child-1", "tchild", true).await;
+    up(s, "gc-1", "tgc", true).await;
+    up(s, "stranger-1", "tstr", true).await;
+}
+
+async fn show(addr: std::net::SocketAddr, id: &str) -> Value {
+    let resp = reqwest::Client::new()
+        .get(format!("http://{addr}/api/dispatch/{id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200, "{id}");
+    resp.json().await.unwrap()
+}
+
+async fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !f() {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn rows_of(paths: &KbPaths, kind: Kind) -> Vec<Row> {
+    ledger_rows(paths)
+        .into_iter()
+        .filter(|r| r.kind == kind)
+        .collect()
+}
+
+fn refusal_of(paths: &KbPaths, act_id: &str) -> Option<String> {
+    ledger_rows(paths)
+        .iter()
+        .find(|r| {
+            r.kind == Kind::Outcome
+                && r.of.as_deref() == Some(act_id)
+                && r.state == Some(OutcomeState::Refused)
+        })
+        .and_then(|r| r.reason.clone())
+}
+
+#[tokio::test]
+async fn off_is_a_bodiless_404_for_send_stop_and_reply_too() {
+    let s = boot(
+        Opts {
+            dispatch: false,
+            ..Opts::on()
+        },
+        |_| {},
+    )
+    .await;
+    for body in [
+        send_body("d-1", "hi", None),
+        stop_body("d-1", None),
+        reply_body("d-1", "hi", None),
+    ] {
+        let resp = reqwest::Client::new()
+            .post(format!("http://{}/api/dispatch", s.addr))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 404);
+        assert!(resp.text().await.unwrap().is_empty(), "bodiless");
+    }
+    assert!(!s.paths.dispatch_dir().exists());
+}
+
+#[tokio::test]
+async fn bad_send_stop_and_reply_inputs_are_400_and_write_nothing() {
+    let s = boot(Opts::on(), seed_chain).await;
+    let before = ledger_rows(&s.paths).len();
+    let mut cases = vec![
+        send_body("child-1", "/clear\nand more", Some("parent-1")),
+        send_body("child-1", "@file", Some("parent-1")),
+        send_body("child-1", "  @file", Some("parent-1")),
+        send_body("child-1", "", Some("parent-1")),
+        send_body("child-1", "red \u{1b}[31m", Some("parent-1")),
+        send_body("child-1", "a\r\nb", Some("parent-1")),
+        send_body("child-1", &"x".repeat(32 * 1024), Some("parent-1")),
+        send_body("a b", "hi", Some("parent-1")),
+        send_body("child-1", "hi", Some("a;b")),
+        stop_body("child-1", Some("parent-1")),
+        stop_body("d-x", Some("parent-1")),
+        reply_body("d-1", "/x\nmore", Some("child-1")),
+        reply_body("d-1", "@x", Some("child-1")),
+        reply_body("1", "hi", Some("child-1")),
+    ];
+    let mut extra = send_body("child-1", "hi", Some("parent-1"));
+    extra["surprise"] = json!(1);
+    cases.push(extra);
+    // A start-shaped body that names kind=send is not a send.
+    let mut shaped = start_body("hi");
+    shaped["kind"] = json!("send");
+    cases.push(shaped);
+    for body in &cases {
+        for operator in [true, false] {
+            let (status, v) = post_start(s.addr, body, operator).await;
+            assert_eq!(status, 400, "{body} -> {v}");
+            assert_eq!(problem_type(&v), "urn:kb:errors:bad-request", "{v}");
+        }
+    }
+    assert_eq!(ledger_rows(&s.paths).len(), before, "no row for a 400");
+    assert!(s.fake.ops().is_empty());
+}
+
+#[tokio::test]
+async fn the_consent_matrix_frees_only_the_own_chain() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+
+    // Not the sender's own chain: recorded pending-operator, nothing typed.
+    for (from, to) in [
+        ("stranger-1", "child-1"),
+        ("child-1", "parent-1"),
+        ("gc-1", "child-1"),
+        ("parent-1", "stranger-1"),
+    ] {
+        let (st, v) = post_start(s.addr, &send_body(to, "not yours", Some(from)), false).await;
+        assert_eq!(st, 202, "{from} -> {to}: {v}");
+        assert_eq!(v["state"], "pending-operator", "{from} -> {to}: {v}");
+    }
+    assert!(
+        s.fake.pastes().is_empty(),
+        "nothing delivered: {:?}",
+        s.fake.ops()
+    );
+
+    // Child, the same child by act id, and grandchild: free and delivered.
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "hello child", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["state"], "delivered", "{v}");
+    let first = v["id"].as_str().unwrap().to_string();
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("d-1", "via the act id", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("gc-1", "hello grandchild", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    let pastes = s.fake.pastes();
+    assert_eq!(pastes.len(), 3, "{pastes:?}");
+    assert_eq!(
+        pastes[0],
+        format!("[kb-dispatch {first} from claude session parent-1 (claimed)]\nhello child")
+    );
+    assert!(pastes[1].ends_with("\nvia the act id"));
+    assert!(pastes[2].ends_with("\nhello grandchild"));
+
+    // The operator may send to any session.
+    let (st, v) = post_start(s.addr, &send_body("stranger-1", "from the spa", None), true).await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    assert!(s
+        .fake
+        .pastes()
+        .last()
+        .unwrap()
+        .starts_with("[kb-dispatch d-"));
+    assert!(s
+        .fake
+        .pastes()
+        .last()
+        .unwrap()
+        .contains(" from operator]\nfrom the spa"));
+
+    let sends = rows_of(&s.paths, Kind::Send);
+    let consents: Vec<Consent> = sends.iter().map(|r| r.consent).collect();
+    assert_eq!(
+        consents,
+        vec![
+            Consent::Operator,
+            Consent::Operator,
+            Consent::Operator,
+            Consent::Operator,
+            Consent::Free,
+            Consent::Free,
+            Consent::Free,
+            Consent::Free,
+        ]
+    );
+    for r in sends.iter().take(7) {
+        assert_eq!(r.from.strength, Strength::Claimed, "never operator");
+    }
+    assert_eq!(sends[7].from.strength, Strength::Operator);
+}
+
+#[tokio::test]
+async fn a_to_b_to_a_and_a_to_b_to_c_to_a_are_cycles() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "a to b", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    // B -> A: A already reaches B.
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("parent-1", "b to a", Some("child-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:cycle");
+    let id = v["detail"]
+        .as_str()
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_string();
+    assert_eq!(refusal_of(&s.paths, &id).as_deref(), Some("cycle"));
+    // B -> C is free; C -> A closes A -> B -> C -> A.
+    let (st, v) = post_start(s.addr, &send_body("gc-1", "b to c", Some("child-1")), false).await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("parent-1", "c to a", Some("gc-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:cycle");
+    assert_eq!(s.fake.pastes().len(), 2, "only the two open edges typed");
+}
+
+#[tokio::test]
+async fn an_identical_send_within_the_window_is_a_duplicate() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let body = send_body("child-1", "same words", Some("parent-1"));
+    let (st, v) = post_start(s.addr, &body, false).await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    let (st, v) = post_start(s.addr, &body, false).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:duplicate");
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "other words", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    // Another sender with the same words is not a duplicate.
+    let (st, _) = post_start(
+        s.addr,
+        &send_body("child-1", "same words", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202);
+    assert_eq!(s.fake.pastes().len(), 2);
+    assert_eq!(
+        rows_of(&s.paths, Kind::Send)
+            .iter()
+            .filter_map(|r| refusal_of(&s.paths, &r.id))
+            .collect::<Vec<_>>(),
+        vec!["duplicate".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn a_blocked_target_is_409_with_nothing_typed() {
+    let s = boot(Opts::on(), seed_chain).await;
+    up(&s, "parent-1", "tparent", true).await;
+    up(&s, "child-1", "tchild", true).await;
+    beat(s.addr, "child-1", "blocked", Some("tchild")).await;
+    let (st, v) = post_start(s.addr, &send_body("child-1", "hi", Some("parent-1")), false).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-blocked");
+    assert_eq!(s.fake.count("paste"), 0);
+    assert_eq!(s.fake.count("enter"), 0);
+    let id = rows_of(&s.paths, Kind::Send)[0].id.clone();
+    assert_eq!(refusal_of(&s.paths, &id).as_deref(), Some("target-blocked"));
+}
+
+fn policy_row(l: &DispatchLedger, reason: &str, sid: Option<&str>) {
+    let mut n = NewRow::new(
+        chrono::Utc::now().timestamp() - 500,
+        Kind::Policy,
+        Actor {
+            kind: FromKind::Operator,
+            id: "op".into(),
+            harness: String::new(),
+            strength: Strength::Operator,
+        },
+    );
+    n.reason = Some(reason.into());
+    n.consent = Consent::Free;
+    n.to = sid.map(|s| kb_core::dispatch::Target {
+        session_id: Some(s.into()),
+        ..Default::default()
+    });
+    l.append(n).unwrap();
+}
+
+#[tokio::test]
+async fn a_hands_off_target_is_409_and_a_global_pause_is_503() {
+    let s = boot(Opts::on(), |paths| {
+        seed_chain(paths);
+        policy_row(
+            &DispatchLedger::open(paths).unwrap(),
+            "hands-off",
+            Some("child-1"),
+        );
+    })
+    .await;
+    up(&s, "parent-1", "tparent", true).await;
+    up(&s, "child-1", "tchild", true).await;
+    up(&s, "gc-1", "tgc", true).await;
+    let (st, v) = post_start(s.addr, &send_body("child-1", "hi", Some("parent-1")), false).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:hands-off");
+    assert_eq!(s.fake.count("paste"), 0);
+    let id = rows_of(&s.paths, Kind::Send)[0].id.clone();
+    assert_eq!(refusal_of(&s.paths, &id).as_deref(), Some("hands-off"));
+    // The hands-off is per session: the grandchild is reachable.
+    let (st, v) = post_start(s.addr, &send_body("gc-1", "hi", Some("parent-1")), false).await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+
+    let p = boot(Opts::on(), |paths| {
+        seed_chain(paths);
+        policy_row(&DispatchLedger::open(paths).unwrap(), "pause", None);
+    })
+    .await;
+    up(&p, "parent-1", "tparent", true).await;
+    up(&p, "child-1", "tchild", true).await;
+    let (st, v) = post_start(p.addr, &send_body("child-1", "hi", Some("parent-1")), false).await;
+    assert_eq!(st, 503, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:dispatch-paused");
+    assert_eq!(p.fake.count("paste"), 0);
+}
+
+#[tokio::test]
+async fn unknown_unbound_and_outside_kb_term_targets_are_refused_by_name() {
+    let s = boot(Opts::on(), |paths| {
+        seed_chain(paths);
+        // d-5: a start that never bound a child.
+        let l = DispatchLedger::open(paths).unwrap();
+        let mut n = NewRow::new(
+            chrono::Utc::now().timestamp() - 500,
+            Kind::Start,
+            agent("parent-1"),
+        );
+        n.consent = Consent::Free;
+        n.body_raw = Some("unbound");
+        l.append(n).unwrap();
+    })
+    .await;
+    up(&s, "parent-1", "tparent", true).await;
+    // Known to the registry, but not running in kb-term.
+    beat(s.addr, "plain-1", "start", None).await;
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("nobody-1", "hi", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 404, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:unknown-target");
+    let (st, v) = post_start(s.addr, &send_body("d-99", "hi", Some("parent-1")), false).await;
+    assert_eq!(st, 404, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:unknown-target");
+    let (st, v) = post_start(s.addr, &send_body("d-5", "hi", Some("parent-1")), false).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:unknown-target");
+    let (st, v) = post_start(s.addr, &send_body("plain-1", "hi", Some("parent-1")), false).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:not-in-kb-term");
+    assert_eq!(s.fake.count("paste"), 0);
+    let reasons: Vec<Option<String>> = rows_of(&s.paths, Kind::Send)
+        .iter()
+        .map(|r| refusal_of(&s.paths, &r.id))
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![
+            Some("unknown-target".to_string()),
+            Some("unknown-target".to_string()),
+            Some("unknown-target".to_string()),
+            Some("not-in-kb-term".to_string()),
+        ]
+    );
+    // A send to yourself is refused by name too.
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("parent-1", "hi", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:self-direction");
+}
+
+#[tokio::test]
+async fn a_busy_target_holds_the_act_and_its_turn_end_beat_delivers_then_marks_it_seen_once() {
+    let s = boot(Opts::on(), seed_chain).await;
+    up(&s, "parent-1", "tparent", true).await;
+    // Working: a fresh start beat, no turn_end yet.
+    up(&s, "child-1", "tchild", false).await;
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "when you are free", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["state"], "queued", "held, not delivered: {v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(s.fake.count("paste"), 0, "nothing typed while it works");
+
+    beat(s.addr, "child-1", "turn_end", Some("tchild")).await;
+    until("the held message is typed at turn_end", || {
+        s.fake.count("enter") == 1
+    })
+    .await;
+    assert_eq!(s.fake.pastes().len(), 1);
+    assert!(s.fake.pastes()[0].ends_with("\nwhen you are free"));
+    until("the act is delivered", || {
+        ledger_rows(&s.paths).iter().any(|r| {
+            r.of.as_deref() == Some(id.as_str()) && r.state == Some(OutcomeState::Delivered)
+        })
+    })
+    .await;
+    assert_eq!(show(s.addr, &id).await["state"], "delivered");
+
+    // The beat that delivered it did not mark it seen; the next one does,
+    // once, and says so.
+    beat(s.addr, "child-1", "prompt", Some("tchild")).await;
+    until("seen is recorded", || {
+        ledger_rows(&s.paths)
+            .iter()
+            .any(|r| r.of.as_deref() == Some(id.as_str()) && r.state == Some(OutcomeState::Seen))
+    })
+    .await;
+    beat(s.addr, "child-1", "turn_end", Some("tchild")).await;
+    beat(s.addr, "child-1", "prompt", Some("tchild")).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let seen: Vec<Row> = ledger_rows(&s.paths)
+        .into_iter()
+        .filter(|r| r.of.as_deref() == Some(id.as_str()) && r.state == Some(OutcomeState::Seen))
+        .collect();
+    assert_eq!(seen.len(), 1, "one seen row per delivered act");
+    assert_eq!(seen[0].reason.as_deref(), Some("unconfirmed"));
+    let v = show(s.addr, &id).await;
+    assert_eq!(v["state"], "seen");
+    assert!(v["text"].as_str().unwrap().contains("(unconfirmed)"), "{v}");
+}
+
+#[tokio::test]
+async fn stopping_a_queued_act_cancels_it_and_a_strangers_stop_changes_nothing() {
+    let s = boot(Opts::on(), seed_chain).await;
+    up(&s, "parent-1", "tparent", true).await;
+    up(&s, "child-1", "tchild", false).await;
+    up(&s, "stranger-1", "tstr", true).await;
+    let (_, v) = post_start(
+        s.addr,
+        &send_body("child-1", "never mind this", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(v["state"], "queued", "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+
+    // A stranger's stop is recorded, waits for the operator and cancels nothing.
+    let (st, v) = post_start(s.addr, &stop_body(&id, Some("stranger-1")), false).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["state"], "pending-operator", "{v}");
+    assert_eq!(show(s.addr, &id).await["state"], "queued");
+    let stops = rows_of(&s.paths, Kind::Stop);
+    assert_eq!(stops.len(), 1);
+    assert_eq!(stops[0].of, None, "no `of`: derivation cannot cancel on it");
+    assert_eq!(stops[0].parent.as_deref(), Some(id.as_str()));
+    assert_eq!(stops[0].consent, Consent::Operator);
+
+    // The sender's own stop of its queued act cancels it.
+    let (st, v) = post_start(s.addr, &stop_body(&id, Some("parent-1")), false).await;
+    assert_eq!(st, 202, "{v}");
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{id} is now cancelled")),
+        "{v}"
+    );
+    assert_eq!(show(s.addr, &id).await["state"], "cancelled");
+    beat(s.addr, "child-1", "turn_end", Some("tchild")).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(s.fake.count("paste"), 0, "a stopped act is never typed");
+    assert_eq!(show(s.addr, &id).await["state"], "cancelled");
+    // A second stop of a final act is refused by name.
+    let (st, v) = post_start(s.addr, &stop_body(&id, Some("parent-1")), false).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:not-stoppable");
+}
+
+/// An operator route (`pause`, `deny`, `stop-chain`) with the SPA headers.
+async fn operator_post(addr: std::net::SocketAddr, path: &str) -> u16 {
+    reqwest::Client::new()
+        .post(format!("http://{addr}/api/dispatch/{path}"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// Operator ruling 2026-12-13: a global pause refuses every agent write
+/// except `stop`, and the operator's own Deny and Stop chain keep working.
+#[tokio::test]
+async fn a_stop_is_admitted_during_a_global_pause_and_every_other_verb_is_refused() {
+    let s = boot(Opts::on(), seed_chain).await;
+    up(&s, "parent-1", "tparent", true).await;
+    up(&s, "child-1", "tchild", false).await;
+    up(&s, "stranger-1", "tstr", true).await;
+    let (_, v) = post_start(
+        s.addr,
+        &send_body("child-1", "held while busy", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(v["state"], "queued", "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+
+    assert_eq!(operator_post(s.addr, "pause").await, 200);
+
+    // Text acts stay refused under the pause.
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "more", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 503, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:dispatch-paused");
+
+    // A stranger's stop is still only recorded, and the operator can deny it.
+    let (st, v) = post_start(s.addr, &stop_body(&id, Some("stranger-1")), false).await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let pending = v["id"].as_str().unwrap().to_string();
+    assert_eq!(show(s.addr, &id).await["state"], "queued");
+    assert_eq!(
+        operator_post(s.addr, &format!("{pending}/deny")).await,
+        200,
+        "the operator's Deny works while paused"
+    );
+
+    // The sender's own stop of its queued act is admitted and cancels it.
+    let (st, v) = post_start(s.addr, &stop_body(&id, Some("parent-1")), false).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(show(s.addr, &id).await["state"], "cancelled");
+
+    // So is the stop of a running own child: no key, no kill.
+    let (st, v) = post_start(s.addr, &stop_body("d-1", Some("parent-1")), false).await;
+    assert_eq!(st, 202, "{v}");
+    assert!(
+        v["text"].as_str().unwrap().contains("no key was sent"),
+        "{v}"
+    );
+    assert_eq!(s.fake.count("kill"), 0);
+    assert_eq!(
+        s.fake.count("paste"),
+        0,
+        "nothing was typed under the pause"
+    );
+
+    // The operator's Stop chain works while paused too.
+    assert_eq!(operator_post(s.addr, "d-1/stop-chain").await, 200);
+}
+
+#[tokio::test]
+async fn stopping_a_running_child_sends_no_key_and_closes_its_chain() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    // A stranger cannot close the chain.
+    let (st, v) = post_start(s.addr, &stop_body("d-1", Some("stranger-1")), false).await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "still open", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    let typed = s.fake.pastes().len();
+
+    let (st, v) = post_start(s.addr, &stop_body("d-1", Some("parent-1")), false).await;
+    assert_eq!(st, 202, "{v}");
+    let text = v["text"].as_str().unwrap();
+    assert!(text.contains("no key was sent"), "{text}");
+    assert_eq!(
+        show(s.addr, "d-1").await["state"],
+        "delivered",
+        "still running"
+    );
+    assert_eq!(s.fake.count("kill"), 0, "no terminal was killed");
+    assert_eq!(s.fake.pastes().len(), typed, "no key, no text");
+    assert_eq!(s.fake.count("enter"), typed, "one Enter per delivered send");
+    // No further act reaches the child or its descendants.
+    for to in ["child-1", "gc-1"] {
+        let (st, v) = post_start(s.addr, &send_body(to, "too late", Some("parent-1")), false).await;
+        assert_eq!(st, 409, "{to}: {v}");
+        assert_eq!(problem_type(&v), "urn:kb:errors:target-stopped");
+    }
+    assert_eq!(s.fake.pastes().len(), typed, "nothing typed after the stop");
+}
+
+#[tokio::test]
+async fn a_child_replies_to_its_parent_and_a_stranger_cannot() {
+    let s = boot(Opts::on(), |paths| {
+        seed_chain(paths);
+        // d-5: an operator-sent act with no session to reply to.
+        let l = DispatchLedger::open(paths).unwrap();
+        let mut n = NewRow::new(
+            chrono::Utc::now().timestamp() - 500,
+            Kind::Send,
+            Actor {
+                kind: FromKind::Operator,
+                id: "op".into(),
+                harness: String::new(),
+                strength: Strength::Operator,
+            },
+        );
+        n.consent = Consent::Free;
+        n.to = Some(kb_core::dispatch::Target {
+            session_id: Some("child-1".into()),
+            ..Default::default()
+        });
+        n.body_raw = Some("from the operator");
+        let act = l.append(n).unwrap();
+        let mut o = NewRow::new(act.at + 1, Kind::Outcome, daemon());
+        o.of = Some(act.id.clone());
+        o.state = Some(OutcomeState::Delivered);
+        l.append(o).unwrap();
+    })
+    .await;
+    chain_up(&s).await;
+
+    let (st, v) = post_start(
+        s.addr,
+        &reply_body("d-1", "I am nobody", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    assert_eq!(s.fake.count("paste"), 0);
+    assert_eq!(
+        show(s.addr, "d-1").await["state"],
+        "delivered",
+        "a stranger's reply flips nothing"
+    );
+
+    let (st, v) = post_start(
+        s.addr,
+        &reply_body("d-1", "all done", Some("child-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    let pastes = s.fake.pastes();
+    assert_eq!(pastes.len(), 1, "{pastes:?}");
+    assert!(
+        pastes[0].starts_with("[kb-dispatch d-")
+            && pastes[0].contains(" from claude session child-1 (claimed)]\nall done"),
+        "{:?}",
+        pastes[0]
+    );
+    assert_eq!(show(s.addr, "d-1").await["state"], "replied");
+
+    // An act the operator sent has no session to answer.
+    let (st, v) = post_start(s.addr, &reply_body("d-5", "hello?", Some("child-1")), false).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:no-reply-target");
+    // An unknown act is a 404 with no row.
+    let before = ledger_rows(&s.paths).len();
+    let (st, v) = post_start(s.addr, &reply_body("d-99", "?", Some("child-1")), false).await;
+    assert_eq!(st, 404, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:dispatch-unknown");
+    let (st, _) = post_start(s.addr, &stop_body("d-99", Some("child-1")), false).await;
+    assert_eq!(st, 404);
+    assert_eq!(ledger_rows(&s.paths).len(), before);
+}
+
+#[tokio::test]
+async fn a_slash_command_is_delegable_and_pasted_alone_without_the_marker() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+
+    // send to an own child: the paste is the command alone.
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "/compact keep the plan", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    // reply to the act that reached it: also alone.
+    let (st, v) = post_start(s.addr, &reply_body("d-1", "/clear", Some("child-1")), false).await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    assert_eq!(
+        s.fake.pastes(),
+        vec!["/compact keep the plan".to_string(), "/clear".to_string()]
+    );
+    // A text that merely contains `/` later, or starts with a space, keeps
+    // the marker line.
+    for text in ["see /clear", " /clear"] {
+        let (st, _) =
+            post_start(s.addr, &send_body("child-1", text, Some("parent-1")), false).await;
+        assert_eq!(st, 202);
+        let last = s.fake.pastes().pop().unwrap();
+        assert!(
+            last.starts_with("[kb-dispatch d-") && last.ends_with(&format!("\n{text}")),
+            "{last:?}"
+        );
+    }
+
+    // Not the sender's chain: the same consent as any text. Pending, typed
+    // nowhere, and the full scrubbed text is in the row for the board.
+    let before = s.fake.pastes().len();
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "/exit", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    assert_eq!(s.fake.pastes().len(), before, "nothing typed");
+    let row = rows_of(&s.paths, Kind::Send)
+        .into_iter()
+        .rev()
+        .find(|r| r.from.id == "stranger-1")
+        .unwrap();
+    assert_eq!(row.from.id, "stranger-1");
+    assert_eq!(
+        row.to.as_ref().and_then(|t| t.session_id.as_deref()),
+        Some("child-1")
+    );
+    assert_eq!(row.body.as_ref().unwrap().scrubbed, "/exit");
+    assert_eq!(row.consent, Consent::Operator);
+}
+
+#[tokio::test]
+async fn a_slash_start_is_pasted_alone_after_the_start_beat() {
+    let s = boot(Opts::on(), |_| {}).await;
+    let (st, v) = post_start(s.addr, &start_body("/init"), true).await;
+    assert_eq!(st, 202, "{v}");
+    let term = s.fake.last_term();
+    prime_directory(s.addr).await;
+    beat(s.addr, "child-1", "start", Some(&term)).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    while s.fake.pastes().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "no paste");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(s.fake.pastes(), vec!["/init".to_string()]);
+    let act = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.kind == Kind::Start)
+        .unwrap();
+    assert_eq!(act.body.as_ref().unwrap().scrubbed, "/init");
+}
+
+#[tokio::test]
+async fn sent_text_reaches_the_runner_only_never_disk_or_a_log() {
+    let _ = capture();
+    let s = boot(Opts::on(), |paths| {
+        let l = DispatchLedger::open(paths).unwrap();
+        seed_delivered(
+            &l,
+            agent("aud-parent"),
+            (None, 1, None),
+            "taud",
+            "aud-child",
+        );
+    })
+    .await;
+    up(&s, "aud-parent", "taudparent", true).await;
+    up(&s, "aud-child", "taud", true).await;
+    let sentinel = format!("ghp_{}", "q7W8e9R0t1".repeat(4).get(..36).unwrap());
+    let (st, v) = post_start(
+        s.addr,
+        &send_body(
+            "aud-child",
+            &format!("use {sentinel} please"),
+            Some("aud-parent"),
+        ),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    assert!(
+        s.fake.pastes()[0].contains(&sentinel),
+        "the runner gets the raw text"
+    );
+    let mut hits = Vec::new();
+    walk(s._tmp.path(), sentinel.as_bytes(), &mut hits);
+    assert!(hits.is_empty(), "sentinel on disk: {hits:?}");
+    assert!(!captured().contains(&sentinel), "sentinel in a log line");
+    let audit: Vec<String> = captured()
+        .lines()
+        .filter(|l| l.contains("dispatch::audit") && l.contains("aud-parent"))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(audit.len(), 1, "one audit line per act: {audit:?}");
+    assert!(
+        audit[0].contains("send") && audit[0].contains("delivered"),
+        "{}",
+        audit[0]
+    );
+}
+
+#[tokio::test]
+async fn a_reply_to_an_undelivered_act_is_never_free_and_a_replied_start_stays_stoppable() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+
+    // Step 1: a stranger's send to child-1 is recorded pending-operator, but
+    // its row still names child-1 as the recipient and stranger-1 as sender.
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "forged", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let forged = v["id"].as_str().unwrap().to_string();
+    // Step 2: child-1 "replies" to it. Never free: the act reached no one.
+    let (st, v) = post_start(
+        s.addr,
+        &reply_body(&forged, "payload", Some("child-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    assert!(s.fake.pastes().is_empty(), "{:?}", s.fake.ops());
+
+    // A start the child already replied to is still a running child: the
+    // parent's stop records and closes the chain.
+    let (st, v) = post_start(
+        s.addr,
+        &reply_body("d-1", "all done", Some("child-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    assert_eq!(show(s.addr, "d-1").await["state"], "replied");
+    let (st, v) = post_start(s.addr, &stop_body("d-1", Some("parent-1")), false).await;
+    assert_eq!(st, 202, "{v}");
+    assert_ne!(v["state"], "refused", "{v}");
 }

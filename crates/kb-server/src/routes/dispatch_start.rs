@@ -103,7 +103,7 @@ pub struct StartState {
 }
 
 impl StartState {
-    fn current(&self) -> Option<Arc<DeliveryService>> {
+    pub(crate) fn current(&self) -> Option<Arc<DeliveryService>> {
         self.svc.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
@@ -116,7 +116,7 @@ impl StartState {
 /// previous process, then starts the 1 s readiness loop (a daemon-owned
 /// task; no process is spawned). Called with the start lock held, so two
 /// first requests cannot both build one.
-async fn ensure_service(
+pub(crate) async fn ensure_service(
     state: &Arc<KbHandles>,
     ledger: &Arc<DispatchLedger>,
 ) -> Arc<DeliveryService> {
@@ -164,6 +164,13 @@ struct StartBody {
     parent_session: Option<String>,
 }
 
+/// Just the `kind` of a body (every other field is ignored here).
+#[derive(Debug, Deserialize)]
+struct KindPeek {
+    #[serde(default)]
+    kind: String,
+}
+
 /// `202` body: the act, its derived state and the daemon-composed text.
 #[derive(Debug, Serialize)]
 pub struct StartReply {
@@ -172,13 +179,17 @@ pub struct StartReply {
     pub text: String,
 }
 
-fn bodiless_404() -> Response<Body> {
+pub(crate) fn bodiless_404() -> Response<Body> {
     let mut resp = Response::new(Body::empty());
     *resp.status_mut() = StatusCode::NOT_FOUND;
     resp
 }
 
-fn problem(urn: &'static str, status: StatusCode, detail: impl Into<String>) -> Response<Body> {
+pub(crate) fn problem(
+    urn: &'static str,
+    status: StatusCode,
+    detail: impl Into<String>,
+) -> Response<Body> {
     Problem::response(
         urn,
         status,
@@ -187,11 +198,11 @@ fn problem(urn: &'static str, status: StatusCode, detail: impl Into<String>) -> 
     )
 }
 
-fn bad_request(detail: impl Into<String>) -> Response<Body> {
+pub(crate) fn bad_request(detail: impl Into<String>) -> Response<Body> {
     problem(ERR_BAD_REQUEST, StatusCode::BAD_REQUEST, detail)
 }
 
-fn no_store_json<T: Serialize>(status: StatusCode, body: &T) -> Response<Body> {
+pub(crate) fn no_store_json<T: Serialize>(status: StatusCode, body: &T) -> Response<Body> {
     let mut resp = (status, axum::Json(body)).into_response();
     resp.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
@@ -215,8 +226,10 @@ pub(crate) fn parse_harness(name: &str) -> Option<Harness> {
 
 /// A prompt the route accepts: 1..=[`PROMPT_MAX_BYTES`] bytes, no control
 /// character but tab and newline (the runner refuses the rest), not
-/// blank, and its first non-space character is not `/` or `@` (a command or
-/// a mention, never a message).
+/// blank, and its first non-space character is not `@` (a mention, never a
+/// message). A text whose very first character is `/` is a slash command
+/// (operator ruling 2026-12-13): it must be a single line, and
+/// [`compose_paste`] delivers it without the marker line.
 pub(crate) fn prompt_problem(prompt: &str) -> Option<&'static str> {
     if prompt.len() > PROMPT_MAX_BYTES {
         return Some("prompt is over the size cap");
@@ -227,10 +240,31 @@ pub(crate) fn prompt_problem(prompt: &str) -> Option<&'static str> {
     {
         return Some("prompt contains a control character (only tab and newline are allowed)");
     }
+    if is_slash_command(prompt) && prompt.contains('\n') {
+        return Some("a prompt starting with `/` must be a single line");
+    }
     match prompt.trim_start().chars().next() {
         None => Some("prompt is empty"),
-        Some('/') | Some('@') => Some("prompt must not start with `/` or `@`"),
+        Some('@') => Some("prompt must not start with `@`"),
         Some(_) => None,
+    }
+}
+
+/// True when the text's very first character is `/`: the harness only
+/// treats it as a slash command when it is the first thing in the input.
+pub(crate) fn is_slash_command(text: &str) -> bool {
+    text.starts_with('/')
+}
+
+/// The text a delivery pastes. Normally the marker line, a newline and the
+/// text. A slash command (see [`is_slash_command`]) is pasted ALONE, with no
+/// marker line, because a marker on line 1 would stop the harness reading
+/// it as a command; the attribution stays in the ledger row and on the board.
+pub(crate) fn compose_paste(act_id: &str, from: &Actor, harness: &str, text: &str) -> String {
+    if is_slash_command(text) {
+        text.to_string()
+    } else {
+        format!("{}\n{}", marker(act_id, from, harness), text)
     }
 }
 
@@ -267,7 +301,7 @@ fn cwd_basename(cwd: &str) -> String {
         .unwrap_or_default()
 }
 
-fn is_act_kind(k: Kind) -> bool {
+pub(crate) fn is_act_kind(k: Kind) -> bool {
     matches!(
         k,
         Kind::Start
@@ -415,7 +449,7 @@ pub(crate) fn pre_refusal(
 }
 
 /// HTTP answer for a refusal reason (a service reason or one of ours).
-fn refusal_response(act_id: &str, reason: &str) -> Response<Body> {
+pub(crate) fn refusal_response(act_id: &str, reason: &str) -> Response<Body> {
     let detail = format!("{act_id} refused: {reason}");
     match reason {
         "dispatch-paused" => problem(ERR_DISPATCH_PAUSED, StatusCode::SERVICE_UNAVAILABLE, detail),
@@ -442,7 +476,7 @@ fn daemon_actor() -> Actor {
 }
 
 /// Run a blocking ledger write and tell the bus about the row (once).
-async fn append_blocking<F>(
+pub(crate) async fn append_blocking<F>(
     state: &Arc<KbHandles>,
     ledger: &Arc<DispatchLedger>,
     f: F,
@@ -461,7 +495,7 @@ where
     .map_err(|e| e.to_string())?
 }
 
-async fn read_rows(ledger: &Arc<DispatchLedger>) -> Result<Vec<Row>, String> {
+pub(crate) async fn read_rows(ledger: &Arc<DispatchLedger>) -> Result<Vec<Row>, String> {
     let l = ledger.clone();
     tokio::task::spawn_blocking(move || l.read_rows().map_err(|e| e.to_string()))
         .await
@@ -471,7 +505,7 @@ async fn read_rows(ledger: &Arc<DispatchLedger>) -> Result<Vec<Row>, String> {
 /// Append `outcome{refused, reason}` for `act` and audit the end of the act.
 /// A failed append is a logged warning (the refusal response still goes
 /// out; nothing was launched).
-async fn refuse_row(
+pub(crate) async fn refuse_row(
     state: &Arc<KbHandles>,
     ledger: &Arc<DispatchLedger>,
     act: &Row,
@@ -495,7 +529,7 @@ async fn refuse_row(
 }
 
 /// The act's derived state and daemon-composed text, with the wait hint.
-async fn compose(
+pub(crate) async fn compose(
     ledger: &Arc<DispatchLedger>,
     id: &str,
     loopback: bool,
@@ -546,6 +580,16 @@ pub async fn start(
             StatusCode::PAYLOAD_TOO_LARGE,
             "request body over 128 KiB",
         );
+    }
+    // kbt2 DISP23: `send`, `stop` and `reply` live in their own module; a
+    // body that names any other kind (or none) takes the start path below.
+    if let Ok(peek) = serde_json::from_slice::<KindPeek>(&body) {
+        if let Some(verb) = crate::routes::dispatch_send::Verb::parse(&peek.kind) {
+            return crate::routes::dispatch_send::handle(
+                &state, peer, &identity, &headers, verb, &body,
+            )
+            .await;
+        }
     }
     let parsed: StartBody = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -718,11 +762,7 @@ pub async fn start(
 
     // 5. The launch lock: list -> count -> launch, shared with POST
     //    /api/terms. The service launches inside it.
-    let text = format!(
-        "{}\n{}",
-        marker(&act.id, &actor, &actor.harness),
-        parsed.prompt
-    );
+    let text = compose_paste(&act.id, &actor, &actor.harness, &parsed.prompt);
     let submitted = {
         let _launch_guard = state.terminals.launch_lock.lock().await;
         if max_terms == 0 {
@@ -807,7 +847,7 @@ pub async fn start(
 }
 
 /// A 500 whose detail never carries an internal error string (paths).
-fn internal_problem() -> Response<Body> {
+pub(crate) fn internal_problem() -> Response<Body> {
     problem(
         ERR_INTERNAL,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -816,7 +856,7 @@ fn internal_problem() -> Response<Body> {
 }
 
 /// The sender's harness label from the live registry, or empty.
-fn sender_harness(state: &KbHandles, sid: &str) -> String {
+pub(crate) fn sender_harness(state: &KbHandles, sid: &str) -> String {
     state
         .live_registry
         .snapshot(chrono::Utc::now().timestamp())
@@ -959,12 +999,30 @@ mod tests {
     }
 
     #[test]
+    fn compose_paste_omits_the_marker_only_for_a_slash_command() {
+        let a = operator();
+        assert_eq!(compose_paste("d-1", &a, "", "/clear"), "/clear");
+        assert_eq!(
+            compose_paste("d-1", &a, "", "hi"),
+            "[kb-dispatch d-1 from operator]\nhi"
+        );
+        assert_eq!(
+            compose_paste("d-1", &a, "", " /clear"),
+            "[kb-dispatch d-1 from operator]\n /clear"
+        );
+    }
+
+    #[test]
     fn prompt_rules() {
         assert_eq!(prompt_problem("hello"), None);
         assert_eq!(prompt_problem("multi\nline"), None);
         assert!(prompt_problem("").is_some());
         assert!(prompt_problem("   \n").is_some());
-        assert!(prompt_problem("/clear").is_some());
+        assert_eq!(prompt_problem("/clear"), None);
+        assert_eq!(prompt_problem("/compact keep the plan"), None);
+        assert!(prompt_problem("/clear\nmore").is_some());
+        assert_eq!(prompt_problem(" /x\nmore"), None);
+        assert!(prompt_problem("@file").is_some());
         assert!(prompt_problem("  \n@file").is_some());
         assert!(prompt_problem("a\0b").is_some());
         assert_eq!(prompt_problem("tab\there"), None);

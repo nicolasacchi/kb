@@ -60,8 +60,18 @@
 //! A positional-prompt launch is unobserved. The `[kb-dispatch d-N ...]`
 //! marker line is composed by the caller; this service pastes exactly the
 //! text it is given.
+//!
+//! `Op::PasteEnter` for a `send` or `reply` (kbt2 DISP23): the act's
+//! `to.session_id` scopes hands-off and the stopped-chain check
+//! ([`kb_core::dispatch::stopped_sessions`], refused `target-stopped`).
+//! [`DeliveryService::cancel`] drops a held text when a `stop` row is
+//! written for it. [`DeliveryService::on_beat`] appends ONE
+//! `outcome{seen, reason: "unconfirmed"}` per delivered act at the target's
+//! next `prompt` or `turn_end` beat (the beat carries no prompt text, so our
+//! message cannot be told from the operator typing); the list of acts it is
+//! waiting on is memory only and a restart drops it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -502,6 +512,10 @@ pub struct DeliveryService {
     hooks: Arc<dyn Hooks>,
     /// A std mutex, never held across an `.await`.
     queue: Mutex<Queue>,
+    /// Delivered acts waiting for their target's next `prompt`/`turn_end`
+    /// beat, by target session id (act ids, in delivery order). Memory only:
+    /// a restart loses it and those acts stay `delivered`.
+    awaiting_seen: Mutex<HashMap<String, Vec<String>>>,
     /// Test seam: parks the NEXT ledger read after it has read, so a test
     /// can interleave a second submit between a read and what follows it.
     #[cfg(test)]
@@ -560,6 +574,7 @@ impl DeliveryService {
             clock,
             hooks: Arc::new(NoHooks),
             queue: Mutex::new(Queue::default()),
+            awaiting_seen: Mutex::new(HashMap::new()),
             #[cfg(test)]
             read_park: Mutex::new(None),
         }
@@ -801,6 +816,69 @@ impl DeliveryService {
         self.attempt_all(taken, Trigger::TurnEnd).await
     }
 
+    /// Drop the held text of `act_seq` NOW (a `stop` row was written for the
+    /// act). True when an entry was held. An attempt in flight is not held:
+    /// it re-derives the act, sees the stop row and drops its own text. No
+    /// row is appended here: the `stop` row already derives `cancelled`.
+    pub fn cancel(&self, act_seq: u64) -> bool {
+        let mut q = self.lock();
+        let had = q.held.remove(&act_seq).is_some();
+        if had {
+            q.active.remove(&act_seq);
+        }
+        had
+    }
+
+    /// Drop the pending `seen` marks of a session that ended: it will never
+    /// beat again, so the entry would otherwise live as long as the daemon.
+    pub fn forget_session(&self, session_id: &str) {
+        self.awaiting_seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(session_id);
+    }
+
+    /// The beat handler's second hook, called for a `prompt` or `turn_end`
+    /// beat of `session_id` BEFORE [`on_turn_end`](Self::on_turn_end): every
+    /// act delivered to that session earlier and still `delivered` gets ONE
+    /// `outcome{seen, reason: "unconfirmed"}` row. The daemon cannot tell
+    /// our text from the operator typing (the beat carries no prompt text),
+    /// so `seen` is never confirmed. Returns how many rows were appended.
+    pub async fn on_beat(&self, session_id: &str) -> usize {
+        let ids = self
+            .awaiting_seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(session_id)
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return 0;
+        }
+        let Ok(rows) = self.read_rows().await else {
+            return 0;
+        };
+        let mut n = 0;
+        for id in ids {
+            let still_delivered = rows
+                .iter()
+                .find(|r| r.id == id)
+                .is_some_and(|r| derive_state(r.seq, &rows) == Some(DerivedState::Delivered));
+            if !still_delivered {
+                continue;
+            }
+            match self
+                .append_outcome(&id, OutcomeState::Seen, Some("unconfirmed"), None, None)
+                .await
+            {
+                Ok(()) => n += 1,
+                Err(err) => {
+                    tracing::warn!(act = %id, error = %err, "dispatch outcome append failed");
+                }
+            }
+        }
+        n
+    }
+
     /// Expire every held entry past the queue TTL. The caller (a later
     /// unit's background task) decides how often.
     pub async fn sweep(&self) -> Vec<(u64, SubmitOutcome)> {
@@ -934,6 +1012,13 @@ impl DeliveryService {
         if scopes.iter().any(|s| policy.is_hands_off(s)) {
             return self.refuse(&e, "hands-off").await;
         }
+        // A free `stop` of the child's start closed its chain: nothing more
+        // is delivered to it or to its descendants.
+        if let Some(sid) = &e.session {
+            if kb_core::dispatch::stopped_sessions(&rows).contains(sid) {
+                return self.refuse(&e, "target-stopped").await;
+            }
+        }
         self.execute(e, trig).await
     }
 
@@ -949,6 +1034,19 @@ impl DeliveryService {
             .await
         {
             tracing::warn!(act = %e.act_id, error = %err, "dispatch outcome append failed");
+            return Step::Done(SubmitOutcome::Delivered);
+        }
+        // Text-bearing deliveries wait for the target's next beat to be
+        // marked `seen` (unconfirmed, see `on_beat`).
+        if matches!(e.op, Op::PasteEnter { .. } | Op::Start { .. }) {
+            if let Some(sid) = session_id.or(e.session.as_deref()) {
+                self.awaiting_seen
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .entry(sid.to_string())
+                    .or_default()
+                    .push(e.act_id.clone());
+            }
         }
         Step::Done(SubmitOutcome::Delivered)
     }
@@ -2398,5 +2496,105 @@ mod tests {
         let mut hits = Vec::new();
         walk(r._tmp.path(), sentinel.as_bytes(), &mut hits);
         assert!(hits.is_empty(), "text on disk: {hits:?}");
+    }
+    // -- DISP23: cancel, seen, stopped chains --------------------------------
+
+    #[tokio::test]
+    async fn cancel_drops_a_held_text_and_a_later_turn_end_delivers_nothing() {
+        let r = rig();
+        let seq = r.send("held text");
+        r.set_state(Some(LiveState::Working), false);
+        assert_eq!(
+            r.svc.submit(seq, paste_op("held text")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        let id = r.rows()[0].id.clone();
+        let mut stop = NewRow::new(901, Kind::Stop, sender());
+        stop.consent = Consent::Free;
+        stop.of = Some(id);
+        r.ledger.append(stop).unwrap();
+        assert!(r.svc.cancel(seq), "the held entry was dropped");
+        assert!(!r.svc.cancel(seq), "and only once");
+        r.set_state(Some(LiveState::Waiting), false);
+        assert!(r.svc.on_turn_end("sess-1").await.is_empty());
+        assert!(r.runner.pasted_texts().is_empty(), "nothing typed");
+        assert_eq!(r.state(seq), "cancelled");
+    }
+
+    #[tokio::test]
+    async fn on_beat_marks_a_delivered_act_seen_unconfirmed_exactly_once() {
+        let r = rig();
+        let seq = r.send("hello");
+        assert_eq!(r.svc.on_beat("sess-1").await, 0, "nothing delivered yet");
+        r.svc.submit(seq, paste_op("hello")).await.unwrap();
+        assert_eq!(r.svc.on_beat("another").await, 0, "another session's beat");
+        assert_eq!(r.svc.on_beat("sess-1").await, 1);
+        assert_eq!(
+            r.svc.on_beat("sess-1").await,
+            0,
+            "one row per delivered act"
+        );
+        let rows = r.rows();
+        let seen: Vec<&Row> = rows
+            .iter()
+            .filter(|x| x.state == Some(OutcomeState::Seen))
+            .collect();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].reason.as_deref(), Some("unconfirmed"));
+        assert_eq!(r.state(seq), "seen");
+        assert!(kb_core::dispatch::seen_is_unconfirmed(seq, &rows));
+    }
+
+    #[tokio::test]
+    async fn forget_session_on_an_end_beat_drops_the_pending_seen_marks() {
+        let r = rig();
+        let seq = r.send("hello");
+        r.svc.submit(seq, paste_op("hello")).await.unwrap();
+        assert_eq!(r.state(seq), "delivered");
+        // The beat route calls this on an `end` beat.
+        r.svc.forget_session("sess-1");
+        assert_eq!(r.svc.on_beat("sess-1").await, 0, "nothing left to mark");
+        assert_eq!(r.state(seq), "delivered", "no seen row was written");
+        // Forgetting an unknown session is a no-op.
+        r.svc.forget_session("never-seen");
+    }
+
+    #[tokio::test]
+    async fn the_beat_that_delivers_a_held_act_does_not_also_mark_it_seen() {
+        let r = rig();
+        let seq = r.send("later");
+        r.set_state(Some(LiveState::Working), false);
+        r.svc.submit(seq, paste_op("later")).await.unwrap();
+        // The service's callers run on_beat first, then on_turn_end.
+        assert_eq!(r.svc.on_beat("sess-1").await, 0);
+        r.set_state(Some(LiveState::Waiting), false);
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
+        assert_eq!(r.state(seq), "delivered", "not seen by its own beat");
+        assert_eq!(r.svc.on_beat("sess-1").await, 1, "the NEXT beat marks it");
+        assert_eq!(r.state(seq), "seen");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_chain_refuses_delivery_to_its_child_without_typing() {
+        let r = rig();
+        let mut start = NewRow::new(900, Kind::Start, sender());
+        start.consent = Consent::Free;
+        start.body_raw = Some("go");
+        let start = r.ledger.append(start).unwrap();
+        let mut out = NewRow::new(901, Kind::Outcome, daemon_actor());
+        out.of = Some(start.id.clone());
+        out.state = Some(OutcomeState::Delivered);
+        out.to = Some(target("sess-1"));
+        r.ledger.append(out).unwrap();
+        let mut stop = NewRow::new(902, Kind::Stop, sender());
+        stop.consent = Consent::Free;
+        stop.of = Some(start.id.clone());
+        r.ledger.append(stop).unwrap();
+        let seq = r.send("after the stop");
+        let out = r.svc.submit(seq, paste_op("after the stop")).await.unwrap();
+        assert_eq!(out, SubmitOutcome::Refused("target-stopped".into()));
+        assert!(r.runner.pasted_texts().is_empty());
+        assert_eq!(r.state(seq), "refused:target-stopped");
     }
 }

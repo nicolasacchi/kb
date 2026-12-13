@@ -339,6 +339,14 @@ impl<'a> Index<'a> {
         let mut sub = vec![Self::lean(r)];
         if let Some(acts) = self.acting.get(r.id.as_str()) {
             sub.extend(acts.iter().map(|a| Self::lean(a)));
+            // A reply to the act counts only while the reply is itself live
+            // (kb_core::dispatch::derive_state), so the rows acting on each
+            // reply ride along too.
+            for reply in acts.iter().filter(|a| a.kind == Kind::Reply) {
+                if let Some(inner) = self.acting.get(reply.id.as_str()) {
+                    sub.extend(inner.iter().map(|x| Self::lean(x)));
+                }
+            }
         }
         let state = derive_state(r.seq, &sub)
             .map(|s| s.as_wire())
