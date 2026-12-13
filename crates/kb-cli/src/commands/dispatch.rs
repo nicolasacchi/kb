@@ -166,7 +166,9 @@ impl Until {
             Until::Delivered => matches!(state, "delivered" | "seen" | "replied"),
             Until::Seen => matches!(state, "seen" | "replied"),
             Until::Replied => state == "replied",
-            Until::Terminal => state == "replied" || classify_state(state) == StateClass::Gone,
+            // Every other final state ends the wait with its own exit code
+            // (3 refused, 5 expired, cancelled or ended): see `judge_until`.
+            Until::Terminal => state == "replied",
         }
     }
 }
