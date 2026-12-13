@@ -1,8 +1,9 @@
 //! TOUCHFIX HTTP tests: `GET /api/sessions/{sid}/touches` against an
 //! in-process daemon with SYNTHETIC session rows and captures.
 //!
-//! The daemon's bounded wait is forced to 0 ms (`KB_TOUCHES_WAIT_MS`, read at
-//! daemon construction), so the first request answers `pending` while the
+//! The daemon's bounded wait is forced to 0 ms and every scan delayed 400 ms
+//! (`KB_TOUCHES_WAIT_MS` / `KB_TOUCHES_SCAN_DELAY_MS`, read at daemon
+//! construction), so the first request answers `pending` while the
 //! detached scan finishes in the background; every test then polls until the
 //! answer settles. The override is process-global: CI runs these under
 //! nextest (one process per test), and every test here tolerates a pending
@@ -23,6 +24,7 @@ const FIXTURE_TOKEN: &str = "test-token-session-touches-fixture";
 async fn boot() -> (tempfile::TempDir, std::net::SocketAddr, KbPaths) {
     // Read once at daemon construction (see the module doc).
     std::env::set_var("KB_TOUCHES_WAIT_MS", "0");
+    std::env::set_var("KB_TOUCHES_SCAN_DELAY_MS", "400");
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("corpus");
     std::fs::create_dir_all(&source).unwrap();

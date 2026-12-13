@@ -47,6 +47,10 @@ pub enum Outcome {
 pub struct TouchesFlights {
     map: Mutex<HashMap<Key, watch::Receiver<Option<ScanResult>>>>,
     wait: Duration,
+    /// Pause before every scan starts. Zero in production; the integration
+    /// tests set it (`KB_TOUCHES_SCAN_DELAY_MS`) so a pending answer is
+    /// deterministic instead of a race against a fast scan.
+    scan_delay: Duration,
 }
 
 impl TouchesFlights {
@@ -54,6 +58,7 @@ impl TouchesFlights {
         Self {
             map: Mutex::new(HashMap::new()),
             wait,
+            scan_delay: Duration::ZERO,
         }
     }
 
@@ -65,7 +70,14 @@ impl TouchesFlights {
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map(Duration::from_millis)
             .unwrap_or(TOUCHES_WAIT);
-        Self::new(wait)
+        let mut f = Self::new(wait);
+        if let Some(ms) = std::env::var("KB_TOUCHES_SCAN_DELAY_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            f.scan_delay = Duration::from_millis(ms);
+        }
+        f
     }
 
     pub fn wait(&self) -> Duration {
@@ -108,12 +120,16 @@ impl TouchesFlights {
                 g.insert(key.clone(), rx.clone());
                 let flights = Arc::clone(self);
                 let cache = Arc::clone(cache);
+                let delay = self.scan_delay;
                 tokio::spawn(async move {
                     // Removes the entry on every exit, a panic included.
                     let _guard = RemoveOnDrop {
                         flights,
                         key: key.clone(),
                     };
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
                     let res = scan().await;
                     if let Some(v) = &res {
                         cache.put(&key.0, &key.1, key.2, v.clone());
