@@ -1425,7 +1425,9 @@ kb dispatch wait <d-N> [--timeout S] [--json]
                                     `{id,state,reason,exit}`.
 kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...|->
                                     START a new session in DIR with a first
-                                    prompt (`-` reads it from stdin). The
+                                    prompt (`-` reads it from stdin; CRLF
+                                    becomes LF; a relative `--cwd` is
+                                    refused when `--daemon` is not local). The
                                     sender is the claimed `KB_SESSION_ID`
                                     of the calling session (never verified;
                                     none = an unknown sender, which needs

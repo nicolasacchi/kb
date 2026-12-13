@@ -502,6 +502,10 @@ pub struct DeliveryService {
     hooks: Arc<dyn Hooks>,
     /// A std mutex, never held across an `.await`.
     queue: Mutex<Queue>,
+    /// Test seam: parks the NEXT ledger read after it has read, so a test
+    /// can interleave a second submit between a read and what follows it.
+    #[cfg(test)]
+    read_park: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 fn daemon_actor() -> Actor {
@@ -556,6 +560,8 @@ impl DeliveryService {
             clock,
             hooks: Arc::new(NoHooks),
             queue: Mutex::new(Queue::default()),
+            #[cfg(test)]
+            read_park: Mutex::new(None),
         }
     }
 
@@ -583,9 +589,18 @@ impl DeliveryService {
 
     async fn read_rows(&self) -> Result<Vec<Row>, String> {
         let l = self.ledger.clone();
-        tokio::task::spawn_blocking(move || l.read_rows().map_err(|e| e.to_string()))
+        let rows = tokio::task::spawn_blocking(move || l.read_rows().map_err(|e| e.to_string()))
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        {
+            let park = self.read_park.lock().unwrap().take();
+            if let Some((entered, release)) = park {
+                entered.notify_one();
+                release.notified().await;
+            }
+        }
+        rows
     }
 
     /// Append one outcome row for `act_id`. Returns the error text on failure.
@@ -1984,6 +1999,62 @@ mod tests {
             Err(SubmitError::NotQueued)
         );
         assert_eq!(r.rows().len(), 3);
+    }
+
+    /// The real race: a second submit that has already READ `queued` while
+    /// the first is in flight must not deliver again once the first has
+    /// finished and released its reservation. With the old order (read the
+    /// ledger, then reserve) the second one reserves after the first is
+    /// gone and pastes a second time; reserving before the read refuses it
+    /// up front.
+    #[tokio::test]
+    async fn a_second_submit_that_read_queued_cannot_deliver_after_the_first_finishes() {
+        let r = rig();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *r.runner.gate.lock().unwrap() = Some(gate.clone());
+        let seq = r.send("once");
+        let a_done = AtomicBool::new(false);
+        let first = async {
+            let res = r.svc.submit(seq, paste_op("once")).await;
+            a_done.store(true, Ordering::SeqCst);
+            res
+        };
+        let driver = async {
+            r.runner.entered.notified().await;
+            // Park the next ledger read right after it has read.
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            *r.svc.read_park.lock().unwrap() = Some((entered.clone(), release.clone()));
+            let second = r.svc.submit(seq, paste_op("once"));
+            tokio::pin!(second);
+            tokio::select! {
+                res = &mut second => res,
+                _ = entered.notified() => {
+                    // The second submit holds a stale `queued` read. Let the
+                    // first finish completely, then let the second go on.
+                    *r.runner.gate.lock().unwrap() = None;
+                    gate.notify_one();
+                    while !a_done.load(Ordering::SeqCst) {
+                        tokio::task::yield_now().await;
+                    }
+                    release.notify_one();
+                    second.await
+                }
+            }
+        };
+        let (a, b) = tokio::join!(first, driver);
+        assert_eq!(a.unwrap(), SubmitOutcome::Delivered);
+        assert_eq!(b, Err(SubmitError::NotQueued));
+        assert_eq!(r.runner.pasted_texts(), ["once"], "one paste, ever");
+        assert_eq!(
+            r.tail(0).iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(),
+            vec![
+                (Kind::Send, None),
+                (Kind::Outcome, Some(OutcomeState::Queued)),
+                (Kind::Outcome, Some(OutcomeState::Delivered)),
+            ],
+            "no second queued row"
+        );
     }
 
     #[tokio::test]

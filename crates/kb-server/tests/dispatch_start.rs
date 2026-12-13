@@ -407,6 +407,10 @@ async fn bad_inputs_are_400_and_never_reach_the_ledger_or_the_runner() {
     cases.push(start_body("   "));
     cases.push(start_body("/clear"));
     cases.push(start_body("  @file"));
+    // Control bytes the runner would refuse after the terminal was launched.
+    cases.push(start_body("line one\r\nline two"));
+    cases.push(start_body("red \u{1b}[31mtext"));
+    cases.push(start_body("del \u{7f} char"));
     cases.push(start_body(&"x".repeat(32 * 1024)));
     let mut b = start_body("hi");
     b["harness"] = json!("codex");
@@ -708,6 +712,176 @@ async fn the_seventh_act_in_a_minute_from_one_sender_is_a_429_rate_cap() {
     assert_eq!(st, 202);
     let (st, _) = post_start(s.addr, &start_body("hi"), true).await;
     assert_eq!(st, 202);
+}
+
+// ------------------------------------------------------------ cap seeding
+
+fn daemon() -> Actor {
+    Actor {
+        kind: FromKind::Unknown,
+        id: "daemon".into(),
+        harness: String::new(),
+        strength: Strength::Claimed,
+    }
+}
+
+fn agent(id: &str) -> Actor {
+    Actor {
+        kind: FromKind::Session,
+        id: id.into(),
+        harness: "claude".into(),
+        strength: Strength::Claimed,
+    }
+}
+
+/// A free start by `from` under (`parent`, `depth`, `root`), delivered into
+/// terminal `term` with bound child session `child`.
+fn seed_delivered(
+    l: &DispatchLedger,
+    from: Actor,
+    lin: (Option<&str>, u8, Option<&str>),
+    term: &str,
+    child: &str,
+) -> Row {
+    let mut n = NewRow::new(chrono::Utc::now().timestamp() - 600, Kind::Start, from);
+    n.parent = lin.0.map(str::to_string);
+    n.depth = lin.1;
+    n.root = lin.2.map(str::to_string);
+    n.consent = Consent::Free;
+    n.to = Some(kb_core::dispatch::Target {
+        harness: "claude".into(),
+        cwd_basename: "proj".into(),
+        ..Default::default()
+    });
+    n.body_raw = Some("seeded");
+    let act = l.append(n).unwrap();
+    let mut o = NewRow::new(act.at + 1, Kind::Outcome, daemon());
+    o.of = Some(act.id.clone());
+    o.state = Some(OutcomeState::Delivered);
+    o.to = Some(kb_core::dispatch::Target {
+        term_id: Some(term.into()),
+        session_id: Some(child.into()),
+        ..Default::default()
+    });
+    l.append(o).unwrap();
+    act
+}
+
+fn last_refusal(paths: &KbPaths) -> (Option<String>, usize) {
+    let rows = ledger_rows(paths);
+    let refused = rows
+        .iter()
+        .filter(|r| r.kind == Kind::Outcome && r.state == Some(OutcomeState::Refused))
+        .count();
+    (rows.last().and_then(|r| r.reason.clone()), refused)
+}
+
+#[tokio::test]
+async fn a_fourth_child_under_one_root_is_a_429_children_cap_row() {
+    let s = boot(Opts::on(), |paths| {
+        let l = DispatchLedger::open(paths).unwrap();
+        // root d-1 (operator-started, depth 0) bound session kid-1; three
+        // siblings under it hold live terminals t1..t3.
+        let root = seed_delivered(
+            &l,
+            Actor {
+                kind: FromKind::Operator,
+                id: "op".into(),
+                harness: String::new(),
+                strength: Strength::Operator,
+            },
+            (None, 0, None),
+            "t0",
+            "kid-1",
+        );
+        for (i, t) in ["t1", "t2", "t3"].iter().enumerate() {
+            seed_delivered(
+                &l,
+                agent("kid-1"),
+                (Some(root.id.as_str()), 1, Some(root.id.as_str())),
+                t,
+                &format!("sib-{i}"),
+            );
+        }
+    })
+    .await;
+    {
+        let mut rows = s.fake.rows.lock().unwrap();
+        for t in ["t0", "t1", "t2", "t3"] {
+            rows.push(row(t));
+        }
+    }
+    beat(s.addr, "kid-1", "start", None).await;
+    let (st, v) = post_start(s.addr, &agent_body("one more", "kid-1"), false).await;
+    assert_eq!(st, 429, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:children-cap");
+    assert_eq!(s.fake.count("launch"), 0, "nothing launched");
+    let (reason, refused) = last_refusal(&s.paths);
+    assert_eq!(reason.as_deref(), Some("children-cap"));
+    assert_eq!(refused, 1);
+
+    // A dead pane frees its slot: the same request is now admitted.
+    s.fake.rows.lock().unwrap()[1]["pane_dead"] = json!(true);
+    let (st, v) = post_start(s.addr, &agent_body("one more", "kid-1"), false).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(s.fake.count("launch"), 1);
+}
+
+#[tokio::test]
+async fn a_start_below_depth_three_is_a_429_depth_cap_row() {
+    let s = boot(Opts::on(), |paths| {
+        let l = DispatchLedger::open(paths).unwrap();
+        let d1 = seed_delivered(&l, agent("top-1"), (None, 1, None), "t1", "s-1");
+        let d2 = seed_delivered(
+            &l,
+            agent("s-1"),
+            (Some(d1.id.as_str()), 2, Some(d1.id.as_str())),
+            "t2",
+            "s-2",
+        );
+        seed_delivered(
+            &l,
+            agent("s-2"),
+            (Some(d2.id.as_str()), 3, Some(d1.id.as_str())),
+            "t3",
+            "s-3",
+        );
+    })
+    .await;
+    beat(s.addr, "s-3", "start", None).await;
+    let (st, v) = post_start(s.addr, &agent_body("too deep", "s-3"), false).await;
+    assert_eq!(st, 429, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:depth-cap");
+    assert_eq!(s.fake.count("launch"), 0);
+    let (reason, refused) = last_refusal(&s.paths);
+    assert_eq!(reason.as_deref(), Some("depth-cap"));
+    assert_eq!(refused, 1);
+}
+
+#[tokio::test]
+async fn an_agent_that_is_no_dispatched_child_is_capped_on_its_own_open_starts() {
+    let s = boot(Opts::on(), |paths| {
+        let l = DispatchLedger::open(paths).unwrap();
+        for (i, t) in ["t1", "t2", "t3"].iter().enumerate() {
+            seed_delivered(&l, agent("solo-1"), (None, 1, None), t, &format!("c-{i}"));
+        }
+    })
+    .await;
+    {
+        let mut rows = s.fake.rows.lock().unwrap();
+        for t in ["t1", "t2", "t3"] {
+            rows.push(row(t));
+        }
+    }
+    beat(s.addr, "solo-1", "start", None).await;
+    let (st, v) = post_start(s.addr, &agent_body("a fourth", "solo-1"), false).await;
+    assert_eq!(st, 429, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:children-cap");
+    assert_eq!(s.fake.count("launch"), 0);
+    // Another sender is unaffected.
+    beat(s.addr, "other-1", "start", None).await;
+    let (st, v) = post_start(s.addr, &agent_body("fine", "other-1"), false).await;
+    assert_eq!(st, 202, "{v}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

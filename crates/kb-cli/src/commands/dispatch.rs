@@ -256,6 +256,31 @@ pub(crate) fn absolute_cwd(cwd: &str) -> String {
     }
 }
 
+/// A prompt as the daemon accepts it: CRLF and lone CR become LF (the
+/// daemon refuses control bytes other than tab and newline).
+pub(crate) fn normalise_prompt(p: &str) -> String {
+    p.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Is the daemon base URL on this host (so a relative `--cwd` resolves
+/// against the right directory)?
+pub(crate) fn base_is_local(base: &str) -> bool {
+    let host = base
+        .split("://")
+        .last()
+        .unwrap_or(base)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
 /// The `POST /api/dispatch` body for a start. The sender is the claimed
 /// `KB_SESSION_ID` (absent outside an agent session).
 pub(crate) fn new_body(a: &NewArgs, prompt: &str, session_id: Option<&str>) -> Value {
@@ -315,6 +340,14 @@ pub async fn new(
     } else {
         a.prompt.clone()
     };
+    if !base_is_local(&c.base) && !std::path::Path::new(&a.cwd).is_absolute() {
+        die(
+            &c,
+            EXIT_ERROR,
+            "--cwd must be an absolute path on the daemon's host when --daemon is not local",
+        );
+    }
+    let prompt = normalise_prompt(&prompt);
     let body = new_body(&a, &prompt, sender_session().as_deref());
     let client = http::client_with_timeout_and_bearer(30, c.bearer.as_deref())?;
     let resp = client
@@ -942,6 +975,25 @@ mod tests {
             .to_string();
         assert!(std::path::Path::new(&cwd).is_absolute(), "{cwd}");
         assert!(cwd.ends_with("sub/dir"), "{cwd}");
+    }
+
+    #[test]
+    fn crlf_prompts_are_normalised_and_remote_bases_are_not_local() {
+        assert_eq!(normalise_prompt("a\r\nb\rc\nd"), "a\nb\nc\nd");
+        for local in [
+            "http://127.0.0.1:4000",
+            "http://localhost:4000/",
+            "http://[::1]:4000",
+        ] {
+            assert!(base_is_local(local), "{local}");
+        }
+        for remote in [
+            "https://kb.example.org",
+            "http://10.0.0.5:4000",
+            "http://localhost.evil.test",
+        ] {
+            assert!(!base_is_local(remote), "{remote}");
+        }
     }
 
     #[test]

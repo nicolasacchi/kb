@@ -213,15 +213,19 @@ pub(crate) fn parse_harness(name: &str) -> Option<Harness> {
     }
 }
 
-/// A prompt the route accepts: 1..=[`PROMPT_MAX_BYTES`] bytes, no NUL, not
+/// A prompt the route accepts: 1..=[`PROMPT_MAX_BYTES`] bytes, no control
+/// character but tab and newline (the runner refuses the rest), not
 /// blank, and its first non-space character is not `/` or `@` (a command or
 /// a mention, never a message).
 pub(crate) fn prompt_problem(prompt: &str) -> Option<&'static str> {
     if prompt.len() > PROMPT_MAX_BYTES {
         return Some("prompt is over the size cap");
     }
-    if prompt.contains('\0') {
-        return Some("prompt contains a NUL byte");
+    if prompt
+        .chars()
+        .any(|c| (c < ' ' && c != '\t' && c != '\n') || c == '\u{7f}')
+    {
+        return Some("prompt contains a control character (only tab and newline are allowed)");
     }
     match prompt.trim_start().chars().next() {
         None => Some("prompt is empty"),
@@ -332,8 +336,23 @@ pub(crate) fn recent_acts(rows: &[Row], sender: &Actor, now: i64) -> usize {
 /// Start acts under `root` that still hold a terminal: launch pending
 /// (`queued`) or delivered/seen/replied with the bound terminal in `live`.
 pub(crate) fn open_children(rows: &[Row], root: &str, live: &HashSet<String>) -> usize {
+    open_starts(rows, |r| r.root.as_deref() == Some(root), live)
+}
+
+/// Start acts made by `sender` that still hold a terminal. This is the
+/// children cap for a sender that is not itself a dispatched child (its
+/// starts carry no root, so they cannot be counted per root).
+pub(crate) fn open_own_starts(rows: &[Row], sender: &Actor, live: &HashSet<String>) -> usize {
+    open_starts(
+        rows,
+        |r| r.from.kind == sender.kind && r.from.id == sender.id,
+        live,
+    )
+}
+
+fn open_starts(rows: &[Row], pick: impl Fn(&Row) -> bool, live: &HashSet<String>) -> usize {
     rows.iter()
-        .filter(|r| r.kind == Kind::Start && r.root.as_deref() == Some(root))
+        .filter(|r| r.kind == Kind::Start && pick(r))
         .filter(|r| match derive_state(r.seq, rows) {
             Some(DerivedState::Queued) => true,
             Some(DerivedState::Delivered | DerivedState::Seen | DerivedState::Replied) => rows
@@ -614,25 +633,22 @@ pub async fn start(
     let ledger = match tokio::task::spawn_blocking(move || st.dispatch_ledger()).await {
         Ok(Ok(l)) => l,
         Ok(Err(e)) => {
-            return problem(
-                ERR_INTERNAL,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                e.to_string(),
-            )
+            tracing::warn!(error = %e, "dispatch ledger could not be opened");
+            return internal_problem();
         }
         Err(e) => {
-            return problem(
-                ERR_INTERNAL,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                e.to_string(),
-            )
+            tracing::warn!(error = %e, "dispatch ledger open task failed");
+            return internal_problem();
         }
     };
     let _start_guard = state.dispatch_start.lock.lock().await;
     let svc = ensure_service(&state, &ledger).await;
     let rows = match read_rows(&ledger).await {
         Ok(r) => r,
-        Err(e) => return problem(ERR_INTERNAL, StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => {
+            tracing::warn!(error = %e, "dispatch ledger could not be read");
+            return internal_problem();
+        }
     };
     let now = chrono::Utc::now().timestamp();
     let lineage_sid = parsed.parent_session.as_deref().or(if operator {
@@ -723,18 +739,22 @@ pub async fn start(
             return refusal_response(&act.id, "runner-unavailable");
         };
         if !operator {
-            if let Some(root) = &act.root {
-                let live: HashSet<String> = items
-                    .iter()
-                    .filter(|i| i.extra.get("pane_dead") != Some(&serde_json::Value::Bool(true)))
-                    .map(|i| i.id.clone())
-                    .collect();
-                // `rows` was read before this act was appended, so the act
-                // is not counted as its own sibling.
-                if open_children(&rows, root, &live) >= MAX_CHILDREN_PER_ROOT {
-                    refuse_row(&state, &ledger, &act, "children-cap", now).await;
-                    return refusal_response(&act.id, "children-cap");
-                }
+            let live: HashSet<String> = items
+                .iter()
+                .filter(|i| i.extra.get("pane_dead") != Some(&serde_json::Value::Bool(true)))
+                .map(|i| i.id.clone())
+                .collect();
+            // `rows` was read before this act was appended, so the act is
+            // not counted as its own sibling. A dispatched child counts its
+            // chain's root; any other agent counts its own open starts, so
+            // first-level fan-out is bounded too.
+            let open = match &act.root {
+                Some(root) => open_children(&rows, root, &live),
+                None => open_own_starts(&rows, &actor, &live),
+            };
+            if open >= MAX_CHILDREN_PER_ROOT {
+                refuse_row(&state, &ledger, &act, "children-cap", now).await;
+                return refusal_response(&act.id, "children-cap");
             }
         }
         let live = count_live(&items);
@@ -764,14 +784,35 @@ pub async fn start(
             }
         }
         Ok(SubmitOutcome::Refused(reason)) => refusal_response(&act.id, &reason),
-        Err(SubmitError::Invalid(why)) => bad_request(why),
-        Err(SubmitError::NotApproved | SubmitError::NotQueued) => problem(
-            ERR_INTERNAL,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the act was not in a launchable state",
-        ),
-        Err(SubmitError::Ledger(e)) => problem(ERR_INTERNAL, StatusCode::INTERNAL_SERVER_ERROR, e),
+        // The act row is already in the ledger: close it with a named
+        // outcome so it never sits `queued` holding a child slot.
+        Err(SubmitError::Invalid(why)) => {
+            refuse_row(&state, &ledger, &act, "invalid-request", now).await;
+            bad_request(why)
+        }
+        Err(SubmitError::NotApproved | SubmitError::NotQueued) => {
+            refuse_row(&state, &ledger, &act, "not-launchable", now).await;
+            problem(
+                ERR_INTERNAL,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the act was not in a launchable state",
+            )
+        }
+        Err(SubmitError::Ledger(e)) => {
+            tracing::warn!(act = %act.id, error = %e, "dispatch ledger failed during launch");
+            refuse_row(&state, &ledger, &act, "ledger-error", now).await;
+            internal_problem()
+        }
     }
+}
+
+/// A 500 whose detail never carries an internal error string (paths).
+fn internal_problem() -> Response<Body> {
+    problem(
+        ERR_INTERNAL,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the dispatch ledger failed; see the daemon log",
+    )
 }
 
 /// The sender's harness label from the live registry, or empty.
@@ -926,6 +967,10 @@ mod tests {
         assert!(prompt_problem("/clear").is_some());
         assert!(prompt_problem("  \n@file").is_some());
         assert!(prompt_problem("a\0b").is_some());
+        assert_eq!(prompt_problem("tab\there"), None);
+        for bad in ["a\r\nb", "a\x1b[31mb", "a\x7fb", "a\x08b"] {
+            assert!(prompt_problem(bad).is_some(), "{bad:?}");
+        }
         assert_eq!(prompt_problem(&"x".repeat(PROMPT_MAX_BYTES)), None);
         assert!(prompt_problem(&"x".repeat(PROMPT_MAX_BYTES + 1)).is_some());
         // The pasted text always fits the service's cap.
