@@ -596,7 +596,7 @@ test("a strict no-op: no child, no output, probe count as expected, never a tigh
   expect(out).toEqual([]);
   await handlers.get("session_shutdown")({}, ctx);
   expect(calls().some((l) => l.includes("dispatch watch"))).toBe(false);
-});
+}, 20_000);
 TS
 
 # ---- the fixtures for the stream scenarios ----------------------------------

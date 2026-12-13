@@ -124,7 +124,7 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         let n = seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let id = format!("new{n:05}");
-                        rows.lock().unwrap().push(row(&id));
+                        rows.lock().unwrap().push(row(&id, "claude"));
                         json!({"status": "ok", "data": {"id": id}})
                     }
                     "viewer_open" | "viewer_close" | "paste" | "enter" => {
