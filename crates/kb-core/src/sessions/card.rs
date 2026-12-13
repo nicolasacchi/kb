@@ -132,6 +132,12 @@ pub struct SessionCard {
     /// Registry-derived per request (kb-server `terminal_lane`); the card
     /// gives agents and the CLI no attach or type surface.
     pub terminal: TerminalLane,
+    /// DISP14: dispatch counts for this session, derived per request from
+    /// the `kb-dispatch/1` ledger (kb-server `control_lane`). Counts and one
+    /// flag only: no body, args or question text and no other session's id.
+    /// SURFACED, NEVER SCORED (invariant #11). Unavailable (with a reason)
+    /// when `[dispatch]` is off or the ledger is unreadable.
+    pub control: ControlLane,
     /// STATSX4: the deterministic per-session figures (tokens, cache, turns,
     /// time, context, harness-reported cost) over the newest capture.
     /// Computed per request, persisted nowhere, SURFACED, NEVER SCORED
@@ -684,6 +690,37 @@ impl TerminalLane {
     }
 }
 
+/// The control lane (DISP14): how many dispatch acts target or come from
+/// this session, by derived state. Counts only; an act is counted once per
+/// side. `hands_off` is the policy flag the operator set for this session.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ControlLane {
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Acts aimed at this session that wait for the operator.
+    pub pending_in: u32,
+    /// Acts this session sent that wait for the operator.
+    pub pending_out: u32,
+    /// Acts aimed at this session approved or free, not yet delivered.
+    pub queued_in: u32,
+    /// Acts this session sent (any state).
+    pub sent: u32,
+    /// Acts aimed at this session (any state).
+    pub received: u32,
+    pub hands_off: bool,
+}
+
+impl ControlLane {
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            available: false,
+            reason: Some(reason.into()),
+            ..Default::default()
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // `text` — the daemon-rendered plain text the CLI prints verbatim.
 // ---------------------------------------------------------------------------
@@ -1096,7 +1133,28 @@ pub fn render_text(card: &SessionCard) -> String {
         }
     }
     push(terminal_line(&card.terminal));
+    push(control_line(&card.control));
     out
+}
+
+/// The one `control:` line, shared by both renderers. Counts only.
+fn control_line(c: &ControlLane) -> String {
+    if c.available {
+        sanitize_line(&format!(
+            "control: {} pending in, {} pending out, {} queued in, sent {}, received {}{}",
+            c.pending_in,
+            c.pending_out,
+            c.queued_in,
+            c.sent,
+            c.received,
+            if c.hands_off { ", hands-off" } else { "" }
+        ))
+    } else {
+        sanitize_line(&format!(
+            "control: unavailable ({})",
+            c.reason.as_deref().unwrap_or("unreadable")
+        ))
+    }
 }
 
 /// The one `terminal:` line, shared by the capture-backed and the
@@ -1144,6 +1202,7 @@ fn render_pending_text(card: &SessionCard, sections: &[(String, Vec<String>)]) -
         lines.extend(live);
     }
     lines.push(terminal_line(&card.terminal));
+    lines.push(control_line(&card.control));
     let mut out = lines.join("\n");
     out.push('\n');
     out
@@ -1185,6 +1244,7 @@ mod tests {
             slate: SlateLane::unavailable("no slate"),
             children: ChildrenLane::default(),
             terminal: TerminalLane::unavailable("terminal disabled", false),
+            control: ControlLane::unavailable("dispatch disabled"),
             stats: StatsLane::unavailable("x"),
         }
     }
@@ -1290,6 +1350,7 @@ mod tests {
             "slate",
             "children",
             "terminal",
+            "control",
         ] {
             assert!(v.get(key).is_some(), "missing lane key {key}");
         }
@@ -1309,6 +1370,7 @@ mod tests {
             "slate",
             "children",
             "terminal",
+            "control",
         ] {
             assert!(
                 v[key].get("available").is_some(),
@@ -1321,6 +1383,13 @@ mod tests {
         assert_eq!(v["terminal"]["reason"], "terminal disabled");
         assert_eq!(v["terminal"]["admitted"], false);
         assert!(v["terminal"].get("term_id").is_none());
+        // The control lane is derived per request: unavailable with the
+        // disabled reason, counts at zero, and its one text line.
+        assert_eq!(v["control"]["available"], false);
+        assert_eq!(v["control"]["reason"], "dispatch disabled");
+        assert_eq!(v["control"]["pending_in"], 0);
+        assert_eq!(v["control"]["hands_off"], false);
+        assert!(render_text(&card).contains("control: unavailable (dispatch disabled)"));
         // An unavailable lane carries its reason and default payloads.
         assert_eq!(v["live"]["available"], false);
         assert_eq!(v["live"]["reason"], "not live");

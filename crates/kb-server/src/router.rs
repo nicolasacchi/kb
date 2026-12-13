@@ -591,6 +591,23 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         // here writes the ledger or emits an event.
         .route("/dispatch", get(routes::dispatch_api::list))
         .route("/dispatch/{id}", get(routes::dispatch_api::show))
+        // kbt2 DISP14 (sessctl U1.4) -- the OPERATOR-ONLY mutations, each
+        // gated IN THE HANDLER with the terminal-tier gate (exact Origin,
+        // intent header, token callers refused, no loopback bypass), plus
+        // the policy read the board needs. Static segments win over `{id}`.
+        .route("/dispatch/policy", get(routes::dispatch_ops::policy))
+        .route("/dispatch/pause", post(routes::dispatch_ops::pause))
+        .route("/dispatch/resume", post(routes::dispatch_ops::resume))
+        .route("/dispatch/hands-off", post(routes::dispatch_ops::hands_off))
+        .route(
+            "/dispatch/{id}/approve",
+            post(routes::dispatch_ops::approve),
+        )
+        .route("/dispatch/{id}/deny", post(routes::dispatch_ops::deny))
+        .route(
+            "/dispatch/{root}/stop-chain",
+            post(routes::dispatch_ops::stop_chain),
+        )
         // W3.A/P4 — the projects facet (registry-merged rollup cards).
         // Static, before `/{session_id}`.
         .route("/sessions/projects", get(routes::sessions::projects))
