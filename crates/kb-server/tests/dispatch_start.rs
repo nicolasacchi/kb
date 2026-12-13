@@ -1584,7 +1584,12 @@ async fn a_stop_is_admitted_during_a_global_pause_and_every_other_verb_is_refuse
     assert_eq!(operator_post(s.addr, "pause").await, 200);
 
     // Text acts stay refused under the pause.
-    let (st, v) = post_start(s.addr, &send_body("child-1", "more", Some("parent-1")), false).await;
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "more", Some("parent-1")),
+        false,
+    )
+    .await;
     assert_eq!(st, 503, "{v}");
     assert_eq!(problem_type(&v), "urn:kb:errors:dispatch-paused");
 
@@ -1611,7 +1616,10 @@ async fn a_stop_is_admitted_during_a_global_pause_and_every_other_verb_is_refuse
     // So is the stop of a running own child: no key, no kill.
     let (st, v) = post_start(s.addr, &stop_body("d-1", Some("parent-1")), false).await;
     assert_eq!(st, 202, "{v}");
-    assert!(v["text"].as_str().unwrap().contains("no key was sent"), "{v}");
+    assert!(
+        v["text"].as_str().unwrap().contains("no key was sent"),
+        "{v}"
+    );
     assert_eq!(s.fake.count("kill"), 0);
     assert_eq!(s.fake.count("paste"), 0, "nothing was typed under the pause");
 
