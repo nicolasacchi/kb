@@ -12,7 +12,7 @@ import {
   type DispatchAct,
   type DispatchPolicy,
 } from "../api/dispatch";
-import { bannerActs, controlledSessions, mergeActs } from "../lib/dispatchBoard";
+import { bannerActs, controlledSessions, mergeActs, pendingCount } from "../lib/dispatchBoard";
 
 export const DISPATCH_KEY = ["dispatch"] as const;
 export const DISPATCH_LIST_KEY = ["dispatch", "list"] as const;
@@ -149,4 +149,24 @@ export function useControlledSessions(): ReadonlySet<string> {
   });
   const data = q.data;
   return useMemo(() => (enabled && data?.kind === "ok" ? controlledSessions(data.data.items) : EMPTY_SET), [enabled, data]);
+}
+
+/**
+ * DISP31 - how many acts wait for the operator's tap and can still be
+ * released (their five minutes are not up by `nowMs`). The query is the
+ * board's own pending read (same key, same fetch), re-read when
+ * `dispatch.updated` arrives; the count never rides a stream of its own.
+ */
+export function usePendingCount(enabled: boolean, nowMs: number): number {
+  const q = useQuery({
+    queryKey: DISPATCH_PENDING_KEY,
+    queryFn: ({ signal }) => fetchDispatchList({ state: "pending-operator" }, signal),
+    staleTime: Infinity,
+    enabled,
+  });
+  const data = q.data;
+  return useMemo(
+    () => (enabled && data?.kind === "ok" ? pendingCount(data.data.items, nowMs) : 0),
+    [enabled, data, nowMs],
+  );
 }

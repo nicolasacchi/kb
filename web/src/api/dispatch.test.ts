@@ -66,6 +66,31 @@ describe("operator mutations", () => {
     expect(init.body).toBeUndefined();
   });
 
+  it("DISP31: approve with text posts the operator's edit as {text} and nothing else", async () => {
+    const f = stubFetch(new Response(JSON.stringify({ ids: ["d-9", "d-10"], state: "delivered" }), { status: 200 }));
+    await approveAct("d-1", "my own words");
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/dispatch/d-1/approve");
+    expect(JSON.parse(String(init.body))).toEqual({ text: "my own words" });
+    expect((init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+  });
+
+  it("DISP31: a text-lost or expired refusal keeps its code and detail", async () => {
+    for (const code of ["text-lost", "expired"]) {
+      stubFetch(
+        new Response(JSON.stringify({ code, detail: `${code}: why` }), {
+          status: 409,
+          headers: { "Content-Type": "application/problem+json" },
+        }),
+      );
+      const e = (await approveAct("d-1").catch((x) => x)) as DispatchApiError;
+      expect(e).toBeInstanceOf(DispatchApiError);
+      expect(e.status).toBe(409);
+      expect(e.code).toBe(code);
+      expect(e.message).toBe(`${code}: why`);
+    }
+  });
+
   it("uses the six routes with the right bodies", async () => {
     const f = stubFetch(new Response(JSON.stringify({ ids: [] }), { status: 200 }));
     await setPaused(true);
