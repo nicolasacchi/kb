@@ -572,7 +572,14 @@ async fn approve_that_cannot_release_writes_no_approve_row() {
     assert_eq!(ledger_bytes(&paths), before, "nothing was written");
     assert_eq!(state_of(addr, "d-10").await, "pending-operator");
     // `text` on an act that carries none.
-    let resp = op_post(addr, "/api/dispatch/d-9/approve", Some(r#"{"text":"x"}"#), &[], &[]).await;
+    let resp = op_post(
+        addr,
+        "/api/dispatch/d-9/approve",
+        Some(r#"{"text":"x"}"#),
+        &[],
+        &[],
+    )
+    .await;
     assert_eq!(problem_code(resp, 400).await, "dispatch-bad-request");
     assert_eq!(ledger_bytes(&paths), before);
     // d-1 is from 1970: expired. Only the expiry row is written.
