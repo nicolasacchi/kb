@@ -1716,3 +1716,43 @@ async fn sent_text_reaches_the_runner_only_never_disk_or_a_log() {
         audit[0]
     );
 }
+
+#[tokio::test]
+async fn a_reply_to_an_undelivered_act_is_never_free_and_a_replied_start_stays_stoppable() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+
+    // Step 1: a stranger's send to child-1 is recorded pending-operator, but
+    // its row still names child-1 as the recipient and stranger-1 as sender.
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "forged", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("pending-operator")), "{v}");
+    let forged = v["id"].as_str().unwrap().to_string();
+    // Step 2: child-1 "replies" to it. Never free: the act reached no one.
+    let (st, v) = post_start(
+        s.addr,
+        &reply_body(&forged, "payload", Some("child-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("pending-operator")), "{v}");
+    assert!(s.fake.pastes().is_empty(), "{:?}", s.fake.ops());
+
+    // A start the child already replied to is still a running child: the
+    // parent's stop records and closes the chain.
+    let (st, v) = post_start(
+        s.addr,
+        &reply_body("d-1", "all done", Some("child-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    assert_eq!(show(s.addr, "d-1").await["state"], "replied");
+    let (st, v) = post_start(s.addr, &stop_body("d-1", Some("parent-1")), false).await;
+    assert_eq!(st, 202, "{v}");
+    assert_ne!(v["state"], "refused", "{v}");
+}

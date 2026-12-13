@@ -829,6 +829,15 @@ impl DeliveryService {
         had
     }
 
+    /// Drop the pending `seen` marks of a session that ended: it will never
+    /// beat again, so the entry would otherwise live as long as the daemon.
+    pub fn forget_session(&self, session_id: &str) {
+        self.awaiting_seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(session_id);
+    }
+
     /// The beat handler's second hook, called for a `prompt` or `turn_end`
     /// beat of `session_id` BEFORE [`on_turn_end`](Self::on_turn_end): every
     /// act delivered to that session earlier and still `delivered` gets ONE

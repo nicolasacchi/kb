@@ -753,7 +753,15 @@ async fn do_reply(cx: &Cx<'_>, of: &str, text: &str) -> Response<Body> {
     } else {
         act.to.as_ref().and_then(|t| t.session_id.clone())
     };
-    let free = cx.operator || (cx.known && cx.sender_sid.is_some() && cx.sender_sid == recipient);
+    // Free only when the answered act really reached its recipient: a
+    // pending, refused, queued or cancelled act (whose recorded recipient is
+    // only a claim) can never be the door for a spoofed two-step reply.
+    let reached = matches!(
+        derive_state(act.seq, &cx.rows),
+        Some(DerivedState::Delivered | DerivedState::Seen | DerivedState::Replied)
+    );
+    let free = cx.operator
+        || (cx.known && reached && cx.sender_sid.is_some() && cx.sender_sid == recipient);
     let consent = if free {
         Consent::Free
     } else {
@@ -806,8 +814,11 @@ async fn do_stop(cx: &Cx<'_>, of: &str) -> Response<Body> {
         state,
         Some(DerivedState::PendingOperator | DerivedState::Queued)
     );
-    let stoppable =
-        undelivered || matches!(state, Some(DerivedState::Delivered | DerivedState::Seen));
+    // A start the child has already replied to is still a running child
+    // (kb_core `stopped_sessions` accepts it too).
+    let stoppable = undelivered
+        || matches!(state, Some(DerivedState::Delivered | DerivedState::Seen))
+        || (act.kind == Kind::Start && state == Some(DerivedState::Replied));
     let own_queued = state == Some(DerivedState::Queued)
         && act.from.kind == FromKind::Session
         && Some(&act.from.id) == cx.sender_sid.as_ref();

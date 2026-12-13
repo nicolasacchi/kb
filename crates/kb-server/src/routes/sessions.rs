@@ -9538,6 +9538,12 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         }
     }
 
+    if body.event == "end" {
+        if let Some(svc) = state.dispatch_start.current() {
+            svc.forget_session(&outcome.row.session_id);
+        }
+    }
+
     Json(serde_json::json!({
         "ok": true,
         "session_id": outcome.row.session_id,
