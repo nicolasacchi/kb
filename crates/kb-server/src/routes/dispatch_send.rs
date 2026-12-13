@@ -994,6 +994,11 @@ mod tests {
             Verb::Stop,
             serde_json::json!({"kind":"stop","of":"d-1","session_id":"s-1"})
         ));
+        // A single-line slash command is a valid text.
+        assert!(ok(
+            Verb::Send,
+            serde_json::json!({"kind":"send","to":"s","text":"/clear"})
+        ));
         for (v, j) in [
             (
                 Verb::Send,
@@ -1001,7 +1006,7 @@ mod tests {
             ),
             (
                 Verb::Send,
-                serde_json::json!({"kind":"send","to":"s","text":"/clear"}),
+                serde_json::json!({"kind":"send","to":"s","text":"/clear\nmore"}),
             ),
             (
                 Verb::Send,
