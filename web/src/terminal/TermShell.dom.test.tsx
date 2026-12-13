@@ -11,6 +11,8 @@ vi.mock("@kb/ui/useCloseRequest", () => ({ useCloseRequest: closeReq }));
 // The real Conversation tab needs a query client; these tests pin the shell
 // itself against the placeholders (the tab has its own tests).
 vi.mock("./rail/registerTabs", () => ({}));
+// DISP24: the control banner (a query consumer) has its own tests; here the shell is pinned without a client.
+vi.mock("../components/dispatch/ControlBanner", () => ({ ControlBanner: () => null }));
 // CONVNEED: the banner has its own tests; here only the shell wiring is pinned.
 vi.mock("./needs/NeedsYouBanner", () => ({
   NeedsYouBanner: ({ onJump }: { onJump: () => void }) => (

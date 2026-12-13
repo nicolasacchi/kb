@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { PageHeader } from "@kb/ui/PageHeader";
 import { StateCard } from "@kb/ui/StateCard";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
@@ -9,7 +9,16 @@ import { useIdentity } from "../hooks/useArtifactHost";
 import { useNowTick } from "../hooks/useNowTick";
 import { useConfirm } from "../components/ConfirmProvider";
 import { approveAct, denyAct, setHandsOff, setPaused, stopChain } from "../api/dispatch";
-import { needsYou, sessionToggles, threadRows } from "../lib/dispatchBoard";
+import {
+  chainSummaries,
+  filterActs,
+  needsYou,
+  parseBoardFilter,
+  READ_ONLY_TEXT,
+  sessionToggles,
+  stopChainConfirmBody,
+  threadRows,
+} from "../lib/dispatchBoard";
 import { NeedsYou } from "../components/dispatch/NeedsYou";
 import { ActList } from "../components/dispatch/ActList";
 import { PolicyBar } from "../components/dispatch/PolicyBar";
@@ -32,13 +41,27 @@ export default function DispatchBoardRoute() {
   const canAct = identity?.terminal_admitted === true;
 
   const needs = useMemo(() => needsYou(data.acts), [data.acts]);
-  const rows = useMemo(() => threadRows(data.acts), [data.acts]);
+  // DISP24: `?session=` / `?root=` narrow the Acts list only (the Needs-you list is never filtered).
+  const [params, setParams] = useSearchParams();
+  const filter = useMemo(() => parseBoardFilter(params.toString()), [params]);
+  const filtered = filter.session !== undefined || filter.root !== undefined;
+  const view = useMemo(() => filterActs(data.acts, filter), [data.acts, filter]);
+  const rows = useMemo(() => threadRows(view), [view]);
   const toggles = useMemo(() => sessionToggles(data.acts, data.policy), [data.acts, data.policy]);
 
+  const clearFilter = () => {
+    const next = new URLSearchParams(params);
+    next.delete("session");
+    next.delete("root");
+    setParams(next);
+  };
+
+  // No optimistic state: after the confirm the rows change only when the `dispatch.updated` re-read lands.
   const onStopChain = async (root: string) => {
+    const undelivered = chainSummaries(data.acts).find((c) => c.root === root)?.undelivered ?? 0;
     const ok = await confirm({
       title: `Stop chain ${root}?`,
-      body: "This cancels every act in the chain that has not been delivered yet. Acts already delivered are not recalled and no terminal is closed.",
+      body: stopChainConfirmBody(undelivered, root),
       confirmLabel: "Stop chain",
       danger: true,
     });
@@ -72,7 +95,7 @@ export default function DispatchBoardRoute() {
       <>
         {!canAct && (
           <p className="kb-dispatch__readonly" role="note" data-testid="dispatch-readonly">
-            Read-only: approving, denying, pausing and stopping need the terminal tier ([terminal] enabled) for this caller.
+            {READ_ONLY_TEXT}
           </p>
         )}
         <PolicyBar
@@ -95,12 +118,25 @@ export default function DispatchBoardRoute() {
           <h2 id="kb-dispatch-all-h" className="kb-dispatch__h2">
             Acts <span className="kb-dispatch__count">{rows.length}</span>
           </h2>
+          {filtered && (
+            <p className="kb-dispatch__filter" data-testid="dispatch-filter">
+              <span className="kb-dispatch__chip">
+                {filter.session !== undefined ? `Session ${filter.session}` : `Chain ${filter.root}`}
+                {filter.session !== undefined && filter.root !== undefined ? ` / chain ${filter.root}` : ""}
+              </span>
+              <button type="button" className="kb-dispatch__btn kb-dispatch__btn--quiet" aria-label="Clear filter" onClick={clearFilter}>
+                Clear
+              </button>
+            </p>
+          )}
           {rows.length === 0 ? (
             <p className="kb-dispatch__quiet" data-testid="dispatch-empty">
-              No dispatch acts yet. When an agent or you tell a session to do something, it is listed here.
+              {filtered
+                ? "No dispatch acts match this filter."
+                : "No dispatch acts yet. When an agent or you tell a session to do something, it is listed here."}
             </p>
           ) : (
-            <ActList rows={rows} acts={data.acts} canAct={canAct} actions={actions} onStopChain={(r) => void onStopChain(r)} now={now} />
+            <ActList rows={rows} acts={view} canAct={canAct} actions={actions} onStopChain={(r) => void onStopChain(r)} now={now} />
           )}
           {data.truncated && <p className="kb-dispatch__quiet">Older acts are not shown: this lists the newest 200.</p>}
         </section>
