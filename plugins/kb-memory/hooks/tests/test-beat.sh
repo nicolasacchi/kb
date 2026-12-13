@@ -1566,6 +1566,64 @@ o="$(beat_dryrun claude turn_end '{"session_id":"g2-f2","cwd":"/w","prompt":"not
 o="$(beat_dryrun omp prompt '{"session_id":"g2-f3","cwd":"/w","prompt":"omp prompt"}')"
 [ "$(jget "$o" 'has("first_prompt")')" = "false" ] && ok "first_prompt: claude only" || bad "first_prompt on omp (got: $o)"
 
+# --- GLANCE5: the first_prompt marker is written only after a successful send ----
+G5CACHE="$(mktemp -d)"
+G5BIN="$(mktemp -d)"
+g5_stub() { printf '#!/bin/sh\nexit %s\n' "$1" >"$G5BIN/curl"; chmod +x "$G5BIN/curl"; }
+g5_real() { # real (non-dry-run) beat; waits for the detached subshell (bounded)
+  printf '%s' "$(jq -nc --arg sid "$1" --arg p "$2" '{session_id:$sid,cwd:"/w",prompt:$p}')" \
+    | env XDG_CACHE_HOME="$G5CACHE" PATH="$G5BIN:$PATH" KB_DAEMON_URL=http://127.0.0.1:9 "$BEAT" claude prompt >/dev/null 2>&1
+  local i
+  for i in $(seq 1 50); do
+    ls "$G5CACHE"/kb/first-prompt-* >/dev/null 2>&1 && return 0
+    sleep 0.1
+  done
+  return 0
+}
+g5_marker_count() { ls "$G5CACHE"/kb/first-prompt-* 2>/dev/null | wc -l | tr -d ' '; }
+g5_dry() { # $1 sid, $2 prompt
+  printf '%s' "$(jq -nc --arg sid "$1" --arg p "$2" '{session_id:$sid,cwd:"/w",prompt:$p}')" \
+    | env XDG_CACHE_HOME="$G5CACHE" KB_BEAT_DRYRUN=1 "$BEAT" claude prompt 2>/dev/null
+}
+g5_start() { # $1 sid, $2 source ("" = none), $3 event
+  jq -nc --arg sid "$1" --arg s "$2" '{session_id:$sid,cwd:"/w"} + (if $s != "" then {source:$s} else {} end)' \
+    | env XDG_CACHE_HOME="$G5CACHE" KB_BEAT_DRYRUN=1 "$BEAT" claude "${3:-start}" >/dev/null 2>&1
+}
+g5_stub 22
+g5_real g5-f1 "first words"
+sleep 0.5
+if [ "$(g5_marker_count)" = 0 ] && [ "$(jget "$(g5_dry g5-f1 "again")" '.first_prompt')" = "again" ]; then
+  ok "first_prompt: a failed send leaves no marker, the next prompt still carries first_prompt"
+else
+  bad "failed send consumed the first prompt (markers=$(g5_marker_count))"
+fi
+rm -rf "$G5CACHE"; G5CACHE="$(mktemp -d)"
+g5_stub 0
+g5_real g5-f2 "first words"
+if [ "$(g5_marker_count)" = 1 ] && [ "$(jget "$(g5_dry g5-f2 "second")" 'has("first_prompt")')" = "false" ]; then
+  ok "first_prompt: a successful send writes the marker, the second prompt carries none"
+else
+  bad "successful send marker (markers=$(g5_marker_count))"
+fi
+# resume / compact keep the first prompt of the SAME session id; every other start and end clear it
+for src in resume compact; do
+  rm -rf "$G5CACHE"; G5CACHE="$(mktemp -d)"
+  g5_dry g5-r1 "first" >/dev/null
+  g5_start g5-r1 "$src"
+  [ "$(jget "$(g5_dry g5-r1 "later")" 'has("first_prompt")')" = "false" ] && ok "first_prompt: kept across a $src start" || bad "$src start cleared the marker"
+done
+for src in startup clear ""; do
+  rm -rf "$G5CACHE"; G5CACHE="$(mktemp -d)"
+  g5_dry g5-r2 "first" >/dev/null
+  g5_start g5-r2 "$src"
+  [ "$(jget "$(g5_dry g5-r2 "later")" '.first_prompt')" = "later" ] && ok "first_prompt: cleared by a start with source '${src:-none}'" || bad "start '$src' kept the marker"
+done
+rm -rf "$G5CACHE"; G5CACHE="$(mktemp -d)"
+g5_dry g5-r3 "first" >/dev/null
+g5_start g5-r3 resume end
+[ "$(jget "$(g5_dry g5-r3 "later")" '.first_prompt')" = "later" ] && ok "first_prompt: end clears it even with a source" || bad "end kept the marker"
+rm -rf "$G5CACHE" "$G5BIN"
+
 # --- KB_BEAT_CONTENT=0: no free text at all ------------------------------------------
 NC="KB_BEAT_CONTENT=0"
 oq="$(g2_pre "$(g2_ask g2-c1 "a question?" 3)" $NC)"
