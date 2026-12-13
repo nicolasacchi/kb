@@ -313,18 +313,21 @@ export function touchesRetryInterval(
 }
 
 export function useSessionDetail(sessionId: string | null): UseSessionDetail {
-  const pendingSeen = useRef<{ sid: string | null; n: number }>({
-    sid: null,
-    n: 0,
-  });
+  // The last touches answer + how many pending ones in a row, kept in a ref
+  // (not read off `query.state.data`, which would make the query's type
+  // depend on its own refetchInterval).
+  const pendingSeen = useRef<{
+    sid: string | null;
+    n: number;
+    last: TouchesResponse | null;
+  }>({ sid: null, n: 0, last: null });
   const q = useQuery({
     queryKey: ["session", sessionId] as const,
     enabled: !!sessionId,
-    refetchInterval: (query) =>
-      touchesRetryInterval(
-        query.state.data?.touches,
-        pendingSeen.current.sid === sessionId ? pendingSeen.current.n : 0,
-      ),
+    refetchInterval: () =>
+      pendingSeen.current.sid === sessionId
+        ? touchesRetryInterval(pendingSeen.current.last, pendingSeen.current.n)
+        : false,
     queryFn: async ({ signal }) => {
       const sid = sessionId as string;
       const [
@@ -350,8 +353,12 @@ export function useSessionDetail(sessionId: string | null): UseSessionDetail {
         fetchSessionResearch(sid, signal),
         fetchSessionComments(sid, signal),
       ]);
-      if (pendingSeen.current.sid !== sid) pendingSeen.current = { sid, n: 0 };
-      pendingSeen.current.n = touches.pending ? pendingSeen.current.n + 1 : 0;
+      const prev = pendingSeen.current;
+      pendingSeen.current = {
+        sid,
+        n: touches.pending && prev.sid === sid ? prev.n + 1 : touches.pending ? 1 : 0,
+        last: touches,
+      };
       return {
         detail,
         memories,
