@@ -115,7 +115,8 @@ test.describe("T18 phone Drive: choice bar", () => {
   test("shows only while the session is blocked; y sends the key; it goes away when the block clears", async ({ page }) => {
     // The live-status poll is 10 s: flipping the fake's row is picked up on the next poll.
     test.setTimeout(90_000);
-    const stats = (await installFakeTerminal(page, { total: 200, seedLines: 200, drive: true, viewer: VIEWER })) as Stats;
+    // OMPKEYS: y/n and the digits are the Claude bar's keys (omp's prompts do not take them).
+    const stats = (await installFakeTerminal(page, { total: 200, seedLines: 200, drive: true, viewer: VIEWER, harness: "claude" })) as Stats;
     stats.setBlocked(true, "Bash");
     await page.goto(`${BASE}/sessions/${SID}`);
     await page.locator('[data-testid="session-sec-terminal"] > summary').click();
