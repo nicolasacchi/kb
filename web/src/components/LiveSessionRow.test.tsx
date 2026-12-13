@@ -261,4 +261,31 @@ describe("LiveSessionRow - identity, state and links", () => {
     );
     expect(screen.getByTestId("nowf-row").id).toBe("kb-now-blocked");
   });
+
+  it("GLANCE4: a working row is one line: name, state with age, and ONE summary element carrying the full text as title", () => {
+    const text = "Editing a very long file path /work/alpha/src/some/deep/module/file.ts to add the thing";
+    mount(row({ session_id: "w1", last_line: text, holder: "agent" }));
+    const li = screen.getByTestId("nowf-row");
+    expect(within(li).getByTestId("nowf-name")).toBeTruthy();
+    expect(within(li).getByTestId("nowf-state").textContent).toContain("working");
+    const summary = within(li).getByTestId("nowf-doing");
+    expect(summary.getAttribute("title")).toBe(text);
+    expect(li.querySelectorAll("[data-testid='nowf-doing']")).toHaveLength(1);
+    expect(screen.queryByTestId("nowf-request")).toBeNull();
+    expect(screen.queryByTestId("nowf-request-more")).toBeNull();
+    expect(screen.queryByTestId("nowf-request-source")).toBeNull();
+  });
+
+  it("GLANCE4: the last-tool summary carries its own text in the title", () => {
+    mount(row({ session_id: "w2", holder: "agent", last_tool: "Bash", last_tool_at: NOW_SECS - 30 }));
+    const summary = screen.getByTestId("nowf-doing");
+    expect(summary.textContent).toMatch(/^last: Bash/);
+    expect(summary.getAttribute("title")).toContain(summary.textContent ?? "never");
+  });
+
+  it("GLANCE4: only a blocked row takes the request block, with at most four option chips", () => {
+    mount(blockedRow({ request: REQ({ options: ["a", "b", "c", "d", "e"] }) }));
+    expect(screen.getByTestId("nowf-request")).toBeTruthy();
+    expect(screen.getAllByTestId("nowf-option")).toHaveLength(4);
+  });
 });

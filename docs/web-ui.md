@@ -165,6 +165,7 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
 - **Attention.** The tab title shows `(n) ` for the n sessions blocked on you, and
   the installed app's badge follows where supported (same live-status query as
   the waiting chip; no push, no service worker).
+- **The Now band on `/sessions`.** Live sessions sit grouped by folder (or by state) in one-line rows that fill the viewport height, in columns from 1280px wide, with a sticky counts bar and only a session waiting on you taking a second line.
 - **Themes.** The theme family comes from the shared kbc-theme/1 generator: the
   default **kb-classic** plus 13 other families (29 themes, each with dark and
   light variants where the family has them). The choice is stored in this
