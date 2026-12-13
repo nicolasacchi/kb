@@ -74,8 +74,13 @@ test.describe("Now band on a phone", () => {
         await toggle.scrollIntoViewIfNeeded();
         const box = await toggle.boundingBox();
         expect(box, dir).not.toBeNull();
-        expect(box!.y, dir).toBeGreaterThanOrEqual(0);
-        expect(box!.y + box!.height, dir).toBeLessThanOrEqual(844);
+        // Not under the fixed Spine at the top, nor the tab bar at the bottom.
+        const chrome = await page.evaluate(() => ({
+          spineBottom: document.querySelector(".kb-head")?.getBoundingClientRect().bottom ?? 0,
+          tabTop: document.querySelector(".kb-tabbar")?.getBoundingClientRect().top ?? 844,
+        }));
+        expect(box!.y, dir).toBeGreaterThanOrEqual(chrome.spineBottom - 0.5);
+        expect(box!.y + box!.height, dir).toBeLessThanOrEqual(chrome.tabTop + 0.5);
         expect(box!.height, dir).toBeGreaterThanOrEqual(43.5);
         const open = await toggle.getAttribute("aria-expanded");
         expect(open, dir).toBe(dir === BLOCKED.dir ? "true" : "false");

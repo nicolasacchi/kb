@@ -178,7 +178,7 @@ test("sessions: list, Q14 sticky day head against the Spine", async ({ page }, i
         "[data-kb-viewbar-more]",
         '[data-testid="sessions-project-pill"]',
       ]) {
-        const c = await cornerSamples(p, sel);
+        const c = await cornerSamples(p, sel, { scrollIntoView: true });
         console.log(`PHUI2-PROBE corners ${sz} ${sel} ${cornerSummary(c)}`);
         // A corner that falls outside a rounded control and lands on its plain container is not an overlap;
         // another interactive element (or nothing) on top is.

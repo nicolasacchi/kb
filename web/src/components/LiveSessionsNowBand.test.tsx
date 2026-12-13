@@ -848,8 +848,11 @@ describe("LiveSessionsNowBand - By folder needs-you count (GLANCE5)", () => {
     expect(needs[0].closest("button")).toBe(toggles.find((t) => t.getAttribute("aria-expanded") === "true"));
     expect(needs[0].closest("button")?.textContent).toContain("1 need you");
     const closed = toggles.find((t) => t.getAttribute("aria-expanded") === "false") as HTMLElement;
+    const closedBody = document.getElementById(closed.getAttribute("aria-controls") as string);
+    expect(closedBody?.hasAttribute("hidden")).toBe(true);
     fireEvent.click(closed);
     expect(closed.getAttribute("aria-expanded")).toBe("true");
+    expect(closedBody?.hasAttribute("hidden")).toBe(false);
   });
 
   it("the desktop band has neither the toggle nor the count", () => {

@@ -661,7 +661,9 @@ if [ "$harness" = "claude" ] && [ "$event" = "prompt" ] && [ "$content_ok" -eq 1
       | gsub("[\t\r\n]"; " ") | gsub("[\u0001-\u001f\u007f]"; "") | gsub("\\s+"; " ")
       | sub("^ +"; "") | sub(" +$"; "") | .[0:70]' 2>/dev/null)" || first_prompt=""
     # GLANCE5: the marker is written only after a successful send (below), so a failed
-    # send does not lose the first prompt.
+    # send does not lose the first prompt. Race: the write happens in the detached send, so two
+    # prompt beats fired before the first POST returns (<=2 s) both carry first_prompt; the daemon
+    # keeps the first one it stored (first-write-wins), so the second is harmless.
     if [ -n "$first_prompt" ] && mkdir -p "$(dirname "$_fp_marker")" 2>/dev/null; then
       _fp_pending=1
     fi

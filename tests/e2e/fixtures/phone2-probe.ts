@@ -220,16 +220,16 @@ export async function noHorizontalOverflow(page: Page): Promise<number> {
 export type CornerSample = { at: string; hit: "self" | "descendant" | "other" | "none"; by: string };
 
 /** `elementFromPoint` at the four corners (2 px in) and the centre of the first visible `sel`. null = no such element. */
-export async function cornerSamples(page: Page, sel: string): Promise<{ box: Box; samples: CornerSample[] } | null> {
-  return page.evaluate((sel) => {
+export async function cornerSamples(page: Page, sel: string, opts: { scrollIntoView?: boolean } = {}): Promise<{ box: Box; samples: CornerSample[] } | null> {
+  return page.evaluate(({ sel, scrollIntoView }) => {
     const el = [...document.querySelectorAll(sel)].find((e) => {
       const r = e.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
     });
     if (!el) return null;
-    // GLANCE5: a page that grows (live rows above the list) can leave the control below the fold; only then bring it into view.
+    // GLANCE5: opt-in (sessions only): a page that grows (live rows above the list) can leave the control below the fold.
     const r0 = el.getBoundingClientRect();
-    if (r0.top < 0 || r0.bottom > window.innerHeight) (el as HTMLElement).scrollIntoView({ block: "center" });
+    if (scrollIntoView && (r0.top < 0 || r0.bottom > window.innerHeight)) (el as HTMLElement).scrollIntoView({ block: "center" });
     const r = el.getBoundingClientRect();
     const q = (n: number) => Math.round(n * 10) / 10;
     const pts: [string, number, number][] = [
@@ -246,7 +246,7 @@ export async function cornerSamples(page: Page, sel: string): Promise<{ box: Box
       return { at, hit: kind as "self" | "descendant" | "other" | "none", by };
     });
     return { box: { x: q(r.x), y: q(r.y), w: q(r.width), h: q(r.height) }, samples };
-  }, sel);
+  }, { sel, scrollIntoView: !!opts.scrollIntoView });
 }
 
 /** `a b c` summary of corner samples for a Q line: every sample hit the element or a descendant, or the intruder. */
