@@ -543,10 +543,12 @@ enum Cmd {
     },
     // Provenance: DISP12
     /// `kb dispatch`: read the dispatch ledger — who told which session to
-    /// do what, and what became of it. Every line names the actor (`operator`
-    /// or `claimed`, never verified), harness, session id, target and derived
-    /// state; the daemon renders the text, this verb prints it. Read-only:
-    /// nothing here sends, approves or cancels. Needs `[dispatch] enabled`.
+    /// do what, and what became of it — and start a new session (`new`).
+    /// Every line names the actor (`operator` or `claimed`, never verified),
+    /// harness, session id, target and derived state; the daemon renders the
+    /// text, this verb prints it. `ls`/`show`/`wait`/`watch` are read-only;
+    /// nothing here sends to an existing session, approves or cancels.
+    /// Needs `[dispatch] enabled`.
     Dispatch {
         #[command(subcommand)]
         action: DispatchAction,
@@ -4613,6 +4615,28 @@ enum DispatchAction {
         #[arg(long)]
         timeout: Option<u64>,
     },
+    /// Start a new session in a directory and hand it a first prompt. The
+    /// daemon records the act (the sender is the claimed `KB_SESSION_ID`,
+    /// never verified), enforces the caps, creates the terminal and pastes
+    /// the prompt once the child is ready. Prints the act id and how to wait:
+    /// `kb dispatch wait d-N`. Exit 0 accepted (queued, or pending the
+    /// operator's tap) · 1 error · 3 refused (a cap, a pause, a blocked
+    /// target). Needs `[dispatch]` and `[terminal]` enabled.
+    New {
+        /// Working directory of the new session (made absolute).
+        #[arg(long)]
+        cwd: String,
+        /// The harness to run.
+        #[arg(long, value_parser = ["claude", "omp"])]
+        harness: String,
+        /// Claim this session as the parent (default: you; naming another
+        /// session needs the operator's tap).
+        #[arg(long)]
+        parent_session: Option<String>,
+        /// The first prompt, or `-` to read it from stdin.
+        #[arg(required = true, num_args = 1..)]
+        prompt: Vec<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -8056,6 +8080,20 @@ async fn main() -> Result<()> {
                 DispatchAction::Wait { id, timeout } => dp::wait(&id, timeout, json, d, b).await,
                 DispatchAction::Watch { session, timeout } => {
                     dp::watch(session.as_deref(), timeout, json, d, b).await
+                }
+                DispatchAction::New {
+                    cwd,
+                    harness,
+                    parent_session,
+                    prompt,
+                } => {
+                    let args = dp::NewArgs {
+                        cwd,
+                        harness,
+                        parent_session,
+                        prompt: prompt.join(" "),
+                    };
+                    dp::new(args, json, d, b).await
                 }
             }
         }
