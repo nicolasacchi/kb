@@ -16,7 +16,7 @@ For the component/hook reference, see
 | `/search` | The full search page: query, one labelled control row (mode, scope, sort), results. Cmd+K is the quick version. |
 | `/memory` | Agent memory — recall-ranked memories with decay, salience and recall counts. |
 | `/sessions` | Worklog — captured agent sessions as title, outcome and one facts line each. |
-| `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from the Worklog head): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section for acts waiting on the operator with Approve / Deny over the full scrubbed text; a global Pause toggle and per-session Hands-off toggles. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. |
+| `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from the Worklog head): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section for acts waiting on the operator with Approve / Deny over the full scrubbed text; a global Pause toggle and per-session Hands-off toggles. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
 | `/terminals` | The Terminals hub (only for a caller the terminal tier admits; see [kb-term.md](kb-term.md#the-terminals-hub)). |
 | `/terminals/<id>` | One terminal's page: pane, header, switcher and the seven-tab right rail. `/term/<id>` and `/sessions?term=<id>` redirect here. |
 | `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet or Terminals hub header): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
@@ -36,6 +36,23 @@ For the component/hook reference, see
 
 Gallery state (view, kb, filters, sort, group, folder) lives in the URL,
 so any view is a shareable/reloadable link.
+
+Dispatch control surfaces (all absent, with no DOM node and no extra request,
+when `[dispatch]` is off or the caller may not read it):
+
+- **Control banner** — in a session's terminal view (verified binding only) and
+  on its session page: one line per act addressed to that session that is queued,
+  delivered or waiting for you (the daemon's own text, state and age; newest
+  first, three at most, then `+N more` to `/dispatch?session=<sid>`). A hands-off
+  session reads "Hands-off: agents cannot send to this session" with **Allow
+  again**; otherwise a **Hands-off** button; a paused daemon reads "Dispatch is
+  paused" with **Resume**. The buttons use the same operator routes as the board
+  and read disabled with the board's read-only wording when the terminal tier is
+  not admitted. The banner sits in normal flow above the pane, so on a phone it
+  never covers the input bar or the choice bar.
+- **Controlled chip** — a Now band row on `/sessions` shows a `controlled` chip
+  linking to `/dispatch?session=<sid>` while an act addressed to its session is
+  queued or waiting for you. One shared read serves every row.
 
 ## Chrome
 

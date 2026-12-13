@@ -12,13 +12,15 @@ import {
   type DispatchAct,
   type DispatchPolicy,
 } from "../api/dispatch";
-import { mergeActs } from "../lib/dispatchBoard";
+import { bannerActs, controlledSessions, mergeActs } from "../lib/dispatchBoard";
 
 export const DISPATCH_KEY = ["dispatch"] as const;
 export const DISPATCH_LIST_KEY = ["dispatch", "list"] as const;
 export const DISPATCH_PENDING_KEY = ["dispatch", "pending"] as const;
 export const DISPATCH_POLICY_KEY = ["dispatch", "policy"] as const;
 export const DISPATCH_PROBE_KEY = ["dispatch", "probe"] as const;
+export const DISPATCH_OPEN_KEY = ["dispatch", "open"] as const;
+export const dispatchSessionKey = (sid: string) => ["dispatch", "session", sid] as const;
 
 /**
  * True only when `GET /api/dispatch` answers 200 (dispatch is on and the caller
@@ -96,4 +98,55 @@ export function useDispatch(): DispatchBoardData {
     policy: policyData?.kind === "ok" ? policyData.data : null,
     truncated: listData?.kind === "ok" && listData.data.next_cursor !== null,
   };
+}
+
+// DISP24 - the control banner and the "controlled" chip. Both ride the one
+// shared probe (`useDispatchEnabled`, one request however many callers) and
+// their own query is `enabled` only once the probe answered 200, so a daemon
+// with `[dispatch]` off sees exactly the probe and nothing else. The
+// `["dispatch"]` prefix invalidation covers both keys.
+
+/** The policy read (`paused`, `hands_off`), or null until it is read or when dispatch is off. */
+export function useDispatchPolicy(enabled: boolean): DispatchPolicy | null {
+  const q = useQuery({
+    queryKey: DISPATCH_POLICY_KEY,
+    queryFn: ({ signal }) => fetchDispatchPolicy(signal),
+    staleTime: Infinity,
+    enabled,
+  });
+  return q.data?.kind === "ok" ? q.data.data : null;
+}
+
+/**
+ * The acts addressed to `sid` that a banner lists (in flight, newest first).
+ * The server's `session=` also matches senders and ancestry, so the result is
+ * re-filtered here to the acts whose target IS this session.
+ */
+export function useSessionActs(sid: string | undefined, enabled: boolean): DispatchAct[] {
+  const q = useQuery({
+    queryKey: dispatchSessionKey(sid ?? ""),
+    queryFn: ({ signal }) => fetchDispatchList(sid ? { session: sid, limit: 50 } : { limit: 50 }, signal),
+    staleTime: Infinity,
+    enabled: enabled && Boolean(sid),
+  });
+  const data = q.data;
+  return useMemo(
+    () => (sid && data?.kind === "ok" ? bannerActs(data.data.items, sid) : []),
+    [data, sid],
+  );
+}
+
+const EMPTY_SET: ReadonlySet<string> = new Set();
+
+/** The sessions with an open act addressed to them: ONE query shared by every Now-band row. */
+export function useControlledSessions(): ReadonlySet<string> {
+  const enabled = useDispatchEnabled();
+  const q = useQuery({
+    queryKey: DISPATCH_OPEN_KEY,
+    queryFn: ({ signal }) => fetchDispatchList({ state: "pending-operator,queued" }, signal),
+    staleTime: Infinity,
+    enabled,
+  });
+  const data = q.data;
+  return useMemo(() => (enabled && data?.kind === "ok" ? controlledSessions(data.data.items) : EMPTY_SET), [enabled, data]);
 }

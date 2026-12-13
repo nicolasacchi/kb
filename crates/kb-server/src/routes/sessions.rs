@@ -9676,6 +9676,29 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         state.bus.emit("session.state", payload);
     }
 
+    // kbt2 DISP23: a `prompt` or `turn_end` beat reaches the dispatch
+    // delivery service, response-neutral and a no-op until the service has
+    // been built. `on_beat` runs BEFORE `on_turn_end`, so the beat that
+    // delivers a held message does not also mark it seen.
+    if matches!(body.event.as_str(), "prompt" | "turn_end") {
+        if let Some(svc) = state.dispatch_start.current() {
+            let sid = outcome.row.session_id.clone();
+            let turn_end = body.event == "turn_end";
+            tokio::spawn(async move {
+                svc.on_beat(&sid).await;
+                if turn_end {
+                    svc.on_turn_end(&sid).await;
+                }
+            });
+        }
+    }
+
+    if body.event == "end" {
+        if let Some(svc) = state.dispatch_start.current() {
+            svc.forget_session(&outcome.row.session_id);
+        }
+    }
+
     Json(serde_json::json!({
         "ok": true,
         "session_id": outcome.row.session_id,

@@ -4598,12 +4598,16 @@ enum DispatchAction {
     Show { id: String },
     /// Block until the act is replied to or can never be. Exit 0 replied · 1
     /// error · 2 unknown id · 4 still open at the timeout · 5 gone (refused,
-    /// expired, cancelled, ended); 3 is unused.
+    /// expired, cancelled, ended). With `--until`: 0 the state was reached ·
+    /// 3 `refused:*` · 5 expired, cancelled or ended.
     Wait {
         id: String,
         /// Seconds (default 3600; 0 = forever).
         #[arg(long, default_value_t = 3600)]
         timeout: u64,
+        /// Stop at this state instead of waiting for the reply.
+        #[arg(long, value_parser = ["delivered", "seen", "replied", "terminal"])]
+        until: Option<String>,
     },
     /// Follow `dispatch.updated`: print new acts and state changes (the
     /// current ledger is seeded silently first).
@@ -4636,6 +4640,38 @@ enum DispatchAction {
         /// The first prompt, or `-` to read it from stdin.
         #[arg(required = true, num_args = 1..)]
         prompt: Vec<String>,
+    },
+    /// Send a message to a session of your OWN chain (a child you started,
+    /// by session id or by its start act `d-N`). The sender is the claimed
+    /// `KB_SESSION_ID`, never verified. Any other target is recorded
+    /// `pending-operator` and nothing is delivered. A busy target is held and
+    /// delivered at its next turn end. Exit 0 accepted (delivered, queued or
+    /// pending the operator) · 1 error · 3 refused (a pause, a cap, a blocked
+    /// or hands-off target, a duplicate, a cycle, an unknown target).
+    Send {
+        /// The target session id, or the start act (`d-N`) that made it.
+        to: String,
+        /// The message, or `-` to read it from stdin.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
+    /// Stop an act. A queued act of yours is cancelled and its text dropped;
+    /// a running child you started is not interrupted and no terminal is
+    /// killed, but nothing more is delivered to it or its descendants. Any
+    /// other act is recorded `pending-operator`. Exit 0 accepted · 1 error ·
+    /// 2 unknown act · 3 refused (e.g. already final).
+    Stop {
+        /// The act to stop (`d-N`).
+        id: String,
+    },
+    /// Answer an act that was addressed to you: the text goes to the act's
+    /// sender. Exit 0 accepted · 1 error · 2 unknown act · 3 refused.
+    Reply {
+        /// The act you are answering (`d-N`).
+        id: String,
+        /// The answer, or `-` to read it from stdin.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
     },
 }
 
@@ -8077,7 +8113,10 @@ async fn main() -> Result<()> {
                     dp::ls(args, json, d, b).await
                 }
                 DispatchAction::Show { id } => dp::show(&id, json, d, b).await,
-                DispatchAction::Wait { id, timeout } => dp::wait(&id, timeout, json, d, b).await,
+                DispatchAction::Wait { id, timeout, until } => {
+                    let until = until.as_deref().and_then(dp::Until::parse);
+                    dp::wait(&id, timeout, until, json, d, b).await
+                }
                 DispatchAction::Watch { session, timeout } => {
                     dp::watch(session.as_deref(), timeout, json, d, b).await
                 }
@@ -8094,6 +8133,13 @@ async fn main() -> Result<()> {
                         prompt: prompt.join(" "),
                     };
                     dp::new(args, json, d, b).await
+                }
+                DispatchAction::Send { to, text } => {
+                    dp::send(&to, &text.join(" "), json, d, b).await
+                }
+                DispatchAction::Stop { id } => dp::stop(&id, json, d, b).await,
+                DispatchAction::Reply { id, text } => {
+                    dp::reply(&id, &text.join(" "), json, d, b).await
                 }
             }
         }

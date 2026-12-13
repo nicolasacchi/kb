@@ -9,6 +9,8 @@
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useConversation } from "../hooks/useConversation";
+import { useControlledSessions } from "../hooks/useDispatch";
+import { boardHref } from "../lib/dispatchBoard";
 import { harnessGlyph } from "../lib/sessionChips";
 import { relativeAge } from "../lib/time";
 import { MAX_REQUEST_OPTIONS, rowName, rowRequest } from "../lib/liveRowWire";
@@ -32,6 +34,7 @@ import {
   type NeedsKind,
 } from "../terminal/needs/needsYou";
 import type { ConversationResult, LiveStatusRow } from "../api/sessions";
+import "../styles/dispatch.css";
 
 export type RequestSource = "hook" | "transcript" | "reason" | "none";
 
@@ -136,6 +139,8 @@ export default function LiveSessionRow({
 }) {
   const location = useLocation();
   const [open, setOpen] = useState(false);
+  // DISP24: one shared query for the whole band; it runs only once the dispatch probe answered 200.
+  const controlled = useControlledSessions().has(row.session_id);
   const blocked = isRowBlocked(row);
   // The Conversation read is made only for a blocked row whose beat carried no request text (finite
   // staleTime Infinity, bridge-invalidated: one fetch per such row, never a poll).
@@ -211,6 +216,16 @@ export default function LiveSessionRow({
           >
             {liveHonestyLabel(honesty)}
           </span>
+        )}
+        {controlled && (
+          <Link
+            to={boardHref({ session: row.session_id })}
+            className="kb-dispatch-controlled"
+            data-testid="nowf-controlled"
+            title="Acts from another actor wait to be delivered to this session"
+          >
+            controlled
+          </Link>
         )}
       </div>
 
