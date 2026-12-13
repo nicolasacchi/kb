@@ -9,6 +9,7 @@ import {
   pressEnter,
   releaseSize,
   sendKey,
+  sendKeys,
   sendText,
   takeSize,
   type Drive,
@@ -195,5 +196,24 @@ describe("sendText with enter is ONE round trip (FUPHONESEND)", () => {
     replies.push(json(422, { type: "urn:kb:errors:terminal-refused", detail: "multi-line paste refused" }));
     await expect(sendText(mkDrive(), "a\nb", { enter: true })).rejects.toBeInstanceOf(DriveError);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("sendKeys: several keys in one request", () => {
+  it("posts one request carrying every key in order, with the viewer and intent header", async () => {
+    const r = await sendKeys(mkDrive(), ["Down", "Enter"]);
+    expect(r).toEqual({ kind: "sent" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("/api/terms/abcd1234/keys");
+    expect(body(calls[0])).toEqual({ keys: ["Down", "Enter"], viewer: "ws-abc1234567" });
+    expect(headers(calls[0])["X-Kb-Intent"]).toBe("terminal");
+  });
+
+  it("applies the claude guard to each key; declining sends nothing", async () => {
+    const confirm = vi.fn(async () => false);
+    const r = await sendKeys(mkDrive({ harness: "claude", confirm }), ["Enter", "Left"]);
+    expect(r).toEqual({ kind: "declined" });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(0);
   });
 });

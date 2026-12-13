@@ -522,6 +522,28 @@ with the terminal, a maximised overlay elsewhere) and, where the browser has
 element fullscreen, from the phone bar; see
 [kb-term.md](kb-term.md#desktop-panel).
 
+### Choice bar keys per harness
+
+The phone Drive dock shows a choice bar while the bound session is blocked.
+What a button sends depends on the harness that raised the prompt and what it
+asked, from one map (`web/src/terminal/phone/choiceKeys.ts`). Only combinations
+that were observed on a real session send keys; every other one shows the
+options as text with "Answer this in the terminal".
+
+| Harness and prompt | Buttons (one press = one request) |
+|---|---|
+| claude, any prompt | 1-4 (5-9 behind a disclosure), y, n, Enter, Esc, Up, Down: one key each |
+| omp, tool approval | Approve (Enter), Session (Down then Enter, one request), Deny (Esc), Up, Down, Enter |
+| omp, ask form | Up, Down, Enter only; the options are listed as text |
+| omp plan review, no request on the beat, any other harness | none: read-only text and the hint |
+
+omp ignores digits and `y` on its prompts, so none are offered. Under omp's
+`approvalKeys: strict` setting Enter does nothing (only Ctrl+Q approves, which is
+not one of the relayable key names), and the bar cannot see that setting, so
+Approve may have no effect there. A press first re-reads the live session row and
+sends only if the request the bar was rendered from is still the current one;
+otherwise nothing is sent, the bar refreshes and a toast says the prompt changed.
+
 ## Stale-anchors dashboard
 
 When a reindex breaks a comment's anchor (the text it pointed at moved or
