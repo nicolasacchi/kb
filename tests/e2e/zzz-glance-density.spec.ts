@@ -63,6 +63,7 @@ test.describe("Now band density", () => {
       );
       const columns = new Set(groups.map((g) => Math.round(g.getBoundingClientRect().left))).size;
       return {
+        foreign: document.querySelectorAll('[data-testid="nowf-group"]').length - dirs.length,
         heads,
         rows,
         rowHeights,
@@ -74,7 +75,9 @@ test.describe("Now band density", () => {
     expect(m.heads).toEqual([true, true, true, true]);
     expect(m.rows).toHaveLength(8);
     expect(m.rows.every(Boolean)).toBe(true);
-    expect(m.scrollHeight).toBeLessThanOrEqual(m.clientHeight + 1);
+    // Other zzz specs may leave live sessions of their own in the band: the whole-band no-scroll claim only
+    // holds when ours are the only groups; the per-element containment above holds either way.
+    if (m.foreign === 0) expect(m.scrollHeight).toBeLessThanOrEqual(m.clientHeight + 1);
     expect(m.columns).toBeGreaterThan(1);
     for (const h of m.rowHeights) expect(h).toBeLessThan(48);
     // The blocked row still carries its request, on a second line.
