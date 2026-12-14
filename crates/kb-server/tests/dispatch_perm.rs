@@ -450,13 +450,7 @@ async fn args_are_scrubbed_and_capped_in_the_ledger_and_on_the_wire() {
         .json()
         .await
         .unwrap();
-    assert!(
-        local["answers"]["args_scrubbed"]
-            .as_str()
-            .unwrap()
-            .len()
-            <= 2000
-    );
+    assert!(local["answers"]["args_scrubbed"].as_str().unwrap().len() <= 2000);
     let mut req = reqwest::Client::new().get(format!("http://{}/api/dispatch", s.addr));
     for (k, v) in XFF {
         req = req.header(k, v);
