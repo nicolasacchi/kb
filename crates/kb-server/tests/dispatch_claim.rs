@@ -628,21 +628,6 @@ async fn another_harness_outside_kb_term_is_still_refused_and_so_is_an_act_await
 }
 
 #[tokio::test]
-async fn an_omp_session_echoing_a_kb_term_id_is_refused_fast_not_held() {
-    let s = boot(opts_on(), |_| {}).await;
-    // The row echoes KB_TERM_ID but no listed terminal verifies it (the bind
-    // window): no extension runs there, so a hold could never be claimed.
-    beat(s.addr, "omp-pending-1", "omp", "start", Some("tghost")).await;
-    let (st, v) = op_send(s.addr, "omp-pending-1", "hello").await;
-    assert_eq!(st, 409, "{v}");
-    assert_eq!(problem_type(&v), "urn:kb:errors:not-in-kb-term");
-    assert_eq!(
-        refusal_of(&s.paths, "d-1").as_deref(),
-        Some("not-in-kb-term")
-    );
-}
-
-#[tokio::test]
 async fn a_session_in_kb_term_keeps_the_runner_paste_only() {
     let s = boot(opts_on(), |_| {}).await;
     bind(&s, "omp-term-1", "omp", "tterm", true).await;
@@ -663,13 +648,30 @@ async fn a_session_that_binds_a_terminal_after_the_hold_cannot_claim() {
     bind(&s, "omp-ext-1", "omp", "tlate", true).await;
     let (st, v) = claim(s.addr, &id, "omp-ext-1").await;
     assert_eq!(st, 409, "{v}");
-    assert_eq!(problem_type(&v), "urn:kb:errors:bound-to-kb-term");
+    // Either the claim's own check, or the sweeper got there first and the
+    // act is already closed.
+    assert!(
+        ["urn:kb:errors:bound-to-kb-term", "urn:kb:errors:claim-refused"]
+            .contains(&problem_type(&v).as_str()),
+        "{v}"
+    );
     assert!(v.get("text").is_none());
     assert_eq!(
         s.fake.count("paste"),
         0,
         "the held act is never pasted either"
     );
+    // The sweeper gives the stranded act its reason instead of letting it
+    // sit `queued` until the 15-minute limit.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while state_of(&s.paths, &id) != "refused:bound-to-kb-term" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never closed: {}",
+            state_of(&s.paths, &id)
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 #[tokio::test]

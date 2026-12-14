@@ -667,13 +667,6 @@ impl LiveRegistry {
             })
     }
 
-    /// DISP35 — the row echoes a kb-term id (`KB_TERM_ID`), bound or not
-    /// yet: such a session runs inside kb-term, so its extension never runs.
-    pub fn term_claimed(&self, sid: &str) -> bool {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.get(sid).is_some_and(|r| r.term.is_some())
-    }
-
     /// T13 — the term bound to `sid`, only if that row is also the winner
     /// for its term (a stolen row reports nothing).
     pub fn term_for_session(&self, sid: &str, now_unix: i64) -> Option<String> {

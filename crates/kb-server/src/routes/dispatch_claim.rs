@@ -283,6 +283,24 @@ async fn sweep_once(state: &Arc<KbHandles>, now: i64) {
         if deadline <= now {
             state.dispatch_start.claims.forget(&id);
             expire_row(state, &ledger, &id, now).await;
+            continue;
+        }
+        // A session that was in kb-term's bind window when the act was held
+        // has bound its terminal since: no extension runs there, so the act
+        // can never be claimed. Close it with its reason now, not silently
+        // at the 15-minute limit.
+        if let (Some(a), Some((sid, _))) = (act, state.dispatch_start.claims.meta(&id)) {
+            if state.live_registry.term_for_session(&sid, now).is_some() {
+                state.dispatch_start.claims.forget(&id);
+                crate::routes::dispatch_start::refuse_row(
+                    state,
+                    &ledger,
+                    a,
+                    "bound-to-kb-term",
+                    now,
+                )
+                .await;
+            }
         }
     }
 }

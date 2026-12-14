@@ -385,10 +385,10 @@ fn resolve_session(cx: &Cx<'_>, sid: &str) -> Resolved {
             problem: None,
         },
         // DISP35: an omp session outside kb-term is reachable through its
-        // own extension; every other harness stays refused, and so does an omp
-        // session whose row echoes a kb-term id (bind window: no extension
-        // runs there, so a hold could never be claimed).
-        None if harness == "omp" && !cx.state.live_registry.term_claimed(sid) => Resolved {
+        // own extension; every other harness stays refused. (An omp session
+        // that is in kb-term but not yet verified-bound is held too: the
+        // sweeper closes the act `bound-to-kb-term` once it binds.)
+        None if harness == "omp" => Resolved {
             sid: Some(sid.to_string()),
             term: None,
             harness,
