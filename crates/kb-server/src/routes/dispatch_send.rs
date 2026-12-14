@@ -81,6 +81,8 @@ pub(crate) enum Verb {
     Send,
     Stop,
     Reply,
+    /// DISP32: launch a finished session again (`routes::dispatch_resume`).
+    Resume,
 }
 
 impl Verb {
@@ -91,6 +93,7 @@ impl Verb {
             "send" => Some(Verb::Send),
             "stop" => Some(Verb::Stop),
             "reply" => Some(Verb::Reply),
+            "resume" => Some(Verb::Resume),
             _ => None,
         }
     }
@@ -129,6 +132,20 @@ struct ReplyBody {
     session_id: Option<String>,
 }
 
+/// `resume`: exactly one of `of` / `to` names the session.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResumeBody {
+    kind: String,
+    #[serde(default)]
+    of: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+    text: String,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
 /// A parsed, validated request.
 struct Req {
     /// `to` (send) or `of` (stop, reply).
@@ -161,12 +178,21 @@ fn parse(verb: Verb, body: &[u8]) -> Result<Req, Response<Body>> {
                 serde_json::from_slice(body).map_err(|_| bad_request("malformed reply body"))?;
             (b.kind, b.of, Some(b.text), b.session_id, "reply")
         }
+        Verb::Resume => {
+            let b: ResumeBody =
+                serde_json::from_slice(body).map_err(|_| bad_request("malformed resume body"))?;
+            let subject = match (b.of, b.to) {
+                (Some(s), None) | (None, Some(s)) => s,
+                _ => return Err(bad_request("resume needs exactly one of of / to")),
+            };
+            (b.kind, subject, Some(b.text), b.session_id, "resume")
+        }
     };
     if kind != want {
         return Err(bad_request(format!("kind must be \"{want}\"")));
     }
     match verb {
-        Verb::Send if !marker_id_ok(&subject) => {
+        Verb::Send | Verb::Resume if !marker_id_ok(&subject) => {
             return Err(bad_request("to must be a session id or an act id (d-N)"));
         }
         Verb::Stop | Verb::Reply if !act_id_ok(&subject) => {
@@ -293,6 +319,10 @@ fn urn_for(reason: &str) -> Option<&'static str> {
         "cycle" => "urn:kb:errors:cycle",
         "hands-off" => "urn:kb:errors:hands-off",
         "target-stopped" => "urn:kb:errors:target-stopped",
+        "target-finished" => "urn:kb:errors:target-finished",
+        "target-live" => "urn:kb:errors:target-live",
+        "resume-over-cap" => "urn:kb:errors:resume-over-cap",
+        "resume-unsupported" => "urn:kb:errors:resume-unsupported",
         "no-reply-target" => "urn:kb:errors:no-reply-target",
         "not-stoppable" => "urn:kb:errors:not-stoppable",
         _ => return None,
@@ -306,7 +336,16 @@ fn answer(act_id: &str, reason: &str, status: Option<StatusCode>) -> Response<Bo
         Some(urn) => problem(
             urn,
             status.unwrap_or(StatusCode::CONFLICT),
-            format!("{act_id} refused: {reason}"),
+            match reason {
+                "target-finished" => format!(
+                    "{act_id} refused: target-finished; that session has ended, use kind \"resume\" \
+                     (kb dispatch resume) to continue it"
+                ),
+                "target-live" => format!(
+                    "{act_id} refused: target-live; that session is running, use kind \"send\""
+                ),
+                _ => format!("{act_id} refused: {reason}"),
+            },
         ),
         None => refusal_response(act_id, reason),
     }
@@ -316,20 +355,20 @@ fn answer(act_id: &str, reason: &str, status: Option<StatusCode>) -> Response<Bo
 // Context
 // ---------------------------------------------------------------------------
 
-struct Cx<'a> {
-    state: &'a Arc<KbHandles>,
-    ledger: &'a Arc<DispatchLedger>,
-    svc: &'a Arc<DeliveryService>,
+pub(crate) struct Cx<'a> {
+    pub(crate) state: &'a Arc<KbHandles>,
+    pub(crate) ledger: &'a Arc<DispatchLedger>,
+    pub(crate) svc: &'a Arc<DeliveryService>,
     /// The ledger BEFORE this request's act row.
-    rows: Vec<Row>,
-    actor: Actor,
-    operator: bool,
+    pub(crate) rows: Vec<Row>,
+    pub(crate) actor: Actor,
+    pub(crate) operator: bool,
     /// The claimed session id of an agent caller.
-    sender_sid: Option<String>,
+    pub(crate) sender_sid: Option<String>,
     /// The agent caller is a session the live registry knows.
-    known: bool,
-    loopback: bool,
-    now: i64,
+    pub(crate) known: bool,
+    pub(crate) loopback: bool,
+    pub(crate) now: i64,
 }
 
 /// A resolved target session.
@@ -376,7 +415,17 @@ fn resolve_session(cx: &Cx<'_>, sid: &str) -> Resolved {
         );
     }
     let harness = sender_harness(cx.state, sid);
-    match cx.state.live_registry.term_for_session(sid, cx.now) {
+    let term = cx.state.live_registry.term_for_session(sid, cx.now);
+    // DISP32: an ended session is never typed into and never held for an
+    // extension that is gone; `resume` is the verb for it.
+    if term.is_none() && crate::routes::dispatch_resume::registry_finished(cx.state, sid, cx.now) {
+        return Resolved::bad(
+            Some(sid.to_string()),
+            "target-finished",
+            StatusCode::CONFLICT,
+        );
+    }
+    match term {
         Some(term) => Resolved {
             sid: Some(sid.to_string()),
             term: Some(term),
@@ -422,6 +471,24 @@ fn resolve_token(cx: &Cx<'_>, token: &str) -> Resolved {
             Some(sid) => resolve_session(cx, &sid),
         },
     }
+}
+
+/// DISP32: a session id the registry has never heard of but some kb holds a
+/// capture of is a FINISHED session, not an unknown one: `send` refuses it
+/// `target-finished` (hint `resume`). Act-id tokens and non-captured ids keep
+/// the `unknown-target` answer.
+async fn finished_if_captured(cx: &Cx<'_>, res: Resolved, token: &str) -> Resolved {
+    let unknown = matches!(res.problem, Some(("unknown-target", _)));
+    if !unknown || act_id_ok(token) {
+        return res;
+    }
+    let Some(sid) = res.sid.clone() else {
+        return res;
+    };
+    if crate::routes::dispatch_resume::captured(cx.state, &sid).await {
+        return Resolved::bad(Some(sid), "target-finished", StatusCode::CONFLICT);
+    }
+    res
 }
 
 // ---------------------------------------------------------------------------
@@ -525,6 +592,7 @@ pub(crate) async fn handle(
         Verb::Send => do_send(&cx, &req.subject, &text).await,
         Verb::Reply => do_reply(&cx, &req.subject, &text).await,
         Verb::Stop => do_stop(&cx, &req.subject).await,
+        Verb::Resume => crate::routes::dispatch_resume::do_resume(&cx, &req.subject, &text).await,
     }
 }
 
@@ -534,7 +602,7 @@ pub(crate) async fn handle(
 
 /// LEDGER FIRST: append the act row. A failed append delivers nothing.
 #[allow(clippy::result_large_err)]
-async fn append_act(
+pub(crate) async fn append_act(
     cx: &Cx<'_>,
     kind: Kind,
     to: Option<Target>,
@@ -566,7 +634,7 @@ async fn append_act(
     })
 }
 
-async fn refused(
+pub(crate) async fn refused(
     cx: &Cx<'_>,
     act: &Row,
     reason: &'static str,
@@ -577,7 +645,7 @@ async fn refused(
 }
 
 /// 202 with the daemon-composed text.
-async fn accepted(cx: &Cx<'_>, id: &str, extra: Option<&str>) -> Response<Body> {
+pub(crate) async fn accepted(cx: &Cx<'_>, id: &str, extra: Option<&str>) -> Response<Body> {
     match compose(cx.ledger, id, cx.loopback, extra).await {
         Some(r) => no_store_json(StatusCode::ACCEPTED, &r),
         None => problem(
@@ -617,11 +685,9 @@ async fn text_refusal(cx: &Cx<'_>, act: &Row, res: &Resolved) -> Option<Response
     if let Some((reason, status)) = res.problem {
         return Some(refused(cx, act, reason, Some(status)).await);
     }
-    // DISP35: the extension channel holds only free acts; an act waiting for
-    // the operator to a session outside kb-term keeps the old refusal.
-    if res.ext && act.consent.effective() != Consent::Free {
-        return Some(refused(cx, act, "not-in-kb-term", Some(StatusCode::CONFLICT)).await);
-    }
+    // DISP32: an act waiting for the operator to an omp session outside
+    // kb-term is recorded pending like any other; the operator's approve
+    // re-resolves and hands it to the extension hold (dispatch_ops).
     let target = res.sid.as_deref()?;
     if stopped_sessions(&cx.rows).contains(target) {
         return Some(refused(cx, act, "target-stopped", None).await);
@@ -648,7 +714,7 @@ async fn deliver(cx: &Cx<'_>, act: &Row, res: &Resolved, text: &str) -> Response
             // DISP35: hold the raw text for the target's own extension.
             let target = res.sid.as_deref().unwrap_or_default();
             return match crate::routes::dispatch_claim::hold(
-                cx.state, &cx.rows, act, target, &cx.actor, text, cx.now,
+                cx.state, &cx.rows, act, target, &cx.actor, text, false, cx.now,
             ) {
                 Ok(()) => {
                     accepted(
@@ -700,12 +766,18 @@ async fn deliver(cx: &Cx<'_>, act: &Row, res: &Resolved, text: &str) -> Response
 
 /// DISP31: keep the raw text of a `pending-operator` act in the service's
 /// memory (never on disk) until the operator taps, denies, or it expires.
-fn hold_text(cx: &Cx<'_>, act: &Row, text: &str) {
+pub(crate) fn hold_text(cx: &Cx<'_>, act: &Row, text: &str) {
+    hold_text_with_cwd(cx, act, text, None);
+}
+
+/// [`hold_text`] for an act that also carries a working directory (a pending
+/// `resume`; memory only).
+pub(crate) fn hold_text_with_cwd(cx: &Cx<'_>, act: &Row, text: &str, cwd: Option<String>) {
     cx.svc.hold_pending(
         act.seq,
         crate::dispatch_delivery::PendingHold {
             raw_text: text.to_string(),
-            cwd: None,
+            cwd,
             held_at: act.at,
         },
     );
@@ -725,6 +797,7 @@ fn unknown_act(id: &str) -> Response<Body> {
 
 async fn do_send(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
     let res = resolve_token(cx, to);
+    let res = finished_if_captured(cx, res, to).await;
     let lin = match res.sid.as_deref() {
         Some(s) => chain_of(&cx.rows, s),
         None => Lineage {

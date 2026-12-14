@@ -76,9 +76,9 @@ use crate::dispatch_delivery::PolicyView;
 use crate::middleware::is_loopback_origin;
 use crate::routes::dispatch_send::act_id_ok;
 use crate::routes::dispatch_start::{
-    append_blocking, bad_request, bodiless_404, compose_paste, ensure_service, internal_problem,
-    marker_id_ok, no_store_json, problem, read_rows, recent_acts, refuse_row, sender_harness,
-    ERR_DISPATCH_PAUSED, ERR_PAYLOAD_TOO_LARGE, ERR_RATE_CAP,
+    append_blocking, bad_request, bodiless_404, compose_paste, compose_paste_edited,
+    ensure_service, internal_problem, marker_id_ok, no_store_json, problem, read_rows, recent_acts,
+    refuse_row, sender_harness, ERR_DISPATCH_PAUSED, ERR_PAYLOAD_TOO_LARGE, ERR_RATE_CAP,
 };
 use crate::state::KbHandles;
 
@@ -110,6 +110,9 @@ pub(crate) struct Hold {
     pub actor: Actor,
     pub text: String,
     pub expires_at: i64,
+    /// DISP32: the operator edited the text before approving it; the claim
+    /// then composes the marker with `edited by operator`.
+    pub edited: bool,
 }
 
 impl std::fmt::Debug for Hold {
@@ -120,6 +123,7 @@ impl std::fmt::Debug for Hold {
             .field("session_id", &self.session_id)
             .field("text_len", &self.text.len())
             .field("expires_at", &self.expires_at)
+            .field("edited", &self.edited)
             .finish()
     }
 }
@@ -331,6 +335,7 @@ async fn expire_row(state: &Arc<KbHandles>, ledger: &Arc<DispatchLedger>, id: &s
 
 /// Hold `text` for the extension of `target`. `rows` is the ledger before
 /// this act. `Err(reason)` is a refusal reason the caller writes and answers.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn hold(
     state: &Arc<KbHandles>,
     rows: &[Row],
@@ -338,6 +343,7 @@ pub(crate) fn hold(
     target: &str,
     sender: &Actor,
     text: &str,
+    edited: bool,
     now: i64,
 ) -> Result<(), &'static str> {
     if PolicyView::from_rows(rows).is_hands_off(target) {
@@ -349,6 +355,7 @@ pub(crate) fn hold(
         actor: sender.clone(),
         text: text.to_string(),
         expires_at: now + QUEUE_TTL_SECS,
+        edited,
     });
     if !held {
         return Err("queue-full");
@@ -688,7 +695,11 @@ pub async fn claim(
         // answer a claim with no text.
         return problem(ERR_CLAIM_REFUSED, StatusCode::CONFLICT, "not-held");
     };
-    let text = compose_paste(&id, &hold.actor, &hold.actor.harness, &hold.text);
+    let text = if hold.edited {
+        compose_paste_edited(&id, &hold.actor, &hold.actor.harness, &hold.text)
+    } else {
+        compose_paste(&id, &hold.actor, &hold.actor.harness, &hold.text)
+    };
     no_store_json(StatusCode::OK, &ClaimReply { id, text })
 }
 
@@ -1061,6 +1072,7 @@ mod tests {
             actor: session("other"),
             text: text.into(),
             expires_at: exp,
+            edited: false,
         }
     }
 
@@ -1343,6 +1355,7 @@ mod tests {
             "t-1",
             &session("other"),
             SENTINEL,
+            false,
             NOW,
         )
         .unwrap();

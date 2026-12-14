@@ -333,6 +333,9 @@ pub enum Op {
         cwd: String,
         /// The raw first message. Memory only.
         text: String,
+        /// DISP32: resume this harness session instead of starting a new
+        /// one (the raw harness id; `None` for a plain start).
+        resume_sid: Option<String>,
     },
 }
 
@@ -354,10 +357,16 @@ impl fmt::Debug for Op {
                 .field("text_len", &text.len())
                 .finish(),
             Op::Kill { term_id } => f.debug_struct("Kill").field("term_id", term_id).finish(),
-            Op::Start { harness, text, .. } => f
+            Op::Start {
+                harness,
+                text,
+                resume_sid,
+                ..
+            } => f
                 .debug_struct("Start")
                 .field("harness", harness)
                 .field("text_len", &text.len())
+                .field("resume", &resume_sid.is_some())
                 .finish(),
         }
     }
@@ -1287,11 +1296,17 @@ impl DeliveryService {
                 let now = self.clock.now_unix();
                 // Step 1: the launch (once).
                 if e.launched.is_none() {
-                    let Op::Start { harness, cwd, .. } = &e.op else {
+                    let Op::Start {
+                        harness,
+                        cwd,
+                        resume_sid,
+                        ..
+                    } = &e.op
+                    else {
                         return self.refuse(&e, "runner-bad-reply").await;
                     };
                     let harness = *harness;
-                    let req = Self::launch_request(harness, cwd, None);
+                    let req = Self::launch_request(harness, cwd, resume_sid.clone());
                     return match self.runner.call(&req).await {
                         Err(c) => self.refuse(&e, call_reason(c)).await,
                         Ok(RunnerReply::Err { code, .. }) => {
@@ -2421,6 +2436,7 @@ mod tests {
             harness: Harness::Claude,
             cwd: "/tmp/x".into(),
             text: text.into(),
+            resume_sid: None,
         }
     }
 
@@ -2474,6 +2490,57 @@ mod tests {
         assert_eq!(d.session_id.as_deref(), Some("sess-1"), "bound child");
         assert_eq!(r.state(seq), "delivered");
         assert!(r.svc.tick().await.is_empty(), "nothing left held");
+    }
+
+    fn launch_resume_sids(r: &Rig) -> Vec<Option<String>> {
+        r.runner
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|q| match q {
+                RunnerRequest::Launch { resume_sid, .. } => Some(resume_sid.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_resume_start_launches_with_the_harness_resume_id_and_a_plain_start_without() {
+        let r = rig();
+        unbind(&r);
+        let seq = r.act(Kind::Resume, Consent::Free, Some("words"));
+        let op = Op::Start {
+            harness: Harness::Claude,
+            cwd: "/tmp/x".into(),
+            text: "[m]\nhello".into(),
+            resume_sid: Some("raw-sid-1".into()),
+        };
+        assert_eq!(r.svc.submit(seq, op).await.unwrap(), SubmitOutcome::Held);
+        assert_eq!(launch_resume_sids(&r), [Some("raw-sid-1".to_string())]);
+        // Readiness is the start's: nothing is pasted before the child binds.
+        assert!(r.runner.pasted_texts().is_empty());
+        let r2 = rig();
+        unbind(&r2);
+        let seq = start_act(&r2);
+        r2.svc.submit(seq, start_op("hi")).await.unwrap();
+        assert_eq!(launch_resume_sids(&r2), [None]);
+    }
+
+    #[test]
+    fn a_start_debug_names_the_resume_but_never_the_text_or_the_id() {
+        let op = Op::Start {
+            harness: Harness::Claude,
+            cwd: "/tmp/x".into(),
+            text: "SECRET-WORDS".into(),
+            resume_sid: Some("SECRET-SID".into()),
+        };
+        let d = format!("{op:?}");
+        assert!(d.contains("resume: true"), "{d}");
+        assert!(
+            !d.contains("SECRET-WORDS") && !d.contains("SECRET-SID"),
+            "{d}"
+        );
     }
 
     #[tokio::test]

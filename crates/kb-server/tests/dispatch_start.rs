@@ -15,6 +15,7 @@ use kb_core::dispatch::{
     Actor, Consent, DispatchLedger, FromKind, Kind, NewRow, OutcomeState, Row, Strength,
 };
 use kb_core::paths::KbPaths;
+use kb_core::storage::sqlite::{Db, SessionRow};
 use kb_core::types::KbName;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -2410,4 +2411,339 @@ async fn deny_ends_a_pending_act_and_a_later_approve_is_409() {
     assert_eq!(st, 409, "{v}");
     assert!(s.fake.pastes().is_empty());
     assert!(approve_rows(&s.paths).is_empty());
+}
+
+// ------------------------------------------------------------ DISP32 resume
+
+/// One capture row of the daemon's `smoke` kb (the sessions store a resume
+/// resolves against). Written after boot, like a landed capture.
+fn capture_row(
+    paths: &KbPaths,
+    sid: &str,
+    segment: Option<(&str, i64)>,
+    cwd: Option<&str>,
+    harness: &str,
+) {
+    let mut db = Db::open(&paths.kb_sqlite(&KbName::new("smoke").unwrap())).unwrap();
+    db.sessions_upsert(&SessionRow {
+        artifact_id: format!("art-{sid}"),
+        session_id: sid.into(),
+        started_at: 1_000,
+        ended_at: 1_600,
+        source_relative: format!("sessions/session-{sid}.html"),
+        harness: harness.into(),
+        cwd: cwd.map(str::to_string),
+        segment_of: segment.map(|(of, _)| of.to_string()),
+        segment_idx: segment.map(|(_, i)| i),
+        ..Default::default()
+    })
+    .unwrap();
+}
+
+fn resume_body(to: &str, text: &str, sid: Option<&str>) -> Value {
+    let mut b = json!({"kind": "resume", "to": to, "text": text});
+    if let Some(s) = sid {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
+/// A beat with an explicit `at` (unix seconds), for a session that went
+/// quiet long ago.
+async fn beat_at(addr: std::net::SocketAddr, sid: &str, event: &str, at: i64, extra: Value) {
+    let mut body = json!({
+        "v": 1, "session_id": sid, "harness": "claude", "event": event,
+        "at": at.to_string(), "cwd": "/work/proj", "pid": PANE_PID, "detail": {},
+    });
+    if let (Some(b), Some(e)) = (body.as_object_mut(), extra.as_object()) {
+        b.extend(e.clone());
+    }
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/beat"))
+        .header("Origin", BEAT_ORIGIN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200, "{:?}", resp.text().await);
+}
+
+/// The `launch` requests the runner saw.
+fn launches(s: &Stack) -> Vec<Value> {
+    s.fake
+        .reqs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["op"] == "launch")
+        .cloned()
+        .collect()
+}
+
+/// After a launch, bind a session to the new terminal and wait for the one
+/// paste the readiness gate allows.
+async fn bind_and_wait_for_paste(s: &Stack, sid: &str) -> String {
+    let term = s.fake.last_term();
+    prime_directory(s.addr).await;
+    beat(s.addr, sid, "start", Some(&term)).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    while s.fake.pastes().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no paste after the start beat: {:?}",
+            s.fake.ops()
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let pastes = s.fake.pastes();
+    assert_eq!(pastes.len(), 1, "{pastes:?}");
+    pastes[0].clone()
+}
+
+#[tokio::test]
+async fn a_finished_own_child_resumes_with_its_raw_id_and_the_text_is_pasted_after_readiness() {
+    let s = boot(Opts::on(), seed_chain).await;
+    capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
+    beat(s.addr, "parent-1", "start", None).await;
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("child-1", "carry on", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("queued")), "{v}");
+    let l = launches(&s);
+    assert_eq!(l.len(), 1, "{:?}", s.fake.ops());
+    assert_eq!(l[0]["resume_sid"], "child-1");
+    assert_eq!(l[0]["harness"], "claude");
+    assert_eq!(l[0]["cwd"], "/work/proj");
+    assert!(s.fake.pastes().is_empty(), "never typed before the beat");
+    let act = rows_of(&s.paths, Kind::Resume).pop().expect("a resume act");
+    assert_eq!(act.consent, Consent::Free);
+    assert_eq!(
+        act.to.as_ref().and_then(|t| t.session_id.as_deref()),
+        Some("child-1")
+    );
+    assert_eq!(act.body.as_ref().unwrap().scrubbed, "carry on");
+    let pasted = bind_and_wait_for_paste(&s, "child-1").await;
+    assert_eq!(
+        pasted,
+        format!(
+            "[kb-dispatch {} from claude session parent-1 (claimed)]\ncarry on",
+            act.id
+        )
+    );
+}
+
+#[tokio::test]
+async fn any_member_of_a_segmented_chain_resumes_the_raw_id_and_a_slash_text_is_pasted_alone() {
+    let s = boot(Opts::on(), |_| {}).await;
+    capture_row(&s.paths, "raw-1", None, Some("/work/head"), "claude");
+    capture_row(
+        &s.paths,
+        "raw-1-p02",
+        Some(("raw-1", 2)),
+        Some("/work/mid"),
+        "claude",
+    );
+    capture_row(
+        &s.paths,
+        "raw-1-p03",
+        Some(("raw-1", 3)),
+        Some("/work/tail"),
+        "claude",
+    );
+    let (st, v) = post_start(s.addr, &resume_body("raw-1-p02", "/compact", None), true).await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("queued")), "{v}");
+    let l = launches(&s);
+    assert_eq!(l.len(), 1, "{:?}", s.fake.ops());
+    assert_eq!(l[0]["resume_sid"], "raw-1", "the raw id of the chain");
+    assert_eq!(l[0]["cwd"], "/work/tail", "the tail part's directory");
+    let act = rows_of(&s.paths, Kind::Resume).pop().unwrap();
+    assert_eq!(act.from.strength, Strength::Operator);
+    // The session is running again now: a second resume names `send`.
+    let (st, v) = post_start(s.addr, &resume_body("raw-1", "again please", None), true).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-live");
+    assert_eq!(launches(&s).len(), 1);
+    let pasted = bind_and_wait_for_paste(&s, "raw-1").await;
+    assert_eq!(pasted, "/compact", "a slash command is pasted alone");
+}
+
+#[tokio::test]
+async fn a_resume_of_a_session_outside_the_senders_chain_waits_for_the_operator_with_a_cost_hint() {
+    let s = boot(Opts::on(), |_| {}).await;
+    capture_row(&s.paths, "old-1", None, Some("/work/old"), "claude");
+    capture_row(
+        &s.paths,
+        "old-1-p02",
+        Some(("old-1", 2)),
+        Some("/work/old"),
+        "claude",
+    );
+    beat(s.addr, "stranger-1", "start", None).await;
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("old-1-p02", "please continue", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    assert!(launches(&s).is_empty(), "nothing launched before the tap");
+    // The consent card's cost hint: segments always, bytes only when known.
+    let shown = show(s.addr, &id).await;
+    assert_eq!(shown["kind"], "resume");
+    assert_eq!(shown["resume_cost"], json!({"segments": 2}), "{shown}");
+    // It rides the list too, and no other act carries one.
+    let list: Value = reqwest::Client::new()
+        .get(format!("http://{}/api/dispatch", s.addr))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["items"][0]["resume_cost"]["segments"], 2, "{list}");
+
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(!v["state"].as_str().unwrap().starts_with("refused"), "{v}");
+    let l = launches(&s);
+    assert_eq!(l.len(), 1, "{:?}", s.fake.ops());
+    assert_eq!(l[0]["resume_sid"], "old-1");
+    // Once it is no longer waiting the hint is gone.
+    assert!(show(s.addr, &id).await.get("resume_cost").is_none());
+}
+
+#[tokio::test]
+async fn resume_refusals_are_named_and_launch_nothing() {
+    let s = boot(Opts::on(), |_| {}).await;
+    capture_row(&s.paths, "live-1", None, Some("/work/p"), "claude");
+    beat(s.addr, "live-1", "start", None).await;
+    capture_row(&s.paths, "codex-1", None, Some("/work/p"), "codex");
+    capture_row(&s.paths, "nocwd-1", None, None, "claude");
+    capture_row(&s.paths, "big-1", None, Some("/work/p"), "claude");
+    // big-1 went quiet 10 hours ago (presumed ended) and its capture was
+    // refused as over the cap.
+    let long_ago = chrono::Utc::now().timestamp() - 10 * 3600;
+    beat_at(s.addr, "big-1", "start", long_ago, json!({})).await;
+    beat_at(
+        s.addr,
+        "big-1",
+        "status",
+        long_ago,
+        json!({"status": {"capture": {"state": "refused", "reason": "over_cap", "bytes": 60_000_000u64, "at": long_ago}}}),
+    )
+    .await;
+    for (to, status, urn, reason) in [
+        ("never-seen-1", 404, "unknown-target", "unknown-target"),
+        ("live-1", 409, "target-live", "target-live"),
+        ("codex-1", 409, "resume-unsupported", "resume-unsupported"),
+        ("nocwd-1", 409, "resume-unsupported", "resume-unsupported"),
+        ("big-1", 409, "resume-over-cap", "resume-over-cap"),
+    ] {
+        let (st, v) = post_start(s.addr, &resume_body(to, "hi", None), true).await;
+        assert_eq!(st, status, "{to}: {v}");
+        assert_eq!(problem_type(&v), format!("urn:kb:errors:{urn}"), "{to}");
+        let act = rows_of(&s.paths, Kind::Resume).pop().unwrap();
+        assert_eq!(refusal_of(&s.paths, &act.id).as_deref(), Some(reason));
+    }
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+    // Bad bodies are 400s that write nothing.
+    let before = ledger_rows(&s.paths).len();
+    for body in [
+        json!({"kind": "resume", "text": "hi"}),
+        json!({"kind": "resume", "to": "a-1", "of": "b-1", "text": "hi"}),
+        json!({"kind": "resume", "to": "a b", "text": "hi"}),
+        json!({"kind": "resume", "to": "a-1", "text": "@file"}),
+        json!({"kind": "resume", "to": "a-1", "text": "/x\ny"}),
+        json!({"kind": "resume", "to": "a-1", "text": "hi", "extra": 1}),
+    ] {
+        let (st, v) = post_start(s.addr, &body, true).await;
+        assert_eq!(st, 400, "{body}: {v}");
+    }
+    assert_eq!(ledger_rows(&s.paths).len(), before);
+}
+
+#[tokio::test]
+async fn a_resume_counts_against_max_terms_like_a_start() {
+    let s = boot(
+        Opts {
+            max_terms: Some(1),
+            ..Opts::on()
+        },
+        |_| {},
+    )
+    .await;
+    capture_row(&s.paths, "old-1", None, Some("/work/p"), "claude");
+    s.fake.rows.lock().unwrap().push(row("tfull"));
+    let (st, v) = post_start(s.addr, &resume_body("old-1", "hi", None), true).await;
+    assert!(matches!(st, 409 | 429), "{st}: {v}");
+    let act = rows_of(&s.paths, Kind::Resume).pop().unwrap();
+    assert_eq!(
+        refusal_of(&s.paths, &act.id).as_deref(),
+        Some("terminal-cap")
+    );
+    assert!(launches(&s).is_empty());
+}
+
+#[tokio::test]
+async fn a_send_to_a_finished_session_is_refused_with_the_resume_hint() {
+    let s = boot(Opts::on(), |_| {}).await;
+    // Known only from a capture.
+    capture_row(&s.paths, "cap-1", None, Some("/work/p"), "claude");
+    let (st, v) = post_start(
+        s.addr,
+        &json!({"kind": "send", "to": "cap-1", "text": "hi"}),
+        true,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-finished");
+    assert!(v["detail"].as_str().unwrap().contains("resume"), "{v}");
+    // The registry says it ended.
+    beat(s.addr, "gone-1", "start", None).await;
+    beat(s.addr, "gone-1", "end", None).await;
+    let (st, v) = post_start(
+        s.addr,
+        &json!({"kind": "send", "to": "gone-1", "text": "hi"}),
+        true,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-finished");
+    assert_eq!(s.fake.count("paste"), 0);
+}
+
+#[tokio::test]
+async fn after_a_restart_a_pending_resume_needs_an_edited_text_and_re_derives_the_cwd() {
+    let s = boot(Opts::on(), |paths| {
+        seed_pending(
+            paths,
+            Kind::Resume,
+            "stranger-1",
+            "old-1",
+            "the old words",
+            10,
+        );
+    })
+    .await;
+    capture_row(&s.paths, "old-1", None, Some("/work/old"), "claude");
+    let id = rows_of(&s.paths, Kind::Resume)[0].id.clone();
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:text-lost");
+    assert!(approve_rows(&s.paths).is_empty(), "nothing is written");
+    assert!(launches(&s).is_empty());
+    let (st, v) = approve(s.addr, &id, Some(json!({"text": "fresh words"}))).await;
+    assert_eq!(st, 200, "{v}");
+    let l = launches(&s);
+    assert_eq!(l.len(), 1, "{:?}", s.fake.ops());
+    assert_eq!(l[0]["resume_sid"], "old-1");
+    assert_eq!(l[0]["cwd"], "/work/old");
 }

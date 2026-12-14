@@ -323,7 +323,7 @@ pub(crate) fn marker(act_id: &str, from: &Actor, harness: &str) -> String {
     }
 }
 
-fn cwd_basename(cwd: &str) -> String {
+pub(crate) fn cwd_basename(cwd: &str) -> String {
     std::path::Path::new(cwd)
         .file_name()
         .map(|n| n.to_string_lossy().chars().take(64).collect())
@@ -415,7 +415,9 @@ pub(crate) fn open_own_starts(rows: &[Row], sender: &Actor, live: &HashSet<Strin
 
 fn open_starts(rows: &[Row], pick: impl Fn(&Row) -> bool, live: &HashSet<String>) -> usize {
     rows.iter()
-        .filter(|r| r.kind == Kind::Start && pick(r))
+        // DISP32: a `resume` launches a terminal exactly like a start, so it
+        // holds a children slot the same way.
+        .filter(|r| matches!(r.kind, Kind::Start | Kind::Resume) && pick(r))
         .filter(|r| match derive_state(r.seq, rows) {
             Some(DerivedState::Queued) => true,
             Some(DerivedState::Delivered | DerivedState::Seen | DerivedState::Replied) => rows
@@ -814,6 +816,7 @@ pub async fn start(
             text,
             max_terms,
             now,
+            resume_sid: None,
         },
     )
     .await
@@ -835,6 +838,9 @@ pub(crate) struct LaunchCx<'a> {
     pub text: String,
     pub max_terms: u64,
     pub now: i64,
+    /// DISP32: the raw harness session id a `resume` launches with; `None`
+    /// for a start.
+    pub resume_sid: Option<String>,
 }
 
 /// How [`launch_start`] ended.
@@ -901,6 +907,7 @@ pub(crate) async fn launch_start(
                 harness: cx.harness,
                 cwd: cx.cwd.to_string(),
                 text: cx.text.clone(),
+                resume_sid: cx.resume_sid.clone(),
             },
         )
         .await,

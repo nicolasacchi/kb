@@ -594,8 +594,29 @@ async fn only_the_target_can_claim_and_a_wrong_claim_leaves_the_hold() {
     assert!(c["text"].as_str().unwrap().ends_with("for the target"));
 }
 
+/// A stranger (an agent that is not the target's parent) asks `to`: the act
+/// is recorded `pending-operator` and returned as `(id, response)`.
+async fn stranger_send(addr: std::net::SocketAddr, to: &str, text: &str) -> String {
+    let (st, v) = post_start(
+        addr,
+        &json!({"kind": "send", "to": to, "text": text, "session_id": "stranger-1"}),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    v["id"].as_str().unwrap().to_string()
+}
+
+async fn approve(addr: std::net::SocketAddr, id: &str, body: Value) -> u16 {
+    operator_json(addr, &format!("{id}/approve"), &body).await
+}
+
 #[tokio::test]
-async fn another_harness_outside_kb_term_is_still_refused_and_so_is_an_act_awaiting_the_operator() {
+async fn another_harness_outside_kb_term_is_still_refused() {
     let s = boot(opts_on(), |_| {}).await;
     beat(s.addr, "claude-plain-1", "claude", "start", None).await;
     let (st, v) = op_send(s.addr, "claude-plain-1", "hi").await;
@@ -605,26 +626,93 @@ async fn another_harness_outside_kb_term_is_still_refused_and_so_is_an_act_await
         refusal_of(&s.paths, "d-1").as_deref(),
         Some("not-in-kb-term")
     );
-
-    // An omp target, but the act is not free (an unknown agent asking): it
-    // is NOT held (the operator's consent flow owns that), the old refusal.
-    omp_up(s.addr, "omp-ext-2").await;
+    // A stranger's act to it is refused the same way, approved or not.
     let (st, v) = post_start(
         s.addr,
-        &json!({"kind": "send", "to": "omp-ext-2", "text": "psst", "session_id": "stranger-1"}),
+        &json!({"kind": "send", "to": "claude-plain-1", "text": "psst", "session_id": "stranger-1"}),
         false,
     )
     .await;
     assert_eq!(st, 409, "{v}");
     assert_eq!(problem_type(&v), "urn:kb:errors:not-in-kb-term");
-    let last_send = ledger_rows(&s.paths)
-        .into_iter()
-        .rfind(|r| r.kind == Kind::Send)
-        .expect("the stranger's act")
-        .id;
-    let (st, v) = claim(s.addr, &last_send, "omp-ext-2").await;
-    assert_eq!(st, 409, "nothing was held: {v}");
     assert_eq!(s.fake.count("paste"), 0);
+}
+
+#[tokio::test]
+async fn an_unapproved_act_to_an_omp_session_is_never_claimable_and_an_approved_one_is_held_for_the_extension(
+) {
+    let s = boot(opts_on(), |_| {}).await;
+    omp_up(s.addr, "omp-ext-2").await;
+    let id = stranger_send(s.addr, "omp-ext-2", "psst").await;
+    assert_eq!(state_of(&s.paths, &id), "pending-operator");
+    // Not approved: nothing is held, a claim is refused and carries no text.
+    let (st, v) = claim(s.addr, &id, "omp-ext-2").await;
+    assert_eq!(st, 409, "nothing was held: {v}");
+    assert!(v.get("text").is_none());
+    assert_eq!(s.fake.count("paste"), 0);
+
+    // The operator's tap hands it to the extension: still `queued`, once.
+    assert_eq!(approve(s.addr, &id, json!({})).await, 200);
+    assert_eq!(state_of(&s.paths, &id), "queued");
+    assert_eq!(s.fake.count("paste"), 0, "the runner is never involved");
+    let (st, c) = claim(s.addr, &id, "omp-ext-2").await;
+    assert_eq!(st, 200, "{c}");
+    let text = c["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(&format!("[kb-dispatch {id} from ")) && text.ends_with("]\npsst"),
+        "marker line, then the raw text: {text}"
+    );
+    assert!(text.contains("stranger-1"), "{text}");
+    assert!(!text.contains("edited by operator"), "{text}");
+    let (st, v) = claim(s.addr, &id, "omp-ext-2").await;
+    assert_eq!(st, 409, "{v}");
+    let (st, r) = report(s.addr, &id, "omp-ext-2", "delivered", None).await;
+    assert_eq!((st, r["state"].as_str()), (200, Some("delivered")), "{r}");
+}
+
+#[tokio::test]
+async fn an_edited_approve_to_an_omp_session_claims_with_the_edited_marker() {
+    let s = boot(opts_on(), |_| {}).await;
+    omp_up(s.addr, "omp-ext-3").await;
+    let id = stranger_send(s.addr, "omp-ext-3", "original words").await;
+    assert_eq!(
+        approve(s.addr, &id, json!({"text": "better words"})).await,
+        200
+    );
+    let (st, c) = claim(s.addr, &id, "omp-ext-3").await;
+    assert_eq!(st, 200, "{c}");
+    let text = c["text"].as_str().unwrap();
+    assert!(
+        text.contains(", edited by operator]\nbetter words"),
+        "{text}"
+    );
+    assert!(!text.contains("original words"), "{text}");
+}
+
+#[tokio::test]
+async fn an_approved_act_to_an_omp_session_that_ended_meanwhile_is_refused_not_held() {
+    let s = boot(opts_on(), |_| {}).await;
+    omp_up(s.addr, "omp-ext-4").await;
+    let id = stranger_send(s.addr, "omp-ext-4", "too late").await;
+    beat(s.addr, "omp-ext-4", "omp", "end", None).await;
+    assert_eq!(approve(s.addr, &id, json!({})).await, 200);
+    assert_eq!(state_of(&s.paths, &id), "refused:target-finished");
+    let (st, v) = claim(s.addr, &id, "omp-ext-4").await;
+    assert_eq!(st, 409, "{v}");
+}
+
+#[tokio::test]
+async fn an_approved_act_to_an_omp_session_in_kb_term_is_pasted_once_by_the_runner() {
+    let s = boot(opts_on(), |_| {}).await;
+    bind(&s, "omp-term-2", "omp", "tterm2", true).await;
+    let id = stranger_send(s.addr, "omp-term-2", "via the runner").await;
+    assert_eq!(s.fake.count("paste"), 0);
+    assert_eq!(approve(s.addr, &id, json!({})).await, 200);
+    assert_eq!(state_of(&s.paths, &id), "delivered");
+    assert_eq!(s.fake.count("paste"), 1);
+    assert!(s.fake.pastes()[0].ends_with("\nvia the runner"));
+    let (st, v) = claim(s.addr, &id, "omp-term-2").await;
+    assert_eq!(st, 409, "no hold exists: {v}");
 }
 
 #[tokio::test]

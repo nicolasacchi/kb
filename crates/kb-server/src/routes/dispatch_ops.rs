@@ -38,7 +38,7 @@ use crate::routes::dispatch_api::{self, build_list, build_show, Filters, LIST_MA
 use crate::routes::dispatch_send::close_recorded;
 use crate::routes::dispatch_start::{
     compose_paste, compose_paste_edited, ensure_service, is_act_kind, launch_start, parse_harness,
-    prompt_problem, refuse_row, start_reply, Launch, LaunchCx,
+    prompt_problem, refuse_row, sender_harness, start_reply, Launch, LaunchCx,
 };
 use crate::state::KbHandles;
 use crate::terminal::gate::gate;
@@ -484,13 +484,16 @@ pub async fn approve(
             format!("{id} expired: the operator did not answer within 5 minutes"),
         );
     }
-    let carries_text = matches!(act.kind, Kind::Send | Kind::Reply | Kind::Start);
+    let carries_text = matches!(
+        act.kind,
+        Kind::Send | Kind::Reply | Kind::Start | Kind::Resume
+    );
     if let Some(t) = &req.text {
         if !carries_text {
             return problem(
                 StatusCode::BAD_REQUEST,
                 "dispatch-bad-request",
-                "text can only edit a send, reply or start",
+                "text can only edit a send, reply, start or resume",
             );
         }
         if let Some(why) = prompt_problem(t) {
@@ -538,7 +541,7 @@ pub async fn approve(
         "approved"
     });
     let mut ids = vec![approve_row.id.clone()];
-    // answer/ask/resume have no route yet: the approve row is all there is.
+    // answer/ask have no route yet: the approve row is all there is.
     if let Some(svc) = &svc {
         let ctx = Release {
             state: &state,
@@ -561,6 +564,13 @@ pub async fn approve(
             Kind::Start => {
                 if let (Some(t), Some(cwd)) = (text, hold.and_then(|h| h.cwd)) {
                     release_start(&ctx, &t, &cwd, edited.is_some()).await;
+                }
+            }
+            // DISP32: the session and its cwd are re-derived now, so an
+            // edited text can release a resume whose held text was lost.
+            Kind::Resume => {
+                if let Some(t) = text {
+                    release_resume(&ctx, &t, edited.is_some()).await;
                 }
             }
             _ => {
@@ -611,6 +621,18 @@ async fn release_paste(cx: &Release<'_>, text: &str, edited: bool) {
     };
     let term = match resolve_now(cx.state, &sid, cx.now) {
         Ok(t) => t,
+        // DISP32: an omp session outside kb-term is reached through its own
+        // extension: the approve hands the text to the same hold a free act
+        // gets (same 15-minute window, claim and report).
+        Err("not-in-kb-term") if sender_harness(cx.state, &sid) == "omp" => {
+            // An ended session has no extension left to claim the text.
+            if crate::routes::dispatch_resume::registry_finished(cx.state, &sid, cx.now) {
+                refuse_row(cx.state, cx.ledger, act, "target-finished", cx.now).await;
+            } else {
+                release_ext(cx, &sid, text, edited).await;
+            }
+            return;
+        }
         Err(reason) => {
             refuse_row(cx.state, cx.ledger, act, reason, cx.now).await;
             return;
@@ -632,6 +654,24 @@ async fn release_paste(cx: &Release<'_>, text: &str, edited: bool) {
         )
         .await;
     close_submit(cx, out).await;
+}
+
+/// DISP32: hold an approved text for the omp extension of `sid`. The act
+/// stays `queued`; the extension claims and reports as for a free act.
+async fn release_ext(cx: &Release<'_>, sid: &str, text: &str, edited: bool) {
+    let held = crate::routes::dispatch_claim::hold(
+        cx.state,
+        cx.rows,
+        cx.act,
+        sid,
+        &cx.act.from,
+        text,
+        edited,
+        cx.now,
+    );
+    if let Err(reason) = held {
+        refuse_row(cx.state, cx.ledger, cx.act, reason, cx.now).await;
+    }
 }
 
 /// A start: the same launch block as `kind=start` (caps re-checked).
@@ -659,6 +699,48 @@ async fn release_start(cx: &Release<'_>, text: &str, cwd: &str, edited: bool) {
             text: pasted,
             max_terms,
             now: cx.now,
+            resume_sid: None,
+        },
+    )
+    .await;
+    if let Launch::Submitted(out) = launched {
+        close_submit(cx, out).await;
+    }
+}
+
+/// DISP32: a resume re-resolves the session, its harness and its cwd NOW,
+/// then goes through the launch block of a start with the harness resume id.
+async fn release_resume(cx: &Release<'_>, text: &str, edited: bool) {
+    let act = cx.act;
+    let (harness, cwd, raw) =
+        match crate::routes::dispatch_resume::resolve_for_release(cx.state, act, cx.rows, cx.now)
+            .await
+        {
+            Ok(t) => t,
+            Err(reason) => {
+                refuse_row(cx.state, cx.ledger, act, reason, cx.now).await;
+                return;
+            }
+        };
+    let max_terms = cx.state.config.read().await.terminal.max_terms();
+    let pasted = if edited {
+        compose_paste_edited(&act.id, &act.from, &act.from.harness, text)
+    } else {
+        compose_paste(&act.id, &act.from, &act.from.harness, text)
+    };
+    let launched = launch_start(
+        cx.state,
+        cx.ledger,
+        cx.svc,
+        &LaunchCx {
+            act,
+            rows: cx.rows,
+            harness,
+            cwd: &cwd,
+            text: pasted,
+            max_terms,
+            now: cx.now,
+            resume_sid: Some(raw),
         },
     )
     .await;
