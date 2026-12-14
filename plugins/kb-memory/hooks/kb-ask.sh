@@ -7,7 +7,8 @@
 # What it does, in order:
 #   1. reads the PreToolUse payload (session_id, tool_name, tool_input.questions[]);
 #   2. POSTs the question SHAPE (header, question, option LABELS) to the
-#      daemon's loopback-only `POST /api/dispatch/question`;
+#      daemon's `POST /api/dispatch/question` (a loopback caller, or this
+#      caller's daemon token when the daemon runs in a container);
 #   3. polls `GET /api/dispatch/question/<id>` once a second, up to the wait the
 #      daemon returned (`[dispatch] ask_wait_secs`, default 20; the env
 #      KB_ASK_WAIT_SECS can only LOWER it);

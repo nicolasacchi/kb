@@ -52,6 +52,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use axum::Extension;
 use kb_core::dispatch::{
     derive_state, stopped_sessions, Actor, Consent, DerivedState, FromKind, Kind, NewRow,
     OutcomeState, Row, Strength, Target,
@@ -59,8 +60,9 @@ use kb_core::dispatch::{
 use serde::{Deserialize, Serialize};
 
 use crate::dispatch_delivery::PolicyView;
+use crate::middleware::Identity;
 use crate::routes::dispatch_api::FORK_ANSWER_REASON;
-use crate::routes::dispatch_claim::{open_ledger, preflight, rate_check};
+use crate::routes::dispatch_claim::{open_ledger, preflight, rate_check, ADMIT_FORK, ADMIT_SEAM};
 use crate::routes::dispatch_send::{act_id_ok, ask_harness_ok, follows};
 use crate::routes::dispatch_start::{
     append_blocking, bad_request, ensure_service, internal_problem, marker_id_ok, no_store_json,
@@ -284,11 +286,12 @@ pub struct ForkReply {
 pub async fn fork(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response<Body> {
-    if let Err(e) = preflight(&state, peer, &headers, &body).await {
+    if let Err(e) = preflight(&state, peer, &headers, &body, &identity, ADMIT_FORK).await {
         return e;
     }
     let parsed: BeginBody = match serde_json::from_slice(&body) {
@@ -475,11 +478,12 @@ fn parse_report(b: &ReportBody) -> Result<Reported, &'static str> {
 pub async fn fork_report(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response<Body> {
-    if let Err(e) = preflight(&state, peer, &headers, &body).await {
+    if let Err(e) = preflight(&state, peer, &headers, &body, &identity, ADMIT_SEAM).await {
         return e;
     }
     let parsed: ReportBody = match serde_json::from_slice(&body) {

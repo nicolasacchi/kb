@@ -335,7 +335,7 @@ async fn the_feature_off_or_dispatch_off_answers_a_bodiless_404_on_both_hook_rou
 }
 
 #[tokio::test]
-async fn both_hook_routes_are_loopback_only() {
+async fn the_hook_routes_admit_a_token_caller_off_loopback() {
     let s = boot(
         Opts {
             dispatch: true,
@@ -348,21 +348,20 @@ async fn both_hook_routes_are_loopback_only() {
     )
     .await;
     let id = request(s.addr, SID, "echo hi").await;
+    // A daemon in a container sees the host's hook as a bridge address: the
+    // daemon token admits it. (The refusals are pinned in dispatch_host.rs.)
     let (st, v) = parsed(perm_post_h(s.addr, &bash(SID, "echo x"), &XFF).await);
-    assert_eq!(st, 403, "{v}");
-    assert_eq!(problem_type(&v), "urn:kb:errors:loopback-only");
+    assert_eq!(st, 202, "{v}");
     let (st, v) = parsed(poll_h(s.addr, &id, SID, &XFF).await);
-    assert_eq!(st, 403, "{v}");
-    assert_eq!(problem_type(&v), "urn:kb:errors:loopback-only");
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["state"], "pending");
     assert_eq!(
         ledger_rows(&s.paths)
             .iter()
             .filter(|r| r.kind == Kind::Answer)
             .count(),
-        1,
-        "a refused post writes nothing"
+        2
     );
-    assert_eq!(poll(s.addr, &id, SID).await["state"], "pending");
 }
 
 #[tokio::test]
@@ -889,7 +888,7 @@ async fn a_giveup_after_a_native_answer_reports_it_instead_of_a_timeout() {
 }
 
 #[tokio::test]
-async fn the_giveup_route_is_loopback_only_off_is_404_and_it_belongs_to_the_asker() {
+async fn the_giveup_route_admits_a_token_caller_off_is_404_and_it_belongs_to_the_asker() {
     let s = boot(
         Opts {
             dispatch: true,
@@ -901,11 +900,12 @@ async fn the_giveup_route_is_loopback_only_off_is_404_and_it_belongs_to_the_aske
         },
     )
     .await;
-    let id = request(s.addr, SID, "echo mine").await;
+    let id = request(s.addr, SID, "echo other").await;
+    // A token holder off loopback may give up the request it filed.
     let (st, v) = parsed(giveup_h(s.addr, &id, &json!({"session_id": SID}), &XFF).await);
-    assert_eq!(st, 403, "{v}");
-    assert_eq!(problem_type(&v), "urn:kb:errors:loopback-only");
-    assert_eq!(state_of(&s.paths, &id), "pending-operator");
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(state_of(&s.paths, &id), "expired");
+    let id = request(s.addr, SID, "echo mine").await;
     // Another session cannot close it; a bad body is a 400.
     let (st, _) = giveup_h(s.addr, &id, &json!({"session_id": "claude-perm-2"}), &[]).await;
     assert_eq!(st, 404);

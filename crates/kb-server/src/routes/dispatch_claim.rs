@@ -21,12 +21,15 @@
 //!
 //! Posture (the decisions this unit documents):
 //!
-//! - Both routes are LOOPBACK-ONLY, hard. The claim answer carries raw
-//!   operator or agent text, and the extension runs on the same host as the
-//!   daemon. A caller whose real client address is not loopback (the same
-//!   `is_loopback_origin` rule as everywhere, XFF walked) gets 403
-//!   `urn:kb:errors:loopback-only` and the hold is untouched. The report
-//!   route sits on the same trust edge.
+//! - CLAIM is LOOPBACK-ONLY, hard. The claim answer carries raw operator or
+//!   agent text no off-loopback read holds. A caller whose real client
+//!   address is not loopback (the same `is_loopback_origin` rule as
+//!   everywhere, XFF walked) gets 403 `urn:kb:errors:loopback-only` and the
+//!   hold is untouched. REPORT admits a loopback caller OR a caller the
+//!   auth layer resolved by token (registry or shared; `seam_caller_ok`),
+//!   because it only records an outcome and a daemon in a container sees a
+//!   host caller as a bridge address. A trusted-hop identity header and the
+//!   token-less `KB_ALLOW_NO_AUTH` fallback never admit off loopback.
 //! - The caller is always a CLAIMED agent session. These routes never call
 //!   the terminal-tier gate, so a request that would pass it is still
 //!   labelled `session`/`claimed`, never `operator`.
@@ -66,6 +69,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use axum::Extension;
 use kb_core::dispatch::{
     derive_state, stopped_sessions, Actor, Consent, DerivedState, DispatchLedger, FromKind, Kind,
     NewRow, OutcomeState, Row, Strength, QUEUE_TTL_SECS, RATE_PER_MIN_PER_SENDER,
@@ -73,7 +77,7 @@ use kb_core::dispatch::{
 use serde::{Deserialize, Serialize};
 
 use crate::dispatch_delivery::PolicyView;
-use crate::middleware::is_loopback_origin;
+use crate::middleware::{is_loopback_origin, Identity, IdentitySource};
 use crate::routes::dispatch_send::act_id_ok;
 use crate::routes::dispatch_start::{
     append_blocking, bad_request, bodiless_404, compose_paste, compose_paste_edited,
@@ -536,14 +540,50 @@ fn unknown_act(id: &str) -> Response<Body> {
     )
 }
 
-/// The checks both routes share before the body is parsed: `[dispatch]`
-/// on, body size, loopback. `Err` is the answer.
+/// Who a dispatch seam admits from off loopback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admit {
+    /// Loopback only (a seam that returns text the token cannot read).
+    Loopback,
+    /// Loopback, or a caller the `auth_bearer` ladder authenticated by a
+    /// token (registry or legacy shared).
+    LoopbackOrToken,
+}
+
+/// `claim` returns the RAW act text, which no off-loopback read holds
+/// (the ledger keeps only the scrubbed copy): a token holder naming a
+/// session id would take unscrubbed text and consume the hold. Loopback only.
+pub(crate) const ADMIT_CLAIM: Admit = Admit::Loopback;
+/// `fork` returns `resume_id` and the full `cwd`, in that answer only.
+pub(crate) const ADMIT_FORK: Admit = Admit::Loopback;
+/// Every other seam (report, fork-report, perm, question) accepts text from
+/// the caller or returns state the caller's own request produced.
+pub(crate) const ADMIT_SEAM: Admit = Admit::LoopbackOrToken;
+
+/// The ONE seam rule: a loopback caller (XFF walked), or, when `admit`
+/// allows it, a caller whose identity was resolved from a token. A
+/// trusted-hop identity header and the token-less loopback fallback
+/// (`KB_ALLOW_NO_AUTH`) never admit off loopback. The source comes from the
+/// `Identity` the auth layer resolved; no header is read here.
+pub(crate) fn seam_caller_ok(loopback: bool, identity: &Identity, admit: Admit) -> bool {
+    loopback
+        || (admit == Admit::LoopbackOrToken
+            && matches!(
+                identity.source,
+                IdentitySource::Token | IdentitySource::Legacy
+            ))
+}
+
+/// The checks the seam routes share before the body is parsed: `[dispatch]`
+/// on, body size, the seam rule. `Err` is the answer.
 #[allow(clippy::result_large_err)]
 pub(crate) async fn preflight(
     state: &Arc<KbHandles>,
     peer: SocketAddr,
     headers: &HeaderMap,
     body: &Bytes,
+    identity: &Identity,
+    admit: Admit,
 ) -> Result<(), Response<Body>> {
     if !state.config.read().await.dispatch.enabled() {
         return Err(bodiless_404());
@@ -555,15 +595,16 @@ pub(crate) async fn preflight(
             "request body over 128 KiB",
         ));
     }
-    if !is_loopback_origin(
+    let loopback = is_loopback_origin(
         Some(peer.ip()),
         headers,
         &state.origin.trusted_proxies.load(),
-    ) {
+    );
+    if !seam_caller_ok(loopback, identity, admit) {
         return Err(problem(
             ERR_LOOPBACK_ONLY,
             StatusCode::FORBIDDEN,
-            "claim and report are loopback-only: the extension runs on the daemon's host",
+            "this route needs a loopback caller or the daemon token",
         ));
     }
     Ok(())
@@ -624,11 +665,12 @@ pub struct ClaimReply {
 pub async fn claim(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response<Body> {
-    if let Err(e) = preflight(&state, peer, &headers, &body).await {
+    if let Err(e) = preflight(&state, peer, &headers, &body, &identity, ADMIT_CLAIM).await {
         return e;
     }
     let parsed: ClaimBody = match serde_json::from_slice(&body) {
@@ -795,11 +837,12 @@ pub(crate) fn parse_report(outcome: &str, reason: Option<&str>) -> Result<Report
 pub async fn report(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response<Body> {
-    if let Err(e) = preflight(&state, peer, &headers, &body).await {
+    if let Err(e) = preflight(&state, peer, &headers, &body, &identity, ADMIT_SEAM).await {
         return e;
     }
     let parsed: ReportBody = match serde_json::from_slice(&body) {
@@ -1411,5 +1454,44 @@ mod tests {
             r.state.dispatch_start.claims.meta(&act.id),
             Some(("t-1".to_string(), NOW + QUEUE_TTL_SECS))
         );
+    }
+
+    fn ident(source: IdentitySource) -> Identity {
+        Identity {
+            user: "operator".into(),
+            source,
+        }
+    }
+
+    #[test]
+    fn seam_rule_truth_table_over_every_identity_source() {
+        let sources = [
+            IdentitySource::Header,
+            IdentitySource::Token,
+            IdentitySource::Legacy,
+            IdentitySource::Loopback,
+        ];
+        for src in sources {
+            let id = ident(src);
+            // A loopback caller is admitted under both constants.
+            assert!(seam_caller_ok(true, &id, Admit::Loopback), "{src:?}");
+            assert!(seam_caller_ok(true, &id, Admit::LoopbackOrToken), "{src:?}");
+            // Off loopback, a `Loopback` seam admits nobody.
+            assert!(!seam_caller_ok(false, &id, Admit::Loopback), "{src:?}");
+            // Off loopback, only a token-authenticated caller is admitted.
+            let want = matches!(src, IdentitySource::Token | IdentitySource::Legacy);
+            assert_eq!(
+                seam_caller_ok(false, &id, Admit::LoopbackOrToken),
+                want,
+                "{src:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn claim_and_fork_stay_loopback_only_and_the_rest_admit_a_token() {
+        assert_eq!(ADMIT_CLAIM, Admit::Loopback);
+        assert_eq!(ADMIT_FORK, Admit::Loopback);
+        assert_eq!(ADMIT_SEAM, Admit::LoopbackOrToken);
     }
 }
