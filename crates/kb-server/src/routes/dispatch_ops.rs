@@ -188,7 +188,7 @@ async fn read_rows(state: &Arc<KbHandles>) -> Result<Vec<Row>, Response<Body>> {
 /// Returns the appended rows and the ledger afterwards. On a write failure
 /// the rows already appended still get their event, then the error is
 /// returned.
-async fn append_and_emit(
+pub(crate) async fn append_and_emit(
     state: &Arc<KbHandles>,
     news: Vec<NewRow<'static>>,
 ) -> Result<(Vec<Row>, Vec<Row>), Response<Body>> {
@@ -616,7 +616,10 @@ struct Release<'a> {
 }
 
 /// Re-resolve a send/reply target NOW (never reuse a term id from request
-/// time): live in the registry and bound to a kb-term terminal.
+/// time): live in the registry and bound to a kb-term terminal. A session
+/// that is only SILENT (derived `presumed_ended`) while its terminal is still
+/// bound counts as bound (DISPFIX2): the same rule the request-time check
+/// used.
 fn resolve_now(state: &Arc<KbHandles>, sid: &str, now: i64) -> Result<String, &'static str> {
     if !state.live_registry.known_session_ids().contains(sid) {
         return Err("unknown-target");
@@ -624,7 +627,42 @@ fn resolve_now(state: &Arc<KbHandles>, sid: &str, now: i64) -> Result<String, &'
     state
         .live_registry
         .term_for_session(sid, now)
+        .or_else(|| state.live_registry.bound_term_ignoring_silence(sid))
         .ok_or("not-in-kb-term")
+}
+
+/// DISPFIX2: write the operator's `stop-lifted` policy rows, one per session
+/// of `sids`, each acting on the resume act `act_id` so the act's thread
+/// names who lifted the stop. `actor` is an operator actor (the caller has
+/// gated). Returns the rows appended; the rows are in the ledger BEFORE the
+/// launch, so the delivery service's own stopped-chain read already sees
+/// them.
+pub(crate) async fn write_stop_lifts(
+    state: &Arc<KbHandles>,
+    actor: &Actor,
+    act_id: &str,
+    sids: &[String],
+    at: i64,
+) -> Result<Vec<Row>, Response<Body>> {
+    let news: Vec<NewRow<'static>> = sids
+        .iter()
+        .map(|sid| {
+            let mut n = NewRow::new(at, Kind::Policy, actor.clone());
+            n.consent = Consent::Free;
+            n.reason = Some(kb_core::dispatch::STOP_LIFTED.to_string());
+            n.of = Some(act_id.to_string());
+            n.to = Some(Target {
+                session_id: Some(sid.clone()),
+                term_id: None,
+                harness: String::new(),
+                cwd_basename: String::new(),
+            });
+            n
+        })
+        .collect();
+    append_and_emit(state, news)
+        .await
+        .map(|(appended, _)| appended)
 }
 
 /// A send/reply: paste through the service, exactly like a free act. Every
@@ -684,7 +722,7 @@ async fn release_paste(cx: &Release<'_>, text: &str, edited: bool) {
 /// `how.interrupt` makes the claim carry `interrupt: true`.
 async fn release_ext(cx: &Release<'_>, sid: &str, text: &str, how: HoldHow) {
     let act = cx.act;
-    if crate::routes::dispatch_resume::registry_finished(cx.state, sid, cx.now) {
+    if crate::routes::dispatch_resume::effectively_finished(cx.state, sid, cx.now) {
         refuse_row(cx.state, cx.ledger, act, "target-finished", cx.now).await;
         return;
     }
@@ -797,7 +835,7 @@ async fn release_start(cx: &Release<'_>, text: &str, cwd: &str, edited: bool) {
 /// then goes through the launch block of a start with the harness resume id.
 async fn release_resume(cx: &Release<'_>, text: &str, edited: bool) {
     let act = cx.act;
-    let (harness, cwd, raw) =
+    let (harness, cwd, raw, lift) =
         match crate::routes::dispatch_resume::resolve_for_release(cx.state, act, cx.rows, cx.now)
             .await
         {
@@ -807,6 +845,18 @@ async fn release_resume(cx: &Release<'_>, text: &str, edited: bool) {
                 return;
             }
         };
+    // DISPFIX2: the operator's approve lifts the stop on the chain first, so
+    // the launch below (and every later send to it) is not refused.
+    if !lift.is_empty() {
+        let actor = operator_actor(cx.identity);
+        if write_stop_lifts(cx.state, &actor, &act.id, &lift, cx.now)
+            .await
+            .is_err()
+        {
+            refuse_row(cx.state, cx.ledger, act, "ledger-error", cx.now).await;
+            return;
+        }
+    }
     let max_terms = cx.state.config.read().await.terminal.max_terms();
     let pasted = if edited {
         compose_paste_edited(&act.id, &act.from, &act.from.harness, text)
