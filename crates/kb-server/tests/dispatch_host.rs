@@ -142,7 +142,7 @@ const OPEN: [(Seam, u16); 8] = [
     (Seam::PermPost, 202),
     (Seam::PermPoll, 404),
     (Seam::PermGiveup, 404),
-    (Seam::QuestionPost, 202),
+    (Seam::QuestionPost, 200),
     (Seam::QuestionPoll, 404),
     (Seam::QuestionGiveup, 404),
     (Seam::Report, 404),
