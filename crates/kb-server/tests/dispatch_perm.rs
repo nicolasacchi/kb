@@ -9,7 +9,10 @@ use kb_core::config::{
     DaemonSection, DefaultsSection, DispatchSection, KbConfig, KbSection, TerminalSection,
     UiSection,
 };
-use kb_core::dispatch::{derive_state, DispatchLedger, FromKind, Kind, OutcomeState, Row};
+use kb_core::dispatch::{
+    derive_state, Actor, Consent, DispatchLedger, FromKind, Kind, NewAnswers, NewRow, OutcomeState,
+    Row, Strength,
+};
 use kb_core::paths::KbPaths;
 use kb_core::types::KbName;
 use serde_json::{json, Value};
@@ -70,6 +73,12 @@ struct Stack {
 }
 
 async fn boot(opts: Opts, seed: impl FnOnce(&KbPaths)) -> Stack {
+    boot_with_ask(opts, false, seed).await
+}
+
+/// `ask`: also turn DISP41's `[dispatch] ask_hook` on, so both hooks share
+/// one daemon and one ledger.
+async fn boot_with_ask(opts: Opts, ask: bool, seed: impl FnOnce(&KbPaths)) -> Stack {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("corpus");
     std::fs::create_dir_all(&source).unwrap();
@@ -97,6 +106,8 @@ async fn boot(opts: Opts, seed: impl FnOnce(&KbPaths)) -> Stack {
         dispatch: DispatchSection {
             enabled: Some(opts.dispatch),
             permission_hook: Some(opts.hook),
+            ask_hook: Some(ask),
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -779,4 +790,423 @@ async fn every_permission_row_carries_answers_the_rotation_marker() {
     }) {
         assert!(r.answers.is_some(), "{} lacks the marker", r.id);
     }
+}
+
+// ------------------------------------------------- the hook leaves (giveup)
+
+async fn giveup_h(
+    addr: std::net::SocketAddr,
+    id: &str,
+    body: &Value,
+    extra: &[(&str, &str)],
+) -> (u16, String) {
+    let mut req = reqwest::Client::new()
+        .post(format!("http://{addr}/api/dispatch/perm/{id}/giveup"))
+        .header("Content-Type", "application/json")
+        .body(body.to_string());
+    for (k, v) in extra {
+        req = req.header(*k, *v);
+    }
+    send(req).await
+}
+
+async fn giveup(addr: std::net::SocketAddr, id: &str, sid: &str) -> Value {
+    let (st, v) = parsed(giveup_h(addr, id, &json!({"session_id": sid}), &[]).await);
+    assert_eq!(st, 200, "{v}");
+    v
+}
+
+#[tokio::test]
+async fn a_hook_that_gives_up_closes_its_request_and_a_late_tap_is_stale() {
+    let s = on().await;
+    let id = request(s.addr, SID, "echo leaving").await;
+    let (tool, sha) = sha_of(s.addr, &id).await;
+    // A proposal waiting on the request goes with it.
+    let (st, v) = op_post(
+        s.addr,
+        &format!("{id}/permit"),
+        Some(&json!({"decision": "allow", "session_id": "agent-boss"})),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    let pid = v["id"].as_str().unwrap().to_string();
+
+    assert_eq!(giveup(s.addr, &id, SID).await["state"], "gone");
+    assert_eq!(state_of(&s.paths, &id), "expired");
+    let n = outcomes_of(&s.paths, &id, OutcomeState::Expired);
+    assert_eq!(n.len(), 1, "exactly one honest closing row");
+    assert_eq!(n[0].reason.as_deref(), Some("hook-timeout"));
+    assert_eq!(state_of(&s.paths, &pid), "cancelled");
+
+    // The card is gone: a tap on it (or on the proposal) is refused.
+    let (st, v) = decide_with(s.addr, &id, "allow", &tool, &sha, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:stale-block");
+    let (st, v) = decide_with(s.addr, &pid, "allow", &tool, &sha, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:stale-block");
+    assert!(ledger_rows(&s.paths)
+        .iter()
+        .all(|r| r.kind != Kind::Approve && r.kind != Kind::Deny));
+    // A second giveup, or a poll, changes nothing.
+    assert_eq!(giveup(s.addr, &id, SID).await["state"], "gone");
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "gone");
+    assert_eq!(outcomes_of(&s.paths, &id, OutcomeState::Expired).len(), 1);
+}
+
+#[tokio::test]
+async fn a_giveup_is_a_last_poll_a_tap_in_the_last_second_is_not_lost() {
+    let s = on().await;
+    let id = request(s.addr, SID, "echo last second").await;
+    assert_eq!(decide(s.addr, &id, "allow", None).await.0, 200);
+    // The hook never polled again; its final call still gets the answer.
+    assert_eq!(giveup(s.addr, &id, SID).await["state"], "allow");
+    assert_eq!(state_of(&s.paths, &id), "delivered");
+    assert!(outcomes_of(&s.paths, &id, OutcomeState::Expired).is_empty());
+
+    let id2 = request(s.addr, SID, "echo deny last second").await;
+    assert_eq!(decide(s.addr, &id2, "deny", Some("PINEAPPLE")).await.0, 200);
+    assert_eq!(
+        giveup(s.addr, &id2, SID).await,
+        json!({"state": "deny", "message": "PINEAPPLE"})
+    );
+}
+
+#[tokio::test]
+async fn a_giveup_after_a_native_answer_reports_it_instead_of_a_timeout() {
+    let s = on().await;
+    beat(s.addr, SID, "start").await;
+    beat(s.addr, SID, "blocked").await;
+    let id = request(s.addr, SID, "echo native then leave").await;
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "pending");
+    beat(s.addr, SID, "unblocked").await;
+    assert_eq!(giveup(s.addr, &id, SID).await["state"], "gone");
+    let ended = outcomes_of(&s.paths, &id, OutcomeState::Ended);
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].reason.as_deref(), Some("answered-natively"));
+    assert!(outcomes_of(&s.paths, &id, OutcomeState::Expired).is_empty());
+}
+
+#[tokio::test]
+async fn the_giveup_route_is_loopback_only_off_is_404_and_it_belongs_to_the_asker() {
+    let s = boot(
+        Opts {
+            dispatch: true,
+            hook: true,
+        },
+        |paths| {
+            std::fs::create_dir_all(&paths.config).unwrap();
+            std::fs::write(paths.token_file(), TOKEN).unwrap();
+        },
+    )
+    .await;
+    let id = request(s.addr, SID, "echo mine").await;
+    let (st, v) = parsed(giveup_h(s.addr, &id, &json!({"session_id": SID}), &XFF).await);
+    assert_eq!(st, 403, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:loopback-only");
+    assert_eq!(state_of(&s.paths, &id), "pending-operator");
+    // Another session cannot close it; a bad body is a 400.
+    let (st, _) = giveup_h(s.addr, &id, &json!({"session_id": "claude-perm-2"}), &[]).await;
+    assert_eq!(st, 404);
+    let (st, _) = giveup_h(s.addr, &id, &json!({"session_id": "bad id!"}), &[]).await;
+    assert_eq!(st, 400);
+    let (st, _) = giveup_h(s.addr, &id, &json!({"nope": 1}), &[]).await;
+    assert_eq!(st, 400);
+    assert_eq!(state_of(&s.paths, &id), "pending-operator");
+    for (dispatch, hook) in [(true, false), (false, true)] {
+        let off = boot(Opts { dispatch, hook }, |_| {}).await;
+        let (st, text) = giveup_h(off.addr, "d-1", &json!({"session_id": SID}), &[]).await;
+        assert_eq!((st, text.as_str()), (404, ""), "{dispatch} {hook}");
+    }
+}
+
+// ------------------------------------------------------- the restart (boot)
+
+fn session_actor(id: &str) -> Actor {
+    Actor {
+        kind: FromKind::Session,
+        id: id.into(),
+        harness: "claude".into(),
+        strength: Strength::Claimed,
+    }
+}
+
+fn seed_perm(paths: &KbPaths, sid: &str, cmd: &str) -> String {
+    let l = DispatchLedger::open(paths).unwrap();
+    let mut r = NewRow::new(
+        chrono::Utc::now().timestamp(),
+        Kind::Answer,
+        session_actor(sid),
+    );
+    r.answers = Some(NewAnswers {
+        tool: "Bash",
+        args_raw: cmd,
+        question: None,
+    });
+    r.reason = Some("permission".into());
+    r.consent = Consent::Operator;
+    l.append(r).unwrap().id
+}
+
+fn seed_proposal(paths: &KbPaths, perm: &str) -> String {
+    let l = DispatchLedger::open(paths).unwrap();
+    let mut r = NewRow::new(
+        chrono::Utc::now().timestamp(),
+        Kind::Answer,
+        session_actor("agent-boss"),
+    );
+    r.parent = Some(perm.into());
+    r.of = Some(perm.into());
+    r.body_raw = Some("allow");
+    r.answers = Some(NewAnswers {
+        tool: "Bash",
+        args_raw: "ls",
+        question: None,
+    });
+    r.reason = Some("proposed-allow".into());
+    r.consent = Consent::Operator;
+    l.append(r).unwrap().id
+}
+
+#[tokio::test]
+async fn a_restart_ends_pending_permission_requests_at_boot_not_on_the_next_touch() {
+    let seeded = std::sync::Mutex::new((String::new(), String::new()));
+    let s = boot(
+        Opts {
+            dispatch: true,
+            hook: true,
+        },
+        |paths| {
+            let perm = seed_perm(paths, SID, "echo left by the old process");
+            let prop = seed_proposal(paths, &perm);
+            *seeded.lock().unwrap() = (perm, prop);
+        },
+    )
+    .await;
+    let (perm, prop) = seeded.into_inner().unwrap();
+    // Nothing polls or taps: the boot task alone must close both.
+    let mut closed = false;
+    for _ in 0..200 {
+        if state_of(&s.paths, &perm) == "expired" {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(closed, "the request was still waiting after boot");
+    let n = outcomes_of(&s.paths, &perm, OutcomeState::Expired);
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0].reason.as_deref(), Some("restart"));
+    assert_eq!(state_of(&s.paths, &prop), "cancelled");
+    // The card is gone for good: a tap is stale, a poll says gone.
+    let (tool, sha) = sha_of(s.addr, &perm).await;
+    let (st, v) = decide_with(s.addr, &perm, "allow", &tool, &sha, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:stale-block");
+    assert_eq!(poll(s.addr, &perm, SID).await["state"], "gone");
+    assert_eq!(outcomes_of(&s.paths, &perm, OutcomeState::Expired).len(), 1);
+}
+
+#[tokio::test]
+async fn boot_leaves_requests_alone_when_dispatch_is_off() {
+    let seeded = std::sync::Mutex::new(String::new());
+    let s = boot(
+        Opts {
+            dispatch: false,
+            hook: true,
+        },
+        |paths| {
+            *seeded.lock().unwrap() = seed_perm(paths, SID, "echo untouched");
+        },
+    )
+    .await;
+    let id = seeded.into_inner().unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(state_of(&s.paths, &id), "pending-operator");
+}
+
+// ------------------------------------------------------------ the proposal
+
+#[tokio::test]
+async fn a_proposal_must_name_the_agent_and_an_anonymous_one_is_refused() {
+    let s = on().await;
+    let id = request(s.addr, SID, "echo who proposes").await;
+    let before = ledger_rows(&s.paths).len();
+    for body in [
+        json!({"decision": "allow"}),
+        json!({"decision": "deny", "session_id": null}),
+    ] {
+        let (st, v) = op_post(s.addr, &format!("{id}/permit"), Some(&body), false).await;
+        assert_eq!(st, 400, "{body}: {v}");
+        assert_eq!(problem_type(&v), "urn:kb:errors:session-required");
+    }
+    assert_eq!(ledger_rows(&s.paths).len(), before, "nothing was written");
+    let (st, _) = op_post(
+        s.addr,
+        &format!("{id}/permit"),
+        Some(&json!({"decision": "allow", "session_id": "agent-boss"})),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202, "a named agent still proposes");
+}
+
+#[tokio::test]
+async fn a_proposal_hashes_the_same_source_as_its_request_even_with_a_secret_in_it() {
+    let s = on().await;
+    let cmd = format!("curl -H 'Authorization: Bearer {SENTINEL}' https://example.invalid/x");
+    let id = request(s.addr, SID, &cmd).await;
+    let (st, v) = op_post(
+        s.addr,
+        &format!("{id}/permit"),
+        Some(&json!({"decision": "allow", "session_id": "agent-boss"})),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    let pid = v["id"].as_str().unwrap().to_string();
+    let rows = ledger_rows(&s.paths);
+    let perm = rows.iter().find(|r| r.id == id).unwrap();
+    let prop = rows.iter().find(|r| r.id == pid).unwrap();
+    let (a, b) = (
+        perm.answers.as_ref().unwrap(),
+        prop.answers.as_ref().unwrap(),
+    );
+    assert!(
+        !a.args_scrubbed.contains("ghp_"),
+        "the secret was scrubbed: {}",
+        a.args_scrubbed
+    );
+    assert_eq!(a.args_sha, b.args_sha, "one source, one hash");
+    assert_eq!(a.args_scrubbed, b.args_scrubbed);
+    assert!(on_disk(s._tmp.path(), SENTINEL).is_empty());
+    // The operator can resolve the proposal with the hash the card shows.
+    let (tool, sha) = sha_of(s.addr, &pid).await;
+    let (st, v) = decide_with(s.addr, &pid, "allow", &tool, &sha, None).await;
+    assert_eq!(st, 200, "{v}");
+}
+
+// ------------------------------------- DISP41 (questions) beside DISP42
+
+fn one_question() -> Value {
+    json!([{"header": "Color", "question": "Pick a color?", "options": ["Red", "Green"]}])
+}
+
+async fn post_json(
+    addr: std::net::SocketAddr,
+    path: &str,
+    body: &Value,
+    operator: bool,
+) -> (u16, Value) {
+    let mut req = reqwest::Client::new()
+        .post(format!("http://{addr}/api/{path}"))
+        .header("Content-Type", "application/json")
+        .body(body.to_string());
+    if operator {
+        req = req
+            .header("Origin", format!("http://{addr}"))
+            .header("x-kb-intent", "terminal");
+    }
+    parsed(send(req).await)
+}
+
+#[tokio::test]
+async fn a_question_answer_and_a_permission_each_keep_their_own_approve_path() {
+    let s = boot_with_ask(
+        Opts {
+            dispatch: true,
+            hook: true,
+        },
+        true,
+        |_| {},
+    )
+    .await;
+    // A question and an agent's answer to it (DISP41).
+    let (st, q) = post_json(
+        s.addr,
+        "dispatch/question",
+        &json!({"session_id": "asker-1", "questions": one_question()}),
+        false,
+    )
+    .await;
+    assert_eq!(st, 200, "{q}");
+    let qid = q["id"].as_str().unwrap().to_string();
+    let (st, a) = post_json(
+        s.addr,
+        "dispatch",
+        &json!({"kind": "answer", "of": qid, "options": ["Green"], "session_id": "agent-7"}),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202, "{a}");
+    let aid = a["id"].as_str().unwrap().to_string();
+    // A permission request and an agent's proposal on it (DISP42).
+    let pid = request(s.addr, SID, "echo side by side").await;
+    let (st, p) = op_post(
+        s.addr,
+        &format!("{pid}/permit"),
+        Some(&json!({"decision": "allow", "session_id": "agent-boss"})),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202, "{p}");
+    let prop = p["id"].as_str().unwrap().to_string();
+
+    // The bare approve of a permission request or its proposal has no
+    // compare-and-set, so it is refused and nothing moves.
+    for id in [&pid, &prop] {
+        let (st, v) = op_post(s.addr, &format!("{id}/approve"), None, true).await;
+        assert_eq!(st, 409, "{id}: {v}");
+        assert_eq!(problem_type(&v), "urn:kb:errors:perm-needs-decision");
+        assert_eq!(state_of(&s.paths, id), "pending-operator");
+    }
+    // The bare approve of a question's answer is untouched: it releases it.
+    let (st, v) = op_post(s.addr, &format!("{aid}/approve"), None, true).await;
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = parsed(
+        send(reqwest::Client::new().get(format!(
+            "http://{}/api/dispatch/question/{qid}?session_id=asker-1",
+            s.addr
+        )))
+        .await,
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["state"], "answered", "{v}");
+    assert_eq!(v["answers"][0]["label"], "Green");
+    // ... while the permission request still waits for its own decision.
+    assert_eq!(state_of(&s.paths, &pid), "pending-operator");
+    assert_eq!(decide(s.addr, &pid, "allow", None).await.0, 200);
+}
+
+#[tokio::test]
+async fn a_global_pause_refuses_a_new_permission_and_a_new_question_alike() {
+    let s = boot_with_ask(
+        Opts {
+            dispatch: true,
+            hook: true,
+        },
+        true,
+        |_| {},
+    )
+    .await;
+    let (st, v) = op_post(s.addr, "pause", None, true).await;
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = parsed(perm_post_h(s.addr, &bash(SID, "echo paused"), &[]).await);
+    assert_eq!(st, 503, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:dispatch-paused");
+    let (st, v) = post_json(
+        s.addr,
+        "dispatch/question",
+        &json!({"session_id": "asker-2", "questions": one_question()}),
+        false,
+    )
+    .await;
+    assert_eq!(st, 503, "{v}");
+    assert!(
+        ledger_rows(&s.paths)
+            .iter()
+            .all(|r| r.kind != Kind::Answer && r.kind != Kind::Ask),
+        "neither hook queued anything"
+    );
 }

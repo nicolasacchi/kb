@@ -638,6 +638,10 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
             get(routes::dispatch_perm::poll_route),
         )
         .route(
+            "/dispatch/perm/{id}/giveup",
+            post(routes::dispatch_perm::giveup),
+        )
+        .route(
             "/dispatch/{id}/perm-decision",
             post(routes::dispatch_perm::decision),
         )
@@ -645,6 +649,22 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         .route(
             "/dispatch/{root}/stop-chain",
             post(routes::dispatch_ops::stop_chain),
+        )
+        // kbt2 DISP41 (sessctl U4.1) -- answer a Claude AskUserQuestion from
+        // outside the terminal: the hook records the question, polls for the
+        // answer and gives up. Loopback-only; a bodiless 404 unless
+        // `[dispatch] enabled` and `[dispatch] ask_hook` are both on.
+        .route(
+            "/dispatch/question",
+            post(routes::dispatch_question::record),
+        )
+        .route(
+            "/dispatch/question/{id}",
+            get(routes::dispatch_question::poll),
+        )
+        .route(
+            "/dispatch/question/{id}/giveup",
+            post(routes::dispatch_question::giveup),
         )
         // W3.A/P4 — the projects facet (registry-merged rollup cards).
         // Static, before `/{session_id}`.

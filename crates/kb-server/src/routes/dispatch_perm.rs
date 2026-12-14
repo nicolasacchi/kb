@@ -47,6 +47,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, Query, State};
@@ -97,6 +98,25 @@ const ERR_QUEUE_FULL: &str = "urn:kb:errors:queue-full";
 const ERR_DUPLICATE: &str = "urn:kb:errors:duplicate";
 const ERR_EXPIRED: &str = "urn:kb:errors:expired";
 const ERR_NOT_PENDING: &str = "urn:kb:errors:dispatch-not-pending";
+const ERR_SESSION_REQUIRED: &str = "urn:kb:errors:session-required";
+
+/// The hook's default wait and its clamp, in seconds (the hook sends the
+/// wait it will use; a missing or wild value falls back inside the clamp).
+const HOOK_WAIT_DEFAULT: u64 = 120;
+const HOOK_WAIT_MIN: u64 = 5;
+const HOOK_WAIT_MAX: u64 = 300;
+/// A request outlives the hook's wait by this much, then the daemon closes
+/// it itself: a killed hook cannot leave a live card behind.
+const GRACE_SECS: u64 = 10;
+
+/// Seconds after the request when the daemon expires it, given the wait the
+/// hook announced.
+pub(crate) fn expiry_after(wait_secs: Option<u64>) -> u64 {
+    wait_secs
+        .unwrap_or(HOOK_WAIT_DEFAULT)
+        .clamp(HOOK_WAIT_MIN, HOOK_WAIT_MAX)
+        + GRACE_SECS
+}
 
 // ---------------------------------------------------------------------------
 // The rule seam (U4.3 fills it)
@@ -157,6 +177,10 @@ struct PermEntry {
     /// The decision has been handed to the hook (the `delivered` row).
     delivered: bool,
     args_len: usize,
+    /// The argument text exactly as it was handed to the ledger for the
+    /// request row (already scrubbed and capped, so nothing secret): a
+    /// proposal reuses it so both rows hash the same source.
+    args: String,
 }
 
 impl std::fmt::Debug for PermEntry {
@@ -236,6 +260,10 @@ impl PermStore {
 
     fn delivered(&self, id: &str) -> bool {
         self.lock().get(id).is_some_and(|e| e.delivered)
+    }
+
+    fn args_of(&self, id: &str) -> Option<String> {
+        self.lock().get(id).map(|e| e.args.clone())
     }
 
     fn forget(&self, id: &str) {
@@ -392,6 +420,10 @@ struct PermBody {
     tool_name: String,
     #[serde(default)]
     tool_input: Value,
+    /// The wait the hook will use, in seconds: the daemon closes the request
+    /// a little after it. Absent = the hook's default.
+    #[serde(default)]
+    wait_secs: Option<u64>,
 }
 
 /// `202` body of a request.
@@ -514,6 +546,112 @@ async fn close_natively(
     close_proposals(state, ledger, rows, &perm.id, now).await;
 }
 
+/// The hook left (its deadline passed, its parent is gone, or it was
+/// killed): close the request `expired` with an honest reason so its card
+/// leaves and a later tap is refused `stale-block`.
+async fn close_hook_left(
+    state: &Arc<KbHandles>,
+    ledger: &Arc<DispatchLedger>,
+    rows: &[Row],
+    perm: &Row,
+    reason: &str,
+    now: i64,
+) {
+    if append_outcome(state, ledger, &perm.id, OutcomeState::Expired, reason, now).await {
+        AuditCtx::from_row(perm).emit("perm-hook-left");
+    }
+    if let Some(svc) = state.dispatch_start.current() {
+        svc.drop_pending(perm.seq);
+    }
+    state.dispatch_start.perms.forget(&perm.id);
+    close_proposals(state, ledger, rows, &perm.id, now).await;
+}
+
+/// A daemon task that closes request `id` after `after` when it is still
+/// waiting. Nothing is spawned beyond this task; it ends with the daemon.
+fn spawn_expiry(state: &Arc<KbHandles>, id: String, after: Duration) {
+    let st = state.clone();
+    tokio::spawn(async move {
+        let mut shutdown = st.shutdown.subscribe();
+        tokio::select! {
+            _ = async { let _ = shutdown.wait_for(|&d| d).await; } => {}
+            _ = tokio::time::sleep(after) => {
+                expire_if_open(&st, &id).await;
+            }
+        }
+    });
+}
+
+/// Close request `id` `expired / hook-lost` when it is still pending.
+async fn expire_if_open(state: &Arc<KbHandles>, id: &str) {
+    let Ok(ledger) = open_ledger(state).await else {
+        return;
+    };
+    let _guard = state.dispatch_start.lock.lock().await;
+    let Ok(rows) = read_rows(&ledger).await else {
+        return;
+    };
+    let Some(perm) = rows.iter().find(|r| r.id == id && is_perm(r)) else {
+        return;
+    };
+    if is_pending(&rows, perm) {
+        let now = chrono::Utc::now().timestamp();
+        close_hook_left(state, &ledger, &rows, perm, "hook-lost", now).await;
+    }
+}
+
+/// Boot: a daemon restart loses the memory half of every request (the hook
+/// that asked is gone with the old process), so every request still
+/// `pending-operator` is ended `expired / restart` now, not on the next poll
+/// or tap. Entries this process already holds are left alone.
+pub(crate) async fn expire_on_boot(state: &Arc<KbHandles>) -> usize {
+    if !state.config.read().await.dispatch.enabled() {
+        return 0;
+    }
+    let Ok(ledger) = open_ledger(state).await else {
+        return 0;
+    };
+    let _guard = state.dispatch_start.lock.lock().await;
+    let Ok(rows) = read_rows(&ledger).await else {
+        return 0;
+    };
+    let now = chrono::Utc::now().timestamp();
+    let mut n = 0;
+    for perm in rows
+        .iter()
+        .filter(|r| is_perm(r) && is_pending(&rows, r) && !state.dispatch_start.perms.has(&r.id))
+    {
+        if append_outcome(
+            state,
+            &ledger,
+            &perm.id,
+            OutcomeState::Expired,
+            "restart",
+            now,
+        )
+        .await
+        {
+            n += 1;
+            AuditCtx::from_row(perm).emit("perm-expired-restart");
+        }
+        close_proposals(state, &ledger, &rows, &perm.id, now).await;
+    }
+    n
+}
+
+/// The boot task (joined with the daemon's other tasks).
+pub(crate) fn spawn_boot_expiry(state: Arc<KbHandles>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let n = expire_on_boot(&state).await;
+        if n > 0 {
+            tracing::info!(
+                count = n,
+                "permission requests left by a restart were ended"
+            );
+        }
+    })
+}
+
 // ---------------------------------------------------------------------------
 // POST /api/dispatch/perm
 // ---------------------------------------------------------------------------
@@ -550,6 +688,7 @@ async fn post_core(
     }
     let sid = req.session_id;
     let tool = req.tool_name;
+    let wait = req.wait_secs;
     let args = args_for(&tool, &req.tool_input);
     let before = state.dispatch_start.claims.note_attempt(&sid, now);
     let Ok(ledger) = open_ledger(state).await else {
@@ -636,7 +775,13 @@ async fn post_core(
             decision: None,
             delivered: false,
             args_len: args.len(),
+            args: args.clone(),
         },
+    );
+    spawn_expiry(
+        state,
+        perm.id.clone(),
+        Duration::from_secs(expiry_after(wait)),
     );
     svc.track_pending(perm.seq, perm.at);
     // A newer request of the same session replaces every older one still
@@ -678,15 +823,54 @@ pub async fn poll_route(
     let Some(sid) = q.get("session_id").filter(|s| marker_id_ok(s)).cloned() else {
         return bad_request("session_id must be a plain token");
     };
+    settle(&state, &id, &sid, false).await
+}
+
+/// Body of a giveup.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GiveupBody {
+    session_id: String,
+}
+
+/// `POST /api/dispatch/perm/{id}/giveup {session_id}`: the hook is leaving
+/// (its deadline passed, its parent is gone, it was told to stop). It is a
+/// FINAL POLL: a decision that landed in the last second is returned instead
+/// of lost; a request still waiting is closed `expired / hook-timeout`, so
+/// its card leaves and a later tap is refused `stale-block`.
+pub async fn giveup(
+    State(state): State<Arc<KbHandles>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response<Body> {
+    if let Err(e) = hook_preflight(&state, peer, &headers, &body).await {
+        return e;
+    }
+    let parsed: GiveupBody = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(_) => return bad_request("malformed giveup body"),
+    };
+    if !marker_id_ok(&parsed.session_id) {
+        return bad_request("session_id must be a plain token");
+    }
+    settle(&state, &id, &parsed.session_id, true).await
+}
+
+/// One poll of request `id` for `sid`; `final_poll` also closes a request
+/// that is still waiting (the hook is leaving).
+async fn settle(state: &Arc<KbHandles>, id: &str, sid: &str, final_poll: bool) -> Response<Body> {
+    let (id, sid) = (id.to_string(), sid.to_string());
     if !act_id_ok(&id) {
         return unknown(&id);
     }
     let now = chrono::Utc::now().timestamp();
-    let Ok(ledger) = open_ledger(&state).await else {
+    let Ok(ledger) = open_ledger(state).await else {
         return internal_problem();
     };
     let _guard = state.dispatch_start.lock.lock().await;
-    let svc = ensure_service(&state, &ledger).await;
+    let svc = ensure_service(state, &ledger).await;
     let rows = match read_rows(&ledger).await {
         Ok(r) => r,
         Err(e) => {
@@ -707,27 +891,29 @@ pub async fn poll_route(
             if now - perm.at >= PENDING_EXPIRY_SECS {
                 svc.expire_pending_act(perm.seq).await;
                 perms.forget(&id);
-                close_proposals(&state, &ledger, &rows, &id, now).await;
+                close_proposals(state, &ledger, &rows, &id, now).await;
                 return poll("gone", None);
             }
             if !perms.has(&id) {
                 // A restart: the in-memory half of the request is lost, so
                 // nothing can decide it any more.
                 svc.expire_pending_act(perm.seq).await;
-                close_proposals(&state, &ledger, &rows, &id, now).await;
+                close_proposals(state, &ledger, &rows, &id, now).await;
                 return poll("gone", None);
             }
-            match registry_view(&state, &sid, now) {
-                Some((true, _, _)) => {
-                    perms.mark_blocked(&id);
-                    poll("pending", None)
-                }
+            match registry_view(state, &sid, now) {
+                Some((true, _, _)) => perms.mark_blocked(&id),
                 Some((false, _, _)) if perms.seen_blocked(&id) => {
-                    close_natively(&state, &ledger, &rows, &perm, now).await;
-                    poll("gone", None)
+                    close_natively(state, &ledger, &rows, &perm, now).await;
+                    return poll("gone", None);
                 }
-                _ => poll("pending", None),
+                _ => {}
             }
+            if final_poll {
+                close_hook_left(state, &ledger, &rows, &perm, "hook-timeout", now).await;
+                return poll("gone", None);
+            }
+            poll("pending", None)
         }
         Some(DerivedState::Queued | DerivedState::Delivered | DerivedState::Seen) => {
             if perms.decision(&id) != Some(Decision::Allow) {
@@ -739,7 +925,7 @@ pub async fn poll_route(
             if !perms.delivered(&id)
                 && state_of(&rows, &perm) == Some(DerivedState::Queued)
                 && append_outcome(
-                    &state,
+                    state,
                     &ledger,
                     &id,
                     OutcomeState::Delivered,
@@ -999,29 +1185,24 @@ pub async fn permit(
         "deny" => false,
         _ => return bad_request("decision must be allow or deny"),
     };
-    if let Some(s) = req.session_id.as_deref() {
-        if !marker_id_ok(s) {
-            return bad_request("session_id must be a plain token");
-        }
+    // A proposal has to name the agent that makes it: an anonymous one would
+    // put a suggestion in front of the operator that nobody stands behind.
+    let Some(session) = req.session_id.as_deref() else {
+        return problem(
+            ERR_SESSION_REQUIRED,
+            StatusCode::BAD_REQUEST,
+            "a proposal has to name the proposing session (session_id)",
+        );
+    };
+    if !marker_id_ok(session) {
+        return bad_request("session_id must be a plain token");
     }
     if !act_id_ok(&id) {
         return unknown(&id);
     }
     let now = chrono::Utc::now().timestamp();
-    let actor = match req.session_id.as_deref() {
-        Some(s) => agent(&state, s),
-        None => Actor {
-            kind: FromKind::Unknown,
-            id: String::new(),
-            harness: String::new(),
-            strength: Strength::Claimed,
-        },
-    };
-    let before = req
-        .session_id
-        .as_deref()
-        .map(|s| state.dispatch_start.claims.note_attempt(s, now))
-        .unwrap_or(0);
+    let actor = agent(&state, session);
+    let before = state.dispatch_start.claims.note_attempt(session, now);
     let Ok(ledger) = open_ledger(&state).await else {
         return internal_problem();
     };
@@ -1040,15 +1221,13 @@ pub async fn permit(
             "dispatch-paused",
         );
     }
-    if req.session_id.is_some() {
-        if let Err(e) = rate_check(&rows, &actor, before, now) {
-            return e;
-        }
+    if let Err(e) = rate_check(&rows, &actor, before, now) {
+        return e;
     }
     let Some(perm) = rows.iter().find(|r| r.id == id && is_perm(r)).cloned() else {
         return unknown(&id);
     };
-    if req.session_id.as_deref() == Some(perm.from.id.as_str()) {
+    if session == perm.from.id.as_str() {
         return problem(
             ERR_SELF_DIRECTION,
             StatusCode::CONFLICT,
@@ -1084,6 +1263,15 @@ pub async fn permit(
     let Some(ans) = perm.answers.clone() else {
         return unknown(&id);
     };
+    // The proposal hashes the SAME source the request's row did (the text the
+    // request handed to the ledger), never the already-scrubbed stored copy.
+    let Some(basis) = state.dispatch_start.perms.args_of(&perm.id) else {
+        return problem(
+            ERR_STALE_BLOCK,
+            StatusCode::CONFLICT,
+            format!("{id} can no longer be answered here (the daemon restarted since the request)"),
+        );
+    };
     let (perm_id, to, from) = (perm.id.clone(), perm.to.clone(), actor);
     let appended = append_blocking(&state, &ledger, move |l| {
         let mut row = NewRow::new(now, Kind::Answer, from);
@@ -1093,7 +1281,7 @@ pub async fn permit(
         row.body_raw = Some(word);
         row.answers = Some(NewAnswers {
             tool: &ans.tool,
-            args_raw: &ans.args_scrubbed,
+            args_raw: &basis,
             question: None,
         });
         row.reason = Some(reason.into());
@@ -1216,6 +1404,7 @@ mod tests {
                     decision: None,
                     delivered: false,
                     args_len: 0,
+                    args: String::new(),
                 },
             );
         }
@@ -1238,6 +1427,7 @@ mod tests {
             dispatch: kb_core::config::DispatchSection {
                 enabled: Some(true),
                 permission_hook: Some(true),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -1272,7 +1462,57 @@ mod tests {
             session_id: sid.into(),
             tool_name: "Bash".into(),
             tool_input: json!({"command": cmd}),
+            wait_secs: None,
         }
+    }
+
+    #[test]
+    fn the_daemon_expiry_follows_the_announced_wait_inside_its_clamp() {
+        assert_eq!(expiry_after(None), HOOK_WAIT_DEFAULT + GRACE_SECS);
+        assert_eq!(expiry_after(Some(30)), 30 + GRACE_SECS);
+        assert_eq!(expiry_after(Some(0)), HOOK_WAIT_MIN + GRACE_SECS);
+        assert_eq!(expiry_after(Some(9_999)), HOOK_WAIT_MAX + GRACE_SECS);
+    }
+
+    #[tokio::test]
+    async fn the_expiry_task_closes_a_request_nobody_polls_and_leaves_a_decided_one() {
+        let r = rig();
+        let open = post_core(&r.state, &NoRules, body("s-1", "ls"), 1_000).await;
+        assert_eq!(open.status(), StatusCode::ACCEPTED);
+        let rows = r.ledger.read_rows().unwrap();
+        let perm = rows.iter().find(|x| is_perm(x)).unwrap().clone();
+        assert!(is_pending(&rows, &perm));
+        spawn_expiry(&r.state, perm.id.clone(), Duration::from_millis(10));
+        let mut closed = false;
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let rows = r.ledger.read_rows().unwrap();
+            if !is_pending(&rows, rows.iter().find(|x| x.id == perm.id).unwrap()) {
+                closed = true;
+                break;
+            }
+        }
+        assert!(
+            closed,
+            "the daemon closed a request whose hook never came back"
+        );
+        let rows = r.ledger.read_rows().unwrap();
+        let o = rows
+            .iter()
+            .find(|x| x.kind == Kind::Outcome && x.of.as_deref() == Some(perm.id.as_str()))
+            .unwrap();
+        assert_eq!(o.state, Some(OutcomeState::Expired));
+        assert_eq!(o.reason.as_deref(), Some("hook-lost"));
+        // A second sweep writes nothing more.
+        expire_if_open(&r.state, &perm.id).await;
+        let n = r
+            .ledger
+            .read_rows()
+            .unwrap()
+            .iter()
+            .filter(|x| x.kind == Kind::Outcome && x.of.as_deref() == Some(perm.id.as_str()))
+            .count();
+        assert_eq!(n, 1);
     }
 
     #[tokio::test]

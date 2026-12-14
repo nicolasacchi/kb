@@ -757,13 +757,13 @@ fi
 
 # --- 40. hooks.json wiring ---------------------------------------------------
 if jq -e '
-     (.hooks.PreToolUse | length) == 1
+     (.hooks.PreToolUse | length) >= 1
      and (.hooks.PreToolUse[0] | has("matcher") | not)
      and (.hooks.PreToolUse[0].hooks | length) == 1
      and (.hooks.PreToolUse[0].hooks[0].command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/kb-beat-pretool.sh\" claude")
      and (.hooks.PreToolUse[0].hooks[0].timeout == 5)
    ' "$HOOKS_JSON" >/dev/null 2>&1; then
-  ok "hooks.json: a matcher-less PreToolUse group runs kb-beat-pretool.sh claude (timeout 5)"
+  ok "hooks.json: the first (matcher-less) PreToolUse group runs kb-beat-pretool.sh claude (timeout 5)"
 else
   bad "hooks.json PreToolUse group shape"
 fi
@@ -1539,7 +1539,7 @@ if jq -e '
      and (.hooks.PermissionRequest[0].hooks[0].timeout == 5)
      and (.hooks.PermissionRequest[0].hooks[1].command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/kb-perm.sh\"")
      and (.hooks.PermissionRequest[0].hooks[1].timeout == 130)
-     and (.hooks.PreToolUse | length) == 1 and (.hooks.PreToolUse[0].hooks | length) == 1
+     and (.hooks.PreToolUse | length) >= 1 and (.hooks.PreToolUse[0].hooks | length) == 1
    ' "$HOOKS_JSON" >/dev/null 2>&1; then
   ok "hooks.json: a matcher-less PermissionRequest group, PreToolUse still one group with one command"
 else

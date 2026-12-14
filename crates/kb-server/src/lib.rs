@@ -527,6 +527,10 @@ pub async fn serve_with_paths(
         handles.clone(),
         config.server.log_retention_days,
     ));
+    // DISP42 — a restart ends every permission request still waiting for the
+    // operator (the hook that asked died with the old process), eagerly, so
+    // no card outlives it. One-shot; inert unless `[dispatch] enabled`.
+    tasks.push(routes::dispatch_perm::spawn_boot_expiry(handles.clone()));
     // One-shot startup auto-compact for kbs whose lance dataset has
     // shredded into many small fragments / many manifest versions. The
     // helper inspects each kb's dataset shape via `dataset_stats()`

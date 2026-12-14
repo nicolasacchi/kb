@@ -18,6 +18,7 @@ vi.mock("../../api/dispatch", async (orig) => {
 });
 
 import { NeedsYou } from "./NeedsYou";
+import { AskQuestions } from "./AskQuestions";
 
 afterEach(() => {
   cleanup();
@@ -131,6 +132,50 @@ describe("the permission card", () => {
     render(<NeedsYou acts={[q]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
     expect(screen.queryByTestId("dispatch-perm-allow")).toBeNull();
     expect(screen.getByRole("button", { name: "Approve d-9" })).toBeTruthy();
+  });
+
+  it("a question card, a permission card, a proposal card and a question answer sit side by side, each with its own controls", () => {
+    const p = perm({ seq: 10, id: "d-10", answers: { tool: "Bash", args_sha: "aa", args_scrubbed: "ls" } });
+    const prop = perm({
+      seq: 12,
+      id: "d-12",
+      parent: "d-10",
+      actor: { label: "claimed", kind: "session", id: "agent-boss", harness: "claude", strength: "claimed" },
+      body: { scrubbed: "deny", sha256: "0", len: 4 },
+    });
+    const qAnswer = perm({
+      seq: 13,
+      id: "d-13",
+      parent: "d-11",
+      answers: { tool: "AskUserQuestion", args_sha: "ab", args_scrubbed: "[]", question: "Which?" },
+    });
+    const ask: DispatchAct = {
+      ...perm({ seq: 11, id: "d-11", kind: "ask", consent: "free", state: "queued", answers: undefined }),
+      question: { questions: [{ header: "Color", question: "Which?", options: ["Red", "Green"] }] },
+    };
+    render(
+      <>
+        <AskQuestions acts={[ask]} canAct actions={actions()} onAnswer={vi.fn()} now={NOW} />
+        <NeedsYou acts={[p, prop, qAnswer]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />
+      </>,
+    );
+    // The question: option buttons, nothing of a permission card.
+    const q = screen.getByTestId("dispatch-question");
+    expect(within(q).getByRole("button", { name: "Answer d-11: Red" })).toBeTruthy();
+    expect(within(q).queryByTestId("dispatch-perm-allow")).toBeNull();
+    const rows = screen.getAllByTestId("dispatch-needs-row");
+    expect(rows).toHaveLength(3);
+    const byId = (id: string) => rows.find((r) => r.getAttribute("data-act-id") === id)!;
+    // The permission card and its proposal: Allow once / Deny, never Approve.
+    for (const id of ["d-10", "d-12"]) {
+      expect(within(byId(id)).getByTestId("dispatch-perm-allow")).toBeTruthy();
+      expect(within(byId(id)).queryByRole("button", { name: /^Approve/ })).toBeNull();
+    }
+    expect(within(byId("d-10")).queryByTestId("dispatch-perm-proposal")).toBeNull();
+    expect(within(byId("d-12")).getByTestId("dispatch-perm-proposal")).toBeTruthy();
+    // The agent's answer to a question: the generic Approve card.
+    expect(within(byId("d-13")).queryByTestId("dispatch-perm-allow")).toBeNull();
+    expect(within(byId("d-13")).getByRole("button", { name: "Approve d-13" })).toBeTruthy();
   });
 
   it("classifies permission rows and proposals", () => {

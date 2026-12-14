@@ -29,9 +29,15 @@
 # 404. Installing the hook changes nothing until the operator turns the key on.
 #
 # Wire:  POST ${KB_DAEMON_URL:-http://127.0.0.1:4000}/api/dispatch/perm
-#          {session_id, tool_name, tool_input}            -> 202 {id}
+#          {session_id, tool_name, tool_input, wait_secs}  -> 202 {id}
 #        GET  .../api/dispatch/perm/<id>?session_id=<sid> -> {state, message?}
 #          state: pending | allow | deny | gone
+#        POST .../api/dispatch/perm/<id>/giveup {session_id} -> {state, message?}
+#          sent ONCE when this script leaves without an answer (its deadline,
+#          its parent gone, a signal, a poll error): a final poll, so a tap in
+#          the last second is not lost, and it closes the request so the card
+#          leaves Needs you. A killed script cannot send it; the daemon then
+#          closes the request itself a few seconds after `wait_secs`.
 #
 # Env:
 #   KB_PERM=0                kill switch.
@@ -57,15 +63,29 @@ esac
 command -v jq >/dev/null 2>&1 || exit 0
 command -v curl >/dev/null 2>&1 || exit 0
 
-trap 'exit 0' TERM INT HUP
+id=""
+orphan=0
+# A signal (Claude's own timeout, a shutdown) is a way of leaving too: tell
+# the daemon, print nothing, exit 0.
+on_signal() {
+  orphan=1
+  [ -z "$id" ] || giveup
+  exit 0
+}
+trap on_signal TERM INT HUP
 
 input="$(cat 2>/dev/null)" || input=""
 [ -n "$input" ] || exit 0
 
+wait_secs="${KB_PERM_WAIT_SECS:-120}"
+[[ "$wait_secs" =~ ^[0-9]{1,6}$ ]] || wait_secs=120
+[ "$wait_secs" -ge 5 ] || wait_secs=5
+[ "$wait_secs" -le 300 ] || wait_secs=300
+
 # One body, built from stdin only. String values are cut at 4000 characters so
 # a huge Write cannot push the request over the daemon's body cap (the daemon
 # shows a capped, scrubbed argument anyway).
-body="$(printf '%s' "$input" | jq -c '
+body="$(printf '%s' "$input" | jq -c --argjson wait "$wait_secs" '
   def w: if type == "object" then map_values(w)
          elif type == "array" then map(w)
          elif type == "string" and length > 4000 then .[0:4000]
@@ -73,16 +93,12 @@ body="$(printf '%s' "$input" | jq -c '
   if type != "object" then empty
   elif (.session_id | type) != "string" or .session_id == "" then empty
   elif (.tool_name | type) != "string" or .tool_name == "" then empty
-  else {session_id, tool_name, tool_input: ((.tool_input // {}) | w)} end' 2>/dev/null)" || body=""
+  else {session_id, tool_name, tool_input: ((.tool_input // {}) | w), wait_secs: $wait} end' 2>/dev/null)" || body=""
 [ -n "$body" ] || exit 0
 
 sid="$(printf '%s' "$body" | jq -r '.session_id' 2>/dev/null)" || sid=""
 [[ "$sid" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || exit 0
 
-wait_secs="${KB_PERM_WAIT_SECS:-120}"
-[[ "$wait_secs" =~ ^[0-9]{1,6}$ ]] || wait_secs=120
-[ "$wait_secs" -ge 5 ] || wait_secs=5
-[ "$wait_secs" -le 300 ] || wait_secs=300
 poll_secs="${KB_PERM_POLL_SECS:-1}"
 [[ "$poll_secs" =~ ^[0-9]$ ]] || poll_secs=1
 [ "$poll_secs" -ge 1 ] || poll_secs=1
@@ -113,20 +129,25 @@ remaining() {
 }
 
 # call <method> <url> [stdin-body-flag]: sets CODE and RESP. A transport
-# failure leaves CODE empty.
+# failure leaves CODE empty. The body sent is $PAYLOAD. The deadline bounds
+# every call except the final one ($FINAL=1: the giveup, capped at 3 s).
 CODE=""
 RESP=""
+PAYLOAD="$body"
+FINAL=0
 call() {
   local method="$1" url="$2" withbody="${3:-}" left maxt out
-  left="$(remaining)"
-  [ "$left" -gt 0 ] || { CODE=""; RESP=""; return 1; }
   maxt=3
-  [ "$left" -ge "$maxt" ] || maxt="$left"
+  if [ "$FINAL" != 1 ]; then
+    left="$(remaining)"
+    [ "$left" -gt 0 ] || { CODE=""; RESP=""; return 1; }
+    [ "$left" -ge "$maxt" ] || maxt="$left"
+  fi
   local -a args=(-s --max-time "$maxt" --connect-timeout 1 -w '\n%{http_code}' -X "$method")
   [ -z "$token" ] || args+=(-H "Authorization: Bearer $token")
   if [ -n "$withbody" ]; then
     args+=(-H "Content-Type: application/json" --data-binary @-)
-    out="$(printf '%s' "$body" | curl "${args[@]}" "$url" 2>/dev/null)" || { CODE=""; RESP=""; return 1; }
+    out="$(printf '%s' "$PAYLOAD" | curl "${args[@]}" "$url" 2>/dev/null)" || { CODE=""; RESP=""; return 1; }
   else
     out="$(curl "${args[@]}" "$url" 2>/dev/null </dev/null)" || { CODE=""; RESP=""; return 1; }
   fi
@@ -139,8 +160,8 @@ call() {
 
 call POST "$base" body || exit 0
 [ "$CODE" = "202" ] || exit 0
-id="$(printf '%s' "$RESP" | jq -r '.id // empty' 2>/dev/null)" || id=""
-[[ "$id" =~ ^d-[0-9]{1,18}$ ]] || exit 0
+rid="$(printf '%s' "$RESP" | jq -r '.id // empty' 2>/dev/null)" || rid=""
+[[ "$rid" =~ ^d-[0-9]{1,18}$ ]] || exit 0
 
 emit_allow() {
   jq -nc '{hookSpecificOutput:{hookEventName:"PermissionRequest",decision:{behavior:"allow"}}}'
@@ -149,27 +170,73 @@ emit_deny() {
   jq -nc --arg m "$1" '{hookSpecificOutput:{hookEventName:"PermissionRequest",decision:({behavior:"deny"} + (if $m == "" then {} else {message:$m} end))}}'
 }
 
-while :; do
-  # An orphaned hook (Claude moved on, the human answered at the dialog) ends.
-  kill -0 "$parent" 2>/dev/null || exit 0
-  [ "$(remaining)" -gt 0 ] || exit 0
-  call GET "$base/$id?session_id=$sid" || exit 0
-  [ "$CODE" = "200" ] || exit 0
-  state="$(printf '%s' "$RESP" | jq -r '.state // empty' 2>/dev/null)" || state=""
-  case "$state" in
+# answer_of <reply>: print the decision when the reply is allow or deny.
+# Returns 0 when something was printed.
+answer_of() {
+  local st msg
+  st="$(printf '%s' "$1" | jq -r '.state // empty' 2>/dev/null)" || st=""
+  case "$st" in
     allow)
       emit_allow
-      exit 0
+      return 0
       ;;
     deny)
-      msg="$(printf '%s' "$RESP" | jq -r '.message // empty' 2>/dev/null)" || msg=""
+      msg="$(printf '%s' "$1" | jq -r '.message // empty' 2>/dev/null)" || msg=""
       emit_deny "$msg"
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+# giveup: the one final call when leaving without an answer. It is a last
+# poll (a decision in the last second comes back, and is printed unless this
+# process is an orphan) and it closes the request daemon-side.
+gave_up=0
+giveup() {
+  [ "$gave_up" = 0 ] || return 0
+  gave_up=1
+  PAYLOAD="$(jq -cn --arg s "$sid" '{session_id: $s}' 2>/dev/null)" || return 0
+  FINAL=1
+  call POST "$base/$id/giveup" body || return 0
+  [ "$CODE" = "200" ] || return 0
+  [ "$orphan" = 0 ] || return 0
+  answer_of "$RESP" || true
+  return 0
+}
+
+# From here on, leaving without an answer tells the daemon (giveup).
+id="$rid"
+
+while :; do
+  # An orphaned hook (Claude moved on, the human answered at the dialog) ends.
+  if ! kill -0 "$parent" 2>/dev/null; then
+    orphan=1
+    giveup
+    exit 0
+  fi
+  if [ "$(remaining)" -le 0 ]; then
+    giveup
+    exit 0
+  fi
+  if ! call GET "$base/$id?session_id=$sid" || [ "$CODE" != "200" ]; then
+    giveup
+    exit 0
+  fi
+  if answer_of "$RESP"; then exit 0; fi
+  state="$(printf '%s' "$RESP" | jq -r '.state // empty' 2>/dev/null)" || state=""
+  case "$state" in
+    pending) ;;
+    gone) exit 0 ;;
+    *)
+      giveup
       exit 0
       ;;
-    pending) ;;
-    *) exit 0 ;;
   esac
   left="$(remaining)"
-  [ "$left" -gt 0 ] || exit 0
+  if [ "$left" -le 0 ]; then
+    giveup
+    exit 0
+  fi
   if [ "$left" -lt "$poll_secs" ]; then sleep "$left"; else sleep "$poll_secs"; fi
 done

@@ -8,7 +8,7 @@ import { useDispatchActions } from "../hooks/useDispatchActions";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useNowTick } from "../hooks/useNowTick";
 import { useConfirm } from "../components/ConfirmProvider";
-import { approveAct, denyAct, setHandsOff, setPaused, stopChain } from "../api/dispatch";
+import { answerQuestion, approveAct, denyAct, setHandsOff, setPaused, stopChain } from "../api/dispatch";
 import {
   chainSummaries,
   filterActs,
@@ -19,6 +19,7 @@ import {
   stopChainConfirmBody,
   threadRows,
 } from "../lib/dispatchBoard";
+import { AskQuestions } from "../components/dispatch/AskQuestions";
 import { NeedsYou } from "../components/dispatch/NeedsYou";
 import { ActList } from "../components/dispatch/ActList";
 import { PolicyBar } from "../components/dispatch/PolicyBar";
@@ -116,6 +117,13 @@ export default function DispatchBoardRoute() {
           actions={actions}
           onPause={(p) => void actions.run("pause", () => setPaused(p))}
           onHandsOff={(sid, on) => void actions.run(`hands:${sid}`, () => setHandsOff(sid, on))}
+        />
+        <AskQuestions
+          acts={data.acts}
+          canAct={canAct}
+          actions={actions}
+          now={now}
+          onAnswer={(id, options) => void actions.run(`answer:${id}`, () => answerQuestion(id, options))}
         />
         <NeedsYou
           acts={needs}

@@ -676,7 +676,7 @@ pub async fn permit(
     let raw = resp.text().await.unwrap_or_default();
     let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
     if !(200..300).contains(&status) {
-        let (code, msg) = act_refusal(status, &parsed, &raw);
+        let (code, msg) = permit_refusal(status, &parsed, &raw);
         die(&c, code, &msg);
     }
     if json_out {
@@ -687,6 +687,21 @@ pub async fn permit(
         None => println!("{raw}"),
     }
     Ok(())
+}
+
+/// What a non-2xx answer to `permit` means: like the other acts, plus the
+/// daemon refusing an anonymous proposal (`session-required`, no
+/// `KB_SESSION_ID`), which is a refusal (exit 3), not a usage error.
+pub(crate) fn permit_refusal(status: u16, body: &Value, raw: &str) -> (i32, String) {
+    let ty = body.get("type").and_then(Value::as_str).unwrap_or("");
+    if status == 400 && ty.ends_with(":session-required") {
+        let detail = body
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| raw.trim());
+        return (EXIT_REFUSED, detail.to_string());
+    }
+    act_refusal(status, body, raw)
 }
 
 /// `kb dispatch stop <d-N>`.
@@ -721,6 +736,84 @@ pub async fn reply(
         bearer,
     )
     .await
+}
+
+// ---------------------------------------------------------------------------
+// answer (a Claude AskUserQuestion, DISP41)
+// ---------------------------------------------------------------------------
+
+/// The `POST /api/dispatch` body for an answer: one exact option label per
+/// recorded question, in order.
+pub(crate) fn answer_body(of: &str, options: &[String], session_id: Option<&str>) -> Value {
+    let mut b = json!({"kind": "answer", "of": of, "options": options});
+    if let Some(s) = session_id {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
+/// What a non-2xx answer to `answer` means. Like the other acts, with the
+/// ask hook being off (a bodiless 404) and an option the question did not
+/// offer both read as the daemon REFUSING (exit 3); an unknown question is 2.
+pub(crate) fn answer_refusal(status: u16, body: &Value, raw: &str) -> (i32, String) {
+    if status == 404 && raw.trim().is_empty() {
+        return (
+            EXIT_REFUSED,
+            "answering questions is off on this daemon (`[dispatch] ask_hook = false`)".into(),
+        );
+    }
+    let ty = body.get("type").and_then(Value::as_str).unwrap_or("");
+    if status == 400
+        && (ty.ends_with(":option-not-offered") || ty.ends_with(":question-unsupported"))
+    {
+        let detail = body
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| raw.trim());
+        return (EXIT_REFUSED, detail.to_string());
+    }
+    act_refusal(status, body, raw)
+}
+
+/// `kb dispatch answer <d-N> --option <label> [--option <label> ...]`.
+///
+/// Answers a question a Claude session asked (`AskUserQuestion`) and the
+/// ask hook recorded. One `--option` per question, each EXACTLY one of the
+/// offered labels; free text is not supported. An agent's answer always
+/// waits for the operator's tap. Exit 0 accepted (queued, or pending the
+/// operator) · 1 error · 2 unknown question · 3 refused (stale question, a
+/// label that was not offered, a pause, off).
+pub async fn answer(
+    of: &str,
+    options: &[String],
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    let body = answer_body(of, options, sender_session().as_deref());
+    let c = Conn::resolve(daemon, bearer, json_out).await?;
+    let client = http::client_with_timeout_and_bearer(30, c.bearer.as_deref())?;
+    let resp = client
+        .post(format!("{}/api/dispatch", c.base))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| anyhow!("POST /api/dispatch failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let raw = resp.text().await.unwrap_or_default();
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        let (code, msg) = answer_refusal(status, &parsed, &raw);
+        die(&c, code, &msg);
+    }
+    if json_out {
+        return print_json(&parsed);
+    }
+    match parsed.get("text").and_then(Value::as_str) {
+        Some(t) => println!("{t}"),
+        None => println!("{raw}"),
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1609,6 +1702,40 @@ mod tests {
             json!({"decision": "allow", "session_id": "s-1"})
         );
         assert_eq!(permit_body(false, None), json!({"decision": "deny"}));
+    }
+
+    #[test]
+    fn answer_body_carries_the_labels_in_order() {
+        let opts = vec!["Green".to_string(), "No".to_string()];
+        assert_eq!(
+            answer_body("d-4", &opts, Some("s-1")),
+            json!({"kind": "answer", "of": "d-4", "options": ["Green", "No"], "session_id": "s-1"})
+        );
+        assert_eq!(
+            answer_body("d-4", &opts[..1], None),
+            json!({"kind": "answer", "of": "d-4", "options": ["Green"]})
+        );
+    }
+
+    #[test]
+    fn answer_refusals_map_to_exit_codes() {
+        let prob = |ty: &str| json!({"type": format!("urn:kb:errors:{ty}"), "detail": "d-9 x"});
+        for (status, ty, want) in [
+            (409, "stale-block", 3),
+            (400, "option-not-offered", 3),
+            (400, "question-unsupported", 3),
+            (404, "dispatch-unknown", 2),
+            (503, "dispatch-paused", 3),
+            (400, "bad-request", 1),
+        ] {
+            let b = prob(ty);
+            let (code, _) = answer_refusal(status, &b, &b.to_string());
+            assert_eq!(code, want, "{status} {ty}");
+        }
+        // A bodiless 404 is the ask hook being off: a refusal, not an error.
+        let (code, msg) = answer_refusal(404, &Value::Null, "");
+        assert_eq!(code, 3);
+        assert!(msg.contains("ask_hook"), "{msg}");
     }
 
     #[test]

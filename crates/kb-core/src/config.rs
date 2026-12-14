@@ -138,6 +138,15 @@ pub struct DispatchSection {
     /// Whether the dispatch tier is enabled. `None` (the default) = off.
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// DISP41: answer a Claude `AskUserQuestion` from outside the terminal
+    /// (the `kb-ask.sh` PreToolUse hook and its question routes). `None`
+    /// (the default) = off; needs `enabled` too.
+    #[serde(default)]
+    pub ask_hook: Option<bool>,
+    /// DISP41: the longest the ask hook waits for an answer before the
+    /// native dialog decides, in seconds. `None` = 20; clamped to 1..=120.
+    #[serde(default)]
+    pub ask_wait_secs: Option<u64>,
     /// kbt2 DISP42 — whether the Claude permission hook (`kb-perm.sh`) may
     /// queue permission requests for the operator. Needs `enabled` too.
     /// `None` (the default) = off: the routes answer a bodiless 404 and the
@@ -150,6 +159,16 @@ impl DispatchSection {
     /// `enabled`, with `None` meaning off.
     pub fn enabled(&self) -> bool {
         self.enabled.unwrap_or(false)
+    }
+
+    /// `ask_hook`, with `None` meaning off.
+    pub fn ask_hook(&self) -> bool {
+        self.ask_hook.unwrap_or(false)
+    }
+
+    /// `ask_wait_secs`: default 20, clamped to 1..=120.
+    pub fn ask_wait_secs(&self) -> u64 {
+        self.ask_wait_secs.unwrap_or(20).clamp(1, 120)
     }
 
     /// `permission_hook`, with `None` meaning off.
@@ -5664,6 +5683,20 @@ mod docs_coverage_tests {
         assert!(back.dispatch.enabled());
         let bare: crate::config::KbConfig = toml::from_str("").unwrap();
         assert!(!bare.dispatch.enabled());
+    }
+
+    #[test]
+    fn dispatch_ask_keys_default_off_and_clamp() {
+        let d = crate::config::DispatchSection::default();
+        assert!(!d.ask_hook());
+        assert_eq!(d.ask_wait_secs(), 20);
+        let on: crate::config::KbConfig =
+            toml::from_str("[dispatch]\nask_hook = true\nask_wait_secs = 500\n").unwrap();
+        assert!(on.dispatch.ask_hook());
+        assert_eq!(on.dispatch.ask_wait_secs(), 120);
+        let low: crate::config::KbConfig =
+            toml::from_str("[dispatch]\nask_wait_secs = 0\n").unwrap();
+        assert_eq!(low.dispatch.ask_wait_secs(), 1);
     }
 
     #[test]

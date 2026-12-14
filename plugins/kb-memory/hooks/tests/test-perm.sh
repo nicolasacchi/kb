@@ -56,7 +56,11 @@ while [ "$i" -lt "${#args[@]}" ]; do
   i=$((i + 1))
 done
 [ "$hasbody" = 1 ] && cat >"$d/body.$n"
-if [ "$method" = POST ]; then
+url="${args[$((${#args[@]} - 1))]}"
+if [ "$method" = POST ] && [ "${url%/giveup}" != "$url" ]; then
+  code="${FAKE_GIVEUP_CODE:-200}"
+  out="${FAKE_GIVEUP_BODY:-{\"state\":\"gone\"\}}"
+elif [ "$method" = POST ]; then
   code="${FAKE_POST_CODE:-202}"
   if [ -n "${FAKE_POST_BODY+x}" ]; then
     out="$FAKE_POST_BODY"
@@ -137,8 +141,9 @@ posted="$(cat "$D/body.1" 2>/dev/null)"
 if [ "$(printf '%s' "$posted" | jq -r '.session_id')" = "sess-perm-1" ] \
   && [ "$(printf '%s' "$posted" | jq -r '.tool_name')" = "Bash" ] \
   && [ "$(printf '%s' "$posted" | jq -r '.tool_input.command')" = "touch /tmp/kbperm-a" ] \
-  && [ "$(printf '%s' "$posted" | jq -r 'keys | join(",")')" = "session_id,tool_input,tool_name" ]; then
-  ok "POST body is exactly {session_id, tool_name, tool_input}"
+  && [ "$(printf '%s' "$posted" | jq -r '.wait_secs')" = "120" ] \
+  && [ "$(printf '%s' "$posted" | jq -r 'keys | join(",")')" = "session_id,tool_input,tool_name,wait_secs" ]; then
+  ok "POST body is exactly {session_id, tool_name, tool_input, wait_secs} (120 by default)"
 else bad "POST body (got: $posted)"; fi
 if grep -qx 'http://127.0.0.1:4999/api/dispatch/perm' "$D/argv.1" \
   && grep -qx 'http://127.0.0.1:4999/api/dispatch/perm/d-7?session_id=sess-perm-1' "$D/argv.2"; then
@@ -187,6 +192,35 @@ quiet "gone prints nothing"
 run "$GOOD" FAKE_POLL_SEQ="pending" KB_PERM_WAIT_SECS=5
 quiet "the hard deadline prints nothing"
 if [ "$ELAPSED" -ge 4 ] && [ "$ELAPSED" -le 14 ]; then ok "the deadline returns near KB_PERM_WAIT_SECS (${ELAPSED}s for 5)"; else bad "deadline took ${ELAPSED}s"; fi
+n="$(calls)"
+if grep -qx 'http://127.0.0.1:4000/api/dispatch/perm/d-7/giveup' "$D/argv.$n" \
+  && [ "$(jq -r '.session_id' "$D/body.$n")" = "sess-perm-1" ] \
+  && [ "$(jq -r 'keys | join(",")' "$D/body.$n")" = "session_id" ]; then
+  ok "at the deadline the hook reports its give-up, exactly once, as the last call"
+else bad "no giveup at the deadline (last argv: $(tr '\n' ' ' <"$D/argv.$n"))"; fi
+if [ "$(grep -lx 'http://127.0.0.1:4000/api/dispatch/perm/d-7/giveup' "$D"/argv.* | wc -l)" = 1 ]; then ok "one giveup call, not a loop"; else bad "several giveup calls"; fi
+if [ "$(jq -r '.wait_secs' "$D/body.1")" = "5" ]; then ok "the announced wait is the clamped KB_PERM_WAIT_SECS"; else bad "wait_secs in the body"; fi
+
+# The giveup is a last poll: a decision that landed in the last second is
+# still printed.
+run "$GOOD" FAKE_POLL_SEQ="pending" KB_PERM_WAIT_SECS=5 FAKE_GIVEUP_BODY='{"state":"allow"}'
+if [ "$OUT" = "$ALLOW" ] && [ "$RC" -eq 0 ]; then ok "a tap in the last second: the giveup's answer is printed (allow)"; else bad "late allow lost (rc=$RC out=$OUT)"; fi
+run "$GOOD" FAKE_POLL_SEQ="pending" KB_PERM_WAIT_SECS=5 FAKE_GIVEUP_BODY='{"state":"deny","message":"PINEAPPLE"}'
+if [ "$OUT" = "$DENY_MSG" ]; then ok "a tap in the last second: the giveup's answer is printed (deny + message)"; else bad "late deny lost (out=$OUT)"; fi
+run "$GOOD" FAKE_POLL_SEQ="pending" KB_PERM_WAIT_SECS=5 FAKE_GIVEUP_CODE=500 FAKE_GIVEUP_BODY=''
+quiet "a failing giveup prints nothing"
+run "$GOOD" FAKE_POLL_SEQ="pending" KB_PERM_WAIT_SECS=5 FAKE_GIVEUP_BODY='{"state":"gone"}'
+quiet "a giveup answered gone prints nothing"
+
+# Any other way of leaving without an answer reports it too.
+run "$GOOD" FAKE_POLL_SEQ="http500"
+quiet "a poll error prints nothing, even with a giveup"
+n="$(calls)"
+if grep -qx 'http://127.0.0.1:4000/api/dispatch/perm/d-7/giveup' "$D/argv.$n"; then ok "a poll error also reports the give-up"; else bad "no giveup after a poll error"; fi
+run "$GOOD" FAKE_POLL_SEQ="gone"
+if ! grep -lx 'http://127.0.0.1:4000/api/dispatch/perm/d-7/giveup' "$D"/argv.* >/dev/null 2>&1; then ok "gone needs no giveup (the daemon already closed it)"; else bad "giveup after gone"; fi
+run "$GOOD" FAKE_POLL_SEQ="allow"
+if ! grep -lx 'http://127.0.0.1:4000/api/dispatch/perm/d-7/giveup' "$D"/argv.* >/dev/null 2>&1; then ok "an answered request needs no giveup"; else bad "giveup after an answer"; fi
 
 # --- gates: nothing posted at all ------------------------------------------------------
 run "$GOOD" KB_PERM=0
@@ -255,6 +289,25 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 if [ "$gone" = 1 ]; then ok "an orphaned hook (its parent is gone) exits within a few polls"; else bad "orphan still running"; kill "$pid" 2>/dev/null; fi
 [ ! -s "$D/out" ] && ok "the orphan printed nothing" || bad "the orphan printed: $(cat "$D/out")"
+if grep -lx 'http://127.0.0.1:4000/api/dispatch/perm/d-7/giveup' "$D"/argv.* >/dev/null 2>&1; then ok "the orphan reported its give-up"; else bad "the orphan did not report"; fi
+
+# A signal (Claude's own timeout) is a way of leaving too.
+D="$TMPROOT/signal"
+mkdir -p "$D"
+printf '%s' "$GOOD" >"$D/in"
+env PATH="$FAKE/path" FAKE_DIR="$D" FAKE_POLL_SEQ=pending FAKE_GIVEUP_BODY='{"state":"allow"}' KB_PERM_WAIT_SECS=60 \
+  bash "$PERM" <"$D/in" >"$D/out" 2>/dev/null &
+spid=$!
+sleep 2
+kill -TERM "$spid" 2>/dev/null
+gone=0
+for _ in 1 2 3 4 5 6 7 8; do
+  kill -0 "$spid" 2>/dev/null || { gone=1; break; }
+  sleep 1
+done
+if [ "$gone" = 1 ]; then ok "a TERM ends the hook"; else bad "still running after TERM"; kill -KILL "$spid" 2>/dev/null; fi
+if grep -lx 'http://127.0.0.1:4000/api/dispatch/perm/d-7/giveup' "$D"/argv.* >/dev/null 2>&1; then ok "a TERM reports the give-up"; else bad "no giveup after TERM"; fi
+[ ! -s "$D/out" ] && ok "a signalled hook prints nothing (not even a late allow)" || bad "signalled hook printed: $(cat "$D/out")"
 
 # --- static properties ---------------------------------------------------------------------------
 word="ev""al"
