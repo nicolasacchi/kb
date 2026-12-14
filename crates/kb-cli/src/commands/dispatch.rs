@@ -1001,6 +1001,68 @@ pub async fn ls(
 }
 
 /// `kb dispatch show <id>`.
+/// `kb dispatch rules`: LIST the operator's standing permission rules (DISP43).
+/// Read-only by construction: there is no verb that creates or revokes one;
+/// that is the operator's own gesture in the Dispatch board.
+pub async fn rules(json_out: bool, daemon: Option<&str>, bearer: Option<&str>) -> Result<()> {
+    let c = Conn::resolve(daemon, bearer, json_out).await?;
+    let (status, body, raw) = c.get("/api/dispatch/rules", &[]).await?;
+    if !(200..300).contains(&status) {
+        let (code, msg) = refusal(status, &body, &raw, "dispatch rules");
+        die(&c, code, &msg);
+    }
+    if json_out {
+        return print_json(&body);
+    }
+    let list = body
+        .get("rules")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if list.is_empty() {
+        println!("no standing permission rules");
+        return Ok(());
+    }
+    for r in &list {
+        println!("{}", rule_line(r));
+    }
+    Ok(())
+}
+
+/// One line of the rule list (pure; unit-tested).
+fn rule_line(r: &Value) -> String {
+    let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("?");
+    let scope = r.get("scope");
+    let sc = |k: &str| {
+        scope
+            .and_then(|v| v.get(k))
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+    };
+    let n = |k: &str| r.get(k).and_then(Value::as_i64).unwrap_or(0);
+    let mut line = format!(
+        "{} {} {} {} {} {:?} for {}:{}",
+        s("id"),
+        s("state"),
+        s("effect"),
+        s("tool"),
+        s("match"),
+        s("pattern"),
+        sc("kind"),
+        sc("value"),
+    );
+    if s("state") == "active" {
+        let left = n("remaining_secs");
+        line.push_str(&format!(" ({}m left)", (left + 59) / 60));
+    }
+    line.push_str(&format!(" used {}", n("use_count")));
+    let note = s("note");
+    if !note.is_empty() && note != "?" {
+        line.push_str(&format!(" - {note}"));
+    }
+    line
+}
+
 pub async fn show(
     id: &str,
     json_out: bool,
@@ -1378,6 +1440,58 @@ mod tests {
         for banned in ["Approve", "Deny", "Edit", "Release"] {
             assert!(!variants.contains(&banned), "{banned} must not be a verb");
         }
+    }
+
+    /// DISP43: standing rules are the operator's gesture. The CLI lists them
+    /// and nothing else: no verb (and no function in this module) creates or
+    /// revokes one.
+    #[test]
+    fn rules_are_listed_by_the_cli_and_never_written() {
+        let main = include_str!("../main.rs");
+        let from = main
+            .find("enum DispatchAction {")
+            .expect("the DispatchAction enum");
+        let rest = &main[from..];
+        let body = &rest[..rest.find("\n}\n").expect("end of enum")];
+        assert!(body.contains("\n    Rules,"), "the list verb exists");
+        for banned in [
+            "CreateRule",
+            "RevokeRule",
+            "AddRule",
+            "Revoke",
+            "Rule {",
+            "Rule,",
+        ] {
+            assert!(!body.contains(banned), "{banned} must not be a verb");
+        }
+        let src = include_str!("dispatch.rs");
+        let prod = &src[..src.find("#[cfg(test)]").expect("test module")];
+        assert!(!prod.contains("/revoke"), "no revoke call");
+        assert!(
+            !prod.contains(".post(\"/api/dispatch/rules"),
+            "no create call"
+        );
+    }
+
+    #[test]
+    fn a_rule_is_one_line_with_its_time_left_and_use() {
+        let r = json!({
+            "id": "d-7", "state": "active", "effect": "allow", "tool": "Bash",
+            "match": "prefix", "pattern": "npm test",
+            "scope": {"kind": "session", "value": "s-1"},
+            "remaining_secs": 3_000, "use_count": 2, "note": "tests"
+        });
+        assert_eq!(
+            rule_line(&r),
+            "d-7 active allow Bash prefix \"npm test\" for session:s-1 (50m left) used 2 - tests"
+        );
+        let done = json!({"id": "d-8", "state": "revoked", "effect": "deny", "tool": "Write",
+            "match": "exact", "pattern": "/a", "scope": {"kind": "harness", "value": "claude"},
+            "remaining_secs": 0, "use_count": 0, "note": ""});
+        assert_eq!(
+            rule_line(&done),
+            "d-8 revoked deny Write exact \"/a\" for harness:claude used 0"
+        );
     }
 
     #[test]
