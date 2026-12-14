@@ -406,7 +406,9 @@ mod tests {
             let mut rev = recs.clone();
             rev.reverse();
             let mut shuffled = rev.clone();
-            shuffled.rotate_left(1);
+            if !shuffled.is_empty() {
+                shuffled.rotate_left(1);
+            }
             for variant in [&rev, &shuffled] {
                 let got = run(case, variant);
                 // `min_by_key(seq)` names the same rule whatever the slice order.
