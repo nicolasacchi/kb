@@ -320,7 +320,11 @@ async fn a_trusted_hop_identity_header_is_refused_with_or_without_a_token() {
         let (st, _, v) = call(
             s.addr,
             seam,
-            &[OUT, ("Remote-User", "alice"), ("Authorization", bearer.as_str())],
+            &[
+                OUT,
+                ("Remote-User", "alice"),
+                ("Authorization", bearer.as_str()),
+            ],
         )
         .await;
         refused_loopback_only(seam, st, &v);
@@ -350,7 +354,12 @@ async fn dispatch_off_is_a_bodiless_404_even_with_a_valid_token() {
 async fn a_token_caller_off_loopback_files_a_request_but_never_decides_it() {
     let s = boot(true, true).await;
     let bearer = format!("Bearer {LEGACY}");
-    let (st, text, v) = call(s.addr, Seam::PermPost, &[OUT, ("Authorization", bearer.as_str())]).await;
+    let (st, text, v) = call(
+        s.addr,
+        Seam::PermPost,
+        &[OUT, ("Authorization", bearer.as_str())],
+    )
+    .await;
     assert_eq!(st, 202, "{text}");
     let id = v["id"].as_str().unwrap().to_string();
     let poll = reqwest::Client::new()
