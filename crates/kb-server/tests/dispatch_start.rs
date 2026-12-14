@@ -438,7 +438,6 @@ async fn bad_inputs_are_400_and_never_reach_the_ledger_or_the_runner() {
     // A slash command is one line: a multi-line text starting with `/` is
     // ambiguous (operator ruling 2026-12-13).
     cases.push(start_body("/clear\nand more"));
-    cases.push(start_body("  @file"));
     // Control bytes the runner would refuse after the terminal was launched.
     cases.push(start_body("line one\r\nline two"));
     cases.push(start_body("red \u{1b}[31mtext"));
@@ -1144,8 +1143,6 @@ async fn bad_send_stop_and_reply_inputs_are_400_and_write_nothing() {
     let before = ledger_rows(&s.paths).len();
     let mut cases = vec![
         send_body("child-1", "/clear\nand more", Some("parent-1")),
-        send_body("child-1", "@file", Some("parent-1")),
-        send_body("child-1", "  @file", Some("parent-1")),
         send_body("child-1", "", Some("parent-1")),
         send_body("child-1", "red \u{1b}[31m", Some("parent-1")),
         send_body("child-1", "a\r\nb", Some("parent-1")),
@@ -1155,7 +1152,6 @@ async fn bad_send_stop_and_reply_inputs_are_400_and_write_nothing() {
         stop_body("child-1", Some("parent-1")),
         stop_body("d-x", Some("parent-1")),
         reply_body("d-1", "/x\nmore", Some("child-1")),
-        reply_body("d-1", "@x", Some("child-1")),
         reply_body("1", "hi", Some("child-1")),
     ];
     let mut extra = send_body("child-1", "hi", Some("parent-1"));
@@ -2348,9 +2344,9 @@ async fn an_edited_approve_is_audited_and_raw_text_never_reaches_disk_or_a_log()
         "one audit line names the edit"
     );
 
-    // Edit rules are the original's: a leading @ and control characters are 400s.
+    // Edit rules are the original's: control characters and a multi-line slash command are 400s.
     let id2 = pending_send(&s, "second").await;
-    for bad in ["@someone hi", "bad\u{1}char", "/two\nlines", ""] {
+    for bad in ["bad\u{1}char", "/two\nlines", ""] {
         let (st, v) = approve(s.addr, &id2, Some(json!({"text": bad}))).await;
         assert_eq!(st, 400, "{bad:?}: {v}");
     }
@@ -2689,7 +2685,7 @@ async fn resume_refusals_are_named_and_launch_nothing() {
         json!({"kind": "resume", "text": "hi"}),
         json!({"kind": "resume", "to": "a-1", "of": "b-1", "text": "hi"}),
         json!({"kind": "resume", "to": "a b", "text": "hi"}),
-        json!({"kind": "resume", "to": "a-1", "text": "@file"}),
+        json!({"kind": "resume", "to": "a-1", "text": "@file\u{1}"}),
         json!({"kind": "resume", "to": "a-1", "text": "/x\ny"}),
         json!({"kind": "resume", "to": "a-1", "text": "hi", "extra": 1}),
     ] {
@@ -2834,10 +2830,22 @@ async fn a_resume_respects_hands_off_on_any_chain_member_and_a_stopped_chain() {
     })
     .await;
     capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
-    let (st, v) = post_start(s.addr, &resume_body("child-1", "hi", None), true).await;
+    // An AGENT's own free resume of its stopped child stays refused (the
+    // operator's resume lifts the stop: see the DISPFIX2 tests below).
+    beat(s.addr, "parent-1", "start", None).await;
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("child-1", "hi", Some("parent-1")),
+        false,
+    )
+    .await;
     assert_eq!(st, 409, "{v}");
     assert_eq!(problem_type(&v), "urn:kb:errors:target-stopped");
     assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+    assert!(
+        rows_of(&s.paths, Kind::Policy).is_empty(),
+        "an agent never writes a lift"
+    );
 }
 
 #[tokio::test]
@@ -2937,6 +2945,437 @@ async fn resume_cost_is_absent_on_every_act_that_is_not_a_resume() {
     for it in list["items"].as_array().unwrap() {
         assert!(it.get("resume_cost").is_none(), "{it}");
     }
+}
+
+// ------------------------------------------------------------ DISPFIX2
+
+/// The seeded chain with a free operator stop of its start: `child-1` and
+/// `gc-1` are stopped.
+fn seed_stopped(paths: &KbPaths) {
+    seed_chain(paths);
+    let l = DispatchLedger::open(paths).unwrap();
+    let start = l
+        .read_rows()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.kind == Kind::Start)
+        .expect("the seeded start");
+    let mut n = NewRow::new(
+        chrono::Utc::now().timestamp() - 100,
+        Kind::Stop,
+        Actor {
+            kind: FromKind::Operator,
+            id: "op".into(),
+            harness: String::new(),
+            strength: Strength::Operator,
+        },
+    );
+    n.consent = Consent::Free;
+    n.of = Some(start.id);
+    l.append(n).unwrap();
+}
+
+fn lift_rows(paths: &KbPaths) -> Vec<Row> {
+    rows_of(paths, Kind::Policy)
+        .into_iter()
+        .filter(|r| r.reason.as_deref() == Some("stop-lifted"))
+        .collect()
+}
+
+/// Bind `sid` to terminal `term` with a beat that went quiet nine hours ago:
+/// the registry derives `presumed_ended`, the terminal stays bound.
+async fn up_silent(s: &Stack, sid: &str, term: &str) {
+    s.fake.rows.lock().unwrap().push(row(term));
+    prime_directory(s.addr).await;
+    let long_ago = chrono::Utc::now().timestamp() - 9 * 3600;
+    beat_at(s.addr, sid, "start", long_ago, json!({"term": term})).await;
+}
+
+#[tokio::test]
+async fn an_at_prefixed_text_is_accepted_by_every_delegated_verb_and_keeps_the_marker_line() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "@README.md hi", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    let (st, v) = post_start(s.addr, &reply_body("d-1", "@x", Some("child-1")), false).await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    let pastes = s.fake.pastes();
+    assert_eq!(pastes.len(), 2, "{pastes:?}");
+    for (p, text) in pastes.iter().zip(["@README.md hi", "@x"]) {
+        assert!(
+            p.starts_with("[kb-dispatch d-") && p.ends_with(&format!("\n{text}")),
+            "the marker line stays for `@` text: {p:?}"
+        );
+    }
+    // interrupt (always waits for the operator) and ask accept it too.
+    let (st, v) = post_start(
+        s.addr,
+        &json!({"kind": "interrupt", "to": "child-1", "text": "@mention", "session_id": "stranger-1"}),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let (st, v) = post_start(
+        s.addr,
+        &json!({"kind": "ask", "to": "child-1", "text": "@q", "session_id": "parent-1"}),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("queued")), "{v}");
+    // start and resume, the operator's.
+    let (st, v) = post_start(s.addr, &start_body("@file"), true).await;
+    assert_eq!(st, 202, "{v}");
+    capture_row(&s.paths, "old-1", None, Some("/work/old"), "claude");
+    let (st, v) = post_start(s.addr, &resume_body("old-1", "@file", None), true).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(launches(&s).len(), 2, "{:?}", s.fake.ops());
+    // The shapes that stay refused: nothing was relaxed but the prefix.
+    let before = ledger_rows(&s.paths).len();
+    for body in [
+        send_body("child-1", "@x\u{1}", Some("parent-1")),
+        send_body("child-1", "   ", Some("parent-1")),
+        send_body("child-1", "/x\ny", Some("parent-1")),
+        send_body(
+            "child-1",
+            &format!("@{}", "x".repeat(32 * 1024)),
+            Some("parent-1"),
+        ),
+        json!({"kind": "interrupt", "to": "child-1", "text": "@m\u{7}", "session_id": "stranger-1"}),
+    ] {
+        let (st, v) = post_start(s.addr, &body, false).await;
+        assert_eq!(st, 400, "{body}: {v}");
+    }
+    assert_eq!(ledger_rows(&s.paths).len(), before);
+}
+
+#[tokio::test]
+async fn a_stopped_session_is_refused_to_an_agent_held_for_the_operator_and_lifted_by_the_approve()
+{
+    let s = boot(Opts::on(), seed_stopped).await;
+    capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
+    beat(s.addr, "parent-1", "start", None).await;
+    beat(s.addr, "stranger-1", "start", None).await;
+    // The agent's free resume of its own stopped child: refused.
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("child-1", "hi", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-stopped");
+    // A stranger's resume waits for the operator, and the card says plainly
+    // that approving lifts the stop (and that kb cannot see an old window).
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("child-1", "please continue", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    let shown = show(s.addr, &id).await;
+    let note = shown["consent_note"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(note.contains("lifts the stop"), "{shown}");
+    assert!(
+        note.contains("cannot see whether the old window"),
+        "{shown}"
+    );
+    let list: Value = reqwest::Client::new()
+        .get(format!(
+            "http://{}/api/dispatch?state=pending-operator",
+            s.addr
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == id.as_str() && i["consent_note"] == note.as_str()),
+        "{list}"
+    );
+    assert!(lift_rows(&s.paths).is_empty() && launches(&s).is_empty());
+    // The operator's approve lifts first, then launches.
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(launches(&s).len(), 1, "{:?}", s.fake.ops());
+    let lifts = lift_rows(&s.paths);
+    assert_eq!(lifts.len(), 1, "{lifts:?}");
+    assert_eq!(lifts[0].from.kind, FromKind::Operator);
+    assert_eq!(lifts[0].of.as_deref(), Some(id.as_str()));
+    assert_eq!(
+        lifts[0].to.as_ref().and_then(|t| t.session_id.as_deref()),
+        Some("child-1")
+    );
+    let resume = rows_of(&s.paths, Kind::Resume)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    assert!(lifts[0].seq > resume.seq);
+    // The act's thread names who lifted it; the note is gone with the wait.
+    let shown = show(s.addr, &id).await;
+    assert!(
+        shown["thread"].as_array().unwrap().iter().any(|t| t["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("stop lifted by operator")),
+        "{shown}"
+    );
+    assert!(shown.get("consent_note").is_none(), "{shown}");
+    // The chain is no longer stopped: a later agent send is accepted.
+    up(&s, "child-1", "tchild", true).await;
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "welcome back", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+}
+
+#[tokio::test]
+async fn the_operators_own_resume_of_a_stopped_session_lifts_the_stop_and_a_newer_stop_stops_again()
+{
+    let s = boot(Opts::on(), seed_stopped).await;
+    capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
+    let (st, v) = post_start(s.addr, &resume_body("child-1", "back to work", None), true).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(launches(&s).len(), 1, "{:?}", s.fake.ops());
+    let lifts = lift_rows(&s.paths);
+    assert_eq!(lifts.len(), 1, "{lifts:?}");
+    let act = rows_of(&s.paths, Kind::Resume).pop().unwrap();
+    assert_eq!(lifts[0].of.as_deref(), Some(act.id.as_str()));
+    assert!(lifts[0].seq > act.seq, "the lift follows the act row");
+    assert!(
+        kb_core::dispatch::stopped_sessions(&ledger_rows(&s.paths)).is_empty(),
+        "the stop is lifted for the chain"
+    );
+    // A stop written AFTER the lift stops the chain again.
+    {
+        let l = DispatchLedger::open(&s.paths).unwrap();
+        let start = l
+            .read_rows()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.kind == Kind::Start)
+            .unwrap();
+        let mut n = NewRow::new(
+            chrono::Utc::now().timestamp(),
+            Kind::Stop,
+            Actor {
+                kind: FromKind::Operator,
+                id: "op".into(),
+                harness: String::new(),
+                strength: Strength::Operator,
+            },
+        );
+        n.consent = Consent::Free;
+        n.of = Some(start.id);
+        l.append(n).unwrap();
+    }
+    assert!(kb_core::dispatch::stopped_sessions(&ledger_rows(&s.paths)).contains("child-1"));
+    up(&s, "parent-1", "tparent", true).await;
+    up(&s, "child-1", "tchild", true).await;
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "hello again", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert!(
+        st == 409
+            || v["state"]
+                .as_str()
+                .is_some_and(|x| x.starts_with("refused")),
+        "{st} {v}"
+    );
+    let sends = rows_of(&s.paths, Kind::Send);
+    assert_eq!(
+        refusal_of(&s.paths, &sends.last().unwrap().id).as_deref(),
+        Some("target-stopped")
+    );
+}
+
+#[tokio::test]
+async fn a_silent_session_with_a_bound_terminal_is_not_finished_a_send_lands_and_a_resume_is_refused(
+) {
+    let s = boot(Opts::on(), |_| {}).await;
+    capture_row(&s.paths, "quiet-1", None, Some("/work/proj"), "claude");
+    up_silent(&s, "quiet-1", "tquiet").await;
+    // send: delivered as to a waiting session, not `target-finished`.
+    let (st, v) = post_start(
+        s.addr,
+        &json!({"kind": "send", "to": "quiet-1", "text": "still there?"}),
+        true,
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    until("the paste lands", || !s.fake.pastes().is_empty()).await;
+    assert!(s.fake.pastes()[0].ends_with("\nstill there?"));
+    // resume: a second harness on the same transcript is refused, naming send.
+    let (st, v) = post_start(s.addr, &resume_body("quiet-1", "go on", None), true).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-live");
+    assert!(v["detail"].as_str().unwrap().contains("send"), "{v}");
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+    // interrupt: held for the operator, not refused as finished.
+    let (st, v) = post_start(
+        s.addr,
+        &json!({"kind": "interrupt", "to": "quiet-1", "text": "stop"}),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+}
+
+#[tokio::test]
+async fn a_presumed_ended_session_with_no_terminal_is_finished_and_its_cards_say_kb_cannot_see() {
+    let s = boot(Opts::on(), |_| {}).await;
+    capture_row(&s.paths, "gone-2", None, Some("/work/proj"), "claude");
+    let long_ago = chrono::Utc::now().timestamp() - 9 * 3600;
+    beat_at(s.addr, "gone-2", "start", long_ago, json!({})).await;
+    let (st, v) = post_start(
+        s.addr,
+        &json!({"kind": "send", "to": "gone-2", "text": "hi"}),
+        true,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-finished");
+    assert!(
+        v["detail"]
+            .as_str()
+            .unwrap()
+            .contains("kb cannot see whether the old window"),
+        "{v}"
+    );
+    assert_eq!(s.fake.count("paste"), 0);
+    // A stranger's resume waits, and the consent card says it too.
+    beat(s.addr, "stranger-1", "start", None).await;
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("gone-2", "carry on", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    let note = show(s.addr, &id).await["consent_note"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        note.contains("kb cannot see whether the old window is still open")
+            && note.contains("second copy"),
+        "{note}"
+    );
+    assert!(!note.contains("lifts the stop"), "not stopped: {note}");
+    // The operator's own resume of it proceeds, as before.
+    let (st, v) = post_start(s.addr, &resume_body("gone-2", "now", None), true).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(launches(&s).len(), 1, "{:?}", s.fake.ops());
+}
+
+#[tokio::test]
+async fn the_approve_time_recheck_follows_the_same_rule_and_re_runs_the_cycle_check() {
+    let s = boot(Opts::on(), |_| {}).await;
+    capture_row(&s.paths, "old-2", None, Some("/work/old"), "claude");
+    beat(s.addr, "stranger-1", "start", None).await;
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("old-2", "words", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    // Meanwhile the session comes back silent-but-bound in a terminal.
+    up_silent(&s, "old-2", "told2").await;
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["state"], "refused:target-live", "{v}");
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+
+    // Cycle: old-3 now has an open send to stranger-1, so stranger-1
+    // resuming old-3 would close a loop.
+    let s = boot(Opts::on(), |paths| {
+        seed_pending(paths, Kind::Resume, "stranger-1", "old-3", "words", 10);
+        let l = DispatchLedger::open(paths).unwrap();
+        let mut n = NewRow::new(
+            chrono::Utc::now().timestamp() - 5,
+            Kind::Send,
+            agent("old-3"),
+        );
+        n.consent = Consent::Free;
+        n.to = Some(kb_core::dispatch::Target {
+            session_id: Some("stranger-1".into()),
+            harness: "claude".into(),
+            ..Default::default()
+        });
+        n.body_raw = Some("ping");
+        let send = l.append(n).unwrap();
+        let mut o = NewRow::new(chrono::Utc::now().timestamp() - 4, Kind::Outcome, daemon());
+        o.of = Some(send.id);
+        o.state = Some(OutcomeState::Delivered);
+        o.consent = Consent::Free;
+        l.append(o).unwrap();
+    })
+    .await;
+    capture_row(&s.paths, "old-3", None, Some("/work/old"), "claude");
+    let id = rows_of(&s.paths, Kind::Resume)[0].id.clone();
+    let (st, v) = approve(s.addr, &id, Some(json!({"text": "fresh"}))).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["state"], "refused:cycle", "{v}");
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+}
+
+#[tokio::test]
+async fn a_resume_of_a_live_session_with_no_capture_row_is_target_live_not_unknown() {
+    let s = boot(Opts::on(), |_| {}).await;
+    beat(s.addr, "fresh-1", "start", None).await;
+    let (st, v) = post_start(s.addr, &resume_body("fresh-1", "hi", None), true).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-live");
+    let act = rows_of(&s.paths, Kind::Resume).pop().unwrap();
+    assert_eq!(
+        refusal_of(&s.paths, &act.id).as_deref(),
+        Some("target-live")
+    );
+    // An id nothing knows stays unknown.
+    let (st, v) = post_start(s.addr, &resume_body("nobody-1", "hi", None), true).await;
+    assert_eq!(st, 404, "{v}");
+}
+
 }
 
 // ------------------------------------------------------------ DISPBIND
@@ -3142,4 +3581,3 @@ async fn a_resumed_child_binds_without_any_listing_and_gets_its_text() {
         "{:?}",
         s.fake.pastes()
     );
-}
