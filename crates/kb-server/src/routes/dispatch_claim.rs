@@ -1243,7 +1243,11 @@ mod tests {
         // A later claim and report are refused 409.
         assert_eq!(call_claim(&r, &act.id, "t-1").await, StatusCode::CONFLICT);
         assert_eq!(call_report(&r, &act.id, "t-1").await, StatusCode::CONFLICT);
-        assert!(r.sentinel_on_disk().is_empty(), "{:?}", r.sentinel_on_disk());
+        assert!(
+            r.sentinel_on_disk().is_empty(),
+            "{:?}",
+            r.sentinel_on_disk()
+        );
     }
 
     #[tokio::test]
@@ -1253,7 +1257,12 @@ mod tests {
         r.hold(&act, NOW + QUEUE_TTL_SECS);
         // The claim happened: its row is in, the text left memory, the
         // deadline stays until a report.
-        r.outcome(&act.id, OutcomeState::Queued, Some("claimed"), session("t-1"));
+        r.outcome(
+            &act.id,
+            OutcomeState::Queued,
+            Some("claimed"),
+            session("t-1"),
+        );
         assert!(r.state.dispatch_start.claims.take(&act.id).is_some());
         sweep_once(&r.state, NOW + QUEUE_TTL_SECS - 1).await;
         assert_eq!(r.derived(&act), "queued");
@@ -1269,7 +1278,12 @@ mod tests {
         let r = rig().await;
         let act = r.send_to_t1();
         r.hold(&act, NOW + QUEUE_TTL_SECS);
-        r.outcome(&act.id, OutcomeState::Refused, Some("denied"), session("t-1"));
+        r.outcome(
+            &act.id,
+            OutcomeState::Refused,
+            Some("denied"),
+            session("t-1"),
+        );
         // Not due, but no longer queued: the text goes, and no expiry row.
         sweep_once(&r.state, NOW).await;
         assert!(r.state.dispatch_start.claims.take(&act.id).is_none());
@@ -1292,7 +1306,11 @@ mod tests {
         assert_eq!(call_claim(&r, &act.id, "t-1").await, StatusCode::CONFLICT);
         assert_eq!(r.expired_rows(&act.id), 1);
         assert_eq!(call_report(&r, &act.id, "t-1").await, StatusCode::CONFLICT);
-        assert!(r.sentinel_on_disk().is_empty(), "{:?}", r.sentinel_on_disk());
+        assert!(
+            r.sentinel_on_disk().is_empty(),
+            "{:?}",
+            r.sentinel_on_disk()
+        );
     }
 
     #[tokio::test]
@@ -1300,9 +1318,28 @@ mod tests {
         let r = rig().await;
         let act = r.send_to_t1();
         let rows = r.ledger.read_rows().unwrap();
-        assert!(!r.state.dispatch_start.claims.sweeping.load(Ordering::SeqCst));
-        hold(&r.state, &rows, &act, "t-1", &session("other"), SENTINEL, NOW).unwrap();
-        assert!(r.state.dispatch_start.claims.sweeping.load(Ordering::SeqCst));
+        assert!(!r
+            .state
+            .dispatch_start
+            .claims
+            .sweeping
+            .load(Ordering::SeqCst));
+        hold(
+            &r.state,
+            &rows,
+            &act,
+            "t-1",
+            &session("other"),
+            SENTINEL,
+            NOW,
+        )
+        .unwrap();
+        assert!(r
+            .state
+            .dispatch_start
+            .claims
+            .sweeping
+            .load(Ordering::SeqCst));
         assert_eq!(
             r.state.dispatch_start.claims.meta(&act.id),
             Some(("t-1".to_string(), NOW + QUEUE_TTL_SECS))

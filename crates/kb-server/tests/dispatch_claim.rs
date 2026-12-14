@@ -636,7 +636,10 @@ async fn an_omp_session_echoing_a_kb_term_id_is_refused_fast_not_held() {
     let (st, v) = op_send(s.addr, "omp-pending-1", "hello").await;
     assert_eq!(st, 409, "{v}");
     assert_eq!(problem_type(&v), "urn:kb:errors:not-in-kb-term");
-    assert_eq!(refusal_of(&s.paths, "d-1").as_deref(), Some("not-in-kb-term"));
+    assert_eq!(
+        refusal_of(&s.paths, "d-1").as_deref(),
+        Some("not-in-kb-term")
+    );
 }
 
 #[tokio::test]
