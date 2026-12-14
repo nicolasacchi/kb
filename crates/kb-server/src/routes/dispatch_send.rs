@@ -95,6 +95,9 @@ pub(crate) enum Verb {
     /// DISP33: stop the target's turn, then deliver. Always waits for the
     /// operator.
     Interrupt,
+    /// DISP41: answer a Claude `AskUserQuestion` recorded by the ask hook
+    /// (`routes::dispatch_question`). Nothing is pasted.
+    Answer,
 }
 
 impl Verb {
@@ -108,6 +111,7 @@ impl Verb {
             "ask" => Some(Verb::Ask),
             "resume" => Some(Verb::Resume),
             "interrupt" => Some(Verb::Interrupt),
+            "answer" => Some(Verb::Answer),
             _ => None,
         }
     }
@@ -160,12 +164,25 @@ struct ResumeBody {
     session_id: Option<String>,
 }
 
+/// DISP41 `answer`: one exact option label per recorded question.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnswerBody {
+    kind: String,
+    of: String,
+    options: Vec<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
 /// A parsed, validated request.
 struct Req {
-    /// `to` (send) or `of` (stop, reply).
+    /// `to` (send) or `of` (stop, reply, answer).
     subject: String,
     text: Option<String>,
     session_id: Option<String>,
+    /// `answer` only: the chosen labels.
+    options: Vec<String>,
 }
 
 /// `d-<digits>`.
@@ -176,7 +193,14 @@ pub(crate) fn act_id_ok(s: &str) -> bool {
 
 #[allow(clippy::result_large_err)]
 fn parse(verb: Verb, body: &[u8]) -> Result<Req, Response<Body>> {
+    let mut options: Vec<String> = Vec::new();
     let (kind, subject, text, session_id, want) = match verb {
+        Verb::Answer => {
+            let b: AnswerBody =
+                serde_json::from_slice(body).map_err(|_| bad_request("malformed answer body"))?;
+            options = b.options;
+            (b.kind, b.of, None, b.session_id, "answer")
+        }
         Verb::Send => {
             let b: SendBody =
                 serde_json::from_slice(body).map_err(|_| bad_request("malformed send body"))?;
@@ -219,7 +243,7 @@ fn parse(verb: Verb, body: &[u8]) -> Result<Req, Response<Body>> {
         Verb::Send | Verb::Ask | Verb::Resume | Verb::Interrupt if !marker_id_ok(&subject) => {
             return Err(bad_request("to must be a session id or an act id (d-N)"));
         }
-        Verb::Stop | Verb::Reply if !act_id_ok(&subject) => {
+        Verb::Stop | Verb::Reply | Verb::Answer if !act_id_ok(&subject) => {
             return Err(bad_request("of must be an act id (d-N)"));
         }
         _ => {}
@@ -238,6 +262,7 @@ fn parse(verb: Verb, body: &[u8]) -> Result<Req, Response<Body>> {
         subject,
         text,
         session_id,
+        options,
     })
 }
 
@@ -623,6 +648,9 @@ pub(crate) async fn handle(
         Verb::Ask => do_ask(&cx, &req.subject, &text).await,
         Verb::Resume => crate::routes::dispatch_resume::do_resume(&cx, &req.subject, &text).await,
         Verb::Interrupt => do_interrupt(&cx, &req.subject, &text).await,
+        Verb::Answer => {
+            crate::routes::dispatch_question::do_answer(&cx, &req.subject, &req.options).await
+        }
     }
 }
 
@@ -690,7 +718,7 @@ pub(crate) async fn accepted(cx: &Cx<'_>, id: &str, extra: Option<&str>) -> Resp
 /// per-sender rate cap (the operator is exempt from the cap). A `stop` is
 /// admitted during a pause (operator ruling 2026-12-13): it types nothing
 /// and only takes work away, so `pause_applies` is false for it.
-fn base_refusal(cx: &Cx<'_>, pause_applies: bool) -> Option<&'static str> {
+pub(crate) fn base_refusal(cx: &Cx<'_>, pause_applies: bool) -> Option<&'static str> {
     if pause_applies && PolicyView::from_rows(&cx.rows).paused() {
         return Some("dispatch-paused");
     }

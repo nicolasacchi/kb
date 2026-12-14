@@ -1855,3 +1855,86 @@ async fn claim_json_passes_the_interrupt_flag_through() {
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["interrupt"], true);
 }
+
+// ---------------------------------------------------------------------------
+// DISP41: answer
+// ---------------------------------------------------------------------------
+
+const ANSWERED: &str = r#"{"id":"d-9","state":"pending-operator","text":"d-9 claimed claude session sess-9 -> claude session asker-1 answer pending-operator\nwait: kb dispatch wait d-9"}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answer_posts_one_label_per_option_flag_in_order_and_prints_the_daemons_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = post_fake(202, ANSWERED.to_string()).await;
+    let out = kb(
+        &tmp,
+        &fake.url,
+        &[
+            "dispatch",
+            "answer",
+            "d-4",
+            "--option",
+            "Green",
+            "--option",
+            "No, thanks",
+        ],
+    )
+    .env("KB_SESSION_ID", "sess-9")
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("d-9 claimed claude session sess-9"));
+    assert_eq!(
+        fake.bodies.lock().unwrap().clone(),
+        vec![json!({
+            "kind": "answer", "of": "d-4",
+            "options": ["Green", "No, thanks"], "session_id": "sess-9",
+        })],
+        "the comma stays inside one label; no sender is invented without KB_SESSION_ID"
+    );
+    // No --option at all is a usage error, never a request.
+    let n = fake.bodies.lock().unwrap().len();
+    let (code, _, _) = run(&tmp, &fake.url, &["dispatch", "answer", "d-4"]);
+    assert_eq!(code, 2);
+    assert_eq!(fake.bodies.lock().unwrap().len(), n);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answer_exit_codes_refused_3_unknown_2_error_1() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (status, urn, want) in [
+        (409, "stale-block", 3),
+        (400, "option-not-offered", 3),
+        (400, "question-unsupported", 3),
+        (503, "dispatch-paused", 3),
+        (429, "rate-cap", 3),
+        (409, "hands-off", 3),
+        (404, "dispatch-unknown", 2),
+        (400, "bad-request", 1),
+        (500, "dispatch-failed", 1),
+    ] {
+        let reply = json!({
+            "type": format!("urn:kb:errors:{urn}"), "status": status,
+            "detail": format!("d-3 refused: {urn}"),
+        })
+        .to_string();
+        let fake = post_fake(status, reply).await;
+        let (code, out, err) = run(
+            &tmp,
+            &fake.url,
+            &["dispatch", "answer", "d-3", "--option", "Green"],
+        );
+        assert_eq!(code, want, "{status} {urn}: {out} {err}");
+        assert!(err.contains(urn), "the detail is shown: {err}");
+        assert!(out.is_empty(), "nothing on stdout: {out}");
+    }
+    // A bodiless 404 is answering being off: a refusal.
+    let fake = post_fake(404, String::new()).await;
+    let (code, _, err) = run(
+        &tmp,
+        &fake.url,
+        &["dispatch", "answer", "d-3", "--option", "Green"],
+    );
+    assert_eq!(code, 3);
+    assert!(err.contains("ask_hook"), "{err}");
+}

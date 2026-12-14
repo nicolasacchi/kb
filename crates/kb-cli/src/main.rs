@@ -4692,6 +4692,21 @@ enum DispatchAction {
         #[arg(required = true, num_args = 1..)]
         text: Vec<String>,
     },
+    /// Answer a question a Claude session asked (`AskUserQuestion`) and the
+    /// ask hook recorded (DISP41). One `--option` per question, each EXACTLY
+    /// one of the offered labels (free text is not supported). The sender is
+    /// the claimed `KB_SESSION_ID`: an agent's answer is always recorded
+    /// `pending-operator` and only the operator's tap releases it; the
+    /// question closes soon after it was asked. Exit 0 accepted · 1 error · 2
+    /// unknown question · 3 refused (stale question, a label that was not
+    /// offered, a pause, answering is off).
+    Answer {
+        /// The question act (`d-N`).
+        id: String,
+        /// The label to choose; repeat once per question, in order.
+        #[arg(long = "option", required = true)]
+        option: Vec<String>,
+    },
     /// Ask a SIDE QUESTION of a live session without touching it (DISP36).
     /// The act is recorded like a `send` (a child of your own chain is free,
     /// any other target waits for the operator's tap and this verb waits
@@ -8252,6 +8267,7 @@ async fn main() -> Result<()> {
                     };
                     commands::dispatch_ask::ask(args, json, d, b).await
                 }
+                DispatchAction::Answer { id, option } => dp::answer(&id, &option, json, d, b).await,
                 DispatchAction::Claim { id, session } => dp::claim(&id, &session, json, d, b).await,
                 DispatchAction::Report {
                     id,

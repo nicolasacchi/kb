@@ -90,6 +90,23 @@ export interface DispatchAct {
    * the daemon knows it (absent otherwise) and the number of segments. Surfaced, never scored; no dollar figure.
    */
   resume_cost?: DispatchResumeCost;
+  /**
+   * DISP41: set on a question row (an `ask` recorded by the Claude ask hook): the recorded questions and their
+   * option labels. The operator answers by tapping one label per question.
+   */
+  question?: DispatchQuestion;
+}
+
+/** DISP41: one recorded question of a Claude `AskUserQuestion`. */
+export interface DispatchQuestionShape {
+  header: string;
+  question: string;
+  options: string[];
+}
+
+/** DISP41: the `question` field of an `ask` act the ask hook recorded. */
+export interface DispatchQuestion {
+  questions: DispatchQuestionShape[];
 }
 
 export interface DispatchResumeCost {
@@ -204,3 +221,11 @@ export const setPaused = (paused: boolean) =>
   operatorPost(paused ? "/api/dispatch/pause" : "/api/dispatch/resume");
 export const setHandsOff = (sessionId: string, on: boolean) =>
   operatorPost("/api/dispatch/hands-off", { session_id: sessionId, on });
+
+/**
+ * DISP41: the operator's tap on an option (one label per question, in order). The tap is the operator
+ * answering their own session, so it is free; the daemon refuses a stale question (409 `stale-block`) and a
+ * label that was not offered (400 `option-not-offered`).
+ */
+export const answerQuestion = (of: string, options: string[]) =>
+  operatorPost("/api/dispatch", { kind: "answer", of, options });
