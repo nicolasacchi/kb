@@ -1503,6 +1503,57 @@ kb dispatch reply <d-N> <TEXT...|->
                                     recorded `pending-operator`. Exit 0
                                     accepted · 1 error · 2 unknown act · 3
                                     refused.
+kb dispatch ask <SESSION|d-N> [--max-turns N] [--timeout S] <QUESTION...|->
+                                    a SIDE QUESTION by linked fork (DISP36):
+                                    ask a live claude or omp session
+                                    something without typing into it or
+                                    touching its transcript. The act is
+                                    recorded like a `send` (a child of your
+                                    own chain is free; any other target
+                                    waits for the operator's tap and this
+                                    verb waits with it, up to 5 minutes).
+                                    Once released, THIS command runs the
+                                    harness's own fork on this machine (the
+                                    daemon spawns nothing and runs no
+                                    model), as an argv vector in the
+                                    target's working directory: `claude -p
+                                    <prompt> --resume <id> --fork-session
+                                    --output-format json --permission-mode
+                                    dontAsk --max-turns N`, or `omp -p
+                                    --fork <id> <prompt>`. The prompt is
+                                    always the fixed sentence "Side question
+                                    about this session (answer briefly,
+                                    change nothing): " plus the question, so
+                                    a question can never be taken for a
+                                    flag. The fork's session id and the
+                                    scrubbed answer are recorded as a
+                                    `reply` linked to the act (the board
+                                    reads `side-question of <session>`); the
+                                    fork session is an ordinary, visible
+                                    session. The answer is printed on stdout
+                                    (`--json`: `{id, fork_session_id,
+                                    outcome, answer, reason, exit}`).
+                                    `--max-turns` default 3 (1 to 10);
+                                    `--timeout` default 300 s (10 to 1800),
+                                    (if this command is killed after the
+                                    fork began, the act stays `delivered`
+                                    with no answer; begin is once-only, so
+                                    ask again),
+                                    the child is killed at the limit. There
+                                    is no spend cap beyond those and the rate
+                                    cap: a fork loads the target's working
+                                    context (about 190k input tokens for a
+                                    large session, roughly $0.19 on a small
+                                    model), billed to you. Needs `[dispatch]`
+                                    and a daemon on this machine; the target
+                                    must be a registry-known session. Env
+                                    `KB_DISPATCH_CLAUDE_BIN` / `KB_DISPATCH_OMP_BIN`
+                                    override the program. Exit 0 answered ·
+                                    1 error · 2 unknown act or target · 3
+                                    refused (denied, expired, a pause, a cap,
+                                    an unsupported harness, `[dispatch]`
+                                    off) · 4 the fork timed out · 5 the fork
+                                    failed.
 kb dispatch interrupt <SESSION|d-N> <TEXT...|->
                                     ask to STOP a session's current turn and
                                     then deliver a message (Esc, then the

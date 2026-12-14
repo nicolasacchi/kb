@@ -39,6 +39,12 @@
 //! 409, 429, 503: not the target, already claimed, bound to kb-term, paused,
 //! ...). The daemon answers them on loopback only.
 //!
+//! `ask <session|d-N> <question|->` (DISP36, unit U3.5) is a side question by
+//! linked fork and lives in `commands::dispatch_ask`: it records an `ask` act
+//! (consent as `send`), and only once released runs the harness's own fork
+//! on THIS machine, then reports the answer back as a linked row. The daemon
+//! spawns nothing.
+//!
 //! `wait <id> --until delivered|seen|replied|terminal`: 0 reached · 1 error ·
 //! 2 unknown id · 3 `refused:*` · 4 still open at `--timeout` · 5 expired,
 //! cancelled or ended. Without `--until` the table above holds.
@@ -234,14 +240,18 @@ pub(crate) fn frame_relevant(data: Option<&str>, id: &str, root: Option<&str>) -
 // HTTP
 // ---------------------------------------------------------------------------
 
-struct Conn {
-    base: String,
-    bearer: Option<String>,
-    json: bool,
+pub(crate) struct Conn {
+    pub(crate) base: String,
+    pub(crate) bearer: Option<String>,
+    pub(crate) json: bool,
 }
 
 impl Conn {
-    async fn resolve(daemon: Option<&str>, bearer: Option<&str>, json: bool) -> Result<Self> {
+    pub(crate) async fn resolve(
+        daemon: Option<&str>,
+        bearer: Option<&str>,
+        json: bool,
+    ) -> Result<Self> {
         let base = http::detect_daemon(daemon, bearer).await.ok_or_else(|| {
             anyhow!(
                 "daemon not reachable{} — start it with `kb daemon`",
@@ -256,7 +266,11 @@ impl Conn {
     }
 
     /// `GET`, returning `(status, parsed body, raw text)`.
-    async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<(u16, Value, String)> {
+    pub(crate) async fn get(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<(u16, Value, String)> {
         let client = http::client_with_timeout_and_bearer(15, self.bearer.as_deref())?;
         let resp = client
             .get(format!("{}{path}", self.base))
@@ -297,7 +311,7 @@ fn refusal(status: u16, body: &Value, raw: &str, what: &str) -> (i32, String) {
     (code, msg)
 }
 
-fn die(c: &Conn, code: i32, msg: &str) -> ! {
+pub(crate) fn die(c: &Conn, code: i32, msg: &str) -> ! {
     if c.json {
         println!("{}", json!({"error": msg, "exit": code}));
     } else {
@@ -306,7 +320,7 @@ fn die(c: &Conn, code: i32, msg: &str) -> ! {
     std::process::exit(code);
 }
 
-fn print_json(v: &Value) -> Result<()> {
+pub(crate) fn print_json(v: &Value) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(v)?);
     Ok(())
 }
@@ -533,7 +547,7 @@ pub(crate) fn act_refusal(status: u16, body: &Value, raw: &str) -> (i32, String)
 }
 
 /// Read a text argument: `-` is stdin; CRLF and lone CR become LF.
-fn text_arg(arg: &str) -> Result<String> {
+pub(crate) fn text_arg(arg: &str) -> Result<String> {
     let raw = if arg == "-" {
         std::io::read_to_string(std::io::stdin())
             .map_err(|e| anyhow!("could not read the text from stdin: {e}"))?
