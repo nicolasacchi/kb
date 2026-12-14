@@ -522,9 +522,8 @@
     padding: var(--pad-2) var(--pad-3) var(--pad-3);
     border-bottom: 1px solid var(--rule);
     min-width: 0;
-    /* The page below is a fixed-height column with its own scroller: the band is bounded and scrolls inside. */
-    max-height: 45vh;
-    overflow-y: auto;
+    /* GLANCE5: on a phone the page itself scrolls (mobile.css), so the band takes its content height
+       and scrolls with the page; it is never a nested scroller. */
   }
   :root:root .kb-nowf > * {
     flex: none;
@@ -583,6 +582,12 @@
   :root:root .kb-nowf__group-toggle .kb-nowf__group-name {
     flex: 1 1 auto;
   }
+  :root:root .kb-nowf__group-needyou {
+    flex: none;
+    color: var(--danger);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+  }
   :root:root .kb-nowf__group-chev {
     flex: none;
     transform: rotate(0deg);
@@ -597,9 +602,8 @@
     min-width: 0;
   }
   :root:root .kb-nowf__top {
-    position: sticky;
-    top: 0;
-    z-index: var(--z-bar);
+    /* GLANCE5: no band scroller to stick to; static so it never overlaps the Spine. */
+    position: static;
     display: flex;
     flex-wrap: wrap;
     align-items: center;

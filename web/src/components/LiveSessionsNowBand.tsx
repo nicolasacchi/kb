@@ -529,6 +529,11 @@ function FolderGroupSection({
               {title}
             </span>
             <span className="kb-nowf__group-count">{group.rows.length}</span>
+            {group.blocked > 0 ? (
+              <span className="kb-nowf__group-needyou" data-testid="nowf-group-needyou">
+                {group.blocked} need you
+              </span>
+            ) : null}
             <Icon.Chevron aria-hidden="true" className="kb-nowf__group-chev" />
           </button>
         ) : (

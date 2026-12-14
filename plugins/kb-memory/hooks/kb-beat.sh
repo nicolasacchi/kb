@@ -306,7 +306,15 @@ case "$event" in
   start | end)
     if command -v hook_sid_key >/dev/null 2>&1 && [ -n "${session_id:-}" ]; then
       rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/kb/status-$(hook_sid_key "$session_id")" 2>/dev/null || true
-      rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/kb/first-prompt-$(hook_sid_key "$session_id")" 2>/dev/null || true
+      # GLANCE5: a resume/compact start keeps the SAME session id, so its first prompt stays the first.
+      _start_src=""
+      if [ "$event" = "start" ]; then
+        _start_src="$(printf '%s' "$input" | jq -r '.source // "" | if type == "string" then . else "" end' 2>/dev/null)" || _start_src=""
+      fi
+      case "$_start_src" in
+        resume | compact) ;;
+        *) rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/kb/first-prompt-$(hook_sid_key "$session_id")" 2>/dev/null || true ;;
+      esac
     fi
     ;;
 esac
@@ -643,6 +651,7 @@ beat_companion() {
 # hook cache keyed by hook_sid_key, cleared at start/end). One line, <=70 chars.
 # KB_BEAT_CONTENT=0 sends no prompt text and never consumes the marker.
 first_prompt=""
+_fp_pending=0
 if [ "$harness" = "claude" ] && [ "$event" = "prompt" ] && [ "$content_ok" -eq 1 ] \
    && command -v hook_sid_key >/dev/null 2>&1; then
   _fp_marker="${XDG_CACHE_HOME:-$HOME/.cache}/kb/first-prompt-$(hook_sid_key "$session_id")"
@@ -651,8 +660,12 @@ if [ "$harness" = "claude" ] && [ "$event" = "prompt" ] && [ "$content_ok" -eq 1
       (.prompt | if type == "string" then . else "" end)
       | gsub("[\t\r\n]"; " ") | gsub("[\u0001-\u001f\u007f]"; "") | gsub("\\s+"; " ")
       | sub("^ +"; "") | sub(" +$"; "") | .[0:70]' 2>/dev/null)" || first_prompt=""
+    # GLANCE5: the marker is written only after a successful send (below), so a failed
+    # send does not lose the first prompt. Race: the write happens in the detached send, so two
+    # prompt beats fired before the first POST returns (<=2 s) both carry first_prompt; the daemon
+    # keeps the first one it stored (first-write-wins), so the second is harmless.
     if [ -n "$first_prompt" ] && mkdir -p "$(dirname "$_fp_marker")" 2>/dev/null; then
-      : >"$_fp_marker" 2>/dev/null || true
+      _fp_pending=1
     fi
   fi
 fi
@@ -752,6 +765,8 @@ if [ "$harness" = "claude" ] && [ "$event" = "blocked" ]; then
 fi
 
 if [ "${KB_BEAT_DRYRUN:-}" = "1" ]; then
+  # A dry run models a successful send.
+  [ "$_fp_pending" -eq 1 ] && { : >"$_fp_marker" 2>/dev/null || true; }
   printf '%s\n' "$body"
   beat_companion
   exit 0
@@ -782,7 +797,7 @@ token_file="${XDG_CONFIG_HOME:-$HOME/.config}/kb/token"
     curl -fsS --max-time 2 --connect-timeout 1 \
       -H "Content-Type: application/json" \
       -X POST --data-binary "$body" "$url"
-  fi
+  fi && [ "$_fp_pending" -eq 1 ] && { : >"$_fp_marker" 2>/dev/null || true; }
 ) </dev/null >/dev/null 2>&1 &
 disown 2>/dev/null || true
 

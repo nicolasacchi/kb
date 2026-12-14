@@ -117,7 +117,17 @@ test("sessions: list, Q14 sticky day head against the Spine", async ({ page }, i
         const spine = document.querySelector<HTMLElement>(".kb-head");
         if (!head || !spine) return null;
         const scrollable = document.documentElement.scrollHeight - window.innerHeight;
-        window.scrollTo(0, Math.min(180, Math.max(0, scrollable)));
+        // GLANCE5: the Now band is no longer a bounded scroller, so live rows push the list down; scroll the
+        // page's own scroller (window, or the nearest scrolling ancestor) until the day head has stuck 60px
+        // under the Spine (never less than the old 180px).
+        let sc: HTMLElement | null = head.parentElement;
+        while (sc && !(sc.scrollHeight > sc.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(sc).overflowY))) {
+          sc = sc.parentElement;
+        }
+        const headDocTop = head.getBoundingClientRect().top + (sc ? sc.scrollTop : window.scrollY);
+        const want = Math.max(180, headDocTop - spine.getBoundingClientRect().bottom + 60);
+        if (sc) sc.scrollTo(0, Math.min(want, sc.scrollHeight - sc.clientHeight));
+        else window.scrollTo(0, Math.min(want, Math.max(0, scrollable)));
         const hb = head.getBoundingClientRect();
         const sb = spine.getBoundingClientRect();
         const hit = document.elementFromPoint(hb.left + hb.width / 2, hb.top + Math.min(8, hb.height / 2));
@@ -126,7 +136,7 @@ test("sessions: list, Q14 sticky day head against the Spine", async ({ page }, i
           headBottom: Math.round(hb.bottom * 10) / 10,
           spineBottom: Math.round(sb.bottom * 10) / 10,
           overlap: Math.round((sb.bottom - hb.top) * 10) / 10,
-          scrolled: Math.round(window.scrollY),
+          scrolled: Math.round(sc ? sc.scrollTop : window.scrollY),
           scrollable,
           topToken: getComputedStyle(head).top,
           hitIsHead: !!hit && (hit === head || head.contains(hit)),
@@ -144,7 +154,10 @@ test("sessions: list, Q14 sticky day head against the Spine", async ({ page }, i
         expect(m.headTop, `${sz} day head top vs Spine bottom`).toBeGreaterThanOrEqual(m.spineBottom - 0.5);
         expect(m.hitIsHead, `${sz} the day head is not covered (hit ${m.hitBy})`).toBe(true);
       }
-      await p.evaluate(() => window.scrollTo(0, 0));
+      await p.evaluate(() => {
+        window.scrollTo(0, 0);
+        for (let e: HTMLElement | null = document.querySelector<HTMLElement>('[data-testid="sessions-view"]'); e; e = e.parentElement) if (e.scrollTop) e.scrollTop = 0;
+      });
       // One 44 px head, a one-row ViewBar inside it, a count line under it.
       const head = boxOf(rs, "sessions", size, "head");
       expect(head, `${sz} head exists`).not.toBeNull();
@@ -165,7 +178,7 @@ test("sessions: list, Q14 sticky day head against the Spine", async ({ page }, i
         "[data-kb-viewbar-more]",
         '[data-testid="sessions-project-pill"]',
       ]) {
-        const c = await cornerSamples(p, sel);
+        const c = await cornerSamples(p, sel, { scrollIntoView: true });
         console.log(`PHUI2-PROBE corners ${sz} ${sel} ${cornerSummary(c)}`);
         // A corner that falls outside a rounded control and lands on its plain container is not an overlap;
         // another interactive element (or nothing) on top is.

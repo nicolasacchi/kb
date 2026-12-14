@@ -825,6 +825,44 @@ describe("LiveSessionsNowBand - By folder on a phone (GLANCE3)", () => {
   });
 });
 
+describe("LiveSessionsNowBand - By folder needs-you count (GLANCE5)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const fleet = () => [
+    row({ session_id: "b", state: "working", blocked: true, project: "alpha", cwd: "/w/alpha" }),
+    row({ session_id: "w1", state: "working", project: "beta", cwd: "/w/beta" }),
+    row({ session_id: "w2", state: "working", project: "gamma", cwd: "/w/gamma" }),
+    row({ session_id: "w3", state: "working", project: "delta", cwd: "/w/delta" }),
+  ];
+
+  it("a phone opens only the group that needs you and shows its count next to the size", () => {
+    localStorage.clear();
+    phoneMedia();
+    renderWithQuery(<LiveSessionsNowBand rows={fleet()} now={NOW_MS} />);
+    const toggles = screen.getAllByTestId("nowf-group-toggle");
+    expect(toggles.map((t) => t.getAttribute("aria-expanded")).filter((v) => v === "true")).toHaveLength(1);
+    const bodies = toggles.map((t) => document.getElementById(t.getAttribute("aria-controls") as string));
+    expect(bodies.filter((b) => b?.hasAttribute("hidden"))).toHaveLength(3);
+    const needs = screen.getAllByTestId("nowf-group-needyou");
+    expect(needs).toHaveLength(1);
+    expect(needs[0].textContent).toBe("1 need you");
+    expect(needs[0].closest("button")).toBe(toggles.find((t) => t.getAttribute("aria-expanded") === "true"));
+    expect(needs[0].closest("button")?.textContent).toContain("1 need you");
+    const closed = toggles.find((t) => t.getAttribute("aria-expanded") === "false") as HTMLElement;
+    const closedBody = document.getElementById(closed.getAttribute("aria-controls") as string);
+    expect(closedBody?.hasAttribute("hidden")).toBe(true);
+    fireEvent.click(closed);
+    expect(closed.getAttribute("aria-expanded")).toBe("true");
+    expect(closedBody?.hasAttribute("hidden")).toBe(false);
+  });
+
+  it("the desktop band has neither the toggle nor the count", () => {
+    localStorage.clear();
+    renderWithQuery(<LiveSessionsNowBand rows={fleet()} now={NOW_MS} />);
+    expect(screen.queryAllByTestId("nowf-group-needyou")).toHaveLength(0);
+    expect(screen.queryAllByTestId("nowf-group-toggle")).toHaveLength(0);
+  });
+});
+
 describe("LiveSessionsNowBand - density (GLANCE4)", () => {
   const rows = () => [
     row({ session_id: "w", state: "working", project: "beta", cwd: "/work/beta" }),
