@@ -37,7 +37,8 @@
 //! (printed alone, or `{id, text}` under `--json`) and then reports what
 //! happened. Exits: 0 done · 1 error · 2 unknown act · 3 refused (HTTP 403,
 //! 409, 429, 503: not the target, already claimed, bound to kb-term, paused,
-//! ...). The daemon answers them on loopback only.
+//! ...). The daemon answers `report` to a loopback caller or the daemon
+//! token, and `claim` (it returns the act's raw text) to a loopback caller only.
 //!
 //! `ask <session|d-N> <question|->` (DISP36, unit U3.5) is a side question by
 //! linked fork and lives in `commands::dispatch_ask`: it records an `ask` act
@@ -886,7 +887,8 @@ async fn post_seam(
 
 /// `kb dispatch claim <d-N> --session SID`: the target session's own
 /// extension takes the act's text, once. Prints only the text (`--json`: the
-/// answer). Loopback-only on the daemon.
+/// answer). Loopback-only on the daemon, even with the token: the answer is
+/// the raw text of the act.
 pub async fn claim(
     id: &str,
     session: &str,

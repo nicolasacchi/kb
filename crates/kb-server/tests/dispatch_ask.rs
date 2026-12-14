@@ -913,7 +913,7 @@ async fn an_answer_is_scrubbed_capped_with_a_marker_and_never_starts_with_a_ment
 }
 
 #[tokio::test]
-async fn a_non_loopback_caller_is_refused_on_both_routes() {
+async fn a_non_loopback_token_caller_cannot_fork() {
     let s = boot(opts_on(), |paths| {
         seed_chain(paths);
         std::fs::create_dir_all(&paths.config).unwrap();
@@ -934,19 +934,20 @@ async fn a_non_loopback_caller_is_refused_on_both_routes() {
     )
     .await;
     assert_eq!(st, 401);
-    for verb in ["fork", "fork-report"] {
-        let (st, v) = seam(
-            s.addr,
-            &id,
-            verb,
-            &json!({"session_id": "parent-1", "outcome": "failed"}),
-            &XFF,
-        )
-        .await;
-        assert_eq!(st, 403, "{verb}: {v}");
-        assert_eq!(problem_type(&v), "urn:kb:errors:loopback-only");
-        assert!(v.get("cwd").is_none());
-    }
+    // `fork` hands out the resume id and the full cwd, which no ledger read
+    // exposes: it stays loopback-only even for a token holder. (`fork-report`
+    // only records an outcome and admits one: tests/dispatch_host.rs.)
+    let (st, v) = seam(
+        s.addr,
+        &id,
+        "fork",
+        &json!({"session_id": "parent-1"}),
+        &XFF,
+    )
+    .await;
+    assert_eq!(st, 403, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:loopback-only");
+    assert!(v.get("cwd").is_none());
     assert!(rows_of(&s.paths, |r| r.reason.as_deref() == Some("fork-started")).is_empty());
     assert_eq!(fork(s.addr, &id, Some("parent-1")).await.0, 200);
 }

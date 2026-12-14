@@ -69,7 +69,7 @@ use serde_json::Value;
 use crate::dispatch_delivery::{AuditCtx, PolicyView};
 use crate::dispatch_rules as drules;
 use crate::middleware::Identity;
-use crate::routes::dispatch_claim::{agent, open_ledger, preflight, rate_check};
+use crate::routes::dispatch_claim::{agent, open_ledger, preflight, rate_check, ADMIT_SEAM};
 use crate::routes::dispatch_ops::{operator_gate, OpsWire};
 use crate::routes::dispatch_send::act_id_ok;
 use crate::routes::dispatch_start::{
@@ -520,6 +520,7 @@ async fn hook_preflight(
     peer: SocketAddr,
     headers: &HeaderMap,
     body: &Bytes,
+    identity: &Identity,
 ) -> Result<(), Response<Body>> {
     {
         let cfg = state.config.read().await;
@@ -527,7 +528,7 @@ async fn hook_preflight(
             return Err(bodiless_404());
         }
     }
-    preflight(state, peer, headers, body).await
+    preflight(state, peer, headers, body, identity, ADMIT_SEAM).await
 }
 
 // ---------------------------------------------------------------------------
@@ -727,10 +728,11 @@ pub(crate) fn spawn_boot_expiry(state: Arc<KbHandles>) -> tokio::task::JoinHandl
 pub async fn post(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response<Body> {
-    if let Err(e) = hook_preflight(&state, peer, &headers, &body).await {
+    if let Err(e) = hook_preflight(&state, peer, &headers, &body, &identity).await {
         return e;
     }
     let parsed: PermBody = match serde_json::from_slice(&body) {
@@ -953,11 +955,12 @@ async fn post_core(
 pub async fn poll_route(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response<Body> {
-    if let Err(e) = hook_preflight(&state, peer, &headers, &Bytes::new()).await {
+    if let Err(e) = hook_preflight(&state, peer, &headers, &Bytes::new(), &identity).await {
         return e;
     }
     let Some(sid) = q.get("session_id").filter(|s| marker_id_ok(s)).cloned() else {
@@ -981,11 +984,12 @@ struct GiveupBody {
 pub async fn giveup(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response<Body> {
-    if let Err(e) = hook_preflight(&state, peer, &headers, &body).await {
+    if let Err(e) = hook_preflight(&state, peer, &headers, &body, &identity).await {
         return e;
     }
     let parsed: GiveupBody = match serde_json::from_slice(&body) {

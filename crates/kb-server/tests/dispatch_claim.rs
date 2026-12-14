@@ -930,7 +930,7 @@ async fn only_the_claiming_session_reports_and_only_once_with_a_closed_reason() 
 }
 
 #[tokio::test]
-async fn a_non_loopback_caller_is_refused_on_both_routes_and_the_hold_is_intact() {
+async fn a_non_loopback_token_caller_cannot_claim_but_may_report_and_the_hold_is_intact() {
     let s = boot(opts_on(), |paths| {
         std::fs::create_dir_all(&paths.config).unwrap();
         std::fs::write(paths.token_file(), TOKEN).unwrap();
@@ -970,6 +970,8 @@ async fn a_non_loopback_caller_is_refused_on_both_routes_and_the_hold_is_intact(
     );
     let (st, c) = claim(s.addr, &id, "omp-ext-1").await;
     assert_eq!(st, 200, "the hold is intact: {c}");
+    // The report only records an outcome: a token holder off loopback (a
+    // daemon in a container sees the host as a bridge address) is admitted.
     let (st, v) = seam(
         s.addr,
         &id,
@@ -978,11 +980,10 @@ async fn a_non_loopback_caller_is_refused_on_both_routes_and_the_hold_is_intact(
         &XFF,
     )
     .await;
-    assert_eq!(st, 403, "{v}");
-    assert_eq!(problem_type(&v), "urn:kb:errors:loopback-only");
-    assert_eq!(state_of(&s.paths, &id), "queued");
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(state_of(&s.paths, &id), "delivered");
     let (st, _) = report(s.addr, &id, "omp-ext-1", "delivered", None).await;
-    assert_eq!(st, 200);
+    assert_eq!(st, 409, "a second report is refused");
 }
 
 #[tokio::test]

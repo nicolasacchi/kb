@@ -57,6 +57,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use axum::Extension;
 use kb_core::dispatch::{
     derive_state, Actor, Consent, DerivedState, DispatchLedger, FromKind, Kind, NewAnswers, NewRow,
     OutcomeState, Row, Strength, Target,
@@ -64,7 +65,8 @@ use kb_core::dispatch::{
 use serde::{Deserialize, Serialize};
 
 use crate::dispatch_delivery::{AuditCtx, PolicyView};
-use crate::routes::dispatch_claim::{open_ledger, preflight, rate_check};
+use crate::middleware::Identity;
+use crate::routes::dispatch_claim::{open_ledger, preflight, rate_check, ADMIT_SEAM};
 use crate::routes::dispatch_send::{act_id_ok, base_refusal, refused, Cx};
 use crate::routes::dispatch_start::{
     append_blocking, bad_request, bodiless_404, ensure_service, internal_problem, marker_id_ok,
@@ -468,13 +470,14 @@ async fn expire_if_open(state: &Arc<KbHandles>, id: &str) {
 pub async fn record(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response<Body> {
     let Some(wait) = gate_config(&state).await else {
         return bodiless_404();
     };
-    if let Err(e) = preflight(&state, peer, &headers, &body).await {
+    if let Err(e) = preflight(&state, peer, &headers, &body, &identity, ADMIT_SEAM).await {
         return e;
     }
     let parsed: RecordBody = match serde_json::from_slice(&body) {
@@ -684,13 +687,14 @@ async fn open_question<'a>(
     peer: SocketAddr,
     headers: &HeaderMap,
     body: &Bytes,
+    identity: &Identity,
     id: &str,
     sid: Option<&str>,
 ) -> Result<Open<'a>, Response<Body>> {
     let Some(wait) = gate_config(state).await else {
         return Err(bodiless_404());
     };
-    preflight(state, peer, headers, body).await?;
+    preflight(state, peer, headers, body, identity, ADMIT_SEAM).await?;
     let Some(sid) = sid else {
         return Err(bad_request("session_id is required"));
     };
@@ -732,6 +736,7 @@ async fn open_question<'a>(
 pub async fn poll(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(q): Query<PollQuery>,
@@ -741,6 +746,7 @@ pub async fn poll(
         peer,
         &headers,
         &Bytes::new(),
+        &identity,
         &id,
         q.session_id.as_deref(),
     )
@@ -770,6 +776,7 @@ pub async fn poll(
 pub async fn giveup(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     Path(id): Path<String>,
     body: Bytes,
@@ -784,11 +791,20 @@ pub async fn giveup(
             return bad_request("malformed giveup body");
         }
     };
-    let open =
-        match open_question(&state, peer, &headers, &body, &id, Some(&parsed.session_id)).await {
-            Ok(o) => o,
-            Err(e) => return e,
-        };
+    let open = match open_question(
+        &state,
+        peer,
+        &headers,
+        &body,
+        &identity,
+        &id,
+        Some(&parsed.session_id),
+    )
+    .await
+    {
+        Ok(o) => o,
+        Err(e) => return e,
+    };
     let now = chrono::Utc::now().timestamp();
     match settle(
         &state,

@@ -1627,7 +1627,7 @@ kb dispatch claim <d-N> --session SID
                                     (the marker line, then the text; a slash
                                     command alone); `--json` prints
                                     `{id, text}` (plus `interrupt: true` for
-                                    an approved interrupt). Loopback only. Exit 0
+                                    an approved interrupt). Loopback only, even with the daemon token (the answer is raw text). Exit 0
                                     claimed · 1 error · 2 unknown act · 3
                                     refused (not the target, already
                                     claimed, not queued, expired, a pause,
@@ -1642,7 +1642,9 @@ kb dispatch report <d-N> --session SID --outcome delivered|failed [--reason R]
                                     not-idle, send-error, unsupported,
                                     interrupt-unsupported). Once,
                                     and only by the claimer. Same exits as
-                                    `claim`.
+                                    `claim`. A loopback caller or the
+                                    daemon token (a host caller of a
+                                    containerised daemon).
 kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...|->
                                     START a new session in DIR with a first
                                     prompt (`-` reads it from stdin; CRLF
