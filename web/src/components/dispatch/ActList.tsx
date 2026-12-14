@@ -5,7 +5,15 @@ import { useMemo, type ReactElement } from "react";
 import type { DispatchAct } from "../../api/dispatch";
 import type { DispatchActions } from "../../hooks/useDispatchActions";
 import { relativeAge } from "../../lib/time";
-import { chainSummaries, isDeliverable, stateTone, targetText, type ChainSummary, type ThreadRow } from "../../lib/dispatchBoard";
+import {
+  chainSummaries,
+  isDeliverable,
+  ruleDecisionText,
+  stateTone,
+  targetText,
+  type ChainSummary,
+  type ThreadRow,
+} from "../../lib/dispatchBoard";
 import { SenderChip } from "./SenderChip";
 
 export interface ActListProps {
@@ -95,6 +103,11 @@ export function ActList({ rows, acts, canAct, actions, onStopChain, now }: ActLi
               >
                 {act.state}
                 {act.unconfirmed ? " (unconfirmed)" : ""}
+              </span>
+            )}
+            {ruleDecisionText(act) && (
+              <span className="kb-dispatch__rule-by" data-testid="dispatch-rule-by">
+                {ruleDecisionText(act)}
               </span>
             )}
             <span className="kb-dispatch__age">{relativeAge(act.at, now)}</span>

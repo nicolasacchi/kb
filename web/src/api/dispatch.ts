@@ -95,6 +95,8 @@ export interface DispatchAct {
    * option labels. The operator answers by tapping one label per question.
    */
   question?: DispatchQuestion;
+  /** DISP43: set when a standing rule, not a live tap, decided this act: which rule and what it decided. */
+  decided_by_rule?: { rule_id: string; decision: "allow" | "deny" };
 }
 
 /** DISP41: one recorded question of a Claude `AskUserQuestion`. */
@@ -191,7 +193,7 @@ export interface DispatchOpResult {
   state?: string;
 }
 
-async function operatorPost(path: string, body?: unknown): Promise<DispatchOpResult> {
+async function operatorPost<T = DispatchOpResult>(path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {
     Accept: "application/json",
     [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
@@ -203,7 +205,7 @@ async function operatorPost(path: string, body?: unknown): Promise<DispatchOpRes
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!res.ok) throw await opError(res);
-  return (await res.json()) as DispatchOpResult;
+  return (await res.json()) as T;
 }
 
 const act = (id: string, verb: string) => `/api/dispatch/${encodeURIComponent(id)}/${verb}`;
@@ -241,3 +243,51 @@ export const setHandsOff = (sessionId: string, on: boolean) =>
  */
 export const answerQuestion = (of: string, options: string[]) =>
   operatorPost("/api/dispatch", { kind: "answer", of, options });
+
+/** DISP43: which session, harness or project a standing rule covers (a permission request's sender and target are one session). */
+export type RuleScopeKind = "session" | "harness" | "project";
+export type RuleTool = "Bash" | "Write" | "Edit" | "Read" | "MultiEdit" | "NotebookEdit";
+export type RuleMatch = "exact" | "prefix";
+export type RuleEffect = "allow" | "deny";
+
+/** DISP43: the body of `POST /api/dispatch/rules`. A rule lives at most 24 hours; there is no glob. */
+export interface RuleDraftBody {
+  scope: { kind: RuleScopeKind; value: string };
+  tool: RuleTool;
+  arg_field: "command" | "file_path";
+  match: RuleMatch;
+  effect: RuleEffect;
+  pattern: string;
+  expires_in_secs: number;
+  note?: string;
+}
+
+/** DISP43: one rule of `GET /api/dispatch/rules`. */
+export interface DispatchRule {
+  id: string;
+  scope: { kind: RuleScopeKind; value: string };
+  tool: RuleTool;
+  arg_field: "command" | "file_path";
+  match: RuleMatch;
+  effect: RuleEffect;
+  pattern: string;
+  note: string;
+  created_at: number;
+  created_by: string;
+  expires_at: number;
+  remaining_secs: number;
+  state: "active" | "expired" | "revoked";
+  use_count: number;
+}
+
+/** `GET /api/dispatch/rules`: a bodiless 404 is a VALUE (`off`): dispatch or the permission hook is off. */
+export function fetchDispatchRules(signal?: AbortSignal): Promise<DispatchRead<{ rules: DispatchRule[] }>> {
+  return readJson<{ rules: DispatchRule[] }>("/api/dispatch/rules", signal);
+}
+
+/** DISP43: the operator creates one standing rule (terminal-tier gate; an agent can never). */
+export const createRule = (body: RuleDraftBody) =>
+  operatorPost<{ id: string; expires_at: number }>("/api/dispatch/rules", body);
+
+/** DISP43: the operator revokes a rule; effective on the very next permission request. */
+export const revokeRule = (id: string) => operatorPost(`/api/dispatch/rules/${encodeURIComponent(id)}/revoke`);
