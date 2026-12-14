@@ -257,11 +257,13 @@ pub fn records_from_rows(rows: &[Row]) -> Vec<RuleRecord> {
     out
 }
 
-/// How many approve/deny rows a rule has made.
+/// How many decision rows (approve or deny) a rule has made.
 pub fn use_count(rows: &[Row], rule_id: &str) -> usize {
     rows.iter()
         .filter(|r| {
-            matches!(r.kind, Kind::Approve | Kind::Deny)
+            // The decision rows a rule makes (an approve or a deny) are the only
+            // rows that carry its id besides its own.
+            r.kind != Kind::Rule
                 && r.reason.as_deref() == Some(DECISION_REASON)
                 && r.rule_id.as_deref() == Some(rule_id)
         })
