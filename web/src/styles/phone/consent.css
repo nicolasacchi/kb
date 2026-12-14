@@ -1,0 +1,24 @@
+/* DISP31 phone stylesheet: the Dispatch consent cards and the "N waiting" chip.
+   Convention (the cascade trap): every selector here is `:root:root .x` (specificity 0,3,0), never `:root .x`.
+   Every tap target is `--touch-min` (44 px); the edit box is `--fs-input` (16 px, so iOS never zooms); the
+   buttons stack full width so Approve, Edit and Deny are never side by side under a thumb. Every `var()` resolves
+   (`lint:css-vars`). */
+@media (max-width: 860px) {
+  :root:root .kb-dispatch-link--pending {
+    box-sizing: border-box;
+    min-height: var(--touch-min);
+    min-width: var(--touch-min);
+    justify-content: center;
+  }
+  :root:root .kb-dispatch__need .kb-dispatch__btn {
+    min-height: var(--touch-min);
+    width: 100%;
+  }
+  :root:root .kb-dispatch__edit-text {
+    font-size: var(--fs-input);
+    min-height: calc(var(--touch-min) * 3);
+  }
+  :root:root .kb-dispatch__left {
+    margin-left: 0;
+  }
+}

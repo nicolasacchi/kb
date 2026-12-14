@@ -17,9 +17,33 @@ export function isDeliverable(a: Pick<DispatchAct, "kind">): boolean {
   return DELIVERABLE.includes(a.kind);
 }
 
-/** An act that waits for the operator's tap. */
+/** An act that waits for the operator's tap (a stop waits too: it takes work away only once approved). */
 export function isPending(a: Pick<DispatchAct, "kind" | "state">): boolean {
-  return isDeliverable(a) && a.state === "pending-operator";
+  return (isDeliverable(a) || a.kind === "stop") && a.state === "pending-operator";
+}
+
+/** Seconds a pending act has left (negative once past), or null when the daemon sent no window. */
+export function secondsLeft(a: Pick<DispatchAct, "expires_at">, nowMs: number): number | null {
+  return a.expires_at === undefined ? null : a.expires_at - Math.floor(nowMs / 1000);
+}
+
+/** True once a pending act's consent window has closed (the daemon may not have written the row yet). */
+export function isExpiredLocally(a: Pick<DispatchAct, "expires_at">, nowMs: number): boolean {
+  const left = secondsLeft(a, nowMs);
+  return left !== null && left <= 0;
+}
+
+/** How many acts wait for a tap AND can still be released (the chip's number). */
+export function pendingCount(acts: readonly DispatchAct[], nowMs: number): number {
+  return acts.filter((a) => isPending(a) && !isExpiredLocally(a, nowMs)).length;
+}
+
+/** `4:07`-style time left; `expired` at or past zero. */
+export function leftText(seconds: number): string {
+  if (seconds <= 0) return "expired";
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
 }
 
 /** The rows the board lists: policy and rule rows are surfaced as toggles, not rows. */
@@ -162,6 +186,8 @@ export function mergeActs(...lists: readonly (readonly DispatchAct[])[]): Dispat
 export interface BoardFilter {
   session?: string;
   root?: string;
+  /** DISP31 `?pending=1`: only the acts waiting for the operator's tap. */
+  pending?: boolean;
 }
 
 const FILTER_TOKEN = /^[A-Za-z0-9._-]{1,128}$/;
@@ -174,6 +200,7 @@ export function parseBoardFilter(search: string): BoardFilter {
   if (session !== null && FILTER_TOKEN.test(session)) out.session = session;
   const root = q.get("root");
   if (root !== null && FILTER_TOKEN.test(root)) out.root = root;
+  if (q.get("pending") === "1") out.pending = true;
   return out;
 }
 
@@ -182,6 +209,7 @@ export function buildBoardFilter(f: BoardFilter): string {
   const q = new URLSearchParams();
   if (f.session !== undefined && FILTER_TOKEN.test(f.session)) q.set("session", f.session);
   if (f.root !== undefined && FILTER_TOKEN.test(f.root)) q.set("root", f.root);
+  if (f.pending === true) q.set("pending", "1");
   return q.toString();
 }
 
@@ -198,6 +226,7 @@ export function boardHref(f: BoardFilter): string {
  */
 export function filterActs(acts: readonly DispatchAct[], f: BoardFilter): DispatchAct[] {
   let out = acts.slice();
+  if (f.pending === true) out = out.filter(isPending);
   if (f.root !== undefined) {
     const root = f.root;
     out = out.filter((a) => a.root === root);

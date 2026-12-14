@@ -547,7 +547,7 @@ enum Cmd {
     /// Every line names the actor (`operator` or `claimed`, never verified),
     /// harness, session id, target and derived state; the daemon renders the
     /// text, this verb prints it. `ls`/`show`/`wait`/`watch` are read-only;
-    /// nothing here sends to an existing session, approves or cancels.
+    /// no verb here approves or denies: only the operator's board does.
     /// Needs `[dispatch] enabled`.
     Dispatch {
         #[command(subcommand)]
@@ -4580,6 +4580,10 @@ enum DispatchAction {
         /// csv of derived states; `refused` matches every `refused:<reason>`.
         #[arg(long)]
         state: Option<String>,
+        /// Only the acts waiting for the operator's tap (`--state
+        /// pending-operator`). Read-only: no verb approves.
+        #[arg(long, conflicts_with = "state")]
+        pending: bool,
         /// Only the thread under this root act (`d-<n>`).
         #[arg(long)]
         root: Option<String>,
@@ -8097,6 +8101,7 @@ async fn main() -> Result<()> {
                 DispatchAction::Ls {
                     session,
                     state,
+                    pending,
                     root,
                     kind,
                     limit,
@@ -8104,7 +8109,11 @@ async fn main() -> Result<()> {
                 } => {
                     let args = dp::LsArgs {
                         session,
-                        state,
+                        state: if pending {
+                            Some("pending-operator".to_string())
+                        } else {
+                            state
+                        },
                         root,
                         kind,
                         limit,
