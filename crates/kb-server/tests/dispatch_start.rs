@@ -3014,7 +3014,7 @@ async fn an_at_prefixed_text_is_accepted_by_every_delegated_verb_and_keeps_the_m
     let before = ledger_rows(&s.paths).len();
     for body in [
         send_body("child-1", "@x\u{1}", Some("parent-1")),
-        send_body("child-1", "@", Some("parent-1")),
+        send_body("child-1", "   ", Some("parent-1")),
         send_body("child-1", "/x\ny", Some("parent-1")),
         send_body(
             "child-1",
