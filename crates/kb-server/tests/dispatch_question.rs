@@ -459,8 +459,7 @@ async fn a_stale_answer_is_refused_stale_block_whether_answered_given_up_or_supe
     assert!(problem_type(&v).ends_with("stale-block"), "{v}");
     let late = rows(&s.paths)
         .into_iter()
-        .filter(|r| r.kind == Kind::Answer)
-        .last()
+        .rfind(|r| r.kind == Kind::Answer)
         .unwrap();
     assert_eq!(
         refusal_of(&s.paths, &late.id).as_deref(),
