@@ -26,6 +26,14 @@
 //! error · 2 unknown act id (`stop`/`reply`) · 3 refused (HTTP 409, 429, 503,
 //! or an unknown or unreachable target).
 //!
+//! `claim <d-N> --session SID` and `report <d-N> --session SID --outcome
+//! delivered|failed [--reason R]` (DISP35) are the omp extension's seam, not
+//! a human's verbs: the target session's extension takes the act's text once
+//! (printed alone, or `{id, text}` under `--json`) and then reports what
+//! happened. Exits: 0 done · 1 error · 2 unknown act · 3 refused (HTTP 403,
+//! 409, 429, 503: not the target, already claimed, bound to kb-term, paused,
+//! ...). The daemon answers them on loopback only.
+//!
 //! `wait <id> --until delivered|seen|replied|terminal`: 0 reached · 1 error ·
 //! 2 unknown id · 3 `refused:*` · 4 still open at `--timeout` · 5 expired,
 //! cancelled or ended. Without `--until` the table above holds.
@@ -590,6 +598,117 @@ pub async fn reply(
     post_act(
         reply_body(of, &text, sender_session().as_deref()),
         json_out,
+        daemon,
+        bearer,
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// claim / report (the omp extension seam, DISP35)
+// ---------------------------------------------------------------------------
+
+/// The `POST /api/dispatch/{id}/claim` body.
+pub(crate) fn claim_body(session: &str) -> Value {
+    json!({"session_id": session})
+}
+
+/// The `POST /api/dispatch/{id}/report` body.
+pub(crate) fn report_body(session: &str, outcome: &str, reason: Option<&str>) -> Value {
+    let mut b = json!({"session_id": session, "outcome": outcome});
+    if let Some(r) = reason {
+        b["reason"] = json!(r);
+    }
+    b
+}
+
+/// What a non-2xx answer to `claim`/`report` means: `(exit code, message)`.
+/// The daemon REFUSING is exit 3: 409 (already claimed, not queued, bound to
+/// kb-term, expired, hands-off, not claimed, already reported), 403 (not the
+/// target, not the claimer, not loopback), 429, 503. An unknown act id is 2.
+pub(crate) fn claim_refusal(status: u16, body: &Value, raw: &str) -> (i32, String) {
+    if status == 403 && !raw.trim().is_empty() {
+        let detail = body
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| raw.trim());
+        return (EXIT_REFUSED, detail.to_string());
+    }
+    act_refusal(status, body, raw)
+}
+
+/// POST one claim or report and print the answer: `--json` verbatim, else
+/// `text_field` (the claim's text) or the derived state (a report's).
+async fn post_seam(
+    path: String,
+    body: Value,
+    json_out: bool,
+    plain_field: &str,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    let c = Conn::resolve(daemon, bearer, json_out).await?;
+    let client = http::client_with_timeout_and_bearer(30, c.bearer.as_deref())?;
+    let resp = client
+        .post(format!("{}{path}", c.base))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| anyhow!("POST {path} failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let raw = resp.text().await.unwrap_or_default();
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        let (code, msg) = claim_refusal(status, &parsed, &raw);
+        die(&c, code, &msg);
+    }
+    if json_out {
+        return print_json(&parsed);
+    }
+    match parsed.get(plain_field).and_then(Value::as_str) {
+        Some(t) => println!("{t}"),
+        None => println!("{raw}"),
+    }
+    Ok(())
+}
+
+/// `kb dispatch claim <d-N> --session SID`: the target session's own
+/// extension takes the act's text, once. Prints only the text (`--json`: the
+/// answer). Loopback-only on the daemon.
+pub async fn claim(
+    id: &str,
+    session: &str,
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    post_seam(
+        format!("/api/dispatch/{}/claim", http::encode_path_segment(id)),
+        claim_body(session),
+        json_out,
+        "text",
+        daemon,
+        bearer,
+    )
+    .await
+}
+
+/// `kb dispatch report <d-N> --session SID --outcome delivered|failed
+/// [--reason R]`: the claiming session says what happened to the text.
+pub async fn report(
+    id: &str,
+    session: &str,
+    outcome: &str,
+    reason: Option<&str>,
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    post_seam(
+        format!("/api/dispatch/{}/report", http::encode_path_segment(id)),
+        report_body(session, outcome, reason),
+        json_out,
+        "state",
         daemon,
         bearer,
     )

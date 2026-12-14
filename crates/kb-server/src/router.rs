@@ -609,6 +609,15 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
             post(routes::dispatch_ops::approve),
         )
         .route("/dispatch/{id}/deny", post(routes::dispatch_ops::deny))
+        // kbt2 DISP35 (sessctl U3.4) -- the omp extension's claim/report
+        // seam. Loopback-only (the claim answer carries raw text), claimed
+        // agents only, never operator-labelled; same `auth_bearer`, same
+        // empty 404 when `[dispatch]` is off.
+        .route("/dispatch/{id}/claim", post(routes::dispatch_claim::claim))
+        .route(
+            "/dispatch/{id}/report",
+            post(routes::dispatch_claim::report),
+        )
         .route(
             "/dispatch/{root}/stop-chain",
             post(routes::dispatch_ops::stop_chain),

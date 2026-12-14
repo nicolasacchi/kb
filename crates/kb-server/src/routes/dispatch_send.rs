@@ -337,6 +337,9 @@ struct Resolved {
     sid: Option<String>,
     term: Option<String>,
     harness: String,
+    /// Registry-known omp session with no bound kb-term terminal: reachable
+    /// only through its own extension (DISP35), and only for a free act.
+    ext: bool,
     /// Why it cannot be delivered to, with the HTTP status.
     problem: Option<(&'static str, StatusCode)>,
 }
@@ -347,6 +350,7 @@ impl Resolved {
             sid,
             term: None,
             harness: String::new(),
+            ext: false,
             problem: Some((reason, status)),
         }
     }
@@ -377,12 +381,25 @@ fn resolve_session(cx: &Cx<'_>, sid: &str) -> Resolved {
             sid: Some(sid.to_string()),
             term: Some(term),
             harness,
+            ext: false,
+            problem: None,
+        },
+        // DISP35: an omp session outside kb-term is reachable through its
+        // own extension; every other harness stays refused. (An omp session
+        // that is in kb-term but not yet verified-bound is held too: the
+        // sweeper closes the act `bound-to-kb-term` once it binds.)
+        None if harness == "omp" => Resolved {
+            sid: Some(sid.to_string()),
+            term: None,
+            harness,
+            ext: true,
             problem: None,
         },
         None => Resolved {
             sid: Some(sid.to_string()),
             term: None,
             harness,
+            ext: false,
             problem: Some(("not-in-kb-term", StatusCode::CONFLICT)),
         },
     }
@@ -600,6 +617,11 @@ async fn text_refusal(cx: &Cx<'_>, act: &Row, res: &Resolved) -> Option<Response
     if let Some((reason, status)) = res.problem {
         return Some(refused(cx, act, reason, Some(status)).await);
     }
+    // DISP35: the extension channel holds only free acts; an act waiting for
+    // the operator to a session outside kb-term keeps the old refusal.
+    if res.ext && act.consent.effective() != Consent::Free {
+        return Some(refused(cx, act, "not-in-kb-term", Some(StatusCode::CONFLICT)).await);
+    }
     let target = res.sid.as_deref()?;
     if stopped_sessions(&cx.rows).contains(target) {
         return Some(refused(cx, act, "target-stopped", None).await);
@@ -622,6 +644,23 @@ async fn text_refusal(cx: &Cx<'_>, act: &Row, res: &Resolved) -> Option<Response
 /// Consent is settled and the act passed every refusal: paste it.
 async fn deliver(cx: &Cx<'_>, act: &Row, res: &Resolved, text: &str) -> Response<Body> {
     let Some(term) = res.term.clone() else {
+        if res.ext {
+            // DISP35: hold the raw text for the target's own extension.
+            let target = res.sid.as_deref().unwrap_or_default();
+            return match crate::routes::dispatch_claim::hold(
+                cx.state, &cx.rows, act, target, &cx.actor, text, cx.now,
+            ) {
+                Ok(()) => {
+                    accepted(
+                        cx,
+                        &act.id,
+                        Some("held for the session's own extension to claim (15 minutes)"),
+                    )
+                    .await
+                }
+                Err(reason) => refused(cx, act, reason, None).await,
+            };
+        }
         return refused(cx, act, "not-in-kb-term", None).await;
     };
     let pasted = compose_paste(&act.id, &cx.actor, &cx.actor.harness, text);
