@@ -22,6 +22,9 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/dispatch/hands-off` | `routes::dispatch_ops::hands_off` |
 | POST | `/api/dispatch/pause` | `routes::dispatch_ops::pause` |
 | GET | `/api/dispatch/policy` | `routes::dispatch_ops::policy` |
+| POST | `/api/dispatch/question` | `routes::dispatch_question::record` |
+| GET | `/api/dispatch/question/{id}` | `routes::dispatch_question::poll` |
+| POST | `/api/dispatch/question/{id}/giveup` | `routes::dispatch_question::giveup` |
 | POST | `/api/dispatch/resume` | `routes::dispatch_ops::resume` |
 | GET | `/api/dispatch/{id}` | `routes::dispatch_api::show` |
 | POST | `/api/dispatch/{id}/approve` | `routes::dispatch_ops::approve` |
