@@ -1573,6 +1573,26 @@ kb dispatch interrupt <SESSION|d-N> <TEXT...|->
                                     pause, the rate cap, a finished or
                                     unsupported target, a stopped chain, a
                                     duplicate, a cycle, an unknown target).
+kb dispatch answer <d-N> --option <LABEL> [--option <LABEL> ...]
+                                    answer a question a Claude session asked
+                                    (`AskUserQuestion`) that the ask hook
+                                    recorded (DISP41; needs `[dispatch]
+                                    ask_hook = true`). One `--option` per
+                                    question, in order, each EXACTLY one of
+                                    the offered labels: free text and
+                                    multi-select are not supported. The
+                                    sender is the claimed `KB_SESSION_ID`
+                                    and an agent's answer is ALWAYS
+                                    recorded `pending-operator`: only the
+                                    operator's tap on the Dispatch board
+                                    releases it, and the question closes
+                                    soon after it was asked (the hook's
+                                    wait plus 10 s), after which the answer
+                                    is refused `stale-block`. Exit 0
+                                    accepted (queued, or pending the
+                                    operator) · 1 error · 2 unknown question
+                                    · 3 refused (stale, a label that was not
+                                    offered, a pause, a cap, answering off).
 kb dispatch claim <d-N> --session SID
                                     the omp EXTENSION's seam, not a human
                                     verb: the target session takes the text

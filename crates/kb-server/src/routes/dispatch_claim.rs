@@ -1181,6 +1181,7 @@ mod tests {
         let cfg = kb_core::config::KbConfig {
             dispatch: kb_core::config::DispatchSection {
                 enabled: Some(true),
+                ..Default::default()
             },
             ..Default::default()
         };

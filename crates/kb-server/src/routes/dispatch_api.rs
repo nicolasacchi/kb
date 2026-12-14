@@ -201,6 +201,12 @@ pub struct ActFields {
     /// stored, never scored; no dollar figure.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_cost: Option<ResumeCost>,
+    /// DISP41: set on a question row (an `ask` the Claude ask hook recorded):
+    /// the recorded questions and their option labels, so the board can offer
+    /// one button per option. Display only; the answer goes through
+    /// `POST /api/dispatch` `kind=answer`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<crate::routes::dispatch_question::QuestionWire>,
 }
 
 /// What resuming a finished session loads: the transcript size when the
@@ -401,6 +407,11 @@ impl<'a> Index<'a> {
     /// DISP36: the side-question label of an `ask` act, or of a `reply`
     /// whose `of` is an ask and whose reason is [`FORK_ANSWER_REASON`].
     fn side_question_of(&self, r: &Row) -> Option<SideQuestionWire> {
+        // DISP41: a question row is addressed to its own asker, not a side
+        // question of anyone.
+        if crate::routes::dispatch_question::is_question(r) {
+            return None;
+        }
         let ask = match r.kind {
             Kind::Ask => r,
             Kind::Reply if r.reason.as_deref() == Some(FORK_ANSWER_REASON) => {
@@ -547,6 +558,12 @@ fn act_text(f: &ActFields) -> String {
     if f.unconfirmed {
         s.push_str(" (unconfirmed)");
     }
+    if let Some(q) = f.question.as_ref().and_then(|q| q.questions.first()) {
+        s.push_str(&format!(
+            "  asks the operator: {}",
+            crate::routes::dispatch_question::one_line(&q.question)
+        ));
+    }
     if let Some(q) = &f.side_question {
         s.push_str(&format!("  side-question of {}", q.of_session));
         if let Some(fork) = &q.fork_session_id {
@@ -622,6 +639,7 @@ impl ActFields {
             edited: ix.edited_of(r),
             side_question: ix.side_question_of(r),
             resume_cost: None,
+            question: crate::routes::dispatch_question::question_wire(r),
             state,
             unconfirmed,
         }
@@ -646,6 +664,15 @@ impl ActFields {
             scrub_text(&mut q.of_session);
             if let Some(f) = &mut q.fork_session_id {
                 scrub_text(f);
+            }
+        }
+        if let Some(q) = &mut self.question {
+            for s in &mut q.questions {
+                scrub_text(&mut s.header);
+                scrub_text(&mut s.question);
+                for o in &mut s.options {
+                    scrub_text(o);
+                }
             }
         }
         if let Some(a) = &mut self.answers {
