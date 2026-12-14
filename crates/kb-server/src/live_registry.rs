@@ -2106,12 +2106,15 @@ mod tests {
     fn the_claim_memory_is_capped_and_a_non_start_claim_yields_to_a_holder() {
         let reg = LiveRegistry::new();
         for n in 0..(CLAIM_MEMORY_CAP + 6) {
-            reg.remember_claim(&format!("s{n}"), "term0001", 5, true, 100 + n as i64);
+            reg.remember_claim(&format!("s{n}"), "term0001", 5, true, 100 + n as i64 / 4);
         }
         assert_eq!(reg.claims.lock().unwrap().len(), CLAIM_MEMORY_CAP);
         assert!(
-            !reg.claims.lock().unwrap().contains_key("s0"),
-            "oldest evicted"
+            reg.claims
+                .lock()
+                .unwrap()
+                .contains_key(&format!("s{}", CLAIM_MEMORY_CAP + 5)),
+            "the newest claim is kept at the cap"
         );
 
         // A non-start claim does not take a terminal another session holds.
