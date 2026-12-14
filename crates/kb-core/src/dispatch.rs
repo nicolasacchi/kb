@@ -118,17 +118,6 @@ pub enum Kind {
     Unknown,
 }
 
-impl Kind {
-    /// Kinds whose body is text delivered into a session; a body starting
-    /// with `/` or `@` is refused for these (the runner is paste-only).
-    fn delivers_text(self) -> bool {
-        matches!(
-            self,
-            Kind::Send | Kind::Resume | Kind::Ask | Kind::Reply | Kind::Interrupt
-        )
-    }
-}
-
 /// Who an act came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
