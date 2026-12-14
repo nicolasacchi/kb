@@ -1,0 +1,20 @@
+/* OMPKEYS phone stylesheet: the Drive choice bar.
+   Convention (the cascade trap): every selector is `:root:root .x`, never `:root .x`.
+   The choice buttons are --touch-min targets; the read-only hint and option list read at the sub size. */
+@media (max-width: 860px) {
+  :root:root .kb-drive__choice .kb-drive__key--choice {
+    min-height: var(--touch-min);
+  }
+
+  :root:root .kb-drive__choice-options,
+  :root:root .kb-drive__choice-hint {
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  :root:root .kb-drive__choice-hint {
+    min-height: var(--touch-min);
+    display: flex;
+    align-items: center;
+  }
+}
