@@ -545,13 +545,12 @@ async fn an_option_that_was_not_offered_is_a_400_and_writes_nothing() {
 }
 
 #[tokio::test]
-async fn the_hook_routes_are_loopback_only_and_the_poll_belongs_to_the_asker() {
+async fn the_hook_routes_admit_a_token_caller_off_loopback_and_the_poll_belongs_to_the_asker() {
     let s = boot(on()).await;
+    // A token holder off loopback (the host's hook, a daemon in a container)
+    // is admitted; the refusals are pinned in dispatch_host.rs.
     let (st, v, _) = record_with(s.addr, "sess-1", &one_question(), &XFF).await;
-    assert_eq!(st, 403, "{v}");
-    assert!(problem_type(&v).ends_with("loopback-only"), "{v}");
-    assert!(rows(&s.paths).is_empty());
-    let (_, v) = record(s.addr, "sess-1", &one_question()).await;
+    assert_eq!(st, 200, "{v}");
     let id = v["id"].as_str().unwrap().to_string();
     let (st, v, _) = send(
         reqwest::Client::new()
@@ -563,7 +562,8 @@ async fn the_hook_routes_are_loopback_only_and_the_poll_belongs_to_the_asker() {
             .header("Authorization", format!("Bearer {TOKEN}")),
     )
     .await;
-    assert_eq!(st, 403, "{v}");
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["state"], "pending", "{v}");
     let (st, v, _) = send(
         reqwest::Client::new()
             .post(format!(
@@ -575,12 +575,10 @@ async fn the_hook_routes_are_loopback_only_and_the_poll_belongs_to_the_asker() {
             .body(json!({"session_id": "sess-1"}).to_string()),
     )
     .await;
-    assert_eq!(st, 403, "{v}");
-    assert_eq!(
-        state_of(&s.paths, &id),
-        "queued",
-        "a refused call changes nothing"
-    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["state"], "expired", "{v}");
+    let (_, v) = record(s.addr, "sess-1", &one_question()).await;
+    let id = v["id"].as_str().unwrap().to_string();
     // Another session's id (or none) reads an unknown question.
     assert_eq!(poll(s.addr, &id, "sess-2").await.0, 404);
     let (st, _, _) =
