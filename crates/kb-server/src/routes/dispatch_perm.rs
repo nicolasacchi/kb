@@ -310,7 +310,7 @@ pub(crate) fn args_for(tool: &str, input: &Value) -> String {
     // omp spells its tools in lower case and its file argument `path`.
     let direct = match tool {
         "Bash" => field("command"),
-        "Write" | "Edit" | "Read" | "MultiEdit" => field("file_path"),
+        "Write" | "Edit" | "Read" | "MultiEdit" => field("file_path").or_else(|| field("path")),
         "NotebookEdit" => field("file_path").or_else(|| field("notebook_path")),
         _ => match tool.to_ascii_lowercase().as_str() {
             "bash" => field("command"),
