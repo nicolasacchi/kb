@@ -340,6 +340,7 @@ pub(crate) fn is_act_kind(k: Kind) -> bool {
             | Kind::Stop
             | Kind::Resume
             | Kind::Reply
+            | Kind::Interrupt
     )
 }
 

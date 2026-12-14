@@ -67,7 +67,7 @@ pub const LIST_MAX: usize = 200;
 const CHAIN_BOUND: usize = 16;
 
 /// The kinds that are list items, with their wire words.
-const ACT_KINDS: [(&str, Kind); 9] = [
+const ACT_KINDS: [(&str, Kind); 10] = [
     ("start", Kind::Start),
     ("send", Kind::Send),
     ("answer", Kind::Answer),
@@ -75,6 +75,7 @@ const ACT_KINDS: [(&str, Kind); 9] = [
     ("stop", Kind::Stop),
     ("resume", Kind::Resume),
     ("reply", Kind::Reply),
+    ("interrupt", Kind::Interrupt),
     ("rule", Kind::Rule),
     ("policy", Kind::Policy),
 ];

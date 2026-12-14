@@ -1243,7 +1243,13 @@ pub(crate) fn control_lane_from_rows(
     let deliverable = |k: Kind| {
         matches!(
             k,
-            Kind::Start | Kind::Send | Kind::Answer | Kind::Ask | Kind::Resume | Kind::Reply
+            Kind::Start
+                | Kind::Send
+                | Kind::Answer
+                | Kind::Ask
+                | Kind::Resume
+                | Kind::Reply
+                | Kind::Interrupt
         )
     };
     // `of` target id -> acting rows, so each fold sees only its own rows.

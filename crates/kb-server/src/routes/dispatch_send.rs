@@ -41,7 +41,8 @@
 //!    dropped). A free stop of a RUNNING own child sends no key and kills no
 //!    terminal: it records the stop and marks the chain so that no further
 //!    act is delivered to that child ([`kb_core::dispatch::stopped_sessions`]).
-//!    Interrupting a running turn is a later, operator-gated unit.
+//!    Interrupting a running turn is its own verb (`interrupt`, DISP33): it is
+//!    never free, for any caller, and is recorded `pending-operator`.
 //!
 //! Text discipline is the start route's: the raw text reaches the runner and
 //! the in-memory queue only; the ledger holds the scrubbed copy; no log line,
@@ -83,6 +84,9 @@ pub(crate) enum Verb {
     Reply,
     /// DISP32: launch a finished session again (`routes::dispatch_resume`).
     Resume,
+    /// DISP33: stop the target's turn, then deliver. Always waits for the
+    /// operator.
+    Interrupt,
 }
 
 impl Verb {
@@ -94,6 +98,7 @@ impl Verb {
             "stop" => Some(Verb::Stop),
             "reply" => Some(Verb::Reply),
             "resume" => Some(Verb::Resume),
+            "interrupt" => Some(Verb::Interrupt),
             _ => None,
         }
     }
@@ -187,12 +192,17 @@ fn parse(verb: Verb, body: &[u8]) -> Result<Req, Response<Body>> {
             };
             (b.kind, subject, Some(b.text), b.session_id, "resume")
         }
+        Verb::Interrupt => {
+            let b: SendBody = serde_json::from_slice(body)
+                .map_err(|_| bad_request("malformed interrupt body"))?;
+            (b.kind, b.to, Some(b.text), b.session_id, "interrupt")
+        }
     };
     if kind != want {
         return Err(bad_request(format!("kind must be \"{want}\"")));
     }
     match verb {
-        Verb::Send | Verb::Resume if !marker_id_ok(&subject) => {
+        Verb::Send | Verb::Resume | Verb::Interrupt if !marker_id_ok(&subject) => {
             return Err(bad_request("to must be a session id or an act id (d-N)"));
         }
         Verb::Stop | Verb::Reply if !act_id_ok(&subject) => {
@@ -235,8 +245,10 @@ pub(crate) fn is_duplicate(
         return false;
     }
     rows.iter().any(|r| {
-        matches!(r.kind, Kind::Send | Kind::Reply)
-            && r.from.kind == sender.kind
+        matches!(
+            r.kind,
+            Kind::Send | Kind::Reply | Kind::Interrupt | Kind::Resume
+        ) && r.from.kind == sender.kind
             && r.from.id == sender.id
             && r.to.as_ref().and_then(|t| t.session_id.as_deref()) == Some(target_sid)
             && r.body.as_ref().is_some_and(|b| b.sha256 == sha)
@@ -248,13 +260,13 @@ pub(crate) fn is_duplicate(
     })
 }
 
-/// True when `from` already reaches `to` through OPEN `send`/`ask` acts
+/// True when `from` already reaches `to` through OPEN `send`/`ask`/`resume` acts
 /// (derived `queued`, `delivered` or `seen`, younger than [`QUEUE_TTL_SECS`]).
 /// A reply is never an edge. A new `to -> from` send would close a cycle.
 pub(crate) fn reaches(rows: &[Row], from: &str, to: &str, now: i64) -> bool {
     let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
     for r in rows.iter().filter(|r| {
-        matches!(r.kind, Kind::Send | Kind::Ask)
+        matches!(r.kind, Kind::Send | Kind::Ask | Kind::Resume)
             && r.from.kind == FromKind::Session
             && now - r.at < QUEUE_TTL_SECS
     }) {
@@ -325,6 +337,7 @@ fn urn_for(reason: &str) -> Option<&'static str> {
         "resume-unsupported" => "urn:kb:errors:resume-unsupported",
         "no-reply-target" => "urn:kb:errors:no-reply-target",
         "not-stoppable" => "urn:kb:errors:not-stoppable",
+        "interrupt-unsupported" => "urn:kb:errors:interrupt-unsupported",
         _ => return None,
     })
 }
@@ -593,6 +606,7 @@ pub(crate) async fn handle(
         Verb::Reply => do_reply(&cx, &req.subject, &text).await,
         Verb::Stop => do_stop(&cx, &req.subject).await,
         Verb::Resume => crate::routes::dispatch_resume::do_resume(&cx, &req.subject, &text).await,
+        Verb::Interrupt => do_interrupt(&cx, &req.subject, &text).await,
     }
 }
 
@@ -697,7 +711,7 @@ async fn text_refusal(cx: &Cx<'_>, act: &Row, res: &Resolved) -> Option<Response
             return Some(refused(cx, act, "duplicate", None).await);
         }
     }
-    if act.kind == Kind::Send {
+    if matches!(act.kind, Kind::Send | Kind::Interrupt | Kind::Resume) {
         if let Some(sender) = cx.sender_sid.as_deref() {
             if reaches(&cx.rows, target, sender, cx.now) {
                 return Some(refused(cx, act, "cycle", None).await);
@@ -714,7 +728,14 @@ async fn deliver(cx: &Cx<'_>, act: &Row, res: &Resolved, text: &str) -> Response
             // DISP35: hold the raw text for the target's own extension.
             let target = res.sid.as_deref().unwrap_or_default();
             return match crate::routes::dispatch_claim::hold(
-                cx.state, &cx.rows, act, target, &cx.actor, text, false, cx.now,
+                cx.state,
+                &cx.rows,
+                act,
+                target,
+                &cx.actor,
+                text,
+                crate::routes::dispatch_claim::HoldHow::default(),
+                cx.now,
             ) {
                 Ok(()) => {
                     accepted(
@@ -845,6 +866,91 @@ async fn do_send(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         .await;
     }
     deliver(cx, &act, &res, text).await
+}
+
+// ---------------------------------------------------------------------------
+// interrupt (DISP33)
+// ---------------------------------------------------------------------------
+
+/// True when the live registry knows `sid` and derives it `finished` or
+/// `presumed_ended` (a session that is over never holds a terminal).
+pub(crate) fn session_is_over(state: &KbHandles, sid: &str, now: i64) -> bool {
+    state
+        .live_registry
+        .snapshot(now)
+        .into_iter()
+        .find(|(row, _, _)| row.session_id == sid)
+        .is_some_and(|(_, st, _)| {
+            matches!(
+                st,
+                kb_core::sessions::live::LiveState::Finished
+                    | kb_core::sessions::live::LiveState::PresumedEnded
+            )
+        })
+}
+
+/// The harnesses an `Esc` / `abort()` is known to stop a turn on (observed).
+pub(crate) fn interrupt_harness_ok(harness: &str) -> bool {
+    matches!(harness, "claude" | "omp")
+}
+
+/// An interrupt is NEVER free and never granted by a standing rule: every
+/// caller, the operator's own gesture included, lands `pending-operator`;
+/// the operator's Approve tap on the consent card is the only ok, and only
+/// the approve path ([`crate::routes::dispatch_ops`]) ever sends a key.
+async fn do_interrupt(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
+    let mut res = resolve_token(cx, to);
+    // A session that is over holds no terminal, so it would read
+    // `not-in-kb-term`: say what is true instead (an unknown id stays 404).
+    if let Some(sid) = res.sid.as_deref() {
+        if res.problem.map(|(r, _)| r) != Some("unknown-target")
+            && session_is_over(cx.state, sid, cx.now)
+        {
+            res.ext = false;
+            res.problem = Some(("target-finished", StatusCode::CONFLICT));
+        }
+    }
+    let lin = match res.sid.as_deref() {
+        Some(s) => chain_of(&cx.rows, s),
+        None => Lineage {
+            parent: None,
+            depth: 0,
+            root: None,
+        },
+    };
+    let act = match append_act(
+        cx,
+        Kind::Interrupt,
+        res.target(),
+        lin,
+        None,
+        Some(text.to_string()),
+        Consent::Operator,
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    if let Some(r) = text_refusal(cx, &act, &res).await {
+        return r;
+    }
+    // An early, honest refusal (re-checked when the operator approves): a
+    // harness nobody observed an interrupt on.
+    if !interrupt_harness_ok(&res.harness) {
+        return refused(cx, &act, "interrupt-unsupported", None).await;
+    }
+    hold_text(cx, &act, text);
+    AuditCtx::from_row(&act).emit("pending-operator");
+    accepted(
+        cx,
+        &act.id,
+        Some(
+            "waiting for the operator: an interrupt always needs their ok, and approving it \
+             will stop the target's current turn",
+        ),
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------

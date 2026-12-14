@@ -484,6 +484,15 @@ pub(crate) fn resume_body(to: &str, text: &str, session_id: Option<&str>) -> Val
     b
 }
 
+/// The `POST /api/dispatch` body for an interrupt (DISP33).
+pub(crate) fn interrupt_body(to: &str, text: &str, session_id: Option<&str>) -> Value {
+    let mut b = json!({"kind": "interrupt", "to": to, "text": text});
+    if let Some(s) = session_id {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
 /// The `POST /api/dispatch` body for a stop.
 pub(crate) fn stop_body(of: &str, session_id: Option<&str>) -> Value {
     let mut b = json!({"kind": "stop", "of": of});
@@ -595,6 +604,26 @@ pub async fn resume(
     let text = text_arg(text)?;
     post_act(
         resume_body(session, &text, sender_session().as_deref()),
+        json_out,
+        daemon,
+        bearer,
+    )
+    .await
+}
+
+/// `kb dispatch interrupt <session|d-N> <text|->` (DISP33): asks the daemon
+/// to stop the target's current turn and then deliver `text`. The act ALWAYS
+/// waits for the operator's tap (there is no verb that approves it).
+pub async fn interrupt(
+    to: &str,
+    text: &str,
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    let text = text_arg(text)?;
+    post_act(
+        interrupt_body(to, &text, sender_session().as_deref()),
         json_out,
         daemon,
         bearer,
@@ -1500,6 +1529,14 @@ mod tests {
         assert_eq!(
             resume_body("old-1", "go", None),
             json!({"kind": "resume", "to": "old-1", "text": "go"})
+        );
+        assert_eq!(
+            interrupt_body("s-2", "stop", Some("s-1")),
+            json!({"kind": "interrupt", "to": "s-2", "text": "stop", "session_id": "s-1"})
+        );
+        assert_eq!(
+            interrupt_body("d-1", "stop", None),
+            json!({"kind": "interrupt", "to": "d-1", "text": "stop"})
         );
         assert_eq!(
             stop_body("d-3", Some("s-1")),

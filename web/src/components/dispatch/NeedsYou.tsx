@@ -24,7 +24,7 @@ export interface NeedsYouProps {
 }
 
 /** The kinds whose text the operator may rewrite before approving. */
-const EDITABLE = new Set(["send", "reply", "start", "resume"]);
+const EDITABLE = new Set(["send", "reply", "start", "resume", "interrupt"]);
 
 interface CardProps {
   a: DispatchAct;
@@ -44,6 +44,7 @@ function ConsentCard({ a, canAct, actions, onApprove, onDeny, now }: CardProps) 
   const lost = err?.startsWith("text-lost") === true;
   const ans = a.answers;
   const isStop = a.kind === "stop";
+  const isInterrupt = a.kind === "interrupt";
   // An answer act carries its content in `answers`, not a body; a stop has no text at all.
   const reviewable = Boolean(stored) || Boolean(ans) || isStop;
   const left = secondsLeft(a, now);
@@ -76,6 +77,12 @@ function ConsentCard({ a, canAct, actions, onApprove, onDeny, now }: CardProps) 
           </span>
         )}
       </div>
+      {isInterrupt && (
+        <p className="kb-dispatch__warn" role="note" data-testid="dispatch-needs-interrupt">
+          This will STOP what the target is doing right now (its current turn), then deliver the message. Anything
+          unsaved in that turn is lost.
+        </p>
+      )}
       {isStop && (
         <p className="kb-dispatch__hint" data-testid="dispatch-needs-stopof">
           Asks to stop {a.parent ?? "an act"}: it cancels that act if it was not delivered yet, otherwise it closes that

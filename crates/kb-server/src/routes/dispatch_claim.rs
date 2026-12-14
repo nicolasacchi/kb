@@ -96,8 +96,13 @@ const ERR_NOT_CLAIMER: &str = "urn:kb:errors:not-claimer";
 const ERR_CLAIM_REFUSED: &str = "urn:kb:errors:claim-refused";
 
 /// The reasons an extension may give for a failed delivery.
-pub(crate) const FAIL_REASONS: [&str; 4] =
-    ["extension-failed", "not-idle", "send-error", "unsupported"];
+pub(crate) const FAIL_REASONS: [&str; 5] = [
+    "extension-failed",
+    "not-idle",
+    "send-error",
+    "unsupported",
+    "interrupt-unsupported",
+];
 
 // ---------------------------------------------------------------------------
 // The store
@@ -110,8 +115,11 @@ pub(crate) struct Hold {
     pub actor: Actor,
     pub text: String,
     pub expires_at: i64,
-    /// DISP32: the operator edited the text before approving it; the claim
-    /// then composes the marker with `edited by operator`.
+    /// DISP33: an approved interrupt. The extension aborts the target's
+    /// current turn (when it can) before it injects the text.
+    pub interrupt: bool,
+    /// DISP33: the operator edited the text when approving it; the marker
+    /// line says so.
     pub edited: bool,
 }
 
@@ -123,7 +131,7 @@ impl std::fmt::Debug for Hold {
             .field("session_id", &self.session_id)
             .field("text_len", &self.text.len())
             .field("expires_at", &self.expires_at)
-            .field("edited", &self.edited)
+            .field("interrupt", &self.interrupt)
             .finish()
     }
 }
@@ -333,8 +341,19 @@ async fn expire_row(state: &Arc<KbHandles>, ledger: &Arc<DispatchLedger>, id: &s
 // Hold (called by routes::dispatch_send)
 // ---------------------------------------------------------------------------
 
+/// How a held act is delivered: DISP33 `interrupt` makes the claim answer
+/// carry `interrupt: true` (the extension aborts the target's turn first);
+/// DISP32 `edited` says the operator changed the text when approving it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct HoldHow {
+    pub interrupt: bool,
+    pub edited: bool,
+}
+
 /// Hold `text` for the extension of `target`. `rows` is the ledger before
 /// this act. `Err(reason)` is a refusal reason the caller writes and answers.
+/// ONE entry for every held act (a send, an approved send, an approved
+/// interrupt): `how` carries the two flags.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn hold(
     state: &Arc<KbHandles>,
@@ -343,7 +362,7 @@ pub(crate) fn hold(
     target: &str,
     sender: &Actor,
     text: &str,
-    edited: bool,
+    how: HoldHow,
     now: i64,
 ) -> Result<(), &'static str> {
     if PolicyView::from_rows(rows).is_hands_off(target) {
@@ -355,7 +374,8 @@ pub(crate) fn hold(
         actor: sender.clone(),
         text: text.to_string(),
         expires_at: now + QUEUE_TTL_SECS,
-        edited,
+        interrupt: how.interrupt,
+        edited: how.edited,
     });
     if !held {
         return Err("queue-full");
@@ -589,6 +609,10 @@ struct ClaimBody {
 pub struct ClaimReply {
     pub id: String,
     pub text: String,
+    /// DISP33: serialised only when true. The extension aborts the target's
+    /// current turn before it injects `text`; a bare reply keeps its shape.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub interrupt: bool,
 }
 
 /// `POST /api/dispatch/{id}/claim`.
@@ -700,7 +724,15 @@ pub async fn claim(
     } else {
         compose_paste(&id, &hold.actor, &hold.actor.harness, &hold.text)
     };
-    no_store_json(StatusCode::OK, &ClaimReply { id, text })
+    let interrupt = hold.interrupt;
+    no_store_json(
+        StatusCode::OK,
+        &ClaimReply {
+            id,
+            text,
+            interrupt,
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -745,7 +777,10 @@ pub(crate) fn parse_report(outcome: &str, reason: Option<&str>) -> Result<Report
                 .copied()
                 .find(|k| *k == r)
                 .map(Reported::Failed)
-                .ok_or("reason must be one of extension-failed, not-idle, send-error, unsupported")
+                .ok_or(
+                    "reason must be one of extension-failed, not-idle, send-error, unsupported, \
+                     interrupt-unsupported",
+                )
         }
         _ => Err("outcome must be delivered or failed"),
     }
@@ -1072,6 +1107,7 @@ mod tests {
             actor: session("other"),
             text: text.into(),
             expires_at: exp,
+            interrupt: false,
             edited: false,
         }
     }
@@ -1355,7 +1391,7 @@ mod tests {
             "t-1",
             &session("other"),
             SENTINEL,
-            false,
+            HoldHow::default(),
             NOW,
         )
         .unwrap();

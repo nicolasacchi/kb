@@ -4587,7 +4587,7 @@ enum DispatchAction {
         /// Only the thread under this root act (`d-<n>`).
         #[arg(long)]
         root: Option<String>,
-        /// csv of act kinds: start,send,answer,ask,stop,resume,reply,rule,policy.
+        /// csv of act kinds: start,send,answer,ask,stop,resume,reply,interrupt,rule,policy.
         #[arg(long)]
         kind: Option<String>,
         /// Page size (default 50, max 200).
@@ -4694,7 +4694,8 @@ enum DispatchAction {
     },
     /// The omp extension's seam (not a human verb): take the text of an act
     /// held for this session, ONCE. Prints only the daemon-composed text
-    /// (`--json`: `{id, text}`). Exit 0 claimed · 1 error · 2 unknown act ·
+    /// (`--json`: `{id, text}`, plus `interrupt: true` for an approved
+    /// interrupt). Exit 0 claimed · 1 error · 2 unknown act ·
     /// 3 refused (not the target, already claimed, not queued, a pause,
     /// hands-off, expired, bound to kb-term, not loopback). The daemon
     /// answers it on loopback only.
@@ -4716,10 +4717,24 @@ enum DispatchAction {
         /// What happened.
         #[arg(long, value_parser = ["delivered", "failed"])]
         outcome: String,
-        /// For `failed`: extension-failed (default), not-idle, send-error or
-        /// unsupported.
+        /// For `failed`: extension-failed (default), not-idle, send-error,
+        /// unsupported or interrupt-unsupported.
         #[arg(long)]
         reason: Option<String>,
+    },
+    /// Ask to STOP a session's current turn and then deliver a message
+    /// (Esc, then the text). It ALWAYS waits for the operator's tap, even
+    /// for a child you started: nothing is sent until they approve, and no
+    /// verb approves. A target that is not working when they approve just
+    /// gets the message. Exit 0 accepted (pending the operator) · 1 error ·
+    /// 3 refused (a pause, a cap, a finished or blocked target, an
+    /// unsupported harness, a duplicate, a cycle, an unknown target).
+    Interrupt {
+        /// The target session id, or the start act (`d-N`) that made it.
+        to: String,
+        /// The message, or `-` to read it from stdin.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
     },
 }
 
@@ -8204,6 +8219,9 @@ async fn main() -> Result<()> {
                     outcome,
                     reason,
                 } => dp::report(&id, &session, &outcome, reason.as_deref(), json, d, b).await,
+                DispatchAction::Interrupt { to, text } => {
+                    dp::interrupt(&to, &text.join(" "), json, d, b).await
+                }
             }
         }
         Cmd::Slate { common, action } => {

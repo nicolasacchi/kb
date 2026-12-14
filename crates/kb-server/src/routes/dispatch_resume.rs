@@ -43,13 +43,13 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::Response;
 use kb_core::dispatch::{
-    derive_state, descendants, Actor, Consent, DerivedState, Kind, Row, Target,
+    derive_state, descendants, stopped_sessions, Actor, Consent, DerivedState, Kind, Row, Target,
     DUPLICATE_WINDOW_SECS,
 };
 use kb_core::sessions::live::{CaptureNote, CaptureReason, CaptureState, LiveState};
 use kb_core::storage::sqlite::SegmentPart;
 
-use crate::dispatch_delivery::AuditCtx;
+use crate::dispatch_delivery::{AuditCtx, PolicyView};
 use crate::routes::dispatch_api::ResumeCost;
 use crate::routes::dispatch_send::{accepted, append_act, hold_text_with_cwd, refused, Cx};
 use crate::routes::dispatch_start::{
@@ -181,6 +181,23 @@ const LAUNCHING_SECS: i64 = 120;
 // ---------------------------------------------------------------------------
 // Registry + store reads
 // ---------------------------------------------------------------------------
+
+/// The hands-off and stopped-chain refusals a `send` gets from the delivery
+/// service, for the session a resume brings back. A resume names a session by
+/// any chain member id, so EVERY id the session is known by (`ids`: what the
+/// caller wrote, the raw id, every capture id of the chain) is checked.
+/// Hands-off first, as the service orders them.
+pub(crate) fn policy_refusal(rows: &[Row], ids: &[&str]) -> Option<&'static str> {
+    let view = PolicyView::from_rows(rows);
+    if ids.iter().any(|i| view.is_hands_off(i)) {
+        return Some("hands-off");
+    }
+    let stopped = stopped_sessions(rows);
+    if ids.iter().any(|i| stopped.contains(*i)) {
+        return Some("target-stopped");
+    }
+    None
+}
 
 /// The registry derives `sid` finished or presumed ended.
 pub(crate) fn registry_finished(state: &KbHandles, sid: &str, now: i64) -> bool {
@@ -352,6 +369,18 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
     if over_cap(capture_note(cx.state, &t.members, cx.now).as_ref()) {
         return refused(cx, &act, "resume-over-cap", None).await;
     }
+    let ids: Vec<&str> = std::iter::once(sid)
+        .chain(std::iter::once(raw.as_str()))
+        .chain(t.members.iter().map(String::as_str))
+        .collect();
+    if let Some(reason) = policy_refusal(&cx.rows, &ids) {
+        return refused(cx, &act, reason, None).await;
+    }
+    if let Some(sender) = cx.sender_sid.as_deref() {
+        if crate::routes::dispatch_send::reaches(&cx.rows, &raw, sender, cx.now) {
+            return refused(cx, &act, "cycle", None).await;
+        }
+    }
     if let Some(b) = &act.body {
         if is_duplicate_resume(&cx.rows, &cx.actor, &raw, &b.sha256, cx.now) {
             return refused(cx, &act, "duplicate", None).await;
@@ -417,6 +446,13 @@ pub(crate) async fn resolve_for_release(
     };
     if over_cap(capture_note(state, &t.members, now).as_ref()) {
         return Err("resume-over-cap");
+    }
+    let ids: Vec<&str> = std::iter::once(raw.as_str())
+        .chain(std::iter::once(t.raw_id.as_str()))
+        .chain(t.members.iter().map(String::as_str))
+        .collect();
+    if let Some(reason) = policy_refusal(rows, &ids) {
+        return Err(reason);
     }
     Ok((harness, cwd, t.raw_id))
 }

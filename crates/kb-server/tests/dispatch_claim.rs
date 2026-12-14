@@ -670,6 +670,44 @@ async fn an_unapproved_act_to_an_omp_session_is_never_claimable_and_an_approved_
     assert_eq!((st, r["state"].as_str()), (200, Some("delivered")), "{r}");
 }
 
+/// DISP32 + DISP33 join: an approved send and an approved interrupt to the
+/// same omp session outside kb-term reach the extension hold through ONE path
+/// (the same TTL window, claim and report), and only the interrupt's claim
+/// answer carries the flag.
+#[tokio::test]
+async fn an_approved_send_and_an_approved_interrupt_share_the_extension_hold() {
+    let s = boot(opts_on(), |_| {}).await;
+    omp_up(s.addr, "omp-ext-5").await;
+    let send = stranger_send(s.addr, "omp-ext-5", "plain words").await;
+    let (st, v) = post_start(
+        s.addr,
+        &json!({"kind": "interrupt", "to": "omp-ext-5", "text": "stop words", "session_id": "stranger-1"}),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let int = v["id"].as_str().unwrap().to_string();
+    for id in [&send, &int] {
+        let (st, v) = claim(s.addr, id, "omp-ext-5").await;
+        assert_eq!(st, 409, "unapproved is never claimable: {v}");
+        assert_eq!(approve(s.addr, id, json!({})).await, 200);
+        assert_eq!(state_of(&s.paths, id), "queued");
+    }
+    assert_eq!(s.fake.count("paste"), 0, "the runner is never involved");
+    let (st, c) = claim(s.addr, &send, "omp-ext-5").await;
+    assert_eq!(st, 200, "{c}");
+    assert!(c.get("interrupt").is_none(), "{c}");
+    assert!(c["text"].as_str().unwrap().ends_with("plain words"), "{c}");
+    let (st, c) = claim(s.addr, &int, "omp-ext-5").await;
+    assert_eq!(st, 200, "{c}");
+    assert_eq!(c["interrupt"], true, "{c}");
+    assert!(c["text"].as_str().unwrap().ends_with("stop words"), "{c}");
+}
+
 #[tokio::test]
 async fn an_edited_approve_to_an_omp_session_claims_with_the_edited_marker() {
     let s = boot(opts_on(), |_| {}).await;

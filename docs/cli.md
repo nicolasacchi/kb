@@ -1503,6 +1503,25 @@ kb dispatch reply <d-N> <TEXT...|->
                                     recorded `pending-operator`. Exit 0
                                     accepted · 1 error · 2 unknown act · 3
                                     refused.
+kb dispatch interrupt <SESSION|d-N> <TEXT...|->
+                                    ask to STOP a session's current turn and
+                                    then deliver a message (Esc, then the
+                                    text). It ALWAYS waits for the operator's
+                                    tap, even for a child you started and
+                                    even from the operator's own CLI: nothing
+                                    is sent until they approve it in the
+                                    Dispatch board, and no verb approves.
+                                    A target that is not working at approve
+                                    time just gets the message; a blocked
+                                    one is refused; a finished one is
+                                    refused with the hint `resume`. Only
+                                    claude and omp targets are supported.
+                                    Same sender, stdin and CRLF rules as
+                                    `send`. Exit 0 accepted (pending the
+                                    operator) · 1 error · 3 refused (a
+                                    pause, the rate cap, a finished or
+                                    unsupported target, a stopped chain, a
+                                    duplicate, a cycle, an unknown target).
 kb dispatch claim <d-N> --session SID
                                     the omp EXTENSION's seam, not a human
                                     verb: the target session takes the text
@@ -1511,7 +1530,8 @@ kb dispatch claim <d-N> --session SID
                                     Prints only the daemon-composed text
                                     (the marker line, then the text; a slash
                                     command alone); `--json` prints
-                                    `{id, text}`. Loopback only. Exit 0
+                                    `{id, text}` (plus `interrupt: true` for
+                                    an approved interrupt). Loopback only. Exit 0
                                     claimed · 1 error · 2 unknown act · 3
                                     refused (not the target, already
                                     claimed, not queued, expired, a pause,
@@ -1523,7 +1543,8 @@ kb dispatch report <d-N> --session SID --outcome delivered|failed [--reason R]
                                     `delivered` makes the act `delivered`;
                                     `failed` makes it `refused:<reason>`
                                     (R: extension-failed (default),
-                                    not-idle, send-error, unsupported). Once,
+                                    not-idle, send-error, unsupported,
+                                    interrupt-unsupported). Once,
                                     and only by the claimer. Same exits as
                                     `claim`.
 kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...|->

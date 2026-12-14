@@ -8,7 +8,15 @@
 import type { DispatchAct, DispatchKind, DispatchPolicy, DispatchResumeCost } from "../api/dispatch";
 
 /** The kinds an act can be delivered as (the rest are the operator's own rows). */
-const DELIVERABLE: readonly DispatchKind[] = ["start", "send", "answer", "ask", "resume", "reply"];
+const DELIVERABLE: readonly DispatchKind[] = [
+  "start",
+  "send",
+  "answer",
+  "ask",
+  "resume",
+  "reply",
+  "interrupt",
+];
 
 /** The thread indent never goes deeper than the ledger's own depth cap. */
 export const MAX_INDENT = 3;

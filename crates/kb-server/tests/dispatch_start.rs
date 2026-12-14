@@ -2747,3 +2747,165 @@ async fn after_a_restart_a_pending_resume_needs_an_edited_text_and_re_derives_th
     assert_eq!(l[0]["resume_sid"], "old-1");
     assert_eq!(l[0]["cwd"], "/work/old");
 }
+
+// ------------------------------------------------------------ DISP32 resume policy joins
+
+#[tokio::test]
+async fn a_resume_respects_hands_off_on_any_chain_member_and_a_stopped_chain() {
+    // hands-off names a MIDDLE part of the chain, not the raw id: resuming
+    // by the raw id, or by any member, is refused the same way.
+    let s = boot(Opts::on(), |paths| {
+        policy_row(
+            &DispatchLedger::open(paths).unwrap(),
+            "hands-off",
+            Some("raw-1-p02"),
+        );
+    })
+    .await;
+    capture_row(&s.paths, "raw-1", None, Some("/work/head"), "claude");
+    capture_row(
+        &s.paths,
+        "raw-1-p02",
+        Some(("raw-1", 2)),
+        Some("/work/tail"),
+        "claude",
+    );
+    for to in ["raw-1", "raw-1-p02"] {
+        let (st, v) = post_start(s.addr, &resume_body(to, "hi", None), true).await;
+        assert_eq!(st, 409, "{to}: {v}");
+        assert_eq!(problem_type(&v), "urn:kb:errors:hands-off", "{to}");
+        let act = rows_of(&s.paths, Kind::Resume).pop().unwrap();
+        assert_eq!(refusal_of(&s.paths, &act.id).as_deref(), Some("hands-off"));
+    }
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+
+    // A chain stopped by a free stop of its start is never resumed.
+    let s = boot(Opts::on(), |paths| {
+        seed_chain(paths);
+        let l = DispatchLedger::open(paths).unwrap();
+        let start = l
+            .read_rows()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.kind == Kind::Start)
+            .expect("the seeded start");
+        let mut n = NewRow::new(
+            chrono::Utc::now().timestamp() - 100,
+            Kind::Stop,
+            Actor {
+                kind: FromKind::Operator,
+                id: "op".into(),
+                harness: String::new(),
+                strength: Strength::Operator,
+            },
+        );
+        n.consent = Consent::Free;
+        n.of = Some(start.id);
+        l.append(n).unwrap();
+    })
+    .await;
+    capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
+    let (st, v) = post_start(s.addr, &resume_body("child-1", "hi", None), true).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-stopped");
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+}
+
+#[tokio::test]
+async fn an_approved_resume_re_checks_hands_off_now_and_launches_nothing() {
+    let s = boot(Opts::on(), |paths| {
+        seed_pending(paths, Kind::Resume, "stranger-1", "old-1", "words", 10);
+        // The operator marked the session hands-off AFTER the request.
+        policy_row(
+            &DispatchLedger::open(paths).unwrap(),
+            "hands-off",
+            Some("old-1"),
+        );
+    })
+    .await;
+    capture_row(&s.paths, "old-1", None, Some("/work/old"), "claude");
+    let id = rows_of(&s.paths, Kind::Resume)[0].id.clone();
+    let (st, v) = approve(s.addr, &id, Some(json!({"text": "fresh"}))).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["state"], "refused:hands-off", "{v}");
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+}
+
+#[tokio::test]
+async fn a_free_resume_over_the_children_cap_is_a_429_children_cap_row() {
+    let s = boot(Opts::on(), |paths| {
+        let l = DispatchLedger::open(paths).unwrap();
+        let root = seed_delivered(
+            &l,
+            Actor {
+                kind: FromKind::Operator,
+                id: "op".into(),
+                harness: String::new(),
+                strength: Strength::Operator,
+            },
+            (None, 0, None),
+            "t0",
+            "kid-1",
+        );
+        // Three live siblings under the root, plus the finished child that
+        // is about to be resumed (its terminal is gone).
+        for (t, c) in [("t1", "sib-0"), ("t2", "sib-1"), ("t3", "sib-2")] {
+            seed_delivered(
+                &l,
+                agent("kid-1"),
+                (Some(root.id.as_str()), 1, Some(root.id.as_str())),
+                t,
+                c,
+            );
+        }
+        seed_delivered(
+            &l,
+            agent("kid-1"),
+            (Some(root.id.as_str()), 1, Some(root.id.as_str())),
+            "t-dead",
+            "old-1",
+        );
+    })
+    .await;
+    {
+        let mut rows = s.fake.rows.lock().unwrap();
+        for t in ["t0", "t1", "t2", "t3"] {
+            rows.push(row(t));
+        }
+    }
+    capture_row(&s.paths, "old-1", None, Some("/work/old"), "claude");
+    beat(s.addr, "kid-1", "start", None).await;
+    let (st, v) = post_start(s.addr, &resume_body("old-1", "again", Some("kid-1")), false).await;
+    assert_eq!(st, 429, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:children-cap");
+    let act = rows_of(&s.paths, Kind::Resume).pop().unwrap();
+    assert_eq!(act.consent, Consent::Free, "an own child is free");
+    assert_eq!(
+        refusal_of(&s.paths, &act.id).as_deref(),
+        Some("children-cap")
+    );
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+}
+
+#[tokio::test]
+async fn resume_cost_is_absent_on_every_act_that_is_not_a_resume() {
+    let s = boot(Opts::on(), |paths| {
+        seed_pending(paths, Kind::Send, "stranger-1", "child-1", "hello", 10);
+    })
+    .await;
+    let send = rows_of(&s.paths, Kind::Send)[0].id.clone();
+    let shown = show(s.addr, &send).await;
+    assert_eq!(shown["state"], "pending-operator", "{shown}");
+    assert!(shown.get("resume_cost").is_none(), "{shown}");
+    let list: Value = reqwest::Client::new()
+        .get(format!("http://{}/api/dispatch", s.addr))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for it in list["items"].as_array().unwrap() {
+        assert!(it.get("resume_cost").is_none(), "{it}");
+    }
+}
