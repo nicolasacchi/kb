@@ -1824,6 +1824,9 @@ pub async fn serve_on_random_port_with_paths_and_spa(
         handles.clone(),
         config.server.log_retention_days,
     ));
+    // DISP42 — the boot expiry of waiting permission requests, here too, so
+    // an integration test can pin it. Detached like the tasks above.
+    drop(routes::dispatch_perm::spawn_boot_expiry(handles.clone()));
     let app = build_router(handles);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
