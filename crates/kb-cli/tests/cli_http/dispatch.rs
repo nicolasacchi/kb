@@ -1461,6 +1461,12 @@ async fn a_pending_ask_waits_for_the_tap_and_a_denial_or_expiry_is_exit_3_with_n
     );
     assert_eq!(r.code, 0, "{}", r.err);
     assert!(r.err.contains("waiting for the operator"), "{}", r.err);
+    // DISPFIX2: the wait says what approving costs the operator.
+    assert!(
+        r.err.contains("costs tokens on the operator's account"),
+        "{}",
+        r.err
+    );
     assert_eq!(r.out, "ZEBRA\n");
     assert_eq!(fake.posts("/d-7/fork").len(), 1);
 
