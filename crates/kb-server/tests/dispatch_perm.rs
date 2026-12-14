@@ -427,6 +427,39 @@ async fn deny_carries_its_one_line_message_and_the_message_is_never_on_disk() {
 }
 
 #[tokio::test]
+async fn an_omp_bare_string_input_shows_whole_or_ends_with_the_marker() {
+    let s = on().await;
+    let long = format!("Command: {}", "x".repeat(1500));
+    let body =
+        json!({"session_id": SID, "tool_name": "bash", "tool_input": long, "harness": "omp"});
+    let (st, v) = parsed(perm_post_h(s.addr, &body, &[]).await);
+    assert_eq!(st, 202, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let row = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    let args = &row.answers.as_ref().unwrap().args_scrubbed;
+    assert_eq!(args, &long, "a string under the cap is whole");
+    let huge = "y".repeat(5000);
+    let body =
+        json!({"session_id": SID, "tool_name": "bash", "tool_input": huge, "harness": "omp"});
+    let (st, v) = parsed(perm_post_h(s.addr, &body, &[]).await);
+    assert_eq!(st, 202, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let row = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    let args = &row.answers.as_ref().unwrap().args_scrubbed;
+    assert!(
+        args.ends_with("...[truncated]") && args.len() <= 2000,
+        "{}",
+        args.len()
+    );
+}
+
+#[tokio::test]
 async fn args_are_scrubbed_and_capped_in_the_ledger_and_on_the_wire() {
     let s = boot(
         Opts {

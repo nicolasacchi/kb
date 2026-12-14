@@ -321,6 +321,17 @@ pub(crate) fn args_for(tool: &str, input: &Value) -> String {
     if let Some(d) = direct {
         return scrub_cap(d, ARG_CAP);
     }
+    // A bare string (omp's compact line) is shown whole up to the same cap
+    // as a Bash command, with the visible marker when it is cut.
+    if let Value::String(s) = input {
+        let one: String = s
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        if !one.trim().is_empty() {
+            return scrub_cap(&one, ARG_CAP);
+        }
+    }
     let summary = match input {
         Value::Object(m) => m
             .iter()

@@ -1261,7 +1261,7 @@ export function permRequestBody(
     input = permCapValue(raw, 0);
   } else {
     const compact = event?.prompt?.compact;
-    if (typeof compact === "string" && compact) input = compact.slice(0, 500);
+    if (typeof compact === "string" && compact) input = compact.slice(0, PERM_VALUE_CAP);
   }
   const mk = (i: unknown) =>
     JSON.stringify({ session_id: sid, tool_name: tool, tool_input: i, harness: "omp", wait_secs: waitSecs });
