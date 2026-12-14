@@ -690,6 +690,31 @@ impl LiveRegistry {
         (winner.as_deref() == Some(sid)).then_some(row_term)
     }
 
+    /// DISPFIX2 — the term bound to `sid` with SILENCE IGNORED: the same
+    /// winner rule as [`Self::term_for_session`], but a row that derives
+    /// `presumed_ended` (long silence) still holds its terminal, because a
+    /// quiet window is not an ended one. Only an explicit end (`Holder::Ended`)
+    /// releases it. Dispatch uses it to refuse a second harness on a
+    /// transcript whose first window is still bound, and to keep a send
+    /// deliverable to a long-idle session.
+    pub fn bound_term_ignoring_silence(&self, sid: &str) -> Option<String> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let held = |r: &LiveRow| r.holder != Holder::Ended && r.term_bound_unix.is_some();
+        let row = g.get(sid).filter(|r| held(*r))?;
+        let row_term = row.term.clone()?;
+        let winner = g
+            .values()
+            .filter(|r| r.term.as_deref() == Some(row_term.as_str()) && held(*r))
+            .max_by(|a, b| {
+                a.term_bound_unix
+                    .unwrap_or(i64::MIN)
+                    .cmp(&b.term_bound_unix.unwrap_or(i64::MIN))
+                    .then_with(|| b.session_id.cmp(&a.session_id))
+            })
+            .map(|r| r.session_id.clone());
+        (winner.as_deref() == Some(sid)).then_some(row_term)
+    }
+
     /// T13 — the composer gate state for `term` (§6).
     ///
     /// `blocked` is the row's sticky blocked flag AND a live hook row.
@@ -1372,6 +1397,38 @@ mod tests {
             reg.term_for_session("main-1", now).as_deref(),
             Some("abc123")
         );
+    }
+
+    #[test]
+    fn a_silent_session_keeps_its_binding_for_dispatch_only_an_end_releases_it() {
+        let reg = LiveRegistry::new();
+        let now = 1_000_000;
+        reg.record_beat_term(
+            with_term(row("quiet-1", Holder::Agent, now, now), "abc123"),
+            now,
+            BlockEffect::Clear,
+            true,
+        );
+        let later = now + 9 * 3600;
+        assert_eq!(
+            reg.snapshot(later)[0].1,
+            LiveState::PresumedEnded,
+            "the premise: nine hours of silence derives presumed_ended"
+        );
+        assert_eq!(reg.term_for_session("quiet-1", later), None);
+        assert_eq!(
+            reg.bound_term_ignoring_silence("quiet-1").as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(reg.bound_term_ignoring_silence("other"), None);
+        // An explicit end releases the terminal.
+        reg.record_beat_term(
+            with_term(row("quiet-1", Holder::Ended, later, later), "abc123"),
+            later,
+            BlockEffect::Clear,
+            false,
+        );
+        assert_eq!(reg.bound_term_ignoring_silence("quiet-1"), None);
     }
 
     #[test]

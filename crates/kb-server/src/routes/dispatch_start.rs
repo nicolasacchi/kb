@@ -247,9 +247,10 @@ pub(crate) fn prompt_problem(prompt: &str) -> Option<&'static str> {
     if is_slash_command(prompt) && prompt.contains('\n') {
         return Some("a prompt starting with `/` must be a single line");
     }
+    // A leading `@` is allowed (operator ruling 2026-12-14), as `/` is: the
+    // text is passed through verbatim after the marker line.
     match prompt.trim_start().chars().next() {
         None => Some("prompt is empty"),
-        Some('@') => Some("prompt must not start with `@`"),
         Some(_) => None,
     }
 }
@@ -1134,8 +1135,9 @@ mod tests {
         assert_eq!(prompt_problem("/compact keep the plan"), None);
         assert!(prompt_problem("/clear\nmore").is_some());
         assert_eq!(prompt_problem(" /x\nmore"), None);
-        assert!(prompt_problem("@file").is_some());
-        assert!(prompt_problem("  \n@file").is_some());
+        assert_eq!(prompt_problem("@file"), None);
+        assert_eq!(prompt_problem("  \n@file"), None);
+        assert!(prompt_problem("@file\u{1}").is_some());
         assert!(prompt_problem("a\0b").is_some());
         assert_eq!(prompt_problem("tab\there"), None);
         for bad in ["a\r\nb", "a\x1b[31mb", "a\x7fb", "a\x08b"] {

@@ -16,6 +16,7 @@ use kb_core::dispatch::{
     Actor, Consent, DispatchLedger, FromKind, Kind, NewRow, OutcomeState, Row, Strength, Target,
 };
 use kb_core::paths::KbPaths;
+use kb_core::storage::sqlite::{Db, SessionRow};
 use kb_core::types::KbName;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -1202,4 +1203,55 @@ async fn a_secret_straddling_the_cap_boundary_leaves_no_prefix() {
     let rp = rows_of(&s.paths, |r| r.kind == Kind::Reply).remove(0);
     let body = rp.body.unwrap().scrubbed;
     assert!(!body.contains("ghp_"), "no secret prefix survives");
+}
+
+/// A capture row of a (synthetic) session in the `smoke` kb.
+fn capture_part(paths: &KbPaths, sid: &str, segment: Option<(&str, i64)>) {
+    let mut db = Db::open(&paths.kb_sqlite(&KbName::new("smoke").unwrap())).unwrap();
+    db.sessions_upsert(&SessionRow {
+        artifact_id: format!("art-{sid}"),
+        session_id: sid.into(),
+        started_at: 1_000,
+        ended_at: 1_600,
+        source_relative: format!("sessions/session-{sid}.html"),
+        harness: "claude".into(),
+        cwd: Some("/work/proj".into()),
+        segment_of: segment.map(|(of, _)| of.to_string()),
+        segment_idx: segment.map(|(_, i)| i),
+        ..Default::default()
+    })
+    .unwrap();
+}
+
+// DISPFIX2: the card of a pending side question says the fork costs tokens,
+// and a target that is a segmented chain forks by the chain's raw id even
+// when the registry (rebuilt after a restart) holds a part id.
+#[tokio::test]
+async fn a_pending_ask_card_names_the_fork_cost_and_a_segmented_target_forks_by_its_raw_id() {
+    let s = chain_stack().await;
+    capture_part(&s.paths, "raw-1", None);
+    capture_part(&s.paths, "raw-1-p02", Some(("raw-1", 2)));
+    capture_part(&s.paths, "raw-1-p03", Some(("raw-1", 3)));
+    beat(s.addr, "raw-1-p02", "claude", "start", None).await;
+    let (st, v) = ask(s.addr, "raw-1-p02", "what next?", Some("stranger-1"), false).await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    let card = show(s.addr, &id).await;
+    let note = card["consent_note"].as_str().unwrap_or_default();
+    assert!(
+        note.contains("fork")
+            && note.contains("costs tokens")
+            && note.contains("operator's account"),
+        "{card}"
+    );
+    assert_eq!(operator_post(s.addr, &format!("{id}/approve")).await, 200);
+    // Released: the card no longer carries the note.
+    assert!(show(s.addr, &id).await.get("consent_note").is_none());
+    let (c, f) = fork(s.addr, &id, Some("stranger-1")).await;
+    assert_eq!(c, 200, "{f}");
+    assert_eq!(f["resume_id"], "raw-1", "{f}");
 }

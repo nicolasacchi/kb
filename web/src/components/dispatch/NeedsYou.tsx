@@ -94,6 +94,11 @@ function ConsentCard({ a, canAct, actions, onApprove, onDeny, now }: CardProps) 
           {resumeCostText(a.resume_cost)}
         </p>
       )}
+      {a.consent_note && (
+        <p className="kb-dispatch__hint" data-testid="dispatch-needs-note">
+          {a.consent_note}
+        </p>
+      )}
       {ans && (
         <dl className="kb-dispatch__answers" data-testid="dispatch-needs-answers">
           <dt>Tool</dt>
