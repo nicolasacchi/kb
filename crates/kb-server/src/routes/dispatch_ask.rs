@@ -375,12 +375,20 @@ pub async fn fork(
         tracing::warn!(act = %id, error = %e, "dispatch fork begin row failed");
         return internal_problem();
     }
+    // DISPFIX2: a session that is a segmented chain is forked by its raw
+    // harness id (the newest capture's chain), as `resume` resolves it; the
+    // registry's own id may be a part id after a restart rebuilt it. No
+    // capture resolves: the registry id stands.
+    let resume_id = crate::routes::dispatch_resume::load_target(&state, &target)
+        .await
+        .map(|t| t.raw_id)
+        .unwrap_or_else(|| target.clone());
     no_store_json(
         StatusCode::OK,
         &ForkReply {
             id,
             harness: live.harness,
-            resume_id: target.clone(),
+            resume_id,
             cwd,
             to_session: target,
         },

@@ -86,6 +86,22 @@ describe("consent card", () => {
     expect(within(rows[0]).getByRole("button", { name: "Edit d-1" })).toBeTruthy();
   });
 
+  it("shows the consent note as one paragraph under the cost line, and only when the act carries one", () => {
+    mount([
+      act(1, {
+        kind: "resume",
+        resume_cost: { segments: 1 },
+        consent_note: "This session was stopped. Approving lifts the stop for it and its sub-sessions.",
+      }),
+      act(2),
+    ]);
+    const rows = screen.getAllByTestId("dispatch-needs-row");
+    expect(within(rows[0]).getByTestId("dispatch-needs-note").textContent).toBe(
+      "This session was stopped. Approving lifts the stop for it and its sub-sessions.",
+    );
+    expect(within(rows[1]).queryByTestId("dispatch-needs-note")).toBeNull();
+  });
+
   it("offers Approve, Edit and Deny per card and no approve-all", () => {
     mount([act(1), act(2)]);
     expect(screen.getAllByRole("button", { name: /^Approve d-/ })).toHaveLength(2);

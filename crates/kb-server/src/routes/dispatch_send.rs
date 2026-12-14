@@ -299,14 +299,17 @@ pub(crate) fn is_duplicate(
     })
 }
 
-/// True when `from` already reaches `to` through OPEN `send`/`ask`/`resume` acts
-/// (derived `queued`, `delivered` or `seen`, younger than [`QUEUE_TTL_SECS`]).
+/// True when `from` already reaches `to` through OPEN `send`/`ask`/`resume`/
+/// `interrupt` acts (derived `queued`, `delivered` or `seen`, younger than
+/// [`QUEUE_TTL_SECS`]; an interrupt waiting for the operator is not open).
 /// A reply is never an edge. A new `to -> from` send would close a cycle.
 pub(crate) fn reaches(rows: &[Row], from: &str, to: &str, now: i64) -> bool {
     let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
     for r in rows.iter().filter(|r| {
-        matches!(r.kind, Kind::Send | Kind::Ask | Kind::Resume)
-            && r.from.kind == FromKind::Session
+        matches!(
+            r.kind,
+            Kind::Send | Kind::Ask | Kind::Resume | Kind::Interrupt
+        ) && r.from.kind == FromKind::Session
             && now - r.at < QUEUE_TTL_SECS
     }) {
         if !matches!(
@@ -392,7 +395,8 @@ fn answer(act_id: &str, reason: &str, status: Option<StatusCode>) -> Response<Bo
             match reason {
                 "target-finished" => format!(
                     "{act_id} refused: target-finished; that session has ended, use kind \"resume\" \
-                     (kb dispatch resume) to continue it"
+                     (kb dispatch resume) to continue it. kb cannot see whether the old window is \
+                     still open: resuming starts a second copy on the same transcript if it is"
                 ),
                 "target-live" => format!(
                     "{act_id} refused: target-live; that session is running, use kind \"send\""
@@ -468,10 +472,17 @@ fn resolve_session(cx: &Cx<'_>, sid: &str) -> Resolved {
         );
     }
     let harness = sender_harness(cx.state, sid);
-    let term = cx.state.live_registry.term_for_session(sid, cx.now);
+    // DISPFIX2: a session silent for hours that still holds its terminal is
+    // not over: its binding counts, silence ignored.
+    let term = cx
+        .state
+        .live_registry
+        .term_for_session(sid, cx.now)
+        .or_else(|| cx.state.live_registry.bound_term_ignoring_silence(sid));
     // DISP32: an ended session is never typed into and never held for an
     // extension that is gone; `resume` is the verb for it.
-    if term.is_none() && crate::routes::dispatch_resume::registry_finished(cx.state, sid, cx.now) {
+    if term.is_none() && crate::routes::dispatch_resume::effectively_finished(cx.state, sid, cx.now)
+    {
         return Resolved::bad(
             Some(sid.to_string()),
             "target-finished",
@@ -1005,7 +1016,10 @@ async fn do_ask(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         return accepted(
             cx,
             &act.id,
-            Some("waiting for the operator: the target is not a session of your own chain"),
+            Some(
+                "waiting for the operator: the target is not a session of your own chain. \
+                 Approving runs a fork that costs tokens on the operator's account.",
+            ),
         )
         .await;
     }
@@ -1019,6 +1033,14 @@ async fn do_ask(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
 /// True when the live registry knows `sid` and derives it `finished` or
 /// `presumed_ended` (a session that is over never holds a terminal).
 pub(crate) fn session_is_over(state: &KbHandles, sid: &str, now: i64) -> bool {
+    // DISPFIX2: a silent session whose terminal is still bound is not over.
+    if state
+        .live_registry
+        .bound_term_ignoring_silence(sid)
+        .is_some()
+    {
+        return false;
+    }
     state
         .live_registry
         .snapshot(now)
@@ -1388,6 +1410,11 @@ mod tests {
             Verb::Stop,
             serde_json::json!({"kind":"stop","of":"d-1","session_id":"s-1"})
         ));
+        // A leading `@` is a valid text (operator ruling 2026-12-14).
+        assert!(ok(
+            Verb::Send,
+            serde_json::json!({"kind":"send","to":"s","text":"@file"})
+        ));
         // A single-line slash command is a valid text.
         assert!(ok(
             Verb::Send,
@@ -1401,10 +1428,6 @@ mod tests {
             (
                 Verb::Send,
                 serde_json::json!({"kind":"send","to":"s","text":"/clear\nmore"}),
-            ),
-            (
-                Verb::Send,
-                serde_json::json!({"kind":"send","to":"s","text":"@file"}),
             ),
             (
                 Verb::Send,
@@ -1495,6 +1518,28 @@ mod tests {
         n.body_raw = Some("r");
         s.l.append(n).unwrap();
         assert!(!reaches(&s.rows(), "a", "b", 1_010));
+    }
+
+    #[test]
+    fn an_open_interrupt_is_an_edge_and_one_waiting_for_the_operator_is_not() {
+        let s = seed();
+        let mut n = NewRow::new(1_000, Kind::Interrupt, session("a"));
+        n.consent = Consent::Operator;
+        n.to = Some(Target {
+            session_id: Some("b".into()),
+            ..Target::default()
+        });
+        n.body_raw = Some("stop");
+        let i = s.l.append(n).unwrap();
+        // Waiting for the operator's tap: nothing has reached b yet.
+        assert!(!reaches(&s.rows(), "a", "b", 1_010));
+        let mut ap = NewRow::new(1_001, Kind::Approve, session("daemon"));
+        ap.of = Some(i.id.clone());
+        ap.consent = Consent::Free;
+        s.l.append(ap).unwrap();
+        s.outcome(1_002, &i.id, OutcomeState::Delivered);
+        assert!(reaches(&s.rows(), "a", "b", 1_010), "released: an edge");
+        assert!(!reaches(&s.rows(), "b", "a", 1_010), "directed");
     }
 
     #[test]

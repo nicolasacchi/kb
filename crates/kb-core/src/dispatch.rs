@@ -118,17 +118,6 @@ pub enum Kind {
     Unknown,
 }
 
-impl Kind {
-    /// Kinds whose body is text delivered into a session; a body starting
-    /// with `/` or `@` is refused for these (the runner is paste-only).
-    fn delivers_text(self) -> bool {
-        matches!(
-            self,
-            Kind::Send | Kind::Resume | Kind::Ask | Kind::Reply | Kind::Interrupt
-        )
-    }
-}
-
 /// Who an act came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -538,16 +527,10 @@ impl DispatchLedger {
         if new.kind == Kind::Interrupt && new.consent != Consent::Operator {
             return Err(Error::BadRequest("interrupt-never-free".into()));
         }
-        if let Some(raw) = new.body_raw {
-            // After trimming leading whitespace: "\n@x" is a mention too. A
-            // leading `/` is allowed since the 2026-12-13 operator ruling
-            // (slash commands may be delegated; the routes own the
-            // single-line rule).
-            let t = raw.trim_start();
-            if new.kind.delivers_text() && t.starts_with('@') {
-                return Err(Error::BadRequest("body-slash-prefix".into()));
-            }
-        }
+        // A leading `/` (2026-12-13) and a leading `@` (2026-12-14) are both
+        // allowed by operator ruling: delegated text may start with either.
+        // The routes own the single-line rule for `/`; the body cap, control
+        // characters and empty text stay refused for every shape.
         let from = Actor {
             kind: new.from.kind,
             id: field(&new.from.id)?,
@@ -973,6 +956,10 @@ pub fn descendants(rows: &[Row], sid: &str) -> std::collections::HashSet<String>
 /// DELIVERED `start` that a free `stop` row names (`of`), and that child's
 /// descendants. A stop of an undelivered start cancels the act instead and
 /// marks nothing.
+///
+/// An operator `stop-lifted` policy row naming a session removes that
+/// session AND its descendants from the set, for every stop with a smaller
+/// `seq` than the lift. A stop minted after the lift stops again.
 pub fn stopped_sessions(rows: &[Row]) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     for stop in rows
@@ -992,12 +979,33 @@ pub fn stopped_sessions(rows: &[Row]) -> std::collections::HashSet<String> {
             continue;
         }
         if let Some(child) = bound_child(rows, &start.id) {
-            out.extend(descendants(rows, &child));
-            out.insert(child);
+            let mut members = descendants(rows, &child);
+            members.insert(child.clone());
+            // A lift names a chain member and clears it and everything
+            // below it, but only when it is newer than this stop.
+            let lifted: std::collections::HashSet<String> = rows
+                .iter()
+                .filter(|r| {
+                    r.kind == Kind::Policy
+                        && r.reason.as_deref() == Some(STOP_LIFTED)
+                        && r.seq > stop.seq
+                        && r.from.kind == FromKind::Operator
+                })
+                .filter_map(|r| r.to.as_ref().and_then(|t| t.session_id.clone()))
+                .flat_map(|sid| {
+                    let mut d = descendants(rows, &sid);
+                    d.insert(sid);
+                    d
+                })
+                .collect();
+            out.extend(members.into_iter().filter(|m| !lifted.contains(m)));
         }
     }
     out
 }
+
+/// The `reason` of the operator policy row that lifts a stop.
+pub const STOP_LIFTED: &str = "stop-lifted";
 
 #[cfg(test)]
 mod tests {
@@ -1144,21 +1152,11 @@ mod tests {
         }
         let exact = "y".repeat(BODY_MAX_BYTES);
         assert!(l.append(send(1, &exact)).is_ok());
-        for bad in ["@file"] {
-            for kind in [
-                Kind::Send,
-                Kind::Resume,
-                Kind::Ask,
-                Kind::Reply,
-                Kind::Interrupt,
-            ] {
-                let mut n = NewRow::new(1, kind, session("s-1"));
-                n.body_raw = Some(bad);
-                match l.append(n) {
-                    Err(Error::BadRequest(m)) => assert_eq!(m, "body-slash-prefix"),
-                    other => panic!("expected body-slash-prefix, got {other:?}"),
-                }
-            }
+        // A body may begin with `@` (operator ruling 2026-12-14).
+        for kind in [Kind::Send, Kind::Resume, Kind::Ask, Kind::Reply] {
+            let mut n = NewRow::new(1, kind, session("s-1"));
+            n.body_raw = Some("@file");
+            assert!(l.append(n).is_ok(), "{kind:?}");
         }
         // A body may begin with a slash (operator ruling 2026-12-13: slash
         // commands may be delegated), for a start and for a text act.
@@ -1168,9 +1166,9 @@ mod tests {
         let mut n = NewRow::new(1, Kind::Send, session("s-1"));
         n.body_raw = Some("/clear");
         assert!(l.append(n).is_ok());
-        // Refusals minted nothing: the only seqs are the three successes.
+        // The refusals minted nothing: the only seqs are the seven successes.
         let seqs: Vec<u64> = l.read_rows().unwrap().iter().map(|r| r.seq).collect();
-        assert_eq!(seqs, vec![1, 2, 3]);
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6, 7]);
         // A basename with a slash is refused.
         let mut n = NewRow::new(1, Kind::Start, session("s-1"));
         n.to = Some(Target {
@@ -1556,23 +1554,30 @@ mod tests {
     }
 
     #[test]
-    fn the_prefix_refusal_runs_after_trimming_leading_whitespace() {
+    fn an_at_prefix_is_accepted_whatever_leads_it_and_is_stored_untrimmed() {
         let tmp = tempfile::tempdir().unwrap();
         let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
-        for bad in ["\n@clear", "  @x", "\t\n @y", "\u{a0}@z"] {
+        let mut seq = 0;
+        for ok in ["\n@clear", "  @x", "\t\n @y", "\u{a0}@z", "@file"] {
             for kind in [Kind::Send, Kind::Resume, Kind::Ask, Kind::Reply] {
                 let mut n = NewRow::new(1, kind, session("s-1"));
-                n.body_raw = Some(bad);
-                match l.append(n) {
-                    Err(Error::BadRequest(m)) => assert_eq!(m, "body-slash-prefix", "{bad:?}"),
-                    other => panic!("{bad:?}: expected body-slash-prefix, got {other:?}"),
-                }
+                n.body_raw = Some(ok);
+                let row = l.append(n).unwrap_or_else(|e| panic!("{ok:?}: {e:?}"));
+                seq += 1;
+                assert_eq!(row.seq, seq);
+                assert_eq!(row.body.unwrap().scrubbed, ok);
             }
         }
-        assert!(l.read_rows().unwrap().is_empty());
+        // The body cap still refuses an `@` body, and mints nothing.
+        let big = format!("@{}", "x".repeat(BODY_MAX_BYTES));
+        match l.append(send(1, &big)) {
+            Err(Error::BadRequest(m)) => assert_eq!(m, "body-too-large"),
+            other => panic!("expected body-too-large, got {other:?}"),
+        }
+        assert_eq!(l.read_rows().unwrap().len() as u64, seq);
         // A slash that is not leading is fine, and the stored body is not trimmed.
         let ok = l.append(send(1, "hello /x")).unwrap();
-        assert_eq!(ok.seq, 1);
+        assert_eq!(ok.seq, seq + 1);
         let mut n = NewRow::new(1, Kind::Start, session("s-1"));
         n.body_raw = Some("  /tmp/x");
         let row = l.append(n).unwrap();
@@ -1833,6 +1838,61 @@ mod tests {
             derive_state(first.seq, &rows),
             Some(DerivedState::Delivered)
         );
+    }
+
+    fn stop_row(l: &DispatchLedger, at: i64, of: &str) {
+        let mut s = NewRow::new(at, Kind::Stop, session("a"));
+        s.consent = Consent::Free;
+        s.of = Some(of.to_string());
+        l.append(s).unwrap();
+    }
+
+    fn lift_row(l: &DispatchLedger, at: i64, sid: &str, from: Actor) {
+        let mut p = NewRow::new(at, Kind::Policy, from);
+        p.consent = Consent::Free;
+        p.reason = Some(STOP_LIFTED.into());
+        p.to = Some(Target {
+            session_id: Some(sid.into()),
+            term_id: None,
+            harness: String::new(),
+            cwd_basename: String::new(),
+        });
+        l.append(p).unwrap();
+    }
+
+    fn stopped(l: &DispatchLedger) -> Vec<String> {
+        let mut v: Vec<String> = stopped_sessions(&l.read_rows().unwrap())
+            .into_iter()
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn an_operator_stop_lift_clears_the_chain_member_and_below_until_a_newer_stop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
+        let first = bound_start(&l, 1, "a", "b");
+        bound_start(&l, 3, "b", "c");
+        // A lift before any stop does nothing.
+        lift_row(&l, 4, "b", operator());
+        stop_row(&l, 5, &first.id);
+        assert_eq!(stopped(&l), ["b", "c"], "a lift older than the stop");
+        // A lift of an unrelated id does nothing.
+        lift_row(&l, 6, "zzz", operator());
+        assert_eq!(stopped(&l), ["b", "c"]);
+        // A non-operator policy row never lifts.
+        lift_row(&l, 7, "b", session("a"));
+        assert_eq!(stopped(&l), ["b", "c"], "an agent cannot lift");
+        // The operator's lift clears the member and its descendants.
+        lift_row(&l, 8, "b", operator());
+        assert!(stopped(&l).is_empty());
+        // A stop minted after the lift stops again.
+        stop_row(&l, 9, &first.id);
+        assert_eq!(stopped(&l), ["b", "c"]);
+        // Lifting a descendant only clears that branch.
+        lift_row(&l, 10, "c", operator());
+        assert_eq!(stopped(&l), ["b"]);
     }
 
     // -- never scored -------------------------------------------------------

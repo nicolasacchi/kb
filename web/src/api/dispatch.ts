@@ -91,6 +91,11 @@ export interface DispatchAct {
    */
   resume_cost?: DispatchResumeCost;
   /**
+   * DISPFIX2: only on a `pending-operator` act, one plain paragraph about what approving does beyond the text
+   * (lifts a stop, starts a second copy, runs a fork that costs tokens). Derived at read time, never stored.
+   */
+  consent_note?: string;
+  /**
    * DISP41: set on a question row (an `ask` recorded by the Claude ask hook): the recorded questions and their
    * option labels. The operator answers by tapping one label per question.
    */

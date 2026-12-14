@@ -476,7 +476,10 @@ async fn post_or_die(c: &Conn, path: &str, body: &Value) -> Result<Value> {
 /// Wait until a `pending-operator` ask is released; exit 3 when it is not.
 async fn await_release(c: &Conn, id: &str) -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(PENDING_WAIT_SECS);
-    eprintln!("{id} is waiting for the operator's approval (nothing has run)");
+    eprintln!(
+        "{id} is waiting for the operator's approval (nothing has run); approving runs a fork \
+         that costs tokens on the operator's account"
+    );
     loop {
         let (status, body, raw) = c
             .get(

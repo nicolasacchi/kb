@@ -781,7 +781,6 @@ async fn bad_interrupt_inputs_are_400_and_write_nothing() {
         interrupt_body("child-1", "", Some("stranger-1")),
         interrupt_body("child-1", "   ", Some("stranger-1")),
         interrupt_body("child-1", &big, Some("stranger-1")),
-        interrupt_body("child-1", "@mention", Some("stranger-1")),
         interrupt_body("child-1", "bad \u{7} control", Some("stranger-1")),
         interrupt_body("has space", "hi", Some("stranger-1")),
         interrupt_body("child-1", "hi", Some("has space")),
