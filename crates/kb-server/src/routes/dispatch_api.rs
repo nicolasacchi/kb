@@ -191,6 +191,11 @@ pub struct ActFields {
     /// when, and the scrubbed edited text (what was actually delivered).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edited: Option<EditedWire>,
+    /// DISP36: set on an `ask` act and on the `reply` that carries its
+    /// fork's answer. A display label only: the fork session itself is an
+    /// ordinary, unhidden session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side_question: Option<SideQuestionWire>,
     /// DISP32: only for a `pending-operator` `resume` act, what resuming that
     /// session costs to load. Filled at read time from the chain, never
     /// stored, never scored; no dollar figure.
@@ -206,6 +211,18 @@ pub struct ResumeCost {
     pub bytes: Option<u64>,
     pub segments: u32,
 }
+
+/// DISP36: which session a side question was asked of, and the fork that
+/// answered it (known once the answer is recorded).
+#[derive(Debug, Clone, Serialize)]
+pub struct SideQuestionWire {
+    pub of_session: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork_session_id: Option<String>,
+}
+
+/// The reason a fork's answer row carries (and the report seam checks).
+pub const FORK_ANSWER_REASON: &str = "fork-answer";
 
 /// The operator's edit of a pending act, from its approve row.
 #[derive(Debug, Clone, Serialize)]
@@ -381,6 +398,33 @@ impl<'a> Index<'a> {
             .and_then(|a| a.body.clone().map(|body| EditedWire { at: a.at, body }))
     }
 
+    /// DISP36: the side-question label of an `ask` act, or of a `reply`
+    /// whose `of` is an ask and whose reason is [`FORK_ANSWER_REASON`].
+    fn side_question_of(&self, r: &Row) -> Option<SideQuestionWire> {
+        let ask = match r.kind {
+            Kind::Ask => r,
+            Kind::Reply if r.reason.as_deref() == Some(FORK_ANSWER_REASON) => {
+                let a = *self.by_id.get(r.of.as_deref()?)?;
+                (a.kind == Kind::Ask).then_some(a)?
+            }
+            _ => return None,
+        };
+        let of_session = ask.to.as_ref()?.session_id.clone()?;
+        let fork_session_id = self
+            .acting
+            .get(ask.id.as_str())
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|a| a.kind == Kind::Reply && a.reason.as_deref() == Some(FORK_ANSWER_REASON))
+            .filter(|a| a.from.kind == FromKind::Session && a.from.id != ask.from.id)
+            .map(|a| a.from.id.clone());
+        Some(SideQuestionWire {
+            of_session,
+            fork_session_id,
+        })
+    }
+
     /// `(derived state wire string, unconfirmed)` of an act.
     fn state_of(&self, r: &Row) -> (String, bool) {
         let mut sub = vec![Self::lean(r)];
@@ -503,6 +547,12 @@ fn act_text(f: &ActFields) -> String {
     if f.unconfirmed {
         s.push_str(" (unconfirmed)");
     }
+    if let Some(q) = &f.side_question {
+        s.push_str(&format!("  side-question of {}", q.of_session));
+        if let Some(fork) = &q.fork_session_id {
+            s.push_str(&format!(" fork {fork}"));
+        }
+    }
     if let Some(p) = &f.parent {
         s.push_str(&format!("  parent {p}"));
         if &f.root != p {
@@ -570,6 +620,7 @@ impl ActFields {
             consent: r.consent,
             expires_at: (state == "pending-operator").then_some(r.at + PENDING_EXPIRY_SECS),
             edited: ix.edited_of(r),
+            side_question: ix.side_question_of(r),
             resume_cost: None,
             state,
             unconfirmed,
@@ -590,6 +641,12 @@ impl ActFields {
         }
         if let Some(e) = &mut self.edited {
             scrub_text(&mut e.body.scrubbed);
+        }
+        if let Some(q) = &mut self.side_question {
+            scrub_text(&mut q.of_session);
+            if let Some(f) = &mut q.fork_session_id {
+                scrub_text(f);
+            }
         }
         if let Some(a) = &mut self.answers {
             scrub_text(&mut a.args_scrubbed);

@@ -4692,6 +4692,32 @@ enum DispatchAction {
         #[arg(required = true, num_args = 1..)]
         text: Vec<String>,
     },
+    /// Ask a SIDE QUESTION of a live session without touching it (DISP36).
+    /// The act is recorded like a `send` (a child of your own chain is free,
+    /// any other target waits for the operator's tap and this verb waits
+    /// with it). Once released, THIS command runs the harness's own fork of
+    /// the target locally (the daemon spawns nothing), records the fork's
+    /// session and answer as a linked reply, and prints the answer. The
+    /// target's terminal and transcript are never written. A fork loads the
+    /// target's working context, so it costs real tokens on your account
+    /// (roughly 190k input tokens for a large session). Needs `[dispatch]`
+    /// enabled and a local daemon. Exit 0 answered · 1 error · 2 unknown act
+    /// or target · 3 refused (denied, expired, a pause, a cap, an
+    /// unsupported harness, dispatch off) · 4 the fork timed out · 5 the fork
+    /// failed.
+    Ask {
+        /// The target session id, or the start act (`d-N`) that made it.
+        to: String,
+        /// Most turns the fork may take (default 3, 1 to 10).
+        #[arg(long, default_value_t = commands::dispatch_ask::DEFAULT_MAX_TURNS)]
+        max_turns: u32,
+        /// Seconds before the fork is killed (default 300, 10 to 1800).
+        #[arg(long, default_value_t = commands::dispatch_ask::DEFAULT_TIMEOUT_SECS)]
+        timeout: u64,
+        /// The question, or `-` to read it from stdin.
+        #[arg(required = true, num_args = 1..)]
+        question: Vec<String>,
+    },
     /// The omp extension's seam (not a human verb): take the text of an act
     /// held for this session, ONCE. Prints only the daemon-composed text
     /// (`--json`: `{id, text}`, plus `interrupt: true` for an approved
@@ -8211,6 +8237,20 @@ async fn main() -> Result<()> {
                 DispatchAction::Stop { id } => dp::stop(&id, json, d, b).await,
                 DispatchAction::Reply { id, text } => {
                     dp::reply(&id, &text.join(" "), json, d, b).await
+                }
+                DispatchAction::Ask {
+                    to,
+                    max_turns,
+                    timeout,
+                    question,
+                } => {
+                    let args = commands::dispatch_ask::AskArgs {
+                        to,
+                        question: question.join(" "),
+                        max_turns,
+                        timeout_secs: timeout,
+                    };
+                    commands::dispatch_ask::ask(args, json, d, b).await
                 }
                 DispatchAction::Claim { id, session } => dp::claim(&id, &session, json, d, b).await,
                 DispatchAction::Report {

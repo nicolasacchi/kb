@@ -513,7 +513,7 @@ fn claim_err_response(id: &str, e: ClaimErr) -> Response<Body> {
 // Shared route plumbing
 // ---------------------------------------------------------------------------
 
-async fn open_ledger(state: &Arc<KbHandles>) -> Result<Arc<DispatchLedger>, ()> {
+pub(crate) async fn open_ledger(state: &Arc<KbHandles>) -> Result<Arc<DispatchLedger>, ()> {
     let st = state.clone();
     match tokio::task::spawn_blocking(move || st.dispatch_ledger()).await {
         Ok(Ok(l)) => Ok(l),
@@ -539,7 +539,7 @@ fn unknown_act(id: &str) -> Response<Body> {
 /// The checks both routes share before the body is parsed: `[dispatch]`
 /// on, body size, loopback. `Err` is the answer.
 #[allow(clippy::result_large_err)]
-async fn preflight(
+pub(crate) async fn preflight(
     state: &Arc<KbHandles>,
     peer: SocketAddr,
     headers: &HeaderMap,
@@ -582,7 +582,12 @@ fn agent(state: &KbHandles, sid: &str) -> Actor {
 
 /// Count this attempt and refuse over the cap. `rows` is the ledger.
 #[allow(clippy::result_large_err)]
-fn rate_check(rows: &[Row], actor: &Actor, before: usize, now: i64) -> Result<(), Response<Body>> {
+pub(crate) fn rate_check(
+    rows: &[Row],
+    actor: &Actor,
+    before: usize,
+    now: i64,
+) -> Result<(), Response<Body>> {
     let cap = 2 * RATE_PER_MIN_PER_SENDER as usize;
     if before + recent_acts(rows, actor, now) >= cap {
         return Err(problem(
