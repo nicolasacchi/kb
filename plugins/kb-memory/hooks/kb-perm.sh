@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# kb-perm.sh -- Claude's PermissionRequest hook, per-time approval (DISP42).
+#
+# Asks the kb daemon whether the operator allows THIS ONE tool call. The daemon
+# queues a permission card in Needs you; the operator taps Allow once or Deny
+# (an optional short message reaches the model). This script polls for that
+# decision and prints the decision JSON Claude Code reads.
+#
+# What was OBSERVED (the spike this is built on):
+#   - the native permission dialog shows immediately, IN PARALLEL with this
+#     hook, and the human wins the race: the hook is then an orphan, so every
+#     poll checks that its parent still lives and the daemon answers `gone`
+#     once the request can no longer be answered here;
+#   - a bare allow covers ONE call: the allow JSON carries no `updatedInput`
+#     and no `updatedPermissions` (nothing is remembered, no "don't ask again");
+#   - printing nothing leaves the native dialog; a hook killed by its timeout
+#     leaves the dialog open too;
+#   - deny plus a message reaches the model.
+#
+# FAIL OPEN TO THE HUMAN, NEVER TO AN ALLOW. On EVERY path other than a real
+# `allow` or `deny` answer this prints NOTHING and exits 0: the kill switch, no
+# kb configured, no jq/curl, empty or malformed stdin, an unreachable daemon,
+# any non-2xx (404 = the feature is off, 503 = a global pause, 409 = the
+# session is hands-off), an unparseable answer, `gone`, the hard deadline, an
+# orphaned process. It never exits 2.
+#
+# INERT BY DEFAULT: the daemon answers 404 unless `[dispatch] enabled` and
+# `[dispatch] permission_hook` are both on, and this script prints nothing on a
+# 404. Installing the hook changes nothing until the operator turns the key on.
+#
+# Wire:  POST ${KB_DAEMON_URL:-http://127.0.0.1:4000}/api/dispatch/perm
+#          {session_id, tool_name, tool_input}            -> 202 {id}
+#        GET  .../api/dispatch/perm/<id>?session_id=<sid> -> {state, message?}
+#          state: pending | allow | deny | gone
+#
+# Env:
+#   KB_PERM=0                kill switch.
+#   KB_SESSIONS_DIR          required; the same "kb is set up here" gate the
+#                             other hooks use.
+#   KB_DAEMON_URL            daemon base URL.
+#   KB_PERM_WAIT_SECS        hard deadline of the whole wait (default 120,
+#                             clamped to 5..300). hooks.json gives this hook
+#                             130 s; raise both together.
+#   KB_PERM_POLL_SECS        seconds between polls (default 1, clamped 1..5).
+#
+# Every JSON body is built by jq from stdin; no argument is ever placed on a
+# command line or evaluated. There is no eval anywhere in this file.
+#
+# Usage: kb-perm.sh   (stdin = the PermissionRequest payload)
+set -u
+exec 2>/dev/null
+
+case "${KB_PERM:-}" in
+  0 | false | FALSE | no | NO) exit 0 ;;
+esac
+[ -n "${KB_SESSIONS_DIR:-}" ] || exit 0
+command -v jq >/dev/null 2>&1 || exit 0
+command -v curl >/dev/null 2>&1 || exit 0
+
+trap 'exit 0' TERM INT HUP
+
+input="$(cat 2>/dev/null)" || input=""
+[ -n "$input" ] || exit 0
+
+# One body, built from stdin only. String values are cut at 4000 characters so
+# a huge Write cannot push the request over the daemon's body cap (the daemon
+# shows a capped, scrubbed argument anyway).
+body="$(printf '%s' "$input" | jq -c '
+  def w: if type == "object" then map_values(w)
+         elif type == "array" then map(w)
+         elif type == "string" and length > 4000 then .[0:4000]
+         else . end;
+  if type != "object" then empty
+  elif (.session_id | type) != "string" or .session_id == "" then empty
+  elif (.tool_name | type) != "string" or .tool_name == "" then empty
+  else {session_id, tool_name, tool_input: ((.tool_input // {}) | w)} end' 2>/dev/null)" || body=""
+[ -n "$body" ] || exit 0
+
+sid="$(printf '%s' "$body" | jq -r '.session_id' 2>/dev/null)" || sid=""
+[[ "$sid" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || exit 0
+
+wait_secs="${KB_PERM_WAIT_SECS:-120}"
+[[ "$wait_secs" =~ ^[0-9]{1,6}$ ]] || wait_secs=120
+[ "$wait_secs" -ge 5 ] || wait_secs=5
+[ "$wait_secs" -le 300 ] || wait_secs=300
+poll_secs="${KB_PERM_POLL_SECS:-1}"
+[[ "$poll_secs" =~ ^[0-9]$ ]] || poll_secs=1
+[ "$poll_secs" -ge 1 ] || poll_secs=1
+[ "$poll_secs" -le 5 ] || poll_secs=5
+
+daemon="${KB_DAEMON_URL:-http://127.0.0.1:4000}"
+base="${daemon%/}/api/dispatch/perm"
+
+token=""
+token_file="${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/kb/token"
+[ -r "$token_file" ] && token="$(head -1 "$token_file" 2>/dev/null)"
+
+export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
+export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
+unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
+
+start="$(date +%s)" || exit 0
+[[ "$start" =~ ^[0-9]+$ ]] || exit 0
+deadline=$((start + wait_secs))
+parent="$PPID"
+
+# remaining seconds before the deadline (0 when past)
+remaining() {
+  local now
+  now="$(date +%s)" || { echo 0; return; }
+  [[ "$now" =~ ^[0-9]+$ ]] || { echo 0; return; }
+  if [ "$now" -ge "$deadline" ]; then echo 0; else echo $((deadline - now)); fi
+}
+
+# call <method> <url> [stdin-body-flag]: sets CODE and RESP. A transport
+# failure leaves CODE empty.
+CODE=""
+RESP=""
+call() {
+  local method="$1" url="$2" withbody="${3:-}" left maxt out
+  left="$(remaining)"
+  [ "$left" -gt 0 ] || { CODE=""; RESP=""; return 1; }
+  maxt=3
+  [ "$left" -ge "$maxt" ] || maxt="$left"
+  local -a args=(-s --max-time "$maxt" --connect-timeout 1 -w '\n%{http_code}' -X "$method")
+  [ -z "$token" ] || args+=(-H "Authorization: Bearer $token")
+  if [ -n "$withbody" ]; then
+    args+=(-H "Content-Type: application/json" --data-binary @-)
+    out="$(printf '%s' "$body" | curl "${args[@]}" "$url" 2>/dev/null)" || { CODE=""; RESP=""; return 1; }
+  else
+    out="$(curl "${args[@]}" "$url" 2>/dev/null </dev/null)" || { CODE=""; RESP=""; return 1; }
+  fi
+  CODE="${out##*$'\n'}"
+  RESP="${out%$'\n'*}"
+  [ "$out" != "$CODE" ] || RESP=""
+  [[ "$CODE" =~ ^[0-9]{3}$ ]] || { CODE=""; return 1; }
+  return 0
+}
+
+call POST "$base" body || exit 0
+[ "$CODE" = "202" ] || exit 0
+id="$(printf '%s' "$RESP" | jq -r '.id // empty' 2>/dev/null)" || id=""
+[[ "$id" =~ ^d-[0-9]{1,18}$ ]] || exit 0
+
+emit_allow() {
+  jq -nc '{hookSpecificOutput:{hookEventName:"PermissionRequest",decision:{behavior:"allow"}}}'
+}
+emit_deny() {
+  jq -nc --arg m "$1" '{hookSpecificOutput:{hookEventName:"PermissionRequest",decision:({behavior:"deny"} + (if $m == "" then {} else {message:$m} end))}}'
+}
+
+while :; do
+  # An orphaned hook (Claude moved on, the human answered at the dialog) ends.
+  kill -0 "$parent" 2>/dev/null || exit 0
+  [ "$(remaining)" -gt 0 ] || exit 0
+  call GET "$base/$id?session_id=$sid" || exit 0
+  [ "$CODE" = "200" ] || exit 0
+  state="$(printf '%s' "$RESP" | jq -r '.state // empty' 2>/dev/null)" || state=""
+  case "$state" in
+    allow)
+      emit_allow
+      exit 0
+      ;;
+    deny)
+      msg="$(printf '%s' "$RESP" | jq -r '.message // empty' 2>/dev/null)" || msg=""
+      emit_deny "$msg"
+      exit 0
+      ;;
+    pending) ;;
+    *) exit 0 ;;
+  esac
+  left="$(remaining)"
+  [ "$left" -gt 0 ] || exit 0
+  if [ "$left" -lt "$poll_secs" ]; then sleep "$left"; else sleep "$poll_secs"; fi
+done

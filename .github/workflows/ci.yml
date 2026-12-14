@@ -1632,6 +1632,8 @@ jobs:
           # OL PRES1 - the write-tool beat path matrix, KB_BEAT_PATHS=0 and
           # repo-identity caching (git + jq are preinstalled on the runner).
           bash plugins/kb-memory/hooks/tests/test-beat.sh
+          # DISP42 - the Claude permission hook (fake curl, nothing prints on any fall-through path).
+          bash plugins/kb-memory/hooks/tests/test-perm.sh
           # OL PRES4 - kb-omp.ts's tool_call path hand-off and blocked/unblocked beats.
           bash plugins/kb-memory/hooks/tests/test-omp-beats.sh
           bash plugins/kb-memory/hooks/tests/test-status-tee.sh
