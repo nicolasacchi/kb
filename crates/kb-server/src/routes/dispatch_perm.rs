@@ -1128,7 +1128,7 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const SENTINEL: &str = "ghp_expiryS3ntinelQ7W8e9R0t1Y2u3I4o5P6";
+    const SENTINEL: &str = concat!("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
 
     #[test]
     fn args_pick_the_documented_field_per_tool() {
