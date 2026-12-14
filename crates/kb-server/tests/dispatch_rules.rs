@@ -10,8 +10,8 @@ use kb_core::config::{
     UiSection,
 };
 use kb_core::dispatch::{
-    derive_state, Actor, Consent, DispatchLedger, FromKind, Kind, NewAnswers, NewRow, OutcomeState,
-    Row, Strength,
+    derive_state, Actor, Consent, DispatchLedger, FromKind, Kind, NewRow, OutcomeState, Row,
+    Strength,
 };
 use kb_core::paths::KbPaths;
 use kb_core::types::KbName;
