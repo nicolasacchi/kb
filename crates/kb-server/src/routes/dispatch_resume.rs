@@ -456,11 +456,12 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
             why.push_str(". ");
             why.push_str(crate::routes::dispatch_api::NOTE_STOPPED);
         }
-        if !t
-            .members
-            .iter()
-            .any(|m| cx.state.live_registry.bound_term_ignoring_silence(m).is_some())
-        {
+        if !t.members.iter().any(|m| {
+            cx.state
+                .live_registry
+                .bound_term_ignoring_silence(m)
+                .is_some()
+        }) {
             why.push_str(". ");
             why.push_str(crate::routes::dispatch_api::NOTE_UNSEEN);
         }
