@@ -138,12 +138,23 @@ pub struct DispatchSection {
     /// Whether the dispatch tier is enabled. `None` (the default) = off.
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// kbt2 DISP42 — whether the Claude permission hook (`kb-perm.sh`) may
+    /// queue permission requests for the operator. Needs `enabled` too.
+    /// `None` (the default) = off: the routes answer a bodiless 404 and the
+    /// hook prints nothing, so the native dialog is the only path.
+    #[serde(default)]
+    pub permission_hook: Option<bool>,
 }
 
 impl DispatchSection {
     /// `enabled`, with `None` meaning off.
     pub fn enabled(&self) -> bool {
         self.enabled.unwrap_or(false)
+    }
+
+    /// `permission_hook`, with `None` meaning off.
+    pub fn permission_hook(&self) -> bool {
+        self.permission_hook.unwrap_or(false)
     }
 }
 
@@ -5641,6 +5652,10 @@ mod docs_coverage_tests {
     #[test]
     fn dispatch_defaults_off_and_round_trips_through_toml() {
         assert!(!crate::config::DispatchSection::default().enabled());
+        assert!(!crate::config::DispatchSection::default().permission_hook());
+        let hook: crate::config::KbConfig =
+            toml::from_str("[dispatch]\nenabled = true\npermission_hook = true\n").unwrap();
+        assert!(hook.dispatch.permission_hook());
         assert!(!crate::config::KbConfig::default().dispatch.enabled());
         let on: crate::config::KbConfig = toml::from_str("[dispatch]\nenabled = true\n").unwrap();
         assert!(on.dispatch.enabled());

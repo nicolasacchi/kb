@@ -524,10 +524,12 @@ way `[terminal]` does.
 | key | type | default | meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Whether the dispatch tier is on. Absent or `false` = off. |
+| `permission_hook` | bool | `false` | Whether the Claude permission hook (`kb-perm.sh`) may queue permission requests in Needs you. Needs `enabled` too. Off: the hook routes answer a bodiless 404 and the hook prints nothing, so the native dialog is the only path. |
 
 ```toml
 [dispatch]
 enabled = false
+permission_hook = false
 ```
 
 The ledger directory is part of the daemon-wide state that `kb backup`

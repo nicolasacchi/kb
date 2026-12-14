@@ -571,7 +571,7 @@ pub(crate) async fn preflight(
 
 /// The claimed agent behind `sid`: never the operator, whatever the request
 /// carries.
-fn agent(state: &KbHandles, sid: &str) -> Actor {
+pub(crate) fn agent(state: &KbHandles, sid: &str) -> Actor {
     Actor {
         kind: FromKind::Session,
         id: sid.to_string(),
@@ -1181,6 +1181,7 @@ mod tests {
         let cfg = kb_core::config::KbConfig {
             dispatch: kb_core::config::DispatchSection {
                 enabled: Some(true),
+                permission_hook: None,
             },
             ..Default::default()
         };

@@ -103,6 +103,9 @@ pub struct StartState {
     /// kbt2 DISP35 — the raw texts held for a session's own omp extension
     /// (`routes::dispatch_claim`), in memory only.
     pub(crate) claims: crate::routes::dispatch_claim::ClaimStore,
+    /// kbt2 DISP42 — the permission hook's memory-only half
+    /// (`routes::dispatch_perm`): decisions, deny messages, blocked marks.
+    pub(crate) perms: crate::routes::dispatch_perm::PermStore,
 }
 
 impl StartState {

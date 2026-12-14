@@ -1,0 +1,788 @@
+//! kbt2 DISP42 -- the Claude permission hook over the REAL router: the
+//! hook's two loopback-only routes, the operator's compare-and-set decision,
+//! the agent's proposal (`permit`) and the generic approve guard. Synthetic
+//! sessions and commands only.
+
+mod common;
+
+use kb_core::config::{
+    DaemonSection, DefaultsSection, DispatchSection, KbConfig, KbSection, TerminalSection,
+    UiSection,
+};
+use kb_core::dispatch::{derive_state, DispatchLedger, FromKind, Kind, OutcomeState, Row};
+use kb_core::paths::KbPaths;
+use kb_core::types::KbName;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+const DEADLINE: Duration = Duration::from_secs(15);
+const BEAT_ORIGIN: &str = "http://localhost:4000";
+const TOKEN: &str = "test-token-fixture-deadbeef";
+const XFF: [(&str, &str); 2] = [
+    ("X-Forwarded-For", "203.0.113.9"),
+    ("Authorization", "Bearer test-token-fixture-deadbeef"),
+];
+/// A token shape the secrets floor catches.
+const SENTINEL: &str = "ghp_expiryS3ntinelQ7W8e9R0t1Y2u3I4o5P6";
+const SID: &str = "claude-perm-1";
+
+fn kb_section(path: std::path::PathBuf) -> KbSection {
+    KbSection {
+        path,
+        skip_patterns: Vec::new(),
+        ui: UiSection::default(),
+        embedding_model: None,
+        reranker_model: None,
+        chunked_embeddings: false,
+        graph_boost: None,
+        outbound: None,
+        atlas: None,
+        templates: BTreeMap::new(),
+        memory_scope: None,
+        project_slugs: Vec::new(),
+        default_search_category: None,
+        code_url: None,
+        decay_policy: None,
+        versions: None,
+        git_dir: None,
+        git_prefix: None,
+        reading_progress: None,
+        search: Default::default(),
+        indexable_extensions: None,
+        reconcile_secs: None,
+        capture_dir: None,
+        resurface: None,
+        slo: None,
+        id_patterns: Vec::new(),
+    }
+}
+
+struct Opts {
+    dispatch: bool,
+    hook: bool,
+}
+
+struct Stack {
+    _tmp: tempfile::TempDir,
+    addr: std::net::SocketAddr,
+    paths: KbPaths,
+}
+
+async fn boot(opts: Opts, seed: impl FnOnce(&KbPaths)) -> Stack {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("corpus");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("seed.md"), "# seed\n\none doc\n").unwrap();
+    let daemon_name = format!(
+        "test-dp-{}",
+        tmp.path().file_name().unwrap().to_string_lossy()
+    );
+    let mut kb_map: BTreeMap<KbName, KbSection> = BTreeMap::new();
+    kb_map.insert(KbName::new("smoke").unwrap(), kb_section(source));
+    let cfg = KbConfig {
+        daemon: DaemonSection {
+            name: Some(daemon_name.clone()),
+        },
+        ui: UiSection::default(),
+        kb: kb_map,
+        defaults: DefaultsSection {
+            embedding_model: None,
+            disable_embedder_fallback: true,
+        },
+        terminal: TerminalSection {
+            enabled: Some(true),
+            ..Default::default()
+        },
+        dispatch: DispatchSection {
+            enabled: Some(opts.dispatch),
+            permission_hook: Some(opts.hook),
+        },
+        ..Default::default()
+    };
+    let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
+    seed(&paths);
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths.clone())
+        .await
+        .expect("serve");
+    common::wait_http_up(addr).await;
+    Stack {
+        _tmp: tmp,
+        addr,
+        paths,
+    }
+}
+
+async fn on() -> Stack {
+    boot(
+        Opts {
+            dispatch: true,
+            hook: true,
+        },
+        |_| {},
+    )
+    .await
+}
+
+fn ledger_rows(paths: &KbPaths) -> Vec<Row> {
+    DispatchLedger::open(paths)
+        .unwrap()
+        .read_rows()
+        .unwrap_or_default()
+}
+
+fn state_of(paths: &KbPaths, id: &str) -> String {
+    let rows = ledger_rows(paths);
+    let seq = rows.iter().find(|r| r.id == id).expect("row").seq;
+    derive_state(seq, &rows).expect("derived").as_wire()
+}
+
+fn outcomes_of(paths: &KbPaths, id: &str, st: OutcomeState) -> Vec<Row> {
+    ledger_rows(paths)
+        .into_iter()
+        .filter(|r| r.kind == Kind::Outcome && r.of.as_deref() == Some(id) && r.state == Some(st))
+        .collect()
+}
+
+fn problem_type(v: &Value) -> String {
+    v["type"].as_str().unwrap_or_default().to_string()
+}
+
+async fn beat(addr: std::net::SocketAddr, sid: &str, event: &str) {
+    let body = json!({
+        "v": 1, "session_id": sid, "harness": "claude", "event": event,
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "cwd": "/work/proj", "pid": 7777, "detail": {},
+    });
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/beat"))
+        .header("Origin", BEAT_ORIGIN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200, "{:?}", resp.text().await);
+}
+
+async fn send(req: reqwest::RequestBuilder) -> (u16, String) {
+    let resp = tokio::time::timeout(DEADLINE, req.send())
+        .await
+        .expect("deadline")
+        .unwrap();
+    let status = resp.status().as_u16();
+    (status, resp.text().await.unwrap_or_default())
+}
+
+fn parsed((st, text): (u16, String)) -> (u16, Value) {
+    (st, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+async fn perm_post_h(
+    addr: std::net::SocketAddr,
+    body: &Value,
+    extra: &[(&str, &str)],
+) -> (u16, String) {
+    let mut req = reqwest::Client::new()
+        .post(format!("http://{addr}/api/dispatch/perm"))
+        .header("Content-Type", "application/json")
+        .body(body.to_string());
+    for (k, v) in extra {
+        req = req.header(*k, *v);
+    }
+    send(req).await
+}
+
+fn bash(sid: &str, cmd: &str) -> Value {
+    json!({"session_id": sid, "tool_name": "Bash", "tool_input": {"command": cmd}})
+}
+
+async fn request(addr: std::net::SocketAddr, sid: &str, cmd: &str) -> String {
+    let (st, v) = parsed(perm_post_h(addr, &bash(sid, cmd), &[]).await);
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["state"], "pending-operator");
+    v["id"].as_str().unwrap().to_string()
+}
+
+async fn poll_h(
+    addr: std::net::SocketAddr,
+    id: &str,
+    sid: &str,
+    extra: &[(&str, &str)],
+) -> (u16, String) {
+    let mut req = reqwest::Client::new().get(format!(
+        "http://{addr}/api/dispatch/perm/{id}?session_id={sid}"
+    ));
+    for (k, v) in extra {
+        req = req.header(*k, *v);
+    }
+    send(req).await
+}
+
+async fn poll(addr: std::net::SocketAddr, id: &str, sid: &str) -> Value {
+    let (st, v) = parsed(poll_h(addr, id, sid, &[]).await);
+    assert_eq!(st, 200, "{v}");
+    v
+}
+
+/// The operator (SPA Origin + intent header) or a plain client.
+async fn op_post(
+    addr: std::net::SocketAddr,
+    path: &str,
+    body: Option<&Value>,
+    operator: bool,
+) -> (u16, Value) {
+    let mut req = reqwest::Client::new().post(format!("http://{addr}/api/dispatch/{path}"));
+    if operator {
+        req = req
+            .header("Origin", format!("http://{addr}"))
+            .header("x-kb-intent", "terminal");
+    }
+    if let Some(b) = body {
+        req = req
+            .header("Content-Type", "application/json")
+            .body(b.to_string());
+    }
+    parsed(send(req).await)
+}
+
+async fn sha_of(addr: std::net::SocketAddr, id: &str) -> (String, String) {
+    let resp = reqwest::Client::new()
+        .get(format!("http://{addr}/api/dispatch/{id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let v: Value = resp.json().await.unwrap();
+    let a = &v["answers"];
+    (
+        a["tool"].as_str().unwrap().to_string(),
+        a["args_sha"].as_str().unwrap().to_string(),
+    )
+}
+
+async fn decide(
+    addr: std::net::SocketAddr,
+    id: &str,
+    decision: &str,
+    message: Option<&str>,
+) -> (u16, Value) {
+    let (tool, sha) = sha_of(addr, id).await;
+    decide_with(addr, id, decision, &tool, &sha, message).await
+}
+
+async fn decide_with(
+    addr: std::net::SocketAddr,
+    id: &str,
+    decision: &str,
+    tool: &str,
+    sha: &str,
+    message: Option<&str>,
+) -> (u16, Value) {
+    let mut b = json!({"decision": decision, "tool": tool, "args_sha": sha});
+    if let Some(m) = message {
+        b["message"] = json!(m);
+    }
+    op_post(addr, &format!("{id}/perm-decision"), Some(&b), true).await
+}
+
+fn on_disk(root: &std::path::Path, needle: &str) -> Vec<String> {
+    fn walk(dir: &std::path::Path, needle: &[u8], hits: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                walk(&p, needle, hits);
+            } else if let Ok(b) = std::fs::read(&p) {
+                if b.windows(needle.len()).any(|w| w == needle) {
+                    hits.push(p.display().to_string());
+                }
+            }
+        }
+    }
+    let mut hits = Vec::new();
+    walk(root, needle.as_bytes(), &mut hits);
+    hits
+}
+
+// ------------------------------------------------------------ tests
+
+#[tokio::test]
+async fn the_feature_off_or_dispatch_off_answers_a_bodiless_404_on_both_hook_routes() {
+    for (dispatch, hook) in [(true, false), (false, true), (false, false)] {
+        let s = boot(Opts { dispatch, hook }, |_| {}).await;
+        let (st, text) = perm_post_h(s.addr, &bash(SID, "ls"), &[]).await;
+        assert_eq!((st, text.as_str()), (404, ""), "post {dispatch} {hook}");
+        // Not even a malformed body gets a different answer.
+        let (st, text) = perm_post_h(s.addr, &json!("not an object"), &[]).await;
+        assert_eq!((st, text.as_str()), (404, ""));
+        let (st, text) = poll_h(s.addr, "d-1", SID, &[]).await;
+        assert_eq!((st, text.as_str()), (404, ""), "poll {dispatch} {hook}");
+        assert!(ledger_rows(&s.paths).is_empty(), "nothing is written");
+    }
+}
+
+#[tokio::test]
+async fn both_hook_routes_are_loopback_only() {
+    let s = boot(
+        Opts {
+            dispatch: true,
+            hook: true,
+        },
+        |paths| {
+            std::fs::create_dir_all(&paths.config).unwrap();
+            std::fs::write(paths.token_file(), TOKEN).unwrap();
+        },
+    )
+    .await;
+    let id = request(s.addr, SID, "echo hi").await;
+    let (st, v) = parsed(perm_post_h(s.addr, &bash(SID, "echo x"), &XFF).await);
+    assert_eq!(st, 403, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:loopback-only");
+    let (st, v) = parsed(poll_h(s.addr, &id, SID, &XFF).await);
+    assert_eq!(st, 403, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:loopback-only");
+    assert_eq!(
+        ledger_rows(&s.paths)
+            .iter()
+            .filter(|r| r.kind == Kind::Answer)
+            .count(),
+        1,
+        "a refused post writes nothing"
+    );
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "pending");
+}
+
+#[tokio::test]
+async fn allow_once_releases_exactly_one_call_and_delivers_once() {
+    let s = on().await;
+    let id = request(s.addr, SID, "touch /tmp/kbperm-a").await;
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "pending");
+    let row = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    assert_eq!(row.kind, Kind::Answer);
+    assert_eq!(row.from.kind, FromKind::Session, "never operator-labelled");
+    assert_eq!(row.answers.as_ref().unwrap().tool, "Bash");
+    assert_eq!(
+        row.answers.as_ref().unwrap().args_scrubbed,
+        "touch /tmp/kbperm-a"
+    );
+    assert!(row.body.is_none(), "no text body");
+    let (st, v) = decide(s.addr, &id, "allow", None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["state"], "queued");
+    let a = poll(s.addr, &id, SID).await;
+    assert_eq!(a, json!({"state": "allow"}));
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "allow");
+    assert_eq!(state_of(&s.paths, &id), "delivered");
+    assert_eq!(
+        outcomes_of(&s.paths, &id, OutcomeState::Delivered).len(),
+        1,
+        "the first read writes the delivered row once"
+    );
+    let approves: Vec<Row> = ledger_rows(&s.paths)
+        .into_iter()
+        .filter(|r| r.kind == Kind::Approve)
+        .collect();
+    assert_eq!(approves.len(), 1);
+    assert_eq!(approves[0].from.kind, FromKind::Operator);
+    // A second identical command is a NEW request that waits again.
+    let id2 = request(s.addr, SID, "touch /tmp/kbperm-a").await;
+    assert_ne!(id, id2);
+    assert_eq!(poll(s.addr, &id2, SID).await["state"], "pending");
+}
+
+#[tokio::test]
+async fn deny_carries_its_one_line_message_and_the_message_is_never_on_disk() {
+    let s = on().await;
+    let id = request(s.addr, SID, "rm -rf build").await;
+    let (st, v) = decide(s.addr, &id, "deny", Some("  PINEAPPLE-MSG \n second line")).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(state_of(&s.paths, &id), "refused:denied");
+    let a = poll(s.addr, &id, SID).await;
+    assert_eq!(a["state"], "deny");
+    assert_eq!(a["message"], "PINEAPPLE-MSG second line");
+    assert!(
+        on_disk(s._tmp.path(), "PINEAPPLE-MSG").is_empty(),
+        "the message lives in memory only"
+    );
+    // A deny without a message has no message key.
+    let id2 = request(s.addr, SID, "rm -rf dist").await;
+    assert_eq!(decide(s.addr, &id2, "deny", None).await.0, 200);
+    assert_eq!(poll(s.addr, &id2, SID).await, json!({"state": "deny"}));
+}
+
+#[tokio::test]
+async fn args_are_scrubbed_and_capped_in_the_ledger_and_on_the_wire() {
+    let s = boot(
+        Opts {
+            dispatch: true,
+            hook: true,
+        },
+        |paths| {
+            std::fs::create_dir_all(&paths.config).unwrap();
+            std::fs::write(paths.token_file(), TOKEN).unwrap();
+        },
+    )
+    .await;
+    let cmd = format!("curl -H 'Authorization: {SENTINEL}' {}", "a".repeat(6000));
+    let id = request(s.addr, SID, &cmd).await;
+    let row = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    let args = &row.answers.as_ref().unwrap().args_scrubbed;
+    assert!(args.len() <= 2000, "{}", args.len());
+    assert!(!args.contains("ghp_"), "{args}");
+    assert!(
+        on_disk(s._tmp.path(), SENTINEL).is_empty(),
+        "the token never reaches disk"
+    );
+    // The loopback read and the off-loopback read both carry the capped form.
+    let local: Value = reqwest::Client::new()
+        .get(format!("http://{}/api/dispatch/{id}", s.addr))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        local["answers"]["args_scrubbed"]
+            .as_str()
+            .unwrap()
+            .len()
+            <= 2000
+    );
+    let mut req = reqwest::Client::new().get(format!("http://{}/api/dispatch", s.addr));
+    for (k, v) in XFF {
+        req = req.header(k, v);
+    }
+    let (st, text) = send(req).await;
+    assert_eq!(st, 200, "{text}");
+    assert!(!text.contains(SENTINEL) && !text.contains("ghp_"));
+    assert!(text.contains(&id));
+}
+
+#[tokio::test]
+async fn a_stale_decision_is_refused_and_writes_nothing() {
+    let s = on().await;
+    let id = request(s.addr, SID, "echo one").await;
+    let (tool, sha) = sha_of(s.addr, &id).await;
+    let rows_before = ledger_rows(&s.paths).len();
+    for (t, h) in [(tool.as_str(), "0".repeat(64)), ("Write", sha.clone())] {
+        let (st, v) = decide_with(s.addr, &id, "allow", t, &h, None).await;
+        assert_eq!(st, 409, "{v}");
+        assert_eq!(problem_type(&v), "urn:kb:errors:stale-block");
+    }
+    assert_eq!(ledger_rows(&s.paths).len(), rows_before);
+    // Answered once: the same request id cannot be decided again.
+    assert_eq!(
+        decide_with(s.addr, &id, "allow", &tool, &sha, None).await.0,
+        200
+    );
+    let (st, v) = decide_with(s.addr, &id, "deny", &tool, &sha, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:stale-block");
+    // Closed natively (a newer request replaced it): also stale.
+    let a = request(s.addr, SID, "echo a").await;
+    let (ta, ha) = sha_of(s.addr, &a).await;
+    let _b = request(s.addr, SID, "echo b").await;
+    assert_eq!(state_of(&s.paths, &a), "ended");
+    let (st, v) = decide_with(s.addr, &a, "allow", &ta, &ha, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:stale-block");
+    assert_eq!(state_of(&s.paths, &a), "ended");
+}
+
+#[tokio::test]
+async fn a_newer_request_supersedes_the_older_one_answered_natively() {
+    let s = on().await;
+    let a = request(s.addr, SID, "echo a").await;
+    let other = request(s.addr, "claude-perm-2", "echo other").await;
+    let b = request(s.addr, SID, "echo a").await;
+    assert_ne!(a, b);
+    assert_eq!(state_of(&s.paths, &a), "ended");
+    let n = outcomes_of(&s.paths, &a, OutcomeState::Ended);
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0].reason.as_deref(), Some("answered-natively"));
+    assert_eq!(poll(s.addr, &a, SID).await["state"], "gone");
+    assert_eq!(poll(s.addr, &b, SID).await["state"], "pending");
+    assert_eq!(
+        state_of(&s.paths, &other),
+        "pending-operator",
+        "another session's request is untouched"
+    );
+    assert_eq!(
+        outcomes_of(&s.paths, &a, OutcomeState::Ended).len(),
+        1,
+        "polling a closed request writes nothing more"
+    );
+}
+
+#[tokio::test]
+async fn a_native_answer_closes_the_request_once_and_the_poll_says_gone() {
+    let s = on().await;
+    beat(s.addr, SID, "start").await;
+    beat(s.addr, SID, "blocked").await;
+    let id = request(s.addr, SID, "echo native").await;
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "pending");
+    beat(s.addr, SID, "unblocked").await;
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "gone");
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "gone");
+    assert_eq!(state_of(&s.paths, &id), "ended");
+    let n = outcomes_of(&s.paths, &id, OutcomeState::Ended);
+    assert_eq!(n.len(), 1, "exactly one row");
+    assert_eq!(n[0].reason.as_deref(), Some("answered-natively"));
+    // A request that was never seen blocked stays pending: the blocked beat
+    // may simply not have arrived yet.
+    beat(s.addr, "claude-perm-3", "start").await;
+    let id3 = request(s.addr, "claude-perm-3", "echo early").await;
+    assert_eq!(
+        poll(s.addr, &id3, "claude-perm-3").await["state"],
+        "pending"
+    );
+    // ... and once the block is seen and then cleared, it closes.
+    beat(s.addr, "claude-perm-3", "blocked").await;
+    assert_eq!(
+        poll(s.addr, &id3, "claude-perm-3").await["state"],
+        "pending"
+    );
+    beat(s.addr, "claude-perm-3", "unblocked").await;
+    assert_eq!(poll(s.addr, &id3, "claude-perm-3").await["state"], "gone");
+}
+
+#[tokio::test]
+async fn pause_and_hands_off_refuse_the_post_and_a_queued_card_can_still_be_tapped() {
+    let s = on().await;
+    let waiting = request(s.addr, SID, "echo waiting").await;
+    let (st, v) = op_post(s.addr, "pause", None, true).await;
+    assert_eq!(st, 200, "{v}");
+    let before = ledger_rows(&s.paths).len();
+    let (st, v) = parsed(perm_post_h(s.addr, &bash(SID, "echo later"), &[]).await);
+    assert_eq!(st, 503, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:dispatch-paused");
+    assert_eq!(ledger_rows(&s.paths).len(), before, "no row while paused");
+    // The card queued before the pause may still be answered, and the poll
+    // does NOT say gone.
+    assert_eq!(poll(s.addr, &waiting, SID).await["state"], "pending");
+    assert_eq!(decide(s.addr, &waiting, "allow", None).await.0, 200);
+    assert_eq!(poll(s.addr, &waiting, SID).await["state"], "allow");
+    assert_eq!(op_post(s.addr, "resume", None, true).await.0, 200);
+    let (st, v) = op_post(
+        s.addr,
+        "hands-off",
+        Some(&json!({"session_id": "claude-perm-9", "on": true})),
+        true,
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = parsed(perm_post_h(s.addr, &bash("claude-perm-9", "ls"), &[]).await);
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:hands-off");
+}
+
+#[tokio::test]
+async fn the_operator_decision_sits_behind_the_terminal_tier_gate() {
+    let s = boot(
+        Opts {
+            dispatch: true,
+            hook: true,
+        },
+        |paths| {
+            std::fs::create_dir_all(&paths.config).unwrap();
+            std::fs::write(paths.token_file(), TOKEN).unwrap();
+        },
+    )
+    .await;
+    let id = request(s.addr, SID, "echo gated").await;
+    let (tool, sha) = sha_of(s.addr, &id).await;
+    let body = json!({"decision": "allow", "tool": tool, "args_sha": sha});
+    // No Origin, no intent header: refused even from loopback.
+    let (st, _) = op_post(s.addr, &format!("{id}/perm-decision"), Some(&body), false).await;
+    assert_eq!(st, 403);
+    // A token caller is refused too.
+    let mut req = reqwest::Client::new()
+        .post(format!("http://{}/api/dispatch/{id}/perm-decision", s.addr))
+        .header("Authorization", format!("Bearer {TOKEN}"))
+        .header("Content-Type", "application/json")
+        .body(body.to_string());
+    req = req
+        .header("Origin", format!("http://{}", s.addr))
+        .header("x-kb-intent", "terminal");
+    let (st, _) = send(req).await;
+    assert_eq!(st, 403);
+    assert!(ledger_rows(&s.paths)
+        .iter()
+        .all(|r| r.kind != Kind::Approve && r.kind != Kind::Deny));
+    assert_eq!(state_of(&s.paths, &id), "pending-operator");
+    assert_eq!(decide(s.addr, &id, "allow", None).await.0, 200);
+}
+
+#[tokio::test]
+async fn a_bare_approve_cannot_release_a_permission_but_a_generic_deny_closes_it() {
+    let s = on().await;
+    let id = request(s.addr, SID, "echo bare").await;
+    let (st, v) = op_post(s.addr, &format!("{id}/approve"), None, true).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:perm-needs-decision");
+    assert_eq!(state_of(&s.paths, &id), "pending-operator");
+    assert!(ledger_rows(&s.paths)
+        .iter()
+        .all(|r| r.kind != Kind::Approve));
+    let (st, v) = op_post(s.addr, &format!("{id}/deny"), None, true).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(poll(s.addr, &id, SID).await, json!({"state": "deny"}));
+}
+
+#[tokio::test]
+async fn an_agent_permit_is_always_a_pending_operator_row_naming_the_agent() {
+    let s = on().await;
+    let id = request(s.addr, SID, "echo propose").await;
+    // The requesting session cannot propose on its own request.
+    let (st, v) = op_post(
+        s.addr,
+        &format!("{id}/permit"),
+        Some(&json!({"decision": "allow", "session_id": SID})),
+        false,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:self-direction");
+    let (st, v) = op_post(
+        s.addr,
+        &format!("{id}/permit"),
+        Some(&json!({"decision": "allow", "session_id": "agent-boss"})),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    let pid = v["id"].as_str().unwrap().to_string();
+    let rows = ledger_rows(&s.paths);
+    let prop = rows.iter().find(|r| r.id == pid).unwrap();
+    assert_eq!(prop.kind, Kind::Answer);
+    assert_eq!(prop.from.id, "agent-boss", "it names the agent");
+    assert_eq!(prop.from.kind, FromKind::Session);
+    assert_eq!(prop.reason.as_deref(), Some("proposed-allow"));
+    assert_eq!(state_of(&s.paths, &pid), "pending-operator");
+    assert_eq!(
+        state_of(&s.paths, &id),
+        "pending-operator",
+        "the proposal changes nothing on the request"
+    );
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "pending");
+    // The same agent cannot stack a second proposal.
+    let (st, _) = op_post(
+        s.addr,
+        &format!("{id}/permit"),
+        Some(&json!({"decision": "deny", "session_id": "agent-boss"})),
+        false,
+    )
+    .await;
+    assert_eq!(st, 409);
+    // The bare approve of the proposal is refused like the request's.
+    let (st, v) = op_post(s.addr, &format!("{pid}/approve"), None, true).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:perm-needs-decision");
+    // The operator resolves the proposal through the decision route.
+    let (tool, sha) = sha_of(s.addr, &id).await;
+    let (st, v) = decide_with(s.addr, &pid, "allow", &tool, &sha, None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(state_of(&s.paths, &id), "queued");
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "allow");
+    assert_eq!(state_of(&s.paths, &pid), "delivered");
+}
+
+#[tokio::test]
+async fn proposals_are_cancelled_when_their_request_closes() {
+    let s = on().await;
+    let id = request(s.addr, SID, "echo p").await;
+    let (st, v) = op_post(
+        s.addr,
+        &format!("{id}/permit"),
+        Some(&json!({"decision": "deny", "session_id": "agent-boss"})),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    let pid = v["id"].as_str().unwrap().to_string();
+    assert_eq!(decide(s.addr, &id, "allow", None).await.0, 200);
+    assert_eq!(state_of(&s.paths, &pid), "cancelled");
+}
+
+#[tokio::test]
+async fn bad_requests_are_refused_before_anything_is_written() {
+    let s = on().await;
+    let hostile = [
+        json!({"session_id": "a b", "tool_name": "Bash", "tool_input": {}}),
+        json!({"session_id": SID, "tool_name": "$(id)", "tool_input": {}}),
+        json!({"session_id": SID, "tool_name": "", "tool_input": {}}),
+        json!({"session_id": SID, "tool_name": "Bash", "tool_input": {}, "extra": 1}),
+        json!({"tool_name": "Bash"}),
+    ];
+    for b in hostile {
+        let (st, _) = perm_post_h(s.addr, &b, &[]).await;
+        assert_eq!(st, 400, "{b}");
+    }
+    let (st, _) = perm_post_h(s.addr, &json!([1, 2]), &[]).await;
+    assert_eq!(st, 400);
+    assert!(ledger_rows(&s.paths).is_empty());
+    // A poll for another session's request or an unknown id reveals nothing.
+    let id = request(s.addr, SID, "echo mine").await;
+    let (st, _) = poll_h(s.addr, &id, "claude-perm-2", &[]).await;
+    assert_eq!(st, 404);
+    let (st, _) = poll_h(s.addr, "d-9999", SID, &[]).await;
+    assert_eq!(st, 404);
+    let (st, _) = poll_h(s.addr, "nope", SID, &[]).await;
+    assert_eq!(st, 404);
+    let (st, _) = poll_h(s.addr, &id, "bad id!", &[]).await;
+    assert_eq!(st, 400);
+    // The decision route validates too.
+    let (st, _) = op_post(
+        s.addr,
+        &format!("{id}/perm-decision"),
+        Some(&json!({"decision": "maybe", "tool": "Bash", "args_sha": "x"})),
+        true,
+    )
+    .await;
+    assert_eq!(st, 400);
+    let (st, _) = op_post(
+        s.addr,
+        &format!("{id}/perm-decision"),
+        Some(&json!({"decision": "allow", "tool": "Bash", "args_sha": "x", "message": "m"})),
+        true,
+    )
+    .await;
+    assert_eq!(st, 400, "a message goes with a deny only");
+    assert_eq!(state_of(&s.paths, &id), "pending-operator");
+}
+
+#[tokio::test]
+async fn every_permission_row_carries_answers_the_rotation_marker() {
+    let s = on().await;
+    let a = request(s.addr, SID, "echo 1").await;
+    let _ = request(s.addr, "claude-perm-2", "echo 2").await;
+    let (st, _) = op_post(
+        s.addr,
+        &format!("{a}/permit"),
+        Some(&json!({"decision": "deny", "session_id": "agent-boss"})),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202);
+    let rows = ledger_rows(&s.paths);
+    let marked: Vec<&Row> = rows.iter().filter(|r| r.answers.is_some()).collect();
+    assert_eq!(marked.len(), 3);
+    for r in rows.iter().filter(|r| {
+        r.kind == Kind::Answer
+            && matches!(
+                r.reason.as_deref(),
+                Some("permission" | "proposed-allow" | "proposed-deny")
+            )
+    }) {
+        assert!(r.answers.is_some(), "{} lacks the marker", r.id);
+    }
+}

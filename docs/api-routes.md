@@ -21,6 +21,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/dispatch` | `routes::dispatch_start::start` |
 | POST | `/api/dispatch/hands-off` | `routes::dispatch_ops::hands_off` |
 | POST | `/api/dispatch/pause` | `routes::dispatch_ops::pause` |
+| POST | `/api/dispatch/perm` | `routes::dispatch_perm::post` |
+| GET | `/api/dispatch/perm/{id}` | `routes::dispatch_perm::poll_route` |
 | GET | `/api/dispatch/policy` | `routes::dispatch_ops::policy` |
 | POST | `/api/dispatch/resume` | `routes::dispatch_ops::resume` |
 | GET | `/api/dispatch/{id}` | `routes::dispatch_api::show` |
@@ -29,6 +31,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/dispatch/{id}/deny` | `routes::dispatch_ops::deny` |
 | POST | `/api/dispatch/{id}/fork` | `routes::dispatch_ask::fork` |
 | POST | `/api/dispatch/{id}/fork-report` | `routes::dispatch_ask::fork_report` |
+| POST | `/api/dispatch/{id}/perm-decision` | `routes::dispatch_perm::decision` |
+| POST | `/api/dispatch/{id}/permit` | `routes::dispatch_perm::permit` |
 | POST | `/api/dispatch/{id}/report` | `routes::dispatch_claim::report` |
 | POST | `/api/dispatch/{root}/stop-chain` | `routes::dispatch_ops::stop_chain` |
 | GET | `/api/events` | `routes::events::get` |
