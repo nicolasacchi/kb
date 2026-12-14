@@ -988,7 +988,9 @@ async fn a_restart_ends_pending_permission_requests_at_boot_not_on_the_next_touc
     // Nothing polls or taps: the boot task alone must close both.
     let mut closed = false;
     for _ in 0..200 {
-        if state_of(&s.paths, &perm) == "expired" {
+        // The proposal is cancelled by the same pass, a moment after the
+        // request: wait for both.
+        if state_of(&s.paths, &perm) == "expired" && state_of(&s.paths, &prop) == "cancelled" {
             closed = true;
             break;
         }
