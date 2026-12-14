@@ -1387,8 +1387,9 @@ kb slate wait <n> [--timeout S] [--parent-pid PID] [--json]
                                     new answers and dones on the reading
                                     session's OWN asks in full, so they
                                     arrive with its next prompt.
-kb dispatch ls [--session SID] [--state S,..] [--root d-N] [--kind K,..]
-   [--limit N] [--cursor SEQ]       READ the dispatch ledger (kb-dispatch/1):
+kb dispatch ls [--session SID] [--state S,..] [--pending] [--root d-N]
+   [--kind K,..] [--limit N]
+   [--cursor SEQ]                   READ the dispatch ledger (kb-dispatch/1):
                                     who told which session to do what, and
                                     what became of it. Newest first; each
                                     line is rendered by the daemon (the CLI
@@ -1408,7 +1409,12 @@ kb dispatch ls [--session SID] [--state S,..] [--root d-N] [--kind K,..]
                                     `--session` matches a CLAIMED sender or
                                     the target, plus acts whose parent chain
                                     passes through one. A next page prints
-                                    its `--cursor` on stderr.
+                                    its `--cursor` on stderr. `--pending` is
+                                    `--state pending-operator` (the acts
+                                    waiting for the operator's tap; it
+                                    conflicts with `--state`). There is NO
+                                    verb that approves, denies or edits: the
+                                    tap is the operator's, in the board.
 kb dispatch show <d-N>              one act: derived state, parent, root,
                                     children and the outcome rows that acted
                                     on it. Exit 2 on an unknown id.
@@ -1453,9 +1459,32 @@ kb dispatch send <SESSION|d-N> <TEXT...|->
                                     pause, the rate cap, a blocked or
                                     hands-off target, a stopped chain, a
                                     duplicate within 60 s, a cycle, an
-                                    unknown target or one outside kb-term.
+                                    unknown target, one outside kb-term, or one that
+                                    has ended (`target-finished`: use `resume`).
                                     Exit 0 accepted (delivered, queued or
                                     pending-operator) · 1 error.
+kb dispatch resume <SESSION> <TEXT...|->
+                                    LAUNCH a FINISHED session again and send
+                                    it a message: the daemon starts the
+                                    harness with that session's own resume id
+                                    in its recorded directory, then pastes
+                                    the text once the session is ready (the
+                                    same readiness gate and marker line as
+                                    `new`). Any member id of a long
+                                    (segmented) session resolves to the same
+                                    session. A session of your own chain is
+                                    resumed at once; any other is recorded
+                                    `pending-operator` and shows a cost line
+                                    (segments, size when known) on the
+                                    operator's consent card. Refused (exit
+                                    3): still running (use `send`), never
+                                    captured, not claude or omp, no known
+                                    directory, a transcript too large, a
+                                    cap, a pause, a duplicate. The daemon
+                                    does not hold a message while the
+                                    operator is typing into that terminal (no
+                                    signal exists for it). Same exits as
+                                    `send`: 0 accepted · 1 error · 3 refused.
 kb dispatch stop <d-N>              STOP an act: a queued act of yours is
                                     cancelled and its text dropped; a running
                                     child you started is not interrupted and
@@ -1474,6 +1503,121 @@ kb dispatch reply <d-N> <TEXT...|->
                                     recorded `pending-operator`. Exit 0
                                     accepted · 1 error · 2 unknown act · 3
                                     refused.
+kb dispatch ask <SESSION|d-N> [--max-turns N] [--timeout S] <QUESTION...|->
+                                    a SIDE QUESTION by linked fork (DISP36):
+                                    ask a live claude or omp session
+                                    something without typing into it or
+                                    touching its transcript. The act is
+                                    recorded like a `send` (a child of your
+                                    own chain is free; any other target
+                                    waits for the operator's tap and this
+                                    verb waits with it, up to 5 minutes).
+                                    Once released, THIS command runs the
+                                    harness's own fork on this machine (the
+                                    daemon spawns nothing and runs no
+                                    model), as an argv vector in the
+                                    target's working directory: `claude -p
+                                    <prompt> --resume <id> --fork-session
+                                    --output-format json --permission-mode
+                                    dontAsk --max-turns N`, or `omp -p
+                                    --fork <id> <prompt>`. The prompt is
+                                    always the fixed sentence "Side question
+                                    about this session (answer briefly,
+                                    change nothing): " plus the question, so
+                                    a question can never be taken for a
+                                    flag. The fork's session id and the
+                                    scrubbed answer are recorded as a
+                                    `reply` linked to the act (the board
+                                    reads `side-question of <session>`); the
+                                    fork session is an ordinary, visible
+                                    session. The answer is printed on stdout
+                                    (`--json`: `{id, fork_session_id,
+                                    outcome, answer, reason, exit}`).
+                                    `--max-turns` default 3 (1 to 10);
+                                    `--timeout` default 300 s (10 to 1800),
+                                    (if this command is killed after the
+                                    fork began, the act stays `delivered`
+                                    with no answer; begin is once-only, so
+                                    ask again),
+                                    the child is killed at the limit. There
+                                    is no spend cap beyond those and the rate
+                                    cap: a fork loads the target's working
+                                    context (about 190k input tokens for a
+                                    large session, roughly $0.19 on a small
+                                    model), billed to you. Needs `[dispatch]`
+                                    and a daemon on this machine; the target
+                                    must be a registry-known session. Env
+                                    `KB_DISPATCH_CLAUDE_BIN` / `KB_DISPATCH_OMP_BIN`
+                                    override the program. Exit 0 answered ·
+                                    1 error · 2 unknown act or target · 3
+                                    refused (denied, expired, a pause, a cap,
+                                    an unsupported harness, `[dispatch]`
+                                    off) · 4 the fork timed out · 5 the fork
+                                    failed.
+kb dispatch interrupt <SESSION|d-N> <TEXT...|->
+                                    ask to STOP a session's current turn and
+                                    then deliver a message (Esc, then the
+                                    text). It ALWAYS waits for the operator's
+                                    tap, even for a child you started and
+                                    even from the operator's own CLI: nothing
+                                    is sent until they approve it in the
+                                    Dispatch board, and no verb approves.
+                                    A target that is not working at approve
+                                    time just gets the message; a blocked
+                                    one is refused; a finished one is
+                                    refused with the hint `resume`. Only
+                                    claude and omp targets are supported.
+                                    Same sender, stdin and CRLF rules as
+                                    `send`. Exit 0 accepted (pending the
+                                    operator) · 1 error · 3 refused (a
+                                    pause, the rate cap, a finished or
+                                    unsupported target, a stopped chain, a
+                                    duplicate, a cycle, an unknown target).
+kb dispatch answer <d-N> --option <LABEL> [--option <LABEL> ...]
+                                    answer a question a Claude session asked
+                                    (`AskUserQuestion`) that the ask hook
+                                    recorded (DISP41; needs `[dispatch]
+                                    ask_hook = true`). One `--option` per
+                                    question, in order, each EXACTLY one of
+                                    the offered labels: free text and
+                                    multi-select are not supported. The
+                                    sender is the claimed `KB_SESSION_ID`
+                                    and an agent's answer is ALWAYS
+                                    recorded `pending-operator`: only the
+                                    operator's tap on the Dispatch board
+                                    releases it, and the question closes
+                                    soon after it was asked (the hook's
+                                    wait plus 10 s), after which the answer
+                                    is refused `stale-block`. Exit 0
+                                    accepted (queued, or pending the
+                                    operator) · 1 error · 2 unknown question
+                                    · 3 refused (stale, a label that was not
+                                    offered, a pause, a cap, answering off).
+kb dispatch claim <d-N> --session SID
+                                    the omp EXTENSION's seam, not a human
+                                    verb: the target session takes the text
+                                    of an act held for it (a free act sent to
+                                    an omp session outside kb-term), ONCE.
+                                    Prints only the daemon-composed text
+                                    (the marker line, then the text; a slash
+                                    command alone); `--json` prints
+                                    `{id, text}` (plus `interrupt: true` for
+                                    an approved interrupt). Loopback only. Exit 0
+                                    claimed · 1 error · 2 unknown act · 3
+                                    refused (not the target, already
+                                    claimed, not queued, expired, a pause,
+                                    hands-off, bound to kb-term, not
+                                    loopback, the rate cap).
+kb dispatch report <d-N> --session SID --outcome delivered|failed [--reason R]
+                                    the extension's second half: the session
+                                    that claimed the act says what happened.
+                                    `delivered` makes the act `delivered`;
+                                    `failed` makes it `refused:<reason>`
+                                    (R: extension-failed (default),
+                                    not-idle, send-error, unsupported,
+                                    interrupt-unsupported). Once,
+                                    and only by the claimer. Same exits as
+                                    `claim`.
 kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...|->
                                     START a new session in DIR with a first
                                     prompt (`-` reads it from stdin; CRLF

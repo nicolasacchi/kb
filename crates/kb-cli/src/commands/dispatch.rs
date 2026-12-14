@@ -1,6 +1,7 @@
-//! `kb dispatch ls|show|wait|watch|new|send|stop|reply` — the dispatch ledger
-//! (kbt2 DISP12, sessctl unit U1.2; `new` is DISP22, unit U2.2; `send`,
-//! `stop`, `reply` and `wait --until` are DISP23, unit U2.3).
+//! `kb dispatch ls|show|wait|watch|new|send|resume|stop|reply` — the dispatch
+//! ledger (kbt2 DISP12, sessctl unit U1.2; `new` is DISP22, unit U2.2; `send`,
+//! `stop`, `reply` and `wait --until` are DISP23, unit U2.3; `resume` is
+//! DISP32, unit U3.2).
 //!
 //! ZERO composition happens here. `GET /api/dispatch` and
 //! `GET /api/dispatch/{id}` (kb-server's `routes::dispatch_api`) render every
@@ -20,11 +21,29 @@
 //! 1 error · 3 refused by the daemon (a cap, a pause, a blocked target:
 //! HTTP 409, 429, 503).
 //!
+//! `resume <session> <text|->` posts `{kind: "resume", to, text}` and has the
+//! exits of `send` (a session still running, never captured, without a known
+//! directory, or too large is the daemon refusing: 3).
+//!
 //! `send`, `stop` and `reply` post a typed intent exactly like `new` (the
 //! sender is the claimed `KB_SESSION_ID`) and print the daemon's `text`; their
 //! exits: 0 accepted (delivered, queued, or recorded pending-operator) · 1
 //! error · 2 unknown act id (`stop`/`reply`) · 3 refused (HTTP 409, 429, 503,
 //! or an unknown or unreachable target).
+//!
+//! `claim <d-N> --session SID` and `report <d-N> --session SID --outcome
+//! delivered|failed [--reason R]` (DISP35) are the omp extension's seam, not
+//! a human's verbs: the target session's extension takes the act's text once
+//! (printed alone, or `{id, text}` under `--json`) and then reports what
+//! happened. Exits: 0 done · 1 error · 2 unknown act · 3 refused (HTTP 403,
+//! 409, 429, 503: not the target, already claimed, bound to kb-term, paused,
+//! ...). The daemon answers them on loopback only.
+//!
+//! `ask <session|d-N> <question|->` (DISP36, unit U3.5) is a side question by
+//! linked fork and lives in `commands::dispatch_ask`: it records an `ask` act
+//! (consent as `send`), and only once released runs the harness's own fork
+//! on THIS machine, then reports the answer back as a linked row. The daemon
+//! spawns nothing.
 //!
 //! `wait <id> --until delivered|seen|replied|terminal`: 0 reached · 1 error ·
 //! 2 unknown id · 3 `refused:*` · 4 still open at `--timeout` · 5 expired,
@@ -221,14 +240,18 @@ pub(crate) fn frame_relevant(data: Option<&str>, id: &str, root: Option<&str>) -
 // HTTP
 // ---------------------------------------------------------------------------
 
-struct Conn {
-    base: String,
-    bearer: Option<String>,
-    json: bool,
+pub(crate) struct Conn {
+    pub(crate) base: String,
+    pub(crate) bearer: Option<String>,
+    pub(crate) json: bool,
 }
 
 impl Conn {
-    async fn resolve(daemon: Option<&str>, bearer: Option<&str>, json: bool) -> Result<Self> {
+    pub(crate) async fn resolve(
+        daemon: Option<&str>,
+        bearer: Option<&str>,
+        json: bool,
+    ) -> Result<Self> {
         let base = http::detect_daemon(daemon, bearer).await.ok_or_else(|| {
             anyhow!(
                 "daemon not reachable{} — start it with `kb daemon`",
@@ -243,7 +266,11 @@ impl Conn {
     }
 
     /// `GET`, returning `(status, parsed body, raw text)`.
-    async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<(u16, Value, String)> {
+    pub(crate) async fn get(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<(u16, Value, String)> {
         let client = http::client_with_timeout_and_bearer(15, self.bearer.as_deref())?;
         let resp = client
             .get(format!("{}{path}", self.base))
@@ -284,7 +311,7 @@ fn refusal(status: u16, body: &Value, raw: &str, what: &str) -> (i32, String) {
     (code, msg)
 }
 
-fn die(c: &Conn, code: i32, msg: &str) -> ! {
+pub(crate) fn die(c: &Conn, code: i32, msg: &str) -> ! {
     if c.json {
         println!("{}", json!({"error": msg, "exit": code}));
     } else {
@@ -293,7 +320,7 @@ fn die(c: &Conn, code: i32, msg: &str) -> ! {
     std::process::exit(code);
 }
 
-fn print_json(v: &Value) -> Result<()> {
+pub(crate) fn print_json(v: &Value) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(v)?);
     Ok(())
 }
@@ -462,6 +489,24 @@ pub(crate) fn send_body(to: &str, text: &str, session_id: Option<&str>) -> Value
     b
 }
 
+/// The `POST /api/dispatch` body for a resume (DISP32).
+pub(crate) fn resume_body(to: &str, text: &str, session_id: Option<&str>) -> Value {
+    let mut b = json!({"kind": "resume", "to": to, "text": text});
+    if let Some(s) = session_id {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
+/// The `POST /api/dispatch` body for an interrupt (DISP33).
+pub(crate) fn interrupt_body(to: &str, text: &str, session_id: Option<&str>) -> Value {
+    let mut b = json!({"kind": "interrupt", "to": to, "text": text});
+    if let Some(s) = session_id {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
 /// The `POST /api/dispatch` body for a stop.
 pub(crate) fn stop_body(of: &str, session_id: Option<&str>) -> Value {
     let mut b = json!({"kind": "stop", "of": of});
@@ -502,7 +547,7 @@ pub(crate) fn act_refusal(status: u16, body: &Value, raw: &str) -> (i32, String)
 }
 
 /// Read a text argument: `-` is stdin; CRLF and lone CR become LF.
-fn text_arg(arg: &str) -> Result<String> {
+pub(crate) fn text_arg(arg: &str) -> Result<String> {
     let raw = if arg == "-" {
         std::io::read_to_string(std::io::stdin())
             .map_err(|e| anyhow!("could not read the text from stdin: {e}"))?
@@ -562,6 +607,44 @@ pub async fn send(
     .await
 }
 
+/// `kb dispatch resume <session> <text|->` (DISP32).
+pub async fn resume(
+    session: &str,
+    text: &str,
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    let text = text_arg(text)?;
+    post_act(
+        resume_body(session, &text, sender_session().as_deref()),
+        json_out,
+        daemon,
+        bearer,
+    )
+    .await
+}
+
+/// `kb dispatch interrupt <session|d-N> <text|->` (DISP33): asks the daemon
+/// to stop the target's current turn and then deliver `text`. The act ALWAYS
+/// waits for the operator's tap (there is no verb that approves it).
+pub async fn interrupt(
+    to: &str,
+    text: &str,
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    let text = text_arg(text)?;
+    post_act(
+        interrupt_body(to, &text, sender_session().as_deref()),
+        json_out,
+        daemon,
+        bearer,
+    )
+    .await
+}
+
 /// `kb dispatch stop <d-N>`.
 pub async fn stop(
     of: &str,
@@ -590,6 +673,195 @@ pub async fn reply(
     post_act(
         reply_body(of, &text, sender_session().as_deref()),
         json_out,
+        daemon,
+        bearer,
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// answer (a Claude AskUserQuestion, DISP41)
+// ---------------------------------------------------------------------------
+
+/// The `POST /api/dispatch` body for an answer: one exact option label per
+/// recorded question, in order.
+pub(crate) fn answer_body(of: &str, options: &[String], session_id: Option<&str>) -> Value {
+    let mut b = json!({"kind": "answer", "of": of, "options": options});
+    if let Some(s) = session_id {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
+/// What a non-2xx answer to `answer` means. Like the other acts, with the
+/// ask hook being off (a bodiless 404) and an option the question did not
+/// offer both read as the daemon REFUSING (exit 3); an unknown question is 2.
+pub(crate) fn answer_refusal(status: u16, body: &Value, raw: &str) -> (i32, String) {
+    if status == 404 && raw.trim().is_empty() {
+        return (
+            EXIT_REFUSED,
+            "answering questions is off on this daemon (`[dispatch] ask_hook = false`)".into(),
+        );
+    }
+    let ty = body.get("type").and_then(Value::as_str).unwrap_or("");
+    if status == 400
+        && (ty.ends_with(":option-not-offered") || ty.ends_with(":question-unsupported"))
+    {
+        let detail = body
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| raw.trim());
+        return (EXIT_REFUSED, detail.to_string());
+    }
+    act_refusal(status, body, raw)
+}
+
+/// `kb dispatch answer <d-N> --option <label> [--option <label> ...]`.
+///
+/// Answers a question a Claude session asked (`AskUserQuestion`) and the
+/// ask hook recorded. One `--option` per question, each EXACTLY one of the
+/// offered labels; free text is not supported. An agent's answer always
+/// waits for the operator's tap. Exit 0 accepted (queued, or pending the
+/// operator) · 1 error · 2 unknown question · 3 refused (stale question, a
+/// label that was not offered, a pause, off).
+pub async fn answer(
+    of: &str,
+    options: &[String],
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    let body = answer_body(of, options, sender_session().as_deref());
+    let c = Conn::resolve(daemon, bearer, json_out).await?;
+    let client = http::client_with_timeout_and_bearer(30, c.bearer.as_deref())?;
+    let resp = client
+        .post(format!("{}/api/dispatch", c.base))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| anyhow!("POST /api/dispatch failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let raw = resp.text().await.unwrap_or_default();
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        let (code, msg) = answer_refusal(status, &parsed, &raw);
+        die(&c, code, &msg);
+    }
+    if json_out {
+        return print_json(&parsed);
+    }
+    match parsed.get("text").and_then(Value::as_str) {
+        Some(t) => println!("{t}"),
+        None => println!("{raw}"),
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// claim / report (the omp extension seam, DISP35)
+// ---------------------------------------------------------------------------
+
+/// The `POST /api/dispatch/{id}/claim` body.
+pub(crate) fn claim_body(session: &str) -> Value {
+    json!({"session_id": session})
+}
+
+/// The `POST /api/dispatch/{id}/report` body.
+pub(crate) fn report_body(session: &str, outcome: &str, reason: Option<&str>) -> Value {
+    let mut b = json!({"session_id": session, "outcome": outcome});
+    if let Some(r) = reason {
+        b["reason"] = json!(r);
+    }
+    b
+}
+
+/// What a non-2xx answer to `claim`/`report` means: `(exit code, message)`.
+/// The daemon REFUSING is exit 3: 409 (already claimed, not queued, bound to
+/// kb-term, expired, hands-off, not claimed, already reported), 403 (not the
+/// target, not the claimer, not loopback), 429, 503. An unknown act id is 2.
+pub(crate) fn claim_refusal(status: u16, body: &Value, raw: &str) -> (i32, String) {
+    if status == 403 && !raw.trim().is_empty() {
+        let detail = body
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| raw.trim());
+        return (EXIT_REFUSED, detail.to_string());
+    }
+    act_refusal(status, body, raw)
+}
+
+/// POST one claim or report and print the answer: `--json` verbatim, else
+/// `text_field` (the claim's text) or the derived state (a report's).
+async fn post_seam(
+    path: String,
+    body: Value,
+    json_out: bool,
+    plain_field: &str,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    let c = Conn::resolve(daemon, bearer, json_out).await?;
+    let client = http::client_with_timeout_and_bearer(30, c.bearer.as_deref())?;
+    let resp = client
+        .post(format!("{}{path}", c.base))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| anyhow!("POST {path} failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let raw = resp.text().await.unwrap_or_default();
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        let (code, msg) = claim_refusal(status, &parsed, &raw);
+        die(&c, code, &msg);
+    }
+    if json_out {
+        return print_json(&parsed);
+    }
+    match parsed.get(plain_field).and_then(Value::as_str) {
+        Some(t) => println!("{t}"),
+        None => println!("{raw}"),
+    }
+    Ok(())
+}
+
+/// `kb dispatch claim <d-N> --session SID`: the target session's own
+/// extension takes the act's text, once. Prints only the text (`--json`: the
+/// answer). Loopback-only on the daemon.
+pub async fn claim(
+    id: &str,
+    session: &str,
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    post_seam(
+        format!("/api/dispatch/{}/claim", http::encode_path_segment(id)),
+        claim_body(session),
+        json_out,
+        "text",
+        daemon,
+        bearer,
+    )
+    .await
+}
+
+/// `kb dispatch report <d-N> --session SID --outcome delivered|failed
+/// [--reason R]`: the claiming session says what happened to the text.
+pub async fn report(
+    id: &str,
+    session: &str,
+    outcome: &str,
+    reason: Option<&str>,
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    post_seam(
+        format!("/api/dispatch/{}/report", http::encode_path_segment(id)),
+        report_body(session, outcome, reason),
+        json_out,
+        "state",
         daemon,
         bearer,
     )
@@ -1023,6 +1295,32 @@ mod tests {
         json!({"id": id, "state": state, "text": format!("{id} {state}")})
     }
 
+    /// DISP31: agents can never approve. The consent routes sit behind the
+    /// terminal-tier gate (which refuses token callers); on top of that no
+    /// CLI verb names an approve, a deny or an edit of a pending act.
+    #[test]
+    fn the_dispatch_verb_enum_has_no_approve_deny_or_edit() {
+        let main = include_str!("../main.rs");
+        let from = main
+            .find("enum DispatchAction {")
+            .expect("the DispatchAction enum");
+        let rest = &main[from..];
+        let body = &rest[..rest.find("\n}\n").expect("end of enum")];
+        let variants: Vec<&str> = body
+            .lines()
+            .filter(|l| l.starts_with("    ") && !l.starts_with("     "))
+            .filter_map(|l| l.trim().split(|c: char| !c.is_alphanumeric()).next())
+            .filter(|w| w.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+            .collect();
+        assert!(
+            variants.contains(&"Ls") && variants.contains(&"Send"),
+            "{variants:?}"
+        );
+        for banned in ["Approve", "Deny", "Edit", "Release"] {
+            assert!(!variants.contains(&banned), "{banned} must not be a verb");
+        }
+    }
+
     #[test]
     fn state_classes() {
         for s in ["pending-operator", "queued", "delivered", "seen"] {
@@ -1317,6 +1615,22 @@ mod tests {
             json!({"kind": "send", "to": "s-2", "text": "hi"})
         );
         assert_eq!(
+            resume_body("old-1", "go", Some("s-1")),
+            json!({"kind": "resume", "to": "old-1", "text": "go", "session_id": "s-1"})
+        );
+        assert_eq!(
+            resume_body("old-1", "go", None),
+            json!({"kind": "resume", "to": "old-1", "text": "go"})
+        );
+        assert_eq!(
+            interrupt_body("s-2", "stop", Some("s-1")),
+            json!({"kind": "interrupt", "to": "s-2", "text": "stop", "session_id": "s-1"})
+        );
+        assert_eq!(
+            interrupt_body("d-1", "stop", None),
+            json!({"kind": "interrupt", "to": "d-1", "text": "stop"})
+        );
+        assert_eq!(
             stop_body("d-3", Some("s-1")),
             json!({"kind": "stop", "of": "d-3", "session_id": "s-1"})
         );
@@ -1324,6 +1638,40 @@ mod tests {
             reply_body("d-3", "done", None),
             json!({"kind": "reply", "of": "d-3", "text": "done"})
         );
+    }
+
+    #[test]
+    fn answer_body_carries_the_labels_in_order() {
+        let opts = vec!["Green".to_string(), "No".to_string()];
+        assert_eq!(
+            answer_body("d-4", &opts, Some("s-1")),
+            json!({"kind": "answer", "of": "d-4", "options": ["Green", "No"], "session_id": "s-1"})
+        );
+        assert_eq!(
+            answer_body("d-4", &opts[..1], None),
+            json!({"kind": "answer", "of": "d-4", "options": ["Green"]})
+        );
+    }
+
+    #[test]
+    fn answer_refusals_map_to_exit_codes() {
+        let prob = |ty: &str| json!({"type": format!("urn:kb:errors:{ty}"), "detail": "d-9 x"});
+        for (status, ty, want) in [
+            (409, "stale-block", 3),
+            (400, "option-not-offered", 3),
+            (400, "question-unsupported", 3),
+            (404, "dispatch-unknown", 2),
+            (503, "dispatch-paused", 3),
+            (400, "bad-request", 1),
+        ] {
+            let b = prob(ty);
+            let (code, _) = answer_refusal(status, &b, &b.to_string());
+            assert_eq!(code, want, "{status} {ty}");
+        }
+        // A bodiless 404 is the ask hook being off: a refusal, not an error.
+        let (code, msg) = answer_refusal(404, &Value::Null, "");
+        assert_eq!(code, 3);
+        assert!(msg.contains("ask_hook"), "{msg}");
     }
 
     #[test]

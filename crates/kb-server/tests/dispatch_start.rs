@@ -15,6 +15,7 @@ use kb_core::dispatch::{
     Actor, Consent, DispatchLedger, FromKind, Kind, NewRow, OutcomeState, Row, Strength,
 };
 use kb_core::paths::KbPaths;
+use kb_core::storage::sqlite::{Db, SessionRow};
 use kb_core::types::KbName;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -206,6 +207,7 @@ async fn boot(opts: Opts, seed: impl FnOnce(&KbPaths)) -> Stack {
         },
         dispatch: DispatchSection {
             enabled: Some(opts.dispatch),
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -1930,4 +1932,981 @@ async fn a_reply_to_an_undelivered_act_is_never_free_and_a_replied_start_stays_s
     let (st, v) = post_start(s.addr, &stop_body("d-1", Some("parent-1")), false).await;
     assert_eq!(st, 202, "{v}");
     assert_ne!(v["state"], "refused", "{v}");
+}
+
+// ------------------------------------------------------------ DISP31: consent flow
+
+/// The operator's consent routes. `operator = true` carries the SPA's Origin
+/// and intent header; `false` is what an agent or the CLI sends.
+async fn consent_post(
+    addr: std::net::SocketAddr,
+    path: &str,
+    body: Option<Value>,
+    operator: bool,
+) -> (u16, Value) {
+    let mut req = reqwest::Client::new().post(format!("http://{addr}/api/dispatch/{path}"));
+    if operator {
+        req = req
+            .header("Origin", format!("http://{addr}"))
+            .header("x-kb-intent", "terminal");
+    }
+    if let Some(b) = body {
+        req = req
+            .header("Content-Type", "application/json")
+            .body(b.to_string());
+    }
+    let resp = tokio::time::timeout(DEADLINE, req.send())
+        .await
+        .expect("consent deadline")
+        .unwrap();
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+async fn approve(addr: std::net::SocketAddr, id: &str, body: Option<Value>) -> (u16, Value) {
+    consent_post(addr, &format!("{id}/approve"), body, true).await
+}
+
+/// A pending-operator row written straight into the ledger, `age` seconds
+/// old: what a daemon restart leaves behind (the raw text is gone).
+fn seed_pending(paths: &KbPaths, kind: Kind, from: &str, to: &str, text: &str, age: i64) {
+    let l = DispatchLedger::open(paths).unwrap();
+    let mut n = NewRow::new(chrono::Utc::now().timestamp() - age, kind, agent(from));
+    n.consent = Consent::Operator;
+    n.to = Some(kb_core::dispatch::Target {
+        session_id: (kind != Kind::Start).then(|| to.to_string()),
+        harness: "claude".into(),
+        cwd_basename: "proj".into(),
+        ..Default::default()
+    });
+    n.body_raw = Some(text);
+    l.append(n).unwrap();
+}
+
+/// stranger-1 asks child-1 (not its chain): recorded `pending-operator`.
+async fn pending_send(s: &Stack, text: &str) -> String {
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", text, Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    v["id"].as_str().unwrap().to_string()
+}
+
+fn approve_rows(paths: &KbPaths) -> Vec<Row> {
+    rows_of(paths, Kind::Approve)
+}
+
+#[tokio::test]
+async fn an_agent_or_cli_caller_cannot_approve_or_deny() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let id = pending_send(&s, "please").await;
+    for path in [format!("{id}/approve"), format!("{id}/deny")] {
+        let (st, _) = consent_post(s.addr, &path, None, false).await;
+        assert!(matches!(st, 401 | 403 | 404), "{path}: {st}");
+        // An edited body does not change that.
+        let (st, _) = consent_post(s.addr, &path, Some(json!({"text": "x"})), false).await;
+        assert!(matches!(st, 401 | 403 | 404), "{path}: {st}");
+    }
+    assert!(approve_rows(&s.paths).is_empty(), "no approve row");
+    assert!(s.fake.pastes().is_empty(), "nothing typed");
+    assert_eq!(show(s.addr, &id).await["state"], "pending-operator");
+}
+
+#[tokio::test]
+async fn approving_a_pending_send_delivers_it_once_with_the_marker_line() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let id = pending_send(&s, "ping from a stranger").await;
+    assert!(s.fake.pastes().is_empty());
+    let v0 = show(s.addr, &id).await;
+    assert!(
+        v0["expires_at"].as_i64().unwrap() > v0["at"].as_i64().unwrap(),
+        "{v0}"
+    );
+
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["state"], "delivered", "{v}");
+    assert_eq!(v["ids"].as_array().unwrap().len(), 1);
+    let pastes = s.fake.pastes();
+    assert_eq!(pastes.len(), 1, "{pastes:?}");
+    assert_eq!(
+        pastes[0],
+        format!(
+            "[kb-dispatch {id} from claude session stranger-1 (claimed)]\nping from a stranger"
+        )
+    );
+    assert_eq!(s.fake.count("enter"), 1);
+    assert!(show(s.addr, &id).await.get("expires_at").is_none());
+    // A second tap delivers nothing.
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:dispatch-not-pending");
+    assert_eq!(s.fake.pastes().len(), 1);
+    assert_eq!(approve_rows(&s.paths).len(), 1);
+}
+
+#[tokio::test]
+async fn an_approved_send_to_a_busy_target_is_held_until_its_turn_end() {
+    let s = boot(Opts::on(), seed_chain).await;
+    up(&s, "stranger-1", "tstr", true).await;
+    up(&s, "child-1", "tchild", false).await;
+    let id = pending_send(&s, "when you can").await;
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!((st, v["state"].as_str()), (200, Some("queued")), "{v}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(s.fake.count("paste"), 0, "nothing typed while it works");
+    beat(s.addr, "child-1", "turn_end", Some("tchild")).await;
+    until("the held act is typed at turn_end", || {
+        s.fake.count("enter") == 1
+    })
+    .await;
+    assert_eq!(s.fake.pastes().len(), 1);
+    assert!(s.fake.pastes()[0].ends_with("\nwhen you can"));
+}
+
+#[tokio::test]
+async fn approval_rechecks_pause_hands_off_blocked_stopped_and_a_gone_target() {
+    // Pause.
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let id = pending_send(&s, "a").await;
+    assert_eq!(consent_post(s.addr, "pause", None, true).await.0, 200);
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (200, Some("refused:dispatch-paused")),
+        "{v}"
+    );
+    assert!(s.fake.pastes().is_empty());
+    assert_eq!(
+        approve_rows(&s.paths).len(),
+        1,
+        "the approve row stays (audit)"
+    );
+
+    // Hands-off, set after the act was recorded.
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let id = pending_send(&s, "b").await;
+    let (st, _) = consent_post(
+        s.addr,
+        "hands-off",
+        Some(json!({"session_id": "child-1", "on": true})),
+        true,
+    )
+    .await;
+    assert_eq!(st, 200);
+    let (_, v) = approve(s.addr, &id, None).await;
+    assert_eq!(v["state"], "refused:hands-off", "{v}");
+    assert!(s.fake.pastes().is_empty());
+
+    // Blocked at approval time.
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let id = pending_send(&s, "c").await;
+    beat(s.addr, "child-1", "blocked", Some("tchild")).await;
+    let (_, v) = approve(s.addr, &id, None).await;
+    assert_eq!(v["state"], "refused:target-blocked", "{v}");
+    assert!(s.fake.pastes().is_empty());
+
+    // The target's chain was stopped meanwhile.
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let id = pending_send(&s, "d").await;
+    let (st, v) = post_start(s.addr, &stop_body("d-1", Some("parent-1")), false).await;
+    assert_eq!(st, 202, "{v}");
+    let (_, v) = approve(s.addr, &id, None).await;
+    assert_eq!(v["state"], "refused:target-stopped", "{v}");
+    assert!(s.fake.pastes().is_empty());
+
+    // The target left kb-term: re-resolved NOW, never a term id from request time.
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let id = pending_send(&s, "e").await;
+    // The session ends and its terminal is gone from the runner's list.
+    beat(s.addr, "child-1", "end", Some("tchild")).await;
+    s.fake.rows.lock().unwrap().clear();
+    prime_directory(s.addr).await;
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    let state = v["state"].as_str().unwrap_or_default();
+    assert!(
+        state == "refused:not-in-kb-term" || state == "refused:unknown-target",
+        "{v}"
+    );
+    assert!(s.fake.pastes().is_empty());
+}
+
+#[tokio::test]
+async fn a_pending_start_is_launched_on_approval_and_the_caps_are_rechecked() {
+    let s = boot(Opts::on(), |_| {}).await;
+    let (st, v) = post_start(s.addr, &agent_body("build it", "ghost-1"), false).await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!(s.fake.count("launch"), 0);
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(s.fake.count("launch"), 1, "{:?}", s.fake.ops());
+    assert!(!v["state"].as_str().unwrap().starts_with("refused"), "{v}");
+
+    // The terminal cap is checked at approval, not at request time.
+    let s = boot(
+        Opts {
+            max_terms: Some(1),
+            ..Opts::on()
+        },
+        |_| {},
+    )
+    .await;
+    let (_, v) = post_start(s.addr, &agent_body("build it", "ghost-1"), false).await;
+    let id = v["id"].as_str().unwrap().to_string();
+    s.fake.rows.lock().unwrap().push(row("tfull"));
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["state"], "refused:terminal-cap", "{v}");
+    assert_eq!(s.fake.count("launch"), 0);
+}
+
+#[tokio::test]
+async fn after_a_restart_the_text_is_lost_and_only_an_edited_text_can_be_delivered() {
+    let s = boot(Opts::on(), |paths| {
+        seed_chain(paths);
+        seed_pending(
+            paths,
+            Kind::Send,
+            "stranger-1",
+            "child-1",
+            "the old words",
+            10,
+        );
+        seed_pending(paths, Kind::Start, "stranger-1", "", "start words", 10);
+    })
+    .await;
+    chain_up(&s).await;
+    let send_id = rows_of(&s.paths, Kind::Send)[0].id.clone();
+    let start_id = rows_of(&s.paths, Kind::Start)
+        .iter()
+        .find(|r| r.consent == Consent::Operator)
+        .unwrap()
+        .id
+        .clone();
+    // The scrubbed copy is never delivered silently.
+    let (st, v) = approve(s.addr, &send_id, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:text-lost");
+    assert!(approve_rows(&s.paths).is_empty(), "nothing is written");
+    assert!(s.fake.pastes().is_empty());
+    // A start needs its cwd as well: lost even with an edited text.
+    let (st, v) = approve(s.addr, &start_id, Some(json!({"text": "other"}))).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:text-lost");
+    assert_eq!(s.fake.count("launch"), 0);
+    // The operator can still approve with words of their own.
+    let (st, v) = approve(s.addr, &send_id, Some(json!({"text": "fresh words"}))).await;
+    assert_eq!((st, v["state"].as_str()), (200, Some("delivered")), "{v}");
+    assert_eq!(
+        s.fake.pastes()[0],
+        format!("[kb-dispatch {send_id} from claude session stranger-1 (claimed), edited by operator]\nfresh words")
+    );
+}
+
+#[tokio::test]
+async fn a_pending_act_expires_after_five_minutes_and_an_approve_is_409() {
+    // Approve of an act older than the window: 409 expired, an expired row.
+    let s = boot(Opts::on(), |paths| {
+        seed_chain(paths);
+        seed_pending(paths, Kind::Send, "stranger-1", "child-1", "stale", 400);
+    })
+    .await;
+    chain_up(&s).await;
+    let id = rows_of(&s.paths, Kind::Send)[0].id.clone();
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:expired");
+    assert!(approve_rows(&s.paths).is_empty());
+    assert_eq!(show(s.addr, &id).await["state"], "expired");
+    assert!(ledger_rows(&s.paths).iter().any(|r| r.kind == Kind::Outcome
+        && r.state == Some(OutcomeState::Expired)
+        && r.reason.as_deref() == Some("pending-expired")));
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(
+        (st, problem_type(&v).as_str()),
+        (409, "urn:kb:errors:expired")
+    );
+    assert!(s.fake.pastes().is_empty());
+
+    // The 1 s loop expires it with nobody asking.
+    let s = boot(Opts::on(), |paths| {
+        seed_chain(paths);
+        seed_pending(paths, Kind::Send, "stranger-1", "child-1", "stale", 400);
+    })
+    .await;
+    chain_up(&s).await;
+    let id = rows_of(&s.paths, Kind::Send)[0].id.clone();
+    // Any dispatch write builds the service (and its loop).
+    let (st, v) = post_start(s.addr, &send_body("child-1", "free", None), true).await;
+    assert_eq!(st, 202, "{v}");
+    until("the loop expires the stale act", || {
+        ledger_rows(&s.paths)
+            .iter()
+            .any(|r| r.of.as_deref() == Some(id.as_str()) && r.state == Some(OutcomeState::Expired))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_edited_approve_is_audited_and_raw_text_never_reaches_disk_or_a_log() {
+    let _ = capture();
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let old = format!("ghp_{}", "q7W8e9R0t1".repeat(4).get(..36).unwrap());
+    let new = format!("ghp_{}", "z1X2c3V4b5".repeat(4).get(..36).unwrap());
+    let id = pending_send(&s, &format!("use {old} now")).await;
+    let (st, v) = approve(
+        s.addr,
+        &id,
+        Some(json!({"text": format!("use {new} instead")})),
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (200, Some("delivered")), "{v}");
+    let paste = &s.fake.pastes()[0];
+    assert!(paste.starts_with(&format!(
+        "[kb-dispatch {id} from claude session stranger-1 (claimed), edited by operator]\n"
+    )));
+    assert!(
+        paste.contains(&new) && !paste.contains(&old),
+        "the edited text is delivered"
+    );
+
+    let approves = approve_rows(&s.paths);
+    assert_eq!(approves.len(), 1);
+    assert_eq!(approves[0].reason.as_deref(), Some("edited"));
+    assert_eq!(approves[0].from.kind, FromKind::Operator);
+    let stored = &approves[0].body.as_ref().unwrap().scrubbed;
+    assert!(
+        stored.contains("instead") && !stored.contains(&new),
+        "scrubbed: {stored}"
+    );
+    let shown = show(s.addr, &id).await;
+    assert_eq!(shown["edited"]["body"]["scrubbed"], json!(stored));
+
+    for needle in [&old, &new] {
+        let mut hits = Vec::new();
+        walk(s._tmp.path(), needle.as_bytes(), &mut hits);
+        assert!(hits.is_empty(), "raw text on disk: {hits:?}");
+        assert!(
+            !captured().contains(needle.as_str()),
+            "raw text in a log line"
+        );
+    }
+    assert!(
+        captured().lines().any(|l| l.contains("dispatch::audit")
+            && l.contains(&id)
+            && l.contains("approved-edited")),
+        "one audit line names the edit"
+    );
+
+    // Edit rules are the original's: a leading @ and control characters are 400s.
+    let id2 = pending_send(&s, "second").await;
+    for bad in ["@someone hi", "bad\u{1}char", "/two\nlines", ""] {
+        let (st, v) = approve(s.addr, &id2, Some(json!({"text": bad}))).await;
+        assert_eq!(st, 400, "{bad:?}: {v}");
+    }
+    let (st, _) = approve(s.addr, &id2, Some(json!({"nope": 1}))).await;
+    assert_eq!(st, 400, "unknown fields are refused");
+    assert_eq!(approve_rows(&s.paths).len(), 1, "a bad edit writes nothing");
+    assert_eq!(show(s.addr, &id2).await["state"], "pending-operator");
+}
+
+#[tokio::test]
+async fn an_approved_strangers_stop_cancels_the_queued_act_and_an_unapproved_one_never_does() {
+    let s = boot(Opts::on(), seed_chain).await;
+    up(&s, "parent-1", "tparent", true).await;
+    up(&s, "child-1", "tchild", false).await;
+    up(&s, "stranger-1", "tstr", true).await;
+    let (_, v) = post_start(
+        s.addr,
+        &send_body("child-1", "hold this", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(v["state"], "queued", "{v}");
+    let target = v["id"].as_str().unwrap().to_string();
+    let (_, v) = post_start(s.addr, &stop_body(&target, Some("stranger-1")), false).await;
+    assert_eq!(v["state"], "pending-operator", "{v}");
+    let pending_stop = v["id"].as_str().unwrap().to_string();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        show(s.addr, &target).await["state"],
+        "queued",
+        "unapproved: nothing cancelled"
+    );
+
+    let (st, v) = approve(s.addr, &pending_stop, None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(
+        v["ids"].as_array().unwrap().len(),
+        2,
+        "approve row + the operator's stop: {v}"
+    );
+    assert_eq!(show(s.addr, &target).await["state"], "cancelled");
+    assert_eq!(show(s.addr, &pending_stop).await["state"], "delivered");
+    let stops = rows_of(&s.paths, Kind::Stop);
+    assert_eq!(stops.len(), 2);
+    assert_eq!(stops[0].of, None, "the stranger's row never carries `of`");
+    assert_eq!(stops[1].of.as_deref(), Some(target.as_str()));
+    assert_eq!(stops[1].from.kind, FromKind::Operator);
+    assert_eq!(stops[1].consent, Consent::Free);
+    beat(s.addr, "child-1", "turn_end", Some("tchild")).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(s.fake.count("paste"), 0, "a cancelled act is never typed");
+
+    // A stranger's stop of a running child closes its chain only once approved.
+    let (_, v) = post_start(s.addr, &stop_body("d-1", Some("stranger-1")), false).await;
+    let stop2 = v["id"].as_str().unwrap().to_string();
+    let (st, _) = post_start(
+        s.addr,
+        &send_body("child-1", "still ok", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202);
+    let (_, v) = approve(s.addr, &stop2, None).await;
+    assert_eq!(v["state"], "delivered", "{v}");
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "too late", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-stopped");
+}
+
+#[tokio::test]
+async fn deny_ends_a_pending_act_and_a_later_approve_is_409() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let id = pending_send(&s, "no thanks").await;
+    let (st, v) = consent_post(s.addr, &format!("{id}/deny"), None, true).await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (200, Some("refused:denied")),
+        "{v}"
+    );
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert!(s.fake.pastes().is_empty());
+    assert!(approve_rows(&s.paths).is_empty());
+}
+
+// ------------------------------------------------------------ DISP32 resume
+
+/// One capture row of the daemon's `smoke` kb (the sessions store a resume
+/// resolves against). Written after boot, like a landed capture.
+fn capture_row(
+    paths: &KbPaths,
+    sid: &str,
+    segment: Option<(&str, i64)>,
+    cwd: Option<&str>,
+    harness: &str,
+) {
+    let mut db = Db::open(&paths.kb_sqlite(&KbName::new("smoke").unwrap())).unwrap();
+    db.sessions_upsert(&SessionRow {
+        artifact_id: format!("art-{sid}"),
+        session_id: sid.into(),
+        started_at: 1_000,
+        ended_at: 1_600,
+        source_relative: format!("sessions/session-{sid}.html"),
+        harness: harness.into(),
+        cwd: cwd.map(str::to_string),
+        segment_of: segment.map(|(of, _)| of.to_string()),
+        segment_idx: segment.map(|(_, i)| i),
+        ..Default::default()
+    })
+    .unwrap();
+}
+
+fn resume_body(to: &str, text: &str, sid: Option<&str>) -> Value {
+    let mut b = json!({"kind": "resume", "to": to, "text": text});
+    if let Some(s) = sid {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
+/// A beat with an explicit `at` (unix seconds), for a session that went
+/// quiet long ago.
+async fn beat_at(addr: std::net::SocketAddr, sid: &str, event: &str, at: i64, extra: Value) {
+    let mut body = json!({
+        "v": 1, "session_id": sid, "harness": "claude", "event": event,
+        "at": at.to_string(), "cwd": "/work/proj", "pid": PANE_PID, "detail": {},
+    });
+    if let (Some(b), Some(e)) = (body.as_object_mut(), extra.as_object()) {
+        b.extend(e.clone());
+    }
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/beat"))
+        .header("Origin", BEAT_ORIGIN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200, "{:?}", resp.text().await);
+}
+
+/// The `launch` requests the runner saw.
+fn launches(s: &Stack) -> Vec<Value> {
+    s.fake
+        .reqs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["op"] == "launch")
+        .cloned()
+        .collect()
+}
+
+/// After a launch, bind a session to the new terminal and wait for the one
+/// paste the readiness gate allows.
+async fn bind_and_wait_for_paste(s: &Stack, sid: &str) -> String {
+    let term = s.fake.last_term();
+    prime_directory(s.addr).await;
+    beat(s.addr, sid, "start", Some(&term)).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    while s.fake.pastes().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no paste after the start beat: {:?}",
+            s.fake.ops()
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let pastes = s.fake.pastes();
+    assert_eq!(pastes.len(), 1, "{pastes:?}");
+    pastes[0].clone()
+}
+
+#[tokio::test]
+async fn a_finished_own_child_resumes_with_its_raw_id_and_the_text_is_pasted_after_readiness() {
+    let s = boot(Opts::on(), seed_chain).await;
+    capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
+    beat(s.addr, "parent-1", "start", None).await;
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("child-1", "carry on", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("queued")), "{v}");
+    let l = launches(&s);
+    assert_eq!(l.len(), 1, "{:?}", s.fake.ops());
+    assert_eq!(l[0]["resume_sid"], "child-1");
+    assert_eq!(l[0]["harness"], "claude");
+    assert_eq!(l[0]["cwd"], "/work/proj");
+    assert!(s.fake.pastes().is_empty(), "never typed before the beat");
+    let act = rows_of(&s.paths, Kind::Resume).pop().expect("a resume act");
+    assert_eq!(act.consent, Consent::Free);
+    assert_eq!(
+        act.to.as_ref().and_then(|t| t.session_id.as_deref()),
+        Some("child-1")
+    );
+    assert_eq!(act.body.as_ref().unwrap().scrubbed, "carry on");
+    let pasted = bind_and_wait_for_paste(&s, "child-1").await;
+    assert_eq!(
+        pasted,
+        format!(
+            "[kb-dispatch {} from claude session parent-1 (claimed)]\ncarry on",
+            act.id
+        )
+    );
+}
+
+#[tokio::test]
+async fn any_member_of_a_segmented_chain_resumes_the_raw_id_and_a_slash_text_is_pasted_alone() {
+    let s = boot(Opts::on(), |_| {}).await;
+    capture_row(&s.paths, "raw-1", None, Some("/work/head"), "claude");
+    capture_row(
+        &s.paths,
+        "raw-1-p02",
+        Some(("raw-1", 2)),
+        Some("/work/mid"),
+        "claude",
+    );
+    capture_row(
+        &s.paths,
+        "raw-1-p03",
+        Some(("raw-1", 3)),
+        Some("/work/tail"),
+        "claude",
+    );
+    let (st, v) = post_start(s.addr, &resume_body("raw-1-p02", "/compact", None), true).await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("queued")), "{v}");
+    let l = launches(&s);
+    assert_eq!(l.len(), 1, "{:?}", s.fake.ops());
+    assert_eq!(l[0]["resume_sid"], "raw-1", "the raw id of the chain");
+    assert_eq!(l[0]["cwd"], "/work/tail", "the tail part's directory");
+    let act = rows_of(&s.paths, Kind::Resume).pop().unwrap();
+    assert_eq!(act.from.strength, Strength::Operator);
+    // The session is running again now: a second resume names `send`.
+    let (st, v) = post_start(s.addr, &resume_body("raw-1", "again please", None), true).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-live");
+    assert_eq!(launches(&s).len(), 1);
+    let pasted = bind_and_wait_for_paste(&s, "raw-1").await;
+    assert_eq!(pasted, "/compact", "a slash command is pasted alone");
+}
+
+#[tokio::test]
+async fn a_resume_of_a_session_outside_the_senders_chain_waits_for_the_operator_with_a_cost_hint() {
+    let s = boot(Opts::on(), |_| {}).await;
+    capture_row(&s.paths, "old-1", None, Some("/work/old"), "claude");
+    capture_row(
+        &s.paths,
+        "old-1-p02",
+        Some(("old-1", 2)),
+        Some("/work/old"),
+        "claude",
+    );
+    beat(s.addr, "stranger-1", "start", None).await;
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("old-1-p02", "please continue", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    assert!(launches(&s).is_empty(), "nothing launched before the tap");
+    // The consent card's cost hint: segments always, bytes only when known.
+    let shown = show(s.addr, &id).await;
+    assert_eq!(shown["kind"], "resume");
+    assert_eq!(shown["resume_cost"], json!({"segments": 2}), "{shown}");
+    // It rides the list too, and no other act carries one.
+    let list: Value = reqwest::Client::new()
+        .get(format!("http://{}/api/dispatch", s.addr))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["items"][0]["resume_cost"]["segments"], 2, "{list}");
+
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(!v["state"].as_str().unwrap().starts_with("refused"), "{v}");
+    let l = launches(&s);
+    assert_eq!(l.len(), 1, "{:?}", s.fake.ops());
+    assert_eq!(l[0]["resume_sid"], "old-1");
+    // Once it is no longer waiting the hint is gone.
+    assert!(show(s.addr, &id).await.get("resume_cost").is_none());
+}
+
+#[tokio::test]
+async fn resume_refusals_are_named_and_launch_nothing() {
+    let s = boot(Opts::on(), |_| {}).await;
+    capture_row(&s.paths, "live-1", None, Some("/work/p"), "claude");
+    beat(s.addr, "live-1", "start", None).await;
+    capture_row(&s.paths, "codex-1", None, Some("/work/p"), "codex");
+    capture_row(&s.paths, "nocwd-1", None, None, "claude");
+    capture_row(&s.paths, "big-1", None, Some("/work/p"), "claude");
+    // big-1 went quiet 10 hours ago (presumed ended) and its capture was
+    // refused as over the cap.
+    let long_ago = chrono::Utc::now().timestamp() - 10 * 3600;
+    beat_at(s.addr, "big-1", "start", long_ago, json!({})).await;
+    beat_at(
+        s.addr,
+        "big-1",
+        "status",
+        long_ago,
+        json!({"status": {"capture": {"state": "refused", "reason": "over_cap", "bytes": 60_000_000u64, "at": long_ago}}}),
+    )
+    .await;
+    for (to, status, urn, reason) in [
+        ("never-seen-1", 404, "unknown-target", "unknown-target"),
+        ("live-1", 409, "target-live", "target-live"),
+        ("codex-1", 409, "resume-unsupported", "resume-unsupported"),
+        ("nocwd-1", 409, "resume-unsupported", "resume-unsupported"),
+        ("big-1", 409, "resume-over-cap", "resume-over-cap"),
+    ] {
+        let (st, v) = post_start(s.addr, &resume_body(to, "hi", None), true).await;
+        assert_eq!(st, status, "{to}: {v}");
+        assert_eq!(problem_type(&v), format!("urn:kb:errors:{urn}"), "{to}");
+        let act = rows_of(&s.paths, Kind::Resume).pop().unwrap();
+        assert_eq!(refusal_of(&s.paths, &act.id).as_deref(), Some(reason));
+    }
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+    // Bad bodies are 400s that write nothing.
+    let before = ledger_rows(&s.paths).len();
+    for body in [
+        json!({"kind": "resume", "text": "hi"}),
+        json!({"kind": "resume", "to": "a-1", "of": "b-1", "text": "hi"}),
+        json!({"kind": "resume", "to": "a b", "text": "hi"}),
+        json!({"kind": "resume", "to": "a-1", "text": "@file"}),
+        json!({"kind": "resume", "to": "a-1", "text": "/x\ny"}),
+        json!({"kind": "resume", "to": "a-1", "text": "hi", "extra": 1}),
+    ] {
+        let (st, v) = post_start(s.addr, &body, true).await;
+        assert_eq!(st, 400, "{body}: {v}");
+    }
+    assert_eq!(ledger_rows(&s.paths).len(), before);
+}
+
+#[tokio::test]
+async fn a_resume_counts_against_max_terms_like_a_start() {
+    let s = boot(
+        Opts {
+            max_terms: Some(1),
+            ..Opts::on()
+        },
+        |_| {},
+    )
+    .await;
+    capture_row(&s.paths, "old-1", None, Some("/work/p"), "claude");
+    s.fake.rows.lock().unwrap().push(row("tfull"));
+    let (st, v) = post_start(s.addr, &resume_body("old-1", "hi", None), true).await;
+    assert!(matches!(st, 409 | 429), "{st}: {v}");
+    let act = rows_of(&s.paths, Kind::Resume).pop().unwrap();
+    assert_eq!(
+        refusal_of(&s.paths, &act.id).as_deref(),
+        Some("terminal-cap")
+    );
+    assert!(launches(&s).is_empty());
+}
+
+#[tokio::test]
+async fn a_send_to_a_finished_session_is_refused_with_the_resume_hint() {
+    let s = boot(Opts::on(), |_| {}).await;
+    // Known only from a capture.
+    capture_row(&s.paths, "cap-1", None, Some("/work/p"), "claude");
+    let (st, v) = post_start(
+        s.addr,
+        &json!({"kind": "send", "to": "cap-1", "text": "hi"}),
+        true,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-finished");
+    assert!(v["detail"].as_str().unwrap().contains("resume"), "{v}");
+    // The registry says it ended.
+    beat(s.addr, "gone-1", "start", None).await;
+    beat(s.addr, "gone-1", "end", None).await;
+    let (st, v) = post_start(
+        s.addr,
+        &json!({"kind": "send", "to": "gone-1", "text": "hi"}),
+        true,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-finished");
+    assert_eq!(s.fake.count("paste"), 0);
+}
+
+#[tokio::test]
+async fn after_a_restart_a_pending_resume_needs_an_edited_text_and_re_derives_the_cwd() {
+    let s = boot(Opts::on(), |paths| {
+        seed_pending(
+            paths,
+            Kind::Resume,
+            "stranger-1",
+            "old-1",
+            "the old words",
+            10,
+        );
+    })
+    .await;
+    capture_row(&s.paths, "old-1", None, Some("/work/old"), "claude");
+    let id = rows_of(&s.paths, Kind::Resume)[0].id.clone();
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:text-lost");
+    assert!(approve_rows(&s.paths).is_empty(), "nothing is written");
+    assert!(launches(&s).is_empty());
+    let (st, v) = approve(s.addr, &id, Some(json!({"text": "fresh words"}))).await;
+    assert_eq!(st, 200, "{v}");
+    let l = launches(&s);
+    assert_eq!(l.len(), 1, "{:?}", s.fake.ops());
+    assert_eq!(l[0]["resume_sid"], "old-1");
+    assert_eq!(l[0]["cwd"], "/work/old");
+}
+
+// ------------------------------------------------------------ DISP32 resume policy joins
+
+#[tokio::test]
+async fn a_resume_respects_hands_off_on_any_chain_member_and_a_stopped_chain() {
+    // hands-off names a MIDDLE part of the chain, not the raw id: resuming
+    // by the raw id, or by any member, is refused the same way.
+    let s = boot(Opts::on(), |paths| {
+        policy_row(
+            &DispatchLedger::open(paths).unwrap(),
+            "hands-off",
+            Some("raw-1-p02"),
+        );
+    })
+    .await;
+    capture_row(&s.paths, "raw-1", None, Some("/work/head"), "claude");
+    capture_row(
+        &s.paths,
+        "raw-1-p02",
+        Some(("raw-1", 2)),
+        Some("/work/tail"),
+        "claude",
+    );
+    for to in ["raw-1", "raw-1-p02"] {
+        let (st, v) = post_start(s.addr, &resume_body(to, "hi", None), true).await;
+        assert_eq!(st, 409, "{to}: {v}");
+        assert_eq!(problem_type(&v), "urn:kb:errors:hands-off", "{to}");
+        let act = rows_of(&s.paths, Kind::Resume).pop().unwrap();
+        assert_eq!(refusal_of(&s.paths, &act.id).as_deref(), Some("hands-off"));
+    }
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+
+    // A chain stopped by a free stop of its start is never resumed.
+    let s = boot(Opts::on(), |paths| {
+        seed_chain(paths);
+        let l = DispatchLedger::open(paths).unwrap();
+        let start = l
+            .read_rows()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.kind == Kind::Start)
+            .expect("the seeded start");
+        let mut n = NewRow::new(
+            chrono::Utc::now().timestamp() - 100,
+            Kind::Stop,
+            Actor {
+                kind: FromKind::Operator,
+                id: "op".into(),
+                harness: String::new(),
+                strength: Strength::Operator,
+            },
+        );
+        n.consent = Consent::Free;
+        n.of = Some(start.id);
+        l.append(n).unwrap();
+    })
+    .await;
+    capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
+    let (st, v) = post_start(s.addr, &resume_body("child-1", "hi", None), true).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-stopped");
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+}
+
+#[tokio::test]
+async fn an_approved_resume_re_checks_hands_off_now_and_launches_nothing() {
+    let s = boot(Opts::on(), |paths| {
+        seed_pending(paths, Kind::Resume, "stranger-1", "old-1", "words", 10);
+        // The operator marked the session hands-off AFTER the request.
+        policy_row(
+            &DispatchLedger::open(paths).unwrap(),
+            "hands-off",
+            Some("old-1"),
+        );
+    })
+    .await;
+    capture_row(&s.paths, "old-1", None, Some("/work/old"), "claude");
+    let id = rows_of(&s.paths, Kind::Resume)[0].id.clone();
+    let (st, v) = approve(s.addr, &id, Some(json!({"text": "fresh"}))).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["state"], "refused:hands-off", "{v}");
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+}
+
+#[tokio::test]
+async fn a_free_resume_over_the_children_cap_is_a_429_children_cap_row() {
+    let s = boot(Opts::on(), |paths| {
+        let l = DispatchLedger::open(paths).unwrap();
+        let root = seed_delivered(
+            &l,
+            Actor {
+                kind: FromKind::Operator,
+                id: "op".into(),
+                harness: String::new(),
+                strength: Strength::Operator,
+            },
+            (None, 0, None),
+            "t0",
+            "kid-1",
+        );
+        // Three live siblings under the root, plus the finished child that
+        // is about to be resumed (its terminal is gone).
+        for (t, c) in [("t1", "sib-0"), ("t2", "sib-1"), ("t3", "sib-2")] {
+            seed_delivered(
+                &l,
+                agent("kid-1"),
+                (Some(root.id.as_str()), 1, Some(root.id.as_str())),
+                t,
+                c,
+            );
+        }
+        seed_delivered(
+            &l,
+            agent("kid-1"),
+            (Some(root.id.as_str()), 1, Some(root.id.as_str())),
+            "t-dead",
+            "old-1",
+        );
+    })
+    .await;
+    {
+        let mut rows = s.fake.rows.lock().unwrap();
+        for t in ["t0", "t1", "t2", "t3"] {
+            rows.push(row(t));
+        }
+    }
+    capture_row(&s.paths, "old-1", None, Some("/work/old"), "claude");
+    beat(s.addr, "kid-1", "start", None).await;
+    let (st, v) = post_start(s.addr, &resume_body("old-1", "again", Some("kid-1")), false).await;
+    assert_eq!(st, 429, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:children-cap");
+    let act = rows_of(&s.paths, Kind::Resume).pop().unwrap();
+    assert_eq!(act.consent, Consent::Free, "an own child is free");
+    assert_eq!(
+        refusal_of(&s.paths, &act.id).as_deref(),
+        Some("children-cap")
+    );
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+}
+
+#[tokio::test]
+async fn resume_cost_is_absent_on_every_act_that_is_not_a_resume() {
+    let s = boot(Opts::on(), |paths| {
+        seed_pending(paths, Kind::Send, "stranger-1", "child-1", "hello", 10);
+    })
+    .await;
+    let send = rows_of(&s.paths, Kind::Send)[0].id.clone();
+    let shown = show(s.addr, &send).await;
+    assert_eq!(shown["state"], "pending-operator", "{shown}");
+    assert!(shown.get("resume_cost").is_none(), "{shown}");
+    let list: Value = reqwest::Client::new()
+        .get(format!("http://{}/api/dispatch", s.addr))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for it in list["items"].as_array().unwrap() {
+        assert!(it.get("resume_cost").is_none(), "{it}");
+    }
 }

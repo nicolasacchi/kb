@@ -96,6 +96,11 @@ export async function postKey(d: Drive, key: KeyName): Promise<void> {
   await postJson(d.termId, "keys", withViewer({ keys: [key] }, d.viewer));
 }
 
+/** `POST …/keys` with several named keys in ONE request (no guard: use [`sendKeys`]). */
+export async function postKeys(d: Drive, keys: readonly KeyName[]): Promise<void> {
+  await postJson(d.termId, "keys", withViewer({ keys: [...keys] }, d.viewer));
+}
+
 export interface GridData {
   cols: number;
   rows: number;
@@ -123,6 +128,16 @@ export async function sendKey(d: Drive, key: KeyName): Promise<SendKeyResult> {
   const copy = needsConfirm(d.harness, { kind: "key", key });
   if (copy !== null && !(await d.confirm(copy))) return { kind: "declined" };
   await postKey(d, key);
+  return { kind: "sent" };
+}
+
+/** Send several keys in one request. The guard asks about each key first; declining sends nothing. */
+export async function sendKeys(d: Drive, keys: readonly KeyName[]): Promise<SendKeyResult> {
+  for (const key of keys) {
+    const copy = needsConfirm(d.harness, { kind: "key", key });
+    if (copy !== null && !(await d.confirm(copy))) return { kind: "declined" };
+  }
+  await postKeys(d, keys);
   return { kind: "sent" };
 }
 

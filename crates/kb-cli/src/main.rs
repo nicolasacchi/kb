@@ -547,7 +547,7 @@ enum Cmd {
     /// Every line names the actor (`operator` or `claimed`, never verified),
     /// harness, session id, target and derived state; the daemon renders the
     /// text, this verb prints it. `ls`/`show`/`wait`/`watch` are read-only;
-    /// nothing here sends to an existing session, approves or cancels.
+    /// no verb here approves or denies: only the operator's board does.
     /// Needs `[dispatch] enabled`.
     Dispatch {
         #[command(subcommand)]
@@ -4580,10 +4580,14 @@ enum DispatchAction {
         /// csv of derived states; `refused` matches every `refused:<reason>`.
         #[arg(long)]
         state: Option<String>,
+        /// Only the acts waiting for the operator's tap (`--state
+        /// pending-operator`). Read-only: no verb approves.
+        #[arg(long, conflicts_with = "state")]
+        pending: bool,
         /// Only the thread under this root act (`d-<n>`).
         #[arg(long)]
         root: Option<String>,
-        /// csv of act kinds: start,send,answer,ask,stop,resume,reply,rule,policy.
+        /// csv of act kinds: start,send,answer,ask,stop,resume,reply,interrupt,rule,policy.
         #[arg(long)]
         kind: Option<String>,
         /// Page size (default 50, max 200).
@@ -4655,6 +4659,21 @@ enum DispatchAction {
         #[arg(required = true, num_args = 1..)]
         text: Vec<String>,
     },
+    /// Launch a FINISHED session again and send it a message: the daemon
+    /// starts the harness with that session's own resume id in its working
+    /// directory, then pastes the message once it is ready. Any chain member
+    /// id of a long (segmented) session resolves to the same session. A
+    /// session of your own chain is resumed at once; any other is recorded
+    /// `pending-operator` with a cost hint. Refused: still running (use
+    /// `send`), never captured, no known directory or harness, too large.
+    /// Same exits as `send`: 0 accepted · 1 error · 3 refused.
+    Resume {
+        /// The finished session id (any member of its chain).
+        session: String,
+        /// The message, or `-` to read it from stdin.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
     /// Stop an act. A queued act of yours is cancelled and its text dropped;
     /// a running child you started is not interrupted and no terminal is
     /// killed, but nothing more is delivered to it or its descendants. Any
@@ -4670,6 +4689,91 @@ enum DispatchAction {
         /// The act you are answering (`d-N`).
         id: String,
         /// The answer, or `-` to read it from stdin.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
+    /// Answer a question a Claude session asked (`AskUserQuestion`) and the
+    /// ask hook recorded (DISP41). One `--option` per question, each EXACTLY
+    /// one of the offered labels (free text is not supported). The sender is
+    /// the claimed `KB_SESSION_ID`: an agent's answer is always recorded
+    /// `pending-operator` and only the operator's tap releases it; the
+    /// question closes soon after it was asked. Exit 0 accepted · 1 error · 2
+    /// unknown question · 3 refused (stale question, a label that was not
+    /// offered, a pause, answering is off).
+    Answer {
+        /// The question act (`d-N`).
+        id: String,
+        /// The label to choose; repeat once per question, in order.
+        #[arg(long = "option", required = true)]
+        option: Vec<String>,
+    },
+    /// Ask a SIDE QUESTION of a live session without touching it (DISP36).
+    /// The act is recorded like a `send` (a child of your own chain is free,
+    /// any other target waits for the operator's tap and this verb waits
+    /// with it). Once released, THIS command runs the harness's own fork of
+    /// the target locally (the daemon spawns nothing), records the fork's
+    /// session and answer as a linked reply, and prints the answer. The
+    /// target's terminal and transcript are never written. A fork loads the
+    /// target's working context, so it costs real tokens on your account
+    /// (roughly 190k input tokens for a large session). Needs `[dispatch]`
+    /// enabled and a local daemon. Exit 0 answered · 1 error · 2 unknown act
+    /// or target · 3 refused (denied, expired, a pause, a cap, an
+    /// unsupported harness, dispatch off) · 4 the fork timed out · 5 the fork
+    /// failed.
+    Ask {
+        /// The target session id, or the start act (`d-N`) that made it.
+        to: String,
+        /// Most turns the fork may take (default 3, 1 to 10).
+        #[arg(long, default_value_t = commands::dispatch_ask::DEFAULT_MAX_TURNS)]
+        max_turns: u32,
+        /// Seconds before the fork is killed (default 300, 10 to 1800).
+        #[arg(long, default_value_t = commands::dispatch_ask::DEFAULT_TIMEOUT_SECS)]
+        timeout: u64,
+        /// The question, or `-` to read it from stdin.
+        #[arg(required = true, num_args = 1..)]
+        question: Vec<String>,
+    },
+    /// The omp extension's seam (not a human verb): take the text of an act
+    /// held for this session, ONCE. Prints only the daemon-composed text
+    /// (`--json`: `{id, text}`, plus `interrupt: true` for an approved
+    /// interrupt). Exit 0 claimed · 1 error · 2 unknown act ·
+    /// 3 refused (not the target, already claimed, not queued, a pause,
+    /// hands-off, expired, bound to kb-term, not loopback). The daemon
+    /// answers it on loopback only.
+    Claim {
+        /// The act (`d-N`).
+        id: String,
+        /// The target session claiming it (its own id).
+        #[arg(long)]
+        session: String,
+    },
+    /// The omp extension's seam: say what happened to a claimed act. Only the
+    /// session that claimed it may report, once. Same exits as `claim`.
+    Report {
+        /// The act (`d-N`).
+        id: String,
+        /// The session that claimed it.
+        #[arg(long)]
+        session: String,
+        /// What happened.
+        #[arg(long, value_parser = ["delivered", "failed"])]
+        outcome: String,
+        /// For `failed`: extension-failed (default), not-idle, send-error,
+        /// unsupported or interrupt-unsupported.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Ask to STOP a session's current turn and then deliver a message
+    /// (Esc, then the text). It ALWAYS waits for the operator's tap, even
+    /// for a child you started: nothing is sent until they approve, and no
+    /// verb approves. A target that is not working when they approve just
+    /// gets the message. Exit 0 accepted (pending the operator) · 1 error ·
+    /// 3 refused (a pause, a cap, a finished or blocked target, an
+    /// unsupported harness, a duplicate, a cycle, an unknown target).
+    Interrupt {
+        /// The target session id, or the start act (`d-N`) that made it.
+        to: String,
+        /// The message, or `-` to read it from stdin.
         #[arg(required = true, num_args = 1..)]
         text: Vec<String>,
     },
@@ -8097,6 +8201,7 @@ async fn main() -> Result<()> {
                 DispatchAction::Ls {
                     session,
                     state,
+                    pending,
                     root,
                     kind,
                     limit,
@@ -8104,7 +8209,11 @@ async fn main() -> Result<()> {
                 } => {
                     let args = dp::LsArgs {
                         session,
-                        state,
+                        state: if pending {
+                            Some("pending-operator".to_string())
+                        } else {
+                            state
+                        },
                         root,
                         kind,
                         limit,
@@ -8137,9 +8246,37 @@ async fn main() -> Result<()> {
                 DispatchAction::Send { to, text } => {
                     dp::send(&to, &text.join(" "), json, d, b).await
                 }
+                DispatchAction::Resume { session, text } => {
+                    dp::resume(&session, &text.join(" "), json, d, b).await
+                }
                 DispatchAction::Stop { id } => dp::stop(&id, json, d, b).await,
                 DispatchAction::Reply { id, text } => {
                     dp::reply(&id, &text.join(" "), json, d, b).await
+                }
+                DispatchAction::Ask {
+                    to,
+                    max_turns,
+                    timeout,
+                    question,
+                } => {
+                    let args = commands::dispatch_ask::AskArgs {
+                        to,
+                        question: question.join(" "),
+                        max_turns,
+                        timeout_secs: timeout,
+                    };
+                    commands::dispatch_ask::ask(args, json, d, b).await
+                }
+                DispatchAction::Answer { id, option } => dp::answer(&id, &option, json, d, b).await,
+                DispatchAction::Claim { id, session } => dp::claim(&id, &session, json, d, b).await,
+                DispatchAction::Report {
+                    id,
+                    session,
+                    outcome,
+                    reason,
+                } => dp::report(&id, &session, &outcome, reason.as_deref(), json, d, b).await,
+                DispatchAction::Interrupt { to, text } => {
+                    dp::interrupt(&to, &text.join(" "), json, d, b).await
                 }
             }
         }

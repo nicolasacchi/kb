@@ -16,7 +16,7 @@ For the component/hook reference, see
 | `/search` | The full search page: query, one labelled control row (mode, scope, sort), results. Cmd+K is the quick version. |
 | `/memory` | Agent memory — recall-ranked memories with decay, salience and recall counts. |
 | `/sessions` | Worklog — captured agent sessions as title, outcome and one facts line each. |
-| `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from the Worklog head): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section for acts waiting on the operator with Approve / Deny over the full scrubbed text; a global Pause toggle and per-session Hands-off toggles. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
+| `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from the Worklog head): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; the sessions head shows a small "N waiting" chip next to the Dispatch link, linking to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
 | `/terminals` | The Terminals hub (only for a caller the terminal tier admits; see [kb-term.md](kb-term.md#the-terminals-hub)). |
 | `/terminals/<id>` | One terminal's page: pane, header, switcher and the seven-tab right rail. `/term/<id>` and `/sessions?term=<id>` redirect here. |
 | `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet or Terminals hub header): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
@@ -538,6 +538,28 @@ The panel goes full screen from its bar on desktop (native where Esc can stay
 with the terminal, a maximised overlay elsewhere) and, where the browser has
 element fullscreen, from the phone bar; see
 [kb-term.md](kb-term.md#desktop-panel).
+
+### Choice bar keys per harness
+
+The phone Drive dock shows a choice bar while the bound session is blocked.
+What a button sends depends on the harness that raised the prompt and what it
+asked, from one map (`web/src/terminal/phone/choiceKeys.ts`). Only combinations
+that were observed on a real session send keys; every other one shows the
+options as text with "Answer this in the terminal".
+
+| Harness and prompt | Buttons (one press = one request) |
+|---|---|
+| claude, any prompt | 1-4 (5-9 behind a disclosure), y, n, Enter, Esc, Up, Down: one key each |
+| omp, tool approval | Approve (Enter), Session (Down then Enter, one request), Deny (Esc), Up, Down, Enter |
+| omp, ask form | Up, Down, Enter only; the options are listed as text |
+| omp plan review, no request on the beat, any other harness | none: read-only text and the hint |
+
+omp ignores digits and `y` on its prompts, so none are offered. Under omp's
+`approvalKeys: strict` setting Enter does nothing (only Ctrl+Q approves, which is
+not one of the relayable key names), and the bar cannot see that setting, so
+Approve may have no effect there. A press first re-reads the live session row and
+sends only if the request the bar was rendered from is still the current one;
+otherwise nothing is sent, the bar refreshes and a toast says the prompt changed.
 
 ## Stale-anchors dashboard
 

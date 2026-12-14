@@ -78,14 +78,14 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use kb_core::dispatch::{
     derive_state, Actor, Consent, DerivedState, DispatchLedger, FromKind, Kind, NewRow,
-    OutcomeState, Row, Strength, Target, BODY_MAX_BYTES, QUEUE_TTL_SECS,
+    OutcomeState, Row, Strength, Target, BODY_MAX_BYTES, PENDING_EXPIRY_SECS, QUEUE_TTL_SECS,
 };
 use kb_core::sessions::live::LiveState;
 
 use crate::state::KbHandles;
 use crate::terminal::binding::is_valid_term_id;
 use crate::terminal::runner_client::RunnerError;
-use crate::terminal::wire::{Harness, RunnerReply, RunnerRequest};
+use crate::terminal::wire::{Harness, KeyInput, RunnerReply, RunnerRequest};
 
 /// The hidden-client viewer the relay uses for every input call.
 const SPA_VIEWER: &str = "spa";
@@ -98,7 +98,7 @@ pub const START_SETTLE_SECS: i64 = 3;
 pub const START_READY_SECS: i64 = 60;
 
 /// Act kinds the service can find `queued` at boot.
-const ACT_KINDS: [Kind; 7] = [
+const ACT_KINDS: [Kind; 8] = [
     Kind::Start,
     Kind::Send,
     Kind::Resume,
@@ -106,6 +106,7 @@ const ACT_KINDS: [Kind; 7] = [
     Kind::Reply,
     Kind::Stop,
     Kind::Answer,
+    Kind::Interrupt,
 ];
 
 // ---------------------------------------------------------------------------
@@ -324,6 +325,17 @@ pub enum Op {
         /// Target terminal id.
         term_id: String,
     },
+    /// DISP33: stop a WORKING target's turn with one `Esc`, then paste
+    /// `text` and Enter. Only ever submitted for an act the operator
+    /// approved (`admit` requires `queued`, which an interrupt reaches only
+    /// through an approve row). A target that is not working gets the plain
+    /// paste, no key.
+    InterruptPaste {
+        /// Target terminal id.
+        term_id: String,
+        /// The raw text (marker line included). Memory only.
+        text: String,
+    },
     /// Launch a harness, then paste `text` (marker line + prompt) as its
     /// first message once the child is READY (see the module doc).
     Start {
@@ -333,6 +345,9 @@ pub enum Op {
         cwd: String,
         /// The raw first message. Memory only.
         text: String,
+        /// DISP32: resume this harness session instead of starting a new
+        /// one (the raw harness id; `None` for a plain start).
+        resume_sid: Option<String>,
     },
 }
 
@@ -354,10 +369,21 @@ impl fmt::Debug for Op {
                 .field("text_len", &text.len())
                 .finish(),
             Op::Kill { term_id } => f.debug_struct("Kill").field("term_id", term_id).finish(),
-            Op::Start { harness, text, .. } => f
+            Op::InterruptPaste { term_id, text } => f
+                .debug_struct("InterruptPaste")
+                .field("term_id", term_id)
+                .field("text_len", &text.len())
+                .finish(),
+            Op::Start {
+                harness,
+                text,
+                resume_sid,
+                ..
+            } => f
                 .debug_struct("Start")
                 .field("harness", harness)
                 .field("text_len", &text.len())
+                .field("resume", &resume_sid.is_some())
                 .finish(),
         }
     }
@@ -452,6 +478,12 @@ struct Entry {
     launched: Option<Launched>,
     /// `Op::Start` only: the bound session and when it was first seen ready.
     bound: Option<(String, i64)>,
+    /// `Op::InterruptPaste` only: the `Esc` has been sent (set BEFORE the
+    /// key, so a busy retry never sends a second one).
+    interrupted: bool,
+    /// `Op::InterruptPaste` only: the target was not working, so the act
+    /// was settled as a plain send (no key); a retry keeps that decision.
+    plain_send: bool,
 }
 
 /// A terminal a `Start` launched.
@@ -467,6 +499,7 @@ impl fmt::Debug for Entry {
             .field("op", &self.op)
             .field("enq_at", &self.enq_at)
             .field("pasted", &self.pasted)
+            .field("interrupted", &self.interrupted)
             .field("launched", &self.launched.as_ref().map(|l| &l.term_id))
             .finish()
     }
@@ -478,6 +511,39 @@ struct Queue {
     held: BTreeMap<u64, Entry>,
     /// Every act the service currently owns (held or being attempted).
     active: HashSet<u64>,
+}
+
+/// The raw text of an act that waits for the operator (DISP31). Memory only:
+/// the ledger holds the scrubbed copy, so after a restart this is gone and an
+/// approve is refused `text-lost` rather than delivering the scrubbed copy.
+pub struct PendingHold {
+    /// The raw text as the sender wrote it.
+    pub raw_text: String,
+    /// A pending `start` only: the raw working directory (the ledger keeps
+    /// the basename alone).
+    pub cwd: Option<String>,
+    /// The act row's `at`: when its 5-minute consent window opened.
+    pub held_at: i64,
+}
+
+impl fmt::Debug for PendingHold {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingHold")
+            .field("text_len", &self.raw_text.len())
+            .field("has_cwd", &self.cwd.is_some())
+            .field("held_at", &self.held_at)
+            .finish()
+    }
+}
+
+/// Pending acts the service knows about, by act seq. Memory only.
+#[derive(Default)]
+struct PendingBook {
+    /// Raw texts (a pending `stop` has none).
+    holds: HashMap<u64, PendingHold>,
+    /// Every pending act's consent window start (`at`), for the expiry loop,
+    /// so the loop never rescans the ledger.
+    opened: BTreeMap<u64, i64>,
 }
 
 // A transient value moved straight into the held map; boxing buys nothing.
@@ -498,6 +564,7 @@ enum Trigger {
 enum Plan {
     Launch(RunnerRequest),
     Paste(String, String),
+    Interrupt(String, String),
     Kill(String),
     Start,
 }
@@ -516,6 +583,9 @@ pub struct DeliveryService {
     /// beat, by target session id (act ids, in delivery order). Memory only:
     /// a restart loses it and those acts stay `delivered`.
     awaiting_seen: Mutex<HashMap<String, Vec<String>>>,
+    /// DISP31: pending-operator acts' raw texts and consent windows. Memory
+    /// only; never held across an `.await`.
+    pending: Mutex<PendingBook>,
     /// Test seam: parks the NEXT ledger read after it has read, so a test
     /// can interleave a second submit between a read and what follows it.
     #[cfg(test)]
@@ -575,6 +645,7 @@ impl DeliveryService {
             hooks: Arc::new(NoHooks),
             queue: Mutex::new(Queue::default()),
             awaiting_seen: Mutex::new(HashMap::new()),
+            pending: Mutex::new(PendingBook::default()),
             #[cfg(test)]
             read_park: Mutex::new(None),
         }
@@ -677,7 +748,7 @@ impl DeliveryService {
     /// appended.
     fn validate(op: &Op) -> Result<(), &'static str> {
         match op {
-            Op::PasteEnter { term_id, text } => {
+            Op::PasteEnter { term_id, text } | Op::InterruptPaste { term_id, text } => {
                 if !is_valid_term_id(term_id) {
                     return Err("bad-term-id");
                 }
@@ -729,6 +800,8 @@ impl DeliveryService {
             audit,
             launched: None,
             bound: None,
+            interrupted: false,
+            plain_send: false,
         };
         Ok(self.drive(act_seq, entry, Trigger::Submit).await)
     }
@@ -796,7 +869,9 @@ impl DeliveryService {
                 .filter(|(_, e)| {
                     e.session.as_deref() == Some(session_id)
                         || match &e.op {
-                            Op::PasteEnter { term_id, .. } | Op::Kill { term_id } => {
+                            Op::PasteEnter { term_id, .. }
+                            | Op::InterruptPaste { term_id, .. }
+                            | Op::Kill { term_id } => {
                                 self.probe.gate(term_id).bound_session.as_deref()
                                     == Some(session_id)
                             }
@@ -821,12 +896,127 @@ impl DeliveryService {
     /// it re-derives the act, sees the stop row and drops its own text. No
     /// row is appended here: the `stop` row already derives `cancelled`.
     pub fn cancel(&self, act_seq: u64) -> bool {
+        self.drop_pending(act_seq);
         let mut q = self.lock();
         let had = q.held.remove(&act_seq).is_some();
         if had {
             q.active.remove(&act_seq);
         }
         had
+    }
+
+    fn pending_book(&self) -> std::sync::MutexGuard<'_, PendingBook> {
+        self.pending.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// DISP31: remember the raw text of a `pending-operator` act (memory
+    /// only) and start its consent window at `hold.held_at`.
+    pub fn hold_pending(&self, act_seq: u64, hold: PendingHold) {
+        let mut b = self.pending_book();
+        b.opened.insert(act_seq, hold.held_at);
+        b.holds.insert(act_seq, hold);
+    }
+
+    /// DISP31: a pending act that has no text to hold (a `stop`) still opens
+    /// a consent window the expiry loop watches.
+    pub fn track_pending(&self, act_seq: u64, at: i64) {
+        self.pending_book().opened.insert(act_seq, at);
+    }
+
+    /// DISP31: take the held text out (an approve is delivering it). The
+    /// consent window is closed too.
+    pub fn take_pending(&self, act_seq: u64) -> Option<PendingHold> {
+        let mut b = self.pending_book();
+        b.opened.remove(&act_seq);
+        b.holds.remove(&act_seq)
+    }
+
+    /// DISP31: drop the held text and the window (deny, stop, stop-chain,
+    /// expiry). True when something was held.
+    pub fn drop_pending(&self, act_seq: u64) -> bool {
+        let mut b = self.pending_book();
+        b.opened.remove(&act_seq);
+        b.holds.remove(&act_seq).is_some()
+    }
+
+    /// DISP31: whether a raw text is held for `act_seq` (never the text).
+    pub fn has_pending_text(&self, act_seq: u64) -> bool {
+        self.pending_book().holds.contains_key(&act_seq)
+    }
+
+    /// DISP31: acts the service watches for expiry (a count, for tests).
+    pub fn pending_count(&self) -> usize {
+        self.pending_book().opened.len()
+    }
+
+    /// DISP31: write `outcome{expired, pending-expired}` for the pending act
+    /// `act_seq` NOW and drop its text. Returns false (writing nothing) when
+    /// the act is no longer `pending-operator`.
+    pub async fn expire_pending_act(&self, act_seq: u64) -> bool {
+        self.drop_pending(act_seq);
+        let Ok(rows) = self.read_rows().await else {
+            return false;
+        };
+        let Some(act) = rows.iter().find(|r| r.seq == act_seq) else {
+            return false;
+        };
+        if derive_state(act_seq, &rows) != Some(DerivedState::PendingOperator) {
+            return false;
+        }
+        let id = act.id.clone();
+        match self
+            .append_outcome(
+                &id,
+                OutcomeState::Expired,
+                Some("pending-expired"),
+                None,
+                None,
+            )
+            .await
+        {
+            Ok(()) => {
+                AuditCtx::from_row(act).emit("pending-expired");
+                true
+            }
+            Err(err) => {
+                tracing::warn!(act = %id, error = %err, "dispatch expiry append failed");
+                false
+            }
+        }
+    }
+
+    /// DISP31: expire every pending act whose consent window is
+    /// [`PENDING_EXPIRY_SECS`] old. The daemon's 1 s loop calls it. Returns
+    /// how many `expired` rows were appended.
+    pub async fn expire_pending(&self) -> usize {
+        let now = self.clock.now_unix();
+        let due: Vec<u64> = self
+            .pending_book()
+            .opened
+            .iter()
+            .filter(|(_, at)| **at + PENDING_EXPIRY_SECS <= now)
+            .map(|(seq, _)| *seq)
+            .collect();
+        let mut n = 0;
+        for seq in due {
+            if self.expire_pending_act(seq).await {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// DISP31: after a restart, watch every act still `pending-operator`
+    /// (its raw text is gone; an approve answers `text-lost`).
+    async fn track_boot_pending(&self) {
+        let Ok(rows) = self.read_rows().await else {
+            return;
+        };
+        for r in rows.iter().filter(|r| ACT_KINDS.contains(&r.kind)) {
+            if derive_state(r.seq, &rows) == Some(DerivedState::PendingOperator) {
+                self.track_pending(r.seq, r.at);
+            }
+        }
     }
 
     /// Drop the pending `seen` marks of a session that ended: it will never
@@ -936,6 +1126,12 @@ impl DeliveryService {
     /// Restart: every act still derived `queued` gets `expired(restart)`.
     /// `pending-operator` acts are untouched. Returns the count.
     pub async fn expire_on_boot(&self) -> Result<usize, String> {
+        let n = self.expire_queued_on_boot().await?;
+        self.track_boot_pending().await;
+        Ok(n)
+    }
+
+    async fn expire_queued_on_boot(&self) -> Result<usize, String> {
         let l = self.ledger.clone();
         let hooks = self.hooks.clone();
         let at = self.clock.now_unix();
@@ -999,7 +1195,9 @@ impl DeliveryService {
         }
         let mut scopes: Vec<String> = e.session.iter().cloned().collect();
         match &e.op {
-            Op::PasteEnter { term_id, .. } | Op::Kill { term_id } => {
+            Op::PasteEnter { term_id, .. }
+            | Op::InterruptPaste { term_id, .. }
+            | Op::Kill { term_id } => {
                 scopes.extend(self.probe.gate(term_id).bound_session);
             }
             Op::Start { .. } => {
@@ -1023,11 +1221,21 @@ impl DeliveryService {
     }
 
     async fn delivered(&self, e: &Entry, term_id: Option<&str>, session_id: Option<&str>) -> Step {
+        self.delivered_why(e, term_id, session_id, None).await
+    }
+
+    async fn delivered_why(
+        &self,
+        e: &Entry,
+        term_id: Option<&str>,
+        session_id: Option<&str>,
+        reason: Option<&str>,
+    ) -> Step {
         if let Err(err) = self
             .append_outcome(
                 &e.act_id,
                 OutcomeState::Delivered,
-                None,
+                reason,
                 term_id,
                 session_id,
             )
@@ -1038,7 +1246,10 @@ impl DeliveryService {
         }
         // Text-bearing deliveries wait for the target's next beat to be
         // marked `seen` (unconfirmed, see `on_beat`).
-        if matches!(e.op, Op::PasteEnter { .. } | Op::Start { .. }) {
+        if matches!(
+            e.op,
+            Op::PasteEnter { .. } | Op::InterruptPaste { .. } | Op::Start { .. }
+        ) {
             if let Some(sid) = session_id.or(e.session.as_deref()) {
                 self.awaiting_seen
                     .lock()
@@ -1083,6 +1294,7 @@ impl DeliveryService {
                 resume_sid,
             } => Plan::Launch(Self::launch_request(*harness, cwd, resume_sid.clone())),
             Op::PasteEnter { term_id, text } => Plan::Paste(term_id.clone(), text.clone()),
+            Op::InterruptPaste { term_id, text } => Plan::Interrupt(term_id.clone(), text.clone()),
             Op::Kill { term_id } => Plan::Kill(term_id.clone()),
             Op::Start { .. } => Plan::Start,
         };
@@ -1125,15 +1337,22 @@ impl DeliveryService {
                 }
                 self.paste_enter(e, term, text, None).await
             }
+            Plan::Interrupt(term, text) => self.interrupt_paste(e, term, text).await,
             Plan::Start => {
                 let now = self.clock.now_unix();
                 // Step 1: the launch (once).
                 if e.launched.is_none() {
-                    let Op::Start { harness, cwd, .. } = &e.op else {
+                    let Op::Start {
+                        harness,
+                        cwd,
+                        resume_sid,
+                        ..
+                    } = &e.op
+                    else {
                         return self.refuse(&e, "runner-bad-reply").await;
                     };
                     let harness = *harness;
-                    let req = Self::launch_request(harness, cwd, None);
+                    let req = Self::launch_request(harness, cwd, resume_sid.clone());
                     return match self.runner.call(&req).await {
                         Err(c) => self.refuse(&e, call_reason(c)).await,
                         Ok(RunnerReply::Err { code, .. }) => {
@@ -1218,18 +1437,34 @@ impl DeliveryService {
     /// before an Enter-only retry), paste once, send Enter.
     async fn paste_enter(
         &self,
+        e: Entry,
+        term: String,
+        text: String,
+        session: Option<String>,
+    ) -> Step {
+        self.open_viewer(&term).await;
+        self.paste_after_open(e, term, text, session).await
+    }
+
+    /// The hidden viewer, best effort and idempotent.
+    async fn open_viewer(&self, term: &str) {
+        let _ = self
+            .runner
+            .call(&RunnerRequest::ViewerOpen {
+                id: term.to_string(),
+                viewer: SPA_VIEWER.to_string(),
+            })
+            .await;
+    }
+
+    /// [`paste_enter`](Self::paste_enter) with the viewer already open.
+    async fn paste_after_open(
+        &self,
         mut e: Entry,
         term: String,
         text: String,
         session: Option<String>,
     ) -> Step {
-        let _ = self
-            .runner
-            .call(&RunnerRequest::ViewerOpen {
-                id: term.clone(),
-                viewer: SPA_VIEWER.to_string(),
-            })
-            .await;
         if !e.pasted {
             let req = RunnerRequest::Paste {
                 id: term.clone(),
@@ -1263,8 +1498,74 @@ impl DeliveryService {
                 // line and no cleanup key is sent.
                 self.refuse(&e, &map_code(&code)).await
             }
-            Ok(RunnerReply::Ok { .. }) => self.delivered(&e, Some(&term), session.as_deref()).await,
+            Ok(RunnerReply::Ok { .. }) => {
+                // DISP33: an interrupt says which way it went. `Esc` sent
+                // is `unconfirmed` (no Interrupt beat is wired yet); a
+                // target that was not working got the plain paste.
+                let reason = match (&e.op, e.interrupted) {
+                    (Op::InterruptPaste { .. }, true) => Some("unconfirmed"),
+                    (Op::InterruptPaste { .. }, false) => Some("not-working-plain-send"),
+                    _ => None,
+                };
+                self.delivered_why(&e, Some(&term), session.as_deref(), reason)
+                    .await
+            }
         }
+    }
+
+    /// DISP33: the interrupt of an approved act. Order, observed on the
+    /// harness: one `Esc`, then the usual paste and Enter.
+    ///
+    /// - blocked: refused, no key (a dialog is never typed into);
+    /// - finished (`finished`/`presumed_ended`): refused `target-finished`;
+    /// - a harness other than claude and omp: `interrupt-unsupported`;
+    /// - WORKING: viewer open, `Esc` once (the flag is set BEFORE the key),
+    ///   then `paste_enter`; a failed `Esc` refuses and nothing is pasted;
+    /// - any other state (waiting, cold, stalled): the plain paste, no key.
+    ///
+    /// A busy answer from the runner holds the act like a send, and the
+    /// retry skips the key it already sent.
+    async fn interrupt_paste(&self, mut e: Entry, term: String, text: String) -> Step {
+        let facts = self.probe.gate(&term);
+        if facts.blocked {
+            return self.refuse(&e, "target-blocked").await;
+        }
+        if matches!(
+            facts.state,
+            Some(LiveState::Finished | LiveState::PresumedEnded)
+        ) {
+            return self.refuse(&e, "target-finished").await;
+        }
+        if !matches!(e.audit.harness.as_str(), "claude" | "omp") {
+            return self.refuse(&e, "interrupt-unsupported").await;
+        }
+        if !e.interrupted && !e.plain_send {
+            if facts.state == Some(LiveState::Working) {
+                e.interrupted = true;
+                self.open_viewer(&term).await;
+                let esc = RunnerRequest::Keys {
+                    id: term.clone(),
+                    viewer: SPA_VIEWER.to_string(),
+                    input: KeyInput::Named {
+                        named: vec!["Esc".to_string()],
+                    },
+                };
+                match self.runner.call(&esc).await {
+                    Err(c) => return self.refuse(&e, call_reason(c)).await,
+                    Ok(RunnerReply::Err { code, .. }) => {
+                        return self.refuse(&e, &map_code(&code)).await;
+                    }
+                    Ok(RunnerReply::Ok { .. }) => {
+                        // The viewer is already open: no second open
+                        // between the key and the paste.
+                        return self.paste_after_open(e, term, text, None).await;
+                    }
+                }
+            } else {
+                e.plain_send = true;
+            }
+        }
+        self.paste_enter(e, term, text, None).await
     }
 }
 
@@ -1328,6 +1629,7 @@ mod tests {
                     RunnerRequest::Kill { .. } => "kill",
                     RunnerRequest::ViewerOpen { .. } => "viewer_open",
                     RunnerRequest::ViewerClose { .. } => "viewer_close",
+                    RunnerRequest::Keys { .. } => "keys",
                     _ => "other",
                 })
                 .map(String::from)
@@ -1965,10 +2267,195 @@ mod tests {
             }),
             launched: None,
             bound: None,
+            interrupted: false,
+            plain_send: false,
         };
         let s = format!("{op:?} {e:?}");
         assert!(!s.contains(secret), "{s}");
         assert!(s.contains("text_len"));
+        let ip = Op::InterruptPaste {
+            term_id: "t1".into(),
+            text: secret.into(),
+        };
+        let s = format!("{ip:?}");
+        assert!(!s.contains(secret), "{s}");
+        assert!(s.contains("text_len"));
+    }
+
+    // -- DISP33 interrupt ----------------------------------------------------
+
+    fn interrupt_op(text: &str) -> Op {
+        Op::InterruptPaste {
+            term_id: "t1".into(),
+            text: text.into(),
+        }
+    }
+
+    impl Rig {
+        /// An approved interrupt to a `harness` session; returns its seq.
+        fn interrupt(&self, harness: &str, body: &str) -> u64 {
+            let mut n = NewRow::new(900, Kind::Interrupt, sender());
+            n.consent = Consent::Operator;
+            n.body_raw = Some(body);
+            n.to = Some(Target {
+                harness: harness.into(),
+                ..target("sess-1")
+            });
+            let act = self.ledger.append(n).unwrap();
+            let op = Actor {
+                kind: FromKind::Operator,
+                id: "operator".into(),
+                harness: String::new(),
+                strength: Strength::Operator,
+            };
+            let mut ap = NewRow::new(901, Kind::Approve, op);
+            ap.of = Some(act.id.clone());
+            ap.consent = Consent::Free;
+            self.ledger.append(ap).unwrap();
+            act.seq
+        }
+        fn keys_sent(&self) -> usize {
+            self.runner
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| matches!(c, RunnerRequest::Keys { .. }))
+                .count()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unapproved_interrupt_sends_nothing() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        let mut n = NewRow::new(900, Kind::Interrupt, sender());
+        n.consent = Consent::Operator;
+        n.body_raw = Some("stop");
+        n.to = Some(target("sess-1"));
+        let seq = r.ledger.append(n).unwrap().seq;
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await,
+            Err(SubmitError::NotApproved)
+        );
+        assert_eq!(r.keys_sent(), 0);
+        assert!(r.runner.ops().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_working_target_gets_one_esc_strictly_before_the_paste() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(
+            r.runner.ops(),
+            vec!["viewer_open", "keys", "paste", "enter"]
+        );
+        let calls = r.runner.calls.lock().unwrap().clone();
+        let keys: Vec<&RunnerRequest> = calls
+            .iter()
+            .filter(|c| matches!(c, RunnerRequest::Keys { .. }))
+            .collect();
+        assert_eq!(keys.len(), 1);
+        assert!(matches!(
+            keys[0],
+            RunnerRequest::Keys { input: KeyInput::Named { named }, .. } if named == &vec!["Esc".to_string()]
+        ));
+        let last = r.rows().last().cloned().unwrap();
+        assert_eq!(last.state, Some(OutcomeState::Delivered));
+        assert_eq!(last.reason.as_deref(), Some("unconfirmed"));
+    }
+
+    #[tokio::test]
+    async fn a_waiting_target_gets_a_plain_send_with_no_key() {
+        let r = rig();
+        r.set_state(Some(LiveState::Waiting), false);
+        let seq = r.interrupt("omp", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(r.keys_sent(), 0);
+        assert_eq!(r.runner.ops(), vec!["viewer_open", "paste", "enter"]);
+        let last = r.rows().last().cloned().unwrap();
+        assert_eq!(last.reason.as_deref(), Some("not-working-plain-send"));
+    }
+
+    #[tokio::test]
+    async fn a_busy_retry_never_sends_a_second_esc() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        r.runner.set(Box::new(|req| match req {
+            RunnerRequest::Paste { .. } => Some(err("busy")),
+            _ => None,
+        }));
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert_eq!(r.keys_sent(), 1);
+        r.runner.set(Box::new(|_| None));
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
+        assert_eq!(r.keys_sent(), 1, "a retry sent a second Esc");
+    }
+
+    #[tokio::test]
+    async fn a_failed_esc_refuses_and_pastes_nothing() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        r.runner.set(Box::new(|req| match req {
+            RunnerRequest::Keys { .. } => Some(err("no-viewer")),
+            _ => None,
+        }));
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Refused("target-gone".into())
+        );
+        assert!(!r.runner.ops().contains(&"paste".to_string()));
+    }
+
+    #[tokio::test]
+    async fn blocked_finished_and_unsupported_targets_get_no_key_and_no_paste() {
+        for (state, blocked, harness, want) in [
+            (Some(LiveState::Working), true, "claude", "target-blocked"),
+            (
+                Some(LiveState::Finished),
+                false,
+                "claude",
+                "target-finished",
+            ),
+            (
+                Some(LiveState::PresumedEnded),
+                false,
+                "omp",
+                "target-finished",
+            ),
+            (
+                Some(LiveState::Working),
+                false,
+                "codex",
+                "interrupt-unsupported",
+            ),
+        ] {
+            let r = rig();
+            r.set_state(state, blocked);
+            let seq = r.interrupt(harness, "stop");
+            assert_eq!(
+                r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+                SubmitOutcome::Refused(want.into()),
+                "{harness} {state:?}"
+            );
+            assert_eq!(r.keys_sent(), 0);
+            assert!(!r.runner.ops().contains(&"paste".to_string()));
+            assert_eq!(r.state(seq), format!("refused:{want}"));
+        }
     }
 
     // -- no raw text on disk or in logs ------------------------------------
@@ -2263,6 +2750,7 @@ mod tests {
             harness: Harness::Claude,
             cwd: "/tmp/x".into(),
             text: text.into(),
+            resume_sid: None,
         }
     }
 
@@ -2316,6 +2804,57 @@ mod tests {
         assert_eq!(d.session_id.as_deref(), Some("sess-1"), "bound child");
         assert_eq!(r.state(seq), "delivered");
         assert!(r.svc.tick().await.is_empty(), "nothing left held");
+    }
+
+    fn launch_resume_sids(r: &Rig) -> Vec<Option<String>> {
+        r.runner
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|q| match q {
+                RunnerRequest::Launch { resume_sid, .. } => Some(resume_sid.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_resume_start_launches_with_the_harness_resume_id_and_a_plain_start_without() {
+        let r = rig();
+        unbind(&r);
+        let seq = r.act(Kind::Resume, Consent::Free, Some("words"));
+        let op = Op::Start {
+            harness: Harness::Claude,
+            cwd: "/tmp/x".into(),
+            text: "[m]\nhello".into(),
+            resume_sid: Some("raw-sid-1".into()),
+        };
+        assert_eq!(r.svc.submit(seq, op).await.unwrap(), SubmitOutcome::Held);
+        assert_eq!(launch_resume_sids(&r), [Some("raw-sid-1".to_string())]);
+        // Readiness is the start's: nothing is pasted before the child binds.
+        assert!(r.runner.pasted_texts().is_empty());
+        let r2 = rig();
+        unbind(&r2);
+        let seq = start_act(&r2);
+        r2.svc.submit(seq, start_op("hi")).await.unwrap();
+        assert_eq!(launch_resume_sids(&r2), [None]);
+    }
+
+    #[test]
+    fn a_start_debug_names_the_resume_but_never_the_text_or_the_id() {
+        let op = Op::Start {
+            harness: Harness::Claude,
+            cwd: "/tmp/x".into(),
+            text: "SECRET-WORDS".into(),
+            resume_sid: Some("SECRET-SID".into()),
+        };
+        let d = format!("{op:?}");
+        assert!(d.contains("resume: true"), "{d}");
+        assert!(
+            !d.contains("SECRET-WORDS") && !d.contains("SECRET-SID"),
+            "{d}"
+        );
     }
 
     #[tokio::test]
@@ -2596,5 +3135,108 @@ mod tests {
         assert_eq!(out, SubmitOutcome::Refused("target-stopped".into()));
         assert!(r.runner.pasted_texts().is_empty());
         assert_eq!(r.state(seq), "refused:target-stopped");
+    }
+    fn hold(text: &str) -> PendingHold {
+        PendingHold {
+            raw_text: text.into(),
+            cwd: None,
+            held_at: 900,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pending_act_expires_after_the_window_and_its_text_is_dropped() {
+        let r = rig();
+        let pending = r.act(Kind::Send, Consent::Operator, Some("wait"));
+        r.svc.hold_pending(pending, hold("raw words"));
+        assert!(r.svc.has_pending_text(pending));
+        // 900 + 300 = 1200: one second early nothing happens.
+        r.clock.0.store(1199, Ordering::SeqCst);
+        assert_eq!(r.svc.expire_pending().await, 0);
+        assert_eq!(r.state(pending), "pending-operator");
+        r.clock.0.store(1200, Ordering::SeqCst);
+        assert_eq!(r.svc.expire_pending().await, 1);
+        assert_eq!(r.state(pending), "expired");
+        assert!(!r.svc.has_pending_text(pending), "the held text is gone");
+        let last = r.rows().last().cloned().unwrap();
+        assert_eq!(last.reason.as_deref(), Some("pending-expired"));
+        assert_eq!(last.state, Some(OutcomeState::Expired));
+        // Once is enough: nothing more to expire.
+        assert_eq!(r.svc.expire_pending().await, 0);
+        assert_eq!(r.svc.pending_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_approved_or_denied_act_is_never_expired_and_take_returns_the_text_once() {
+        let r = rig();
+        let a = r.act(Kind::Send, Consent::Operator, Some("a"));
+        r.svc.hold_pending(a, hold("one"));
+        let taken = r.svc.take_pending(a).expect("the held text");
+        assert_eq!(taken.raw_text, "one");
+        assert!(r.svc.take_pending(a).is_none(), "taken once");
+        assert_eq!(r.svc.pending_count(), 0, "the window closed with the take");
+        // A stale entry whose act was approved meanwhile writes nothing.
+        let b = r.act(Kind::Send, Consent::Operator, Some("b"));
+        r.svc.track_pending(b, 900);
+        let mut ap = NewRow::new(950, Kind::Approve, sender());
+        ap.of = Some(r.rows().iter().find(|x| x.seq == b).unwrap().id.clone());
+        r.ledger.append(ap).unwrap();
+        r.clock.0.store(5_000, Ordering::SeqCst);
+        assert_eq!(r.svc.expire_pending().await, 0);
+        assert_eq!(r.state(b), "queued");
+    }
+
+    #[tokio::test]
+    async fn drop_and_cancel_forget_the_held_text() {
+        let r = rig();
+        let a = r.act(Kind::Send, Consent::Operator, Some("a"));
+        r.svc.hold_pending(a, hold("secret one"));
+        assert!(r.svc.drop_pending(a));
+        assert!(!r.svc.has_pending_text(a));
+        assert!(!r.svc.drop_pending(a), "nothing left to drop");
+        let b = r.act(Kind::Send, Consent::Operator, Some("b"));
+        r.svc.hold_pending(b, hold("secret two"));
+        r.svc.cancel(b);
+        assert!(
+            !r.svc.has_pending_text(b),
+            "a stop drops the pending text too"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restarted_service_watches_pending_acts_but_has_no_text() {
+        let r = rig();
+        let pending = r.act(Kind::Send, Consent::Operator, Some("wait"));
+        r.svc.hold_pending(pending, hold("raw"));
+        let svc2 = DeliveryService::new(
+            r.ledger.clone(),
+            r.runner.clone(),
+            r.probe.clone(),
+            r.switch.clone(),
+            r.clock.clone(),
+        );
+        svc2.expire_on_boot().await.unwrap();
+        assert!(
+            !svc2.has_pending_text(pending),
+            "memory only: the text died with the process"
+        );
+        assert_eq!(svc2.pending_count(), 1, "but its window is watched");
+        r.clock.0.store(1_300, Ordering::SeqCst);
+        assert_eq!(svc2.expire_pending().await, 1);
+        assert_eq!(r.state(pending), "expired");
+    }
+
+    #[test]
+    fn a_pending_hold_never_prints_its_text() {
+        let h = PendingHold {
+            raw_text: "TOPSECRET".into(),
+            cwd: Some("/work/private".into()),
+            held_at: 1,
+        };
+        let shown = format!("{h:?}");
+        assert!(
+            !shown.contains("TOPSECRET") && !shown.contains("private"),
+            "{shown}"
+        );
     }
 }

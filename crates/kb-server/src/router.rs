@@ -609,9 +609,43 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
             post(routes::dispatch_ops::approve),
         )
         .route("/dispatch/{id}/deny", post(routes::dispatch_ops::deny))
+        // kbt2 DISP35 (sessctl U3.4) -- the omp extension's claim/report
+        // seam. Loopback-only (the claim answer carries raw text), claimed
+        // agents only, never operator-labelled; same `auth_bearer`, same
+        // empty 404 when `[dispatch]` is off.
+        .route("/dispatch/{id}/claim", post(routes::dispatch_claim::claim))
+        .route(
+            "/dispatch/{id}/report",
+            post(routes::dispatch_claim::report),
+        )
+        // kbt2 DISP36 (sessctl U3.5) -- the daemon half of a side question
+        // by linked fork: hand the asking CLI the resume id and cwd once the
+        // ask is released, and record the fork's answer. Loopback-only,
+        // claimed agents only; the daemon spawns nothing.
+        .route("/dispatch/{id}/fork", post(routes::dispatch_ask::fork))
+        .route(
+            "/dispatch/{id}/fork-report",
+            post(routes::dispatch_ask::fork_report),
+        )
         .route(
             "/dispatch/{root}/stop-chain",
             post(routes::dispatch_ops::stop_chain),
+        )
+        // kbt2 DISP41 (sessctl U4.1) -- answer a Claude AskUserQuestion from
+        // outside the terminal: the hook records the question, polls for the
+        // answer and gives up. Loopback-only; a bodiless 404 unless
+        // `[dispatch] enabled` and `[dispatch] ask_hook` are both on.
+        .route(
+            "/dispatch/question",
+            post(routes::dispatch_question::record),
+        )
+        .route(
+            "/dispatch/question/{id}",
+            get(routes::dispatch_question::poll),
+        )
+        .route(
+            "/dispatch/question/{id}/giveup",
+            post(routes::dispatch_question::giveup),
         )
         // W3.A/P4 — the projects facet (registry-merged rollup cards).
         // Static, before `/{session_id}`.

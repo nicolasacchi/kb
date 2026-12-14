@@ -209,6 +209,31 @@
   min-width: 0;
 }
 
+/* OMPKEYS - options shown as text (omp ask, or a read-only prompt) and the "answer in the terminal" hint. They
+ * wrap onto their own line under the keys; the keys plan stays ONE row. */
+.kb-drive__choice {
+  flex-wrap: wrap;
+}
+
+.kb-drive__choice-options {
+  flex: 1 0 100%;
+  margin: 0;
+  padding: 0 var(--pad-1) 0 1.5em;
+  color: var(--ink);
+  font-size: var(--drv-fs-sub);
+}
+
+.kb-drive__choice-readonly {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.kb-drive__choice-hint {
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: var(--drv-fs-sub);
+}
+
 .kb-drive__composer {
   display: flex;
   flex-direction: column;

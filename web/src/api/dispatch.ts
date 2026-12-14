@@ -21,6 +21,7 @@ export type DispatchKind =
   | "stop"
   | "resume"
   | "reply"
+  | "interrupt"
   | "rule"
   | "policy";
 
@@ -75,6 +76,42 @@ export interface DispatchAct {
   unconfirmed: boolean;
   /** The daemon-rendered one line. */
   text: string;
+  /**
+   * DISP31: only on a `pending-operator` act, the unix second its 5-minute
+   * consent window closes. The derived state turns `expired` only when the
+   * daemon's expiry loop writes the row, so the client treats
+   * `now >= expires_at` as expired locally.
+   */
+  expires_at?: number;
+  /** DISP31: set when the operator edited the text before approving it. */
+  edited?: { at: number; body: DispatchBody };
+  /**
+   * DISP32: only on a `pending-operator` `resume` act, what loading that session costs: the transcript size when
+   * the daemon knows it (absent otherwise) and the number of segments. Surfaced, never scored; no dollar figure.
+   */
+  resume_cost?: DispatchResumeCost;
+  /**
+   * DISP41: set on a question row (an `ask` recorded by the Claude ask hook): the recorded questions and their
+   * option labels. The operator answers by tapping one label per question.
+   */
+  question?: DispatchQuestion;
+}
+
+/** DISP41: one recorded question of a Claude `AskUserQuestion`. */
+export interface DispatchQuestionShape {
+  header: string;
+  question: string;
+  options: string[];
+}
+
+/** DISP41: the `question` field of an `ask` act the ask hook recorded. */
+export interface DispatchQuestion {
+  questions: DispatchQuestionShape[];
+}
+
+export interface DispatchResumeCost {
+  bytes?: number;
+  segments: number;
 }
 
 export interface DispatchList {
@@ -171,10 +208,24 @@ async function operatorPost(path: string, body?: unknown): Promise<DispatchOpRes
 
 const act = (id: string, verb: string) => `/api/dispatch/${encodeURIComponent(id)}/${verb}`;
 
-export const approveAct = (id: string) => operatorPost(act(id, "approve"));
+/**
+ * Approve releases the act (DISP31). With `text` the operator edits it first:
+ * that text is what is delivered, and the row records the edit. A pending act
+ * whose raw text is gone (a daemon restart) answers 409 `text-lost`.
+ */
+export const approveAct = (id: string, text?: string) =>
+  operatorPost(act(id, "approve"), text === undefined ? undefined : { text });
 export const denyAct = (id: string) => operatorPost(act(id, "deny"));
 export const stopChain = (root: string) => operatorPost(act(root, "stop-chain"));
 export const setPaused = (paused: boolean) =>
   operatorPost(paused ? "/api/dispatch/pause" : "/api/dispatch/resume");
 export const setHandsOff = (sessionId: string, on: boolean) =>
   operatorPost("/api/dispatch/hands-off", { session_id: sessionId, on });
+
+/**
+ * DISP41: the operator's tap on an option (one label per question, in order). The tap is the operator
+ * answering their own session, so it is free; the daemon refuses a stale question (409 `stale-block`) and a
+ * label that was not offered (400 `option-not-offered`).
+ */
+export const answerQuestion = (of: string, options: string[]) =>
+  operatorPost("/api/dispatch", { kind: "answer", of, options });

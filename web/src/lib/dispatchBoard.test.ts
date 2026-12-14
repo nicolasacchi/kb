@@ -9,7 +9,13 @@ import {
   chainSummaries,
   controlledSessions,
   filterActs,
+  isExpiredLocally,
+  isPending,
+  leftText,
+  pendingCount,
+  secondsLeft,
   parseBoardFilter,
+  resumeCostText,
   stopChainConfirmBody,
   mergeActs,
   needsYou,
@@ -250,5 +256,74 @@ describe("DISP24 controlled sessions and banner acts", () => {
       act(5, { state: "pending-operator", to: to("s-a") }),
     ];
     expect(bannerActs(acts, "s-a").map((a) => a.id)).toEqual(["d-5", "d-2", "d-1"]);
+  });
+});
+
+describe("DISP31 consent window", () => {
+  const NOW_MS = 1_000_000 * 1000;
+  const waiting = (seq: number, left: number, over: Partial<DispatchAct> = {}) =>
+    act(seq, { state: "pending-operator", expires_at: 1_000_000 + left, ...over });
+
+  it("a pending stop waits for a tap too, a policy row never does", () => {
+    expect(isPending({ kind: "stop", state: "pending-operator" })).toBe(true);
+    expect(isPending({ kind: "policy", state: "pending-operator" })).toBe(false);
+    expect(isPending({ kind: "send", state: "queued" })).toBe(false);
+    expect(needsYou([act(1, { kind: "stop", state: "pending-operator" })]).map((a) => a.id)).toEqual(["d-1"]);
+  });
+
+  it("counts seconds left from expires_at and treats zero as expired", () => {
+    expect(secondsLeft(waiting(1, 90), NOW_MS)).toBe(90);
+    expect(isExpiredLocally(waiting(1, 1), NOW_MS)).toBe(false);
+    expect(isExpiredLocally(waiting(1, 0), NOW_MS)).toBe(true);
+    expect(isExpiredLocally(waiting(1, -5), NOW_MS)).toBe(true);
+    // No window from the daemon: never expired locally.
+    expect(secondsLeft(act(1, { state: "pending-operator" }), NOW_MS)).toBeNull();
+    expect(isExpiredLocally(act(1, { state: "pending-operator" }), NOW_MS)).toBe(false);
+  });
+
+  it("the chip counts only pending acts whose window is still open", () => {
+    const acts = [
+      waiting(1, 120),
+      waiting(2, 0),
+      waiting(3, 30, { kind: "stop" }),
+      act(4, { state: "queued", expires_at: 1_000_999 }),
+      act(5, { state: "pending-operator" }),
+    ];
+    expect(pendingCount(acts, NOW_MS)).toBe(3);
+    expect(pendingCount([], NOW_MS)).toBe(0);
+  });
+
+  it("writes the time left as m:ss and says expired at zero", () => {
+    expect(leftText(300)).toBe("5:00");
+    expect(leftText(247)).toBe("4:07");
+    expect(leftText(9)).toBe("0:09");
+    expect(leftText(0)).toBe("expired");
+    expect(leftText(-3)).toBe("expired");
+  });
+
+  it("?pending=1 is a board filter that narrows the acts to those waiting", () => {
+    expect(parseBoardFilter("?pending=1")).toEqual({ pending: true });
+    expect(parseBoardFilter("?pending=yes")).toEqual({});
+    expect(parseBoardFilter("?pending=1&root=d-1")).toEqual({ pending: true, root: "d-1" });
+    expect(buildBoardFilter({ pending: true })).toBe("pending=1");
+    expect(boardHref({ pending: true })).toBe("/dispatch?pending=1");
+    const acts = [act(1, { state: "pending-operator" }), act(2, { state: "queued" }), act(3, { kind: "stop", state: "pending-operator" })];
+    expect(filterActs(acts, { pending: true }).map((a) => a.id)).toEqual(["d-1", "d-3"]);
+    expect(filterActs(acts, {}).length).toBe(3);
+  });
+});
+
+describe("DISP32 resume cost line", () => {
+  it("names the segments and, only when known, the size", () => {
+    expect(resumeCostText({ segments: 3, bytes: 32 * 1024 * 1024 })).toBe(
+      "Resumes a finished session: 3 segments, ~32.0 MiB",
+    );
+    expect(resumeCostText({ segments: 1 })).toBe("Resumes a finished session: 1 segment");
+    expect(resumeCostText({ segments: 2 })).not.toContain("MiB");
+  });
+
+  it("a pending resume is a deliverable act that needs the operator", () => {
+    expect(isPending({ kind: "resume", state: "pending-operator" })).toBe(true);
+    expect(isPending({ kind: "resume", state: "queued" })).toBe(false);
   });
 });

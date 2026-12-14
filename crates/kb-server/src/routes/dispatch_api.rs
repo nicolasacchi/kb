@@ -49,7 +49,7 @@ use axum::{
 };
 use kb_core::dispatch::{
     derive_state, seen_is_unconfirmed, Actor, Answers, Body as RowBody, Consent, FromKind, Kind,
-    OutcomeState, Row, Strength, Target,
+    OutcomeState, Row, Strength, Target, PENDING_EXPIRY_SECS,
 };
 use kb_core::events::EventBus;
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
@@ -67,7 +67,7 @@ pub const LIST_MAX: usize = 200;
 const CHAIN_BOUND: usize = 16;
 
 /// The kinds that are list items, with their wire words.
-const ACT_KINDS: [(&str, Kind); 9] = [
+const ACT_KINDS: [(&str, Kind); 10] = [
     ("start", Kind::Start),
     ("send", Kind::Send),
     ("answer", Kind::Answer),
@@ -75,6 +75,7 @@ const ACT_KINDS: [(&str, Kind); 9] = [
     ("stop", Kind::Stop),
     ("resume", Kind::Resume),
     ("reply", Kind::Reply),
+    ("interrupt", Kind::Interrupt),
     ("rule", Kind::Rule),
     ("policy", Kind::Policy),
 ];
@@ -180,6 +181,60 @@ pub struct ActFields {
     pub state: String,
     /// True when `seen` rests on an outcome flagged `unconfirmed`.
     pub unconfirmed: bool,
+    /// DISP31: only for a `pending-operator` act, the unix second its
+    /// consent window closes (`at` + 5 minutes). The derived state itself
+    /// turns `expired` only when the daemon's expiry loop writes the row, so
+    /// a client treats `now >= expires_at` as expired locally.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// DISP31: set when the operator edited the text before approving it:
+    /// when, and the scrubbed edited text (what was actually delivered).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edited: Option<EditedWire>,
+    /// DISP36: set on an `ask` act and on the `reply` that carries its
+    /// fork's answer. A display label only: the fork session itself is an
+    /// ordinary, unhidden session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side_question: Option<SideQuestionWire>,
+    /// DISP32: only for a `pending-operator` `resume` act, what resuming that
+    /// session costs to load. Filled at read time from the chain, never
+    /// stored, never scored; no dollar figure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_cost: Option<ResumeCost>,
+    /// DISP41: set on a question row (an `ask` the Claude ask hook recorded):
+    /// the recorded questions and their option labels, so the board can offer
+    /// one button per option. Display only; the answer goes through
+    /// `POST /api/dispatch` `kind=answer`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<crate::routes::dispatch_question::QuestionWire>,
+}
+
+/// What resuming a finished session loads: the transcript size when the
+/// live registry knows it (absent otherwise) and the number of segments.
+#[derive(Debug, Clone, Serialize)]
+pub struct ResumeCost {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    pub segments: u32,
+}
+
+/// DISP36: which session a side question was asked of, and the fork that
+/// answered it (known once the answer is recorded).
+#[derive(Debug, Clone, Serialize)]
+pub struct SideQuestionWire {
+    pub of_session: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork_session_id: Option<String>,
+}
+
+/// The reason a fork's answer row carries (and the report seam checks).
+pub const FORK_ANSWER_REASON: &str = "fork-answer";
+
+/// The operator's edit of a pending act, from its approve row.
+#[derive(Debug, Clone, Serialize)]
+pub struct EditedWire {
+    pub at: i64,
+    pub body: RowBody,
 }
 
 /// One list item: an act plus its one-line, daemon-rendered text.
@@ -334,6 +389,53 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// The operator's edit of `r`: the newest approve row that carries a
+    /// body (`reason: "edited"`).
+    fn edited_of(&self, r: &Row) -> Option<EditedWire> {
+        self.acting
+            .get(r.id.as_str())?
+            .iter()
+            .rev()
+            .find(|a| {
+                a.kind == Kind::Approve
+                    && a.from.kind != FromKind::Unknown
+                    && a.reason.as_deref() == Some("edited")
+            })
+            .and_then(|a| a.body.clone().map(|body| EditedWire { at: a.at, body }))
+    }
+
+    /// DISP36: the side-question label of an `ask` act, or of a `reply`
+    /// whose `of` is an ask and whose reason is [`FORK_ANSWER_REASON`].
+    fn side_question_of(&self, r: &Row) -> Option<SideQuestionWire> {
+        // DISP41: a question row is addressed to its own asker, not a side
+        // question of anyone.
+        if crate::routes::dispatch_question::is_question(r) {
+            return None;
+        }
+        let ask = match r.kind {
+            Kind::Ask => r,
+            Kind::Reply if r.reason.as_deref() == Some(FORK_ANSWER_REASON) => {
+                let a = *self.by_id.get(r.of.as_deref()?)?;
+                (a.kind == Kind::Ask).then_some(a)?
+            }
+            _ => return None,
+        };
+        let of_session = ask.to.as_ref()?.session_id.clone()?;
+        let fork_session_id = self
+            .acting
+            .get(ask.id.as_str())
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|a| a.kind == Kind::Reply && a.reason.as_deref() == Some(FORK_ANSWER_REASON))
+            .filter(|a| a.from.kind == FromKind::Session && a.from.id != ask.from.id)
+            .map(|a| a.from.id.clone());
+        Some(SideQuestionWire {
+            of_session,
+            fork_session_id,
+        })
+    }
+
     /// `(derived state wire string, unconfirmed)` of an act.
     fn state_of(&self, r: &Row) -> (String, bool) {
         let mut sub = vec![Self::lean(r)];
@@ -456,6 +558,18 @@ fn act_text(f: &ActFields) -> String {
     if f.unconfirmed {
         s.push_str(" (unconfirmed)");
     }
+    if let Some(q) = f.question.as_ref().and_then(|q| q.questions.first()) {
+        s.push_str(&format!(
+            "  asks the operator: {}",
+            crate::routes::dispatch_question::one_line(&q.question)
+        ));
+    }
+    if let Some(q) = &f.side_question {
+        s.push_str(&format!("  side-question of {}", q.of_session));
+        if let Some(fork) = &q.fork_session_id {
+            s.push_str(&format!(" fork {fork}"));
+        }
+    }
     if let Some(p) = &f.parent {
         s.push_str(&format!("  parent {p}"));
         if &f.root != p {
@@ -521,6 +635,11 @@ impl ActFields {
             answers: r.answers.clone(),
             rule_id: r.rule_id.clone(),
             consent: r.consent,
+            expires_at: (state == "pending-operator").then_some(r.at + PENDING_EXPIRY_SECS),
+            edited: ix.edited_of(r),
+            side_question: ix.side_question_of(r),
+            resume_cost: None,
+            question: crate::routes::dispatch_question::question_wire(r),
             state,
             unconfirmed,
         }
@@ -537,6 +656,24 @@ impl ActFields {
         }
         if let Some(b) = &mut self.body {
             scrub_text(&mut b.scrubbed);
+        }
+        if let Some(e) = &mut self.edited {
+            scrub_text(&mut e.body.scrubbed);
+        }
+        if let Some(q) = &mut self.side_question {
+            scrub_text(&mut q.of_session);
+            if let Some(f) = &mut q.fork_session_id {
+                scrub_text(f);
+            }
+        }
+        if let Some(q) = &mut self.question {
+            for s in &mut q.questions {
+                scrub_text(&mut s.header);
+                scrub_text(&mut s.question);
+                for o in &mut s.options {
+                    scrub_text(o);
+                }
+            }
         }
         if let Some(a) = &mut self.answers {
             scrub_text(&mut a.args_scrubbed);
@@ -796,6 +933,17 @@ fn loopback_of(state: &KbHandles, peer: SocketAddr, headers: &HeaderMap) -> bool
     )
 }
 
+/// DISP32: a pending `resume` carries what loading that session costs,
+/// computed now from the chain (never stored, never scored).
+async fn fill_resume_cost(state: &Arc<KbHandles>, act: &mut ActFields) {
+    if act.kind != Kind::Resume || act.state != "pending-operator" {
+        return;
+    }
+    if let Some(sid) = act.to.as_ref().and_then(|t| t.session_id.clone()) {
+        act.resume_cost = Some(crate::routes::dispatch_resume::resume_cost(state, &sid).await);
+    }
+}
+
 /// `GET /api/dispatch` — acts, newest first, paginated and filtered.
 pub async fn list(
     State(state): State<Arc<KbHandles>>,
@@ -817,7 +965,12 @@ pub async fn list(
     };
     let built = tokio::task::spawn_blocking(move || build_list(&rows, &filters, loopback)).await;
     match join_or_500(built) {
-        Ok(page) => no_store_json(page),
+        Ok(mut page) => {
+            for item in &mut page.items {
+                fill_resume_cost(&state, &mut item.act).await;
+            }
+            no_store_json(page)
+        }
         Err(resp) => resp,
     }
 }
@@ -850,7 +1003,10 @@ pub async fn show(
     let want = id.clone();
     let built = tokio::task::spawn_blocking(move || build_show(&rows, &want, loopback)).await;
     match join_or_500(built) {
-        Ok(Some(w)) => no_store_json(w),
+        Ok(Some(mut w)) => {
+            fill_resume_cost(&state, &mut w.act).await;
+            no_store_json(w)
+        }
         Ok(None) => unknown(),
         Err(resp) => resp,
     }
