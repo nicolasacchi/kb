@@ -700,11 +700,11 @@ impl LiveRegistry {
     pub fn bound_term_ignoring_silence(&self, sid: &str) -> Option<String> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let held = |r: &LiveRow| r.holder != Holder::Ended && r.term_bound_unix.is_some();
-        let row = g.get(sid).filter(|r| held(*r))?;
+        let row = g.get(sid).filter(|r| held(r))?;
         let row_term = row.term.clone()?;
         let winner = g
             .values()
-            .filter(|r| r.term.as_deref() == Some(row_term.as_str()) && held(*r))
+            .filter(|r| r.term.as_deref() == Some(row_term.as_str()) && held(r))
             .max_by(|a, b| {
                 a.term_bound_unix
                     .unwrap_or(i64::MIN)
