@@ -24,6 +24,15 @@ import { ActList } from "../components/dispatch/ActList";
 import { PolicyBar } from "../components/dispatch/PolicyBar";
 import "../styles/dispatch.css";
 
+/** The chip of the active Acts filter: session and/or chain, or just "Waiting for you". */
+function filterLabel(f: { session?: string; root?: string; pending?: boolean }): string {
+  const parts: string[] = [];
+  if (f.pending === true) parts.push("Waiting for you");
+  if (f.session !== undefined) parts.push(`Session ${f.session}`);
+  if (f.root !== undefined) parts.push(f.session !== undefined ? `chain ${f.root}` : `Chain ${f.root}`);
+  return parts.join(" / ");
+}
+
 // DISP14 — the Dispatch board: WHO did WHAT to WHOM, at a glance, and the
 // operator's own controls (approve/deny, pause, hands-off, stop a chain).
 // Server state rides TanStack Query and is re-read when `dispatch.updated`
@@ -35,7 +44,8 @@ export default function DispatchBoardRoute() {
   const identity = useIdentity();
   const actions = useDispatchActions();
   const confirm = useConfirm();
-  const now = useNowTick();
+  // A finer tick than the age labels need: the consent cards count their five minutes down.
+  const now = useNowTick(10_000);
   // The operator routes ride the terminal-tier gate: with that tier not
   // admitted for this caller the board is read-only, and says so.
   const canAct = identity?.terminal_admitted === true;
@@ -44,7 +54,7 @@ export default function DispatchBoardRoute() {
   // DISP24: `?session=` / `?root=` narrow the Acts list only (the Needs-you list is never filtered).
   const [params, setParams] = useSearchParams();
   const filter = useMemo(() => parseBoardFilter(params.toString()), [params]);
-  const filtered = filter.session !== undefined || filter.root !== undefined;
+  const filtered = filter.session !== undefined || filter.root !== undefined || filter.pending === true;
   const view = useMemo(() => filterActs(data.acts, filter), [data.acts, filter]);
   const rows = useMemo(() => threadRows(view), [view]);
   const toggles = useMemo(() => sessionToggles(data.acts, data.policy), [data.acts, data.policy]);
@@ -53,6 +63,7 @@ export default function DispatchBoardRoute() {
     const next = new URLSearchParams(params);
     next.delete("session");
     next.delete("root");
+    next.delete("pending");
     setParams(next);
   };
 
@@ -111,7 +122,7 @@ export default function DispatchBoardRoute() {
           canAct={canAct}
           actions={actions}
           now={now}
-          onApprove={(id) => void actions.run(`approve:${id}`, () => approveAct(id))}
+          onApprove={(id, text) => void actions.run(`approve:${id}`, () => approveAct(id, text))}
           onDeny={(id) => void actions.run(`deny:${id}`, () => denyAct(id))}
         />
         <section className="kb-dispatch__all" aria-labelledby="kb-dispatch-all-h">
@@ -121,8 +132,7 @@ export default function DispatchBoardRoute() {
           {filtered && (
             <p className="kb-dispatch__filter" data-testid="dispatch-filter">
               <span className="kb-dispatch__chip">
-                {filter.session !== undefined ? `Session ${filter.session}` : `Chain ${filter.root}`}
-                {filter.session !== undefined && filter.root !== undefined ? ` / chain ${filter.root}` : ""}
+                {filterLabel(filter)}
               </span>
               <button type="button" className="kb-dispatch__btn kb-dispatch__btn--quiet" aria-label="Clear filter" onClick={clearFilter}>
                 Clear

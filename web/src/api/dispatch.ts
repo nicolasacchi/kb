@@ -75,6 +75,15 @@ export interface DispatchAct {
   unconfirmed: boolean;
   /** The daemon-rendered one line. */
   text: string;
+  /**
+   * DISP31: only on a `pending-operator` act, the unix second its 5-minute
+   * consent window closes. The derived state turns `expired` only when the
+   * daemon's expiry loop writes the row, so the client treats
+   * `now >= expires_at` as expired locally.
+   */
+  expires_at?: number;
+  /** DISP31: set when the operator edited the text before approving it. */
+  edited?: { at: number; body: DispatchBody };
 }
 
 export interface DispatchList {
@@ -171,7 +180,13 @@ async function operatorPost(path: string, body?: unknown): Promise<DispatchOpRes
 
 const act = (id: string, verb: string) => `/api/dispatch/${encodeURIComponent(id)}/${verb}`;
 
-export const approveAct = (id: string) => operatorPost(act(id, "approve"));
+/**
+ * Approve releases the act (DISP31). With `text` the operator edits it first:
+ * that text is what is delivered, and the row records the edit. A pending act
+ * whose raw text is gone (a daemon restart) answers 409 `text-lost`.
+ */
+export const approveAct = (id: string, text?: string) =>
+  operatorPost(act(id, "approve"), text === undefined ? undefined : { text });
 export const denyAct = (id: string) => operatorPost(act(id, "deny"));
 export const stopChain = (root: string) => operatorPost(act(root, "stop-chain"));
 export const setPaused = (paused: boolean) =>

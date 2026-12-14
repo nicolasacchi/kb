@@ -6,9 +6,13 @@ import { join, resolve } from "node:path";
 
 // DISP14 - the Dispatch board end to end: a daemon of its own (port 4740) with
 // `[dispatch]` and `[terminal]` both on, a hand-seeded SYNTHETIC ledger holding
-// one act that waits for the operator, and a real browser that opens /dispatch,
+// two acts that wait for the operator, and a real browser that opens /dispatch,
 // reads the full text, clicks Approve and watches the row leave Needs-you and
 // read `queued` - with exactly one approve row appended to the ledger.
+// DISP31: the acts are RECENT (a pending act expires after five minutes) and the
+// first is an `ask` (a kind with no delivery path, so approving it is one row);
+// the second is a `send` whose raw text lives nowhere (what a restart leaves
+// behind): its Approve is refused `text-lost`, the card says so, Deny clears it.
 //
 // A daemon of its own, not the shared one: the shared daemon runs with both
 // tiers off, and turning them on there would move every other spec's DOM.
@@ -84,18 +88,31 @@ path = "${source}"
   mkdirSync(join(tmp, "cache"), { recursive: true });
   ledgerPath = join(dispatchDir, "ledger.jsonl");
   const zeros = "0".repeat(64);
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const LOST_TEXT = "a send whose raw text died with the previous process";
   writeFileSync(
     ledgerPath,
     [
       row({
         seq: 1,
         id: "d-1",
-        at: 1_700_000_000,
-        kind: "send",
+        at: nowSecs,
+        kind: "ask",
         from: { kind: "session", id: "s-demo-aa11", harness: "claude", strength: "claimed" },
         to: { session_id: "s-demo-bb22", harness: "omp", cwd_basename: "demo" },
         depth: 0,
         body: { scrubbed: PENDING_TEXT, sha256: zeros, len: PENDING_TEXT.length },
+        consent: "operator",
+      }),
+      row({
+        seq: 2,
+        id: "d-2",
+        at: nowSecs,
+        kind: "send",
+        from: { kind: "session", id: "s-demo-cc33", harness: "claude", strength: "claimed" },
+        to: { session_id: "s-demo-dd44", harness: "omp", cwd_basename: "demo" },
+        depth: 0,
+        body: { scrubbed: LOST_TEXT, sha256: zeros, len: LOST_TEXT.length },
         consent: "operator",
       }),
       "",
@@ -130,9 +147,11 @@ test.describe("dispatch board", () => {
     await expect(page.getByTestId("dispatch-board")).toBeVisible();
 
     // Needs-you lists the act with its FULL scrubbed text and a claimed sender.
-    const need = page.getByTestId("dispatch-needs-row");
-    await expect(need).toHaveCount(1);
+    const need = page.locator('[data-testid="dispatch-needs-row"][data-act-id="d-1"]');
+    await expect(page.getByTestId("dispatch-needs-row")).toHaveCount(2);
     await expect(need.getByTestId("dispatch-needs-text")).toHaveText(PENDING_TEXT);
+    // DISP31: the card counts its five minutes down.
+    await expect(need.getByTestId("dispatch-needs-left")).toContainText("expires in");
     await expect(need.getByTestId("dispatch-sender")).toContainText("claimed");
     await expect(need.getByTestId("dispatch-sender")).toContainText("s-demo-aa11");
     await expect(need).toContainText("s-demo-bb22");
@@ -144,7 +163,7 @@ test.describe("dispatch board", () => {
     await need.getByRole("button", { name: /Approve d-1/ }).click();
 
     // The row leaves Needs-you and reads queued, with no reload (SSE re-read).
-    await expect(page.getByTestId("dispatch-needs-row")).toHaveCount(0, { timeout: 10_000 });
+    await expect(need).toHaveCount(0, { timeout: 10_000 });
     await expect(act.getByTestId("dispatch-state")).toHaveAttribute("data-state", "queued");
 
     // Exactly one approve row, written by the operator.
@@ -155,6 +174,21 @@ test.describe("dispatch board", () => {
     expect(added.of).toBe("d-1");
     expect(added.from.kind).toBe("operator");
     expect(added.from.strength).toBe("operator");
+  });
+
+  test("an act whose text is gone cannot be approved as is; Deny clears it", async ({ page }) => {
+    await page.goto(`${BASE}/dispatch`);
+    const need = page.locator('[data-testid="dispatch-needs-row"][data-act-id="d-2"]');
+    await expect(need).toHaveCount(1);
+    const before = ledgerLines().length;
+    await need.getByRole("button", { name: /^Approve d-2/ }).click();
+    await expect(need.getByTestId("dispatch-needs-lost")).toBeVisible();
+    await expect(need.getByRole("button", { name: /^Approve d-2/ })).toBeDisabled();
+    // The refused approve wrote nothing.
+    expect(ledgerLines().length).toBe(before);
+    await need.getByRole("button", { name: /^Deny d-2/ }).click();
+    await expect(need).toHaveCount(0, { timeout: 10_000 });
+    expect(ledgerLines().length).toBe(before + 1);
   });
 
   test("the sessions page links to the board when dispatch is on", async ({ page }) => {

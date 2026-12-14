@@ -78,7 +78,7 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use kb_core::dispatch::{
     derive_state, Actor, Consent, DerivedState, DispatchLedger, FromKind, Kind, NewRow,
-    OutcomeState, Row, Strength, Target, BODY_MAX_BYTES, QUEUE_TTL_SECS,
+    OutcomeState, Row, Strength, Target, BODY_MAX_BYTES, PENDING_EXPIRY_SECS, QUEUE_TTL_SECS,
 };
 use kb_core::sessions::live::LiveState;
 
@@ -480,6 +480,39 @@ struct Queue {
     active: HashSet<u64>,
 }
 
+/// The raw text of an act that waits for the operator (DISP31). Memory only:
+/// the ledger holds the scrubbed copy, so after a restart this is gone and an
+/// approve is refused `text-lost` rather than delivering the scrubbed copy.
+pub struct PendingHold {
+    /// The raw text as the sender wrote it.
+    pub raw_text: String,
+    /// A pending `start` only: the raw working directory (the ledger keeps
+    /// the basename alone).
+    pub cwd: Option<String>,
+    /// The act row's `at`: when its 5-minute consent window opened.
+    pub held_at: i64,
+}
+
+impl fmt::Debug for PendingHold {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingHold")
+            .field("text_len", &self.raw_text.len())
+            .field("has_cwd", &self.cwd.is_some())
+            .field("held_at", &self.held_at)
+            .finish()
+    }
+}
+
+/// Pending acts the service knows about, by act seq. Memory only.
+#[derive(Default)]
+struct PendingBook {
+    /// Raw texts (a pending `stop` has none).
+    holds: HashMap<u64, PendingHold>,
+    /// Every pending act's consent window start (`at`), for the expiry loop,
+    /// so the loop never rescans the ledger.
+    opened: BTreeMap<u64, i64>,
+}
+
 // A transient value moved straight into the held map; boxing buys nothing.
 #[allow(clippy::large_enum_variant)]
 enum Step {
@@ -516,6 +549,9 @@ pub struct DeliveryService {
     /// beat, by target session id (act ids, in delivery order). Memory only:
     /// a restart loses it and those acts stay `delivered`.
     awaiting_seen: Mutex<HashMap<String, Vec<String>>>,
+    /// DISP31: pending-operator acts' raw texts and consent windows. Memory
+    /// only; never held across an `.await`.
+    pending: Mutex<PendingBook>,
     /// Test seam: parks the NEXT ledger read after it has read, so a test
     /// can interleave a second submit between a read and what follows it.
     #[cfg(test)]
@@ -575,6 +611,7 @@ impl DeliveryService {
             hooks: Arc::new(NoHooks),
             queue: Mutex::new(Queue::default()),
             awaiting_seen: Mutex::new(HashMap::new()),
+            pending: Mutex::new(PendingBook::default()),
             #[cfg(test)]
             read_park: Mutex::new(None),
         }
@@ -821,12 +858,127 @@ impl DeliveryService {
     /// it re-derives the act, sees the stop row and drops its own text. No
     /// row is appended here: the `stop` row already derives `cancelled`.
     pub fn cancel(&self, act_seq: u64) -> bool {
+        self.drop_pending(act_seq);
         let mut q = self.lock();
         let had = q.held.remove(&act_seq).is_some();
         if had {
             q.active.remove(&act_seq);
         }
         had
+    }
+
+    fn pending_book(&self) -> std::sync::MutexGuard<'_, PendingBook> {
+        self.pending.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// DISP31: remember the raw text of a `pending-operator` act (memory
+    /// only) and start its consent window at `hold.held_at`.
+    pub fn hold_pending(&self, act_seq: u64, hold: PendingHold) {
+        let mut b = self.pending_book();
+        b.opened.insert(act_seq, hold.held_at);
+        b.holds.insert(act_seq, hold);
+    }
+
+    /// DISP31: a pending act that has no text to hold (a `stop`) still opens
+    /// a consent window the expiry loop watches.
+    pub fn track_pending(&self, act_seq: u64, at: i64) {
+        self.pending_book().opened.insert(act_seq, at);
+    }
+
+    /// DISP31: take the held text out (an approve is delivering it). The
+    /// consent window is closed too.
+    pub fn take_pending(&self, act_seq: u64) -> Option<PendingHold> {
+        let mut b = self.pending_book();
+        b.opened.remove(&act_seq);
+        b.holds.remove(&act_seq)
+    }
+
+    /// DISP31: drop the held text and the window (deny, stop, stop-chain,
+    /// expiry). True when something was held.
+    pub fn drop_pending(&self, act_seq: u64) -> bool {
+        let mut b = self.pending_book();
+        b.opened.remove(&act_seq);
+        b.holds.remove(&act_seq).is_some()
+    }
+
+    /// DISP31: whether a raw text is held for `act_seq` (never the text).
+    pub fn has_pending_text(&self, act_seq: u64) -> bool {
+        self.pending_book().holds.contains_key(&act_seq)
+    }
+
+    /// DISP31: acts the service watches for expiry (a count, for tests).
+    pub fn pending_count(&self) -> usize {
+        self.pending_book().opened.len()
+    }
+
+    /// DISP31: write `outcome{expired, pending-expired}` for the pending act
+    /// `act_seq` NOW and drop its text. Returns false (writing nothing) when
+    /// the act is no longer `pending-operator`.
+    pub async fn expire_pending_act(&self, act_seq: u64) -> bool {
+        self.drop_pending(act_seq);
+        let Ok(rows) = self.read_rows().await else {
+            return false;
+        };
+        let Some(act) = rows.iter().find(|r| r.seq == act_seq) else {
+            return false;
+        };
+        if derive_state(act_seq, &rows) != Some(DerivedState::PendingOperator) {
+            return false;
+        }
+        let id = act.id.clone();
+        match self
+            .append_outcome(
+                &id,
+                OutcomeState::Expired,
+                Some("pending-expired"),
+                None,
+                None,
+            )
+            .await
+        {
+            Ok(()) => {
+                AuditCtx::from_row(act).emit("pending-expired");
+                true
+            }
+            Err(err) => {
+                tracing::warn!(act = %id, error = %err, "dispatch expiry append failed");
+                false
+            }
+        }
+    }
+
+    /// DISP31: expire every pending act whose consent window is
+    /// [`PENDING_EXPIRY_SECS`] old. The daemon's 1 s loop calls it. Returns
+    /// how many `expired` rows were appended.
+    pub async fn expire_pending(&self) -> usize {
+        let now = self.clock.now_unix();
+        let due: Vec<u64> = self
+            .pending_book()
+            .opened
+            .iter()
+            .filter(|(_, at)| **at + PENDING_EXPIRY_SECS <= now)
+            .map(|(seq, _)| *seq)
+            .collect();
+        let mut n = 0;
+        for seq in due {
+            if self.expire_pending_act(seq).await {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// DISP31: after a restart, watch every act still `pending-operator`
+    /// (its raw text is gone; an approve answers `text-lost`).
+    async fn track_boot_pending(&self) {
+        let Ok(rows) = self.read_rows().await else {
+            return;
+        };
+        for r in rows.iter().filter(|r| ACT_KINDS.contains(&r.kind)) {
+            if derive_state(r.seq, &rows) == Some(DerivedState::PendingOperator) {
+                self.track_pending(r.seq, r.at);
+            }
+        }
     }
 
     /// Drop the pending `seen` marks of a session that ended: it will never
@@ -936,6 +1088,12 @@ impl DeliveryService {
     /// Restart: every act still derived `queued` gets `expired(restart)`.
     /// `pending-operator` acts are untouched. Returns the count.
     pub async fn expire_on_boot(&self) -> Result<usize, String> {
+        let n = self.expire_queued_on_boot().await?;
+        self.track_boot_pending().await;
+        Ok(n)
+    }
+
+    async fn expire_queued_on_boot(&self) -> Result<usize, String> {
         let l = self.ledger.clone();
         let hooks = self.hooks.clone();
         let at = self.clock.now_unix();
@@ -2596,5 +2754,108 @@ mod tests {
         assert_eq!(out, SubmitOutcome::Refused("target-stopped".into()));
         assert!(r.runner.pasted_texts().is_empty());
         assert_eq!(r.state(seq), "refused:target-stopped");
+    }
+    fn hold(text: &str) -> PendingHold {
+        PendingHold {
+            raw_text: text.into(),
+            cwd: None,
+            held_at: 900,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pending_act_expires_after_the_window_and_its_text_is_dropped() {
+        let r = rig();
+        let pending = r.act(Kind::Send, Consent::Operator, Some("wait"));
+        r.svc.hold_pending(pending, hold("raw words"));
+        assert!(r.svc.has_pending_text(pending));
+        // 900 + 300 = 1200: one second early nothing happens.
+        r.clock.0.store(1199, Ordering::SeqCst);
+        assert_eq!(r.svc.expire_pending().await, 0);
+        assert_eq!(r.state(pending), "pending-operator");
+        r.clock.0.store(1200, Ordering::SeqCst);
+        assert_eq!(r.svc.expire_pending().await, 1);
+        assert_eq!(r.state(pending), "expired");
+        assert!(!r.svc.has_pending_text(pending), "the held text is gone");
+        let last = r.rows().last().cloned().unwrap();
+        assert_eq!(last.reason.as_deref(), Some("pending-expired"));
+        assert_eq!(last.state, Some(OutcomeState::Expired));
+        // Once is enough: nothing more to expire.
+        assert_eq!(r.svc.expire_pending().await, 0);
+        assert_eq!(r.svc.pending_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_approved_or_denied_act_is_never_expired_and_take_returns_the_text_once() {
+        let r = rig();
+        let a = r.act(Kind::Send, Consent::Operator, Some("a"));
+        r.svc.hold_pending(a, hold("one"));
+        let taken = r.svc.take_pending(a).expect("the held text");
+        assert_eq!(taken.raw_text, "one");
+        assert!(r.svc.take_pending(a).is_none(), "taken once");
+        assert_eq!(r.svc.pending_count(), 0, "the window closed with the take");
+        // A stale entry whose act was approved meanwhile writes nothing.
+        let b = r.act(Kind::Send, Consent::Operator, Some("b"));
+        r.svc.track_pending(b, 900);
+        let mut ap = NewRow::new(950, Kind::Approve, sender());
+        ap.of = Some(r.rows().iter().find(|x| x.seq == b).unwrap().id.clone());
+        r.ledger.append(ap).unwrap();
+        r.clock.0.store(5_000, Ordering::SeqCst);
+        assert_eq!(r.svc.expire_pending().await, 0);
+        assert_eq!(r.state(b), "queued");
+    }
+
+    #[tokio::test]
+    async fn drop_and_cancel_forget_the_held_text() {
+        let r = rig();
+        let a = r.act(Kind::Send, Consent::Operator, Some("a"));
+        r.svc.hold_pending(a, hold("secret one"));
+        assert!(r.svc.drop_pending(a));
+        assert!(!r.svc.has_pending_text(a));
+        assert!(!r.svc.drop_pending(a), "nothing left to drop");
+        let b = r.act(Kind::Send, Consent::Operator, Some("b"));
+        r.svc.hold_pending(b, hold("secret two"));
+        r.svc.cancel(b);
+        assert!(
+            !r.svc.has_pending_text(b),
+            "a stop drops the pending text too"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restarted_service_watches_pending_acts_but_has_no_text() {
+        let r = rig();
+        let pending = r.act(Kind::Send, Consent::Operator, Some("wait"));
+        r.svc.hold_pending(pending, hold("raw"));
+        let svc2 = DeliveryService::new(
+            r.ledger.clone(),
+            r.runner.clone(),
+            r.probe.clone(),
+            r.switch.clone(),
+            r.clock.clone(),
+        );
+        svc2.expire_on_boot().await.unwrap();
+        assert!(
+            !svc2.has_pending_text(pending),
+            "memory only: the text died with the process"
+        );
+        assert_eq!(svc2.pending_count(), 1, "but its window is watched");
+        r.clock.0.store(1_300, Ordering::SeqCst);
+        assert_eq!(svc2.expire_pending().await, 1);
+        assert_eq!(r.state(pending), "expired");
+    }
+
+    #[test]
+    fn a_pending_hold_never_prints_its_text() {
+        let h = PendingHold {
+            raw_text: "TOPSECRET".into(),
+            cwd: Some("/work/private".into()),
+            held_at: 1,
+        };
+        let shown = format!("{h:?}");
+        assert!(
+            !shown.contains("TOPSECRET") && !shown.contains("private"),
+            "{shown}"
+        );
     }
 }

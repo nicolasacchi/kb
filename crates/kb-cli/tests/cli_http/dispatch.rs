@@ -100,6 +100,11 @@ fn seed(paths: &KbPaths) {
 }
 
 async fn boot(enabled: bool) -> (tempfile::TempDir, String) {
+    boot_with(enabled, false).await
+}
+
+/// `extra_pending` appends d-14: an agent's send waiting for the operator.
+async fn boot_with(enabled: bool, extra_pending: bool) -> (tempfile::TempDir, String) {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("corpus");
     std::fs::create_dir_all(&source).unwrap();
@@ -113,6 +118,14 @@ async fn boot(enabled: bool) -> (tempfile::TempDir, String) {
     cfg.dispatch.enabled = Some(enabled);
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     seed(&paths);
+    if extra_pending {
+        let l = DispatchLedger::open(&paths).unwrap();
+        let mut n = NewRow::new(120, Kind::Send, session("s-gg77", "claude"));
+        n.consent = Consent::Operator;
+        n.to = to("s-hh88", "omp");
+        n.body_raw = Some("needs a tap");
+        l.append(n).unwrap();
+    }
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
         .await
         .expect("serve");
@@ -175,6 +188,33 @@ async fn ls_prints_the_daemons_text_with_actor_harness_session_target_and_state(
     let (code, _, err) = run(&tmp, &url, &["dispatch", "ls", "--state", "bogus"]);
     assert_eq!(code, 1);
     assert!(err.contains("unknown state"), "{err}");
+}
+
+/// DISP31: `ls --pending` is `--state pending-operator` (and conflicts with
+/// `--state`); there is no verb that approves or denies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ls_pending_lists_only_acts_waiting_for_the_operator_and_no_verb_approves() {
+    let (tmp, url) = boot_with(true, true).await;
+    let (code, out, err) = run(&tmp, &url, &["dispatch", "ls", "--pending"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.lines().count(), 1, "only d-14 waits: {out}");
+    assert!(
+        out.starts_with("d-14 ") && out.contains("pending-operator"),
+        "{out}"
+    );
+    let (code, _, _) = run(
+        &tmp,
+        &url,
+        &["dispatch", "ls", "--pending", "--state", "queued"],
+    );
+    assert_ne!(code, 0, "--pending conflicts with --state");
+    for verb in ["approve", "deny", "edit"] {
+        let (code, _, err) = run(&tmp, &url, &["dispatch", verb, "d-14"]);
+        assert_eq!(code, 2, "`kb dispatch {verb}` must be a usage error: {err}");
+    }
+    // Nothing above approved it.
+    let (_, out, _) = run(&tmp, &url, &["dispatch", "ls", "--pending"]);
+    assert_eq!(out.lines().count(), 1, "{out}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -26,4 +26,15 @@ describe("dispatch.css", () => {
     expect(code).not.toMatch(/font-size:\s*[0-9.]+(px|rem)/);
     expect(code).not.toMatch(/z-index/);
   });
+
+  it("DISP31: the pending chip and the consent buttons are the touch size on a phone", () => {
+    const phone = fs
+      .readFileSync(new URL("../../styles/phone/consent.css", import.meta.url), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(phone).toMatch(/:root:root \.kb-dispatch-link--pending\s*\{[^}]*min-height:\s*var\(--touch-min\)/);
+    expect(phone).toMatch(/:root:root \.kb-dispatch__need \.kb-dispatch__btn\s*\{[^}]*min-height:\s*var\(--touch-min\)/);
+    expect(phone).toMatch(/\.kb-dispatch__edit-text\s*\{[^}]*font-size:\s*var\(--fs-input\)/);
+    // The base chip rule also meets the token (it inherits the link's).
+    expect(code).toMatch(/\.kb-dispatch-link--pending\s*\{/);
+  });
 });

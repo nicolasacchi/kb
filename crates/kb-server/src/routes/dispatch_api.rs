@@ -49,7 +49,7 @@ use axum::{
 };
 use kb_core::dispatch::{
     derive_state, seen_is_unconfirmed, Actor, Answers, Body as RowBody, Consent, FromKind, Kind,
-    OutcomeState, Row, Strength, Target,
+    OutcomeState, Row, Strength, Target, PENDING_EXPIRY_SECS,
 };
 use kb_core::events::EventBus;
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
@@ -180,6 +180,23 @@ pub struct ActFields {
     pub state: String,
     /// True when `seen` rests on an outcome flagged `unconfirmed`.
     pub unconfirmed: bool,
+    /// DISP31: only for a `pending-operator` act, the unix second its
+    /// consent window closes (`at` + 5 minutes). The derived state itself
+    /// turns `expired` only when the daemon's expiry loop writes the row, so
+    /// a client treats `now >= expires_at` as expired locally.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// DISP31: set when the operator edited the text before approving it:
+    /// when, and the scrubbed edited text (what was actually delivered).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edited: Option<EditedWire>,
+}
+
+/// The operator's edit of a pending act, from its approve row.
+#[derive(Debug, Clone, Serialize)]
+pub struct EditedWire {
+    pub at: i64,
+    pub body: RowBody,
 }
 
 /// One list item: an act plus its one-line, daemon-rendered text.
@@ -332,6 +349,21 @@ impl<'a> Index<'a> {
             reason: r.reason.clone(),
             consent: r.consent,
         }
+    }
+
+    /// The operator's edit of `r`: the newest approve row that carries a
+    /// body (`reason: "edited"`).
+    fn edited_of(&self, r: &Row) -> Option<EditedWire> {
+        self.acting
+            .get(r.id.as_str())?
+            .iter()
+            .rev()
+            .find(|a| {
+                a.kind == Kind::Approve
+                    && a.from.kind != FromKind::Unknown
+                    && a.reason.as_deref() == Some("edited")
+            })
+            .and_then(|a| a.body.clone().map(|body| EditedWire { at: a.at, body }))
     }
 
     /// `(derived state wire string, unconfirmed)` of an act.
@@ -521,6 +553,8 @@ impl ActFields {
             answers: r.answers.clone(),
             rule_id: r.rule_id.clone(),
             consent: r.consent,
+            expires_at: (state == "pending-operator").then_some(r.at + PENDING_EXPIRY_SECS),
+            edited: ix.edited_of(r),
             state,
             unconfirmed,
         }
@@ -537,6 +571,9 @@ impl ActFields {
         }
         if let Some(b) = &mut self.body {
             scrub_text(&mut b.scrubbed);
+        }
+        if let Some(e) = &mut self.edited {
+            scrub_text(&mut e.body.scrubbed);
         }
         if let Some(a) = &mut self.answers {
             scrub_text(&mut a.args_scrubbed);
