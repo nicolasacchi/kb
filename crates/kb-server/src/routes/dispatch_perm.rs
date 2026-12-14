@@ -1144,7 +1144,7 @@ mod tests {
             "/w/n.ipynb"
         );
         let other = args_for("mcp__x__go", &json!({"q": "hello", "n": 3}));
-        assert_eq!(other, "q=hello, n");
+        assert_eq!(other, "n, q=hello", "keys come out sorted: deterministic");
         assert_eq!(args_for("Bash", &json!({})), "(no arguments)");
     }
 
