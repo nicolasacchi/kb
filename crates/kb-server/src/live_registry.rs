@@ -807,7 +807,12 @@ impl LiveRegistry {
                     && holds_term(r, now_unix, &policy)
             });
             let event = if claim.is_start { "start" } else { "other" };
-            match crate::terminal::binding::bound_at(event, None, other_holds, claim.bind_at.min(now_unix)) {
+            match crate::terminal::binding::bound_at(
+                event,
+                None,
+                other_holds,
+                claim.bind_at.min(now_unix),
+            ) {
                 Some(t) => {
                     if let Some(row) = g.get_mut(&sid) {
                         row.term = Some(claim.term.clone());

@@ -3099,7 +3099,11 @@ async fn a_dispatched_child_bound_without_any_listing_accepts_an_approved_interr
         false,
     )
     .await;
-    assert_eq!((st, v["state"].as_str()), (202, Some("pending-operator")), "{v}");
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
     let id = v["id"].as_str().unwrap().to_string();
     let resp = reqwest::Client::new()
         .post(format!("http://{}/api/dispatch/{id}/approve", s.addr))
@@ -3133,5 +3137,9 @@ async fn a_resumed_child_binds_without_any_listing_and_gets_its_text() {
     // No `/api/terms` call anywhere: the launch alone made the term known.
     beat(s.addr, "child-1", "start", Some(&term)).await;
     wait_pastes(&s, 1).await;
-    assert!(s.fake.pastes()[0].ends_with("\ncarry on"), "{:?}", s.fake.pastes());
+    assert!(
+        s.fake.pastes()[0].ends_with("\ncarry on"),
+        "{:?}",
+        s.fake.pastes()
+    );
 }

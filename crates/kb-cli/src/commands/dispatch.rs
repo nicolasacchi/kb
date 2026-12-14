@@ -1630,7 +1630,9 @@ mod tests {
         let o = judge_until(&show, Until::Terminal).unwrap();
         assert_eq!(
             not_ready_line(&o, &show).as_deref(),
-            Some("the terminal is still open in kb-term (see the terminals page); nothing was typed")
+            Some(
+                "the terminal is still open in kb-term (see the terminals page); nothing was typed"
+            )
         );
         let blocked = json!({"state": "refused:target-blocked"});
         let o = judge_until(&blocked, Until::Terminal).unwrap();
