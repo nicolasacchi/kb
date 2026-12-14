@@ -163,9 +163,9 @@ struct GiveupBody {
 }
 
 #[derive(Debug, Deserialize)]
-struct PollQuery {
+pub struct PollQuery {
     #[serde(default)]
-    session_id: Option<String>,
+    pub session_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------

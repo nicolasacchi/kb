@@ -8267,9 +8267,7 @@ async fn main() -> Result<()> {
                     };
                     commands::dispatch_ask::ask(args, json, d, b).await
                 }
-                DispatchAction::Answer { id, option } => {
-                    dp::answer(&id, &option, json, d, b).await
-                }
+                DispatchAction::Answer { id, option } => dp::answer(&id, &option, json, d, b).await,
                 DispatchAction::Claim { id, session } => dp::claim(&id, &session, json, d, b).await,
                 DispatchAction::Report {
                     id,
