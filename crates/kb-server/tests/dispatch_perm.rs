@@ -345,13 +345,15 @@ async fn the_hook_routes_admit_a_token_caller_off_loopback() {
             std::fs::create_dir_all(&paths.config).unwrap();
             std::fs::write(paths.token_file(), TOKEN).unwrap();
         },
-    )
+    request(s.addr, SID, "echo hi").await;
     .await;
     let id = request(s.addr, SID, "echo hi").await;
     // A daemon in a container sees the host's hook as a bridge address: the
     // daemon token admits it. (The refusals are pinned in dispatch_host.rs.)
     let (st, v) = parsed(perm_post_h(s.addr, &bash(SID, "echo x"), &XFF).await);
     assert_eq!(st, 202, "{v}");
+    // A newer request of the same session supersedes the first; poll the new.
+    let id = v["id"].as_str().unwrap().to_string();
     let (st, v) = parsed(poll_h(s.addr, &id, SID, &XFF).await);
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["state"], "pending");
