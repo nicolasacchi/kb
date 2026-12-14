@@ -207,6 +207,18 @@ pub struct ActFields {
     /// `POST /api/dispatch` `kind=answer`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question: Option<crate::routes::dispatch_question::QuestionWire>,
+    /// DISP43: set when a standing rule, not a live tap, decided this act:
+    /// which rule and what it decided. The board reads "allowed by rule d-N".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided_by_rule: Option<RuleDecisionWire>,
+}
+
+/// DISP43: the standing rule that decided an act.
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleDecisionWire {
+    pub rule_id: String,
+    /// `allow` or `deny`.
+    pub decision: &'static str,
 }
 
 /// What resuming a finished session loads: the transcript size when the
@@ -258,6 +270,9 @@ pub struct ThreadRowWire {
     pub state: Option<OutcomeState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// DISP43: the standing rule that made this approve or deny.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
     pub text: String,
 }
 
@@ -387,6 +402,31 @@ impl<'a> Index<'a> {
             reason: r.reason.clone(),
             consent: r.consent,
         }
+    }
+
+    /// DISP43: the standing rule that decided `r`: the newest approve or deny
+    /// row on it that carries a `rule_id` and `reason: "rule"`.
+    fn rule_decision_of(&self, r: &Row) -> Option<RuleDecisionWire> {
+        self.acting
+            .get(r.id.as_str())?
+            .iter()
+            .rev()
+            .find(|a| {
+                matches!(a.kind, Kind::Approve | Kind::Deny)
+                    && a.from.kind != FromKind::Unknown
+                    && a.reason.as_deref() == Some(crate::dispatch_rules::DECISION_REASON)
+                    && a.rule_id.is_some()
+            })
+            .and_then(|a| {
+                Some(RuleDecisionWire {
+                    rule_id: a.rule_id.clone()?,
+                    decision: if a.kind == Kind::Approve {
+                        "allow"
+                    } else {
+                        "deny"
+                    },
+                })
+            })
     }
 
     /// The operator's edit of `r`: the newest approve row that carries a
@@ -580,6 +620,17 @@ fn act_text(f: &ActFields) -> String {
 }
 
 fn thread_text(t: &ThreadRowWire) -> String {
+    // DISP43: a decision a standing rule made names the rule, not a person.
+    if let Some(rule) = &t.rule_id {
+        let verb = match t.kind {
+            Kind::Approve => Some("allowed"),
+            Kind::Deny => Some("denied"),
+            _ => None,
+        };
+        if let Some(verb) = verb {
+            return format!("{} {verb} by rule {rule}", t.id);
+        }
+    }
     let mut s = format!("{} {} {}", t.id, who(&t.actor), kind_word(t.kind));
     if let Some(st) = t.state {
         s.push(' ');
@@ -640,6 +691,7 @@ impl ActFields {
             side_question: ix.side_question_of(r),
             resume_cost: None,
             question: crate::routes::dispatch_question::question_wire(r),
+            decided_by_rule: ix.rule_decision_of(r),
             state,
             unconfirmed,
         }
@@ -653,6 +705,9 @@ impl ActFields {
         }
         if let Some(r) = &mut self.rule_id {
             scrub_text(r);
+        }
+        if let Some(d) = &mut self.decided_by_rule {
+            scrub_text(&mut d.rule_id);
         }
         if let Some(b) = &mut self.body {
             scrub_text(&mut b.scrubbed);
@@ -704,11 +759,15 @@ fn thread_wire(r: &Row, loopback: bool) -> ThreadRowWire {
         actor: actor_wire(&r.from),
         state: r.state,
         reason: r.reason.clone(),
+        rule_id: r.rule_id.clone(),
         text: String::new(),
     };
     t.text = thread_text(&t);
     if !loopback {
         t.actor.rescrub();
+        if let Some(rule) = &mut t.rule_id {
+            scrub_text(rule);
+        }
         if let Some(reason) = &mut t.reason {
             scrub_text(reason);
         }
