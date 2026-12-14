@@ -1327,4 +1327,20 @@ mod tests {
         assert_eq!(status("runner-unavailable"), StatusCode::BAD_GATEWAY);
         assert_eq!(status("terminal-disabled"), StatusCode::CONFLICT);
     }
+
+    /// DISPBIND: a start that never bound a session answers `not-ready`; it
+    /// has no URN of its own, so it is the generic 409 refusal (and not the
+    /// target-blocked problem, because nothing was blocked).
+    #[tokio::test]
+    async fn not_ready_is_the_generic_conflict_refusal() {
+        let resp = refusal_response("d-7", "not-ready");
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["type"], ERR_REFUSED, "{v}");
+        assert_ne!(v["type"], ERR_TARGET_BLOCKED, "{v}");
+        assert!(v["detail"].as_str().unwrap().contains("not-ready"), "{v}");
+    }
 }
