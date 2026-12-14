@@ -1084,7 +1084,7 @@ async fn a_truncated_omp_command_is_never_answered_by_a_standing_allow_rule() {
     let post = |truncated: Option<bool>| {
         let mut body = json!({
             "session_id": SID, "tool_name": "bash", "harness": "omp",
-            "tool_input": {"command": "npm test && echo tail-kb-never-saw"},
+            "tool_input": {"command": "npm test --silent"},
         });
         if let Some(t) = truncated {
             body["truncated"] = json!(t);
