@@ -85,7 +85,7 @@ use kb_core::sessions::live::LiveState;
 use crate::state::KbHandles;
 use crate::terminal::binding::is_valid_term_id;
 use crate::terminal::runner_client::RunnerError;
-use crate::terminal::wire::{Harness, RunnerReply, RunnerRequest};
+use crate::terminal::wire::{Harness, KeyInput, RunnerReply, RunnerRequest};
 
 /// The hidden-client viewer the relay uses for every input call.
 const SPA_VIEWER: &str = "spa";
@@ -98,7 +98,7 @@ pub const START_SETTLE_SECS: i64 = 3;
 pub const START_READY_SECS: i64 = 60;
 
 /// Act kinds the service can find `queued` at boot.
-const ACT_KINDS: [Kind; 7] = [
+const ACT_KINDS: [Kind; 8] = [
     Kind::Start,
     Kind::Send,
     Kind::Resume,
@@ -106,6 +106,7 @@ const ACT_KINDS: [Kind; 7] = [
     Kind::Reply,
     Kind::Stop,
     Kind::Answer,
+    Kind::Interrupt,
 ];
 
 // ---------------------------------------------------------------------------
@@ -324,6 +325,17 @@ pub enum Op {
         /// Target terminal id.
         term_id: String,
     },
+    /// DISP33: stop a WORKING target's turn with one `Esc`, then paste
+    /// `text` and Enter. Only ever submitted for an act the operator
+    /// approved (`admit` requires `queued`, which an interrupt reaches only
+    /// through an approve row). A target that is not working gets the plain
+    /// paste, no key.
+    InterruptPaste {
+        /// Target terminal id.
+        term_id: String,
+        /// The raw text (marker line included). Memory only.
+        text: String,
+    },
     /// Launch a harness, then paste `text` (marker line + prompt) as its
     /// first message once the child is READY (see the module doc).
     Start {
@@ -354,6 +366,11 @@ impl fmt::Debug for Op {
                 .field("text_len", &text.len())
                 .finish(),
             Op::Kill { term_id } => f.debug_struct("Kill").field("term_id", term_id).finish(),
+            Op::InterruptPaste { term_id, text } => f
+                .debug_struct("InterruptPaste")
+                .field("term_id", term_id)
+                .field("text_len", &text.len())
+                .finish(),
             Op::Start { harness, text, .. } => f
                 .debug_struct("Start")
                 .field("harness", harness)
@@ -452,6 +469,12 @@ struct Entry {
     launched: Option<Launched>,
     /// `Op::Start` only: the bound session and when it was first seen ready.
     bound: Option<(String, i64)>,
+    /// `Op::InterruptPaste` only: the `Esc` has been sent (set BEFORE the
+    /// key, so a busy retry never sends a second one).
+    interrupted: bool,
+    /// `Op::InterruptPaste` only: the target was not working, so the act
+    /// was settled as a plain send (no key); a retry keeps that decision.
+    plain_send: bool,
 }
 
 /// A terminal a `Start` launched.
@@ -467,6 +490,7 @@ impl fmt::Debug for Entry {
             .field("op", &self.op)
             .field("enq_at", &self.enq_at)
             .field("pasted", &self.pasted)
+            .field("interrupted", &self.interrupted)
             .field("launched", &self.launched.as_ref().map(|l| &l.term_id))
             .finish()
     }
@@ -531,6 +555,7 @@ enum Trigger {
 enum Plan {
     Launch(RunnerRequest),
     Paste(String, String),
+    Interrupt(String, String),
     Kill(String),
     Start,
 }
@@ -714,7 +739,7 @@ impl DeliveryService {
     /// appended.
     fn validate(op: &Op) -> Result<(), &'static str> {
         match op {
-            Op::PasteEnter { term_id, text } => {
+            Op::PasteEnter { term_id, text } | Op::InterruptPaste { term_id, text } => {
                 if !is_valid_term_id(term_id) {
                     return Err("bad-term-id");
                 }
@@ -766,6 +791,8 @@ impl DeliveryService {
             audit,
             launched: None,
             bound: None,
+            interrupted: false,
+            plain_send: false,
         };
         Ok(self.drive(act_seq, entry, Trigger::Submit).await)
     }
@@ -833,7 +860,9 @@ impl DeliveryService {
                 .filter(|(_, e)| {
                     e.session.as_deref() == Some(session_id)
                         || match &e.op {
-                            Op::PasteEnter { term_id, .. } | Op::Kill { term_id } => {
+                            Op::PasteEnter { term_id, .. }
+                            | Op::InterruptPaste { term_id, .. }
+                            | Op::Kill { term_id } => {
                                 self.probe.gate(term_id).bound_session.as_deref()
                                     == Some(session_id)
                             }
@@ -1157,7 +1186,9 @@ impl DeliveryService {
         }
         let mut scopes: Vec<String> = e.session.iter().cloned().collect();
         match &e.op {
-            Op::PasteEnter { term_id, .. } | Op::Kill { term_id } => {
+            Op::PasteEnter { term_id, .. }
+            | Op::InterruptPaste { term_id, .. }
+            | Op::Kill { term_id } => {
                 scopes.extend(self.probe.gate(term_id).bound_session);
             }
             Op::Start { .. } => {
@@ -1181,11 +1212,21 @@ impl DeliveryService {
     }
 
     async fn delivered(&self, e: &Entry, term_id: Option<&str>, session_id: Option<&str>) -> Step {
+        self.delivered_why(e, term_id, session_id, None).await
+    }
+
+    async fn delivered_why(
+        &self,
+        e: &Entry,
+        term_id: Option<&str>,
+        session_id: Option<&str>,
+        reason: Option<&str>,
+    ) -> Step {
         if let Err(err) = self
             .append_outcome(
                 &e.act_id,
                 OutcomeState::Delivered,
-                None,
+                reason,
                 term_id,
                 session_id,
             )
@@ -1196,7 +1237,10 @@ impl DeliveryService {
         }
         // Text-bearing deliveries wait for the target's next beat to be
         // marked `seen` (unconfirmed, see `on_beat`).
-        if matches!(e.op, Op::PasteEnter { .. } | Op::Start { .. }) {
+        if matches!(
+            e.op,
+            Op::PasteEnter { .. } | Op::InterruptPaste { .. } | Op::Start { .. }
+        ) {
             if let Some(sid) = session_id.or(e.session.as_deref()) {
                 self.awaiting_seen
                     .lock()
@@ -1241,6 +1285,7 @@ impl DeliveryService {
                 resume_sid,
             } => Plan::Launch(Self::launch_request(*harness, cwd, resume_sid.clone())),
             Op::PasteEnter { term_id, text } => Plan::Paste(term_id.clone(), text.clone()),
+            Op::InterruptPaste { term_id, text } => Plan::Interrupt(term_id.clone(), text.clone()),
             Op::Kill { term_id } => Plan::Kill(term_id.clone()),
             Op::Start { .. } => Plan::Start,
         };
@@ -1283,6 +1328,7 @@ impl DeliveryService {
                 }
                 self.paste_enter(e, term, text, None).await
             }
+            Plan::Interrupt(term, text) => self.interrupt_paste(e, term, text).await,
             Plan::Start => {
                 let now = self.clock.now_unix();
                 // Step 1: the launch (once).
@@ -1376,18 +1422,34 @@ impl DeliveryService {
     /// before an Enter-only retry), paste once, send Enter.
     async fn paste_enter(
         &self,
+        e: Entry,
+        term: String,
+        text: String,
+        session: Option<String>,
+    ) -> Step {
+        self.open_viewer(&term).await;
+        self.paste_after_open(e, term, text, session).await
+    }
+
+    /// The hidden viewer, best effort and idempotent.
+    async fn open_viewer(&self, term: &str) {
+        let _ = self
+            .runner
+            .call(&RunnerRequest::ViewerOpen {
+                id: term.to_string(),
+                viewer: SPA_VIEWER.to_string(),
+            })
+            .await;
+    }
+
+    /// [`paste_enter`](Self::paste_enter) with the viewer already open.
+    async fn paste_after_open(
+        &self,
         mut e: Entry,
         term: String,
         text: String,
         session: Option<String>,
     ) -> Step {
-        let _ = self
-            .runner
-            .call(&RunnerRequest::ViewerOpen {
-                id: term.clone(),
-                viewer: SPA_VIEWER.to_string(),
-            })
-            .await;
         if !e.pasted {
             let req = RunnerRequest::Paste {
                 id: term.clone(),
@@ -1421,8 +1483,74 @@ impl DeliveryService {
                 // line and no cleanup key is sent.
                 self.refuse(&e, &map_code(&code)).await
             }
-            Ok(RunnerReply::Ok { .. }) => self.delivered(&e, Some(&term), session.as_deref()).await,
+            Ok(RunnerReply::Ok { .. }) => {
+                // DISP33: an interrupt says which way it went. `Esc` sent
+                // is `unconfirmed` (no Interrupt beat is wired yet); a
+                // target that was not working got the plain paste.
+                let reason = match (&e.op, e.interrupted) {
+                    (Op::InterruptPaste { .. }, true) => Some("unconfirmed"),
+                    (Op::InterruptPaste { .. }, false) => Some("not-working-plain-send"),
+                    _ => None,
+                };
+                self.delivered_why(&e, Some(&term), session.as_deref(), reason)
+                    .await
+            }
         }
+    }
+
+    /// DISP33: the interrupt of an approved act. Order, observed on the
+    /// harness: one `Esc`, then the usual paste and Enter.
+    ///
+    /// - blocked: refused, no key (a dialog is never typed into);
+    /// - finished (`finished`/`presumed_ended`): refused `target-finished`;
+    /// - a harness other than claude and omp: `interrupt-unsupported`;
+    /// - WORKING: viewer open, `Esc` once (the flag is set BEFORE the key),
+    ///   then `paste_enter`; a failed `Esc` refuses and nothing is pasted;
+    /// - any other state (waiting, cold, stalled): the plain paste, no key.
+    ///
+    /// A busy answer from the runner holds the act like a send, and the
+    /// retry skips the key it already sent.
+    async fn interrupt_paste(&self, mut e: Entry, term: String, text: String) -> Step {
+        let facts = self.probe.gate(&term);
+        if facts.blocked {
+            return self.refuse(&e, "target-blocked").await;
+        }
+        if matches!(
+            facts.state,
+            Some(LiveState::Finished | LiveState::PresumedEnded)
+        ) {
+            return self.refuse(&e, "target-finished").await;
+        }
+        if !matches!(e.audit.harness.as_str(), "claude" | "omp") {
+            return self.refuse(&e, "interrupt-unsupported").await;
+        }
+        if !e.interrupted && !e.plain_send {
+            if facts.state == Some(LiveState::Working) {
+                e.interrupted = true;
+                self.open_viewer(&term).await;
+                let esc = RunnerRequest::Keys {
+                    id: term.clone(),
+                    viewer: SPA_VIEWER.to_string(),
+                    input: KeyInput::Named {
+                        named: vec!["Esc".to_string()],
+                    },
+                };
+                match self.runner.call(&esc).await {
+                    Err(c) => return self.refuse(&e, call_reason(c)).await,
+                    Ok(RunnerReply::Err { code, .. }) => {
+                        return self.refuse(&e, &map_code(&code)).await;
+                    }
+                    Ok(RunnerReply::Ok { .. }) => {
+                        // The viewer is already open: no second open
+                        // between the key and the paste.
+                        return self.paste_after_open(e, term, text, None).await;
+                    }
+                }
+            } else {
+                e.plain_send = true;
+            }
+        }
+        self.paste_enter(e, term, text, None).await
     }
 }
 
@@ -1486,6 +1614,7 @@ mod tests {
                     RunnerRequest::Kill { .. } => "kill",
                     RunnerRequest::ViewerOpen { .. } => "viewer_open",
                     RunnerRequest::ViewerClose { .. } => "viewer_close",
+                    RunnerRequest::Keys { .. } => "keys",
                     _ => "other",
                 })
                 .map(String::from)
@@ -2123,10 +2252,195 @@ mod tests {
             }),
             launched: None,
             bound: None,
+            interrupted: false,
+            plain_send: false,
         };
         let s = format!("{op:?} {e:?}");
         assert!(!s.contains(secret), "{s}");
         assert!(s.contains("text_len"));
+        let ip = Op::InterruptPaste {
+            term_id: "t1".into(),
+            text: secret.into(),
+        };
+        let s = format!("{ip:?}");
+        assert!(!s.contains(secret), "{s}");
+        assert!(s.contains("text_len"));
+    }
+
+    // -- DISP33 interrupt ----------------------------------------------------
+
+    fn interrupt_op(text: &str) -> Op {
+        Op::InterruptPaste {
+            term_id: "t1".into(),
+            text: text.into(),
+        }
+    }
+
+    impl Rig {
+        /// An approved interrupt to a `harness` session; returns its seq.
+        fn interrupt(&self, harness: &str, body: &str) -> u64 {
+            let mut n = NewRow::new(900, Kind::Interrupt, sender());
+            n.consent = Consent::Operator;
+            n.body_raw = Some(body);
+            n.to = Some(Target {
+                harness: harness.into(),
+                ..target("sess-1")
+            });
+            let act = self.ledger.append(n).unwrap();
+            let op = Actor {
+                kind: FromKind::Operator,
+                id: "operator".into(),
+                harness: String::new(),
+                strength: Strength::Operator,
+            };
+            let mut ap = NewRow::new(901, Kind::Approve, op);
+            ap.of = Some(act.id.clone());
+            ap.consent = Consent::Free;
+            self.ledger.append(ap).unwrap();
+            act.seq
+        }
+        fn keys_sent(&self) -> usize {
+            self.runner
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| matches!(c, RunnerRequest::Keys { .. }))
+                .count()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unapproved_interrupt_sends_nothing() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        let mut n = NewRow::new(900, Kind::Interrupt, sender());
+        n.consent = Consent::Operator;
+        n.body_raw = Some("stop");
+        n.to = Some(target("sess-1"));
+        let seq = r.ledger.append(n).unwrap().seq;
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await,
+            Err(SubmitError::NotApproved)
+        );
+        assert_eq!(r.keys_sent(), 0);
+        assert!(r.runner.ops().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_working_target_gets_one_esc_strictly_before_the_paste() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(
+            r.runner.ops(),
+            vec!["viewer_open", "keys", "paste", "enter"]
+        );
+        let calls = r.runner.calls.lock().unwrap().clone();
+        let keys: Vec<&RunnerRequest> = calls
+            .iter()
+            .filter(|c| matches!(c, RunnerRequest::Keys { .. }))
+            .collect();
+        assert_eq!(keys.len(), 1);
+        assert!(matches!(
+            keys[0],
+            RunnerRequest::Keys { input: KeyInput::Named { named }, .. } if named == &vec!["Esc".to_string()]
+        ));
+        let last = r.rows().last().cloned().unwrap();
+        assert_eq!(last.state, Some(OutcomeState::Delivered));
+        assert_eq!(last.reason.as_deref(), Some("unconfirmed"));
+    }
+
+    #[tokio::test]
+    async fn a_waiting_target_gets_a_plain_send_with_no_key() {
+        let r = rig();
+        r.set_state(Some(LiveState::Waiting), false);
+        let seq = r.interrupt("omp", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(r.keys_sent(), 0);
+        assert_eq!(r.runner.ops(), vec!["viewer_open", "paste", "enter"]);
+        let last = r.rows().last().cloned().unwrap();
+        assert_eq!(last.reason.as_deref(), Some("not-working-plain-send"));
+    }
+
+    #[tokio::test]
+    async fn a_busy_retry_never_sends_a_second_esc() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        r.runner.set(Box::new(|req| match req {
+            RunnerRequest::Paste { .. } => Some(err("busy")),
+            _ => None,
+        }));
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert_eq!(r.keys_sent(), 1);
+        r.runner.set(Box::new(|_| None));
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
+        assert_eq!(r.keys_sent(), 1, "a retry sent a second Esc");
+    }
+
+    #[tokio::test]
+    async fn a_failed_esc_refuses_and_pastes_nothing() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        r.runner.set(Box::new(|req| match req {
+            RunnerRequest::Keys { .. } => Some(err("no-viewer")),
+            _ => None,
+        }));
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Refused("target-gone".into())
+        );
+        assert!(!r.runner.ops().contains(&"paste".to_string()));
+    }
+
+    #[tokio::test]
+    async fn blocked_finished_and_unsupported_targets_get_no_key_and_no_paste() {
+        for (state, blocked, harness, want) in [
+            (Some(LiveState::Working), true, "claude", "target-blocked"),
+            (
+                Some(LiveState::Finished),
+                false,
+                "claude",
+                "target-finished",
+            ),
+            (
+                Some(LiveState::PresumedEnded),
+                false,
+                "omp",
+                "target-finished",
+            ),
+            (
+                Some(LiveState::Working),
+                false,
+                "codex",
+                "interrupt-unsupported",
+            ),
+        ] {
+            let r = rig();
+            r.set_state(state, blocked);
+            let seq = r.interrupt(harness, "stop");
+            assert_eq!(
+                r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+                SubmitOutcome::Refused(want.into()),
+                "{harness} {state:?}"
+            );
+            assert_eq!(r.keys_sent(), 0);
+            assert!(!r.runner.ops().contains(&"paste".to_string()));
+            assert_eq!(r.state(seq), format!("refused:{want}"));
+        }
     }
 
     // -- no raw text on disk or in logs ------------------------------------

@@ -24,6 +24,7 @@ const SPA_DIST = resolve(REPO_ROOT, "web", "dist");
 const PORT = 4740;
 const BASE = `http://127.0.0.1:${PORT}`;
 const DAEMON = "dispatch-e2e";
+const INTERRUPT_TEXT = "stop what you are doing and read the new brief first";
 const PENDING_TEXT = "please run the migration for the demo project, then report the row count";
 
 let proc: ChildProcess | null = null;
@@ -115,6 +116,18 @@ path = "${source}"
         body: { scrubbed: LOST_TEXT, sha256: zeros, len: LOST_TEXT.length },
         consent: "operator",
       }),
+      // DISP33: an interrupt waiting for the operator. It is only read, never approved.
+      row({
+        seq: 3,
+        id: "d-3",
+        at: nowSecs,
+        kind: "interrupt",
+        from: { kind: "session", id: "s-demo-ee55", harness: "claude", strength: "claimed" },
+        to: { session_id: "s-demo-ff66", harness: "claude", cwd_basename: "demo" },
+        depth: 0,
+        body: { scrubbed: INTERRUPT_TEXT, sha256: zeros, len: INTERRUPT_TEXT.length },
+        consent: "operator",
+      }),
       "",
     ].join("\n"),
     "utf-8",
@@ -148,7 +161,7 @@ test.describe("dispatch board", () => {
 
     // Needs-you lists the act with its FULL scrubbed text and a claimed sender.
     const need = page.locator('[data-testid="dispatch-needs-row"][data-act-id="d-1"]');
-    await expect(page.getByTestId("dispatch-needs-row")).toHaveCount(2);
+    await expect(page.getByTestId("dispatch-needs-row")).toHaveCount(3);
     await expect(need.getByTestId("dispatch-needs-text")).toHaveText(PENDING_TEXT);
     // DISP31: the card counts its five minutes down.
     await expect(need.getByTestId("dispatch-needs-left")).toContainText("expires in");
@@ -174,6 +187,20 @@ test.describe("dispatch board", () => {
     expect(added.of).toBe("d-1");
     expect(added.from.kind).toBe("operator");
     expect(added.from.strength).toBe("operator");
+  });
+
+  test("DISP33: an interrupt card carries the plain STOP warning and an unchanged Approve", async ({ page }) => {
+    await page.goto(`${BASE}/dispatch`);
+    const need = page.locator('[data-testid="dispatch-needs-row"][data-act-id="d-3"]');
+    await expect(need).toHaveCount(1);
+    await expect(need.getByTestId("dispatch-needs-interrupt")).toContainText("STOP what the target is doing right now");
+    await expect(need.getByTestId("dispatch-needs-interrupt")).toContainText("Anything unsaved in that turn is lost");
+    await expect(need.getByTestId("dispatch-needs-text")).toHaveText(INTERRUPT_TEXT);
+    await expect(need.getByRole("button", { name: "Approve d-3" })).toBeVisible();
+    await expect(need.getByRole("button", { name: "Edit d-3" })).toBeVisible();
+    // A send card never shows it.
+    const send = page.locator('[data-testid="dispatch-needs-row"][data-act-id="d-2"]');
+    await expect(send.getByTestId("dispatch-needs-interrupt")).toHaveCount(0);
   });
 
   test("an act whose text is gone cannot be approved as is; Deny clears it", async ({ page }) => {
