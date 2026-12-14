@@ -1381,6 +1381,7 @@ mod tests {
                 decision: Some(Decision::Deny("SECRET-MESSAGE".into())),
                 delivered: false,
                 args_len: 4,
+                args: String::new(),
             },
         );
         let entry = format!("{:?}", st.lock().get("d-1").unwrap());

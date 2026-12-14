@@ -105,6 +105,7 @@ async fn boot(opts: Opts) -> Stack {
             enabled: Some(opts.dispatch),
             ask_hook: Some(opts.ask_hook),
             ask_wait_secs: opts.wait,
+            ..Default::default()
         },
         ..Default::default()
     };
