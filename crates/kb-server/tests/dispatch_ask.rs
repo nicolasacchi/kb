@@ -984,7 +984,14 @@ async fn a_pause_refuses_the_ask_itself_but_admits_the_report_of_a_begun_fork() 
     assert_eq!(fork(s.addr, &id, Some("parent-1")).await.0, 200);
     assert_eq!(operator_post(s.addr, "pause").await, 200);
     // A new ask is refused 503 and recorded as a refusal.
-    let (st, v) = ask(s.addr, "child-1", "another question", Some("parent-1"), false).await;
+    let (st, v) = ask(
+        s.addr,
+        "child-1",
+        "another question",
+        Some("parent-1"),
+        false,
+    )
+    .await;
     assert_eq!(st, 503, "{v}");
     assert_eq!(problem_type(&v), "urn:kb:errors:dispatch-paused");
     // The report of a fork that already began is admitted: it only records
