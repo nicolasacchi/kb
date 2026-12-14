@@ -1068,6 +1068,37 @@ fn state_of(v: &Value) -> String {
         .to_string()
 }
 
+/// DISPBIND: the extra line for a start that ended `refused:not-ready` (the
+/// terminal never bound a session in time; nothing was blocked and nothing
+/// was typed). The terminal id comes from the act's thread rows.
+pub(crate) fn not_ready_line(o: &Outcome, last: &Value) -> Option<String> {
+    let (Outcome::Refused { state, reason } | Outcome::Gone { state, reason }) = o else {
+        return None;
+    };
+    if state != "refused:not-ready" && reason.as_deref() != Some("not-ready") {
+        return None;
+    }
+    let term = last
+        .get("thread")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter().rev().find_map(|r| {
+                r.get("to")
+                    .and_then(|t| t.get("term_id"))
+                    .and_then(Value::as_str)
+            })
+        })
+        .or_else(|| {
+            last.get("to")
+                .and_then(|t| t.get("term_id"))
+                .and_then(Value::as_str)
+        });
+    Some(match term {
+        Some(t) => format!("the terminal {t} is still open in kb-term; nothing was typed"),
+        None => "the terminal is still open in kb-term; nothing was typed".to_string(),
+    })
+}
+
 fn finish(c: &Conn, id: &str, o: &Outcome, last: &Value) -> ! {
     if c.json {
         println!("{}", wait_json(id, o));
@@ -1088,6 +1119,9 @@ fn finish(c: &Conn, id: &str, o: &Outcome, last: &Value) -> ! {
             Outcome::TimedOut { state } => eprintln!("{id} still open ({state}) at the timeout"),
             Outcome::Unknown => eprintln!("{id}: no such dispatch act"),
             Outcome::Error(m) => eprintln!("{m}"),
+        }
+        if let Some(line) = not_ready_line(o, last) {
+            eprintln!("{line}");
         }
     }
     std::process::exit(exit_code(o));
@@ -1600,6 +1634,20 @@ mod tests {
         assert!(msg.contains("not enabled"), "{msg}");
         assert_eq!(new_refusal(429, &problem, "").1, "d-3 refused: rate-cap");
     }
+    #[test]
+    fn a_not_ready_start_says_the_terminal_is_still_open() {
+        let show = json!({"state": "refused:not-ready", "thread": [
+            {"reason": "not-ready", "to": {"term_id": "abc12345"}}]});
+        let o = judge_until(&show, Until::Terminal).unwrap();
+        assert_eq!(
+            not_ready_line(&o, &show).as_deref(),
+            Some("the terminal abc12345 is still open in kb-term; nothing was typed")
+        );
+        let blocked = json!({"state": "refused:target-blocked"});
+        let o = judge_until(&blocked, Until::Terminal).unwrap();
+        assert_eq!(not_ready_line(&o, &blocked), None);
+    }
+
     #[test]
     fn until_words_parse_and_reach_in_order() {
         assert_eq!(Until::parse("delivered"), Some(Until::Delivered));

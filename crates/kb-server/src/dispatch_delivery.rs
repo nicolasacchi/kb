@@ -55,8 +55,16 @@
 //! for a new session (the live spike pasted a first prompt within seconds of
 //! the SessionStart beat). A blocked target (a trust dialog shows first in a
 //! new hooked folder: it needs Down+Enter, which nothing here ever sends) or
-//! a terminal that is not ready within [`START_READY_SECS`] ends
-//! `refused:target-blocked`; the terminal is left running for the operator.
+//! `refused:target-blocked`. A terminal that never became ready within
+//! [`START_READY_SECS`] (no verified binding, or bound but never settled)
+//! ends `refused:not-ready` — nothing was blocked — with the terminal id on
+//! the row; the terminal is left running for the operator.
+//!
+//! DISPBIND: right after a successful launch the terminal is made known to
+//! the directory the beat binding verifies against (the launch reply's pane
+//! pid, else a runner `list` refresh), and a held start nudges the same
+//! refresh every tick, so the child's single `start` beat can bind without a
+//! browser ever listing terminals.
 //! A positional-prompt launch is unobserved. The `[kb-dispatch d-N ...]`
 //! marker line is composed by the caller; this service pastes exactly the
 //! text it is given.
@@ -94,7 +102,11 @@ const SPA_VIEWER: &str = "spa";
 /// working) before the first prompt of a `start` is pasted.
 pub const START_SETTLE_SECS: i64 = 3;
 /// Seconds after launch within which a `start` terminal must become ready,
-/// else the act ends `refused:target-blocked`.
+/// else the act ends `refused:not-ready` (a blocked target ends
+/// `refused:target-blocked` at once). Assumed, not measured beyond one
+/// production SessionStart beat 2 s after launch: 60 s leaves room for a
+/// heavy SessionStart hook (the beat itself is delayed by it) plus the
+/// 3 s settle; a slower host would need a config key, not a larger constant.
 pub const START_READY_SECS: i64 = 60;
 
 /// Act kinds the service can find `queued` at boot.
@@ -145,6 +157,19 @@ pub struct TargetFacts {
 pub trait TargetProbe: Send + Sync {
     /// Facts about `term_id` right now.
     fn gate(&self, term_id: &str) -> TargetFacts;
+
+    /// DISPBIND: make a just-launched terminal known to the binding
+    /// directory. `pane_pid` is the launch reply's pane pid; without one a
+    /// runner `list` refresh runs instead. Default: nothing.
+    fn seed_term<'a>(&'a self, _term_id: &'a str, _pane_pid: Option<i64>) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    /// DISPBIND: refresh the binding directory from the runner (rate-limited
+    /// by the shared 1 s guard). Default: nothing.
+    fn refresh(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// The enablement seam: `[dispatch] enabled` AND `[terminal] enabled`.
@@ -269,6 +294,25 @@ impl DeliveryRunner for LiveRunner {
 pub struct LiveProbe(pub Arc<KbHandles>);
 
 impl TargetProbe for LiveProbe {
+    fn seed_term<'a>(&'a self, term_id: &'a str, pane_pid: Option<i64>) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            match pane_pid.filter(|p| *p > 0) {
+                Some(pid) => {
+                    self.0.terminals.term_dir.insert(term_id, pid);
+                    self.0.live_registry.reevaluate_claims(
+                        &self.0.terminals.term_dir,
+                        chrono::Utc::now().timestamp(),
+                    );
+                }
+                None => crate::terminal::dir_refresh::refresh_term_dir(&self.0).await,
+            }
+        })
+    }
+
+    fn refresh(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move { crate::terminal::dir_refresh::refresh_term_dir(&self.0).await })
+    }
+
     fn gate(&self, term_id: &str) -> TargetFacts {
         let now = chrono::Utc::now().timestamp();
         let g = self.0.live_registry.term_gate(term_id, now);
@@ -741,6 +785,30 @@ impl DeliveryService {
         tracing::debug!(act = %e.act_id, reason, "dispatch refused");
         self.finish_row(e, OutcomeState::Refused, Some(reason))
             .await;
+        Step::Done(SubmitOutcome::Refused(reason.to_string()))
+    }
+
+    /// [`Self::refuse`] with the terminal (and bound session) on the row.
+    async fn refuse_with_term(
+        &self,
+        e: &Entry,
+        reason: &str,
+        term_id: &str,
+        session_id: Option<&str>,
+    ) -> Step {
+        tracing::debug!(act = %e.act_id, reason, "dispatch refused");
+        if let Err(err) = self
+            .append_outcome(
+                &e.act_id,
+                OutcomeState::Refused,
+                Some(reason),
+                Some(term_id),
+                session_id,
+            )
+            .await
+        {
+            tracing::warn!(act = %e.act_id, error = %err, "dispatch outcome append failed");
+        }
         Step::Done(SubmitOutcome::Refused(reason.to_string()))
     }
 
@@ -1286,6 +1354,13 @@ impl DeliveryService {
             .map(str::to_string)
     }
 
+    /// The launch reply's pane pid (positive), if it carries one.
+    fn launched_pid(data: &serde_json::Value) -> Option<i64> {
+        data.get("pane_pid")
+            .and_then(|v| v.as_i64())
+            .filter(|p| *p > 0)
+    }
+
     async fn execute(&self, mut e: Entry, trig: Trigger) -> Step {
         let plan = match &e.op {
             Op::Launch {
@@ -1303,7 +1378,10 @@ impl DeliveryService {
                 Err(c) => self.refuse(&e, call_reason(c)).await,
                 Ok(RunnerReply::Err { code, .. }) => self.refuse(&e, &map_code(&code)).await,
                 Ok(RunnerReply::Ok { data }) => match Self::launched_id(&data) {
-                    Some(id) => self.delivered(&e, Some(&id), None).await,
+                    Some(id) => {
+                        self.probe.seed_term(&id, Self::launched_pid(&data)).await;
+                        self.delivered(&e, Some(&id), None).await
+                    }
                     None => self.refuse(&e, "runner-bad-reply").await,
                 },
             },
@@ -1366,6 +1444,7 @@ impl DeliveryService {
                                         .and_then(|v| u16::try_from(v).ok())
                                         .unwrap_or(d)
                                 };
+                                self.probe.seed_term(&id, Self::launched_pid(&data)).await;
                                 self.hooks.launched(
                                     &id,
                                     harness.as_str(),
@@ -1421,12 +1500,20 @@ impl DeliveryService {
                             return self.paste_enter(e, term, text, Some(sid)).await;
                         }
                     }
-                    None => e.bound = None,
+                    None => {
+                        e.bound = None;
+                        // Held and unbound: a missed beat is not fatal, the
+                        // shared refresh (1 s guard) re-evaluates the claim.
+                        self.probe.refresh().await;
+                    }
                 }
                 if now - launched_at >= START_READY_SECS {
-                    // Not ready in time: the terminal stays running for the
-                    // operator (a trust dialog is theirs to answer).
-                    return self.refuse(&e, "target-blocked").await;
+                    // Not ready in time: nothing was blocked. The terminal
+                    // stays running for the operator.
+                    let bound_sid = e.bound.as_ref().map(|b| b.0.clone());
+                    return self
+                        .refuse_with_term(&e, "not-ready", &term, bound_sid.as_deref())
+                        .await;
                 }
                 Step::Hold(e)
             }
@@ -1688,10 +1775,22 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeProbe(Mutex<TargetFacts>);
+    struct FakeProbe(
+        Mutex<TargetFacts>,
+        Mutex<Vec<(String, Option<i64>)>>,
+        std::sync::atomic::AtomicUsize,
+    );
     impl TargetProbe for FakeProbe {
         fn gate(&self, _t: &str) -> TargetFacts {
             self.0.lock().unwrap().clone()
+        }
+        fn seed_term<'a>(&'a self, t: &'a str, pid: Option<i64>) -> BoxFuture<'a, ()> {
+            self.1.lock().unwrap().push((t.to_string(), pid));
+            Box::pin(async {})
+        }
+        fn refresh(&self) -> BoxFuture<'_, ()> {
+            self.2.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {})
         }
     }
 
@@ -2900,7 +2999,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_child_that_never_binds_is_refused_after_the_ready_window() {
+    async fn a_child_that_never_binds_is_refused_not_ready_after_the_ready_window() {
         let r = rig();
         unbind(&r);
         let seq = start_act(&r);
@@ -2911,12 +3010,67 @@ mod tests {
         assert!(r.svc.tick().await.is_empty());
         r.clock.0.store(1_000 + START_READY_SECS, Ordering::SeqCst);
         let out = r.svc.tick().await;
-        assert_eq!(
-            out,
-            vec![(seq, SubmitOutcome::Refused("target-blocked".into()))]
-        );
+        assert_eq!(out, vec![(seq, SubmitOutcome::Refused("not-ready".into()))]);
         assert_eq!(r.runner.ops(), ["launch"], "the terminal is left running");
-        assert_eq!(r.state(seq), "refused:target-blocked");
+        assert_eq!(r.state(seq), "refused:not-ready");
+        let last = r.rows().pop().unwrap();
+        assert_eq!(
+            last.to.and_then(|t| t.term_id).as_deref(),
+            Some("tnew"),
+            "the refusal names the terminal that was left open"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_seeds_the_launched_terminal_and_a_held_start_nudges_the_refresh() {
+        let r = rig();
+        unbind(&r);
+        r.runner.set(Box::new(|q| match q {
+            RunnerRequest::Launch { .. } => {
+                Some(ok(serde_json::json!({"id": "tnew", "pane_pid": 4242})))
+            }
+            _ => None,
+        }));
+        let seq = start_act(&r);
+        r.svc.submit(seq, start_op("hi")).await.unwrap();
+        assert_eq!(
+            *r.probe.1.lock().unwrap(),
+            vec![("tnew".to_string(), Some(4242))]
+        );
+        assert_eq!(r.probe.2.load(Ordering::SeqCst), 0);
+        r.clock.0.store(1_002, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty());
+        assert_eq!(
+            r.probe.2.load(Ordering::SeqCst),
+            1,
+            "a held unbound start nudges the directory refresh"
+        );
+        // A launch reply without a pane pid seeds with None (the probe lists).
+        let r = rig();
+        unbind(&r);
+        let seq = start_act(&r);
+        r.svc.submit(seq, start_op("hi")).await.unwrap();
+        assert_eq!(*r.probe.1.lock().unwrap(), vec![("tnew".to_string(), None)]);
+    }
+
+    #[tokio::test]
+    async fn a_resume_start_is_seeded_and_ends_not_ready_like_any_start() {
+        let r = rig();
+        unbind(&r);
+        let seq = start_act(&r);
+        let op = Op::Start {
+            harness: Harness::Claude,
+            cwd: "/tmp/x".into(),
+            text: "go on".into(),
+            resume_sid: Some("old-sid".into()),
+        };
+        assert_eq!(r.svc.submit(seq, op).await.unwrap(), SubmitOutcome::Held);
+        assert_eq!(*r.probe.1.lock().unwrap(), vec![("tnew".to_string(), None)]);
+        r.clock.0.store(1_000 + START_READY_SECS, Ordering::SeqCst);
+        assert_eq!(
+            r.svc.tick().await,
+            vec![(seq, SubmitOutcome::Refused("not-ready".into()))]
+        );
     }
 
     #[tokio::test]

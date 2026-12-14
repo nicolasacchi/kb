@@ -65,6 +65,10 @@ struct Fake {
     socket: std::path::PathBuf,
     rows: Arc<Mutex<Vec<Value>>>,
     reqs: Arc<Mutex<Vec<Value>>>,
+    /// Whether a launch reply carries `pane_pid` (the real runner's does).
+    reply_pid: Arc<std::sync::atomic::AtomicBool>,
+    /// The pane pid a launched terminal reports (reply and list).
+    pane_pid: Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl Fake {
@@ -110,7 +114,10 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let rows = Arc::new(Mutex::new(initial));
     let reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let reply_pid = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let pane_pid = Arc::new(std::sync::atomic::AtomicI64::new(PANE_PID));
     let (r2, q2) = (rows.clone(), reqs.clone());
+    let (rp2, pp2) = (reply_pid.clone(), pane_pid.clone());
     tokio::spawn(async move {
         let seq = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         loop {
@@ -118,6 +125,7 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
                 return;
             };
             let (rows, reqs, seq) = (r2.clone(), q2.clone(), seq.clone());
+            let (rp, pp) = (rp2.clone(), pp2.clone());
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stream);
                 let mut line = String::new();
@@ -133,8 +141,15 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         let n = seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let id = format!("new{n:05}");
-                        rows.lock().unwrap().push(row(&id));
-                        json!({"status": "ok", "data": {"id": id}})
+                        let pid = pp.load(std::sync::atomic::Ordering::SeqCst);
+                        let mut r = row(&id);
+                        r["pane_pid"] = json!(pid);
+                        rows.lock().unwrap().push(r);
+                        if rp.load(std::sync::atomic::Ordering::SeqCst) {
+                            json!({"status": "ok", "data": {"id": id, "pane_pid": pid}})
+                        } else {
+                            json!({"status": "ok", "data": {"id": id}})
+                        }
                     }
                     "viewer_open" | "viewer_close" | "paste" | "enter" => {
                         json!({"status": "ok", "data": {}})
@@ -147,7 +162,13 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
             });
         }
     });
-    Fake { socket, rows, reqs }
+    Fake {
+        socket,
+        rows,
+        reqs,
+        reply_pid,
+        pane_pid,
+    }
 }
 
 // ------------------------------------------------------------ boot
@@ -260,10 +281,20 @@ fn agent_body(prompt: &str, sid: &str) -> Value {
 }
 
 async fn beat(addr: std::net::SocketAddr, sid: &str, event: &str, term: Option<&str>) {
+    beat_pid(addr, sid, event, term, PANE_PID).await;
+}
+
+async fn beat_pid(
+    addr: std::net::SocketAddr,
+    sid: &str,
+    event: &str,
+    term: Option<&str>,
+    pid: i64,
+) {
     let mut body = json!({
         "v": 1, "session_id": sid, "harness": "claude", "event": event,
         "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        "cwd": "/work/proj", "pid": PANE_PID, "detail": {},
+        "cwd": "/work/proj", "pid": pid, "detail": {},
     });
     if let Some(t) = term {
         body["term"] = json!(t);
@@ -2909,4 +2940,141 @@ async fn resume_cost_is_absent_on_every_act_that_is_not_a_resume() {
     for it in list["items"].as_array().unwrap() {
         assert!(it.get("resume_cost").is_none(), "{it}");
     }
+}
+
+// ------------------------------------------------------------ DISPBIND
+//
+// The production defect: a dispatched child's single `start` beat arrived
+// while the daemon's terminal directory did not know the new terminal, so the
+// claim was dropped and the first prompt was never pasted. None of these
+// tests calls `/api/terms` (no `prime_directory`): the daemon alone has to
+// make the new terminal known.
+
+async fn wait_launched(s: &Stack) {
+    until("the runner launched a terminal", || {
+        s.fake.count("launch") == 1 && !s.fake.rows.lock().unwrap().is_empty()
+    })
+    .await;
+    // The launch reply has been handled (the term seeded) a moment later.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+}
+
+async fn wait_pastes(s: &Stack, n: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    while s.fake.pastes().len() < n {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{n} paste(s) expected: {:?}",
+            s.fake.ops()
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_start_beat_after_the_launch_binds_with_no_browser_and_pastes_once() {
+    let s = boot(Opts::on(), |_| {}).await;
+    let (st, v) = post_start(s.addr, &start_body("say hi"), true).await;
+    assert_eq!(st, 202, "{v}");
+    wait_launched(&s).await;
+    let term = s.fake.last_term();
+    // The launch was answered inside the act: the term is seeded already.
+    beat(s.addr, "child-1", "start", Some(&term)).await;
+    wait_pastes(&s, 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let pasted = s.fake.pastes();
+    assert_eq!(pasted.len(), 1, "pasted exactly once: {pasted:?}");
+    assert!(
+        pasted[0].starts_with("[kb-dispatch d-1 from operator]\nsay hi"),
+        "{:?}",
+        pasted[0]
+    );
+    until("the act is delivered", || {
+        ledger_rows(&s.paths)
+            .iter()
+            .any(|r| r.state == Some(OutcomeState::Delivered))
+    })
+    .await;
+    let rows = ledger_rows(&s.paths);
+    let delivered = rows
+        .iter()
+        .find(|r| r.state == Some(OutcomeState::Delivered))
+        .unwrap();
+    let to = delivered.to.as_ref().unwrap();
+    assert_eq!(to.term_id.as_deref(), Some(term.as_str()));
+    assert_eq!(to.session_id.as_deref(), Some("child-1"));
+}
+
+#[tokio::test]
+async fn a_start_beat_before_the_launch_reply_is_remembered_and_binds_after_the_list() {
+    let s = boot(Opts::on(), |_| {}).await;
+    // The launch reply carries no pane pid, so the daemon must LIST.
+    s.fake
+        .reply_pid
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let (st, v) = post_start(s.addr, &start_body("say hi"), true).await;
+    assert_eq!(st, 202, "{v}");
+    // The fake mints `new00000` and sleeps 100 ms before answering: the
+    // beat lands first, while the directory knows nothing.
+    until("the runner saw the launch", || s.fake.count("launch") == 1).await;
+    beat(s.addr, "child-b", "start", Some("new00000")).await;
+    wait_pastes(&s, 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(s.fake.pastes().len(), 1, "pasted exactly once");
+    until("the act is delivered", || {
+        ledger_rows(&s.paths).iter().any(|r| {
+            r.state == Some(OutcomeState::Delivered)
+                && r.to.as_ref().and_then(|t| t.session_id.as_deref()) == Some("child-b")
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_wrong_pid_never_binds_and_the_claim_is_not_retried() {
+    let s = boot(Opts::on(), |_| {}).await;
+    let (st, v) = post_start(s.addr, &start_body("say hi"), true).await;
+    assert_eq!(st, 202, "{v}");
+    wait_launched(&s).await;
+    let term = s.fake.last_term();
+    beat_pid(s.addr, "child-w", "start", Some(&term), PANE_PID + 1).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(s.fake.pastes().is_empty(), "a wrong pid never binds");
+    // A later directory listing must not resurrect the dropped claim.
+    prime_directory(s.addr).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(s.fake.pastes().is_empty(), "the claim was not re-bound");
+    assert!(!ledger_rows(&s.paths)
+        .iter()
+        .any(|r| r.state == Some(OutcomeState::Delivered)));
+}
+
+#[tokio::test]
+async fn a_dispatched_child_bound_without_any_listing_accepts_an_agent_send() {
+    let s = boot(Opts::on(), |_| {}).await;
+    beat(s.addr, "parent-1", "start", None).await;
+    let (st, v) = post_start(s.addr, &agent_body("child work", "parent-1"), false).await;
+    assert_eq!(st, 202, "{v}");
+    wait_launched(&s).await;
+    let term = s.fake.last_term();
+    beat(s.addr, "child-s", "start", Some(&term)).await;
+    wait_pastes(&s, 1).await;
+    until("the first prompt is delivered", || {
+        ledger_rows(&s.paths)
+            .iter()
+            .any(|r| r.state == Some(OutcomeState::Delivered))
+    })
+    .await;
+    // Idle at its prompt, then the parent sends: resolved through the
+    // registry binding, never through a directory nobody refreshed.
+    beat(s.addr, "child-s", "turn_end", Some(&term)).await;
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-s", "second message", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    wait_pastes(&s, 2).await;
+    assert!(s.fake.pastes()[1].ends_with("\nsecond message"));
 }
