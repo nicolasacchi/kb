@@ -64,6 +64,7 @@ fn kb_section(path: std::path::PathBuf) -> KbSection {
 
 struct Fake {
     socket: std::path::PathBuf,
+    #[allow(dead_code)]
     rows: Arc<Mutex<Vec<Value>>>,
     reqs: Arc<Mutex<Vec<Value>>>,
 }
