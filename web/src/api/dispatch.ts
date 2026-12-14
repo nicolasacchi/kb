@@ -85,6 +85,16 @@ export interface DispatchAct {
   expires_at?: number;
   /** DISP31: set when the operator edited the text before approving it. */
   edited?: { at: number; body: DispatchBody };
+  /**
+   * DISP32: only on a `pending-operator` `resume` act, what loading that session costs: the transcript size when
+   * the daemon knows it (absent otherwise) and the number of segments. Surfaced, never scored; no dollar figure.
+   */
+  resume_cost?: DispatchResumeCost;
+}
+
+export interface DispatchResumeCost {
+  bytes?: number;
+  segments: number;
 }
 
 export interface DispatchList {

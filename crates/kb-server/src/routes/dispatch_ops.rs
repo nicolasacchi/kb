@@ -35,10 +35,11 @@
 use crate::dispatch_delivery::{AuditCtx, Op, PolicyView};
 use crate::middleware::Identity;
 use crate::routes::dispatch_api::{self, build_list, build_show, Filters, LIST_MAX};
+use crate::routes::dispatch_claim::HoldHow;
 use crate::routes::dispatch_send::close_recorded;
 use crate::routes::dispatch_start::{
     compose_paste, compose_paste_edited, ensure_service, is_act_kind, launch_start, parse_harness,
-    prompt_problem, refuse_row, start_reply, Launch, LaunchCx,
+    prompt_problem, refuse_row, sender_harness, start_reply, Launch, LaunchCx,
 };
 use crate::state::KbHandles;
 use crate::terminal::gate::gate;
@@ -486,14 +487,14 @@ pub async fn approve(
     }
     let carries_text = matches!(
         act.kind,
-        Kind::Send | Kind::Reply | Kind::Start | Kind::Interrupt
+        Kind::Send | Kind::Reply | Kind::Start | Kind::Resume | Kind::Interrupt
     );
     if let Some(t) = &req.text {
         if !carries_text {
             return problem(
                 StatusCode::BAD_REQUEST,
                 "dispatch-bad-request",
-                "text can only edit a send, reply, interrupt or start",
+                "text can only edit a send, reply, interrupt, start or resume",
             );
         }
         if let Some(why) = prompt_problem(t) {
@@ -541,7 +542,7 @@ pub async fn approve(
         "approved"
     });
     let mut ids = vec![approve_row.id.clone()];
-    // answer/ask/resume have no route yet: the approve row is all there is.
+    // answer/ask have no route yet: the approve row is all there is.
     if let Some(svc) = &svc {
         let ctx = Release {
             state: &state,
@@ -569,6 +570,13 @@ pub async fn approve(
             Kind::Start => {
                 if let (Some(t), Some(cwd)) = (text, hold.and_then(|h| h.cwd)) {
                     release_start(&ctx, &t, &cwd, edited.is_some()).await;
+                }
+            }
+            // DISP32: the session and its cwd are re-derived now, so an
+            // edited text can release a resume whose held text was lost.
+            Kind::Resume => {
+                if let Some(t) = text {
+                    release_resume(&ctx, &t, edited.is_some()).await;
                 }
             }
             _ => {
@@ -619,6 +627,22 @@ async fn release_paste(cx: &Release<'_>, text: &str, edited: bool) {
     };
     let term = match resolve_now(cx.state, &sid, cx.now) {
         Ok(t) => t,
+        // DISP32: an omp session outside kb-term is reached through its own
+        // extension: the approve hands the text to the same hold a free act
+        // gets (same 15-minute window, claim and report).
+        Err("not-in-kb-term") if sender_harness(cx.state, &sid) == "omp" => {
+            release_ext(
+                cx,
+                &sid,
+                text,
+                HoldHow {
+                    interrupt: false,
+                    edited,
+                },
+            )
+            .await;
+            return;
+        }
         Err(reason) => {
             refuse_row(cx.state, cx.ledger, act, reason, cx.now).await;
             return;
@@ -642,6 +666,34 @@ async fn release_paste(cx: &Release<'_>, text: &str, edited: bool) {
     close_submit(cx, out).await;
 }
 
+/// DISP32/DISP33: hold an approved text for the omp extension of `sid`: ONE
+/// path for an approved send, reply and interrupt. The act stays `queued`;
+/// the extension claims and reports as for a free act. Re-checked NOW: an
+/// ended session has no extension left to claim, and a pause or a stop
+/// since the request still binds (the delivery service is not on this path).
+/// `how.interrupt` makes the claim carry `interrupt: true`.
+async fn release_ext(cx: &Release<'_>, sid: &str, text: &str, how: HoldHow) {
+    let act = cx.act;
+    if crate::routes::dispatch_resume::registry_finished(cx.state, sid, cx.now) {
+        refuse_row(cx.state, cx.ledger, act, "target-finished", cx.now).await;
+        return;
+    }
+    if PolicyView::from_rows(cx.rows).paused() {
+        refuse_row(cx.state, cx.ledger, act, "dispatch-paused", cx.now).await;
+        return;
+    }
+    if stopped_sessions(cx.rows).contains(sid) {
+        refuse_row(cx.state, cx.ledger, act, "target-stopped", cx.now).await;
+        return;
+    }
+    let held = crate::routes::dispatch_claim::hold(
+        cx.state, cx.rows, act, sid, &act.from, text, how, cx.now,
+    );
+    if let Err(reason) = held {
+        refuse_row(cx.state, cx.ledger, act, reason, cx.now).await;
+    }
+}
+
 /// DISP33: an approved interrupt. This is the ONLY place a key can be sent
 /// for an interrupt: the act is `queued` here only because the operator's
 /// approve row was just written (a deny, an expiry or a stop never reaches
@@ -652,8 +704,8 @@ async fn release_paste(cx: &Release<'_>, text: &str, edited: bool) {
 ///   not working gets the plain paste; blocked, finished, unsupported,
 ///   paused, hands-off and stopped are refused there with a named reason);
 /// - an omp session with no terminal: the text is held for its own
-///   extension with `interrupt: true` (the act stays `queued` until the
-///   extension reports);
+///   extension with `interrupt: true` ([`release_ext`]; the act stays
+///   `queued` until the extension reports);
 /// - anything else: `not-in-kb-term` / `unknown-target`.
 async fn release_interrupt(cx: &Release<'_>, text: &str, edited: bool) {
     let act = cx.act;
@@ -685,19 +737,11 @@ async fn release_interrupt(cx: &Release<'_>, text: &str, edited: bool) {
             close_submit(cx, out).await;
         }
         Err("not-in-kb-term") if act.to.as_ref().is_some_and(|t| t.harness == "omp") => {
-            if PolicyView::from_rows(cx.rows).paused() {
-                refuse_row(cx.state, cx.ledger, act, "dispatch-paused", cx.now).await;
-                return;
-            }
-            if stopped_sessions(cx.rows).contains(&sid) {
-                refuse_row(cx.state, cx.ledger, act, "target-stopped", cx.now).await;
-                return;
-            }
-            if let Err(reason) = crate::routes::dispatch_claim::hold_interrupt(
-                cx.state, cx.rows, act, &sid, &act.from, text, edited, cx.now,
-            ) {
-                refuse_row(cx.state, cx.ledger, act, reason, cx.now).await;
-            }
+            let how = HoldHow {
+                interrupt: true,
+                edited,
+            };
+            release_ext(cx, &sid, text, how).await;
         }
         Err(reason) => {
             refuse_row(cx.state, cx.ledger, act, reason, cx.now).await;
@@ -730,6 +774,48 @@ async fn release_start(cx: &Release<'_>, text: &str, cwd: &str, edited: bool) {
             text: pasted,
             max_terms,
             now: cx.now,
+            resume_sid: None,
+        },
+    )
+    .await;
+    if let Launch::Submitted(out) = launched {
+        close_submit(cx, out).await;
+    }
+}
+
+/// DISP32: a resume re-resolves the session, its harness and its cwd NOW,
+/// then goes through the launch block of a start with the harness resume id.
+async fn release_resume(cx: &Release<'_>, text: &str, edited: bool) {
+    let act = cx.act;
+    let (harness, cwd, raw) =
+        match crate::routes::dispatch_resume::resolve_for_release(cx.state, act, cx.rows, cx.now)
+            .await
+        {
+            Ok(t) => t,
+            Err(reason) => {
+                refuse_row(cx.state, cx.ledger, act, reason, cx.now).await;
+                return;
+            }
+        };
+    let max_terms = cx.state.config.read().await.terminal.max_terms();
+    let pasted = if edited {
+        compose_paste_edited(&act.id, &act.from, &act.from.harness, text)
+    } else {
+        compose_paste(&act.id, &act.from, &act.from.harness, text)
+    };
+    let launched = launch_start(
+        cx.state,
+        cx.ledger,
+        cx.svc,
+        &LaunchCx {
+            act,
+            rows: cx.rows,
+            harness,
+            cwd: &cwd,
+            text: pasted,
+            max_terms,
+            now: cx.now,
+            resume_sid: Some(raw),
         },
     )
     .await;

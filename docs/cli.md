@@ -1459,9 +1459,32 @@ kb dispatch send <SESSION|d-N> <TEXT...|->
                                     pause, the rate cap, a blocked or
                                     hands-off target, a stopped chain, a
                                     duplicate within 60 s, a cycle, an
-                                    unknown target or one outside kb-term.
+                                    unknown target, one outside kb-term, or one that
+                                    has ended (`target-finished`: use `resume`).
                                     Exit 0 accepted (delivered, queued or
                                     pending-operator) · 1 error.
+kb dispatch resume <SESSION> <TEXT...|->
+                                    LAUNCH a FINISHED session again and send
+                                    it a message: the daemon starts the
+                                    harness with that session's own resume id
+                                    in its recorded directory, then pastes
+                                    the text once the session is ready (the
+                                    same readiness gate and marker line as
+                                    `new`). Any member id of a long
+                                    (segmented) session resolves to the same
+                                    session. A session of your own chain is
+                                    resumed at once; any other is recorded
+                                    `pending-operator` and shows a cost line
+                                    (segments, size when known) on the
+                                    operator's consent card. Refused (exit
+                                    3): still running (use `send`), never
+                                    captured, not claude or omp, no known
+                                    directory, a transcript too large, a
+                                    cap, a pause, a duplicate. The daemon
+                                    does not hold a message while the
+                                    operator is typing into that terminal (no
+                                    signal exists for it). Same exits as
+                                    `send`: 0 accepted · 1 error · 3 refused.
 kb dispatch stop <d-N>              STOP an act: a queued act of yours is
                                     cancelled and its text dropped; a running
                                     child you started is not interrupted and
