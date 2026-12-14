@@ -1534,9 +1534,11 @@ nostdout_row "KB_BEAT_DRYRUN=1 without a log" x "$r"
 if jq -e '
      (.hooks.PermissionRequest | length) == 1
      and (.hooks.PermissionRequest[0] | has("matcher") | not)
-     and (.hooks.PermissionRequest[0].hooks | length) == 1
+     and (.hooks.PermissionRequest[0].hooks | length) == 2
      and (.hooks.PermissionRequest[0].hooks[0].command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/kb-beat-permission.sh\"")
      and (.hooks.PermissionRequest[0].hooks[0].timeout == 5)
+     and (.hooks.PermissionRequest[0].hooks[1].command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/kb-perm.sh\"")
+     and (.hooks.PermissionRequest[0].hooks[1].timeout == 130)
      and (.hooks.PreToolUse | length) >= 1 and (.hooks.PreToolUse[0].hooks | length) == 1
    ' "$HOOKS_JSON" >/dev/null 2>&1; then
   ok "hooks.json: a matcher-less PermissionRequest group, PreToolUse still one group with one command"

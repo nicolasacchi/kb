@@ -140,7 +140,7 @@ fn disabled_404() -> Response<Body> {
 
 /// `[dispatch] enabled` first (bodiless 404, before anything is opened), then
 /// the terminal-tier gate, unchanged.
-async fn operator_gate(
+pub(crate) async fn operator_gate(
     state: &Arc<KbHandles>,
     headers: &HeaderMap,
     identity: &Identity,
@@ -470,6 +470,16 @@ pub async fn approve(
             format!("no act {id}"),
         );
     };
+    // DISP42: a permission request (an answer with arguments and no
+    // question) is decided by `perm-decision`, which compares the tool and
+    // the argument hash. A bare approve has no such check.
+    if act.kind == Kind::Answer && act.answers.as_ref().is_some_and(|a| a.question.is_none()) {
+        return problem(
+            StatusCode::CONFLICT,
+            "perm-needs-decision",
+            format!("{id} is a permission request: decide it with Allow once or Deny"),
+        );
+    }
     let at = now();
     // The service is NOT built here: an approve that cannot release the act
     // must not run the boot-time restart expiry as a side effect.

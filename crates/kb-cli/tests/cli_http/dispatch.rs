@@ -1856,6 +1856,86 @@ async fn claim_json_passes_the_interrupt_flag_through() {
     assert_eq!(v["interrupt"], true);
 }
 
+// ------------------------------------------------------------ permit (DISP42)
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn permit_posts_a_proposal_naming_the_claimed_session_and_prints_the_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = seam_fake(
+        202,
+        r#"{"id":"d-12","state":"pending-operator","text":"d-12 proposes allow on d-5; it waits for the operator"}"#
+            .to_string(),
+    )
+    .await;
+    let out = kb(&tmp, &fake.url, &["dispatch", "permit", "d-5", "--allow"])
+        .env("KB_SESSION_ID", "sess-9")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "d-12 proposes allow on d-5; it waits for the operator\n"
+    );
+    let out = kb(&tmp, &fake.url, &["dispatch", "permit", "d-5", "--deny"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let seen = fake.seen.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![
+            (
+                "POST /api/dispatch/d-5/permit".to_string(),
+                json!({"decision": "allow", "session_id": "sess-9"})
+            ),
+            (
+                "POST /api/dispatch/d-5/permit".to_string(),
+                json!({"decision": "deny"})
+            ),
+        ],
+        "no KB_SESSION_ID: no claimed sender"
+    );
+    // Exactly one of --allow/--deny is required.
+    for args in [
+        vec!["dispatch", "permit", "d-5"],
+        vec!["dispatch", "permit", "d-5", "--allow", "--deny"],
+    ] {
+        let (code, _, _) = run(&tmp, &fake.url, &args);
+        assert_ne!(code, 0, "{args:?}");
+    }
+    assert_eq!(
+        fake.seen.lock().unwrap().len(),
+        2,
+        "usage errors post nothing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn permit_exit_codes_refused_3_unknown_2() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (status, urn, want) in [
+        (400, "session-required", 3),
+        (409, "self-direction", 3),
+        (409, "duplicate", 3),
+        (409, "dispatch-not-pending", 3),
+        (429, "rate-cap", 3),
+        (503, "dispatch-paused", 3),
+        (404, "dispatch-unknown", 2),
+        (500, "dispatch-failed", 1),
+    ] {
+        let reply = json!({
+            "type": format!("urn:kb:errors:{urn}"), "status": status,
+            "detail": format!("d-5 refused: {urn}"),
+        })
+        .to_string();
+        let fake = seam_fake(status, reply).await;
+        let (code, out, err) = run(&tmp, &fake.url, &["dispatch", "permit", "d-5", "--allow"]);
+        assert_eq!(code, want, "{status} {urn}: {out} {err}");
+        assert!(err.contains(urn), "{err}");
+        assert!(out.is_empty(), "{out}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // DISP41: answer
 // ---------------------------------------------------------------------------

@@ -1,0 +1,187 @@
+// @vitest-environment jsdom
+//
+// DISP42 - the permission card in Needs you: session, tool and the scrubbed argument on screen, "Allow once" and
+// "Deny" (with an optional message) calling the compare-and-set route with the card's own tool and argument hash,
+// no bare Approve, and an agent's proposal shown as a proposal. An answer that carries a question keeps its card.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { DispatchAct } from "../../api/dispatch";
+import type { DispatchActions } from "../../hooks/useDispatchActions";
+import { isPermission, isPermProposal } from "../../lib/dispatchBoard";
+
+const { decidePerm } = vi.hoisted(() => ({
+  decidePerm: vi.fn(async (..._args: unknown[]) => ({ ids: ["d-20"], state: "queued" })),
+}));
+vi.mock("../../api/dispatch", async (orig) => {
+  const real = await orig<typeof import("../../api/dispatch")>();
+  return { ...real, decidePerm };
+});
+
+import { NeedsYou } from "./NeedsYou";
+import { AskQuestions } from "./AskQuestions";
+
+afterEach(() => {
+  cleanup();
+  decidePerm.mockClear();
+});
+
+function perm(over: Partial<DispatchAct> = {}): DispatchAct {
+  return {
+    seq: 9,
+    id: "d-9",
+    at: 1000,
+    kind: "answer",
+    actor: { label: "claimed", kind: "session", id: "sess-perm-1", harness: "claude", strength: "claimed" },
+    to: { session_id: "sess-perm-1", harness: "claude", cwd_basename: "demo" },
+    parent: null,
+    depth: 0,
+    root: "d-9",
+    consent: "operator",
+    state: "pending-operator",
+    unconfirmed: false,
+    text: "",
+    expires_at: 1300,
+    answers: { tool: "Bash", args_sha: "cafe01", args_scrubbed: "touch /tmp/kbperm-a" },
+    ...over,
+  };
+}
+
+function actions(over: Partial<DispatchActions> = {}): DispatchActions {
+  return {
+    busy: () => false,
+    anyBusy: false,
+    error: () => null,
+    run: async (_k: string, fn: () => Promise<unknown>) => {
+      await fn();
+    },
+    ...over,
+  };
+}
+
+const NOW = 1_100_000;
+
+describe("the permission card", () => {
+  it("shows session, tool and the scrubbed argument, and offers Allow once and Deny but no bare Approve", () => {
+    render(<NeedsYou acts={[perm()]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
+    const row = screen.getByTestId("dispatch-needs-row");
+    expect(within(row).getByTestId("dispatch-perm-session").textContent).toBe("sess-perm-1");
+    expect(within(row).getByTestId("dispatch-perm-tool").textContent).toBe("Bash");
+    expect(within(row).getByTestId("dispatch-perm-args").textContent).toBe("touch /tmp/kbperm-a");
+    expect(within(row).getByTestId("dispatch-perm-allow").textContent).toBe("Allow once");
+    expect(within(row).getByTestId("dispatch-perm-deny").textContent).toBe("Deny");
+    expect(within(row).queryByRole("button", { name: /^Approve/ })).toBeNull();
+  });
+
+  it("Allow once sends the card's tool and argument hash", () => {
+    render(<NeedsYou acts={[perm()]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
+    fireEvent.click(screen.getByTestId("dispatch-perm-allow"));
+    expect(decidePerm).toHaveBeenCalledWith("d-9", "allow", "Bash", "cafe01", undefined);
+  });
+
+  it("Deny carries the optional message, trimmed, and none when empty", () => {
+    render(<NeedsYou acts={[perm()]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
+    fireEvent.click(screen.getByTestId("dispatch-perm-deny"));
+    expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "Bash", "cafe01", undefined);
+    fireEvent.change(screen.getByTestId("dispatch-perm-message"), { target: { value: "  PINEAPPLE  " } });
+    fireEvent.click(screen.getByTestId("dispatch-perm-deny"));
+    expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "Bash", "cafe01", "PINEAPPLE");
+  });
+
+  it("disables the buttons while in flight, when expired, and for a caller who cannot act", () => {
+    const { rerender } = render(
+      <NeedsYou acts={[perm()]} canAct actions={actions({ busy: () => true })} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />,
+    );
+    expect((screen.getByTestId("dispatch-perm-allow") as HTMLButtonElement).disabled).toBe(true);
+    rerender(<NeedsYou acts={[perm()]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={1_400_000} />);
+    expect((screen.getByTestId("dispatch-perm-deny") as HTMLButtonElement).disabled).toBe(true);
+    rerender(<NeedsYou acts={[perm()]} canAct={false} actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
+    expect((screen.getByTestId("dispatch-perm-allow") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows a refusal (a stale block) under the card", () => {
+    render(
+      <NeedsYou
+        acts={[perm()]}
+        canAct
+        actions={actions({ error: (k) => (k === "perm:d-9" ? "d-9 is no longer the request you saw" : null) })}
+        onApprove={vi.fn()}
+        onDeny={vi.fn()}
+        now={NOW}
+      />,
+    );
+    expect(screen.getByTestId("dispatch-needs-error").textContent).toContain("no longer the request you saw");
+  });
+
+  it("an agent's proposal is shown as a proposal naming the agent, and decides on its own id", () => {
+    const p = perm({
+      seq: 12,
+      id: "d-12",
+      parent: "d-9",
+      actor: { label: "claimed", kind: "session", id: "agent-boss", harness: "claude", strength: "claimed" },
+      body: { scrubbed: "allow", sha256: "0", len: 5 },
+    });
+    render(<NeedsYou acts={[p]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
+    expect(screen.getByTestId("dispatch-perm-proposal").textContent).toContain("agent-boss proposes you allow d-9");
+    fireEvent.click(screen.getByTestId("dispatch-perm-allow"));
+    expect(decidePerm).toHaveBeenCalledWith("d-12", "allow", "Bash", "cafe01", undefined);
+  });
+
+  it("an answer with a question keeps the generic card", () => {
+    const q = perm({ answers: { tool: "AskUserQuestion", args_sha: "ab", args_scrubbed: "pick one", question: "Which?" } });
+    expect(isPermission(q)).toBe(false);
+    render(<NeedsYou acts={[q]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
+    expect(screen.queryByTestId("dispatch-perm-allow")).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve d-9" })).toBeTruthy();
+  });
+
+  it("a question card, a permission card, a proposal card and a question answer sit side by side, each with its own controls", () => {
+    const p = perm({ seq: 10, id: "d-10", answers: { tool: "Bash", args_sha: "aa", args_scrubbed: "ls" } });
+    const prop = perm({
+      seq: 12,
+      id: "d-12",
+      parent: "d-10",
+      actor: { label: "claimed", kind: "session", id: "agent-boss", harness: "claude", strength: "claimed" },
+      body: { scrubbed: "deny", sha256: "0", len: 4 },
+    });
+    const qAnswer = perm({
+      seq: 13,
+      id: "d-13",
+      parent: "d-11",
+      answers: { tool: "AskUserQuestion", args_sha: "ab", args_scrubbed: "[]", question: "Which?" },
+    });
+    const ask: DispatchAct = {
+      ...perm({ seq: 11, id: "d-11", kind: "ask", consent: "free", state: "queued", answers: undefined }),
+      question: { questions: [{ header: "Color", question: "Which?", options: ["Red", "Green"] }] },
+    };
+    render(
+      <>
+        <AskQuestions acts={[ask]} canAct actions={actions()} onAnswer={vi.fn()} now={NOW} />
+        <NeedsYou acts={[p, prop, qAnswer]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />
+      </>,
+    );
+    // The question: option buttons, nothing of a permission card.
+    const q = screen.getByTestId("dispatch-question");
+    expect(within(q).getByRole("button", { name: "Answer d-11: Red" })).toBeTruthy();
+    expect(within(q).queryByTestId("dispatch-perm-allow")).toBeNull();
+    const rows = screen.getAllByTestId("dispatch-needs-row");
+    expect(rows).toHaveLength(3);
+    const byId = (id: string) => rows.find((r) => r.getAttribute("data-act-id") === id)!;
+    // The permission card and its proposal: Allow once / Deny, never Approve.
+    for (const id of ["d-10", "d-12"]) {
+      expect(within(byId(id)).getByTestId("dispatch-perm-allow")).toBeTruthy();
+      expect(within(byId(id)).queryByRole("button", { name: /^Approve/ })).toBeNull();
+    }
+    expect(within(byId("d-10")).queryByTestId("dispatch-perm-proposal")).toBeNull();
+    expect(within(byId("d-12")).getByTestId("dispatch-perm-proposal")).toBeTruthy();
+    // The agent's answer to a question: the generic Approve card.
+    expect(within(byId("d-13")).queryByTestId("dispatch-perm-allow")).toBeNull();
+    expect(within(byId("d-13")).getByRole("button", { name: "Approve d-13" })).toBeTruthy();
+  });
+
+  it("classifies permission rows and proposals", () => {
+    expect(isPermission(perm())).toBe(true);
+    expect(isPermProposal(perm())).toBe(false);
+    expect(isPermProposal(perm({ parent: "d-1" }))).toBe(true);
+    expect(isPermission({ kind: "send", answers: undefined })).toBe(false);
+  });
+});

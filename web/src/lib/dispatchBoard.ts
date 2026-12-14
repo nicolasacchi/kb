@@ -62,6 +62,19 @@ export function resumeCostText(cost: DispatchResumeCost): string {
   return `Resumes a finished session: ${parts.join(", ")}`;
 }
 
+/**
+ * DISP42: a Claude permission request, or an agent's proposal on one: an `answer` act that carries arguments and no
+ * question (an AskUserQuestion answer carries a question and keeps the generic card).
+ */
+export function isPermission(a: Pick<DispatchAct, "kind" | "answers">): boolean {
+  return a.kind === "answer" && !!a.answers && !a.answers.question;
+}
+
+/** DISP42: an agent's proposal on a permission request (it names the request in `parent`). */
+export function isPermProposal(a: Pick<DispatchAct, "kind" | "answers" | "parent">): boolean {
+  return isPermission(a) && a.parent !== null;
+}
+
 /** The rows the board lists: policy and rule rows are surfaced as toggles, not rows. */
 export function isBoardRow(a: Pick<DispatchAct, "kind">): boolean {
   return a.kind !== "policy" && a.kind !== "rule";

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DispatchApiError,
   approveAct,
+  decidePerm,
   fetchDispatchList,
   fetchDispatchPolicy,
   setHandsOff,
@@ -73,6 +74,24 @@ describe("operator mutations", () => {
     expect(url).toBe("/api/dispatch/d-1/approve");
     expect(JSON.parse(String(init.body))).toEqual({ text: "my own words" });
     expect((init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+  });
+
+  it("DISP42: decidePerm posts the compare-and-set body to perm-decision, a message only with a deny", async () => {
+    const f = stubFetch(new Response(JSON.stringify({ ids: ["d-9"], state: "queued" }), { status: 200 }));
+    await decidePerm("d-5", "allow", "Bash", "cafe01", "ignored");
+    await decidePerm("d-5", "deny", "Bash", "cafe01", "PINEAPPLE");
+    await decidePerm("d-5", "deny", "Bash", "cafe01");
+    const bodies = f.mock.calls.map((c) => {
+      const [url, init] = c as unknown as [string, RequestInit];
+      expect(url).toBe("/api/dispatch/d-5/perm-decision");
+      expect((init.headers as Record<string, string>)[TERMINAL_INTENT_HEADER]).toBe(TERMINAL_INTENT_VALUE);
+      return JSON.parse(String(init.body));
+    });
+    expect(bodies).toEqual([
+      { decision: "allow", tool: "Bash", args_sha: "cafe01" },
+      { decision: "deny", tool: "Bash", args_sha: "cafe01", message: "PINEAPPLE" },
+      { decision: "deny", tool: "Bash", args_sha: "cafe01" },
+    ]);
   });
 
   it("DISP31: a text-lost or expired refusal keeps its code and detail", async () => {

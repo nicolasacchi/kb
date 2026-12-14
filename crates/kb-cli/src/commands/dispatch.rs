@@ -645,6 +645,65 @@ pub async fn interrupt(
     .await
 }
 
+/// The `POST /api/dispatch/{id}/permit` body (DISP42).
+pub(crate) fn permit_body(allow: bool, session_id: Option<&str>) -> Value {
+    let mut b = json!({"decision": if allow { "allow" } else { "deny" }});
+    if let Some(s) = session_id {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
+/// `kb dispatch permit <d-N> --allow|--deny` (DISP42): an agent PROPOSES a
+/// decision on a permission request. The daemon records it as a card that
+/// names the agent and waits for the operator; there is no verb that decides.
+pub async fn permit(
+    id: &str,
+    allow: bool,
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    let c = Conn::resolve(daemon, bearer, json_out).await?;
+    let client = http::client_with_timeout_and_bearer(30, c.bearer.as_deref())?;
+    let resp = client
+        .post(format!("{}/api/dispatch/{id}/permit", c.base))
+        .json(&permit_body(allow, sender_session().as_deref()))
+        .send()
+        .await
+        .map_err(|e| anyhow!("POST /api/dispatch/{id}/permit failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let raw = resp.text().await.unwrap_or_default();
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        let (code, msg) = permit_refusal(status, &parsed, &raw);
+        die(&c, code, &msg);
+    }
+    if json_out {
+        return print_json(&parsed);
+    }
+    match parsed.get("text").and_then(Value::as_str) {
+        Some(t) => println!("{t}"),
+        None => println!("{raw}"),
+    }
+    Ok(())
+}
+
+/// What a non-2xx answer to `permit` means: like the other acts, plus the
+/// daemon refusing an anonymous proposal (`session-required`, no
+/// `KB_SESSION_ID`), which is a refusal (exit 3), not a usage error.
+pub(crate) fn permit_refusal(status: u16, body: &Value, raw: &str) -> (i32, String) {
+    let ty = body.get("type").and_then(Value::as_str).unwrap_or("");
+    if status == 400 && ty.ends_with(":session-required") {
+        let detail = body
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| raw.trim());
+        return (EXIT_REFUSED, detail.to_string());
+    }
+    act_refusal(status, body, raw)
+}
+
 /// `kb dispatch stop <d-N>`.
 pub async fn stop(
     of: &str,
@@ -1638,6 +1697,11 @@ mod tests {
             reply_body("d-3", "done", None),
             json!({"kind": "reply", "of": "d-3", "text": "done"})
         );
+        assert_eq!(
+            permit_body(true, Some("s-1")),
+            json!({"decision": "allow", "session_id": "s-1"})
+        );
+        assert_eq!(permit_body(false, None), json!({"decision": "deny"}));
     }
 
     #[test]
