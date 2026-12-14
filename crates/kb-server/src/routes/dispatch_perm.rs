@@ -1195,7 +1195,9 @@ mod tests {
                 args_len: 4,
             },
         );
-        let shown = format!("{st:?} {:?}", st.lock().get("d-1").unwrap());
+        let entry = format!("{:?}", st.lock().get("d-1").unwrap());
+        // The store's own Debug locks the map: never format it while holding the guard.
+        let shown = format!("{st:?} {entry}");
         assert!(!shown.contains("SECRET-MESSAGE"), "{shown}");
         assert!(shown.contains("args_len"));
         assert_eq!(st.session_of("d-1").as_deref(), Some("s"));
