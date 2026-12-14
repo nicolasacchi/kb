@@ -5,7 +5,17 @@
 // Everything is SURFACED, never scored: nothing below ranks an act by
 // anything but time and thread structure, and no label says "verified".
 
-import type { DispatchAct, DispatchKind, DispatchPolicy, DispatchResumeCost } from "../api/dispatch";
+import type {
+  DispatchAct,
+  DispatchKind,
+  DispatchPolicy,
+  DispatchResumeCost,
+  RuleDraftBody,
+  RuleEffect,
+  RuleMatch,
+  RuleScopeKind,
+  RuleTool,
+} from "../api/dispatch";
 
 /** The kinds an act can be delivered as (the rest are the operator's own rows). */
 const DELIVERABLE: readonly DispatchKind[] = [
@@ -350,3 +360,117 @@ export function bannerActs(acts: readonly DispatchAct[], sid: string): DispatchA
 /** The one string both the board and the banner show when the caller cannot use the operator routes. */
 export const READ_ONLY_TEXT =
   "Read-only: approving, denying, pausing and stopping need the terminal tier ([terminal] enabled) for this caller.";
+
+// ---------------------------------------------------------------------------
+// DISP43 - standing permission rules
+// ---------------------------------------------------------------------------
+
+/** Longest lifetime of a standing rule, in seconds (the daemon refuses more). */
+export const RULE_MAX_SECS = 86_400;
+
+/** The audit-trail phrase of an act a standing rule decided ("allowed by rule d-12"), or null. */
+export function ruleDecisionText(a: Pick<DispatchAct, "decided_by_rule">): string | null {
+  const d = a.decided_by_rule;
+  if (!d) return null;
+  return `${d.decision === "allow" ? "allowed" : "denied"} by rule ${d.rule_id}`;
+}
+
+/** The tools a rule may name, with the one argument field each carries. */
+export const RULE_TOOL_FIELDS: Readonly<Record<RuleTool, "command" | "file_path">> = {
+  Bash: "command",
+  Write: "file_path",
+  Edit: "file_path",
+  Read: "file_path",
+  MultiEdit: "file_path",
+  NotebookEdit: "file_path",
+};
+
+/** The create form's state (strings as typed; `ruleBody` turns it into the wire body or says why not). */
+export interface RuleForm {
+  scopeKind: RuleScopeKind;
+  scopeValue: string;
+  tool: RuleTool;
+  match: RuleMatch;
+  effect: RuleEffect;
+  pattern: string;
+  /** Hours as typed, 1 to 24. */
+  hours: string;
+  note: string;
+}
+
+export const EMPTY_RULE_FORM: RuleForm = {
+  scopeKind: "session",
+  scopeValue: "",
+  tool: "Bash",
+  match: "exact",
+  effect: "allow",
+  pattern: "",
+  hours: "1",
+  note: "",
+};
+
+/** The wire body of a form, or the reason it cannot be sent yet. Never sends more than 24 hours. */
+export function ruleBody(f: RuleForm): { ok: true; body: RuleDraftBody } | { ok: false; why: string } {
+  const hours = Number(f.hours);
+  if (f.hours.trim() === "" || !Number.isFinite(hours) || hours <= 0) {
+    return { ok: false, why: "Give the rule a lifetime of 1 to 24 hours." };
+  }
+  if (hours > RULE_MAX_SECS / 3600) return { ok: false, why: "A rule lives at most 24 hours." };
+  if (f.scopeValue.trim() === "") return { ok: false, why: "Name the session, harness or project the rule covers." };
+  if (f.pattern === "") return { ok: false, why: "Give the rule a command or path." };
+  const note = f.note.trim();
+  return {
+    ok: true,
+    body: {
+      scope: { kind: f.scopeKind, value: f.scopeValue.trim() },
+      tool: f.tool,
+      arg_field: RULE_TOOL_FIELDS[f.tool],
+      match: f.match,
+      effect: f.effect,
+      pattern: f.pattern,
+      expires_in_secs: Math.round(hours * 3600),
+      ...(note ? { note } : {}),
+    },
+  };
+}
+
+const PREFILL_TOOLS = new Set<string>(["Bash", "Write", "Edit", "Read", "MultiEdit"]);
+
+/**
+ * "Always allow this for...": the form a permission card pre-fills (this session, this tool, the EXACT argument,
+ * allow, one hour), or why it cannot. The card holds only the scrubbed argument, so a cut or redacted one is refused:
+ * a rule made from it could never match the real request.
+ */
+export function ruleFormFromPerm(
+  a: Pick<DispatchAct, "answers" | "to" | "kind">,
+): { ok: true; form: RuleForm } | { ok: false; why: string } {
+  const ans = a.answers;
+  const sid = a.to?.session_id;
+  if (!ans || !sid) return { ok: false, why: "This request names no session." };
+  if (a.to?.harness === "omp") {
+    // An omp request may carry only its one-line summary (the real arguments never reached kb), and the card cannot
+    // tell the two apart: a rule made from it could answer a call nobody saw whole.
+    return { ok: false, why: "omp requests may arrive without their whole arguments, so no rule is pre-filled from one." };
+  }
+  if (!PREFILL_TOOLS.has(ans.tool)) return { ok: false, why: "Standing rules cover Bash and file tools only." };
+  const arg = ans.args_scrubbed;
+  if (arg === "" || arg === "(no arguments)") return { ok: false, why: "The request carries no argument to match." };
+  if (arg.endsWith("...[truncated]")) return { ok: false, why: "The argument was cut: a rule needs the whole of it." };
+  if (/\[redacted:|\[masked\]/.test(arg)) {
+    return { ok: false, why: "The argument holds a redacted secret, which a rule could never match." };
+  }
+  return {
+    ok: true,
+    form: { ...EMPTY_RULE_FORM, scopeKind: "session", scopeValue: sid, tool: ans.tool as RuleTool, pattern: arg },
+  };
+}
+
+/** `59 min`, `2 h 5 min`, `40 s`; `expired` at or past zero. */
+export function ruleLeftText(seconds: number): string {
+  if (seconds <= 0) return "expired";
+  if (seconds < 60) return `${seconds} s`;
+  const m = Math.floor(seconds / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return m % 60 === 0 ? `${h} h` : `${h} h ${m % 60} min`;
+}

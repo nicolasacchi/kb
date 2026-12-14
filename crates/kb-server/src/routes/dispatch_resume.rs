@@ -187,16 +187,38 @@ const LAUNCHING_SECS: i64 = 120;
 /// any chain member id, so EVERY id the session is known by (`ids`: what the
 /// caller wrote, the raw id, every capture id of the chain) is checked.
 /// Hands-off first, as the service orders them.
-pub(crate) fn policy_refusal(rows: &[Row], ids: &[&str]) -> Option<&'static str> {
+///
+/// `lenient_stop` (DISPFIX2) skips the stopped-chain test: the OPERATOR may
+/// resume a stopped session (their resume lifts the stop), and an agent's
+/// resume that waits for the operator is not refused for it (the card says
+/// plainly that approving lifts the stop). An agent's own FREE resume of a
+/// stopped session stays refused `target-stopped`.
+pub(crate) fn policy_refusal(
+    rows: &[Row],
+    ids: &[&str],
+    lenient_stop: bool,
+) -> Option<&'static str> {
     let view = PolicyView::from_rows(rows);
     if ids.iter().any(|i| view.is_hands_off(i)) {
         return Some("hands-off");
     }
-    let stopped = stopped_sessions(rows);
-    if ids.iter().any(|i| stopped.contains(*i)) {
+    if !lenient_stop && !stopped_among(rows, ids).is_empty() {
         return Some("target-stopped");
     }
     None
+}
+
+/// The distinct members of `ids` a free stop closed and no operator lift
+/// reopened, in `ids` order.
+pub(crate) fn stopped_among(rows: &[Row], ids: &[&str]) -> Vec<String> {
+    let stopped = stopped_sessions(rows);
+    let mut out: Vec<String> = Vec::new();
+    for i in ids {
+        if stopped.contains(*i) && !out.iter().any(|o| o == i) {
+            out.push((*i).to_string());
+        }
+    }
+    out
 }
 
 /// The registry derives `sid` finished or presumed ended.
@@ -208,6 +230,34 @@ pub(crate) fn registry_finished(state: &KbHandles, sid: &str, now: i64) -> bool 
         .any(|(r, st, _)| {
             r.session_id == sid && matches!(st, LiveState::Finished | LiveState::PresumedEnded)
         })
+}
+
+/// DISPFIX2: `sid` is over for dispatch purposes: the registry derives it
+/// finished or presumed ended AND no kb-term terminal is still bound to it.
+/// A session that has only been silent for hours (`presumed_ended`) while its
+/// terminal stays bound is NOT finished: a send reaches it and a resume is
+/// refused. With no binding to consult (it runs outside kb-term) the
+/// registry's word stands, as before.
+pub(crate) fn effectively_finished(state: &KbHandles, sid: &str, now: i64) -> bool {
+    registry_finished(state, sid, now)
+        && state
+            .live_registry
+            .bound_term_ignoring_silence(sid)
+            .is_none()
+}
+
+/// DISPFIX2: some kb-term terminal is still bound (silence ignored) to `sid`
+/// or to any member of its chain. Read-time, for the consent card.
+pub(crate) async fn bound_anywhere(state: &Arc<KbHandles>, sid: &str) -> bool {
+    let mut ids: Vec<String> = vec![sid.to_string()];
+    ids.extend(
+        session_chain_parts(state, sid)
+            .await
+            .into_iter()
+            .map(|p| p.session_id),
+    );
+    ids.iter()
+        .any(|i| state.live_registry.bound_term_ignoring_silence(i).is_some())
 }
 
 /// Some kb holds a capture of `sid` (or `sid` is the raw id of a chain).
@@ -226,9 +276,11 @@ pub(crate) fn is_live(state: &KbHandles, ids: &[String], now: i64) -> bool {
             ids.contains(&r.session_id)
                 && !matches!(st, LiveState::Finished | LiveState::PresumedEnded)
         })
+        // Silence ignored (DISPFIX2): a bound terminal is running however
+        // long its session has been quiet.
         || ids
             .iter()
-            .any(|i| state.live_registry.term_for_session(i, now).is_some())
+            .any(|i| state.live_registry.bound_term_ignoring_silence(i).is_some())
 }
 
 /// The capture note of the first of `ids` whose registry row carries one.
@@ -357,6 +409,11 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
         }
     }
     let Some(t) = target else {
+        // DISPFIX2: a session the registry shows running that no kb has a
+        // capture of yet is live, not unknown: `send` is the verb.
+        if is_live(cx.state, &[sid.to_string(), raw.clone()], cx.now) {
+            return refused(cx, &act, "target-live", None).await;
+        }
         return refused(cx, &act, "unknown-target", Some(StatusCode::NOT_FOUND)).await;
     };
     if resume_in_flight(&cx.rows, &raw, cx.now) || is_live(cx.state, &t.members, cx.now) {
@@ -373,7 +430,10 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
         .chain(std::iter::once(raw.as_str()))
         .chain(t.members.iter().map(String::as_str))
         .collect();
-    if let Some(reason) = policy_refusal(&cx.rows, &ids) {
+    // The operator lifts a stop by resuming; an agent's resume that waits
+    // for the operator is held with a card saying so. Only an agent's own
+    // FREE resume of a stopped session is refused.
+    if let Some(reason) = policy_refusal(&cx.rows, &ids, cx.operator || !free) {
         return refused(cx, &act, reason, None).await;
     }
     if let Some(sender) = cx.sender_sid.as_deref() {
@@ -389,12 +449,37 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
     if !free {
         hold_text_with_cwd(cx, &act, text, Some(cwd));
         AuditCtx::from_row(&act).emit("pending-operator");
-        return accepted(
-            cx,
-            &act.id,
-            Some("waiting for the operator: that session is not one of your own chain"),
-        )
-        .await;
+        // The card's own paragraphs, said in the CLI text too.
+        let mut why =
+            String::from("waiting for the operator: that session is not one of your own chain");
+        if !stopped_among(&cx.rows, &ids).is_empty() {
+            why.push_str(". ");
+            why.push_str(crate::routes::dispatch_api::NOTE_STOPPED);
+        }
+        if !t.members.iter().any(|m| {
+            cx.state
+                .live_registry
+                .bound_term_ignoring_silence(m)
+                .is_some()
+        }) {
+            why.push_str(". ");
+            why.push_str(crate::routes::dispatch_api::NOTE_UNSEEN);
+        }
+        return accepted(cx, &act.id, Some(why.as_str())).await;
+    }
+    // DISPFIX2: the operator's resume of a stopped session writes the lift
+    // row FIRST (the board names who lifted it), then launches.
+    if cx.operator {
+        let stopped = stopped_among(&cx.rows, &ids);
+        if !stopped.is_empty() {
+            if let Err(resp) = crate::routes::dispatch_ops::write_stop_lifts(
+                cx.state, &cx.actor, &act.id, &stopped, cx.now,
+            )
+            .await
+            {
+                return resp;
+            }
+        }
     }
     let paste = compose_paste(&act.id, &cx.actor, &cx.actor.harness, text);
     let launched = crate::routes::dispatch_start::launch_start(
@@ -429,7 +514,7 @@ pub(crate) async fn resolve_for_release(
     act: &Row,
     rows: &[Row],
     now: i64,
-) -> Result<(Harness, String, String), &'static str> {
+) -> Result<(Harness, String, String, Vec<String>), &'static str> {
     let Some(raw) = act.to.as_ref().and_then(|t| t.session_id.clone()) else {
         return Err("unknown-target");
     };
@@ -451,10 +536,20 @@ pub(crate) async fn resolve_for_release(
         .chain(std::iter::once(t.raw_id.as_str()))
         .chain(t.members.iter().map(String::as_str))
         .collect();
-    if let Some(reason) = policy_refusal(rows, &ids) {
+    // Approving is the operator's own gesture: it lifts a stop (the caller
+    // writes the lift rows named in the last element).
+    if let Some(reason) = policy_refusal(rows, &ids, true) {
         return Err(reason);
     }
-    Ok((harness, cwd, t.raw_id))
+    // The cycle check of the request is re-run now: another act may have
+    // closed the loop while this one waited.
+    if act.from.kind == kb_core::dispatch::FromKind::Session
+        && crate::routes::dispatch_send::reaches(rows, &t.raw_id, &act.from.id, now)
+    {
+        return Err("cycle");
+    }
+    let lift = stopped_among(rows, &ids);
+    Ok((harness, cwd, t.raw_id, lift))
 }
 
 #[cfg(test)]
@@ -713,5 +808,50 @@ mod tests {
         assert_eq!(open_children(&rows, "d-9", &live), 2);
         assert_eq!(open_own_starts(&rows, &actor("me"), &live), 2);
         assert_eq!(open_own_starts(&rows, &actor("you"), &live), 0);
+    }
+
+    #[test]
+    fn a_stopped_session_is_refused_to_a_strict_caller_and_passes_a_lenient_one_until_lifted() {
+        use kb_core::dispatch::OutcomeState;
+        let s = seed();
+        // d-1: parent's start, delivered with bound child `kid`; then a free
+        // stop of it.
+        let mut st = NewRow::new(1_000, Kind::Start, actor("parent"));
+        st.consent = Consent::Free;
+        st.body_raw = Some("go");
+        let start = s.l.append(st).unwrap();
+        let mut o = NewRow::new(1_001, Kind::Outcome, actor("daemon"));
+        o.of = Some(start.id.clone());
+        o.state = Some(OutcomeState::Delivered);
+        o.consent = Consent::Free;
+        o.to = Some(Target {
+            session_id: Some("kid".into()),
+            term_id: Some("t".into()),
+            harness: "claude".into(),
+            cwd_basename: String::new(),
+        });
+        s.l.append(o).unwrap();
+        let mut stop = NewRow::new(1_002, Kind::Stop, actor("parent"));
+        stop.consent = Consent::Free;
+        stop.of = Some(start.id.clone());
+        s.l.append(stop).unwrap();
+        let rows = s.l.read_rows().unwrap();
+        assert_eq!(
+            policy_refusal(&rows, &["kid"], false),
+            Some("target-stopped")
+        );
+        assert_eq!(policy_refusal(&rows, &["kid"], true), None, "lenient");
+        assert_eq!(stopped_among(&rows, &["x", "kid", "kid"]), ["kid"]);
+        // hands-off is never lenient.
+        let mut h = NewRow::new(1_003, Kind::Policy, actor("daemon"));
+        h.consent = Consent::Free;
+        h.reason = Some("hands-off".into());
+        h.to = Some(Target {
+            session_id: Some("kid".into()),
+            ..Default::default()
+        });
+        s.l.append(h).unwrap();
+        let rows = s.l.read_rows().unwrap();
+        assert_eq!(policy_refusal(&rows, &["kid"], true), Some("hands-off"));
     }
 }

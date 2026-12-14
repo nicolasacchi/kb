@@ -15,8 +15,10 @@ import {
   isPermProposal,
   leftText,
   resumeCostText,
+  ruleFormFromPerm,
   secondsLeft,
   targetText,
+  type RuleForm,
 } from "../../lib/dispatchBoard";
 import { SenderChip } from "./SenderChip";
 
@@ -28,6 +30,8 @@ export interface NeedsYouProps {
   /** `text` is set only when the operator edited the message before approving. */
   onApprove: (id: string, text?: string) => void;
   onDeny: (id: string) => void;
+  /** DISP43: "Always allow this for..." on a permission card hands the board a PRE-FILLED rule form (nothing is posted). */
+  onAlwaysAllow?: (form: RuleForm) => void;
   now?: number;
 }
 
@@ -40,6 +44,7 @@ interface CardProps {
   actions: DispatchActions;
   onApprove: (id: string, text?: string) => void;
   onDeny: (id: string) => void;
+  onAlwaysAllow?: (form: RuleForm) => void;
   now: number;
 }
 
@@ -48,7 +53,7 @@ interface CardProps {
  * Allow once and Deny go to the compare-and-set route with the tool and argument hash this card shows; a bare approve
  * does not exist for these. A deny may carry a short message the model reads.
  */
-function PermissionCard({ a, canAct, actions, now }: CardProps) {
+function PermissionCard({ a, canAct, actions, onAlwaysAllow, now }: CardProps) {
   const [message, setMessage] = useState("");
   const key = `perm:${a.id}`;
   const busy = actions.busy(key);
@@ -62,6 +67,7 @@ function PermissionCard({ a, canAct, actions, now }: CardProps) {
     if (!ans) return;
     void actions.run(key, () => decidePerm(a.id, decision, ans.tool, ans.args_sha, message.trim() || undefined));
   };
+  const prefill = ruleFormFromPerm(a);
   return (
     <li
       className={`kb-dispatch__need${expired ? " is-expired" : ""}`}
@@ -156,7 +162,24 @@ function PermissionCard({ a, canAct, actions, now }: CardProps) {
         >
           Deny
         </button>
+        {onAlwaysAllow && !proposal && (
+          <button
+            type="button"
+            className="kb-dispatch__btn kb-dispatch__btn--quiet"
+            data-testid="dispatch-perm-always"
+            disabled={!canAct || !prefill.ok}
+            onClick={() => prefill.ok && onAlwaysAllow({ ...prefill.form })}
+            aria-label={`Always allow this for ${a.id}`}
+          >
+            Always allow this for...
+          </button>
+        )}
       </div>
+      {onAlwaysAllow && !proposal && !prefill.ok && (
+        <p className="kb-dispatch__hint" data-testid="dispatch-perm-always-why">
+          {prefill.why}
+        </p>
+      )}
       {err && (
         <p className="kb-dispatch__err" role="alert" data-testid="dispatch-needs-error">
           {err}
@@ -227,6 +250,11 @@ function GenericConsentCard({ a, canAct, actions, onApprove, onDeny, now }: Card
       {a.resume_cost && (
         <p className="kb-dispatch__hint" data-testid="dispatch-needs-resume-cost">
           {resumeCostText(a.resume_cost)}
+        </p>
+      )}
+      {a.consent_note && (
+        <p className="kb-dispatch__hint" data-testid="dispatch-needs-note">
+          {a.consent_note}
         </p>
       )}
       {ans && (
@@ -337,7 +365,7 @@ function GenericConsentCard({ a, canAct, actions, onApprove, onDeny, now }: Card
   );
 }
 
-export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, now }: NeedsYouProps) {
+export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, onAlwaysAllow, now }: NeedsYouProps) {
   const tick = now ?? Date.now();
   return (
     <section className="kb-dispatch__needs" aria-labelledby="kb-dispatch-needs-h" data-testid="dispatch-needs">
@@ -351,7 +379,16 @@ export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, now }: Need
       ) : (
         <ul className="kb-dispatch__needs-list">
           {acts.map((a) => (
-            <ConsentCard key={a.id} a={a} canAct={canAct} actions={actions} onApprove={onApprove} onDeny={onDeny} now={tick} />
+            <ConsentCard
+              key={a.id}
+              a={a}
+              canAct={canAct}
+              actions={actions}
+              onApprove={onApprove}
+              onDeny={onDeny}
+              onAlwaysAllow={onAlwaysAllow}
+              now={tick}
+            />
           ))}
         </ul>
       )}

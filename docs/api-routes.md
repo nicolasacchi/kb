@@ -29,6 +29,9 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/dispatch/question/{id}` | `routes::dispatch_question::poll` |
 | POST | `/api/dispatch/question/{id}/giveup` | `routes::dispatch_question::giveup` |
 | POST | `/api/dispatch/resume` | `routes::dispatch_ops::resume` |
+| GET | `/api/dispatch/rules` | `routes::dispatch_rules::list` |
+| POST | `/api/dispatch/rules` | `routes::dispatch_rules::create` |
+| POST | `/api/dispatch/rules/{id}/revoke` | `routes::dispatch_rules::revoke` |
 | GET | `/api/dispatch/{id}` | `routes::dispatch_api::show` |
 | POST | `/api/dispatch/{id}/approve` | `routes::dispatch_ops::approve` |
 | POST | `/api/dispatch/{id}/claim` | `routes::dispatch_claim::claim` |
@@ -305,4 +308,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_295 routes._
+_298 routes._

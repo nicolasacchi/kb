@@ -41,8 +41,12 @@
 //! delivery service never sees a permission text.
 //!
 //! The rule seam: [`perm_rule_verdict`] is consulted AFTER the pause,
-//! hands-off and rate checks and BEFORE the pending row is appended. It is
-//! always `None` in this unit; U4.3 fills it.
+//! hands-off and rate checks and BEFORE the pending row is appended. DISP43
+//! fills it from the operator's standing rules (`dispatch_rules`): a rule hit
+//! answers the hook's FIRST poll at once and the ledger names the rule (an
+//! approve/deny row with `rule_id` and `reason: "rule"`). The match runs on
+//! the RAW argument held in memory ([`raw_arg_for`]), never on the scrubbed
+//! text, and never when the argument was cut by the caps.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -63,6 +67,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::dispatch_delivery::{AuditCtx, PolicyView};
+use crate::dispatch_rules as drules;
 use crate::middleware::Identity;
 use crate::routes::dispatch_claim::{agent, open_ledger, preflight, rate_check};
 use crate::routes::dispatch_ops::{operator_gate, OpsWire};
@@ -119,42 +124,122 @@ pub(crate) fn expiry_after(wait_secs: Option<u64>) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
-// The rule seam (U4.3 fills it)
+// The rule seam (DISP43)
 // ---------------------------------------------------------------------------
 
-/// What a standing rule would decide. Defined now so the seam has a stable
-/// type; nothing produces one in this unit.
+/// What a standing rule decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // U4.3 constructs these; the seam's type exists first.
 pub(crate) enum RuleVerdict {
     Allow,
     Deny,
 }
 
+/// The rule that answered a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RuleHit {
+    pub verdict: RuleVerdict,
+    /// The create row's id (`d-N`).
+    pub rule_id: String,
+    /// The rule's note (the deny message), as stored (already scrubbed).
+    pub note: String,
+    /// The operator who created the rule.
+    pub created_by: String,
+}
+
 /// The consultation point, taken through a trait object so a test can prove
 /// it runs before the pending row exists.
 pub(crate) trait PermRules: Send + Sync {
-    fn verdict(&self, rows: &[Row], session: &str, tool: &str, args: &str) -> Option<RuleVerdict>;
+    fn verdict(
+        &self,
+        rows: &[Row],
+        ctx: &drules::Ctx<'_>,
+        tool: &str,
+        arg: &drules::ArgInput<'_>,
+        now: i64,
+    ) -> Option<RuleHit>;
 }
 
 /// The production seam.
 pub(crate) struct NoRules;
 
 impl PermRules for NoRules {
-    fn verdict(&self, rows: &[Row], session: &str, tool: &str, args: &str) -> Option<RuleVerdict> {
-        perm_rule_verdict(rows, session, tool, args)
+    fn verdict(
+        &self,
+        rows: &[Row],
+        ctx: &drules::Ctx<'_>,
+        tool: &str,
+        arg: &drules::ArgInput<'_>,
+        now: i64,
+    ) -> Option<RuleHit> {
+        perm_rule_verdict(rows, ctx, tool, arg, now)
     }
 }
 
-/// The ONE named place a standing rule is looked up. Always `None` here:
-/// the rule grammar, matcher and editor are the next unit.
+/// The ONE named place a standing rule is looked up: the active rules are
+/// derived from `rows` and `now` on every call (a revoke is effective on the
+/// very next request), a matching deny wins over any allow.
 pub(crate) fn perm_rule_verdict(
-    _rows: &[Row],
-    _session: &str,
-    _tool: &str,
-    _args: &str,
-) -> Option<RuleVerdict> {
-    None
+    rows: &[Row],
+    ctx: &drules::Ctx<'_>,
+    tool: &str,
+    arg: &drules::ArgInput<'_>,
+    now: i64,
+) -> Option<RuleHit> {
+    let recs = drules::records_from_rows(rows);
+    let hit = drules::verdict(&recs, ctx, tool, arg, now)?;
+    Some(RuleHit {
+        verdict: match hit.def.effect {
+            drules::Effect::Allow => RuleVerdict::Allow,
+            drules::Effect::Deny => RuleVerdict::Deny,
+        },
+        rule_id: hit.id.clone(),
+        note: hit.def.note.clone(),
+        created_by: hit.created_by.clone(),
+    })
+}
+
+/// The RAW argument rules match on: the Bash `command` or a file tool's
+/// `file_path`, exactly as the harness sent it. `complete` is false when the
+/// request's argument was cut or dropped by the caps (longer than
+/// [`ARG_CAP`]), is absent or not a string, or the tool has no direct field:
+/// no rule ever matches then.
+pub(crate) fn raw_arg_for<'a>(tool: &str, input: &'a Value) -> drules::ArgInput<'a> {
+    // omp spells its tools in lower case and its file argument `path`; a bare
+    // string (its compact-line fallback) has no field at all, so it is never
+    // complete and no rule can answer it.
+    let canon = rule_tool(tool);
+    let raw = match canon {
+        "Bash" => input.get("command").and_then(Value::as_str),
+        "Write" | "Edit" | "Read" | "MultiEdit" => input
+            .get("file_path")
+            .or_else(|| input.get("path"))
+            .and_then(Value::as_str),
+        "NotebookEdit" => input.get("file_path").and_then(Value::as_str),
+        _ => None,
+    };
+    match raw {
+        Some(raw) => drules::ArgInput {
+            raw,
+            complete: raw.len() <= ARG_CAP,
+        },
+        None => drules::ArgInput {
+            raw: "",
+            complete: false,
+        },
+    }
+}
+
+/// The name a standing rule is written against: omp's lower-case built-in
+/// tools map to the Claude spelling, anything else is returned unchanged.
+pub(crate) fn rule_tool(tool: &str) -> &str {
+    match tool {
+        "bash" => "Bash",
+        "write" => "Write",
+        "edit" => "Edit",
+        "read" => "Read",
+        "multiedit" => "MultiEdit",
+        t => t,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -451,6 +536,9 @@ struct PermBody {
 pub struct PermAccepted {
     pub id: String,
     pub state: String,
+    /// DISP43: the standing rule that answered the request at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
 }
 
 /// Body of the poll: `pending`, `allow`, `deny` or `gone`.
@@ -693,6 +781,56 @@ pub async fn post(
     post_core(&state, &NoRules, parsed, chrono::Utc::now().timestamp()).await
 }
 
+/// Write the approve/deny row a standing rule makes (`rule_id`, `reason:
+/// "rule"`, `of` the permission row) and return the decision the poll will
+/// answer. The row is from the rule's creating operator, `claimed` strength:
+/// the operator's standing consent, not a live gesture. `None` when the row
+/// could not be written (the request then waits for the human).
+async fn decide_by_rule(
+    state: &Arc<KbHandles>,
+    ledger: &Arc<DispatchLedger>,
+    perm: &Row,
+    hit: &RuleHit,
+    now: i64,
+) -> Option<Decision> {
+    let allow = hit.verdict == RuleVerdict::Allow;
+    let kind = if allow { Kind::Approve } else { Kind::Deny };
+    let actor = Actor {
+        kind: FromKind::Operator,
+        id: hit.created_by.clone(),
+        harness: String::new(),
+        strength: Strength::Claimed,
+    };
+    let (of, rule_id) = (perm.id.clone(), hit.rule_id.clone());
+    let res = append_blocking(state, ledger, move |l| {
+        let mut row = NewRow::new(now, kind, actor);
+        row.of = Some(of);
+        row.rule_id = Some(rule_id);
+        row.reason = Some(drules::DECISION_REASON.into());
+        row.consent = Consent::Free;
+        l.append(row)
+    })
+    .await;
+    match res {
+        Ok(_) => {
+            AuditCtx::from_row(perm).emit(if allow {
+                "perm-allowed-by-rule"
+            } else {
+                "perm-denied-by-rule"
+            });
+            Some(if allow {
+                Decision::Allow
+            } else {
+                Decision::Deny(clean_message(&hit.note))
+            })
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "dispatch rule decision row failed");
+            None
+        }
+    }
+}
+
 /// Everything after the body is parsed. `rules` is the seam.
 async fn post_core(
     state: &Arc<KbHandles>,
@@ -715,6 +853,7 @@ async fn post_core(
     let tool = req.tool_name;
     let wait = req.wait_secs;
     let args = args_for(&tool, &req.tool_input);
+    let raw = raw_arg_for(&tool, &req.tool_input);
     let before = state.dispatch_start.claims.note_attempt(&sid, now);
     let Ok(ledger) = open_ledger(state).await else {
         return internal_problem();
@@ -743,21 +882,6 @@ async fn post_core(
     if let Err(e) = rate_check(&rows, &actor, before, now) {
         return e;
     }
-    // The seam: a standing rule is consulted BEFORE anything is queued.
-    // U4.3 decides what a verdict does; until then none exists.
-    if let Some(v) = rules.verdict(&rows, &sid, &tool, &args) {
-        tracing::warn!(
-            ?v,
-            "a permission rule verdict has no consumer yet; queueing"
-        );
-    }
-    if !state.dispatch_start.perms.room(now) {
-        return problem(
-            ERR_QUEUE_FULL,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many permission requests are waiting",
-        );
-    }
     let view = registry_view(state, &sid, now);
     let harness = view
         .as_ref()
@@ -765,11 +889,32 @@ async fn post_core(
         .filter(|h| !h.is_empty())
         .or_else(|| req.harness.clone())
         .unwrap_or_else(|| "claude".to_string());
+    let project = cwd_base(view.as_ref().and_then(|v| v.2.as_deref()));
+    // The seam: a standing rule is consulted BEFORE anything is queued, on
+    // the RAW argument (never the scrubbed text).
+    let hit = rules.verdict(
+        &rows,
+        &drules::Ctx {
+            session: &sid,
+            harness: &harness,
+            project: &project,
+        },
+        rule_tool(&tool),
+        &raw,
+        now,
+    );
+    if !state.dispatch_start.perms.room(now) {
+        return problem(
+            ERR_QUEUE_FULL,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too many permission requests are waiting",
+        );
+    }
     let target = Target {
         session_id: Some(sid.clone()),
         term_id: None,
         harness,
-        cwd_basename: cwd_base(view.as_ref().and_then(|v| v.2.as_deref())),
+        cwd_basename: project,
     };
     let (from, to, tool2, args2) = (actor, target, tool.clone(), args.clone());
     let appended = append_blocking(state, &ledger, move |l| {
@@ -792,24 +937,32 @@ async fn post_core(
             return internal_problem();
         }
     };
+    // A rule's verdict is recorded as the decision rows; when that cannot be
+    // written the request simply waits for the human (never fails open).
+    let by_rule = match &hit {
+        Some(h) => decide_by_rule(state, &ledger, &perm, h, now).await,
+        None => None,
+    };
     state.dispatch_start.perms.put(
         &perm.id,
         PermEntry {
             session_id: sid.clone(),
             created: now,
             seen_blocked: view.as_ref().is_some_and(|v| v.0),
-            decision: None,
+            decision: by_rule.clone(),
             delivered: false,
             args_len: args.len(),
             args: args.clone(),
         },
     );
-    spawn_expiry(
-        state,
-        perm.id.clone(),
-        Duration::from_secs(expiry_after(wait)),
-    );
-    svc.track_pending(perm.seq, perm.at);
+    if by_rule.is_none() {
+        spawn_expiry(
+            state,
+            perm.id.clone(),
+            Duration::from_secs(expiry_after(wait)),
+        );
+        svc.track_pending(perm.seq, perm.at);
+    }
     // A newer request of the same session replaces every older one still
     // waiting: the dialog for those is gone.
     for old in rows.iter().filter(|r| {
@@ -826,7 +979,15 @@ async fn post_core(
         StatusCode::ACCEPTED,
         &PermAccepted {
             id: perm.id,
-            state: "pending-operator".into(),
+            state: match &by_rule {
+                Some(Decision::Allow) => "allow".into(),
+                Some(Decision::Deny(_)) => "deny".into(),
+                None => "pending-operator".into(),
+            },
+            rule_id: by_rule
+                .as_ref()
+                .and(hit.as_ref())
+                .map(|h| h.rule_id.clone()),
         },
     )
 }
@@ -1363,6 +1524,46 @@ mod tests {
     }
 
     #[test]
+    fn the_raw_argument_is_the_unscrubbed_field_and_incomplete_when_cut_or_missing() {
+        let cmd = format!("echo {SENTINEL}");
+        let input = json!({"command": cmd});
+        let a = raw_arg_for("Bash", &input);
+        assert_eq!(a.raw, cmd, "raw, not scrubbed");
+        assert!(a.complete);
+        assert!(!args_for("Bash", &json!({"command": cmd})).contains("ghp_"));
+        let exactly = "x".repeat(ARG_CAP);
+        assert!(raw_arg_for("Bash", &json!({"command": exactly})).complete);
+        let over = "x".repeat(ARG_CAP + 1);
+        assert!(!raw_arg_for("Bash", &json!({"command": over})).complete);
+        for t in ["Write", "Edit", "Read", "MultiEdit", "NotebookEdit"] {
+            let input = json!({"file_path": "/w/a.rs"});
+            let a = raw_arg_for(t, &input);
+            assert_eq!((a.raw, a.complete), ("/w/a.rs", true), "{t}");
+        }
+        // No direct field, an absent field or a non-string one: never complete.
+        assert!(!raw_arg_for("mcp__x__go", &json!({"q": "hello"})).complete);
+        assert!(!raw_arg_for("Bash", &json!({})).complete);
+        assert!(!raw_arg_for("Bash", &json!({"command": 5})).complete);
+        assert!(!raw_arg_for("NotebookEdit", &json!({"notebook_path": "/w/n"})).complete);
+    }
+
+    #[test]
+    fn an_omp_object_input_is_complete_and_a_bare_string_never_is() {
+        let a = raw_arg_for("bash", &json!({"command": "ls -l"}));
+        assert_eq!((a.raw, a.complete), ("ls -l", true));
+        let a = raw_arg_for("write", &json!({"path": "/w/a.rs"}));
+        assert_eq!((a.raw, a.complete), ("/w/a.rs", true));
+        // The compact-line fallback: kb never saw the real arguments.
+        for t in ["bash", "Bash", "write", "edit"] {
+            let a = raw_arg_for(t, &json!("ls -l"));
+            assert!(!a.complete, "{t}: a bare string must be incomplete");
+            assert_eq!(a.raw, "");
+        }
+        assert_eq!(rule_tool("bash"), "Bash");
+        assert_eq!(rule_tool("mcp__x__go"), "mcp__x__go");
+    }
+
+    #[test]
     fn the_scrub_runs_before_the_cut_and_the_cut_is_capped() {
         let cmd = format!("{}echo {SENTINEL}", "x".repeat(1990));
         let out = args_for("Bash", &json!({"command": cmd}));
@@ -1476,7 +1677,14 @@ mod tests {
     }
 
     impl PermRules for Recorder {
-        fn verdict(&self, rows: &[Row], _s: &str, _t: &str, _a: &str) -> Option<RuleVerdict> {
+        fn verdict(
+            &self,
+            rows: &[Row],
+            _c: &drules::Ctx<'_>,
+            _t: &str,
+            _a: &drules::ArgInput<'_>,
+            _n: i64,
+        ) -> Option<RuleHit> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.rows_seen
                 .store(rows.iter().filter(|r| is_perm(r)).count(), Ordering::SeqCst);
@@ -1571,7 +1779,59 @@ mod tests {
         let rows = r.ledger.read_rows().unwrap();
         assert_eq!(rows.iter().filter(|x| is_perm(x)).count(), 1);
         // The default seam never answers.
-        assert!(perm_rule_verdict(&rows, "s-1", "Bash", "ls").is_none());
+        let ctx = drules::Ctx {
+            session: "s-1",
+            harness: "claude",
+            project: "",
+        };
+        let arg = drules::ArgInput {
+            raw: "ls",
+            complete: true,
+        };
+        assert!(perm_rule_verdict(&rows, &ctx, "Bash", &arg, 1_000).is_none());
+    }
+
+    struct Seen(std::sync::Mutex<Vec<(String, String, bool)>>);
+
+    impl PermRules for Seen {
+        fn verdict(
+            &self,
+            _r: &[Row],
+            c: &drules::Ctx<'_>,
+            t: &str,
+            a: &drules::ArgInput<'_>,
+            _n: i64,
+        ) -> Option<RuleHit> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((c.harness.to_string(), t.to_string(), a.complete));
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn an_omp_request_reaches_the_rule_seam_with_the_rule_spelling_and_completeness() {
+        let r = rig();
+        let seen = Seen(Default::default());
+        let mut obj = body("s-o1", "ls");
+        obj.tool_name = "bash".into();
+        obj.harness = Some("omp".into());
+        post_core(&r.state, &seen, obj, 1_000).await;
+        // The compact-line fallback: a bare string, never complete.
+        let mut bare = body("s-o2", "ls");
+        bare.tool_name = "bash".into();
+        bare.tool_input = json!("ls -l");
+        bare.harness = Some("omp".into());
+        post_core(&r.state, &seen, bare, 1_001).await;
+        let got = seen.0.lock().unwrap().clone();
+        assert_eq!(
+            got,
+            vec![
+                ("omp".to_string(), "Bash".to_string(), true),
+                ("omp".to_string(), "Bash".to_string(), false),
+            ]
+        );
     }
 
     #[tokio::test]
