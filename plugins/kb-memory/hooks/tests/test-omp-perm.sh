@@ -165,6 +165,8 @@ beforeEach(() => {
   for (const k of ["KB_PERM", "KB_PERM_OMP", "KB_PERM_WAIT_SECS", "KB_PERM_POLL_SECS"]) delete process.env[k];
   process.env.KB_DAEMON_URL = `http://127.0.0.1:${srv.port}`;
   process.env.HOME = process.env.KB_FAKE_HOME!;
+  // The token file lives under XDG_CONFIG_HOME when the runner sets it.
+  process.env.XDG_CONFIG_HOME = `${process.env.KB_FAKE_HOME}/.config`;
 });
 
 test("pure: env gates, wait and poll clamps", () => {
