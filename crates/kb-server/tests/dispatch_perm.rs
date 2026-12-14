@@ -347,7 +347,7 @@ async fn the_hook_routes_admit_a_token_caller_off_loopback() {
         },
     )
     .await;
-    let id = request(s.addr, SID, "echo hi").await;
+    request(s.addr, SID, "echo hi").await;
     // A daemon in a container sees the host's hook as a bridge address: the
     // daemon token admits it. (The refusals are pinned in dispatch_host.rs.)
     let (st, v) = parsed(perm_post_h(s.addr, &bash(SID, "echo x"), &XFF).await);
