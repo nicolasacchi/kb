@@ -1309,6 +1309,7 @@ mod tests {
         claim(
             State(r.state.clone()),
             ConnectInfo(peer),
+            Extension(ident(IdentitySource::Loopback)),
             HeaderMap::new(),
             Path(id.to_string()),
             Bytes::from(serde_json::json!({ "session_id": sid }).to_string()),
@@ -1322,6 +1323,7 @@ mod tests {
         report(
             State(r.state.clone()),
             ConnectInfo(peer),
+            Extension(ident(IdentitySource::Loopback)),
             HeaderMap::new(),
             Path(id.to_string()),
             Bytes::from(
