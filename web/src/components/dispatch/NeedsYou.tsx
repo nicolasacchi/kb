@@ -6,10 +6,18 @@
 // needs its own tap.
 
 import { useState } from "react";
-import type { DispatchAct } from "../../api/dispatch";
+import { decidePerm, type DispatchAct } from "../../api/dispatch";
 import type { DispatchActions } from "../../hooks/useDispatchActions";
 import { relativeAge } from "../../lib/time";
-import { isExpiredLocally, leftText, resumeCostText, secondsLeft, targetText } from "../../lib/dispatchBoard";
+import {
+  isExpiredLocally,
+  isPermission,
+  isPermProposal,
+  leftText,
+  resumeCostText,
+  secondsLeft,
+  targetText,
+} from "../../lib/dispatchBoard";
 import { SenderChip } from "./SenderChip";
 
 export interface NeedsYouProps {
@@ -35,7 +43,121 @@ interface CardProps {
   now: number;
 }
 
-function ConsentCard({ a, canAct, actions, onApprove, onDeny, now }: CardProps) {
+/**
+ * DISP42 - a Claude permission request: which session wants which tool with which argument, and one tap for ONE call.
+ * Allow once and Deny go to the compare-and-set route with the tool and argument hash this card shows; a bare approve
+ * does not exist for these. A deny may carry a short message the model reads.
+ */
+function PermissionCard({ a, canAct, actions, now }: CardProps) {
+  const [message, setMessage] = useState("");
+  const key = `perm:${a.id}`;
+  const busy = actions.busy(key);
+  const err = actions.error(key);
+  const ans = a.answers;
+  const proposal = isPermProposal(a);
+  const left = secondsLeft(a, now);
+  const expired = isExpiredLocally(a, now);
+  const off = !canAct || busy || expired || !ans;
+  const decide = (decision: "allow" | "deny") => {
+    if (!ans) return;
+    void actions.run(key, () => decidePerm(a.id, decision, ans.tool, ans.args_sha, message.trim() || undefined));
+  };
+  return (
+    <li
+      className={`kb-dispatch__need${expired ? " is-expired" : ""}`}
+      data-testid="dispatch-needs-row"
+      data-act-id={a.id}
+      data-kind="permission"
+    >
+      <div className="kb-dispatch__need-head">
+        <span className="kb-dispatch__id">{a.id}</span>
+        <SenderChip act={a} />
+        <span className="kb-dispatch__verb">{proposal ? "proposes" : "asks permission"}</span>
+        <span className="kb-dispatch__arrow" aria-hidden="true">
+          for
+        </span>
+        <span className="kb-dispatch__target">{targetText(a)}</span>
+        <span className="kb-dispatch__age">{relativeAge(a.at, now)}</span>
+        {left !== null && (
+          <span
+            className={`kb-dispatch__left${expired ? " is-expired" : ""}`}
+            data-testid="dispatch-needs-left"
+            title="The consent window is five minutes; after that the request expires and the native dialog is the only way."
+          >
+            {expired ? "expired" : `expires in ${leftText(left)}`}
+          </span>
+        )}
+      </div>
+      {proposal && (
+        <p className="kb-dispatch__warn" role="note" data-testid="dispatch-perm-proposal">
+          {a.actor.id || "An agent"} proposes you {a.body?.scrubbed === "deny" ? "deny" : "allow"} {a.parent}. It is only
+          a suggestion: nothing happens until you tap.
+        </p>
+      )}
+      {ans && (
+        <dl className="kb-dispatch__answers" data-testid="dispatch-needs-answers">
+          <dt>Session</dt>
+          <dd data-testid="dispatch-perm-session">{a.to?.session_id ?? "-"}</dd>
+          <dt>Tool</dt>
+          <dd data-testid="dispatch-perm-tool">{ans.tool}</dd>
+        </dl>
+      )}
+      <pre className="kb-dispatch__text" data-testid="dispatch-perm-args" tabIndex={0} aria-label={`Argument of ${a.id}`}>
+        {ans ? ans.args_scrubbed : "(no argument)"}
+      </pre>
+      <p className="kb-dispatch__hint">
+        Scrubbed argument as stored. Allow once covers this one call only; the native dialog stays on the session until
+        you answer.
+      </p>
+      <label className="kb-dispatch__hint">
+        Message to the model (optional, with Deny)
+        <input
+          type="text"
+          className="kb-dispatch__edit-text"
+          data-testid="dispatch-perm-message"
+          aria-label={`Message to the model for ${a.id}`}
+          maxLength={200}
+          value={message}
+          disabled={off}
+          onChange={(e) => setMessage(e.target.value)}
+        />
+      </label>
+      <div className="kb-dispatch__btns">
+        <button
+          type="button"
+          className="kb-dispatch__btn kb-dispatch__btn--approve"
+          data-testid="dispatch-perm-allow"
+          disabled={off}
+          onClick={() => decide("allow")}
+          aria-label={`Allow once ${a.id}`}
+        >
+          Allow once
+        </button>
+        <button
+          type="button"
+          className="kb-dispatch__btn"
+          data-testid="dispatch-perm-deny"
+          disabled={off}
+          onClick={() => decide("deny")}
+          aria-label={`Deny ${a.id}`}
+        >
+          Deny
+        </button>
+      </div>
+      {err && (
+        <p className="kb-dispatch__err" role="alert" data-testid="dispatch-needs-error">
+          {err}
+        </p>
+      )}
+    </li>
+  );
+}
+
+function ConsentCard(props: CardProps) {
+  return isPermission(props.a) ? <PermissionCard {...props} /> : <GenericConsentCard {...props} />;
+}
+
+function GenericConsentCard({ a, canAct, actions, onApprove, onDeny, now }: CardProps) {
   const [editing, setEditing] = useState(false);
   const stored = a.body?.scrubbed ?? "";
   const [draft, setDraft] = useState(stored);

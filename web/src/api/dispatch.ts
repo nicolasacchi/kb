@@ -216,6 +216,18 @@ const act = (id: string, verb: string) => `/api/dispatch/${encodeURIComponent(id
 export const approveAct = (id: string, text?: string) =>
   operatorPost(act(id, "approve"), text === undefined ? undefined : { text });
 export const denyAct = (id: string) => operatorPost(act(id, "deny"));
+/**
+ * DISP42: decide a Claude permission request (or an agent's proposal on it). Compare-and-set on the tool and the
+ * argument hash the card showed: a request that changed or was answered natively is 409 `stale-block`. `message` goes
+ * with a deny only and reaches the model.
+ */
+export const decidePerm = (id: string, decision: "allow" | "deny", tool: string, argsSha: string, message?: string) =>
+  operatorPost(act(id, "perm-decision"), {
+    decision,
+    tool,
+    args_sha: argsSha,
+    ...(decision === "deny" && message ? { message } : {}),
+  });
 export const stopChain = (root: string) => operatorPost(act(root, "stop-chain"));
 export const setPaused = (paused: boolean) =>
   operatorPost(paused ? "/api/dispatch/pause" : "/api/dispatch/resume");

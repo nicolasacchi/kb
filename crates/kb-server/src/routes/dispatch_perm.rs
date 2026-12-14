@@ -1,0 +1,1589 @@
+//! kbt2 DISP42 (sessctl unit U4.2) -- the Claude permission hook, per-time
+//! approval.
+//!
+//! Claude's `PermissionRequest` hook (`plugins/kb-memory/hooks/kb-perm.sh`)
+//! asks the daemon whether the operator allows ONE tool call; the daemon
+//! queues a permission card in Needs you; the operator taps Allow once or
+//! Deny (with an optional short message the model reads); the hook prints
+//! the decision JSON. The native dialog shows at the same time and the
+//! human wins that race: the hook is then an orphan, so the poll answers
+//! `gone` once the request can no longer be answered here.
+//!
+//! Routes (all under `/api/dispatch`):
+//!
+//! - `POST /perm {session_id, tool_name, tool_input}` -> `202 {id, state}`
+//!   and `GET /perm/{id}?session_id=` -> `{state, message?}`: the hook's two
+//!   calls. LOOPBACK-ONLY, hard (the hook runs on the daemon's host), the
+//!   caller is always a CLAIMED agent session and never the operator, and
+//!   the whole pair is a bodiless 404 unless `[dispatch] enabled` AND
+//!   `[dispatch] permission_hook` are on.
+//! - `POST /{id}/perm-decision {decision, tool, args_sha, message?}`: the
+//!   OPERATOR's decision, behind the terminal-tier gate like approve/deny.
+//!   Compare-and-set: the act must still be `pending-operator` and `{id,
+//!   tool, args_sha}` must equal the stored row, else 409 `stale-block`.
+//! - `POST /{id}/permit {decision, session_id?}`: an AGENT may propose a
+//!   decision. It never decides: it appends a second pending-operator row
+//!   naming the agent, and the operator resolves it (or not) with
+//!   `perm-decision` on that proposal id. No standing grant.
+//!
+//! Ledger shape: one `answer` row per request, `consent: operator`, `from`
+//! the claimed session, `answers{tool, args_scrubbed, args_sha}` (the
+//! argument is the Bash command, the file path of a file tool, or a capped
+//! one-line summary; it is scrubbed through the secrets floor FIRST and then
+//! capped, so a cut can never leave a token prefix). `reason: permission`
+//! marks the row. Every permission row carries `answers`, which is the
+//! marker the 90-day rotation ruling applies to (see the PR for what the
+//! ledger still lacks to delete them).
+//!
+//! Memory only ([`PermStore`], `Debug` prints lengths): the operator's deny
+//! message, the decision the poll will answer, and whether the session's
+//! registry row was seen blocked. Nothing is pasted anywhere and the
+//! delivery service never sees a permission text.
+//!
+//! The rule seam: [`perm_rule_verdict`] is consulted AFTER the pause,
+//! hands-off and rate checks and BEFORE the pending row is appended. It is
+//! always `None` in this unit; U4.3 fills it.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::{Body, Bytes};
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::Extension;
+use kb_core::dispatch::{
+    derive_state, Actor, Consent, DerivedState, DispatchLedger, FromKind, Kind, NewAnswers, NewRow,
+    OutcomeState, Row, Strength, Target, PENDING_EXPIRY_SECS,
+};
+use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::dispatch_delivery::{AuditCtx, PolicyView};
+use crate::middleware::Identity;
+use crate::routes::dispatch_claim::{agent, open_ledger, preflight, rate_check};
+use crate::routes::dispatch_ops::{operator_gate, OpsWire};
+use crate::routes::dispatch_send::act_id_ok;
+use crate::routes::dispatch_start::{
+    append_blocking, bad_request, bodiless_404, ensure_service, internal_problem, marker_id_ok,
+    no_store_json, problem, read_rows, ERR_DISPATCH_PAUSED,
+};
+use crate::state::KbHandles;
+
+/// Bytes of the argument kept on the row and on the wire.
+pub(crate) const ARG_CAP: usize = 2000;
+/// Bytes of the one-line summary of an unknown tool's arguments.
+const SUMMARY_CAP: usize = 200;
+/// Characters of the operator's deny message.
+const MESSAGE_CAP: usize = 200;
+/// Longest accepted tool name.
+const TOOL_MAX: usize = 128;
+/// Request bodies of the operator route are tiny.
+const DECISION_BODY_MAX: usize = 8 * 1024;
+/// Entries the store may hold; a flood is refused, never evicted.
+const STORE_CAP: usize = 256;
+/// Seconds an entry outlives its request (the hook's deadline is far shorter).
+const ENTRY_TTL_SECS: i64 = 900;
+/// The marker reason of a permission row.
+pub(crate) const PERM_REASON: &str = "permission";
+
+const ERR_STALE_BLOCK: &str = "urn:kb:errors:stale-block";
+const ERR_HANDS_OFF: &str = "urn:kb:errors:hands-off";
+const ERR_UNKNOWN_ACT: &str = "urn:kb:errors:dispatch-unknown";
+const ERR_SELF_DIRECTION: &str = "urn:kb:errors:self-direction";
+const ERR_QUEUE_FULL: &str = "urn:kb:errors:queue-full";
+const ERR_DUPLICATE: &str = "urn:kb:errors:duplicate";
+const ERR_EXPIRED: &str = "urn:kb:errors:expired";
+const ERR_NOT_PENDING: &str = "urn:kb:errors:dispatch-not-pending";
+const ERR_SESSION_REQUIRED: &str = "urn:kb:errors:session-required";
+
+/// The hook's default wait and its clamp, in seconds (the hook sends the
+/// wait it will use; a missing or wild value falls back inside the clamp).
+const HOOK_WAIT_DEFAULT: u64 = 120;
+const HOOK_WAIT_MIN: u64 = 5;
+const HOOK_WAIT_MAX: u64 = 300;
+/// A request outlives the hook's wait by this much, then the daemon closes
+/// it itself: a killed hook cannot leave a live card behind.
+const GRACE_SECS: u64 = 10;
+
+/// Seconds after the request when the daemon expires it, given the wait the
+/// hook announced.
+pub(crate) fn expiry_after(wait_secs: Option<u64>) -> u64 {
+    wait_secs
+        .unwrap_or(HOOK_WAIT_DEFAULT)
+        .clamp(HOOK_WAIT_MIN, HOOK_WAIT_MAX)
+        + GRACE_SECS
+}
+
+// ---------------------------------------------------------------------------
+// The rule seam (U4.3 fills it)
+// ---------------------------------------------------------------------------
+
+/// What a standing rule would decide. Defined now so the seam has a stable
+/// type; nothing produces one in this unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // U4.3 constructs these; the seam's type exists first.
+pub(crate) enum RuleVerdict {
+    Allow,
+    Deny,
+}
+
+/// The consultation point, taken through a trait object so a test can prove
+/// it runs before the pending row exists.
+pub(crate) trait PermRules: Send + Sync {
+    fn verdict(&self, rows: &[Row], session: &str, tool: &str, args: &str) -> Option<RuleVerdict>;
+}
+
+/// The production seam.
+pub(crate) struct NoRules;
+
+impl PermRules for NoRules {
+    fn verdict(&self, rows: &[Row], session: &str, tool: &str, args: &str) -> Option<RuleVerdict> {
+        perm_rule_verdict(rows, session, tool, args)
+    }
+}
+
+/// The ONE named place a standing rule is looked up. Always `None` here:
+/// the rule grammar, matcher and editor are the next unit.
+pub(crate) fn perm_rule_verdict(
+    _rows: &[Row],
+    _session: &str,
+    _tool: &str,
+    _args: &str,
+) -> Option<RuleVerdict> {
+    None
+}
+
+// ---------------------------------------------------------------------------
+// The store (memory only)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, PartialEq, Eq)]
+enum Decision {
+    Allow,
+    Deny(String),
+}
+
+struct PermEntry {
+    session_id: String,
+    created: i64,
+    /// The session's registry row has been seen blocked since the request:
+    /// only then does "no longer blocked" mean the human answered.
+    seen_blocked: bool,
+    decision: Option<Decision>,
+    /// The decision has been handed to the hook (the `delivered` row).
+    delivered: bool,
+    args_len: usize,
+    /// The argument text exactly as it was handed to the ledger for the
+    /// request row (already scrubbed and capped, so nothing secret): a
+    /// proposal reuses it so both rows hash the same source.
+    args: String,
+}
+
+impl std::fmt::Debug for PermEntry {
+    // Lengths only: the deny message is the operator's free text.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PermEntry")
+            .field("session_id", &self.session_id)
+            .field("created", &self.created)
+            .field("seen_blocked", &self.seen_blocked)
+            .field("decided", &self.decision.is_some())
+            .field("delivered", &self.delivered)
+            .field("args_len", &self.args_len)
+            .finish()
+    }
+}
+
+/// The daemon-wide in-memory store (one field of `StartState`).
+#[derive(Default)]
+pub struct PermStore {
+    inner: Mutex<HashMap<String, PermEntry>>,
+}
+
+impl std::fmt::Debug for PermStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let g = self.lock();
+        f.debug_struct("PermStore")
+            .field("entries", &g.len())
+            .finish()
+    }
+}
+
+impl PermStore {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, PermEntry>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Drop entries past their lifetime, then say whether there is room.
+    fn room(&self, now: i64) -> bool {
+        let mut g = self.lock();
+        g.retain(|_, e| now - e.created < ENTRY_TTL_SECS);
+        g.len() < STORE_CAP
+    }
+
+    fn put(&self, id: &str, e: PermEntry) {
+        self.lock().insert(id.to_string(), e);
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.lock().contains_key(id)
+    }
+
+    fn mark_blocked(&self, id: &str) {
+        if let Some(e) = self.lock().get_mut(id) {
+            e.seen_blocked = true;
+        }
+    }
+
+    fn seen_blocked(&self, id: &str) -> bool {
+        self.lock().get(id).is_some_and(|e| e.seen_blocked)
+    }
+
+    fn set_decision(&self, id: &str, d: Decision) {
+        if let Some(e) = self.lock().get_mut(id) {
+            e.decision = Some(d);
+        }
+    }
+
+    fn decision(&self, id: &str) -> Option<Decision> {
+        self.lock().get(id).and_then(|e| e.decision.clone())
+    }
+
+    fn mark_delivered(&self, id: &str) {
+        if let Some(e) = self.lock().get_mut(id) {
+            e.delivered = true;
+        }
+    }
+
+    fn delivered(&self, id: &str) -> bool {
+        self.lock().get(id).is_some_and(|e| e.delivered)
+    }
+
+    fn args_of(&self, id: &str) -> Option<String> {
+        self.lock().get(id).map(|e| e.args.clone())
+    }
+
+    fn forget(&self, id: &str) {
+        self.lock().remove(id);
+    }
+
+    #[cfg(test)]
+    fn session_of(&self, id: &str) -> Option<String> {
+        self.lock().get(id).map(|e| e.session_id.clone())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers (unit-tested)
+// ---------------------------------------------------------------------------
+
+/// Scrub `text` with the secrets floor, THEN cut it to `cap` bytes at a char
+/// boundary with a visible marker. Scrubbing first means a cut can never
+/// leave the head of a token the scrubber would have caught whole.
+pub(crate) fn scrub_cap(text: &str, cap: usize) -> String {
+    let (clean, _) = scrub_transcript(text, &ScrubOptions::secrets_only());
+    if clean.len() <= cap {
+        return clean;
+    }
+    const MARK: &str = "...[truncated]";
+    let mut end = cap.saturating_sub(MARK.len());
+    while end > 0 && !clean.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{MARK}", &clean[..end])
+}
+
+fn one_line(s: &str, max_chars: usize) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max_chars)
+        .collect()
+}
+
+/// The argument a card shows: the Bash `command`, the `file_path` of a file
+/// tool, or a one-line summary of the input's keys and string values.
+pub(crate) fn args_for(tool: &str, input: &Value) -> String {
+    let field = |k: &str| input.get(k).and_then(Value::as_str);
+    let direct = match tool {
+        "Bash" => field("command"),
+        "Write" | "Edit" | "Read" | "MultiEdit" => field("file_path"),
+        "NotebookEdit" => field("file_path").or_else(|| field("notebook_path")),
+        _ => None,
+    };
+    if let Some(d) = direct {
+        return scrub_cap(d, ARG_CAP);
+    }
+    let summary = match input {
+        Value::Object(m) => m
+            .iter()
+            .map(|(k, v)| match v {
+                Value::String(s) => format!("{k}={}", one_line(s, 60)),
+                _ => k.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::String(s) => one_line(s, SUMMARY_CAP),
+        _ => String::new(),
+    };
+    if summary.is_empty() {
+        return "(no arguments)".to_string();
+    }
+    scrub_cap(&summary, SUMMARY_CAP)
+}
+
+/// `Bash`, `mcp__server__tool`, ...: a plain token a ledger field can hold.
+fn tool_ok(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= TOOL_MAX
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+/// The operator's deny message: one line, scrubbed, at most 200 chars.
+pub(crate) fn clean_message(raw: &str) -> String {
+    let line = one_line(raw.trim(), MESSAGE_CAP * 4);
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (clean, _) = scrub_transcript(&line, &ScrubOptions::secrets_only());
+    clean.chars().take(MESSAGE_CAP).collect()
+}
+
+/// A permission row: the hook's request.
+pub(crate) fn is_perm(r: &Row) -> bool {
+    r.kind == Kind::Answer
+        && r.parent.is_none()
+        && r.reason.as_deref() == Some(PERM_REASON)
+        && r.answers.is_some()
+}
+
+/// An agent's proposal on a permission row.
+fn is_proposal(r: &Row) -> bool {
+    r.kind == Kind::Answer
+        && r.parent.is_some()
+        && r.reason
+            .as_deref()
+            .is_some_and(|x| x == "proposed-allow" || x == "proposed-deny")
+        && r.answers.is_some()
+}
+
+fn state_of(rows: &[Row], r: &Row) -> Option<DerivedState> {
+    derive_state(r.seq, rows)
+}
+
+fn is_pending(rows: &[Row], r: &Row) -> bool {
+    state_of(rows, r) == Some(DerivedState::PendingOperator)
+}
+
+/// The registry's view of `sid`: `(blocked, harness, cwd)`.
+fn registry_view(state: &KbHandles, sid: &str, now: i64) -> Option<(bool, String, Option<String>)> {
+    state
+        .live_registry
+        .snapshot(now)
+        .into_iter()
+        .find(|(row, _, _)| row.session_id == sid)
+        .map(|(row, _, _)| (row.blocked, row.harness, row.cwd))
+}
+
+fn cwd_base(cwd: Option<&str>) -> String {
+    cwd.map(crate::routes::dispatch_start::cwd_basename)
+        .unwrap_or_default()
+}
+
+fn daemon_actor() -> Actor {
+    Actor {
+        kind: FromKind::Unknown,
+        id: "daemon".into(),
+        harness: String::new(),
+        strength: Strength::Claimed,
+    }
+}
+
+fn operator_actor(identity: &Identity) -> Actor {
+    Actor {
+        kind: FromKind::Operator,
+        id: identity.user.clone(),
+        harness: String::new(),
+        strength: Strength::Operator,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Wire
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PermBody {
+    session_id: String,
+    tool_name: String,
+    #[serde(default)]
+    tool_input: Value,
+    /// The wait the hook will use, in seconds: the daemon closes the request
+    /// a little after it. Absent = the hook's default.
+    #[serde(default)]
+    wait_secs: Option<u64>,
+}
+
+/// `202` body of a request.
+#[derive(Debug, Serialize)]
+pub struct PermAccepted {
+    pub id: String,
+    pub state: String,
+}
+
+/// Body of the poll: `pending`, `allow`, `deny` or `gone`.
+#[derive(Debug, Serialize)]
+pub struct PermPoll {
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+fn poll(state: &'static str, message: Option<String>) -> Response<Body> {
+    no_store_json(StatusCode::OK, &PermPoll { state, message })
+}
+
+/// Both hook routes: the feature switch first (a bodiless 404 before the
+/// body is looked at), then the shared dispatch preflight.
+#[allow(clippy::result_large_err)]
+async fn hook_preflight(
+    state: &Arc<KbHandles>,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<(), Response<Body>> {
+    {
+        let cfg = state.config.read().await;
+        if !cfg.dispatch.enabled() || !cfg.dispatch.permission_hook() {
+            return Err(bodiless_404());
+        }
+    }
+    preflight(state, peer, headers, body).await
+}
+
+// ---------------------------------------------------------------------------
+// Closing rows
+// ---------------------------------------------------------------------------
+
+async fn append_outcome(
+    state: &Arc<KbHandles>,
+    ledger: &Arc<DispatchLedger>,
+    of: &str,
+    st: OutcomeState,
+    reason: &str,
+    now: i64,
+) -> bool {
+    let (of, why) = (of.to_string(), reason.to_string());
+    let res = append_blocking(state, ledger, move |l| {
+        let mut row = NewRow::new(now, Kind::Outcome, daemon_actor());
+        row.of = Some(of);
+        row.state = Some(st);
+        row.reason = Some(why);
+        row.consent = Consent::Free;
+        l.append(row)
+    })
+    .await;
+    match res {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!(error = %e, "dispatch permission outcome row failed");
+            false
+        }
+    }
+}
+
+/// Cancel every proposal still waiting on `perm_id` (its request is over).
+async fn close_proposals(
+    state: &Arc<KbHandles>,
+    ledger: &Arc<DispatchLedger>,
+    rows: &[Row],
+    perm_id: &str,
+    now: i64,
+) {
+    for p in rows
+        .iter()
+        .filter(|r| is_proposal(r) && r.parent.as_deref() == Some(perm_id) && is_pending(rows, r))
+    {
+        append_outcome(
+            state,
+            ledger,
+            &p.id,
+            OutcomeState::Cancelled,
+            "perm-closed",
+            now,
+        )
+        .await;
+    }
+}
+
+/// The human answered at the native dialog (or a newer request replaced
+/// this one): close the request `ended / answered-natively`, once.
+async fn close_natively(
+    state: &Arc<KbHandles>,
+    ledger: &Arc<DispatchLedger>,
+    rows: &[Row],
+    perm: &Row,
+    now: i64,
+) {
+    if append_outcome(
+        state,
+        ledger,
+        &perm.id,
+        OutcomeState::Ended,
+        "answered-natively",
+        now,
+    )
+    .await
+    {
+        AuditCtx::from_row(perm).emit("answered-natively");
+    }
+    if let Some(svc) = state.dispatch_start.current() {
+        svc.drop_pending(perm.seq);
+    }
+    state.dispatch_start.perms.forget(&perm.id);
+    close_proposals(state, ledger, rows, &perm.id, now).await;
+}
+
+/// The hook left (its deadline passed, its parent is gone, or it was
+/// killed): close the request `expired` with an honest reason so its card
+/// leaves and a later tap is refused `stale-block`.
+async fn close_hook_left(
+    state: &Arc<KbHandles>,
+    ledger: &Arc<DispatchLedger>,
+    rows: &[Row],
+    perm: &Row,
+    reason: &str,
+    now: i64,
+) {
+    if append_outcome(state, ledger, &perm.id, OutcomeState::Expired, reason, now).await {
+        AuditCtx::from_row(perm).emit("perm-hook-left");
+    }
+    if let Some(svc) = state.dispatch_start.current() {
+        svc.drop_pending(perm.seq);
+    }
+    state.dispatch_start.perms.forget(&perm.id);
+    close_proposals(state, ledger, rows, &perm.id, now).await;
+}
+
+/// A daemon task that closes request `id` after `after` when it is still
+/// waiting. Nothing is spawned beyond this task; it ends with the daemon.
+fn spawn_expiry(state: &Arc<KbHandles>, id: String, after: Duration) {
+    let st = state.clone();
+    tokio::spawn(async move {
+        let mut shutdown = st.shutdown.subscribe();
+        tokio::select! {
+            _ = async { let _ = shutdown.wait_for(|&d| d).await; } => {}
+            _ = tokio::time::sleep(after) => {
+                expire_if_open(&st, &id).await;
+            }
+        }
+    });
+}
+
+/// Close request `id` `expired / hook-lost` when it is still pending.
+async fn expire_if_open(state: &Arc<KbHandles>, id: &str) {
+    let Ok(ledger) = open_ledger(state).await else {
+        return;
+    };
+    let _guard = state.dispatch_start.lock.lock().await;
+    let Ok(rows) = read_rows(&ledger).await else {
+        return;
+    };
+    let Some(perm) = rows.iter().find(|r| r.id == id && is_perm(r)) else {
+        return;
+    };
+    if is_pending(&rows, perm) {
+        let now = chrono::Utc::now().timestamp();
+        close_hook_left(state, &ledger, &rows, perm, "hook-lost", now).await;
+    }
+}
+
+/// Boot: a daemon restart loses the memory half of every request (the hook
+/// that asked is gone with the old process), so every request still
+/// `pending-operator` is ended `expired / restart` now, not on the next poll
+/// or tap. Entries this process already holds are left alone.
+pub(crate) async fn expire_on_boot(state: &Arc<KbHandles>) -> usize {
+    if !state.config.read().await.dispatch.enabled() {
+        return 0;
+    }
+    let Ok(ledger) = open_ledger(state).await else {
+        return 0;
+    };
+    let _guard = state.dispatch_start.lock.lock().await;
+    let Ok(rows) = read_rows(&ledger).await else {
+        return 0;
+    };
+    let now = chrono::Utc::now().timestamp();
+    let mut n = 0;
+    for perm in rows
+        .iter()
+        .filter(|r| is_perm(r) && is_pending(&rows, r) && !state.dispatch_start.perms.has(&r.id))
+    {
+        if append_outcome(
+            state,
+            &ledger,
+            &perm.id,
+            OutcomeState::Expired,
+            "restart",
+            now,
+        )
+        .await
+        {
+            n += 1;
+            AuditCtx::from_row(perm).emit("perm-expired-restart");
+        }
+        close_proposals(state, &ledger, &rows, &perm.id, now).await;
+    }
+    n
+}
+
+/// The boot task (joined with the daemon's other tasks).
+pub(crate) fn spawn_boot_expiry(state: Arc<KbHandles>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let n = expire_on_boot(&state).await;
+        if n > 0 {
+            tracing::info!(
+                count = n,
+                "permission requests left by a restart were ended"
+            );
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/dispatch/perm
+// ---------------------------------------------------------------------------
+
+/// `POST /api/dispatch/perm`.
+pub async fn post(
+    State(state): State<Arc<KbHandles>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    if let Err(e) = hook_preflight(&state, peer, &headers, &body).await {
+        return e;
+    }
+    let parsed: PermBody = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(_) => return bad_request("malformed permission request body"),
+    };
+    post_core(&state, &NoRules, parsed, chrono::Utc::now().timestamp()).await
+}
+
+/// Everything after the body is parsed. `rules` is the seam.
+async fn post_core(
+    state: &Arc<KbHandles>,
+    rules: &dyn PermRules,
+    req: PermBody,
+    now: i64,
+) -> Response<Body> {
+    if !marker_id_ok(&req.session_id) {
+        return bad_request("session_id must be a plain token");
+    }
+    if !tool_ok(&req.tool_name) {
+        return bad_request("tool_name must be a plain token");
+    }
+    let sid = req.session_id;
+    let tool = req.tool_name;
+    let wait = req.wait_secs;
+    let args = args_for(&tool, &req.tool_input);
+    let before = state.dispatch_start.claims.note_attempt(&sid, now);
+    let Ok(ledger) = open_ledger(state).await else {
+        return internal_problem();
+    };
+    let _guard = state.dispatch_start.lock.lock().await;
+    let svc = ensure_service(state, &ledger).await;
+    let rows = match read_rows(&ledger).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "dispatch ledger could not be read");
+            return internal_problem();
+        }
+    };
+    let policy = PolicyView::from_rows(&rows);
+    if policy.paused() {
+        return problem(
+            ERR_DISPATCH_PAUSED,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "dispatch-paused",
+        );
+    }
+    if policy.is_hands_off(&sid) {
+        return problem(ERR_HANDS_OFF, StatusCode::CONFLICT, "hands-off");
+    }
+    let actor = agent(state, &sid);
+    if let Err(e) = rate_check(&rows, &actor, before, now) {
+        return e;
+    }
+    // The seam: a standing rule is consulted BEFORE anything is queued.
+    // U4.3 decides what a verdict does; until then none exists.
+    if let Some(v) = rules.verdict(&rows, &sid, &tool, &args) {
+        tracing::warn!(
+            ?v,
+            "a permission rule verdict has no consumer yet; queueing"
+        );
+    }
+    if !state.dispatch_start.perms.room(now) {
+        return problem(
+            ERR_QUEUE_FULL,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too many permission requests are waiting",
+        );
+    }
+    let view = registry_view(state, &sid, now);
+    let harness = view
+        .as_ref()
+        .map(|v| v.1.clone())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "claude".to_string());
+    let target = Target {
+        session_id: Some(sid.clone()),
+        term_id: None,
+        harness,
+        cwd_basename: cwd_base(view.as_ref().and_then(|v| v.2.as_deref())),
+    };
+    let (from, to, tool2, args2) = (actor, target, tool.clone(), args.clone());
+    let appended = append_blocking(state, &ledger, move |l| {
+        let mut row = NewRow::new(now, Kind::Answer, from);
+        row.to = Some(to);
+        row.answers = Some(NewAnswers {
+            tool: &tool2,
+            args_raw: &args2,
+            question: None,
+        });
+        row.reason = Some(PERM_REASON.into());
+        row.consent = Consent::Operator;
+        l.append(row)
+    })
+    .await;
+    let perm = match appended {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "dispatch permission row failed");
+            return internal_problem();
+        }
+    };
+    state.dispatch_start.perms.put(
+        &perm.id,
+        PermEntry {
+            session_id: sid.clone(),
+            created: now,
+            seen_blocked: view.as_ref().is_some_and(|v| v.0),
+            decision: None,
+            delivered: false,
+            args_len: args.len(),
+            args: args.clone(),
+        },
+    );
+    spawn_expiry(
+        state,
+        perm.id.clone(),
+        Duration::from_secs(expiry_after(wait)),
+    );
+    svc.track_pending(perm.seq, perm.at);
+    // A newer request of the same session replaces every older one still
+    // waiting: the dialog for those is gone.
+    for old in rows.iter().filter(|r| {
+        is_perm(r)
+            && r.from.id == sid
+            && matches!(
+                state_of(&rows, r),
+                Some(DerivedState::PendingOperator | DerivedState::Queued)
+            )
+    }) {
+        close_natively(state, &ledger, &rows, old, now).await;
+    }
+    no_store_json(
+        StatusCode::ACCEPTED,
+        &PermAccepted {
+            id: perm.id,
+            state: "pending-operator".into(),
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/dispatch/perm/{id}
+// ---------------------------------------------------------------------------
+
+/// `GET /api/dispatch/perm/{id}?session_id=`.
+pub async fn poll_route(
+    State(state): State<Arc<KbHandles>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response<Body> {
+    if let Err(e) = hook_preflight(&state, peer, &headers, &Bytes::new()).await {
+        return e;
+    }
+    let Some(sid) = q.get("session_id").filter(|s| marker_id_ok(s)).cloned() else {
+        return bad_request("session_id must be a plain token");
+    };
+    settle(&state, &id, &sid, false).await
+}
+
+/// Body of a giveup.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GiveupBody {
+    session_id: String,
+}
+
+/// `POST /api/dispatch/perm/{id}/giveup {session_id}`: the hook is leaving
+/// (its deadline passed, its parent is gone, it was told to stop). It is a
+/// FINAL POLL: a decision that landed in the last second is returned instead
+/// of lost; a request still waiting is closed `expired / hook-timeout`, so
+/// its card leaves and a later tap is refused `stale-block`.
+pub async fn giveup(
+    State(state): State<Arc<KbHandles>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response<Body> {
+    if let Err(e) = hook_preflight(&state, peer, &headers, &body).await {
+        return e;
+    }
+    let parsed: GiveupBody = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(_) => return bad_request("malformed giveup body"),
+    };
+    if !marker_id_ok(&parsed.session_id) {
+        return bad_request("session_id must be a plain token");
+    }
+    settle(&state, &id, &parsed.session_id, true).await
+}
+
+/// One poll of request `id` for `sid`; `final_poll` also closes a request
+/// that is still waiting (the hook is leaving).
+async fn settle(state: &Arc<KbHandles>, id: &str, sid: &str, final_poll: bool) -> Response<Body> {
+    let (id, sid) = (id.to_string(), sid.to_string());
+    if !act_id_ok(&id) {
+        return unknown(&id);
+    }
+    let now = chrono::Utc::now().timestamp();
+    let Ok(ledger) = open_ledger(state).await else {
+        return internal_problem();
+    };
+    let _guard = state.dispatch_start.lock.lock().await;
+    let svc = ensure_service(state, &ledger).await;
+    let rows = match read_rows(&ledger).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "dispatch ledger could not be read");
+            return internal_problem();
+        }
+    };
+    let Some(perm) = rows
+        .iter()
+        .find(|r| r.id == id && is_perm(r) && r.from.id == sid)
+        .cloned()
+    else {
+        return unknown(&id);
+    };
+    let perms = &state.dispatch_start.perms;
+    match state_of(&rows, &perm) {
+        Some(DerivedState::PendingOperator) => {
+            if now - perm.at >= PENDING_EXPIRY_SECS {
+                svc.expire_pending_act(perm.seq).await;
+                perms.forget(&id);
+                close_proposals(state, &ledger, &rows, &id, now).await;
+                return poll("gone", None);
+            }
+            if !perms.has(&id) {
+                // A restart: the in-memory half of the request is lost, so
+                // nothing can decide it any more.
+                svc.expire_pending_act(perm.seq).await;
+                close_proposals(state, &ledger, &rows, &id, now).await;
+                return poll("gone", None);
+            }
+            match registry_view(state, &sid, now) {
+                Some((true, _, _)) => perms.mark_blocked(&id),
+                Some((false, _, _)) if perms.seen_blocked(&id) => {
+                    close_natively(state, &ledger, &rows, &perm, now).await;
+                    return poll("gone", None);
+                }
+                _ => {}
+            }
+            if final_poll {
+                close_hook_left(state, &ledger, &rows, &perm, "hook-timeout", now).await;
+                return poll("gone", None);
+            }
+            poll("pending", None)
+        }
+        Some(DerivedState::Queued | DerivedState::Delivered | DerivedState::Seen) => {
+            if perms.decision(&id) != Some(Decision::Allow) {
+                // An approve this process never made (or a restart): nothing
+                // may be allowed on its strength.
+                perms.forget(&id);
+                return poll("gone", None);
+            }
+            if !perms.delivered(&id)
+                && state_of(&rows, &perm) == Some(DerivedState::Queued)
+                && append_outcome(
+                    state,
+                    &ledger,
+                    &id,
+                    OutcomeState::Delivered,
+                    "perm-allow",
+                    now,
+                )
+                .await
+            {
+                perms.mark_delivered(&id);
+                AuditCtx::from_row(&perm).emit("perm-allow-delivered");
+            }
+            poll("allow", None)
+        }
+        Some(DerivedState::Refused(why)) if why == "denied" => {
+            let message = match perms.decision(&id) {
+                Some(Decision::Deny(m)) if !m.is_empty() => Some(m),
+                _ => None,
+            };
+            perms.mark_delivered(&id);
+            poll("deny", message)
+        }
+        _ => poll("gone", None),
+    }
+}
+
+fn unknown(id: &str) -> Response<Body> {
+    problem(
+        ERR_UNKNOWN_ACT,
+        StatusCode::NOT_FOUND,
+        format!("no permission request {id}"),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/dispatch/{id}/perm-decision (operator)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecisionBody {
+    decision: String,
+    tool: String,
+    args_sha: String,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+/// `POST /api/dispatch/{id}/perm-decision`. `{id}` is the permission row,
+/// or an agent's proposal on it (the decision then applies to the request).
+pub async fn decision(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response<Body> {
+    if let Err(e) = operator_gate(&state, &headers, &identity).await {
+        return e;
+    }
+    if body.len() > DECISION_BODY_MAX {
+        return bad_request("request body over 8 KiB");
+    }
+    let req: DecisionBody = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(_) => return bad_request("malformed decision body"),
+    };
+    let allow = match req.decision.as_str() {
+        "allow" => true,
+        "deny" => false,
+        _ => return bad_request("decision must be allow or deny"),
+    };
+    if allow && req.message.is_some() {
+        return bad_request("a message only goes with a deny");
+    }
+    if !act_id_ok(&id) {
+        return unknown(&id);
+    }
+    let now = chrono::Utc::now().timestamp();
+    let Ok(ledger) = open_ledger(&state).await else {
+        return internal_problem();
+    };
+    let _guard = state.dispatch_start.lock.lock().await;
+    let rows = match read_rows(&ledger).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "dispatch ledger could not be read");
+            return internal_problem();
+        }
+    };
+    let Some(named) = rows.iter().find(|r| r.id == id).cloned() else {
+        return unknown(&id);
+    };
+    let proposal = is_proposal(&named).then(|| named.clone());
+    let perm = if let Some(p) = &proposal {
+        rows.iter()
+            .find(|r| Some(r.id.as_str()) == p.parent.as_deref() && is_perm(r))
+            .cloned()
+    } else if is_perm(&named) {
+        Some(named.clone())
+    } else {
+        None
+    };
+    let Some(perm) = perm else {
+        return unknown(&id);
+    };
+    let stale = |why: &str| {
+        problem(
+            ERR_STALE_BLOCK,
+            StatusCode::CONFLICT,
+            format!("{id} is no longer the request you saw: {why}"),
+        )
+    };
+    if !is_pending(&rows, &perm) {
+        return stale("it was answered or closed");
+    }
+    if let Some(p) = &proposal {
+        if !is_pending(&rows, p) {
+            return stale("that proposal was answered or closed");
+        }
+    }
+    let ans = perm.answers.as_ref();
+    if ans.map(|a| a.tool.as_str()) != Some(req.tool.as_str())
+        || ans.map(|a| a.args_sha.as_str()) != Some(req.args_sha.as_str())
+    {
+        return stale("the tool or arguments changed");
+    }
+    if now - perm.at >= PENDING_EXPIRY_SECS {
+        if let Some(svc) = state.dispatch_start.current() {
+            svc.expire_pending_act(perm.seq).await;
+        }
+        close_proposals(&state, &ledger, &rows, &perm.id, now).await;
+        return problem(
+            ERR_EXPIRED,
+            StatusCode::CONFLICT,
+            format!(
+                "{} expired: the operator did not answer within 5 minutes",
+                perm.id
+            ),
+        );
+    }
+    if !state.dispatch_start.perms.has(&perm.id) {
+        // A restart: the hook that asked is gone with the old process.
+        if let Some(svc) = state.dispatch_start.current() {
+            svc.expire_pending_act(perm.seq).await;
+        }
+        close_proposals(&state, &ledger, &rows, &perm.id, now).await;
+        return stale("the daemon restarted since the request");
+    }
+    let message = req.message.as_deref().map(clean_message);
+    let actor = operator_actor(&identity);
+    let kind = if allow { Kind::Approve } else { Kind::Deny };
+    let of = perm.id.clone();
+    let decided = append_blocking(&state, &ledger, {
+        let actor = actor.clone();
+        move |l| {
+            let mut row = NewRow::new(now, kind, actor);
+            row.of = Some(of);
+            row.consent = Consent::Free;
+            l.append(row)
+        }
+    })
+    .await;
+    let decided = match decided {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "dispatch permission decision row failed");
+            return internal_problem();
+        }
+    };
+    state.dispatch_start.perms.set_decision(
+        &perm.id,
+        if allow {
+            Decision::Allow
+        } else {
+            Decision::Deny(message.unwrap_or_default())
+        },
+    );
+    if let Some(svc) = state.dispatch_start.current() {
+        svc.drop_pending(perm.seq);
+    }
+    AuditCtx::from_row(&perm).emit(if allow { "perm-allowed" } else { "perm-denied" });
+    let mut ids = vec![decided.id.clone()];
+    // Resolve the proposal the operator tapped, then cancel the others.
+    if let Some(p) = &proposal {
+        let pid = p.id.clone();
+        let res = append_blocking(&state, &ledger, {
+            let actor = actor.clone();
+            move |l| {
+                let mut row = NewRow::new(now, kind, actor);
+                row.of = Some(pid);
+                row.consent = Consent::Free;
+                l.append(row)
+            }
+        })
+        .await;
+        match res {
+            Ok(r) => ids.push(r.id),
+            Err(e) => tracing::warn!(error = %e, "dispatch proposal row failed"),
+        }
+        if allow {
+            append_outcome(
+                &state,
+                &ledger,
+                &p.id,
+                OutcomeState::Delivered,
+                "applied",
+                now,
+            )
+            .await;
+        }
+    }
+    let after = read_rows(&ledger).await.unwrap_or_default();
+    close_proposals(&state, &ledger, &after, &perm.id, now).await;
+    let st = derive_state(perm.seq, &after).map(|s| s.as_wire());
+    no_store_json(StatusCode::OK, &OpsWire { ids, state: st })
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/dispatch/{id}/permit (agent proposal)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PermitBody {
+    decision: String,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+/// `202` body of a proposal.
+#[derive(Debug, Serialize)]
+pub struct PermitAccepted {
+    pub id: String,
+    pub state: String,
+    pub text: String,
+}
+
+/// `POST /api/dispatch/{id}/permit`: an agent PROPOSES a decision. Never
+/// free: the row waits for the operator and names the agent.
+pub async fn permit(
+    State(state): State<Arc<KbHandles>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response<Body> {
+    if !state.config.read().await.dispatch.enabled() {
+        return bodiless_404();
+    }
+    if body.len() > DECISION_BODY_MAX {
+        return bad_request("request body over 8 KiB");
+    }
+    let req: PermitBody = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(_) => return bad_request("malformed permit body"),
+    };
+    let allow = match req.decision.as_str() {
+        "allow" => true,
+        "deny" => false,
+        _ => return bad_request("decision must be allow or deny"),
+    };
+    // A proposal has to name the agent that makes it: an anonymous one would
+    // put a suggestion in front of the operator that nobody stands behind.
+    let Some(session) = req.session_id.as_deref() else {
+        return problem(
+            ERR_SESSION_REQUIRED,
+            StatusCode::BAD_REQUEST,
+            "a proposal has to name the proposing session (session_id)",
+        );
+    };
+    if !marker_id_ok(session) {
+        return bad_request("session_id must be a plain token");
+    }
+    if !act_id_ok(&id) {
+        return unknown(&id);
+    }
+    let now = chrono::Utc::now().timestamp();
+    let actor = agent(&state, session);
+    let before = state.dispatch_start.claims.note_attempt(session, now);
+    let Ok(ledger) = open_ledger(&state).await else {
+        return internal_problem();
+    };
+    let _guard = state.dispatch_start.lock.lock().await;
+    let rows = match read_rows(&ledger).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "dispatch ledger could not be read");
+            return internal_problem();
+        }
+    };
+    if PolicyView::from_rows(&rows).paused() {
+        return problem(
+            ERR_DISPATCH_PAUSED,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "dispatch-paused",
+        );
+    }
+    if let Err(e) = rate_check(&rows, &actor, before, now) {
+        return e;
+    }
+    let Some(perm) = rows.iter().find(|r| r.id == id && is_perm(r)).cloned() else {
+        return unknown(&id);
+    };
+    if session == perm.from.id.as_str() {
+        return problem(
+            ERR_SELF_DIRECTION,
+            StatusCode::CONFLICT,
+            "a session cannot propose a decision on its own permission request",
+        );
+    }
+    if !is_pending(&rows, &perm) {
+        return problem(
+            ERR_NOT_PENDING,
+            StatusCode::CONFLICT,
+            format!("{id} is no longer waiting for a decision"),
+        );
+    }
+    let again = rows.iter().any(|r| {
+        is_proposal(r)
+            && r.parent.as_deref() == Some(perm.id.as_str())
+            && r.from.kind == actor.kind
+            && r.from.id == actor.id
+            && is_pending(&rows, r)
+    });
+    if again {
+        return problem(
+            ERR_DUPLICATE,
+            StatusCode::CONFLICT,
+            "that agent already proposed a decision on this request",
+        );
+    }
+    let (word, reason) = if allow {
+        ("allow", "proposed-allow")
+    } else {
+        ("deny", "proposed-deny")
+    };
+    let Some(ans) = perm.answers.clone() else {
+        return unknown(&id);
+    };
+    // The proposal hashes the SAME source the request's row did (the text the
+    // request handed to the ledger), never the already-scrubbed stored copy.
+    let Some(basis) = state.dispatch_start.perms.args_of(&perm.id) else {
+        return problem(
+            ERR_STALE_BLOCK,
+            StatusCode::CONFLICT,
+            format!("{id} can no longer be answered here (the daemon restarted since the request)"),
+        );
+    };
+    let (perm_id, to, from) = (perm.id.clone(), perm.to.clone(), actor);
+    let appended = append_blocking(&state, &ledger, move |l| {
+        let mut row = NewRow::new(now, Kind::Answer, from);
+        row.to = to;
+        row.parent = Some(perm_id.clone());
+        row.of = Some(perm_id);
+        row.body_raw = Some(word);
+        row.answers = Some(NewAnswers {
+            tool: &ans.tool,
+            args_raw: &basis,
+            question: None,
+        });
+        row.reason = Some(reason.into());
+        // Never free: only the operator's tap resolves it.
+        row.consent = Consent::Operator;
+        l.append(row)
+    })
+    .await;
+    match appended {
+        Ok(r) => no_store_json(
+            StatusCode::ACCEPTED,
+            &PermitAccepted {
+                text: format!(
+                    "{} proposes {word} on {}; it waits for the operator",
+                    r.id, perm.id
+                ),
+                id: r.id,
+                state: "pending-operator".into(),
+            },
+        ),
+        Err(e) => {
+            tracing::warn!(error = %e, "dispatch proposal row failed");
+            internal_problem()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kb_core::dispatch::DispatchLedger;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const SENTINEL: &str = concat!("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+
+    #[test]
+    fn args_pick_the_documented_field_per_tool() {
+        assert_eq!(args_for("Bash", &json!({"command": "ls -la"})), "ls -la");
+        for t in ["Write", "Edit", "Read", "MultiEdit"] {
+            assert_eq!(
+                args_for(t, &json!({"file_path": "/w/a.rs", "x": 1})),
+                "/w/a.rs"
+            );
+        }
+        assert_eq!(
+            args_for("NotebookEdit", &json!({"notebook_path": "/w/n.ipynb"})),
+            "/w/n.ipynb"
+        );
+        let other = args_for("mcp__x__go", &json!({"q": "hello", "n": 3}));
+        assert_eq!(other, "n, q=hello", "keys come out sorted: deterministic");
+        assert_eq!(args_for("Bash", &json!({})), "(no arguments)");
+    }
+
+    #[test]
+    fn the_scrub_runs_before_the_cut_and_the_cut_is_capped() {
+        let cmd = format!("{}echo {SENTINEL}", "x".repeat(1990));
+        let out = args_for("Bash", &json!({"command": cmd}));
+        assert!(out.len() <= ARG_CAP, "{}", out.len());
+        assert!(!out.contains("ghp_"), "{out}");
+        let long = args_for("Bash", &json!({"command": "é".repeat(5000)}));
+        assert!(long.len() <= ARG_CAP);
+        assert!(long.ends_with("...[truncated]"));
+        let summary = args_for(
+            "X",
+            &json!({"k": "v".repeat(900), "a": "b", "c": "d", "e": "f"}),
+        );
+        assert!(summary.len() <= SUMMARY_CAP, "{}", summary.len());
+    }
+
+    #[test]
+    fn the_message_is_one_scrubbed_line_of_two_hundred_chars() {
+        let m = clean_message(&format!("no\nway\t{SENTINEL}  {}", "z".repeat(500)));
+        assert!(!m.contains('\n') && !m.contains('\t'));
+        assert!(!m.contains("ghp_"));
+        assert!(m.chars().count() <= MESSAGE_CAP);
+        assert_eq!(clean_message("  PINEAPPLE \n"), "PINEAPPLE");
+    }
+
+    #[test]
+    fn tool_names_are_plain_tokens() {
+        assert!(tool_ok("Bash") && tool_ok("mcp__srv__do-it.v2"));
+        for bad in ["", "a b", "a\nb", "$(id)", "-x y", &"a".repeat(200)] {
+            assert!(!tool_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_store_debug_prints_no_message() {
+        let st = PermStore::default();
+        st.put(
+            "d-1",
+            PermEntry {
+                session_id: "s".into(),
+                created: 1,
+                seen_blocked: false,
+                decision: Some(Decision::Deny("SECRET-MESSAGE".into())),
+                delivered: false,
+                args_len: 4,
+                args: String::new(),
+            },
+        );
+        let entry = format!("{:?}", st.lock().get("d-1").unwrap());
+        // The store's own Debug locks the map: never format it while holding the guard.
+        let shown = format!("{st:?} {entry}");
+        assert!(!shown.contains("SECRET-MESSAGE"), "{shown}");
+        assert!(shown.contains("args_len"));
+        assert_eq!(st.session_of("d-1").as_deref(), Some("s"));
+    }
+
+    #[test]
+    fn the_store_is_bounded_and_forgets_old_entries() {
+        let st = PermStore::default();
+        for i in 0..STORE_CAP {
+            st.put(
+                &format!("d-{i}"),
+                PermEntry {
+                    session_id: "s".into(),
+                    created: 100,
+                    seen_blocked: false,
+                    decision: None,
+                    delivered: false,
+                    args_len: 0,
+                    args: String::new(),
+                },
+            );
+        }
+        assert!(!st.room(100));
+        assert!(st.room(100 + ENTRY_TTL_SECS), "old entries leave");
+    }
+
+    // ---- the seam, before the append -----------------------------------
+
+    struct Rig {
+        _tmp: tempfile::TempDir,
+        state: Arc<KbHandles>,
+        ledger: Arc<DispatchLedger>,
+    }
+
+    fn rig() -> Rig {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "perm-unit"));
+        let cfg = kb_core::config::KbConfig {
+            dispatch: kb_core::config::DispatchSection {
+                enabled: Some(true),
+                permission_hook: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let state = Arc::new(
+            KbHandles::new("perm-unit".into(), paths, chrono::Utc::now())
+                .with_config(cfg, std::path::PathBuf::from("/tmp/perm-unit.toml")),
+        );
+        let ledger = state.dispatch_ledger().unwrap();
+        Rig {
+            _tmp: tmp,
+            state,
+            ledger,
+        }
+    }
+
+    struct Recorder {
+        calls: AtomicUsize,
+        rows_seen: AtomicUsize,
+    }
+
+    impl PermRules for Recorder {
+        fn verdict(&self, rows: &[Row], _s: &str, _t: &str, _a: &str) -> Option<RuleVerdict> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.rows_seen
+                .store(rows.iter().filter(|r| is_perm(r)).count(), Ordering::SeqCst);
+            None
+        }
+    }
+
+    fn body(sid: &str, cmd: &str) -> PermBody {
+        PermBody {
+            session_id: sid.into(),
+            tool_name: "Bash".into(),
+            tool_input: json!({"command": cmd}),
+            wait_secs: None,
+        }
+    }
+
+    #[test]
+    fn the_daemon_expiry_follows_the_announced_wait_inside_its_clamp() {
+        assert_eq!(expiry_after(None), HOOK_WAIT_DEFAULT + GRACE_SECS);
+        assert_eq!(expiry_after(Some(30)), 30 + GRACE_SECS);
+        assert_eq!(expiry_after(Some(0)), HOOK_WAIT_MIN + GRACE_SECS);
+        assert_eq!(expiry_after(Some(9_999)), HOOK_WAIT_MAX + GRACE_SECS);
+    }
+
+    #[tokio::test]
+    async fn the_expiry_task_closes_a_request_nobody_polls_and_leaves_a_decided_one() {
+        let r = rig();
+        let open = post_core(&r.state, &NoRules, body("s-1", "ls"), 1_000).await;
+        assert_eq!(open.status(), StatusCode::ACCEPTED);
+        let rows = r.ledger.read_rows().unwrap();
+        let perm = rows.iter().find(|x| is_perm(x)).unwrap().clone();
+        assert!(is_pending(&rows, &perm));
+        spawn_expiry(&r.state, perm.id.clone(), Duration::from_millis(10));
+        let mut closed = false;
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let rows = r.ledger.read_rows().unwrap();
+            if !is_pending(&rows, rows.iter().find(|x| x.id == perm.id).unwrap()) {
+                closed = true;
+                break;
+            }
+        }
+        assert!(
+            closed,
+            "the daemon closed a request whose hook never came back"
+        );
+        let rows = r.ledger.read_rows().unwrap();
+        let o = rows
+            .iter()
+            .find(|x| x.kind == Kind::Outcome && x.of.as_deref() == Some(perm.id.as_str()))
+            .unwrap();
+        assert_eq!(o.state, Some(OutcomeState::Expired));
+        assert_eq!(o.reason.as_deref(), Some("hook-lost"));
+        // A second sweep writes nothing more.
+        expire_if_open(&r.state, &perm.id).await;
+        let n = r
+            .ledger
+            .read_rows()
+            .unwrap()
+            .iter()
+            .filter(|x| x.kind == Kind::Outcome && x.of.as_deref() == Some(perm.id.as_str()))
+            .count();
+        assert_eq!(n, 1);
+    }
+
+    #[tokio::test]
+    async fn the_rule_seam_is_consulted_before_the_pending_row_exists() {
+        let r = rig();
+        let rec = Recorder {
+            calls: AtomicUsize::new(0),
+            rows_seen: AtomicUsize::new(99),
+        };
+        let resp = post_core(&r.state, &rec, body("s-1", "ls"), 1_000).await;
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        assert_eq!(rec.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            rec.rows_seen.load(Ordering::SeqCst),
+            0,
+            "no permission row existed when the seam ran"
+        );
+        let rows = r.ledger.read_rows().unwrap();
+        assert_eq!(rows.iter().filter(|x| is_perm(x)).count(), 1);
+        // The default seam never answers.
+        assert!(perm_rule_verdict(&rows, "s-1", "Bash", "ls").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_refused_post_never_reaches_the_seam() {
+        let r = rig();
+        let mut p = NewRow::new(
+            10,
+            Kind::Policy,
+            Actor {
+                kind: FromKind::Operator,
+                id: "op".into(),
+                harness: String::new(),
+                strength: Strength::Operator,
+            },
+        );
+        p.reason = Some("pause".into());
+        p.consent = Consent::Free;
+        r.ledger.append(p).unwrap();
+        let rec = Recorder {
+            calls: AtomicUsize::new(0),
+            rows_seen: AtomicUsize::new(0),
+        };
+        let resp = post_core(&r.state, &rec, body("s-1", "ls"), 1_000).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(rec.calls.load(Ordering::SeqCst), 0);
+        assert!(r.ledger.read_rows().unwrap().iter().all(|x| !is_perm(x)));
+    }
+
+    #[tokio::test]
+    async fn every_permission_row_carries_answers_the_rotation_marker() {
+        let r = rig();
+        for i in 0..3 {
+            let resp = post_core(
+                &r.state,
+                &NoRules,
+                body("s-1", &format!("echo {i}")),
+                1_000 + i,
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        }
+        let rows = r.ledger.read_rows().unwrap();
+        let perms: Vec<&Row> = rows
+            .iter()
+            .filter(|x| x.reason.as_deref() == Some(PERM_REASON))
+            .collect();
+        assert_eq!(perms.len(), 3);
+        assert!(perms
+            .iter()
+            .all(|x| x.answers.is_some() && x.body.is_none()));
+    }
+}
