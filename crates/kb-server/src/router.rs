@@ -646,6 +646,19 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
             post(routes::dispatch_perm::decision),
         )
         .route("/dispatch/{id}/permit", post(routes::dispatch_perm::permit))
+        // kbt2 DISP43 (sessctl U4.3) -- the operator's standing permission
+        // rules: create and revoke behind the terminal-tier gate (no token
+        // caller, no agent), the list readable by the plain bearer so the
+        // CLI can show it. A bodiless 404 unless `[dispatch] permission_hook`
+        // is on. The static `rules` segment wins over `/dispatch/{id}`.
+        .route(
+            "/dispatch/rules",
+            get(routes::dispatch_rules::list).post(routes::dispatch_rules::create),
+        )
+        .route(
+            "/dispatch/rules/{id}/revoke",
+            post(routes::dispatch_rules::revoke),
+        )
         .route(
             "/dispatch/{root}/stop-chain",
             post(routes::dispatch_ops::stop_chain),

@@ -9,8 +9,10 @@ import { useQuery } from "@tanstack/react-query";
 import {
   fetchDispatchList,
   fetchDispatchPolicy,
+  fetchDispatchRules,
   type DispatchAct,
   type DispatchPolicy,
+  type DispatchRule,
 } from "../api/dispatch";
 import { bannerActs, controlledSessions, mergeActs, pendingCount } from "../lib/dispatchBoard";
 
@@ -18,6 +20,7 @@ export const DISPATCH_KEY = ["dispatch"] as const;
 export const DISPATCH_LIST_KEY = ["dispatch", "list"] as const;
 export const DISPATCH_PENDING_KEY = ["dispatch", "pending"] as const;
 export const DISPATCH_POLICY_KEY = ["dispatch", "policy"] as const;
+export const DISPATCH_RULES_KEY = ["dispatch", "rules"] as const;
 export const DISPATCH_PROBE_KEY = ["dispatch", "probe"] as const;
 export const DISPATCH_OPEN_KEY = ["dispatch", "open"] as const;
 export const dispatchSessionKey = (sid: string) => ["dispatch", "session", sid] as const;
@@ -170,4 +173,19 @@ export function usePendingCount(enabled: boolean, nowMs: number): number {
     const items = enabled && data?.kind === "ok" ? data.data.items : undefined;
     return Array.isArray(items) ? pendingCount(items, nowMs) : 0;
   }, [enabled, data, nowMs]);
+}
+
+/**
+ * DISP43: the operator's standing permission rules. `null` while loading and when the daemon answers a bodiless 404
+ * (dispatch or `[dispatch] permission_hook` is off): the board then shows no rules editor. Re-read when
+ * `dispatch.updated` arrives (the `["dispatch"]` prefix).
+ */
+export function useDispatchRules(enabled: boolean): DispatchRule[] | null {
+  const q = useQuery({
+    queryKey: DISPATCH_RULES_KEY,
+    queryFn: ({ signal }) => fetchDispatchRules(signal),
+    staleTime: Infinity,
+    enabled,
+  });
+  return q.data?.kind === "ok" ? q.data.data.rules : null;
 }

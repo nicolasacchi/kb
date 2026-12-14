@@ -18,6 +18,10 @@
     font-size: var(--fs-input);
     min-height: calc(var(--touch-min) * 3);
   }
+  :root:root .kb-dispatch__rule-input {
+    font-size: var(--fs-input);
+    min-height: var(--touch-min);
+  }
   :root:root .kb-dispatch__left {
     margin-left: 0;
   }

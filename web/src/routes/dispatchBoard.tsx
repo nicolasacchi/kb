@@ -1,14 +1,23 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { PageHeader } from "@kb/ui/PageHeader";
 import { StateCard } from "@kb/ui/StateCard";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
-import { useDispatch } from "../hooks/useDispatch";
+import { useDispatch, useDispatchRules } from "../hooks/useDispatch";
 import { useDispatchActions } from "../hooks/useDispatchActions";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useNowTick } from "../hooks/useNowTick";
 import { useConfirm } from "../components/ConfirmProvider";
-import { answerQuestion, approveAct, denyAct, setHandsOff, setPaused, stopChain } from "../api/dispatch";
+import {
+  answerQuestion,
+  approveAct,
+  denyAct,
+  revokeRule,
+  setHandsOff,
+  setPaused,
+  stopChain,
+  type DispatchRule,
+} from "../api/dispatch";
 import {
   chainSummaries,
   filterActs,
@@ -18,11 +27,13 @@ import {
   sessionToggles,
   stopChainConfirmBody,
   threadRows,
+  type RuleForm,
 } from "../lib/dispatchBoard";
 import { AskQuestions } from "../components/dispatch/AskQuestions";
 import { NeedsYou } from "../components/dispatch/NeedsYou";
 import { ActList } from "../components/dispatch/ActList";
 import { PolicyBar } from "../components/dispatch/PolicyBar";
+import { Rules } from "../components/dispatch/Rules";
 import "../styles/dispatch.css";
 
 /** The chip of the active Acts filter: session and/or chain, or just "Waiting for you". */
@@ -52,6 +63,10 @@ export default function DispatchBoardRoute() {
   const canAct = identity?.terminal_admitted === true;
 
   const needs = useMemo(() => needsYou(data.acts), [data.acts]);
+  // DISP43: the standing rules (null while loading or when the permission hook is off: no editor then) and the
+  // pre-filled draft an "Always allow this for..." tap hands over. The draft posts nothing by itself.
+  const rules = useDispatchRules(data.status === "ready");
+  const [draft, setDraft] = useState<RuleForm | null>(null);
   // DISP24: `?session=` / `?root=` narrow the Acts list only (the Needs-you list is never filtered).
   const [params, setParams] = useSearchParams();
   const filter = useMemo(() => parseBoardFilter(params.toString()), [params]);
@@ -79,6 +94,17 @@ export default function DispatchBoardRoute() {
     });
     if (!ok) return;
     await actions.run(`stop:${root}`, () => stopChain(root));
+  };
+
+  const onRevokeRule = async (rule: DispatchRule) => {
+    const ok = await confirm({
+      title: `Revoke rule ${rule.id}?`,
+      body: `Requests it covered will ask you again from the next one.`,
+      confirmLabel: "Revoke",
+      danger: true,
+    });
+    if (!ok) return;
+    await actions.run(`rule:revoke:${rule.id}`, () => revokeRule(rule.id));
   };
 
   let body: ReactNode;
@@ -132,7 +158,19 @@ export default function DispatchBoardRoute() {
           now={now}
           onApprove={(id, text) => void actions.run(`approve:${id}`, () => approveAct(id, text))}
           onDeny={(id) => void actions.run(`deny:${id}`, () => denyAct(id))}
+          onAlwaysAllow={rules === null ? undefined : (form) => setDraft(form)}
         />
+        {rules !== null && (
+          <Rules
+            rules={rules}
+            canAct={canAct}
+            actions={actions}
+            draft={draft}
+            onDraftDone={() => setDraft(null)}
+            onRevoke={(r) => void onRevokeRule(r)}
+            now={now}
+          />
+        )}
         <section className="kb-dispatch__all" aria-labelledby="kb-dispatch-all-h">
           <h2 id="kb-dispatch-all-h" className="kb-dispatch__h2">
             Acts <span className="kb-dispatch__count">{rows.length}</span>

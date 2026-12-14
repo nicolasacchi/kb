@@ -4600,6 +4600,11 @@ enum DispatchAction {
     /// One act: its derived state, parent/root, children and the outcome rows
     /// that acted on it.
     Show { id: String },
+    /// LIST the operator's standing permission rules (DISP43): scope, tool,
+    /// pattern, effect, time left and how often each decided. Read-only: no
+    /// verb creates or revokes a rule, that is the operator's gesture on the
+    /// Dispatch board. Exit 0 listed · 1 error.
+    Rules,
     /// Block until the act is replied to or can never be. Exit 0 replied · 1
     /// error · 2 unknown id · 4 still open at the timeout · 5 gone (refused,
     /// expired, cancelled, ended). With `--until`: 0 the state was reached ·
@@ -8237,6 +8242,7 @@ async fn main() -> Result<()> {
                     dp::ls(args, json, d, b).await
                 }
                 DispatchAction::Show { id } => dp::show(&id, json, d, b).await,
+                DispatchAction::Rules => dp::rules(json, d, b).await,
                 DispatchAction::Wait { id, timeout, until } => {
                     let until = until.as_deref().and_then(dp::Until::parse);
                     dp::wait(&id, timeout, until, json, d, b).await

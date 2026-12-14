@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DispatchApiError,
   approveAct,
+  createRule,
   decidePerm,
   fetchDispatchList,
+  fetchDispatchRules,
   fetchDispatchPolicy,
+  revokeRule,
   setHandsOff,
   setPaused,
   stopChain,
@@ -145,5 +148,57 @@ describe("operator mutations", () => {
     const e = await approveAct("d-1").catch((x) => x);
     expect(e.status).toBe(404);
     expect(e.code).toBeNull();
+  });
+});
+
+describe("DISP43 standing rules", () => {
+  it("reads the list, and a bodiless 404 (permission hook off) is a value", async () => {
+    const f = stubFetch(new Response(JSON.stringify({ rules: [] }), { status: 200 }));
+    expect(await fetchDispatchRules()).toEqual({ kind: "ok", data: { rules: [] } });
+    expect(f.mock.calls[0][0]).toBe("/api/dispatch/rules");
+    stubFetch(new Response(null, { status: 404 }));
+    expect(await fetchDispatchRules()).toEqual({ kind: "off" });
+  });
+
+  it("creates through the gated POST with the intent header and revokes by id", async () => {
+    const f = stubFetch(new Response(JSON.stringify({ id: "d-4", expires_at: 99 }), { status: 200 }));
+    const body = {
+      scope: { kind: "session" as const, value: "s-1" },
+      tool: "Bash" as const,
+      arg_field: "command" as const,
+      match: "exact" as const,
+      effect: "allow" as const,
+      pattern: "ls",
+      expires_in_secs: 3600,
+    };
+    expect(await createRule(body)).toEqual({ id: "d-4", expires_at: 99 });
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/dispatch/rules");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>)[TERMINAL_INTENT_HEADER]).toBe(TERMINAL_INTENT_VALUE);
+    expect(JSON.parse(String(init.body))).toEqual(body);
+    await revokeRule("d-4");
+    const [url2, init2] = f.mock.calls[1] as unknown as [string, RequestInit];
+    expect(url2).toBe("/api/dispatch/rules/d-4/revoke");
+    expect(init2.method).toBe("POST");
+  });
+
+  it("keeps the daemon's refusal code on a rejected create", async () => {
+    stubFetch(
+      new Response(JSON.stringify({ code: "rule-ttl", detail: "rule-ttl: 24 hours at most" }), {
+        status: 400,
+        headers: { "Content-Type": "application/problem+json" },
+      }),
+    );
+    const e = (await createRule({
+      scope: { kind: "session", value: "s" },
+      tool: "Bash",
+      arg_field: "command",
+      match: "exact",
+      effect: "allow",
+      pattern: "ls",
+      expires_in_secs: 999_999,
+    }).catch((x) => x)) as DispatchApiError;
+    expect(e.code).toBe("rule-ttl");
   });
 });

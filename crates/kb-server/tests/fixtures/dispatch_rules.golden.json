@@ -1,0 +1,2785 @@
+{
+ "comment": "DISP43 golden match table: synthetic rules and requests only. expect = '<rule name>:<effect>' or null.",
+ "cases": [
+  {
+   "name": "exact-hit",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "exact-trailing-space",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test ",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "exact-leading-space",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": " npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "exact-case",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "NPM test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "exact-longer",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test -- x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "exact-allows-metachars-in-its-own-pattern",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "a && b",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "a && b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "prefix-equal",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "prefix-with-args",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test -- --grep x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "prefix-tab-boundary",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test\t-x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "prefix-many-spaces",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test    foo",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "prefix-token-boundary-testx",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm testx",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-token-boundary-dash",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test-all",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-shorter-than-pattern",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm tes",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-different-start",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "pnpm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-and",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test && rm -rf /",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-or-and-or",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test || x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-semicolon",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test; x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-semicolon-tight",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test;x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-pipe",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test | x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-background",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test &",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-dollar-paren",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test $(x)",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-dollar-var",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test $HOME",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-backtick",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test `x`",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-paren",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test (x)",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-newline",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test\nrm -rf /",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-space-newline",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test \nrm -rf /",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-carriage-return",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test \rx",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-redirect-out",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test > f",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-redirect-in",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test < f",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-redirect-append",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test >> f",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-quote-is-not-forbidden",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test -- \"a b\"",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "prefix-trailing-space-pattern-boundary",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm ",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "prefix-trailing-space-pattern-rest",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm ",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "prefix-pattern-with-metachar-is-malformed",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "a && b",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "a &&",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-pattern-with-dollar-is-malformed",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "echo $HOME",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "echo $",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "prefix-empty-pattern-is-malformed",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "ls",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "exact-empty-pattern-is-malformed",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-equal",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/b",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "path-child",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/b/c.txt",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "path-deep-child",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/b/c/d/e",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "path-component-boundary",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/bc",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-component-boundary-file",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/b.txt",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-sibling",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/c",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-parent",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-dotdot-escape",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/b/../c",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-dotdot-inside-then-back",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/b/c/../d",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-dotdot-leading",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/b/..",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-double-slash",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a//b/c",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "path-dot-component",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/./b/c",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "path-trailing-slash",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/b/",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "path-relative-never",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "a/b/c",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-pattern-with-dotdot-is-malformed",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/b/c",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/../a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-root-pattern-is-malformed",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/etc/passwd",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-relative-pattern-is-malformed",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "a/b/c",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-edit-tool",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Edit",
+   "raw": "/a/b/x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Edit",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "path-exact-no-normalise",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a//b",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "path-exact",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/b",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "tool-mismatch",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Edit",
+   "raw": "/a/b/c",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "tool-bash-rule-on-write",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "field-mismatch-bash-file_path",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "file_path",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "field-mismatch-write-command",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Write",
+   "raw": "/a/b",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Write",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "/a/b",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "unknown-tool-rule-never",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "mcp__x__go",
+   "raw": "x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "mcp__x__go",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "x",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "scope-session-other",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s2"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "scope-harness-hit",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "harness",
+       "value": "claude"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "scope-harness-other",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "harness",
+       "value": "omp"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "scope-project-hit",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "project",
+       "value": "proj"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "scope-project-other",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "project",
+       "value": "other"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "scope-project-unknown-project",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": ""
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "project",
+       "value": ""
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "scope-project-empty-ctx",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": ""
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "project",
+       "value": "proj"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "expiry-boundary-now-equals-expires",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 500,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "expiry-one-second-left",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 499,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 500,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "expired-long-ago",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 10,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "revoked",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     },
+     "revoked_at": 100
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "revoked-other-rule-still-answers",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     },
+     "revoked_at": 100
+    },
+    {
+     "name": "q",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "q:allow"
+  },
+  {
+   "name": "truncated-arg-never-matches-prefix",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": false,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "truncated-arg-never-matches-exact",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": false,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "truncated-arg-never-matches-deny",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "rm x",
+   "complete": false,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "deny",
+      "pattern": "rm",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "deny-wins-over-allow",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "a",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    },
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "deny",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "d:deny"
+  },
+  {
+   "name": "deny-wins-even-when-newer",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test -x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "deny",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    },
+    {
+     "name": "a",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "d:deny"
+  },
+  {
+   "name": "deny-wins-even-when-older",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test -x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "a",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    },
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "deny",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "d:deny"
+  },
+  {
+   "name": "deny-in-other-scope-does-not-block",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s2"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "deny",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    },
+    {
+     "name": "a",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "a:allow"
+  },
+  {
+   "name": "expired-deny-does-not-block",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "deny",
+      "pattern": "npm test",
+      "expires_at": 10,
+      "note": ""
+     }
+    },
+    {
+     "name": "a",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "a:allow"
+  },
+  {
+   "name": "revoked-deny-does-not-block",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "deny",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     },
+     "revoked_at": 5
+    },
+    {
+     "name": "a",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "a:allow"
+  },
+  {
+   "name": "deny-with-metachar-remainder-does-not-match",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test && x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "deny",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "oldest-of-equals-is-named",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "ls",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "first",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "ls",
+      "expires_at": 1000,
+      "note": ""
+     }
+    },
+    {
+     "name": "second",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "ls",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "first:allow"
+  },
+  {
+   "name": "no-rules",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "ls",
+   "complete": true,
+   "now": 500,
+   "rules": [],
+   "expect": null
+  }
+ ]
+}
