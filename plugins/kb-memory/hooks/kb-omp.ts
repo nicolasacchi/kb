@@ -1013,7 +1013,7 @@ export function makeDispatchSeam(sid: string, exec: DispatchExec): DispatchSeam 
 
 export type DispatchIo = {
   idle(): boolean;
-  send(message: any, options: any): void;
+  send(message: any, options: any): Promise<void> | void;
   debug(line: string): void;
 };
 
@@ -1048,7 +1048,7 @@ export async function dispatchDeliver(
   const options: Record<string, unknown> = { triggerTurn: plan.triggerTurn };
   if (!plan.triggerTurn) options.deliverAs = plan.deliverAs;
   try {
-    io.send(
+    await io.send(
       {
         customType: "kb-dispatch",
         content: capText(text),
@@ -2641,7 +2641,7 @@ export default function kbMemoryOmp(pi: {
             e.kbDispatchReason = "unsupported";
             throw e;
           }
-          pi.sendMessage(message, options);
+          return pi.sendMessage(message, options);
         },
         debug: dispatchDebug,
       });

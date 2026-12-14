@@ -346,6 +346,14 @@ test("fake seam: a throwing send reports failed with send-error and sends nothin
   expect(reports).toEqual([["d-9", "failed", "unsupported"]]);
 });
 
+test("fake seam: a send that returns a rejecting promise reports failed, never delivered", async () => {
+  const reports: any[] = [];
+  const seam = { claim: () => CLAIMED, report: (...a: any[]) => { reports.push(a); } };
+  const rejects = { idle: () => true, send: () => Promise.reject(new Error("synthetic")), debug: () => {} };
+  expect(await M.dispatchDeliver(act, seam, rejects)).toBe("send-failed");
+  expect(reports).toEqual([["d-9", "failed", "send-error"]]);
+});
+
 test("fake seam: a bad act id is refused before any claim", async () => {
   const t = io(true);
   let claimed = 0;

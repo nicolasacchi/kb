@@ -218,6 +218,21 @@ impl ClaimStore {
     }
 }
 
+impl ClaimStore {
+    /// Take back the attempt `note_attempt` just counted for `sid`: a call
+    /// that turned out not to be about `sid` at all (it named a victim's id
+    /// but the act is not addressed to / claimed by that session) must not
+    /// burn the named session's own budget.
+    pub(crate) fn refund_attempt(&self, sid: &str, now: i64) {
+        let mut g = self.lock();
+        if let Some(v) = g.attempts.get_mut(sid) {
+            if let Some(i) = v.iter().rposition(|t| *t == now) {
+                v.remove(i);
+            }
+        }
+    }
+}
+
 /// Start the sweeper once (a daemon task, no process).
 pub(crate) fn ensure_sweeper(state: &Arc<KbHandles>) {
     if state
@@ -635,6 +650,9 @@ pub async fn claim(
             }
             _ => {}
         }
+        if e == ClaimErr::NotTarget {
+            state.dispatch_start.claims.refund_attempt(&sid, now);
+        }
         return claim_err_response(&id, e);
     }
     // LEDGER FIRST: the claim row, then the text leaves memory. A failed
@@ -769,6 +787,7 @@ pub async fn report(
         );
     };
     if claimed.from.id != sid {
+        state.dispatch_start.claims.refund_attempt(&sid, now);
         return problem(
             ERR_NOT_CLAIMER,
             StatusCode::FORBIDDEN,
@@ -1079,5 +1098,214 @@ mod tests {
         let st = ClaimStore::default();
         st.put(h);
         assert!(!format!("{st:?}").contains("SENTINEL"));
+    }
+
+    // ---- expiry, where it is written: the sweeper and the claim handler ----
+
+    const SENTINEL: &str = "ghp_expiryS3ntinelQ7W8e9R0t1Y2u3I4o5P6";
+
+    struct Rig {
+        tmp: tempfile::TempDir,
+        state: Arc<KbHandles>,
+        ledger: Arc<DispatchLedger>,
+    }
+
+    async fn rig() -> Rig {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "claim-exp"));
+        let cfg = kb_core::config::KbConfig {
+            dispatch: kb_core::config::DispatchSection {
+                enabled: Some(true),
+            },
+            ..Default::default()
+        };
+        let state = Arc::new(
+            KbHandles::new("claim-exp".into(), paths, chrono::Utc::now())
+                .with_config(cfg, std::path::PathBuf::from("/tmp/claim-exp.toml")),
+        );
+        let ledger = state.dispatch_ledger().unwrap();
+        // Boot expiry runs now, before any act exists.
+        let _svc = ensure_service(&state, &ledger).await;
+        Rig { tmp, state, ledger }
+    }
+
+    impl Rig {
+        fn send_to_t1(&self) -> Row {
+            let mut n = NewRow::new(100, Kind::Send, session("other"));
+            n.consent = Consent::Free;
+            n.to = Some(Target {
+                session_id: Some("t-1".into()),
+                ..Target::default()
+            });
+            // The ledger holds the SCRUBBED copy only.
+            n.body_raw = Some("scrubbed copy");
+            self.ledger.append(n).unwrap()
+        }
+        fn outcome(&self, of: &str, st: OutcomeState, reason: Option<&str>, from: Actor) {
+            let mut o = NewRow::new(101, Kind::Outcome, from);
+            o.of = Some(of.into());
+            o.state = Some(st);
+            o.reason = reason.map(str::to_string);
+            o.consent = Consent::Free;
+            self.ledger.append(o).unwrap();
+        }
+        fn derived(&self, act: &Row) -> String {
+            let rows = self.ledger.read_rows().unwrap();
+            derive_state(act.seq, &rows)
+                .map(|s| s.as_wire())
+                .unwrap_or_default()
+        }
+        fn expired_rows(&self, id: &str) -> usize {
+            self.ledger
+                .read_rows()
+                .unwrap()
+                .iter()
+                .filter(|r| {
+                    r.kind == Kind::Outcome
+                        && r.of.as_deref() == Some(id)
+                        && r.state == Some(OutcomeState::Expired)
+                        && r.reason.as_deref() == Some("ttl")
+                })
+                .count()
+        }
+        fn sentinel_on_disk(&self) -> Vec<String> {
+            fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
+                let Ok(rd) = std::fs::read_dir(dir) else {
+                    return;
+                };
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.is_dir() {
+                        walk(&p, hits);
+                    } else if let Ok(b) = std::fs::read(&p) {
+                        if b.windows(SENTINEL.len()).any(|w| w == SENTINEL.as_bytes()) {
+                            hits.push(p.display().to_string());
+                        }
+                    }
+                }
+            }
+            let mut hits = Vec::new();
+            walk(self.tmp.path(), &mut hits);
+            hits
+        }
+        fn hold(&self, act: &Row, expires_at: i64) {
+            let mut h = hold_for(&act.id, SENTINEL, expires_at);
+            h.session_id = "t-1".into();
+            assert!(self.state.dispatch_start.claims.put(h));
+        }
+    }
+
+    async fn call_claim(r: &Rig, id: &str, sid: &str) -> StatusCode {
+        let peer: SocketAddr = "127.0.0.1:5555".parse().unwrap();
+        claim(
+            State(r.state.clone()),
+            ConnectInfo(peer),
+            HeaderMap::new(),
+            Path(id.to_string()),
+            Bytes::from(serde_json::json!({ "session_id": sid }).to_string()),
+        )
+        .await
+        .status()
+    }
+
+    async fn call_report(r: &Rig, id: &str, sid: &str) -> StatusCode {
+        let peer: SocketAddr = "127.0.0.1:5555".parse().unwrap();
+        report(
+            State(r.state.clone()),
+            ConnectInfo(peer),
+            HeaderMap::new(),
+            Path(id.to_string()),
+            Bytes::from(
+                serde_json::json!({ "session_id": sid, "outcome": "delivered" }).to_string(),
+            ),
+        )
+        .await
+        .status()
+    }
+
+    #[tokio::test]
+    async fn the_sweeper_expires_an_unclaimed_hold_at_its_deadline_and_drops_the_text() {
+        let r = rig().await;
+        let act = r.send_to_t1();
+        r.hold(&act, NOW + QUEUE_TTL_SECS);
+        sweep_once(&r.state, NOW + QUEUE_TTL_SECS - 1).await;
+        assert_eq!(r.derived(&act), "queued", "not due yet");
+        assert!(r.state.dispatch_start.claims.meta(&act.id).is_some());
+        assert_eq!(r.expired_rows(&act.id), 0);
+        sweep_once(&r.state, NOW + QUEUE_TTL_SECS).await;
+        assert_eq!(r.derived(&act), "expired");
+        assert_eq!(r.expired_rows(&act.id), 1);
+        assert!(r.state.dispatch_start.claims.take(&act.id).is_none());
+        assert!(!r.state.dispatch_start.claims.has_work());
+        // A second sweep writes nothing more.
+        sweep_once(&r.state, NOW + QUEUE_TTL_SECS + 60).await;
+        assert_eq!(r.expired_rows(&act.id), 1);
+        // A later claim and report are refused 409.
+        assert_eq!(call_claim(&r, &act.id, "t-1").await, StatusCode::CONFLICT);
+        assert_eq!(call_report(&r, &act.id, "t-1").await, StatusCode::CONFLICT);
+        assert!(r.sentinel_on_disk().is_empty(), "{:?}", r.sentinel_on_disk());
+    }
+
+    #[tokio::test]
+    async fn the_sweeper_expires_a_claimed_but_unreported_act_and_a_late_report_is_refused() {
+        let r = rig().await;
+        let act = r.send_to_t1();
+        r.hold(&act, NOW + QUEUE_TTL_SECS);
+        // The claim happened: its row is in, the text left memory, the
+        // deadline stays until a report.
+        r.outcome(&act.id, OutcomeState::Queued, Some("claimed"), session("t-1"));
+        assert!(r.state.dispatch_start.claims.take(&act.id).is_some());
+        sweep_once(&r.state, NOW + QUEUE_TTL_SECS - 1).await;
+        assert_eq!(r.derived(&act), "queued");
+        sweep_once(&r.state, NOW + QUEUE_TTL_SECS).await;
+        assert_eq!(r.derived(&act), "expired");
+        assert_eq!(r.expired_rows(&act.id), 1);
+        assert_eq!(call_report(&r, &act.id, "t-1").await, StatusCode::CONFLICT);
+        assert!(r.sentinel_on_disk().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_sweeper_drops_the_text_of_an_act_that_closed_after_the_hold() {
+        let r = rig().await;
+        let act = r.send_to_t1();
+        r.hold(&act, NOW + QUEUE_TTL_SECS);
+        r.outcome(&act.id, OutcomeState::Refused, Some("denied"), session("t-1"));
+        // Not due, but no longer queued: the text goes, and no expiry row.
+        sweep_once(&r.state, NOW).await;
+        assert!(r.state.dispatch_start.claims.take(&act.id).is_none());
+        assert!(!r.state.dispatch_start.claims.has_work());
+        assert_eq!(r.expired_rows(&act.id), 0);
+        assert_eq!(call_claim(&r, &act.id, "t-1").await, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn an_expired_claim_closes_the_act_drops_the_text_and_answers_409() {
+        let r = rig().await;
+        let act = r.send_to_t1();
+        // A deadline already behind the real clock.
+        r.hold(&act, chrono::Utc::now().timestamp() - 5);
+        assert_eq!(call_claim(&r, &act.id, "t-1").await, StatusCode::CONFLICT);
+        assert_eq!(r.derived(&act), "expired");
+        assert_eq!(r.expired_rows(&act.id), 1);
+        assert!(r.state.dispatch_start.claims.take(&act.id).is_none());
+        // Again: still 409, and no second expiry row.
+        assert_eq!(call_claim(&r, &act.id, "t-1").await, StatusCode::CONFLICT);
+        assert_eq!(r.expired_rows(&act.id), 1);
+        assert_eq!(call_report(&r, &act.id, "t-1").await, StatusCode::CONFLICT);
+        assert!(r.sentinel_on_disk().is_empty(), "{:?}", r.sentinel_on_disk());
+    }
+
+    #[tokio::test]
+    async fn holding_an_act_starts_the_sweeper_once() {
+        let r = rig().await;
+        let act = r.send_to_t1();
+        let rows = r.ledger.read_rows().unwrap();
+        assert!(!r.state.dispatch_start.claims.sweeping.load(Ordering::SeqCst));
+        hold(&r.state, &rows, &act, "t-1", &session("other"), SENTINEL, NOW).unwrap();
+        assert!(r.state.dispatch_start.claims.sweeping.load(Ordering::SeqCst));
+        assert_eq!(
+            r.state.dispatch_start.claims.meta(&act.id),
+            Some(("t-1".to_string(), NOW + QUEUE_TTL_SECS))
+        );
     }
 }

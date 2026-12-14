@@ -628,6 +628,18 @@ async fn another_harness_outside_kb_term_is_still_refused_and_so_is_an_act_await
 }
 
 #[tokio::test]
+async fn an_omp_session_echoing_a_kb_term_id_is_refused_fast_not_held() {
+    let s = boot(opts_on(), |_| {}).await;
+    // The row echoes KB_TERM_ID but no listed terminal verifies it (the bind
+    // window): no extension runs there, so a hold could never be claimed.
+    beat(s.addr, "omp-pending-1", "omp", "start", Some("tghost")).await;
+    let (st, v) = op_send(s.addr, "omp-pending-1", "hello").await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:not-in-kb-term");
+    assert_eq!(refusal_of(&s.paths, "d-1").as_deref(), Some("not-in-kb-term"));
+}
+
+#[tokio::test]
 async fn a_session_in_kb_term_keeps_the_runner_paste_only() {
     let s = boot(opts_on(), |_| {}).await;
     bind(&s, "omp-term-1", "omp", "tterm", true).await;
@@ -934,6 +946,29 @@ async fn attempts_are_rate_capped_per_session_refused_ones_included() {
     // Another session has its own budget.
     let (st, _) = claim(s.addr, "d-9999", "omp-ext-2").await;
     assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn wrong_session_attempts_do_not_burn_the_named_sessions_budget() {
+    let (s, id) = held("for omp-ext-1 only").await;
+    // A local caller names a victim's id on someone else's act, far past
+    // the cap: every one is a 403 and none is charged to the victim.
+    for i in 0..30 {
+        let (st, v) = claim(s.addr, &id, "omp-victim-9").await;
+        assert_eq!(st, 403, "attempt {i}: {v}");
+    }
+    let (st, v) = claim(s.addr, "d-9999", "omp-victim-9").await;
+    assert_eq!(st, 404, "the victim still has its budget: {v}");
+    // The target's own claim still works, and a wrong-session report is
+    // refunded the same way.
+    let (st, _) = claim(s.addr, &id, "omp-ext-1").await;
+    assert_eq!(st, 200);
+    for i in 0..30 {
+        let (st, v) = report(s.addr, &id, "omp-victim-9", "delivered", None).await;
+        assert_eq!(st, 403, "report {i}: {v}");
+    }
+    let (st, _) = report(s.addr, &id, "omp-ext-1", "delivered", None).await;
+    assert_eq!(st, 200);
 }
 
 #[tokio::test]
