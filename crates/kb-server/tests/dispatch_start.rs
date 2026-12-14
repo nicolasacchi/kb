@@ -67,8 +67,6 @@ struct Fake {
     reqs: Arc<Mutex<Vec<Value>>>,
     /// Whether a launch reply carries `pane_pid` (the real runner's does).
     reply_pid: Arc<std::sync::atomic::AtomicBool>,
-    /// The pane pid a launched terminal reports (reply and list).
-    pane_pid: Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl Fake {
@@ -167,7 +165,6 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
         rows,
         reqs,
         reply_pid,
-        pane_pid,
     }
 }
 
