@@ -4659,6 +4659,21 @@ enum DispatchAction {
         #[arg(required = true, num_args = 1..)]
         text: Vec<String>,
     },
+    /// Launch a FINISHED session again and send it a message: the daemon
+    /// starts the harness with that session's own resume id in its working
+    /// directory, then pastes the message once it is ready. Any chain member
+    /// id of a long (segmented) session resolves to the same session. A
+    /// session of your own chain is resumed at once; any other is recorded
+    /// `pending-operator` with a cost hint. Refused: still running (use
+    /// `send`), never captured, no known directory or harness, too large.
+    /// Same exits as `send`: 0 accepted · 1 error · 3 refused.
+    Resume {
+        /// The finished session id (any member of its chain).
+        session: String,
+        /// The message, or `-` to read it from stdin.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
     /// Stop an act. A queued act of yours is cancelled and its text dropped;
     /// a running child you started is not interrupted and no terminal is
     /// killed, but nothing more is delivered to it or its descendants. Any
@@ -8189,6 +8204,9 @@ async fn main() -> Result<()> {
                 }
                 DispatchAction::Send { to, text } => {
                     dp::send(&to, &text.join(" "), json, d, b).await
+                }
+                DispatchAction::Resume { session, text } => {
+                    dp::resume(&session, &text.join(" "), json, d, b).await
                 }
                 DispatchAction::Stop { id } => dp::stop(&id, json, d, b).await,
                 DispatchAction::Reply { id, text } => {

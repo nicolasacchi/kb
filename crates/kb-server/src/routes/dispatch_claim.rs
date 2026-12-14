@@ -341,8 +341,20 @@ async fn expire_row(state: &Arc<KbHandles>, ledger: &Arc<DispatchLedger>, id: &s
 // Hold (called by routes::dispatch_send)
 // ---------------------------------------------------------------------------
 
+/// How a held act is delivered: DISP33 `interrupt` makes the claim answer
+/// carry `interrupt: true` (the extension aborts the target's turn first);
+/// DISP32 `edited` says the operator changed the text when approving it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct HoldHow {
+    pub interrupt: bool,
+    pub edited: bool,
+}
+
 /// Hold `text` for the extension of `target`. `rows` is the ledger before
 /// this act. `Err(reason)` is a refusal reason the caller writes and answers.
+/// ONE entry for every held act (a send, an approved send, an approved
+/// interrupt): `how` carries the two flags.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn hold(
     state: &Arc<KbHandles>,
     rows: &[Row],
@@ -350,39 +362,8 @@ pub(crate) fn hold(
     target: &str,
     sender: &Actor,
     text: &str,
+    how: HoldHow,
     now: i64,
-) -> Result<(), &'static str> {
-    hold_inner(state, rows, act, target, sender, text, now, (false, false))
-}
-
-/// DISP33: [`hold`] for an approved interrupt of an omp session outside
-/// kb-term. The claim answer carries `interrupt: true`; `edited` says the
-/// operator changed the text. Called only from the approve path.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn hold_interrupt(
-    state: &Arc<KbHandles>,
-    rows: &[Row],
-    act: &Row,
-    target: &str,
-    sender: &Actor,
-    text: &str,
-    edited: bool,
-    now: i64,
-) -> Result<(), &'static str> {
-    hold_inner(state, rows, act, target, sender, text, now, (true, edited))
-}
-
-/// `flags` is `(interrupt, edited)`.
-#[allow(clippy::too_many_arguments)]
-fn hold_inner(
-    state: &Arc<KbHandles>,
-    rows: &[Row],
-    act: &Row,
-    target: &str,
-    sender: &Actor,
-    text: &str,
-    now: i64,
-    flags: (bool, bool),
 ) -> Result<(), &'static str> {
     if PolicyView::from_rows(rows).is_hands_off(target) {
         return Err("hands-off");
@@ -393,8 +374,8 @@ fn hold_inner(
         actor: sender.clone(),
         text: text.to_string(),
         expires_at: now + QUEUE_TTL_SECS,
-        interrupt: flags.0,
-        edited: flags.1,
+        interrupt: how.interrupt,
+        edited: how.edited,
     });
     if !held {
         return Err("queue-full");
@@ -1410,6 +1391,7 @@ mod tests {
             "t-1",
             &session("other"),
             SENTINEL,
+            HoldHow::default(),
             NOW,
         )
         .unwrap();
