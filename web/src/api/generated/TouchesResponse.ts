@@ -9,4 +9,11 @@ export type TouchesResponse = { artifact_ids: Array<string>, confidence: Touches
  * aggregate `confidence` are unchanged, this just gives a consumer
  * per-row precision instead of only a whole-scan rollup.
  */
-artifacts: Array<TouchedArtifact>, };
+artifacts: Array<TouchedArtifact>, 
+/**
+ * TOUCHFIX — `true` only when the scan is still running after the bounded
+ * wait: the lists are then empty and the next request after the scan
+ * finishes is a cache hit. Absent (not `false`) on a completed answer, so
+ * completed responses are byte-identical to before.
+ */
+pending?: boolean, };

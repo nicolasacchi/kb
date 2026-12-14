@@ -1142,6 +1142,32 @@ mod tests {
         json!({"id": id, "state": state, "text": format!("{id} {state}")})
     }
 
+    /// DISP31: agents can never approve. The consent routes sit behind the
+    /// terminal-tier gate (which refuses token callers); on top of that no
+    /// CLI verb names an approve, a deny or an edit of a pending act.
+    #[test]
+    fn the_dispatch_verb_enum_has_no_approve_deny_or_edit() {
+        let main = include_str!("../main.rs");
+        let from = main
+            .find("enum DispatchAction {")
+            .expect("the DispatchAction enum");
+        let rest = &main[from..];
+        let body = &rest[..rest.find("\n}\n").expect("end of enum")];
+        let variants: Vec<&str> = body
+            .lines()
+            .filter(|l| l.starts_with("    ") && !l.starts_with("     "))
+            .filter_map(|l| l.trim().split(|c: char| !c.is_alphanumeric()).next())
+            .filter(|w| w.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+            .collect();
+        assert!(
+            variants.contains(&"Ls") && variants.contains(&"Send"),
+            "{variants:?}"
+        );
+        for banned in ["Approve", "Deny", "Edit", "Release"] {
+            assert!(!variants.contains(&banned), "{banned} must not be a verb");
+        }
+    }
+
     #[test]
     fn state_classes() {
         for s in ["pending-operator", "queued", "delivered", "seen"] {

@@ -1,10 +1,15 @@
 // DISP14 — the Needs-you section: every act waiting on the operator, oldest
 // first, with the FULL scrubbed text on screen before Approve is possible.
+// DISP31 — each one is a consent CARD: who wants to do what to whom, the text
+// as stored, how long is left, and one tap per message (Approve, Edit then
+// Approve, Deny). There is no "approve all": every message into a session
+// needs its own tap.
 
+import { useState } from "react";
 import type { DispatchAct } from "../../api/dispatch";
 import type { DispatchActions } from "../../hooks/useDispatchActions";
 import { relativeAge } from "../../lib/time";
-import { targetText } from "../../lib/dispatchBoard";
+import { isExpiredLocally, leftText, secondsLeft, targetText } from "../../lib/dispatchBoard";
 import { SenderChip } from "./SenderChip";
 
 export interface NeedsYouProps {
@@ -12,12 +17,181 @@ export interface NeedsYouProps {
   /** False when the caller cannot use the operator routes (terminal tier not admitted). */
   canAct: boolean;
   actions: DispatchActions;
-  onApprove: (id: string) => void;
+  /** `text` is set only when the operator edited the message before approving. */
+  onApprove: (id: string, text?: string) => void;
   onDeny: (id: string) => void;
   now?: number;
 }
 
+/** The kinds whose text the operator may rewrite before approving. */
+const EDITABLE = new Set(["send", "reply", "start"]);
+
+interface CardProps {
+  a: DispatchAct;
+  canAct: boolean;
+  actions: DispatchActions;
+  onApprove: (id: string, text?: string) => void;
+  onDeny: (id: string) => void;
+  now: number;
+}
+
+function ConsentCard({ a, canAct, actions, onApprove, onDeny, now }: CardProps) {
+  const [editing, setEditing] = useState(false);
+  const stored = a.body?.scrubbed ?? "";
+  const [draft, setDraft] = useState(stored);
+  const busy = actions.busy(`approve:${a.id}`) || actions.busy(`deny:${a.id}`);
+  const err = actions.error(`approve:${a.id}`) ?? actions.error(`deny:${a.id}`);
+  const lost = err?.startsWith("text-lost") === true;
+  const ans = a.answers;
+  const isStop = a.kind === "stop";
+  // An answer act carries its content in `answers`, not a body; a stop has no text at all.
+  const reviewable = Boolean(stored) || Boolean(ans) || isStop;
+  const left = secondsLeft(a, now);
+  const expired = isExpiredLocally(a, now);
+  const canEdit = EDITABLE.has(a.kind) && Boolean(stored);
+  const off = !canAct || busy || expired;
+
+  return (
+    <li
+      className={`kb-dispatch__need${expired ? " is-expired" : ""}`}
+      data-testid="dispatch-needs-row"
+      data-act-id={a.id}
+    >
+      <div className="kb-dispatch__need-head">
+        <span className="kb-dispatch__id">{a.id}</span>
+        <SenderChip act={a} />
+        <span className="kb-dispatch__verb">{a.kind}</span>
+        <span className="kb-dispatch__arrow" aria-hidden="true">
+          to
+        </span>
+        <span className="kb-dispatch__target">{targetText(a)}</span>
+        <span className="kb-dispatch__age">{relativeAge(a.at, now)}</span>
+        {left !== null && (
+          <span
+            className={`kb-dispatch__left${expired ? " is-expired" : ""}`}
+            data-testid="dispatch-needs-left"
+            title="The consent window is five minutes; after that the act expires and nothing is delivered."
+          >
+            {expired ? "expired" : `expires in ${leftText(left)}`}
+          </span>
+        )}
+      </div>
+      {isStop && (
+        <p className="kb-dispatch__hint" data-testid="dispatch-needs-stopof">
+          Asks to stop {a.parent ?? "an act"}: it cancels that act if it was not delivered yet, otherwise it closes that
+          session&apos;s chain. No key is sent and no terminal is killed.
+        </p>
+      )}
+      {ans && (
+        <dl className="kb-dispatch__answers" data-testid="dispatch-needs-answers">
+          <dt>Tool</dt>
+          <dd data-testid="dispatch-needs-tool">{ans.tool}</dd>
+          {ans.question && (
+            <>
+              <dt>Question</dt>
+              <dd data-testid="dispatch-needs-question">{ans.question}</dd>
+            </>
+          )}
+        </dl>
+      )}
+      {!isStop && (
+        <pre className="kb-dispatch__text" data-testid="dispatch-needs-text" tabIndex={0} aria-label={`Text of ${a.id}`}>
+          {ans ? ans.args_scrubbed : stored || "(no text)"}
+        </pre>
+      )}
+      {!isStop && (
+        <p className="kb-dispatch__hint">
+          {ans ? "Scrubbed arguments as stored." : `Scrubbed text as stored, ${a.body?.len ?? 0} bytes.`} Nothing is sent
+          until you approve, and one tap releases this message only.
+        </p>
+      )}
+      {editing && (
+        <div className="kb-dispatch__edit" data-testid="dispatch-needs-edit">
+          <textarea
+            className="kb-dispatch__edit-text"
+            aria-label={`Edited text of ${a.id}`}
+            value={draft}
+            rows={6}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          <p className="kb-dispatch__hint">
+            The target gets your text, with a marker line that names the original sender and says it was edited by the
+            operator.
+          </p>
+          <div className="kb-dispatch__btns">
+            <button
+              type="button"
+              className="kb-dispatch__btn kb-dispatch__btn--approve"
+              disabled={off || draft.trim() === ""}
+              onClick={() => onApprove(a.id, draft)}
+              aria-label={`Approve edited ${a.id}`}
+            >
+              Approve edited
+            </button>
+            <button
+              type="button"
+              className="kb-dispatch__btn kb-dispatch__btn--quiet"
+              onClick={() => {
+                setEditing(false);
+                setDraft(stored);
+              }}
+              aria-label={`Cancel edit of ${a.id}`}
+            >
+              Cancel edit
+            </button>
+          </div>
+        </div>
+      )}
+      {!editing && (
+        <div className="kb-dispatch__btns">
+          <button
+            type="button"
+            className="kb-dispatch__btn kb-dispatch__btn--approve"
+            disabled={off || !reviewable || lost}
+            onClick={() => onApprove(a.id)}
+            aria-label={`Approve ${a.id}`}
+          >
+            Approve
+          </button>
+          {canEdit && (
+            <button
+              type="button"
+              className="kb-dispatch__btn"
+              disabled={off}
+              onClick={() => setEditing(true)}
+              aria-label={`Edit ${a.id}`}
+            >
+              Edit
+            </button>
+          )}
+          <button
+            type="button"
+            className="kb-dispatch__btn"
+            disabled={!canAct || busy}
+            onClick={() => onDeny(a.id)}
+            aria-label={`Deny ${a.id}`}
+          >
+            Deny
+          </button>
+        </div>
+      )}
+      {lost && (
+        <p className="kb-dispatch__err" role="alert" data-testid="dispatch-needs-lost">
+          The text of this act was only held in memory and is gone (the daemon restarted). Deny it, or edit it and
+          approve your own words.
+        </p>
+      )}
+      {err && !lost && (
+        <p className="kb-dispatch__err" role="alert" data-testid="dispatch-needs-error">
+          {err}
+        </p>
+      )}
+    </li>
+  );
+}
+
 export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, now }: NeedsYouProps) {
+  const tick = now ?? Date.now();
   return (
     <section className="kb-dispatch__needs" aria-labelledby="kb-dispatch-needs-h" data-testid="dispatch-needs">
       <h2 id="kb-dispatch-needs-h" className="kb-dispatch__h2">
@@ -29,71 +203,9 @@ export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, now }: Need
         </p>
       ) : (
         <ul className="kb-dispatch__needs-list">
-          {acts.map((a) => {
-            const busy = actions.busy(`approve:${a.id}`) || actions.busy(`deny:${a.id}`);
-            const err = actions.error(`approve:${a.id}`) ?? actions.error(`deny:${a.id}`);
-            const text = a.body?.scrubbed ?? "";
-            const ans = a.answers;
-            // An answer act carries its content in `answers`, not a body.
-            const reviewable = Boolean(text) || Boolean(ans);
-            return (
-              <li key={a.id} className="kb-dispatch__need" data-testid="dispatch-needs-row" data-act-id={a.id}>
-                <div className="kb-dispatch__need-head">
-                  <span className="kb-dispatch__id">{a.id}</span>
-                  <SenderChip act={a} />
-                  <span className="kb-dispatch__verb">{a.kind}</span>
-                  <span className="kb-dispatch__arrow" aria-hidden="true">
-                    to
-                  </span>
-                  <span className="kb-dispatch__target">{targetText(a)}</span>
-                  <span className="kb-dispatch__age">{relativeAge(a.at, now)}</span>
-                </div>
-                {ans && (
-                  <dl className="kb-dispatch__answers" data-testid="dispatch-needs-answers">
-                    <dt>Tool</dt>
-                    <dd data-testid="dispatch-needs-tool">{ans.tool}</dd>
-                    {ans.question && (
-                      <>
-                        <dt>Question</dt>
-                        <dd data-testid="dispatch-needs-question">{ans.question}</dd>
-                      </>
-                    )}
-                  </dl>
-                )}
-                <pre className="kb-dispatch__text" data-testid="dispatch-needs-text" tabIndex={0} aria-label={`Text of ${a.id}`}>
-                  {ans ? ans.args_scrubbed : text || "(no text)"}
-                </pre>
-                <p className="kb-dispatch__hint">
-                  {ans ? "Scrubbed arguments as stored." : `Scrubbed text as stored, ${a.body?.len ?? 0} bytes.`} Nothing is sent until you approve.
-                </p>
-                <div className="kb-dispatch__btns">
-                  <button
-                    type="button"
-                    className="kb-dispatch__btn kb-dispatch__btn--approve"
-                    disabled={!canAct || busy || !reviewable}
-                    onClick={() => onApprove(a.id)}
-                    aria-label={`Approve ${a.id}`}
-                  >
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    className="kb-dispatch__btn"
-                    disabled={!canAct || busy}
-                    onClick={() => onDeny(a.id)}
-                    aria-label={`Deny ${a.id}`}
-                  >
-                    Deny
-                  </button>
-                </div>
-                {err && (
-                  <p className="kb-dispatch__err" role="alert" data-testid="dispatch-needs-error">
-                    {err}
-                  </p>
-                )}
-              </li>
-            );
-          })}
+          {acts.map((a) => (
+            <ConsentCard key={a.id} a={a} canAct={canAct} actions={actions} onApprove={onApprove} onDeny={onDeny} now={tick} />
+          ))}
         </ul>
       )}
     </section>

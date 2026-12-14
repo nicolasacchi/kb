@@ -1289,6 +1289,17 @@ GET  /api/sessions/{session_id}/touches     Artifact ids the transcript body
                                             source-relative path substring =
                                             fuzzy). LRU-cached on
                                             (kb, artifact_id, mtime_unix).
+                                            The scan runs detached and
+                                            single-flight, so a client that
+                                            gives up does not cancel it. After
+                                            a bounded wait (6 s) a scan still
+                                            running answers 200 with empty
+                                            lists and `pending: true` (absent
+                                            on a completed answer); the next
+                                            request after it finishes is a
+                                            cache hit. A segmented session
+                                            (chain of captures) is scanned
+                                            part by part and unioned.
 GET  /api/sessions/{session_id}/readings    RP — what the HUMAN read in the SPA
                                             during the session's time window
                                             (history opens + read %), the
@@ -3032,14 +3043,17 @@ POST /api/dispatch                          `{kind:"send", to, text, session_id?
 # the loopback bypass does NOT apply; `[terminal] enabled` is therefore needed
 # too. `[dispatch] enabled = false` answers an EMPTY 404 first, before the
 # ledger is opened. Each appends operator-strength rows (`from.kind` operator)
-# and fires `dispatch.updated` once per row. Nothing here delivers text to a
-# terminal. Errors are problem+json: `dispatch-unknown` 404 (absent id,
-# malformed id or a row that is not an act), `dispatch-not-pending` 409,
-# `dispatch-bad-request` 400. 200 body: `{ids:[<new row ids>], state?}`; a
+# and fires `dispatch.updated` once per row (that one event covers every
+# consent change: a pending act appearing, being approved, denied or expiring;
+# there is no `dispatch.pending` event and no stream of its own). Only `approve`
+# delivers anything (below). Errors are problem+json: `dispatch-unknown` 404
+# (absent id, malformed id or a row that is not an act), `dispatch-not-pending`
+# 409, `dispatch-bad-request` 400, `expired` 409, `text-lost` 409,
+# `payload-too-large` 413. 200 body: `{ids:[<new row ids>], state?}`; a
 # no-op (already paused, already hands-off, nothing left to stop) is a 200
 # with `ids: []`, no row and no event.
-POST /api/dispatch/{id}/approve             approve a `pending-operator` act (any other state is a 409); appends one `approve` row, `state` is the act's new derived state. The ONLY writer of an approve row.
-POST /api/dispatch/{id}/deny                deny a `pending-operator` or `queued` act; appends one `deny` row (the act reads `refused:denied`).
+POST /api/dispatch/{id}/approve             the operator's tap RELEASES a `pending-operator` act (any other state is a 409 `dispatch-not-pending`; an `expired` one is 409 `expired`). Optional body `{"text": "..."}` edits the text first (send, reply and start only; the same character rules as the original, a 400 `dispatch-bad-request` before anything is written; `text` on a stop is a 400). The approve row is appended (an edit rides it as the scrubbed new text with `reason: "edited"`), then the act goes through the SAME path as a free act of its kind: a send/reply re-resolves its target NOW and the delivery service re-checks pause, hands-off, blocked, stopped and busy (a busy target holds it `queued` until its next turn end; the pasted marker line still names the ORIGINAL sender and, after an edit, adds `edited by operator`); a start re-runs the launch block with the terminal and children caps; a stop writes a NEW operator stop row that carries `of` (the only row that cancels; the stranger's pending stop row never carries it), cancels the act if it was not delivered, or closes the running child's chain. 200 `{ids:[approve row id, (the new stop row id)], state}` where `state` is the FINAL derived state, which may be `refused:<reason>` (the approve row stays: an honest audit). The raw text of a pending act is held in the delivery service's memory only (the ledger keeps the scrubbed copy and `body.sha256` hashes THAT, so it cannot show the raw text equals the stored one); after a daemon restart the text is gone and an approve answers 409 `text-lost`, writes nothing and never delivers the scrubbed copy: deny the act, or approve it with an edited `text` (a start also lost its raw cwd, so it is always `text-lost`). A pending act expires 5 minutes after it was recorded: the daemon's 1 s loop writes `outcome{expired, reason: "pending-expired"}` and drops the held text; an approve past the window writes that row itself and answers 409 `expired`. Each act carries `expires_at` (unix seconds, only while `pending-operator`) and, after an edit, `edited {at, body}`. The ONLY writer of an approve row. CLI: none (`kb dispatch ls --pending` only lists).
+POST /api/dispatch/{id}/deny                deny a `pending-operator` or `queued` act; appends one `deny` row (the act reads `refused:denied`) and drops any held text.
 POST /api/dispatch/{id}/claim               the omp extension seam (DISP35), LOOPBACK-ONLY: body `{session_id}` (unknown fields refused). The target session's own extension takes the text of an act held for it, ONCE: `200 {id, text}` where `text` is the daemon-composed injection (the `[kb-dispatch d-N from ...]` marker line, then the raw text; a slash command alone, no marker). The text leaves the daemon's memory before the answer returns and never touches disk or a log; the ledger gets one `outcome{queued, reason: claimed}` row from the claiming session (claimed strength, never `operator`, whatever the request carries) and the act stays `queued`. An act is held only when a FREE act (the operator's, or an agent's on its own chain) is sent to a registry-known omp session that is not bound to a kb-term terminal; for 15 minutes, then `expired`. A session still in kb-term's bind window is held too; once its terminal binds, the sweeper closes the act `refused:bound-to-kb-term` (within seconds). 403 `not-target` (not addressed to that session), 403 `loopback-only` (a non-loopback client, XFF walked; the hold is untouched), 404 `dispatch-unknown`, 409 `claim-refused` (`already-claimed`, `not-queued`, `not-held`, `expired`), 409 `bound-to-kb-term` (the session runs in kb-term; the runner paste is its only path, no double delivery), 409 `hands-off` / `target-stopped` (the act is closed), 429 `rate-cap` (claim and report attempts, refused ones included: `2 x 6` a minute per session, except a 403 `not-target` or `not-claimer`, which is refunded so a caller naming another session's id cannot burn that session's budget), 503 `dispatch-paused`, 400 on a bad body. Same `auth_bearer`; an EMPTY 404 when `[dispatch]` is off.
 POST /api/dispatch/{id}/report              the omp extension seam (DISP35), LOOPBACK-ONLY: body `{session_id, outcome: "delivered"|"failed", reason?}` (unknown fields refused). Only the session that claimed the act, once. `delivered` appends `outcome{delivered}` (the act derives `delivered`); `failed` appends `outcome{refused, reason}` with a reason from the closed set `extension-failed` (default) | `not-idle` | `send-error` | `unsupported` (the act derives `refused:<reason>`); `delivered` takes no reason, anything else is a 400. `200 {id, state}`. 403 `not-claimer`, 403 `loopback-only`, 404 `dispatch-unknown`, 409 `claim-refused` (never claimed, already reported, no longer queued), 429 `rate-cap`. Admitted during a global pause (it types nothing and records what already happened). A claim with no report stays `queued` until the 15-minute limit, then `expired`.
 POST /api/dispatch/pause                    pause all dispatch (a `policy` row, reason `pause`); `state` is `paused`.

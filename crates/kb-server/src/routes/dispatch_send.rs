@@ -698,6 +698,19 @@ async fn deliver(cx: &Cx<'_>, act: &Row, res: &Resolved, text: &str) -> Response
     }
 }
 
+/// DISP31: keep the raw text of a `pending-operator` act in the service's
+/// memory (never on disk) until the operator taps, denies, or it expires.
+fn hold_text(cx: &Cx<'_>, act: &Row, text: &str) {
+    cx.svc.hold_pending(
+        act.seq,
+        crate::dispatch_delivery::PendingHold {
+            raw_text: text.to_string(),
+            cwd: None,
+            held_at: act.at,
+        },
+    );
+}
+
 fn unknown_act(id: &str) -> Response<Body> {
     problem(
         ERR_UNKNOWN_ACT,
@@ -749,6 +762,7 @@ async fn do_send(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         return r;
     }
     if !free {
+        hold_text(cx, &act, text);
         AuditCtx::from_row(&act).emit("pending-operator");
         return accepted(
             cx,
@@ -824,6 +838,7 @@ async fn do_reply(cx: &Cx<'_>, of: &str, text: &str) -> Response<Body> {
         return r;
     }
     if !free {
+        hold_text(cx, &reply, text);
         AuditCtx::from_row(&reply).emit("pending-operator");
         return accepted(
             cx,
@@ -838,6 +853,40 @@ async fn do_reply(cx: &Cx<'_>, of: &str, text: &str) -> Response<Body> {
 // ---------------------------------------------------------------------------
 // stop
 // ---------------------------------------------------------------------------
+
+/// A stop is recorded, not delivered anywhere: close its row with
+/// `outcome{delivered, "recorded"}`. Shared with the operator's approve of a
+/// pending stop (DISP31). A failed append is logged, never fatal.
+pub(crate) async fn close_recorded(
+    state: &Arc<KbHandles>,
+    ledger: &Arc<DispatchLedger>,
+    stop_id: &str,
+    at: i64,
+) {
+    let stop_id = stop_id.to_string();
+    let log_id = stop_id.clone();
+    let closed = append_blocking(state, ledger, move |l| {
+        let mut row = NewRow::new(
+            at,
+            Kind::Outcome,
+            Actor {
+                kind: FromKind::Unknown,
+                id: "daemon".into(),
+                harness: String::new(),
+                strength: Strength::Claimed,
+            },
+        );
+        row.of = Some(stop_id);
+        row.state = Some(OutcomeState::Delivered);
+        row.reason = Some("recorded".into());
+        row.consent = Consent::Free;
+        l.append(row)
+    })
+    .await;
+    if let Err(e) = closed {
+        tracing::warn!(act = %log_id, error = %e, "dispatch stop outcome failed");
+    }
+}
 
 async fn do_stop(cx: &Cx<'_>, of: &str) -> Response<Body> {
     let Some(act) = cx
@@ -894,6 +943,8 @@ async fn do_stop(cx: &Cx<'_>, of: &str) -> Response<Body> {
         return refused(cx, &stop, "not-stoppable", None).await;
     }
     if !free {
+        // No text to hold, but the consent window still expires.
+        cx.svc.track_pending(stop.seq, stop.at);
         AuditCtx::from_row(&stop).emit("pending-operator");
         return accepted(
             cx,
@@ -907,29 +958,7 @@ async fn do_stop(cx: &Cx<'_>, of: &str) -> Response<Body> {
         cx.svc.cancel(act.seq);
     }
     // The stop is recorded, not delivered anywhere: close its own row.
-    let stop_id = stop.id.clone();
-    let at = cx.now;
-    let closed = append_blocking(cx.state, cx.ledger, move |l| {
-        let mut row = NewRow::new(
-            at,
-            Kind::Outcome,
-            Actor {
-                kind: FromKind::Unknown,
-                id: "daemon".into(),
-                harness: String::new(),
-                strength: Strength::Claimed,
-            },
-        );
-        row.of = Some(stop_id);
-        row.state = Some(OutcomeState::Delivered);
-        row.reason = Some("recorded".into());
-        row.consent = Consent::Free;
-        l.append(row)
-    })
-    .await;
-    if let Err(e) = closed {
-        tracing::warn!(act = %stop.id, error = %e, "dispatch stop outcome failed");
-    }
+    close_recorded(cx.state, cx.ledger, &stop.id, cx.now).await;
     AuditCtx::from_row(&stop).emit("stop-recorded");
     let after = read_rows(cx.ledger)
         .await

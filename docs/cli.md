@@ -1387,8 +1387,9 @@ kb slate wait <n> [--timeout S] [--parent-pid PID] [--json]
                                     new answers and dones on the reading
                                     session's OWN asks in full, so they
                                     arrive with its next prompt.
-kb dispatch ls [--session SID] [--state S,..] [--root d-N] [--kind K,..]
-   [--limit N] [--cursor SEQ]       READ the dispatch ledger (kb-dispatch/1):
+kb dispatch ls [--session SID] [--state S,..] [--pending] [--root d-N]
+   [--kind K,..] [--limit N]
+   [--cursor SEQ]                   READ the dispatch ledger (kb-dispatch/1):
                                     who told which session to do what, and
                                     what became of it. Newest first; each
                                     line is rendered by the daemon (the CLI
@@ -1408,7 +1409,12 @@ kb dispatch ls [--session SID] [--state S,..] [--root d-N] [--kind K,..]
                                     `--session` matches a CLAIMED sender or
                                     the target, plus acts whose parent chain
                                     passes through one. A next page prints
-                                    its `--cursor` on stderr.
+                                    its `--cursor` on stderr. `--pending` is
+                                    `--state pending-operator` (the acts
+                                    waiting for the operator's tap; it
+                                    conflicts with `--state`). There is NO
+                                    verb that approves, denies or edits: the
+                                    tap is the operator's, in the board.
 kb dispatch show <d-N>              one act: derived state, parent, root,
                                     children and the outcome rows that acted
                                     on it. Exit 2 on an unknown id.
