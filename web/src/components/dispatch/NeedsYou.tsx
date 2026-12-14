@@ -100,7 +100,18 @@ function PermissionCard({ a, canAct, actions, now }: CardProps) {
           <dd data-testid="dispatch-perm-session">{a.to?.session_id ?? "-"}</dd>
           <dt>Tool</dt>
           <dd data-testid="dispatch-perm-tool">{ans.tool}</dd>
+          {a.to?.harness === "omp" && (
+            <>
+              <dt>Harness</dt>
+              <dd data-testid="dispatch-perm-harness">{a.to.harness}</dd>
+            </>
+          )}
         </dl>
+      )}
+      {a.to?.harness === "omp" && (
+        <p className="kb-dispatch__hint" data-testid="dispatch-perm-omp-note">
+          Answers omp&apos;s own prompt. You can also answer in the terminal; the first answer wins.
+        </p>
       )}
       <pre className="kb-dispatch__text" data-testid="dispatch-perm-args" tabIndex={0} aria-label={`Argument of ${a.id}`}>
         {ans ? ans.args_scrubbed : "(no argument)"}
@@ -109,19 +120,21 @@ function PermissionCard({ a, canAct, actions, now }: CardProps) {
         Scrubbed argument as stored. Allow once covers this one call only; the native dialog stays on the session until
         you answer.
       </p>
-      <label className="kb-dispatch__hint">
-        Message to the model (optional, with Deny)
-        <input
-          type="text"
-          className="kb-dispatch__edit-text"
-          data-testid="dispatch-perm-message"
-          aria-label={`Message to the model for ${a.id}`}
-          maxLength={200}
-          value={message}
-          disabled={off}
-          onChange={(e) => setMessage(e.target.value)}
-        />
-      </label>
+      {a.to?.harness !== "omp" && (
+        <label className="kb-dispatch__hint">
+          Message to the model (optional, with Deny)
+          <input
+            type="text"
+            className="kb-dispatch__edit-text"
+            data-testid="dispatch-perm-message"
+            aria-label={`Message to the model for ${a.id}`}
+            maxLength={200}
+            value={message}
+            disabled={off}
+            onChange={(e) => setMessage(e.target.value)}
+          />
+        </label>
+      )}
       <div className="kb-dispatch__btns">
         <button
           type="button"
