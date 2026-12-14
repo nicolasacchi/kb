@@ -207,6 +207,7 @@ async fn boot(opts: Opts, seed: impl FnOnce(&KbPaths)) -> Stack {
         },
         dispatch: DispatchSection {
             enabled: Some(opts.dispatch),
+            ..Default::default()
         },
         ..Default::default()
     };
