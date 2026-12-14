@@ -1418,6 +1418,14 @@ kb dispatch ls [--session SID] [--state S,..] [--pending] [--root d-N]
 kb dispatch show <d-N>              one act: derived state, parent, root,
                                     children and the outcome rows that acted
                                     on it. Exit 2 on an unknown id.
+kb dispatch rules [--json]          LIST the operator's standing permission
+                                    rules (DISP43; needs `[dispatch]
+                                    permission_hook`): id, state, effect,
+                                    tool, exact|prefix, the pattern, scope,
+                                    minutes left and how often each decided.
+                                    Read-only: NO verb creates, edits or
+                                    revokes a rule; that is the operator's
+                                    gesture on the Dispatch board.
 kb dispatch wait <d-N> [--until delivered|seen|replied|terminal] [--timeout S] [--json]
                                     block until the act is replied to or can
                                     never be (read-only; subscribes to

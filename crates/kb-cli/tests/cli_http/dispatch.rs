@@ -2018,3 +2018,70 @@ async fn answer_exit_codes_refused_3_unknown_2_error_1() {
     assert_eq!(code, 3);
     assert!(err.contains("ask_hook"), "{err}");
 }
+
+/// DISP43: `kb dispatch rules` lists the operator's standing permission
+/// rules (read-only, a plain bearer-style read) and is a bodiless 404 (exit
+/// 1 here) while `permission_hook` is off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rules_lists_standing_rules_and_nothing_writes_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("corpus");
+    std::fs::create_dir_all(&source).unwrap();
+    let daemon_name = format!(
+        "cli-rules-{}",
+        tmp.path().file_name().unwrap().to_string_lossy()
+    );
+    let mut kb_map = BTreeMap::new();
+    kb_map.insert(KbName::new("smoke").unwrap(), common::kb_section(source));
+    let mut cfg = common::base_config(&daemon_name, kb_map);
+    cfg.dispatch.enabled = Some(true);
+    cfg.dispatch.permission_hook = Some(true);
+    let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
+    let soon = chrono::Utc::now().timestamp() + 3_000;
+    let l = DispatchLedger::open(&paths).unwrap();
+    let def = json!({
+        "scope": {"kind": "session", "value": "s-rr11"},
+        "tool": "Bash", "arg_field": "command", "match": "prefix",
+        "effect": "allow", "pattern": "npm test", "expires_at": soon,
+        "note": "the suite"
+    })
+    .to_string();
+    let mut n = NewRow::new(chrono::Utc::now().timestamp(), Kind::Rule, operator());
+    n.body_raw = Some(&def);
+    n.reason = Some("rule-create".into());
+    n.consent = Consent::Free;
+    l.append(n).unwrap();
+    drop(l);
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
+        .await
+        .expect("serve");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let url = format!("http://{addr}");
+
+    let (code, out, err) = run(&tmp, &url, &["dispatch", "rules"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.lines().count(), 1, "{out}");
+    for want in [
+        "d-1",
+        "active",
+        "allow",
+        "Bash",
+        "prefix",
+        "npm test",
+        "session:s-rr11",
+        "used 0",
+        "the suite",
+    ] {
+        assert!(out.contains(want), "{want} missing from {out}");
+    }
+    let (code, out, _) = run(&tmp, &url, &["dispatch", "rules", "--json"]);
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["rules"][0]["id"], "d-1");
+    assert_eq!(v["rules"][0]["state"], "active");
+    // No verb writes one.
+    let (code, _, err) = run(&tmp, &url, &["dispatch", "rules", "create"]);
+    assert_ne!(code, 0, "{err}");
+    let (code, _, _) = run(&tmp, &url, &["dispatch", "revoke", "d-1"]);
+    assert_ne!(code, 0);
+}
