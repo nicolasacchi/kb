@@ -21,6 +21,7 @@ export type DispatchKind =
   | "stop"
   | "resume"
   | "reply"
+  | "interrupt"
   | "rule"
   | "policy";
 

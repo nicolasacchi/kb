@@ -63,6 +63,16 @@
   color: var(--ink-mute);
   font: var(--fs-sm) / 1.4 var(--font-sans);
 }
+/* DISP33: an interrupt stops the target's turn; the consent card says so plainly. */
+.kb-dispatch__warn {
+  margin: 0;
+  padding: var(--pad-2);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-md);
+  color: var(--warn);
+  font: var(--fs-sm) / 1.4 var(--font-sans);
+  font-weight: 600;
+}
 .kb-dispatch__err {
   margin: var(--pad-1) 0 0;
   color: var(--danger);
