@@ -1046,7 +1046,7 @@ mod tests {
     #[test]
     fn status_walks_pending_answered_stale_expired() {
         let q = question(1, 1_000, &[shape("Pick?", &["Red", "Green"])]);
-        assert_eq!(status(&[q.clone()], &q), Status::Pending);
+        assert_eq!(status(std::slice::from_ref(&q), &q), Status::Pending);
 
         // The operator's free answer is released at once.
         let a = answer(2, "d-1", &["Green"], Consent::Free);
