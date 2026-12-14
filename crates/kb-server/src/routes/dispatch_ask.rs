@@ -36,6 +36,8 @@
 //!   128 KiB body cap, unknown fields refused. A global pause refuses the
 //!   begin (503): it starts work. Attempts of both routes count against the
 //!   claim/report budget of the caller.
+//! - If the CLI dies between begin and report the act stays `delivered`
+//!   with no reply or ended row; begin is once-only, so it is not retried.
 //! - The fork session is an ordinary session: it is never hidden, filtered or
 //!   relabelled in any sessions list. The label `side-question of <sid>`
 //!   lives in the ledger text only (`routes::dispatch_api`).
@@ -440,7 +442,13 @@ fn parse_report(b: &ReportBody) -> Result<Reported, &'static str> {
             if b.reason.is_some() {
                 return Err("an answered report takes no reason");
             }
-            let a = cap_answer(b.answer.as_deref().unwrap_or_default());
+            // Scrub FIRST, then cap: a secret straddling the cut would
+            // otherwise survive as a truncated prefix no pattern matches.
+            let (scrubbed, _) = kb_core::session_scrub::scrub_transcript(
+                b.answer.as_deref().unwrap_or_default(),
+                &kb_core::session_scrub::ScrubOptions::secrets_only(),
+            );
+            let a = cap_answer(&scrubbed);
             if a.is_empty() {
                 Ok(Reported::Failed("fork-no-answer"))
             } else {

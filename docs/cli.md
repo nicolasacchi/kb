@@ -1512,6 +1512,10 @@ kb dispatch ask <SESSION|d-N> [--max-turns N] [--timeout S] <QUESTION...|->
                                     outcome, answer, reason, exit}`).
                                     `--max-turns` default 3 (1 to 10);
                                     `--timeout` default 300 s (10 to 1800),
+                                    (if this command is killed after the
+                                    fork began, the act stays `delivered`
+                                    with no answer; begin is once-only, so
+                                    ask again),
                                     the child is killed at the limit. There
                                     is no spend cap beyond those and the rate
                                     cap: a fork loads the target's working

@@ -1107,3 +1107,68 @@ async fn the_daemon_spawns_no_process_and_never_names_the_fork_flag() {
     }
     assert!(dispatch_seen >= 6, "the dispatch modules were scanned");
 }
+
+#[tokio::test]
+async fn begin_after_a_stop_or_an_expiry_is_refused_and_a_registry_id_is_handed_out_raw() {
+    // Stop of the delivered start d-1 marks its child stopped.
+    let (s, id) = free_ask("q").await;
+    {
+        let l = DispatchLedger::open(&s.paths).unwrap();
+        let mut st = NewRow::new(chrono::Utc::now().timestamp(), Kind::Stop, daemon());
+        st.consent = Consent::Free;
+        st.of = Some("d-1".into());
+        l.append(st).unwrap();
+    }
+    let (code, v) = fork(s.addr, &id, Some("parent-1")).await;
+    assert_eq!(code, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-stopped");
+    assert_eq!(refusal_of(&s.paths, &id).as_deref(), Some("target-stopped"));
+    no_runner_traffic(&s);
+
+    // An expired ask cannot begin.
+    let (s2, id2) = free_ask("q2").await;
+    {
+        let l = DispatchLedger::open(&s2.paths).unwrap();
+        let mut o = NewRow::new(chrono::Utc::now().timestamp(), Kind::Outcome, daemon());
+        o.of = Some(id2.clone());
+        o.state = Some(OutcomeState::Expired);
+        l.append(o).unwrap();
+    }
+    let (code, v) = fork(s2.addr, &id2, Some("parent-1")).await;
+    assert_eq!(code, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:not-released");
+
+    // The registry holds beat-reported RAW ids (segment_of is a capture-row
+    // notion layered in the routes); the resume id is that id, unmapped.
+    let s3 = chain_stack().await;
+    beat(s3.addr, "long-part-2-raw", "claude", "start", None).await;
+    let (c, v) = ask(s3.addr, "long-part-2-raw", "q", Some("parent-1"), false).await;
+    assert_eq!(c, 202, "{v}");
+    let aid = v["id"].as_str().unwrap().to_string();
+    assert_eq!(operator_post(s3.addr, &format!("{aid}/approve")).await, 200);
+    let (c, v) = fork(s3.addr, &aid, Some("parent-1")).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["resume_id"], "long-part-2-raw");
+}
+
+#[tokio::test]
+async fn a_secret_straddling_the_cap_boundary_leaves_no_prefix() {
+    let _ = capture();
+    let sentinel = format!("ghp_{}", "q7W8e9R0t1".repeat(4).get(..36).unwrap());
+    let (s, id) = free_ask("q?").await;
+    assert_eq!(fork(s.addr, &id, Some("parent-1")).await.0, 200);
+    // Place the secret so the 16 KiB cut falls inside it.
+    let pad = "x".repeat(16 * 1024 - 44);
+    let ans = format!("{pad}{sentinel} tail");
+    let (st, _) = fork_report(
+        s.addr,
+        &id,
+        Some("parent-1"),
+        json!({"outcome": "answered", "answer": ans}),
+    )
+    .await;
+    assert_eq!(st, 200);
+    let rp = rows_of(&s.paths, |r| r.kind == Kind::Reply).remove(0);
+    let body = rp.body.unwrap().scrubbed;
+    assert!(!body.contains("ghp_"), "no secret prefix survives");
+}

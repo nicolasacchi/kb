@@ -4694,10 +4694,10 @@ enum DispatchAction {
         /// The target session id, or the start act (`d-N`) that made it.
         to: String,
         /// Most turns the fork may take (default 3, 1 to 10).
-        #[arg(long, default_value_t = 3)]
+        #[arg(long, default_value_t = commands::dispatch_ask::DEFAULT_MAX_TURNS)]
         max_turns: u32,
         /// Seconds before the fork is killed (default 300, 10 to 1800).
-        #[arg(long, default_value_t = 300)]
+        #[arg(long, default_value_t = commands::dispatch_ask::DEFAULT_TIMEOUT_SECS)]
         timeout: u64,
         /// The question, or `-` to read it from stdin.
         #[arg(required = true, num_args = 1..)]
