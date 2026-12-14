@@ -1480,6 +1480,29 @@ kb dispatch reply <d-N> <TEXT...|->
                                     recorded `pending-operator`. Exit 0
                                     accepted · 1 error · 2 unknown act · 3
                                     refused.
+kb dispatch claim <d-N> --session SID
+                                    the omp EXTENSION's seam, not a human
+                                    verb: the target session takes the text
+                                    of an act held for it (a free act sent to
+                                    an omp session outside kb-term), ONCE.
+                                    Prints only the daemon-composed text
+                                    (the marker line, then the text; a slash
+                                    command alone); `--json` prints
+                                    `{id, text}`. Loopback only. Exit 0
+                                    claimed · 1 error · 2 unknown act · 3
+                                    refused (not the target, already
+                                    claimed, not queued, expired, a pause,
+                                    hands-off, bound to kb-term, not
+                                    loopback, the rate cap).
+kb dispatch report <d-N> --session SID --outcome delivered|failed [--reason R]
+                                    the extension's second half: the session
+                                    that claimed the act says what happened.
+                                    `delivered` makes the act `delivered`;
+                                    `failed` makes it `refused:<reason>`
+                                    (R: extension-failed (default),
+                                    not-idle, send-error, unsupported). Once,
+                                    and only by the claimer. Same exits as
+                                    `claim`.
 kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...|->
                                     START a new session in DIR with a first
                                     prompt (`-` reads it from stdin; CRLF

@@ -4677,6 +4677,35 @@ enum DispatchAction {
         #[arg(required = true, num_args = 1..)]
         text: Vec<String>,
     },
+    /// The omp extension's seam (not a human verb): take the text of an act
+    /// held for this session, ONCE. Prints only the daemon-composed text
+    /// (`--json`: `{id, text}`). Exit 0 claimed · 1 error · 2 unknown act ·
+    /// 3 refused (not the target, already claimed, not queued, a pause,
+    /// hands-off, expired, bound to kb-term, not loopback). The daemon
+    /// answers it on loopback only.
+    Claim {
+        /// The act (`d-N`).
+        id: String,
+        /// The target session claiming it (its own id).
+        #[arg(long)]
+        session: String,
+    },
+    /// The omp extension's seam: say what happened to a claimed act. Only the
+    /// session that claimed it may report, once. Same exits as `claim`.
+    Report {
+        /// The act (`d-N`).
+        id: String,
+        /// The session that claimed it.
+        #[arg(long)]
+        session: String,
+        /// What happened.
+        #[arg(long, value_parser = ["delivered", "failed"])]
+        outcome: String,
+        /// For `failed`: extension-failed (default), not-idle, send-error or
+        /// unsupported.
+        #[arg(long)]
+        reason: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -8150,6 +8179,13 @@ async fn main() -> Result<()> {
                 DispatchAction::Reply { id, text } => {
                     dp::reply(&id, &text.join(" "), json, d, b).await
                 }
+                DispatchAction::Claim { id, session } => dp::claim(&id, &session, json, d, b).await,
+                DispatchAction::Report {
+                    id,
+                    session,
+                    outcome,
+                    reason,
+                } => dp::report(&id, &session, &outcome, reason.as_deref(), json, d, b).await,
             }
         }
         Cmd::Slate { common, action } => {

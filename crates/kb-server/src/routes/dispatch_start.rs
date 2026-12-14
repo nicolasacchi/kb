@@ -100,6 +100,9 @@ pub(crate) const ERR_INTERNAL: &str = "urn:kb:errors:dispatch-failed";
 pub struct StartState {
     pub(crate) lock: tokio::sync::Mutex<()>,
     svc: std::sync::Mutex<Option<Arc<DeliveryService>>>,
+    /// kbt2 DISP35 — the raw texts held for a session's own omp extension
+    /// (`routes::dispatch_claim`), in memory only.
+    pub(crate) claims: crate::routes::dispatch_claim::ClaimStore,
 }
 
 impl StartState {
