@@ -149,7 +149,7 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
                             json!({"status": "ok", "data": {"id": id}})
                         }
                     }
-                    "viewer_open" | "viewer_close" | "paste" | "enter" => {
+                    "viewer_open" | "viewer_close" | "paste" | "enter" | "keys" => {
                         json!({"status": "ok", "data": {}})
                     }
                     _ => json!({"status": "err", "code": "not-found", "message": "no script"}),
@@ -3074,4 +3074,64 @@ async fn a_dispatched_child_bound_without_any_listing_accepts_an_agent_send() {
     assert_eq!(st, 202, "{v}");
     wait_pastes(&s, 2).await;
     assert!(s.fake.pastes()[1].ends_with("\nsecond message"));
+}
+
+#[tokio::test]
+async fn a_dispatched_child_bound_without_any_listing_accepts_an_approved_interrupt() {
+    let s = boot(Opts::on(), |_| {}).await;
+    beat(s.addr, "parent-1", "start", None).await;
+    let (st, v) = post_start(s.addr, &agent_body("child work", "parent-1"), false).await;
+    assert_eq!(st, 202, "{v}");
+    wait_launched(&s).await;
+    let term = s.fake.last_term();
+    beat(s.addr, "child-s", "start", Some(&term)).await;
+    wait_pastes(&s, 1).await;
+    until("the first prompt is delivered", || {
+        ledger_rows(&s.paths)
+            .iter()
+            .any(|r| r.state == Some(OutcomeState::Delivered))
+    })
+    .await;
+    let (st, v) = post_start(
+        s.addr,
+        &json!({"kind": "interrupt", "to": "child-s", "text": "change course",
+                "session_id": "parent-1"}),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("pending-operator")), "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let resp = reqwest::Client::new()
+        .post(format!("http://{}/api/dispatch/{id}/approve", s.addr))
+        .header("Origin", format!("http://{}", s.addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["state"], "delivered", "{body}");
+    wait_pastes(&s, 2).await;
+    assert!(s.fake.pastes()[1].ends_with("\nchange course"));
+}
+
+#[tokio::test]
+async fn a_resumed_child_binds_without_any_listing_and_gets_its_text() {
+    let s = boot(Opts::on(), seed_chain).await;
+    capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
+    beat(s.addr, "parent-1", "start", None).await;
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("child-1", "carry on", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("queued")), "{v}");
+    wait_launched(&s).await;
+    let term = s.fake.last_term();
+    // No `/api/terms` call anywhere: the launch alone made the term known.
+    beat(s.addr, "child-1", "start", Some(&term)).await;
+    wait_pastes(&s, 1).await;
+    assert!(s.fake.pastes()[0].ends_with("\ncarry on"), "{:?}", s.fake.pastes());
 }

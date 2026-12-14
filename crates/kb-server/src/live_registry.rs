@@ -282,6 +282,9 @@ struct PendingClaim {
     pid: i64,
     is_start: bool,
     at: i64,
+    /// The beat time a start claim binds at (the FIRST start beat for this
+    /// session and term, not the re-evaluation time).
+    bind_at: i64,
 }
 
 impl LiveRegistry {
@@ -741,13 +744,20 @@ impl LiveRegistry {
                 c.remove(&oldest);
             }
         }
+        // A later non-start beat for the same session and term must not
+        // downgrade a remembered start claim, nor move its bind time.
+        let prior_start = c
+            .get(sid)
+            .filter(|p| p.is_start && p.term == term && p.pid == pid)
+            .map(|p| p.bind_at);
         c.insert(
             sid.to_string(),
             PendingClaim {
                 term: term.to_string(),
                 pid,
-                is_start,
+                is_start: is_start || prior_start.is_some(),
                 at: now,
+                bind_at: prior_start.unwrap_or(now),
             },
         );
     }
@@ -797,7 +807,7 @@ impl LiveRegistry {
                     && holds_term(r, now_unix, &policy)
             });
             let event = if claim.is_start { "start" } else { "other" };
-            match crate::terminal::binding::bound_at(event, None, other_holds, now_unix) {
+            match crate::terminal::binding::bound_at(event, None, other_holds, claim.bind_at.min(now_unix)) {
                 Some(t) => {
                     if let Some(row) = g.get_mut(&sid) {
                         row.term = Some(claim.term.clone());
@@ -2130,5 +2140,54 @@ mod tests {
         // A start claim takes it.
         reg.remember_claim("late", "term0001", 5, true, 101);
         assert_eq!(reg.reevaluate_claims(&dir, 102), vec!["late".to_string()]);
+    }
+
+    #[test]
+    fn a_later_non_start_beat_keeps_the_start_claim_and_the_beat_time() {
+        let reg = unbound("s1", 100);
+        reg.remember_claim("s1", "term0001", 5, true, 100);
+        reg.remember_claim("s1", "term0001", 5, false, 103);
+        let c = reg.claims.lock().unwrap().get("s1").cloned().unwrap();
+        assert!(c.is_start, "a prompt beat must not downgrade the start");
+        assert_eq!(c.bind_at, 100);
+        drop(c);
+        let bound = reg.reevaluate_claims(&dir_with(&[("term0001", 5)]), 110);
+        assert_eq!(bound, vec!["s1".to_string()]);
+        let g = reg.inner.lock().unwrap();
+        assert_eq!(g.get("s1").unwrap().term_bound_unix, Some(100));
+    }
+
+    #[test]
+    fn two_start_claims_bind_by_beat_time_not_by_the_pass() {
+        let reg = LiveRegistry::new();
+        reg.record_beat(row("a", Holder::Agent, 100, 100), 100);
+        reg.record_beat(row("b", Holder::Agent, 100, 100), 100);
+        reg.remember_claim("a", "term0001", 5, true, 100);
+        reg.remember_claim("b", "term0001", 5, true, 102);
+        reg.reevaluate_claims(&dir_with(&[("term0001", 5)]), 105);
+        let g = reg.inner.lock().unwrap();
+        assert_eq!(g.get("a").unwrap().term_bound_unix, Some(100));
+        assert_eq!(g.get("b").unwrap().term_bound_unix, Some(102));
+    }
+
+    #[test]
+    fn a_malformed_list_neither_wipes_the_directory_nor_evaluates_a_claim() {
+        use crate::terminal::dir_refresh::apply_list_data;
+        use serde_json::json;
+        let dir = dir_with(&[("term0001", 5)]);
+        let reg = unbound("s1", 100);
+        reg.remember_claim("s1", "term0001", 5, true, 100);
+        assert!(!apply_list_data(&dir, &reg, &json!({"nope": 1}), 101));
+        assert!(!apply_list_data(&dir, &reg, &json!("garbage"), 101));
+        assert_eq!(dir.pane_pid("term0001"), Some(5), "the map survives");
+        assert_eq!(reg.term_for_session("s1", 101), None, "claim untouched");
+        // A parseable list replaces the map and then binds the claim.
+        assert!(apply_list_data(
+            &dir,
+            &reg,
+            &json!([{"id": "term0001", "pane_pid": 5}]),
+            102
+        ));
+        assert_eq!(reg.term_for_session("s1", 102).as_deref(), Some("term0001"));
     }
 }

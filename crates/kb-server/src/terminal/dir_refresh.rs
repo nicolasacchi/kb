@@ -57,19 +57,33 @@ pub(crate) async fn refresh_term_dir(state: &Arc<KbHandles>) {
             return;
         }
     };
-    // A malformed `Ok` shape must never wipe the directory: only a
-    // parseable list (Some) triggers the success-only `replace`.
     if let Ok(crate::terminal::wire::RunnerReply::Ok { data }) = reply {
-        if let Some(items) = crate::routes::sessions::parse_term_items(&data) {
-            let now = chrono::Utc::now().timestamp();
-            state.terminals.term_dir.replace(items, now);
-            state
-                .live_registry
-                .reevaluate_claims(&state.terminals.term_dir, now);
-        }
+        apply_list_data(
+            &state.terminals.term_dir,
+            &state.live_registry,
+            &data,
+            chrono::Utc::now().timestamp(),
+        );
     }
     state
         .terminals
         .refresh_inflight
         .store(false, Ordering::SeqCst);
+}
+
+/// The success-only half of a refresh: a malformed `Ok` shape must never wipe
+/// the directory nor evaluate a remembered claim; only a parseable list does
+/// the `replace` and then the re-evaluation. Returns whether it applied.
+pub(crate) fn apply_list_data(
+    dir: &crate::terminal::binding::TermDirectory,
+    registry: &crate::live_registry::LiveRegistry,
+    data: &serde_json::Value,
+    now: i64,
+) -> bool {
+    let Some(items) = crate::routes::sessions::parse_term_items(data) else {
+        return false;
+    };
+    dir.replace(items, now);
+    registry.reevaluate_claims(dir, now);
+    true
 }

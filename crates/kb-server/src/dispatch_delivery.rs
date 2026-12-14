@@ -57,12 +57,14 @@
 //! new hooked folder: it needs Down+Enter, which nothing here ever sends) or
 //! `refused:target-blocked`. A terminal that never became ready within
 //! [`START_READY_SECS`] (no verified binding, or bound but never settled)
-//! ends `refused:not-ready` — nothing was blocked — with the terminal id on
-//! the row; the terminal is left running for the operator.
+//! ends `refused:not-ready` — nothing was blocked — with the terminal id on the ledger
+//! outcome row (the read routes do not expose it); the terminal is left
+//! running for the operator.
 //!
 //! DISPBIND: right after a successful launch the terminal is made known to
 //! the directory the beat binding verifies against (the launch reply's pane
-//! pid, else a runner `list` refresh), and a held start nudges the same
+//! pid, else a runner `list` refresh, which the 1 s guard may defer by up to
+//! a second), and a held start nudges the same
 //! refresh every tick, so the child's single `start` beat can bind without a
 //! browser ever listing terminals.
 //! A positional-prompt launch is unobserved. The `[kb-dispatch d-N ...]`
