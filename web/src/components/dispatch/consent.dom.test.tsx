@@ -67,6 +67,25 @@ describe("consent card", () => {
     expect(row.textContent).toContain("one tap releases this message only");
   });
 
+  it("shows a pending resume as a kind with its cost line, omitting the size when unknown", () => {
+    mount([
+      act(1, { kind: "resume", resume_cost: { bytes: 5 * 1024 * 1024, segments: 3 } }),
+      act(2, { kind: "resume", resume_cost: { segments: 1 } }),
+      act(3),
+    ]);
+    const rows = screen.getAllByTestId("dispatch-needs-row");
+    expect(within(rows[0]).getByText("resume")).toBeTruthy();
+    expect(within(rows[0]).getByTestId("dispatch-needs-resume-cost").textContent).toBe(
+      "Resumes a finished session: 3 segments, ~5.0 MiB",
+    );
+    expect(within(rows[1]).getByTestId("dispatch-needs-resume-cost").textContent).toBe(
+      "Resumes a finished session: 1 segment",
+    );
+    expect(within(rows[2]).queryByTestId("dispatch-needs-resume-cost")).toBeNull();
+    // A resume's words can be edited before the tap, like a send's.
+    expect(within(rows[0]).getByRole("button", { name: "Edit d-1" })).toBeTruthy();
+  });
+
   it("offers Approve, Edit and Deny per card and no approve-all", () => {
     mount([act(1), act(2)]);
     expect(screen.getAllByRole("button", { name: /^Approve d-/ })).toHaveLength(2);
@@ -141,6 +160,24 @@ describe("consent card", () => {
     const row = screen.getByTestId("dispatch-needs-row");
     expect(row.textContent).toContain("claude new session (proj)");
     expect(screen.getByRole("button", { name: "Edit d-1" })).toBeTruthy();
+  });
+
+  it("DISP33: a pending interrupt shows a distinct STOP warning, is editable, and a send does not show it", () => {
+    const { onApprove } = mount([act(1, { kind: "interrupt" }), act(2)]);
+    const rows = screen.getAllByTestId("dispatch-needs-row");
+    const warn = within(rows[0]).getByTestId("dispatch-needs-interrupt");
+    expect(warn.textContent).toMatch(/STOP what the target is doing right now/);
+    expect(warn.textContent).toMatch(/current turn/);
+    expect(warn.textContent).toMatch(/Anything unsaved in that turn is lost/);
+    expect(within(rows[0]).getByText("interrupt")).toBeTruthy();
+    expect(within(rows[1]).queryByTestId("dispatch-needs-interrupt")).toBeNull();
+    // The Approve button text is unchanged.
+    expect(screen.getByRole("button", { name: "Approve d-1" }).textContent).toBe("Approve");
+    // Edit posts the operator's words.
+    fireEvent.click(screen.getByRole("button", { name: "Edit d-1" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Edited text of d-1" }), { target: { value: "new words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve edited d-1" }));
+    expect(onApprove).toHaveBeenCalledWith("d-1", "new words");
   });
 
   it("a pending stop names the act it stops, has no text box and no Edit, and can be approved", () => {

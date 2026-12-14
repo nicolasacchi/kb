@@ -811,8 +811,19 @@ export function slatePushPlan(state: SlatePushState, nowMs: number): SlatePushPl
 // at delivery time and is never written to disk or to any log.
 // ======================================================================
 
-/** Act kinds this channel may ever deliver. NOT `start` (its first prompt rides the runner), NOT `stop`. */
-export const DISPATCH_DELIVER_KINDS = ["send", "resume", "ask", "reply", "answer"] as const;
+/**
+ * Act kinds this channel may ever deliver. NOT `start` (its first prompt rides the runner), NOT `stop`.
+ * `interrupt` (DISP33) is only ever `queued` after the operator's approve row; the daemon's claim
+ * answer then carries `interrupt: true`.
+ */
+export const DISPATCH_DELIVER_KINDS = [
+  "send",
+  "resume",
+  "ask",
+  "reply",
+  "answer",
+  "interrupt",
+] as const;
 
 /** Re-probe `GET /api/dispatch` at most this often after a negative answer. */
 export const DISPATCH_REPROBE_MS = 300_000;
@@ -943,13 +954,21 @@ export function dispatchDeliveryPlan(state: { idle: boolean; kind?: string }): D
  * what happened to it: `delivered`, or `failed` with a reason from the
  * daemon's closed set.
  */
+export type DispatchClaim = string | { text: string; interrupt?: boolean };
+
 export type DispatchSeam = {
-  claim(id: string): Promise<string | null> | string | null;
+  /** The text (a bare string is a plain act), or `{text, interrupt: true}` for an approved interrupt. */
+  claim(id: string): Promise<DispatchClaim | null> | DispatchClaim | null;
   report(id: string, outcome: "delivered" | "failed", reason?: string): Promise<void> | void;
 };
 
 /** Reasons the daemon accepts for a failed delivery. */
-export type DispatchFailReason = "extension-failed" | "not-idle" | "send-error" | "unsupported";
+export type DispatchFailReason =
+  | "extension-failed"
+  | "not-idle"
+  | "send-error"
+  | "unsupported"
+  | "interrupt-unsupported";
 
 /** `claim` answers above this are refused, not truncated. */
 export const DISPATCH_CLAIM_CAP_BYTES = 262_144;
@@ -980,6 +999,17 @@ export function dispatchReportArgs(
  * daemon owns every refusal and we never guess.
  */
 export function dispatchClaimText(stdout: string, expectId: string): string | null {
+  return dispatchClaimAnswer(stdout, expectId)?.text ?? null;
+}
+
+/**
+ * [`dispatchClaimText`] plus the interrupt flag: `interrupt` is true ONLY for a
+ * literal JSON `true` (anything else is a plain act).
+ */
+export function dispatchClaimAnswer(
+  stdout: string,
+  expectId: string,
+): { text: string; interrupt: boolean } | null {
   if (stdout.length > DISPATCH_CLAIM_CAP_BYTES) return null;
   let v: any;
   try {
@@ -989,7 +1019,7 @@ export function dispatchClaimText(stdout: string, expectId: string): string | nu
   }
   if (!v || typeof v !== "object" || v.id !== expectId) return null;
   if (typeof v.text !== "string" || !v.text.trim()) return null;
-  return v.text;
+  return { text: v.text, interrupt: v.interrupt === true };
 }
 
 /**
@@ -1002,7 +1032,10 @@ export function makeDispatchSeam(sid: string, exec: DispatchExec): DispatchSeam 
       if (!dispatchPlainToken(id) || !dispatchPlainToken(sid)) return null;
       const r = await exec(dispatchClaimArgs(id, sid)).catch(() => null);
       if (!r || r.code !== 0) return null;
-      return dispatchClaimText(r.stdout, id);
+      const a = dispatchClaimAnswer(r.stdout, id);
+      if (!a) return null;
+      // A bare string stays the answer for a plain act.
+      return a.interrupt ? { text: a.text, interrupt: true } : a.text;
     },
     async report(id, outcome, reason) {
       if (!dispatchPlainToken(id) || !dispatchPlainToken(sid)) return;
@@ -1015,13 +1048,28 @@ export type DispatchIo = {
   idle(): boolean;
   send(message: any, options: any): Promise<void> | void;
   debug(line: string): void;
+  /**
+   * DISP33: abort the current agent operation (`ctx.abort()`, observed on
+   * omp 19.4.11). Absent or throwing `kbDispatchReason: "interrupt-unsupported"`
+   * means this omp cannot interrupt: the act is reported failed, nothing sent.
+   */
+  abort?(): Promise<void> | void;
+  /** Sleep between idle polls; tests inject a fast one. */
+  sleep?(ms: number): Promise<void>;
 };
+
+/** After an abort, poll `idle()` this often ... */
+export const DISPATCH_IDLE_POLL_MS = 100;
+/** ... for at most this long before reporting `not-idle`. */
+export const DISPATCH_IDLE_WAIT_MS = 3_000;
 
 export type DispatchResult = "no-seam" | "not-claimed" | "refused" | "sent" | "send-failed";
 
 /** The failure reason a throwing `send` reports: `unsupported` when it says so, else `send-error`. */
 function dispatchSendFailure(e: unknown): DispatchFailReason {
-  return (e as any)?.kbDispatchReason === "unsupported" ? "unsupported" : "send-error";
+  const r = (e as any)?.kbDispatchReason;
+  if (r === "unsupported" || r === "interrupt-unsupported") return r;
+  return "send-error";
 }
 
 /**
@@ -1040,10 +1088,47 @@ export async function dispatchDeliver(
   }
   if (!dispatchMarker(act.id, act.from)) return "refused";
   let text: string | null = null;
+  let interrupt = false;
   try {
-    text = (await seam.claim(act.id)) ?? null;
+    const claimed = (await seam.claim(act.id)) ?? null;
+    if (typeof claimed === "string") text = claimed;
+    else if (claimed && typeof claimed === "object" && typeof claimed.text === "string") {
+      text = claimed.text;
+      interrupt = claimed.interrupt === true;
+    }
   } catch {}
   if (typeof text !== "string" || !text) return "not-claimed";
+  // DISP33: an approved interrupt. Idle at claim time = nothing to stop, a
+  // plain send. Busy: abort FIRST (never send before the abort), wait for
+  // idle, then send as a new turn (never steer). No abort API or a session
+  // that never goes idle sends NOTHING.
+  if (interrupt && !io.idle()) {
+    try {
+      if (typeof io.abort !== "function") {
+        const e: any = new Error("abort is not available");
+        e.kbDispatchReason = "interrupt-unsupported";
+        throw e;
+      }
+      await io.abort();
+    } catch (e) {
+      try {
+        await seam.report(act.id, "failed", dispatchSendFailure(e));
+      } catch {}
+      return "send-failed";
+    }
+    const sleep = io.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    let idle = io.idle();
+    for (let waited = 0; !idle && waited < DISPATCH_IDLE_WAIT_MS; waited += DISPATCH_IDLE_POLL_MS) {
+      await sleep(DISPATCH_IDLE_POLL_MS);
+      idle = io.idle();
+    }
+    if (!idle) {
+      try {
+        await seam.report(act.id, "failed", "not-idle");
+      } catch {}
+      return "send-failed";
+    }
+  }
   const plan = dispatchDeliveryPlan({ idle: io.idle(), kind: act.kind });
   const options: Record<string, unknown> = { triggerTurn: plan.triggerTurn };
   if (!plan.triggerTurn) options.deliverAs = plan.deliverAs;
@@ -2644,6 +2729,17 @@ export default function kbMemoryOmp(pi: {
           return pi.sendMessage(message, options);
         },
         debug: dispatchDebug,
+        abort: () => {
+          // `ctx.abort()` was observed on omp 19.4.11 (DISP33); without it
+          // the interrupt is refused, never degraded to a plain send.
+          const abort = latestCtx?.abort;
+          if (typeof abort !== "function") {
+            const e: any = new Error("abort is not available");
+            e.kbDispatchReason = "interrupt-unsupported";
+            throw e;
+          }
+          return abort.call(latestCtx);
+        },
       });
     });
     w.chain = turn.catch(() => undefined);

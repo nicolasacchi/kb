@@ -979,6 +979,28 @@ async fn a_pause_refuses_the_begin_and_a_hands_off_target_closes_the_ask() {
 }
 
 #[tokio::test]
+async fn a_pause_refuses_the_ask_itself_but_admits_the_report_of_a_begun_fork() {
+    let (s, id) = free_ask("q").await;
+    assert_eq!(fork(s.addr, &id, Some("parent-1")).await.0, 200);
+    assert_eq!(operator_post(s.addr, "pause").await, 200);
+    // A new ask is refused 503 and recorded as a refusal.
+    let (st, v) = ask(s.addr, "child-1", "another question", Some("parent-1"), false).await;
+    assert_eq!(st, 503, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:dispatch-paused");
+    // The report of a fork that already began is admitted: it only records
+    // what already happened.
+    let (st, r) = fork_report(
+        s.addr,
+        &id,
+        Some("parent-1"),
+        json!({"outcome": "answered", "answer": "ZEBRA"}),
+    )
+    .await;
+    assert_eq!((st, r["state"].as_str()), (200, Some("replied")), "{r}");
+    no_runner_traffic(&s);
+}
+
+#[tokio::test]
 async fn targets_resolve_by_session_or_bound_start_and_refuse_honestly() {
     let s = chain_stack().await;
     // d-1 is the start whose bound child is child-1: no kb-term terminal is

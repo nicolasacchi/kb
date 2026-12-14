@@ -1,6 +1,7 @@
-//! `kb dispatch ls|show|wait|watch|new|send|stop|reply` — the dispatch ledger
-//! (kbt2 DISP12, sessctl unit U1.2; `new` is DISP22, unit U2.2; `send`,
-//! `stop`, `reply` and `wait --until` are DISP23, unit U2.3).
+//! `kb dispatch ls|show|wait|watch|new|send|resume|stop|reply` — the dispatch
+//! ledger (kbt2 DISP12, sessctl unit U1.2; `new` is DISP22, unit U2.2; `send`,
+//! `stop`, `reply` and `wait --until` are DISP23, unit U2.3; `resume` is
+//! DISP32, unit U3.2).
 //!
 //! ZERO composition happens here. `GET /api/dispatch` and
 //! `GET /api/dispatch/{id}` (kb-server's `routes::dispatch_api`) render every
@@ -19,6 +20,10 @@
 //! `watch` use 0/1/2 only. `new`: 0 accepted (queued or pending-operator) ·
 //! 1 error · 3 refused by the daemon (a cap, a pause, a blocked target:
 //! HTTP 409, 429, 503).
+//!
+//! `resume <session> <text|->` posts `{kind: "resume", to, text}` and has the
+//! exits of `send` (a session still running, never captured, without a known
+//! directory, or too large is the daemon refusing: 3).
 //!
 //! `send`, `stop` and `reply` post a typed intent exactly like `new` (the
 //! sender is the claimed `KB_SESSION_ID`) and print the daemon's `text`; their
@@ -484,6 +489,24 @@ pub(crate) fn send_body(to: &str, text: &str, session_id: Option<&str>) -> Value
     b
 }
 
+/// The `POST /api/dispatch` body for a resume (DISP32).
+pub(crate) fn resume_body(to: &str, text: &str, session_id: Option<&str>) -> Value {
+    let mut b = json!({"kind": "resume", "to": to, "text": text});
+    if let Some(s) = session_id {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
+/// The `POST /api/dispatch` body for an interrupt (DISP33).
+pub(crate) fn interrupt_body(to: &str, text: &str, session_id: Option<&str>) -> Value {
+    let mut b = json!({"kind": "interrupt", "to": to, "text": text});
+    if let Some(s) = session_id {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
 /// The `POST /api/dispatch` body for a stop.
 pub(crate) fn stop_body(of: &str, session_id: Option<&str>) -> Value {
     let mut b = json!({"kind": "stop", "of": of});
@@ -577,6 +600,44 @@ pub async fn send(
     let text = text_arg(text)?;
     post_act(
         send_body(to, &text, sender_session().as_deref()),
+        json_out,
+        daemon,
+        bearer,
+    )
+    .await
+}
+
+/// `kb dispatch resume <session> <text|->` (DISP32).
+pub async fn resume(
+    session: &str,
+    text: &str,
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    let text = text_arg(text)?;
+    post_act(
+        resume_body(session, &text, sender_session().as_deref()),
+        json_out,
+        daemon,
+        bearer,
+    )
+    .await
+}
+
+/// `kb dispatch interrupt <session|d-N> <text|->` (DISP33): asks the daemon
+/// to stop the target's current turn and then deliver `text`. The act ALWAYS
+/// waits for the operator's tap (there is no verb that approves it).
+pub async fn interrupt(
+    to: &str,
+    text: &str,
+    json_out: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<()> {
+    let text = text_arg(text)?;
+    post_act(
+        interrupt_body(to, &text, sender_session().as_deref()),
         json_out,
         daemon,
         bearer,
@@ -1474,6 +1535,22 @@ mod tests {
         assert_eq!(
             send_body("s-2", "hi", None),
             json!({"kind": "send", "to": "s-2", "text": "hi"})
+        );
+        assert_eq!(
+            resume_body("old-1", "go", Some("s-1")),
+            json!({"kind": "resume", "to": "old-1", "text": "go", "session_id": "s-1"})
+        );
+        assert_eq!(
+            resume_body("old-1", "go", None),
+            json!({"kind": "resume", "to": "old-1", "text": "go"})
+        );
+        assert_eq!(
+            interrupt_body("s-2", "stop", Some("s-1")),
+            json!({"kind": "interrupt", "to": "s-2", "text": "stop", "session_id": "s-1"})
+        );
+        assert_eq!(
+            interrupt_body("d-1", "stop", None),
+            json!({"kind": "interrupt", "to": "d-1", "text": "stop"})
         );
         assert_eq!(
             stop_body("d-3", Some("s-1")),

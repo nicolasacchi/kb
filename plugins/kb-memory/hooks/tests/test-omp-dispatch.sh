@@ -354,6 +354,106 @@ test("fake seam: a send that returns a rejecting promise reports failed, never d
   expect(reports).toEqual([["d-9", "failed", "send-error"]]);
 });
 
+// ---- DISP33: an approved interrupt ------------------------------------------
+function ioI(idleSeq: boolean[], opts: { abort?: "ok" | "none" | "throws" } = {}) {
+  const log: string[] = [];
+  let i = 0;
+  const idle = () => {
+    const v = idleSeq[Math.min(i, idleSeq.length - 1)];
+    i++;
+    return v;
+  };
+  const base: any = {
+    idle,
+    send: (m: any, o: any) => { log.push(`send ${JSON.stringify(o)}`); },
+    debug: () => {},
+    sleep: async () => { log.push("sleep"); },
+  };
+  if (opts.abort !== "none") {
+    base.abort = () => {
+      log.push("abort");
+      if (opts.abort === "throws") throw new Error("synthetic abort failure");
+    };
+  }
+  return { log, io: base };
+}
+const INT = { claim: () => ({ text: CLAIMED, interrupt: true }) };
+
+test("interrupt: abort runs BEFORE the send, then it sends as a new turn (never steer)", async () => {
+  const reports: any[] = [];
+  const t = ioI([false, false, true]);
+  const seam = { ...INT, report: (...a: any[]) => { reports.push(a); } };
+  expect(await M.dispatchDeliver(act, seam, t.io)).toBe("sent");
+  expect(t.log[0]).toBe("abort");
+  expect(t.log.filter((l) => l.startsWith("send")).length).toBe(1);
+  expect(t.log.indexOf("abort")).toBeLessThan(t.log.findIndex((l) => l.startsWith("send")));
+  expect(t.log[t.log.length - 1]).toBe(`send ${JSON.stringify({ triggerTurn: true })}`);
+  expect(JSON.stringify(t.log)).not.toMatch(/steer|followUp/);
+  expect(reports).toEqual([["d-9", "delivered"]]);
+});
+
+test("interrupt: an idle session at claim time gets a plain send, no abort", async () => {
+  const t = ioI([true]);
+  expect(await M.dispatchDeliver(act, { ...INT, report: () => {} }, t.io)).toBe("sent");
+  expect(t.log).toEqual([`send ${JSON.stringify({ triggerTurn: true })}`]);
+});
+
+test("interrupt: no abort API reports failed interrupt-unsupported and sends nothing", async () => {
+  const reports: any[] = [];
+  const t = ioI([false], { abort: "none" });
+  expect(await M.dispatchDeliver(act, { ...INT, report: (...a: any[]) => { reports.push(a); } }, t.io)).toBe("send-failed");
+  expect(reports).toEqual([["d-9", "failed", "interrupt-unsupported"]]);
+  expect(t.log).toEqual([]);
+  // The wiring's own abort throws this reason when ctx.abort is missing.
+  const reports2: any[] = [];
+  const t2 = ioI([false]);
+  t2.io.abort = () => { const e: any = new Error("none"); e.kbDispatchReason = "interrupt-unsupported"; throw e; };
+  expect(await M.dispatchDeliver(act, { ...INT, report: (...a: any[]) => { reports2.push(a); } }, t2.io)).toBe("send-failed");
+  expect(reports2).toEqual([["d-9", "failed", "interrupt-unsupported"]]);
+  expect(t2.log).toEqual([]);
+});
+
+test("interrupt: a session that never goes idle reports not-idle after the 3 s window and sends nothing", async () => {
+  const reports: any[] = [];
+  const t = ioI([false]);
+  expect(await M.dispatchDeliver(act, { ...INT, report: (...a: any[]) => { reports.push(a); } }, t.io)).toBe("send-failed");
+  expect(reports).toEqual([["d-9", "failed", "not-idle"]]);
+  expect(t.log.filter((l) => l === "sleep").length).toBe(M.DISPATCH_IDLE_WAIT_MS / M.DISPATCH_IDLE_POLL_MS);
+  expect(t.log.some((l) => l.startsWith("send"))).toBe(false);
+});
+
+test("interrupt: a throwing abort reports send-error and sends nothing", async () => {
+  const reports: any[] = [];
+  const t = ioI([false], { abort: "throws" });
+  expect(await M.dispatchDeliver(act, { ...INT, report: (...a: any[]) => { reports.push(a); } }, t.io)).toBe("send-failed");
+  expect(reports).toEqual([["d-9", "failed", "send-error"]]);
+  expect(t.log.some((l) => l.startsWith("send"))).toBe(false);
+});
+
+test("interrupt: a plain act (bare string or no flag) never aborts, even when busy", async () => {
+  for (const claim of [() => CLAIMED, () => ({ text: CLAIMED }), () => ({ text: CLAIMED, interrupt: false })]) {
+    const t = ioI([false]);
+    expect(await M.dispatchDeliver(act, { claim, report: () => {} }, t.io)).toBe("sent");
+    expect(t.log).toEqual([`send ${JSON.stringify({ triggerTurn: false, deliverAs: "followUp" })}`]);
+  }
+});
+
+test("interrupt: the watch stream accepts kind interrupt, and the claim answer carries the flag", () => {
+  expect(M.dispatchWatchLine(line({ kind: "interrupt" }), SID)).toEqual({ id: "d-1", kind: "interrupt" });
+  expect(M.dispatchActFromShow(show({ kind: "interrupt" }), SID, "d-1")?.kind).toBe("interrupt");
+  expect(M.dispatchClaimAnswer(JSON.stringify({ id: "d-3", text: "T", interrupt: true }), "d-3")).toEqual({ text: "T", interrupt: true });
+  expect(M.dispatchClaimAnswer(JSON.stringify({ id: "d-3", text: "T" }), "d-3")).toEqual({ text: "T", interrupt: false });
+  // Only a literal true counts.
+  expect(M.dispatchClaimAnswer(JSON.stringify({ id: "d-3", text: "T", interrupt: "true" }), "d-3")?.interrupt).toBe(false);
+  expect(M.dispatchClaimAnswer(JSON.stringify({ id: "d-3", text: "T", interrupt: 1 }), "d-3")?.interrupt).toBe(false);
+});
+
+test("interrupt: the real seam keeps a bare string for plain acts and {text, interrupt} for an interrupt", async () => {
+  const mk = (stdout: string) => M.makeDispatchSeam("s-1", async () => ({ code: 0, stdout }));
+  expect(await mk(JSON.stringify({ id: "d-3", text: "T" })).claim("d-3")).toBe("T");
+  expect(await mk(JSON.stringify({ id: "d-3", text: "T", interrupt: true })).claim("d-3")).toEqual({ text: "T", interrupt: true });
+});
+
 test("fake seam: a bad act id is refused before any claim", async () => {
   const t = io(true);
   let claimed = 0;

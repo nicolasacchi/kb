@@ -4587,7 +4587,7 @@ enum DispatchAction {
         /// Only the thread under this root act (`d-<n>`).
         #[arg(long)]
         root: Option<String>,
-        /// csv of act kinds: start,send,answer,ask,stop,resume,reply,rule,policy.
+        /// csv of act kinds: start,send,answer,ask,stop,resume,reply,interrupt,rule,policy.
         #[arg(long)]
         kind: Option<String>,
         /// Page size (default 50, max 200).
@@ -4659,6 +4659,21 @@ enum DispatchAction {
         #[arg(required = true, num_args = 1..)]
         text: Vec<String>,
     },
+    /// Launch a FINISHED session again and send it a message: the daemon
+    /// starts the harness with that session's own resume id in its working
+    /// directory, then pastes the message once it is ready. Any chain member
+    /// id of a long (segmented) session resolves to the same session. A
+    /// session of your own chain is resumed at once; any other is recorded
+    /// `pending-operator` with a cost hint. Refused: still running (use
+    /// `send`), never captured, no known directory or harness, too large.
+    /// Same exits as `send`: 0 accepted · 1 error · 3 refused.
+    Resume {
+        /// The finished session id (any member of its chain).
+        session: String,
+        /// The message, or `-` to read it from stdin.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
     /// Stop an act. A queued act of yours is cancelled and its text dropped;
     /// a running child you started is not interrupted and no terminal is
     /// killed, but nothing more is delivered to it or its descendants. Any
@@ -4705,7 +4720,8 @@ enum DispatchAction {
     },
     /// The omp extension's seam (not a human verb): take the text of an act
     /// held for this session, ONCE. Prints only the daemon-composed text
-    /// (`--json`: `{id, text}`). Exit 0 claimed · 1 error · 2 unknown act ·
+    /// (`--json`: `{id, text}`, plus `interrupt: true` for an approved
+    /// interrupt). Exit 0 claimed · 1 error · 2 unknown act ·
     /// 3 refused (not the target, already claimed, not queued, a pause,
     /// hands-off, expired, bound to kb-term, not loopback). The daemon
     /// answers it on loopback only.
@@ -4727,10 +4743,24 @@ enum DispatchAction {
         /// What happened.
         #[arg(long, value_parser = ["delivered", "failed"])]
         outcome: String,
-        /// For `failed`: extension-failed (default), not-idle, send-error or
-        /// unsupported.
+        /// For `failed`: extension-failed (default), not-idle, send-error,
+        /// unsupported or interrupt-unsupported.
         #[arg(long)]
         reason: Option<String>,
+    },
+    /// Ask to STOP a session's current turn and then deliver a message
+    /// (Esc, then the text). It ALWAYS waits for the operator's tap, even
+    /// for a child you started: nothing is sent until they approve, and no
+    /// verb approves. A target that is not working when they approve just
+    /// gets the message. Exit 0 accepted (pending the operator) · 1 error ·
+    /// 3 refused (a pause, a cap, a finished or blocked target, an
+    /// unsupported harness, a duplicate, a cycle, an unknown target).
+    Interrupt {
+        /// The target session id, or the start act (`d-N`) that made it.
+        to: String,
+        /// The message, or `-` to read it from stdin.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
     },
 }
 
@@ -8201,6 +8231,9 @@ async fn main() -> Result<()> {
                 DispatchAction::Send { to, text } => {
                     dp::send(&to, &text.join(" "), json, d, b).await
                 }
+                DispatchAction::Resume { session, text } => {
+                    dp::resume(&session, &text.join(" "), json, d, b).await
+                }
                 DispatchAction::Stop { id } => dp::stop(&id, json, d, b).await,
                 DispatchAction::Reply { id, text } => {
                     dp::reply(&id, &text.join(" "), json, d, b).await
@@ -8226,6 +8259,9 @@ async fn main() -> Result<()> {
                     outcome,
                     reason,
                 } => dp::report(&id, &session, &outcome, reason.as_deref(), json, d, b).await,
+                DispatchAction::Interrupt { to, text } => {
+                    dp::interrupt(&to, &text.join(" "), json, d, b).await
+                }
             }
         }
         Cmd::Slate { common, action } => {

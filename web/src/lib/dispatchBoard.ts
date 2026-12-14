@@ -5,10 +5,18 @@
 // Everything is SURFACED, never scored: nothing below ranks an act by
 // anything but time and thread structure, and no label says "verified".
 
-import type { DispatchAct, DispatchKind, DispatchPolicy } from "../api/dispatch";
+import type { DispatchAct, DispatchKind, DispatchPolicy, DispatchResumeCost } from "../api/dispatch";
 
 /** The kinds an act can be delivered as (the rest are the operator's own rows). */
-const DELIVERABLE: readonly DispatchKind[] = ["start", "send", "answer", "ask", "resume", "reply"];
+const DELIVERABLE: readonly DispatchKind[] = [
+  "start",
+  "send",
+  "answer",
+  "ask",
+  "resume",
+  "reply",
+  "interrupt",
+];
 
 /** The thread indent never goes deeper than the ledger's own depth cap. */
 export const MAX_INDENT = 3;
@@ -44,6 +52,14 @@ export function leftText(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+/** One line for the consent card of a pending `resume`: segments always, size only when the daemon knows it. */
+export function resumeCostText(cost: DispatchResumeCost): string {
+  const n = cost.segments;
+  const parts = [`${n} ${n === 1 ? "segment" : "segments"}`];
+  if (cost.bytes !== undefined) parts.push(`~${(cost.bytes / (1024 * 1024)).toFixed(1)} MiB`);
+  return `Resumes a finished session: ${parts.join(", ")}`;
 }
 
 /** The rows the board lists: policy and rule rows are surfaced as toggles, not rows. */

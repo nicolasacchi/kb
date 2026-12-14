@@ -15,6 +15,7 @@ import {
   pendingCount,
   secondsLeft,
   parseBoardFilter,
+  resumeCostText,
   stopChainConfirmBody,
   mergeActs,
   needsYou,
@@ -309,5 +310,20 @@ describe("DISP31 consent window", () => {
     const acts = [act(1, { state: "pending-operator" }), act(2, { state: "queued" }), act(3, { kind: "stop", state: "pending-operator" })];
     expect(filterActs(acts, { pending: true }).map((a) => a.id)).toEqual(["d-1", "d-3"]);
     expect(filterActs(acts, {}).length).toBe(3);
+  });
+});
+
+describe("DISP32 resume cost line", () => {
+  it("names the segments and, only when known, the size", () => {
+    expect(resumeCostText({ segments: 3, bytes: 32 * 1024 * 1024 })).toBe(
+      "Resumes a finished session: 3 segments, ~32.0 MiB",
+    );
+    expect(resumeCostText({ segments: 1 })).toBe("Resumes a finished session: 1 segment");
+    expect(resumeCostText({ segments: 2 })).not.toContain("MiB");
+  });
+
+  it("a pending resume is a deliverable act that needs the operator", () => {
+    expect(isPending({ kind: "resume", state: "pending-operator" })).toBe(true);
+    expect(isPending({ kind: "resume", state: "queued" })).toBe(false);
   });
 });

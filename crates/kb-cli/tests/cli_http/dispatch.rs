@@ -1709,3 +1709,149 @@ async fn ask_against_the_real_daemon_unknown_target_is_2_and_dispatch_off_is_3()
     assert_eq!(code, 3, "{err}");
     assert!(err.contains("not enabled"), "{err}");
 }
+
+// ------------------------------------------------------------ DISP32
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_posts_a_typed_body_with_the_claimed_sender_and_prints_the_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = post_fake(202, SENT.to_string()).await;
+    let out = kb(
+        &tmp,
+        &fake.url,
+        &["dispatch", "resume", "old-sess-1", "carry", "on"],
+    )
+    .env("KB_SESSION_ID", "sess-9")
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "d-9 claimed claude session sess-9 -> claude session child-1 (proj) send delivered\nwait: kb dispatch wait d-9\n"
+    );
+    // The text is read from stdin for `-`, line ends normalised, no sender
+    // invented outside an agent session.
+    let out = kb(&tmp, &fake.url, &["dispatch", "resume", "old-sess-1", "-"])
+        .write_stdin("a\r\nb\n")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        fake.bodies.lock().unwrap().clone(),
+        vec![
+            json!({"kind": "resume", "to": "old-sess-1", "text": "carry on", "session_id": "sess-9"}),
+            json!({"kind": "resume", "to": "old-sess-1", "text": "a\nb\n"}),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_exit_codes_follow_send() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (status, urn, want) in [
+        (409, "target-live", 3),
+        (409, "resume-over-cap", 3),
+        (409, "resume-unsupported", 3),
+        (409, "duplicate", 3),
+        (429, "children-cap", 3),
+        (503, "dispatch-paused", 3),
+        (404, "unknown-target", 3),
+        (400, "bad-request", 1),
+        (500, "dispatch-failed", 1),
+    ] {
+        let reply = json!({
+            "type": format!("urn:kb:errors:{urn}"), "status": status,
+            "detail": format!("d-3 refused: {urn}"),
+        })
+        .to_string();
+        let fake = post_fake(status, reply).await;
+        let (code, out, err) = run(&tmp, &fake.url, &["dispatch", "resume", "old-1", "hi"]);
+        assert_eq!(code, want, "{status} {urn}: {out} {err}");
+        assert!(err.contains(urn), "the detail is shown: {err}");
+        assert!(out.is_empty(), "nothing on stdout: {out}");
+    }
+    let fake = post_fake(404, String::new()).await;
+    let (code, _, err) = run(&tmp, &fake.url, &["dispatch", "resume", "old-1", "hi"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("not enabled"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// DISP33: interrupt
+// ---------------------------------------------------------------------------
+
+const INTERRUPTED: &str = r#"{"id":"d-9","state":"pending-operator","text":"d-9 claimed claude session sess-9 -> claude session child-1 (proj) interrupt pending-operator"}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupt_posts_a_typed_body_and_there_is_no_approve_verb() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = post_fake(202, INTERRUPTED.to_string()).await;
+    let out = kb(
+        &tmp,
+        &fake.url,
+        &["dispatch", "interrupt", "child-1", "stop", "now"],
+    )
+    .env("KB_SESSION_ID", "sess-9")
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("interrupt pending-operator"));
+    // Text from stdin, no claimed sender when KB_SESSION_ID is absent.
+    let out = kb(&tmp, &fake.url, &["dispatch", "interrupt", "d-1", "-"])
+        .write_stdin("line one\r\nline two\n")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        fake.bodies.lock().unwrap().clone(),
+        vec![
+            json!({"kind": "interrupt", "to": "child-1", "text": "stop now", "session_id": "sess-9"}),
+            json!({"kind": "interrupt", "to": "d-1", "text": "line one\nline two\n"}),
+        ]
+    );
+    // The verb list gained no way to approve one.
+    let (code, _, err) = run(&tmp, &fake.url, &["dispatch", "approve", "d-9"]);
+    assert_ne!(code, 0, "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupt_refusals_exit_3() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (status, urn) in [
+        (409, "target-finished"),
+        (409, "interrupt-unsupported"),
+        (409, "target-blocked"),
+        (503, "dispatch-paused"),
+        (429, "rate-cap"),
+    ] {
+        let reply = json!({
+            "type": format!("urn:kb:errors:{urn}"), "status": status,
+            "detail": format!("d-3 refused: {urn}"),
+        })
+        .to_string();
+        let fake = post_fake(status, reply).await;
+        let (code, out, err) = run(&tmp, &fake.url, &["dispatch", "interrupt", "child-1", "hi"]);
+        assert_eq!(code, 3, "{status} {urn}: {out} {err}");
+        assert!(err.contains(urn), "{err}");
+        assert!(out.is_empty(), "{out}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claim_json_passes_the_interrupt_flag_through() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = seam_fake(
+        200,
+        r#"{"id":"d-3","text":"[kb-dispatch d-3 from operator]\nhello","interrupt":true}"#
+            .to_string(),
+    )
+    .await;
+    let (code, out, err) = run(
+        &tmp,
+        &fake.url,
+        &["dispatch", "claim", "d-3", "--session", "s-9", "--json"],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["interrupt"], true);
+}

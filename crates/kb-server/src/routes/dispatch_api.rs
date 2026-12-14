@@ -67,7 +67,7 @@ pub const LIST_MAX: usize = 200;
 const CHAIN_BOUND: usize = 16;
 
 /// The kinds that are list items, with their wire words.
-const ACT_KINDS: [(&str, Kind); 9] = [
+const ACT_KINDS: [(&str, Kind); 10] = [
     ("start", Kind::Start),
     ("send", Kind::Send),
     ("answer", Kind::Answer),
@@ -75,6 +75,7 @@ const ACT_KINDS: [(&str, Kind); 9] = [
     ("stop", Kind::Stop),
     ("resume", Kind::Resume),
     ("reply", Kind::Reply),
+    ("interrupt", Kind::Interrupt),
     ("rule", Kind::Rule),
     ("policy", Kind::Policy),
 ];
@@ -195,6 +196,20 @@ pub struct ActFields {
     /// ordinary, unhidden session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side_question: Option<SideQuestionWire>,
+    /// DISP32: only for a `pending-operator` `resume` act, what resuming that
+    /// session costs to load. Filled at read time from the chain, never
+    /// stored, never scored; no dollar figure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_cost: Option<ResumeCost>,
+}
+
+/// What resuming a finished session loads: the transcript size when the
+/// live registry knows it (absent otherwise) and the number of segments.
+#[derive(Debug, Clone, Serialize)]
+pub struct ResumeCost {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    pub segments: u32,
 }
 
 /// DISP36: which session a side question was asked of, and the fork that
@@ -606,6 +621,7 @@ impl ActFields {
             expires_at: (state == "pending-operator").then_some(r.at + PENDING_EXPIRY_SECS),
             edited: ix.edited_of(r),
             side_question: ix.side_question_of(r),
+            resume_cost: None,
             state,
             unconfirmed,
         }
@@ -890,6 +906,17 @@ fn loopback_of(state: &KbHandles, peer: SocketAddr, headers: &HeaderMap) -> bool
     )
 }
 
+/// DISP32: a pending `resume` carries what loading that session costs,
+/// computed now from the chain (never stored, never scored).
+async fn fill_resume_cost(state: &Arc<KbHandles>, act: &mut ActFields) {
+    if act.kind != Kind::Resume || act.state != "pending-operator" {
+        return;
+    }
+    if let Some(sid) = act.to.as_ref().and_then(|t| t.session_id.clone()) {
+        act.resume_cost = Some(crate::routes::dispatch_resume::resume_cost(state, &sid).await);
+    }
+}
+
 /// `GET /api/dispatch` — acts, newest first, paginated and filtered.
 pub async fn list(
     State(state): State<Arc<KbHandles>>,
@@ -911,7 +938,12 @@ pub async fn list(
     };
     let built = tokio::task::spawn_blocking(move || build_list(&rows, &filters, loopback)).await;
     match join_or_500(built) {
-        Ok(page) => no_store_json(page),
+        Ok(mut page) => {
+            for item in &mut page.items {
+                fill_resume_cost(&state, &mut item.act).await;
+            }
+            no_store_json(page)
+        }
         Err(resp) => resp,
     }
 }
@@ -944,7 +976,10 @@ pub async fn show(
     let want = id.clone();
     let built = tokio::task::spawn_blocking(move || build_show(&rows, &want, loopback)).await;
     match join_or_500(built) {
-        Ok(Some(w)) => no_store_json(w),
+        Ok(Some(mut w)) => {
+            fill_resume_cost(&state, &mut w.act).await;
+            no_store_json(w)
+        }
         Ok(None) => unknown(),
         Err(resp) => resp,
     }

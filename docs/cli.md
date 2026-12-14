@@ -1459,9 +1459,32 @@ kb dispatch send <SESSION|d-N> <TEXT...|->
                                     pause, the rate cap, a blocked or
                                     hands-off target, a stopped chain, a
                                     duplicate within 60 s, a cycle, an
-                                    unknown target or one outside kb-term.
+                                    unknown target, one outside kb-term, or one that
+                                    has ended (`target-finished`: use `resume`).
                                     Exit 0 accepted (delivered, queued or
                                     pending-operator) · 1 error.
+kb dispatch resume <SESSION> <TEXT...|->
+                                    LAUNCH a FINISHED session again and send
+                                    it a message: the daemon starts the
+                                    harness with that session's own resume id
+                                    in its recorded directory, then pastes
+                                    the text once the session is ready (the
+                                    same readiness gate and marker line as
+                                    `new`). Any member id of a long
+                                    (segmented) session resolves to the same
+                                    session. A session of your own chain is
+                                    resumed at once; any other is recorded
+                                    `pending-operator` and shows a cost line
+                                    (segments, size when known) on the
+                                    operator's consent card. Refused (exit
+                                    3): still running (use `send`), never
+                                    captured, not claude or omp, no known
+                                    directory, a transcript too large, a
+                                    cap, a pause, a duplicate. The daemon
+                                    does not hold a message while the
+                                    operator is typing into that terminal (no
+                                    signal exists for it). Same exits as
+                                    `send`: 0 accepted · 1 error · 3 refused.
 kb dispatch stop <d-N>              STOP an act: a queued act of yours is
                                     cancelled and its text dropped; a running
                                     child you started is not interrupted and
@@ -1531,6 +1554,25 @@ kb dispatch ask <SESSION|d-N> [--max-turns N] [--timeout S] <QUESTION...|->
                                     an unsupported harness, `[dispatch]`
                                     off) · 4 the fork timed out · 5 the fork
                                     failed.
+kb dispatch interrupt <SESSION|d-N> <TEXT...|->
+                                    ask to STOP a session's current turn and
+                                    then deliver a message (Esc, then the
+                                    text). It ALWAYS waits for the operator's
+                                    tap, even for a child you started and
+                                    even from the operator's own CLI: nothing
+                                    is sent until they approve it in the
+                                    Dispatch board, and no verb approves.
+                                    A target that is not working at approve
+                                    time just gets the message; a blocked
+                                    one is refused; a finished one is
+                                    refused with the hint `resume`. Only
+                                    claude and omp targets are supported.
+                                    Same sender, stdin and CRLF rules as
+                                    `send`. Exit 0 accepted (pending the
+                                    operator) · 1 error · 3 refused (a
+                                    pause, the rate cap, a finished or
+                                    unsupported target, a stopped chain, a
+                                    duplicate, a cycle, an unknown target).
 kb dispatch claim <d-N> --session SID
                                     the omp EXTENSION's seam, not a human
                                     verb: the target session takes the text
@@ -1539,7 +1581,8 @@ kb dispatch claim <d-N> --session SID
                                     Prints only the daemon-composed text
                                     (the marker line, then the text; a slash
                                     command alone); `--json` prints
-                                    `{id, text}`. Loopback only. Exit 0
+                                    `{id, text}` (plus `interrupt: true` for
+                                    an approved interrupt). Loopback only. Exit 0
                                     claimed · 1 error · 2 unknown act · 3
                                     refused (not the target, already
                                     claimed, not queued, expired, a pause,
@@ -1551,7 +1594,8 @@ kb dispatch report <d-N> --session SID --outcome delivered|failed [--reason R]
                                     `delivered` makes the act `delivered`;
                                     `failed` makes it `refused:<reason>`
                                     (R: extension-failed (default),
-                                    not-idle, send-error, unsupported). Once,
+                                    not-idle, send-error, unsupported,
+                                    interrupt-unsupported). Once,
                                     and only by the claimer. Same exits as
                                     `claim`.
 kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...|->
