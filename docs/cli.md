@@ -1573,6 +1573,23 @@ kb dispatch interrupt <SESSION|d-N> <TEXT...|->
                                     pause, the rate cap, a finished or
                                     unsupported target, a stopped chain, a
                                     duplicate, a cycle, an unknown target).
+kb dispatch permit <d-N> --allow|--deny
+                                    PROPOSE a decision on a Claude permission
+                                    request (a card in Needs you, raised by
+                                    the permission hook when `[dispatch]
+                                    permission_hook` is on). It never
+                                    decides: the proposal is a second card
+                                    that names you (the claimed
+                                    `KB_SESSION_ID`) and waits for the
+                                    operator's tap, and the request itself
+                                    stays pending. A session cannot propose
+                                    on its own request. Exit 0 accepted
+                                    (pending the operator) · 1 error · 2
+                                    unknown act · 3 refused (a pause, the
+                                    rate cap, your own request, not waiting,
+                                    a proposal of yours already waiting, no
+                                    `KB_SESSION_ID`: a proposal has to name
+                                    the agent that makes it).
 kb dispatch answer <d-N> --option <LABEL> [--option <LABEL> ...]
                                     answer a question a Claude session asked
                                     (`AskUserQuestion`) that the ask hook

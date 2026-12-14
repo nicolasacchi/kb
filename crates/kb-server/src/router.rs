@@ -627,6 +627,25 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
             "/dispatch/{id}/fork-report",
             post(routes::dispatch_ask::fork_report),
         )
+        // kbt2 DISP42 (sessctl U4.2) -- the Claude permission hook. The two
+        // hook routes are loopback-only and claimed-agent only, and a
+        // bodiless 404 unless `[dispatch] permission_hook` is on; the
+        // decision sits behind the terminal-tier gate; `permit` is an agent
+        // PROPOSAL that always waits for the operator.
+        .route("/dispatch/perm", post(routes::dispatch_perm::post))
+        .route(
+            "/dispatch/perm/{id}",
+            get(routes::dispatch_perm::poll_route),
+        )
+        .route(
+            "/dispatch/perm/{id}/giveup",
+            post(routes::dispatch_perm::giveup),
+        )
+        .route(
+            "/dispatch/{id}/perm-decision",
+            post(routes::dispatch_perm::decision),
+        )
+        .route("/dispatch/{id}/permit", post(routes::dispatch_perm::permit))
         .route(
             "/dispatch/{root}/stop-chain",
             post(routes::dispatch_ops::stop_chain),

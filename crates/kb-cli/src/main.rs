@@ -4683,6 +4683,21 @@ enum DispatchAction {
         /// The act to stop (`d-N`).
         id: String,
     },
+    /// PROPOSE a decision on a Claude permission request (DISP42). It never
+    /// decides: the proposal is a second card that names you (the claimed
+    /// `KB_SESSION_ID`) and waits for the operator's tap; the request itself
+    /// stays pending. Exit 0 accepted (pending the operator) · 1 error · 2
+    /// unknown act · 3 refused.
+    Permit {
+        /// The permission request (`d-N`).
+        id: String,
+        /// Propose to allow this one call.
+        #[arg(long, conflicts_with = "deny", required_unless_present = "deny")]
+        allow: bool,
+        /// Propose to deny it.
+        #[arg(long)]
+        deny: bool,
+    },
     /// Answer an act that was addressed to you: the text goes to the act's
     /// sender. Exit 0 accepted · 1 error · 2 unknown act · 3 refused.
     Reply {
@@ -8250,6 +8265,9 @@ async fn main() -> Result<()> {
                     dp::resume(&session, &text.join(" "), json, d, b).await
                 }
                 DispatchAction::Stop { id } => dp::stop(&id, json, d, b).await,
+                DispatchAction::Permit { id, allow, .. } => {
+                    dp::permit(&id, allow, json, d, b).await
+                }
                 DispatchAction::Reply { id, text } => {
                     dp::reply(&id, &text.join(" "), json, d, b).await
                 }
