@@ -201,6 +201,12 @@ pub struct ActFields {
     /// stored, never scored; no dollar figure.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_cost: Option<ResumeCost>,
+    /// DISPFIX2: only for a `pending-operator` act, one plain paragraph the
+    /// consent card shows: what approving does beyond the text (lifts a
+    /// stop, starts a second copy, runs a fork that costs tokens). Derived
+    /// at read time, never stored, never scored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consent_note: Option<String>,
     /// DISP41: set on a question row (an `ask` the Claude ask hook recorded):
     /// the recorded questions and their option labels, so the board can offer
     /// one button per option. Display only; the answer goes through
@@ -355,7 +361,20 @@ struct Index<'a> {
     acting: HashMap<&'a str, Vec<&'a Row>>,
     /// parent id -> child ACTS, in seq order.
     children: HashMap<&'a str, Vec<&'a Row>>,
+    /// DISPFIX2: the sessions a free stop closed and no operator lift
+    /// reopened ([`kb_core::dispatch::stopped_sessions`]).
+    stopped: std::collections::HashSet<String>,
 }
+
+/// DISPFIX2: the card paragraph of a pending resume of a stopped session.
+pub(crate) const NOTE_STOPPED: &str =
+    "This session was stopped. Approving lifts the stop for it and its sub-sessions.";
+/// DISPFIX2: the card paragraph of a pending resume kb cannot place.
+pub(crate) const NOTE_UNSEEN: &str = "kb cannot see whether the old window is still open; \
+approving starts a second copy on the same transcript if it is.";
+/// DISPFIX2: the card paragraph of a pending side question.
+pub(crate) const NOTE_FORK_COST: &str =
+    "Approving runs a fork that costs tokens on the operator's account.";
 
 impl<'a> Index<'a> {
     fn new(rows: &'a [Row]) -> Self {
@@ -379,6 +398,27 @@ impl<'a> Index<'a> {
             by_id,
             acting,
             children,
+            stopped: kb_core::dispatch::stopped_sessions(rows),
+        }
+    }
+
+    /// DISPFIX2: the pure part of the consent note (the registry part is
+    /// added by [`fill_resume_cost`]).
+    fn consent_note_of(&self, r: &Row, state: &str) -> Option<String> {
+        if state != "pending-operator" {
+            return None;
+        }
+        match r.kind {
+            Kind::Resume => {
+                r.to.as_ref()
+                    .and_then(|t| t.session_id.as_deref())
+                    .filter(|sid| self.stopped.contains(*sid))
+                    .map(|_| NOTE_STOPPED.to_string())
+            }
+            Kind::Ask if !crate::routes::dispatch_question::is_question(r) => {
+                Some(NOTE_FORK_COST.to_string())
+            }
+            _ => None,
         }
     }
 
@@ -631,6 +671,14 @@ fn thread_text(t: &ThreadRowWire) -> String {
             return format!("{} {verb} by rule {rule}", t.id);
         }
     }
+    // DISPFIX2: the operator's lift of a stop, named for the board.
+    if t.kind == Kind::Policy && t.reason.as_deref() == Some(kb_core::dispatch::STOP_LIFTED) {
+        let by = match t.actor.kind {
+            FromKind::Operator => "operator".to_string(),
+            _ => who(&t.actor),
+        };
+        return format!("{} stop lifted by {by}", t.id);
+    }
     let mut s = format!("{} {} {}", t.id, who(&t.actor), kind_word(t.kind));
     if let Some(st) = t.state {
         s.push(' ');
@@ -690,6 +738,7 @@ impl ActFields {
             edited: ix.edited_of(r),
             side_question: ix.side_question_of(r),
             resume_cost: None,
+            consent_note: ix.consent_note_of(r, &state),
             question: crate::routes::dispatch_question::question_wire(r),
             decided_by_rule: ix.rule_decision_of(r),
             state,
@@ -1000,6 +1049,14 @@ async fn fill_resume_cost(state: &Arc<KbHandles>, act: &mut ActFields) {
     }
     if let Some(sid) = act.to.as_ref().and_then(|t| t.session_id.clone()) {
         act.resume_cost = Some(crate::routes::dispatch_resume::resume_cost(state, &sid).await);
+        // Outside kb-term there is nothing to consult: say so on the card.
+        if !crate::routes::dispatch_resume::bound_anywhere(state, &sid).await {
+            let note = match act.consent_note.take() {
+                Some(n) => format!("{n} {NOTE_UNSEEN}"),
+                None => NOTE_UNSEEN.to_string(),
+            };
+            act.consent_note = Some(note);
+        }
     }
 }
 
