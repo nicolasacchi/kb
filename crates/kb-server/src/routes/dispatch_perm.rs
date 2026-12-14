@@ -1479,7 +1479,8 @@ mod tests {
     #[test]
     fn the_raw_argument_is_the_unscrubbed_field_and_incomplete_when_cut_or_missing() {
         let cmd = format!("echo {SENTINEL}");
-        let a = raw_arg_for("Bash", &json!({"command": cmd}));
+        let input = json!({"command": cmd});
+        let a = raw_arg_for("Bash", &input);
         assert_eq!(a.raw, cmd, "raw, not scrubbed");
         assert!(a.complete);
         assert!(!args_for("Bash", &json!({"command": cmd})).contains("ghp_"));
@@ -1488,7 +1489,8 @@ mod tests {
         let over = "x".repeat(ARG_CAP + 1);
         assert!(!raw_arg_for("Bash", &json!({"command": over})).complete);
         for t in ["Write", "Edit", "Read", "MultiEdit", "NotebookEdit"] {
-            let a = raw_arg_for(t, &json!({"file_path": "/w/a.rs"}));
+            let input = json!({"file_path": "/w/a.rs"});
+            let a = raw_arg_for(t, &input);
             assert_eq!((a.raw, a.complete), ("/w/a.rs", true), "{t}");
         }
         // No direct field, an absent field or a non-string one: never complete.

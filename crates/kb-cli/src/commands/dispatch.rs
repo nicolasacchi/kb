@@ -1053,7 +1053,7 @@ fn rule_line(r: &Value) -> String {
     );
     if s("state") == "active" {
         let left = n("remaining_secs");
-        line.push_str(&format!(" ({}m left)", left.div_ceil(60)));
+        line.push_str(&format!(" ({}m left)", (left + 59) / 60));
     }
     line.push_str(&format!(" used {}", n("use_count")));
     let note = s("note");
