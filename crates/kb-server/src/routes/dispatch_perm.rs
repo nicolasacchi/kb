@@ -1549,13 +1549,16 @@ mod tests {
 
     #[test]
     fn an_omp_object_input_is_complete_and_a_bare_string_never_is() {
-        let a = raw_arg_for("bash", &json!({"command": "ls -l"}));
+        let cmd = json!({"command": "ls -l"});
+        let a = raw_arg_for("bash", &cmd);
         assert_eq!((a.raw, a.complete), ("ls -l", true));
-        let a = raw_arg_for("write", &json!({"path": "/w/a.rs"}));
+        let file = json!({"path": "/w/a.rs"});
+        let a = raw_arg_for("write", &file);
         assert_eq!((a.raw, a.complete), ("/w/a.rs", true));
         // The compact-line fallback: kb never saw the real arguments.
+        let bare = json!("ls -l");
         for t in ["bash", "Bash", "write", "edit"] {
-            let a = raw_arg_for(t, &json!("ls -l"));
+            let a = raw_arg_for(t, &bare);
             assert!(!a.complete, "{t}: a bare string must be incomplete");
             assert_eq!(a.raw, "");
         }
