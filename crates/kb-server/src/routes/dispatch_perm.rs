@@ -80,6 +80,8 @@ use crate::state::KbHandles;
 
 /// Bytes of the argument kept on the row and on the wire.
 pub(crate) const ARG_CAP: usize = 2000;
+/// The visible marker on an argument the caller or the daemon cut.
+const TRUNC_MARK: &str = "...[truncated]";
 /// Bytes of the one-line summary of an unknown tool's arguments.
 const SUMMARY_CAP: usize = 200;
 /// Characters of the operator's deny message.
@@ -529,6 +531,12 @@ struct PermBody {
     /// for the session (an omp extension posts before its beat may have landed).
     #[serde(default)]
     harness: Option<String>,
+    /// The caller cut the input (a value, an array, a key, or the whole body)
+    /// before sending it. Never trust length arithmetic alone: when set the
+    /// argument is NOT complete, no standing rule can answer it, and the card
+    /// shows the truncation marker.
+    #[serde(default)]
+    truncated: bool,
 }
 
 /// `202` body of a request.
@@ -854,8 +862,14 @@ async fn post_core(
     let sid = req.session_id;
     let tool = req.tool_name;
     let wait = req.wait_secs;
-    let args = args_for(&tool, &req.tool_input);
-    let raw = raw_arg_for(&tool, &req.tool_input);
+    let mut args = args_for(&tool, &req.tool_input);
+    let mut raw = raw_arg_for(&tool, &req.tool_input);
+    if req.truncated {
+        raw.complete = false;
+        if !args.ends_with(TRUNC_MARK) {
+            args.push_str(TRUNC_MARK);
+        }
+    }
     let before = state.dispatch_start.claims.note_attempt(&sid, now);
     let Ok(ledger) = open_ledger(state).await else {
         return internal_problem();
@@ -1706,6 +1720,7 @@ mod tests {
             tool_input: json!({"command": cmd}),
             wait_secs: None,
             harness: None,
+            truncated: false,
         }
     }
 

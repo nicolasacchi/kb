@@ -202,6 +202,18 @@ test("pure: the body is JSON only, hostile arguments stay inside it, strings are
   for (let i = 0; i < 40; i++) wide["k" + i] = "z".repeat(2000);
   const w = M.permRequestBody(SID, evt({ input: wide }), 120);
   expect(Buffer.byteLength(w.text)).toBeLessThanOrEqual(16 * 1024);
+  // An untouched body carries no flag; every cut path sets it.
+  expect(b.truncated).toBe(true); // `long` was cut above
+  expect(JSON.parse(M.permRequestBody(SID, evt({ input: { command: "echo hi" } }), 120).text).truncated).toBeUndefined();
+  const flagged = (input: any) => JSON.parse(M.permRequestBody(SID, evt({ input }), 120).text).truncated;
+  expect(flagged({ command: "x".repeat(2001) })).toBe(true);
+  expect(flagged({ command: "x".repeat(2000) })).toBeUndefined();
+  expect(flagged({ list: Array.from({ length: 51 }, (_, i) => i) })).toBe(true);
+  expect(flagged({ ["k".repeat(65)]: "v" })).toBe(true);
+  expect(flagged({ a: { b: { c: { d: "deep" } } } })).toBe(true);
+  expect(JSON.parse(w.text).truncated).toBe(true); // the slim fallback
+  const tl = JSON.parse(M.permRequestBody(SID, evt({ input: undefined, prompt: { compact: "c".repeat(2500) } }), 120).text);
+  expect(tl.truncated).toBe(true);
   expect(M.permRequestBody("bad sid;", evt(), 120)).toBeNull();
   expect(M.permRequestBody(SID, evt({ toolName: "" }), 120)).toBeNull();
   expect(M.permRequestBody(SID, undefined, 120)).toBeNull();
@@ -275,6 +287,44 @@ test("a last-second tap returned by the giveup is still applied at the deadline"
   expect(await until(() => resolves.length >= 1, 12_000)).toBe(true);
   expect(resolves).toEqual([["appr-1", "once"]]);
 }, 20_000);
+
+test("a poll error whose giveup reply carries a tap applies that one answer; a bare gone applies nothing", async () => {
+  daemon.pollStatus = 500;
+  daemon.giveupState = "deny";
+  const h = makePi();
+  await h.get("tool_approval_requested")(evt(), mkCtx());
+  expect(await until(() => resolves.length >= 1)).toBe(true);
+  expect(resolves).toEqual([["appr-1", "deny"]]);
+  expect(giveups()).toHaveLength(1);
+}, 20_000);
+
+test("a command over the cap is posted with truncated: true", async () => {
+  daemon.polls = ["gone"];
+  const h = makePi();
+  await h.get("tool_approval_requested")(evt({ input: { command: "echo " + "a".repeat(3000) } }), mkCtx());
+  expect(await until(() => posts().length >= 1)).toBe(true);
+  const b = JSON.parse(posts()[0].body);
+  expect(b.truncated).toBe(true);
+  expect(b.tool_input.command.length).toBe(2000);
+});
+
+test("the slim 16 KiB fallback is posted with truncated: true", async () => {
+  daemon.polls = ["gone"];
+  const wide: Record<string, string> = {};
+  for (let i = 0; i < 40; i++) wide["k" + i] = "z".repeat(2000);
+  const h = makePi();
+  await h.get("tool_approval_requested")(evt({ input: wide }), mkCtx());
+  expect(await until(() => posts().length >= 1)).toBe(true);
+  expect(JSON.parse(posts()[0].body).truncated).toBe(true);
+});
+
+test("an untouched command is posted without the flag", async () => {
+  daemon.polls = ["gone"];
+  const h = makePi();
+  await h.get("tool_approval_requested")(evt({ input: { command: "echo hi" } }), mkCtx());
+  expect(await until(() => posts().length >= 1)).toBe(true);
+  expect(JSON.parse(posts()[0].body).truncated).toBeUndefined();
+});
 
 test("a gone request: giveup, no resolve", async () => {
   daemon.polls = ["gone"];

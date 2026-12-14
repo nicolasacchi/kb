@@ -1227,18 +1227,39 @@ export function permPollSecs(env: Record<string, string | undefined>): number {
 const PERM_VALUE_CAP = 2000;
 const PERM_BODY_CAP = 16 * 1024;
 
-function permCapValue(v: unknown, depth: number): unknown {
-  if (typeof v === "string") return v.length > PERM_VALUE_CAP ? v.slice(0, PERM_VALUE_CAP) : v;
-  if (depth >= 3) return typeof v === "number" || typeof v === "boolean" ? v : null;
-  if (Array.isArray(v)) return v.slice(0, 50).map((x) => permCapValue(x, depth + 1));
+/** Set whenever the cap pass cut or dropped anything. The daemon must know. */
+type PermCut = { cut: boolean };
+
+function permCapValue(v: unknown, depth: number, st: PermCut): unknown {
+  if (typeof v === "string") {
+    if (v.length > PERM_VALUE_CAP) {
+      st.cut = true;
+      return v.slice(0, PERM_VALUE_CAP);
+    }
+    return v;
+  }
+  if (depth >= 3) {
+    if (typeof v === "number" || typeof v === "boolean") return v;
+    if (v !== null && v !== undefined) st.cut = true;
+    return null;
+  }
+  if (Array.isArray(v)) {
+    if (v.length > 50) st.cut = true;
+    return v.slice(0, 50).map((x) => permCapValue(x, depth + 1, st));
+  }
   if (v && typeof v === "object") {
     const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v as Record<string, unknown>).slice(0, 50)) {
-      out[k.slice(0, 64)] = permCapValue(x, depth + 1);
+    const entries = Object.entries(v as Record<string, unknown>);
+    if (entries.length > 50) st.cut = true;
+    for (const [k, x] of entries.slice(0, 50)) {
+      if (k.length > 64) st.cut = true;
+      out[k.slice(0, 64)] = permCapValue(x, depth + 1, st);
     }
     return out;
   }
-  return typeof v === "number" || typeof v === "boolean" || v === null ? v : null;
+  if (typeof v === "number" || typeof v === "boolean" || v === null) return v;
+  st.cut = true;
+  return null;
 }
 
 /**
@@ -1247,6 +1268,8 @@ function permCapValue(v: unknown, depth: number): unknown {
  * (each string capped at 2000 chars), else the short `prompt.compact` line when
  * the event carries one (a string value: the daemon summarizes and caps it),
  * else `{}`. `prompt.full` is never read. The whole body is held under 16 KiB.
+ * Whenever ANY value, array, key or the whole input was cut, the body carries
+ * `truncated: true` so the daemon never treats the argument as complete.
  */
 export function permRequestBody(
   sid: string,
@@ -1255,19 +1278,31 @@ export function permRequestBody(
 ): { text: string } | null {
   const tool = event?.toolName;
   if (!dispatchPlainToken(sid) || typeof tool !== "string" || !tool || tool.length > 128) return null;
+  const st: PermCut = { cut: false };
   let input: unknown = {};
   const raw = event?.input;
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    input = permCapValue(raw, 0);
+    input = permCapValue(raw, 0, st);
   } else {
     const compact = event?.prompt?.compact;
-    if (typeof compact === "string" && compact) input = compact.slice(0, PERM_VALUE_CAP);
+    if (typeof compact === "string" && compact) {
+      if (compact.length > PERM_VALUE_CAP) st.cut = true;
+      input = compact.slice(0, PERM_VALUE_CAP);
+    }
   }
   const mk = (i: unknown) =>
-    JSON.stringify({ session_id: sid, tool_name: tool, tool_input: i, harness: "omp", wait_secs: waitSecs });
+    JSON.stringify({
+      session_id: sid,
+      tool_name: tool,
+      tool_input: i,
+      harness: "omp",
+      wait_secs: waitSecs,
+      ...(st.cut ? { truncated: true } : {}),
+    });
   let text = mk(input);
   if (Buffer.byteLength(text) > PERM_BODY_CAP) {
     // Too wide: keep only short top-level string values, then nothing.
+    st.cut = true;
     const slim: Record<string, string> = {};
     if (input && typeof input === "object") {
       for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
