@@ -77,7 +77,7 @@ use crate::middleware::is_loopback_origin;
 use crate::routes::dispatch_send::act_id_ok;
 use crate::routes::dispatch_start::{
     append_blocking, bad_request, bodiless_404, compose_paste, ensure_service, internal_problem,
-    marker_id_ok, no_store_json, problem, read_rows, recent_acts, sender_harness,
+    marker_id_ok, no_store_json, problem, read_rows, recent_acts, refuse_row, sender_harness,
     ERR_DISPATCH_PAUSED, ERR_PAYLOAD_TOO_LARGE, ERR_RATE_CAP,
 };
 use crate::state::KbHandles;
@@ -292,14 +292,8 @@ async fn sweep_once(state: &Arc<KbHandles>, now: i64) {
         if let (Some(a), Some((sid, _))) = (act, state.dispatch_start.claims.meta(&id)) {
             if state.live_registry.term_for_session(&sid, now).is_some() {
                 state.dispatch_start.claims.forget(&id);
-                crate::routes::dispatch_start::refuse_row(
-                    state,
-                    &ledger,
-                    a,
-                    "bound-to-kb-term",
-                    now,
-                )
-                .await;
+                let why = "bound-to-kb-term";
+                refuse_row(state, &ledger, a, why, now).await;
             }
         }
     }

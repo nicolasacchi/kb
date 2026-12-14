@@ -650,11 +650,9 @@ async fn a_session_that_binds_a_terminal_after_the_hold_cannot_claim() {
     assert_eq!(st, 409, "{v}");
     // Either the claim's own check, or the sweeper got there first and the
     // act is already closed.
-    assert!(
-        ["urn:kb:errors:bound-to-kb-term", "urn:kb:errors:claim-refused"]
-            .contains(&problem_type(&v).as_str()),
-        "{v}"
-    );
+    let kind = problem_type(&v);
+    let bound = kind == "urn:kb:errors:bound-to-kb-term";
+    assert!(bound || kind == "urn:kb:errors:claim-refused", "{v}");
     assert!(v.get("text").is_none());
     assert_eq!(
         s.fake.count("paste"),
