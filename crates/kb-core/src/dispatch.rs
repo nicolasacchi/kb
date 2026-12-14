@@ -111,6 +111,9 @@ pub enum Kind {
     Rule,
     Policy,
     Outcome,
+    /// DISP33: stop the target's current turn, then deliver a message. Never
+    /// `consent: free`: [`DispatchLedger::append`] refuses that.
+    Interrupt,
     #[serde(other)]
     Unknown,
 }
@@ -119,7 +122,10 @@ impl Kind {
     /// Kinds whose body is text delivered into a session; a body starting
     /// with `/` or `@` is refused for these (the runner is paste-only).
     fn delivers_text(self) -> bool {
-        matches!(self, Kind::Send | Kind::Resume | Kind::Ask | Kind::Reply)
+        matches!(
+            self,
+            Kind::Send | Kind::Resume | Kind::Ask | Kind::Reply | Kind::Interrupt
+        )
     }
 }
 
@@ -527,6 +533,11 @@ impl DispatchLedger {
                 return Err(Error::BadRequest("cwd-basename-has-slash".into()));
             }
         }
+        // DISP33: an interrupt needs the operator's tap EVERY time. A free
+        // interrupt row is refused here, whatever the caller.
+        if new.kind == Kind::Interrupt && new.consent != Consent::Operator {
+            return Err(Error::BadRequest("interrupt-never-free".into()));
+        }
         if let Some(raw) = new.body_raw {
             // After trimming leading whitespace: "\n@x" is a mention too. A
             // leading `/` is allowed since the 2026-12-13 operator ruling
@@ -794,8 +805,10 @@ pub fn consent_bypass(row_seq: u64, rows: &[Row]) -> bool {
 /// state and whether a consent bypass was seen on the way.
 fn fold(row_seq: u64, rows: &[Row]) -> Option<(DerivedState, bool)> {
     let target = rows.iter().find(|r| r.seq == row_seq)?;
+    // An interrupt is never free (DISP33): even a hand-edited `free` row
+    // waits for the operator's tap.
     let mut state = match target.consent.effective() {
-        Consent::Free => DerivedState::Queued,
+        Consent::Free if target.kind != Kind::Interrupt => DerivedState::Queued,
         _ => DerivedState::PendingOperator,
     };
     let mut bypass = false;
@@ -1132,7 +1145,13 @@ mod tests {
         let exact = "y".repeat(BODY_MAX_BYTES);
         assert!(l.append(send(1, &exact)).is_ok());
         for bad in ["@file"] {
-            for kind in [Kind::Send, Kind::Resume, Kind::Ask, Kind::Reply] {
+            for kind in [
+                Kind::Send,
+                Kind::Resume,
+                Kind::Ask,
+                Kind::Reply,
+                Kind::Interrupt,
+            ] {
                 let mut n = NewRow::new(1, kind, session("s-1"));
                 n.body_raw = Some(bad);
                 match l.append(n) {
@@ -1622,6 +1641,31 @@ mod tests {
             .expect
             .as_deref()
             .is_some_and(|e| e.starts_with("refused:") && e != "refused:denied")));
+    }
+
+    #[test]
+    fn an_interrupt_row_is_never_written_free() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
+        for consent in [Consent::Free, Consent::Unknown] {
+            let mut n = NewRow::new(1, Kind::Interrupt, session("s-1"));
+            n.body_raw = Some("stop and read this");
+            n.consent = consent;
+            match l.append(n) {
+                Err(Error::BadRequest(m)) => assert_eq!(m, "interrupt-never-free"),
+                other => panic!("expected interrupt-never-free, got {other:?}"),
+            }
+        }
+        assert!(l.read_rows().unwrap().is_empty(), "a refusal minted a row");
+        let mut n = NewRow::new(1, Kind::Interrupt, session("s-1"));
+        n.body_raw = Some("stop and read this");
+        n.consent = Consent::Operator;
+        let row = l.append(n).unwrap();
+        let rows = l.read_rows().unwrap();
+        assert_eq!(
+            derive_state(row.seq, &rows),
+            Some(DerivedState::PendingOperator)
+        );
     }
 
     #[test]

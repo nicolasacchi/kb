@@ -32,7 +32,7 @@
 //!   cancel acts that have NOT been delivered; a delivered act is not
 //!   killed.
 
-use crate::dispatch_delivery::{AuditCtx, Op};
+use crate::dispatch_delivery::{AuditCtx, Op, PolicyView};
 use crate::middleware::Identity;
 use crate::routes::dispatch_api::{self, build_list, build_show, Filters, LIST_MAX};
 use crate::routes::dispatch_send::close_recorded;
@@ -50,8 +50,8 @@ use axum::{
     Extension, Json,
 };
 use kb_core::dispatch::{
-    derive_state, Actor, Consent, DerivedState, DispatchLedger, FromKind, Kind, NewRow,
-    OutcomeState, Row, Strength, Target, MAX_DEPTH, PENDING_EXPIRY_SECS,
+    derive_state, stopped_sessions, Actor, Consent, DerivedState, DispatchLedger, FromKind, Kind,
+    NewRow, OutcomeState, Row, Strength, Target, MAX_DEPTH, PENDING_EXPIRY_SECS,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -484,13 +484,16 @@ pub async fn approve(
             format!("{id} expired: the operator did not answer within 5 minutes"),
         );
     }
-    let carries_text = matches!(act.kind, Kind::Send | Kind::Reply | Kind::Start);
+    let carries_text = matches!(
+        act.kind,
+        Kind::Send | Kind::Reply | Kind::Start | Kind::Interrupt
+    );
     if let Some(t) = &req.text {
         if !carries_text {
             return problem(
                 StatusCode::BAD_REQUEST,
                 "dispatch-bad-request",
-                "text can only edit a send, reply or start",
+                "text can only edit a send, reply, interrupt or start",
             );
         }
         if let Some(why) = prompt_problem(t) {
@@ -556,6 +559,11 @@ pub async fn approve(
             Kind::Send | Kind::Reply => {
                 if let Some(t) = text {
                     release_paste(&ctx, &t, edited.is_some()).await;
+                }
+            }
+            Kind::Interrupt => {
+                if let Some(t) = text {
+                    release_interrupt(&ctx, &t, edited.is_some()).await;
                 }
             }
             Kind::Start => {
@@ -632,6 +640,69 @@ async fn release_paste(cx: &Release<'_>, text: &str, edited: bool) {
         )
         .await;
     close_submit(cx, out).await;
+}
+
+/// DISP33: an approved interrupt. This is the ONLY place a key can be sent
+/// for an interrupt: the act is `queued` here only because the operator's
+/// approve row was just written (a deny, an expiry or a stop never reaches
+/// this function). The target is re-resolved NOW:
+///
+/// - bound to a kb-term terminal: [`Op::InterruptPaste`] (the service sends
+///   one `Esc` to a working claude/omp target, then pastes; a target that is
+///   not working gets the plain paste; blocked, finished, unsupported,
+///   paused, hands-off and stopped are refused there with a named reason);
+/// - an omp session with no terminal: the text is held for its own
+///   extension with `interrupt: true` (the act stays `queued` until the
+///   extension reports);
+/// - anything else: `not-in-kb-term` / `unknown-target`.
+async fn release_interrupt(cx: &Release<'_>, text: &str, edited: bool) {
+    let act = cx.act;
+    let Some(sid) = act.to.as_ref().and_then(|t| t.session_id.clone()) else {
+        refuse_row(cx.state, cx.ledger, act, "unknown-target", cx.now).await;
+        return;
+    };
+    if crate::routes::dispatch_send::session_is_over(cx.state, &sid, cx.now) {
+        refuse_row(cx.state, cx.ledger, act, "target-finished", cx.now).await;
+        return;
+    }
+    match resolve_now(cx.state, &sid, cx.now) {
+        Ok(term) => {
+            let pasted = if edited {
+                compose_paste_edited(&act.id, &act.from, &act.from.harness, text)
+            } else {
+                compose_paste(&act.id, &act.from, &act.from.harness, text)
+            };
+            let out = cx
+                .svc
+                .submit(
+                    act.seq,
+                    Op::InterruptPaste {
+                        term_id: term,
+                        text: pasted,
+                    },
+                )
+                .await;
+            close_submit(cx, out).await;
+        }
+        Err("not-in-kb-term") if act.to.as_ref().is_some_and(|t| t.harness == "omp") => {
+            if PolicyView::from_rows(cx.rows).paused() {
+                refuse_row(cx.state, cx.ledger, act, "dispatch-paused", cx.now).await;
+                return;
+            }
+            if stopped_sessions(cx.rows).contains(&sid) {
+                refuse_row(cx.state, cx.ledger, act, "target-stopped", cx.now).await;
+                return;
+            }
+            if let Err(reason) = crate::routes::dispatch_claim::hold_interrupt(
+                cx.state, cx.rows, act, &sid, &act.from, text, edited, cx.now,
+            ) {
+                refuse_row(cx.state, cx.ledger, act, reason, cx.now).await;
+            }
+        }
+        Err(reason) => {
+            refuse_row(cx.state, cx.ledger, act, reason, cx.now).await;
+        }
+    }
 }
 
 /// A start: the same launch block as `kind=start` (caps re-checked).
@@ -955,7 +1026,13 @@ pub(crate) fn stop_targets(rows: &[Row], root: &str) -> Option<Vec<(String, Opti
             let a = &it.act;
             let deliverable = matches!(
                 a.kind,
-                Kind::Start | Kind::Send | Kind::Answer | Kind::Ask | Kind::Resume | Kind::Reply
+                Kind::Start
+                    | Kind::Send
+                    | Kind::Answer
+                    | Kind::Ask
+                    | Kind::Resume
+                    | Kind::Reply
+                    | Kind::Interrupt
             );
             if deliverable && (a.state == "pending-operator" || a.state == "queued") {
                 found.push((a.depth.min(MAX_DEPTH), a.seq, a.id.clone(), a.to.clone()));

@@ -143,6 +143,24 @@ describe("consent card", () => {
     expect(screen.getByRole("button", { name: "Edit d-1" })).toBeTruthy();
   });
 
+  it("DISP33: a pending interrupt shows a distinct STOP warning, is editable, and a send does not show it", () => {
+    const { onApprove } = mount([act(1, { kind: "interrupt" }), act(2)]);
+    const rows = screen.getAllByTestId("dispatch-needs-row");
+    const warn = within(rows[0]).getByTestId("dispatch-needs-interrupt");
+    expect(warn.textContent).toMatch(/STOP what the target is doing right now/);
+    expect(warn.textContent).toMatch(/current turn/);
+    expect(warn.textContent).toMatch(/Anything unsaved in that turn is lost/);
+    expect(within(rows[0]).getByText("interrupt")).toBeTruthy();
+    expect(within(rows[1]).queryByTestId("dispatch-needs-interrupt")).toBeNull();
+    // The Approve button text is unchanged.
+    expect(screen.getByRole("button", { name: "Approve d-1" }).textContent).toBe("Approve");
+    // Edit posts the operator's words.
+    fireEvent.click(screen.getByRole("button", { name: "Edit d-1" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Edited text of d-1" }), { target: { value: "new words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve edited d-1" }));
+    expect(onApprove).toHaveBeenCalledWith("d-1", "new words");
+  });
+
   it("a pending stop names the act it stops, has no text box and no Edit, and can be approved", () => {
     const { onApprove } = mount([act(1, { kind: "stop", body: undefined, parent: "d-0", expires_at: 2_000_000 + 100 })]);
     expect(screen.getByTestId("dispatch-needs-stopof").textContent).toContain("d-0");
