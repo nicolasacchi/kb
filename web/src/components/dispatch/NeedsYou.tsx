@@ -9,7 +9,7 @@ import { useState } from "react";
 import type { DispatchAct } from "../../api/dispatch";
 import type { DispatchActions } from "../../hooks/useDispatchActions";
 import { relativeAge } from "../../lib/time";
-import { isExpiredLocally, leftText, secondsLeft, targetText } from "../../lib/dispatchBoard";
+import { isExpiredLocally, leftText, resumeCostText, secondsLeft, targetText } from "../../lib/dispatchBoard";
 import { SenderChip } from "./SenderChip";
 
 export interface NeedsYouProps {
@@ -24,7 +24,7 @@ export interface NeedsYouProps {
 }
 
 /** The kinds whose text the operator may rewrite before approving. */
-const EDITABLE = new Set(["send", "reply", "start"]);
+const EDITABLE = new Set(["send", "reply", "start", "resume"]);
 
 interface CardProps {
   a: DispatchAct;
@@ -80,6 +80,11 @@ function ConsentCard({ a, canAct, actions, onApprove, onDeny, now }: CardProps) 
         <p className="kb-dispatch__hint" data-testid="dispatch-needs-stopof">
           Asks to stop {a.parent ?? "an act"}: it cancels that act if it was not delivered yet, otherwise it closes that
           session&apos;s chain. No key is sent and no terminal is killed.
+        </p>
+      )}
+      {a.resume_cost && (
+        <p className="kb-dispatch__hint" data-testid="dispatch-needs-resume-cost">
+          {resumeCostText(a.resume_cost)}
         </p>
       )}
       {ans && (
