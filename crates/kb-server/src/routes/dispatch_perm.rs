@@ -307,11 +307,16 @@ fn one_line(s: &str, max_chars: usize) -> String {
 /// tool, or a one-line summary of the input's keys and string values.
 pub(crate) fn args_for(tool: &str, input: &Value) -> String {
     let field = |k: &str| input.get(k).and_then(Value::as_str);
+    // omp spells its tools in lower case and its file argument `path`.
     let direct = match tool {
         "Bash" => field("command"),
         "Write" | "Edit" | "Read" | "MultiEdit" => field("file_path"),
         "NotebookEdit" => field("file_path").or_else(|| field("notebook_path")),
-        _ => None,
+        _ => match tool.to_ascii_lowercase().as_str() {
+            "bash" => field("command"),
+            "write" | "edit" | "read" | "multiedit" => field("path").or_else(|| field("file_path")),
+            _ => None,
+        },
     };
     if let Some(d) = direct {
         return scrub_cap(d, ARG_CAP);
@@ -424,6 +429,10 @@ struct PermBody {
     /// a little after it. Absent = the hook's default.
     #[serde(default)]
     wait_secs: Option<u64>,
+    /// `claude` or `omp`: used only when the live registry knows no harness
+    /// for the session (an omp extension posts before its beat may have landed).
+    #[serde(default)]
+    harness: Option<String>,
 }
 
 /// `202` body of a request.
@@ -686,6 +695,11 @@ async fn post_core(
     if !tool_ok(&req.tool_name) {
         return bad_request("tool_name must be a plain token");
     }
+    if let Some(h) = req.harness.as_deref() {
+        if !matches!(h, "claude" | "omp") {
+            return bad_request("harness must be claude or omp");
+        }
+    }
     let sid = req.session_id;
     let tool = req.tool_name;
     let wait = req.wait_secs;
@@ -738,6 +752,7 @@ async fn post_core(
         .as_ref()
         .map(|v| v.1.clone())
         .filter(|h| !h.is_empty())
+        .or_else(|| req.harness.clone())
         .unwrap_or_else(|| "claude".to_string());
     let target = Target {
         session_id: Some(sid.clone()),
@@ -1464,7 +1479,18 @@ mod tests {
             tool_name: "Bash".into(),
             tool_input: json!({"command": cmd}),
             wait_secs: None,
+            harness: None,
         }
+    }
+
+    #[test]
+    fn omp_lower_case_tools_show_their_command_and_path() {
+        let a = |t: &str, v: Value| args_for(t, &v);
+        assert_eq!(a("bash", json!({"command": "echo hi"})), "echo hi");
+        assert_eq!(a("write", json!({"path": "a/b.txt"})), "a/b.txt");
+        assert_eq!(a("Edit", json!({"path": "c.rs"})), "c.rs");
+        assert_eq!(a("edit", json!({"file_path": "d.rs"})), "d.rs");
+        assert!(a("grep", json!({"pattern": "x"})).contains("pattern=x"));
     }
 
     #[test]
