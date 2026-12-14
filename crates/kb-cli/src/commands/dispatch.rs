@@ -1080,7 +1080,7 @@ pub(crate) fn not_ready_line(o: &Outcome, _last: &Value) -> Option<String> {
         return None;
     }
     Some(
-        "the terminal is still open in kb-term (see the terminals page); nothing was typed"
+        "the terminal was left open in kb-term (see the terminals page); nothing was typed"
             .to_string(),
     )
 }
@@ -1631,7 +1631,7 @@ mod tests {
         assert_eq!(
             not_ready_line(&o, &show).as_deref(),
             Some(
-                "the terminal is still open in kb-term (see the terminals page); nothing was typed"
+                "the terminal was left open in kb-term (see the terminals page); nothing was typed"
             )
         );
         let blocked = json!({"state": "refused:target-blocked"});
