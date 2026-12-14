@@ -618,6 +618,15 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
             "/dispatch/{id}/report",
             post(routes::dispatch_claim::report),
         )
+        // kbt2 DISP36 (sessctl U3.5) -- the daemon half of a side question
+        // by linked fork: hand the asking CLI the resume id and cwd once the
+        // ask is released, and record the fork's answer. Loopback-only,
+        // claimed agents only; the daemon spawns nothing.
+        .route("/dispatch/{id}/fork", post(routes::dispatch_ask::fork))
+        .route(
+            "/dispatch/{id}/fork-report",
+            post(routes::dispatch_ask::fork_report),
+        )
         .route(
             "/dispatch/{root}/stop-chain",
             post(routes::dispatch_ops::stop_chain),

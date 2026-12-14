@@ -43,6 +43,11 @@
 //!    act is delivered to that child ([`kb_core::dispatch::stopped_sessions`]).
 //!    Interrupting a running turn is a later, operator-gated unit.
 //!
+//! DISP36 adds `kind=ask` (a side question by linked fork): same consent,
+//! same refusals, same rate cap, but NOTHING is pasted or held. The act only
+//! waits to be released (free, or the operator's approve), and the asking
+//! CLI then runs the fork itself (`routes::dispatch_ask`).
+//!
 //! Text discipline is the start route's: the raw text reaches the runner and
 //! the in-memory queue only; the ledger holds the scrubbed copy; no log line,
 //! audit line, event or error string carries it.
@@ -81,6 +86,9 @@ pub(crate) enum Verb {
     Send,
     Stop,
     Reply,
+    /// DISP36: a side question, answered by a fork the CLI runs locally.
+    /// Nothing is ever pasted into the target.
+    Ask,
 }
 
 impl Verb {
@@ -91,6 +99,7 @@ impl Verb {
             "send" => Some(Verb::Send),
             "stop" => Some(Verb::Stop),
             "reply" => Some(Verb::Reply),
+            "ask" => Some(Verb::Ask),
             _ => None,
         }
     }
@@ -151,6 +160,11 @@ fn parse(verb: Verb, body: &[u8]) -> Result<Req, Response<Body>> {
                 serde_json::from_slice(body).map_err(|_| bad_request("malformed send body"))?;
             (b.kind, b.to, Some(b.text), b.session_id, "send")
         }
+        Verb::Ask => {
+            let b: SendBody =
+                serde_json::from_slice(body).map_err(|_| bad_request("malformed ask body"))?;
+            (b.kind, b.to, Some(b.text), b.session_id, "ask")
+        }
         Verb::Stop => {
             let b: StopBody =
                 serde_json::from_slice(body).map_err(|_| bad_request("malformed stop body"))?;
@@ -166,7 +180,7 @@ fn parse(verb: Verb, body: &[u8]) -> Result<Req, Response<Body>> {
         return Err(bad_request(format!("kind must be \"{want}\"")));
     }
     match verb {
-        Verb::Send if !marker_id_ok(&subject) => {
+        Verb::Send | Verb::Ask if !marker_id_ok(&subject) => {
             return Err(bad_request("to must be a session id or an act id (d-N)"));
         }
         Verb::Stop | Verb::Reply if !act_id_ok(&subject) => {
@@ -209,7 +223,7 @@ pub(crate) fn is_duplicate(
         return false;
     }
     rows.iter().any(|r| {
-        matches!(r.kind, Kind::Send | Kind::Reply)
+        matches!(r.kind, Kind::Send | Kind::Reply | Kind::Ask)
             && r.from.kind == sender.kind
             && r.from.id == sender.id
             && r.to.as_ref().and_then(|t| t.session_id.as_deref()) == Some(target_sid)
@@ -275,7 +289,7 @@ fn chain_of(rows: &[Row], sid: &str) -> Lineage {
 }
 
 /// The chain position of an act that follows `a`.
-fn follows(a: &Row) -> Lineage {
+pub(crate) fn follows(a: &Row) -> Lineage {
     Lineage {
         parent: Some(a.id.clone()),
         depth: a.depth,
@@ -294,6 +308,7 @@ fn urn_for(reason: &str) -> Option<&'static str> {
         "hands-off" => "urn:kb:errors:hands-off",
         "target-stopped" => "urn:kb:errors:target-stopped",
         "no-reply-target" => "urn:kb:errors:no-reply-target",
+        "ask-unsupported" => "urn:kb:errors:ask-unsupported",
         "not-stoppable" => "urn:kb:errors:not-stoppable",
         _ => return None,
     })
@@ -525,6 +540,7 @@ pub(crate) async fn handle(
         Verb::Send => do_send(&cx, &req.subject, &text).await,
         Verb::Reply => do_reply(&cx, &req.subject, &text).await,
         Verb::Stop => do_stop(&cx, &req.subject).await,
+        Verb::Ask => do_ask(&cx, &req.subject, &text).await,
     }
 }
 
@@ -631,7 +647,7 @@ async fn text_refusal(cx: &Cx<'_>, act: &Row, res: &Resolved) -> Option<Response
             return Some(refused(cx, act, "duplicate", None).await);
         }
     }
-    if act.kind == Kind::Send {
+    if matches!(act.kind, Kind::Send | Kind::Ask) {
         if let Some(sender) = cx.sender_sid.as_deref() {
             if reaches(&cx.rows, target, sender, cx.now) {
                 return Some(refused(cx, act, "cycle", None).await);
@@ -772,6 +788,103 @@ async fn do_send(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         .await;
     }
     deliver(cx, &act, &res, text).await
+}
+
+// ---------------------------------------------------------------------------
+// ask (DISP36)
+// ---------------------------------------------------------------------------
+
+/// The harnesses a side question can fork: both have an observed
+/// non-interactive fork, which the asking CLI runs (never this daemon).
+pub(crate) fn ask_harness_ok(harness: &str) -> bool {
+    matches!(harness, "claude" | "omp")
+}
+
+/// The target of an ask: a registry-known session or a bound `d-N`. No
+/// kb-term terminal is needed (nothing is pasted); the harness must be one
+/// the CLI knows how to fork.
+fn resolve_ask_target(cx: &Cx<'_>, token: &str) -> Resolved {
+    let sid = if act_id_ok(token) {
+        let start = cx
+            .rows
+            .iter()
+            .find(|r| r.kind == Kind::Start && r.id == token);
+        match start {
+            None => return Resolved::bad(None, "unknown-target", StatusCode::NOT_FOUND),
+            Some(a) => match bound_child(&cx.rows, &a.id) {
+                None => return Resolved::bad(None, "unknown-target", StatusCode::CONFLICT),
+                Some(sid) => sid,
+            },
+        }
+    } else {
+        token.to_string()
+    };
+    if !cx.state.live_registry.known_session_ids().contains(&sid) {
+        return Resolved::bad(Some(sid), "unknown-target", StatusCode::NOT_FOUND);
+    }
+    let harness = sender_harness(cx.state, &sid);
+    let problem = (!ask_harness_ok(&harness)).then_some(("ask-unsupported", StatusCode::CONFLICT));
+    Resolved {
+        sid: Some(sid),
+        term: None,
+        harness,
+        ext: false,
+        problem,
+    }
+}
+
+/// Record an `ask` act. Consent is send's: free for the operator and for a
+/// known agent asking a descendant of its own chain, `pending-operator`
+/// otherwise. NOTHING is delivered: no paste, no held text. The asker's own
+/// CLI runs the fork once the act is released (`routes::dispatch_ask`).
+async fn do_ask(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
+    let res = resolve_ask_target(cx, to);
+    let lin = match res.sid.as_deref() {
+        Some(s) => chain_of(&cx.rows, s),
+        None => Lineage {
+            parent: None,
+            depth: 0,
+            root: None,
+        },
+    };
+    let free = cx.operator
+        || (cx.known
+            && match (cx.sender_sid.as_deref(), res.sid.as_deref()) {
+                (Some(me), Some(target)) => descendants(&cx.rows, me).contains(target),
+                _ => false,
+            });
+    let consent = if free {
+        Consent::Free
+    } else {
+        Consent::Operator
+    };
+    let act = match append_act(
+        cx,
+        Kind::Ask,
+        res.target(),
+        lin,
+        None,
+        Some(text.to_string()),
+        consent,
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    if let Some(r) = text_refusal(cx, &act, &res).await {
+        return r;
+    }
+    if !free {
+        AuditCtx::from_row(&act).emit("pending-operator");
+        return accepted(
+            cx,
+            &act.id,
+            Some("waiting for the operator: the target is not a session of your own chain"),
+        )
+        .await;
+    }
+    accepted(cx, &act.id, None).await
 }
 
 // ---------------------------------------------------------------------------

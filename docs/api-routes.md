@@ -27,6 +27,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/dispatch/{id}/approve` | `routes::dispatch_ops::approve` |
 | POST | `/api/dispatch/{id}/claim` | `routes::dispatch_claim::claim` |
 | POST | `/api/dispatch/{id}/deny` | `routes::dispatch_ops::deny` |
+| POST | `/api/dispatch/{id}/fork` | `routes::dispatch_ask::fork` |
+| POST | `/api/dispatch/{id}/fork-report` | `routes::dispatch_ask::fork_report` |
 | POST | `/api/dispatch/{id}/report` | `routes::dispatch_claim::report` |
 | POST | `/api/dispatch/{root}/stop-chain` | `routes::dispatch_ops::stop_chain` |
 | GET | `/api/events` | `routes::events::get` |
