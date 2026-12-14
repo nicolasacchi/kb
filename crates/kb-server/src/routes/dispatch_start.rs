@@ -1335,7 +1335,9 @@ mod tests {
     async fn not_ready_is_the_generic_conflict_refusal() {
         let resp = refusal_response("d-7", "not-ready");
         assert_eq!(resp.status(), StatusCode::CONFLICT);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["type"], ERR_REFUSED, "{v}");
         assert_ne!(v["type"], ERR_TARGET_BLOCKED, "{v}");

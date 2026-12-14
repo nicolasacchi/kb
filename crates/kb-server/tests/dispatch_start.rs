@@ -3376,8 +3376,6 @@ async fn a_resume_of_a_live_session_with_no_capture_row_is_target_live_not_unkno
     assert_eq!(st, 404, "{v}");
 }
 
-}
-
 // ------------------------------------------------------------ DISPBIND
 //
 // The production defect: a dispatched child's single `start` beat arrived
@@ -3581,3 +3579,4 @@ async fn a_resumed_child_binds_without_any_listing_and_gets_its_text() {
         "{:?}",
         s.fake.pastes()
     );
+}
