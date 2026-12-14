@@ -550,7 +550,7 @@ async fn the_hook_routes_admit_a_token_caller_off_loopback_and_the_poll_belongs_
     // A token holder off loopback (the host's hook, a daemon in a container)
     // is admitted; the refusals are pinned in dispatch_host.rs.
     let (st, v, _) = record_with(s.addr, "sess-1", &one_question(), &XFF).await;
-    assert_eq!(st, 202, "{v}");
+    assert_eq!(st, 200, "{v}");
     let id = v["id"].as_str().unwrap().to_string();
     let (st, v, _) = send(
         reqwest::Client::new()
