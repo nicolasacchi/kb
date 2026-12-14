@@ -9437,59 +9437,8 @@ fn verified_term(
 /// The task selects against the shutdown watch so it never blocks an
 /// in-process restart (#13). The beat route itself never awaits the runner.
 fn maybe_refresh_term_dir(state: Arc<KbHandles>) {
-    use std::sync::atomic::Ordering;
-    if state
-        .terminals
-        .refresh_inflight
-        .swap(true, Ordering::SeqCst)
-    {
-        return;
-    }
-    if let Ok(guard) = state.terminals.refresh_min.lock() {
-        if let Some(last) = *guard {
-            if last.elapsed() < std::time::Duration::from_secs(1) {
-                drop(guard);
-                state
-                    .terminals
-                    .refresh_inflight
-                    .store(false, Ordering::SeqCst);
-                return;
-            }
-        }
-    }
-    if let Ok(mut guard) = state.terminals.refresh_min.lock() {
-        *guard = Some(std::time::Instant::now());
-    }
     tokio::spawn(async move {
-        let state2 = state.clone();
-        let mut shutdown = state.shutdown.subscribe();
-        let runner = {
-            let cfg = state.config.read().await;
-            let terminal = &cfg.terminal;
-            crate::terminal::runner_client::UnixRunner::new(
-                terminal.resolved_runner_socket(),
-                std::time::Duration::from_millis(500),
-            )
-        };
-        let reply = tokio::select! {
-            reply = runner.call(&crate::terminal::wire::RunnerRequest::List {}) => reply,
-            _ = shutdown.wait_for(|&d| d) => {
-                state2.terminals.refresh_inflight.store(false, Ordering::SeqCst);
-                return;
-            }
-        };
-        // A malformed `Ok` shape must never wipe the directory: only a
-        // parseable list (Some) triggers the success-only `replace`.
-        if let Ok(crate::terminal::wire::RunnerReply::Ok { data }) = reply {
-            if let Some(items) = parse_term_items(&data) {
-                let now = chrono::Utc::now().timestamp();
-                state2.terminals.term_dir.replace(items, now);
-            }
-        }
-        state2
-            .terminals
-            .refresh_inflight
-            .store(false, Ordering::SeqCst);
+        crate::terminal::dir_refresh::refresh_term_dir(&state).await;
     });
 }
 
@@ -9500,7 +9449,7 @@ fn maybe_refresh_term_dir(state: Arc<KbHandles>) {
 /// the caller must skip its success-only `replace` so the old directory is
 /// kept untouched. A valid empty array is `Some(vec![])` and a replace with
 /// it is correct (the runner really has no terms).
-fn parse_term_items(data: &serde_json::Value) -> Option<Vec<(String, i64)>> {
+pub(crate) fn parse_term_items(data: &serde_json::Value) -> Option<Vec<(String, i64)>> {
     fn from_items(items: &[serde_json::Value]) -> Vec<(String, i64)> {
         items
             .iter()
@@ -9630,6 +9579,19 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     );
     if terminal_enabled && term.is_none() {
         if let Some(raw) = term_str {
+            // DISPBIND: remember the claim for seconds so the refresh below
+            // can still bind it (a fresh child's single start beat).
+            if let (Some(pid), "start" | "prompt" | "tool" | "turn_end" | "blocked" | "unblocked") =
+                (body.pid, body.event.as_str())
+            {
+                state.live_registry.remember_claim(
+                    &body.session_id,
+                    raw,
+                    pid,
+                    body.event == "start",
+                    now_unix,
+                );
+            }
             let known = state.terminals.term_dir.pane_pid(raw);
             if crate::terminal::binding::is_valid_term_id(raw)
                 && (known.is_none() || known != body.pid)

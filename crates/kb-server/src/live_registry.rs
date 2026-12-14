@@ -264,6 +264,27 @@ fn holds_term(r: &LiveRow, now_unix: i64, policy: &LivePolicy) -> bool {
 #[derive(Default)]
 pub struct LiveRegistry {
     inner: Mutex<HashMap<String, LiveRow>>,
+    /// DISPBIND: terminal claims a beat made for a terminal the directory did
+    /// not know yet, re-evaluated after the next successful runner list.
+    /// Memory only (LF-7), bounded, expiring. Lock order: `claims` before
+    /// `inner`.
+    claims: Mutex<HashMap<String, PendingClaim>>,
+}
+
+/// Most remembered claims at once.
+pub const CLAIM_MEMORY_CAP: usize = 64;
+/// Seconds a remembered claim stays re-evaluable.
+pub const CLAIM_MEMORY_SECS: i64 = 20;
+
+#[derive(Debug, Clone)]
+struct PendingClaim {
+    term: String,
+    pid: i64,
+    is_start: bool,
+    at: i64,
+    /// The beat time a start claim binds at (the FIRST start beat for this
+    /// session and term, not the re-evaluation time).
+    bind_at: i64,
 }
 
 impl LiveRegistry {
@@ -731,6 +752,107 @@ impl LiveRegistry {
                 blocked: false,
             },
         }
+    }
+
+    /// DISPBIND — remember an unverified term claim (the directory did not
+    /// know the term yet) for [`CLAIM_MEMORY_SECS`]. At most
+    /// [`CLAIM_MEMORY_CAP`] entries, one per session, newest wins; the
+    /// oldest is evicted at the cap. Memory only.
+    pub fn remember_claim(&self, sid: &str, term: &str, pid: i64, is_start: bool, now: i64) {
+        if pid <= 0 || !crate::terminal::binding::is_valid_term_id(term) {
+            return;
+        }
+        let mut c = self.claims.lock().unwrap_or_else(|e| e.into_inner());
+        c.retain(|_, v| now - v.at < CLAIM_MEMORY_SECS);
+        if !c.contains_key(sid) && c.len() >= CLAIM_MEMORY_CAP {
+            if let Some(oldest) = c.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone()) {
+                c.remove(&oldest);
+            }
+        }
+        // A later non-start beat for the same session and term must not
+        // downgrade a remembered start claim, nor move its bind time.
+        let prior_start = c
+            .get(sid)
+            .filter(|p| p.is_start && p.term == term && p.pid == pid)
+            .map(|p| p.bind_at);
+        c.insert(
+            sid.to_string(),
+            PendingClaim {
+                term: term.to_string(),
+                pid,
+                is_start: is_start || prior_start.is_some(),
+                at: now,
+                bind_at: prior_start.unwrap_or(now),
+            },
+        );
+    }
+
+    /// DISPBIND — re-evaluate the remembered claims against a directory that
+    /// just had a SUCCESSFUL replace/insert. A claim binds iff its row still
+    /// exists, is not ended, holds no term yet, and `claim_verified` passes
+    /// (the runner knows the term AND the pid is the pane pid); it then
+    /// resolves through the same `bound_at` rule as a live beat. A bound or
+    /// expired claim is consumed; a claim whose pid disagrees with a known
+    /// pane is dropped (never re-tried). Returns the sessions bound.
+    pub fn reevaluate_claims(
+        &self,
+        dir: &crate::terminal::binding::TermDirectory,
+        now_unix: i64,
+    ) -> Vec<String> {
+        let policy = LivePolicy::default();
+        let mut c = self.claims.lock().unwrap_or_else(|e| e.into_inner());
+        c.retain(|_, v| now_unix - v.at < CLAIM_MEMORY_SECS);
+        if c.is_empty() {
+            return Vec::new();
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut bound = Vec::new();
+        let mut consumed = Vec::new();
+        let sids: Vec<String> = c.keys().cloned().collect();
+        for sid in sids {
+            let claim = c[&sid].clone();
+            let Some(row) = g.get(&sid) else { continue };
+            if row.holder == Holder::Ended || row.term.is_some() {
+                consumed.push(sid);
+                continue;
+            }
+            let known = dir.pane_pid(&claim.term);
+            if known.is_none() {
+                // The runner still does not know the term: keep it until expiry.
+                continue;
+            }
+            if !crate::terminal::binding::claim_verified(&claim.term, Some(claim.pid), known) {
+                consumed.push(sid);
+                continue;
+            }
+            let other_holds = g.values().any(|r| {
+                r.session_id != sid
+                    && r.term.as_deref() == Some(claim.term.as_str())
+                    && r.term_bound_unix.is_some()
+                    && holds_term(r, now_unix, &policy)
+            });
+            let event = if claim.is_start { "start" } else { "other" };
+            match crate::terminal::binding::bound_at(
+                event,
+                None,
+                other_holds,
+                claim.bind_at.min(now_unix),
+            ) {
+                Some(t) => {
+                    if let Some(row) = g.get_mut(&sid) {
+                        row.term = Some(claim.term.clone());
+                        row.term_bound_unix = Some(t);
+                    }
+                    bound.push(sid.clone());
+                    consumed.push(sid);
+                }
+                None => consumed.push(sid),
+            }
+        }
+        for sid in consumed {
+            c.remove(&sid);
+        }
+        bound
     }
 
     #[cfg(test)]
@@ -1992,5 +2114,142 @@ mod tests {
                 assert_eq!((ws, wc), (bs, bc));
             }
         }
+    }
+
+    // ---- DISPBIND: the remembered claim -------------------------------
+
+    fn dir_with(entries: &[(&str, i64)]) -> crate::terminal::binding::TermDirectory {
+        let d = crate::terminal::binding::TermDirectory::new();
+        d.replace(entries.iter().map(|(i, p)| (i.to_string(), *p)), 1);
+        d
+    }
+
+    fn unbound(sid: &str, now: i64) -> LiveRegistry {
+        let reg = LiveRegistry::new();
+        reg.record_beat(row(sid, Holder::Agent, now, now), now);
+        reg
+    }
+
+    #[test]
+    fn a_remembered_claim_binds_after_the_list_knows_the_term() {
+        let reg = unbound("s1", 100);
+        reg.remember_claim("s1", "term0001", 42, true, 100);
+        // The directory does not know the term yet: nothing binds, the claim stays.
+        assert!(reg.reevaluate_claims(&dir_with(&[]), 101).is_empty());
+        assert_eq!(reg.term_for_session("s1", 101), None);
+        let bound = reg.reevaluate_claims(&dir_with(&[("term0001", 42)]), 102);
+        assert_eq!(bound, vec!["s1".to_string()]);
+        assert_eq!(reg.term_for_session("s1", 102).as_deref(), Some("term0001"));
+        // Consumed: a second pass binds nothing more.
+        assert!(reg
+            .reevaluate_claims(&dir_with(&[("term0001", 42)]), 103)
+            .is_empty());
+    }
+
+    #[test]
+    fn a_wrong_pid_expired_or_ended_claim_never_binds() {
+        let reg = unbound("s1", 100);
+        reg.remember_claim("s1", "term0001", 43, true, 100);
+        assert!(reg
+            .reevaluate_claims(&dir_with(&[("term0001", 42)]), 101)
+            .is_empty());
+        // The mismatching claim was dropped, not retried against a fixed list.
+        assert!(reg
+            .reevaluate_claims(&dir_with(&[("term0001", 43)]), 102)
+            .is_empty());
+        assert_eq!(reg.term_for_session("s1", 102), None);
+
+        let reg = unbound("s2", 100);
+        reg.remember_claim("s2", "term0002", 7, true, 100);
+        let late = 100 + CLAIM_MEMORY_SECS;
+        assert!(reg
+            .reevaluate_claims(&dir_with(&[("term0002", 7)]), late)
+            .is_empty());
+
+        let reg = LiveRegistry::new();
+        reg.record_beat(row("s3", Holder::Ended, 100, 100), 100);
+        reg.remember_claim("s3", "term0003", 7, true, 100);
+        assert!(reg
+            .reevaluate_claims(&dir_with(&[("term0003", 7)]), 101)
+            .is_empty());
+    }
+
+    #[test]
+    fn the_claim_memory_is_capped_and_a_non_start_claim_yields_to_a_holder() {
+        let reg = LiveRegistry::new();
+        for n in 0..(CLAIM_MEMORY_CAP + 6) {
+            reg.remember_claim(&format!("s{n}"), "term0001", 5, true, 100 + n as i64 / 4);
+        }
+        assert_eq!(reg.claims.lock().unwrap().len(), CLAIM_MEMORY_CAP);
+        assert!(
+            reg.claims
+                .lock()
+                .unwrap()
+                .contains_key(&format!("s{}", CLAIM_MEMORY_CAP + 5)),
+            "the newest claim is kept at the cap"
+        );
+
+        // A non-start claim does not take a terminal another session holds.
+        let reg = LiveRegistry::new();
+        let mut holder = row("holder", Holder::Agent, 100, 100);
+        holder.term = Some("term0001".into());
+        let dir = dir_with(&[("term0001", 5)]);
+        reg.record_beat_term(holder, 100, BlockEffect::Clear, true);
+        reg.record_beat(row("late", Holder::Agent, 100, 100), 100);
+        reg.remember_claim("late", "term0001", 5, false, 100);
+        assert!(reg.reevaluate_claims(&dir, 101).is_empty());
+        assert_eq!(reg.term_for_session("late", 101), None);
+        // A start claim takes it.
+        reg.remember_claim("late", "term0001", 5, true, 101);
+        assert_eq!(reg.reevaluate_claims(&dir, 102), vec!["late".to_string()]);
+    }
+
+    #[test]
+    fn a_later_non_start_beat_keeps_the_start_claim_and_the_beat_time() {
+        let reg = unbound("s1", 100);
+        reg.remember_claim("s1", "term0001", 5, true, 100);
+        reg.remember_claim("s1", "term0001", 5, false, 103);
+        let c = reg.claims.lock().unwrap().get("s1").cloned().unwrap();
+        assert!(c.is_start, "a prompt beat must not downgrade the start");
+        assert_eq!(c.bind_at, 100);
+        drop(c);
+        let bound = reg.reevaluate_claims(&dir_with(&[("term0001", 5)]), 110);
+        assert_eq!(bound, vec!["s1".to_string()]);
+        let g = reg.inner.lock().unwrap();
+        assert_eq!(g.get("s1").unwrap().term_bound_unix, Some(100));
+    }
+
+    #[test]
+    fn two_start_claims_bind_by_beat_time_not_by_the_pass() {
+        let reg = LiveRegistry::new();
+        reg.record_beat(row("a", Holder::Agent, 100, 100), 100);
+        reg.record_beat(row("b", Holder::Agent, 100, 100), 100);
+        reg.remember_claim("a", "term0001", 5, true, 100);
+        reg.remember_claim("b", "term0001", 5, true, 102);
+        reg.reevaluate_claims(&dir_with(&[("term0001", 5)]), 105);
+        let g = reg.inner.lock().unwrap();
+        assert_eq!(g.get("a").unwrap().term_bound_unix, Some(100));
+        assert_eq!(g.get("b").unwrap().term_bound_unix, Some(102));
+    }
+
+    #[test]
+    fn a_malformed_list_neither_wipes_the_directory_nor_evaluates_a_claim() {
+        use crate::terminal::dir_refresh::apply_list_data;
+        use serde_json::json;
+        let dir = dir_with(&[("term0001", 5)]);
+        let reg = unbound("s1", 100);
+        reg.remember_claim("s1", "term0001", 5, true, 100);
+        assert!(!apply_list_data(&dir, &reg, &json!({"nope": 1}), 101));
+        assert!(!apply_list_data(&dir, &reg, &json!("garbage"), 101));
+        assert_eq!(dir.pane_pid("term0001"), Some(5), "the map survives");
+        assert_eq!(reg.term_for_session("s1", 101), None, "claim untouched");
+        // A parseable list replaces the map and then binds the claim.
+        assert!(apply_list_data(
+            &dir,
+            &reg,
+            &json!([{"id": "term0001", "pane_pid": 5}]),
+            102
+        ));
+        assert_eq!(reg.term_for_session("s1", 102).as_deref(), Some("term0001"));
     }
 }

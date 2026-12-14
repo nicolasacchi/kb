@@ -101,6 +101,20 @@ impl TermDirectory {
         *self.refreshed_at.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Add (or update) ONE entry without touching the others. The dispatch
+    /// launch path seeds the new terminal from the runner's launch reply so
+    /// the child's first beat can verify before any list ran. A non-positive
+    /// pid is ignored (nothing binds on a guess).
+    pub fn insert(&self, id: &str, pid: i64) {
+        if pid <= 0 || !is_valid_term_id(id) {
+            return;
+        }
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string(), pid);
+    }
+
     /// Replace the directory with one runner `list` result. Call only on
     /// success — a failed list must never call `replace` (keep the old map).
     pub fn replace(&self, items: impl IntoIterator<Item = (String, i64)>, now: i64) {
@@ -182,6 +196,22 @@ pub fn pick_session_hint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insert_keeps_the_other_entries_and_ignores_a_bad_pid() {
+        let d = TermDirectory::new();
+        d.replace([("aaaa1111".to_string(), 10)], 1);
+        d.insert("bbbb2222", 20);
+        assert_eq!(d.pane_pid("aaaa1111"), Some(10));
+        assert_eq!(d.pane_pid("bbbb2222"), Some(20));
+        d.insert("cccc3333", 0);
+        d.insert("BAD ID", 5);
+        assert_eq!(d.pane_pid("cccc3333"), None);
+        assert_eq!(d.pane_pid("BAD ID"), None);
+        // A later list replaces the whole map as before.
+        d.replace([("cccc3333".to_string(), 7)], 2);
+        assert_eq!(d.pane_pid("bbbb2222"), None);
+    }
 
     fn cand(sid: &str, at: i64) -> HintCandidate {
         HintCandidate {
