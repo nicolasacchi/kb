@@ -353,4 +353,17 @@ describe("the audit trail and the pure helpers", () => {
   it("the pre-fill refuses an act with no session", () => {
     expect(ruleFormFromPerm({ kind: "answer", answers: perm().answers, to: undefined }).ok).toBe(false);
   });
+
+  it("the pre-fill drops the background flag word and refuses a sandbox-off call (DISPFIX3)", () => {
+    const withArgs = (args_scrubbed: string) => ({
+      kind: "answer" as const,
+      answers: { tool: "Bash", args_sha: "x", args_scrubbed },
+      to: perm().to,
+    });
+    const bg = ruleFormFromPerm(withArgs("npm test [background]"));
+    expect(bg.ok && bg.form.pattern).toBe("npm test");
+    const off = ruleFormFromPerm(withArgs("npm test [sandbox off]"));
+    expect(off.ok).toBe(false);
+    expect(ruleFormFromPerm(withArgs("npm test [sandbox off] [background]")).ok).toBe(false);
+  });
 });

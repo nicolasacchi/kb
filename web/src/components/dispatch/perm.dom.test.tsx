@@ -185,3 +185,21 @@ describe("the permission card", () => {
     expect(isPermission({ kind: "send", answers: undefined })).toBe(false);
   });
 });
+
+describe("the permission card of a call outside the sandbox (DISPFIX3)", () => {
+  it("shows the daemon's note plainly, and no note on an ordinary call", () => {
+    const note = "This call asks to run OUTSIDE the sandbox; standing allow rules do not cover it.";
+    const off = perm({
+      consent_note: note,
+      answers: { tool: "Bash", args_sha: "cafe02", args_scrubbed: "ls [sandbox off]" },
+    });
+    const { rerender } = render(
+      <NeedsYou acts={[off]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />,
+    );
+    const row = screen.getByTestId("dispatch-needs-row");
+    expect(within(row).getByTestId("dispatch-needs-note").textContent).toBe(note);
+    expect(within(row).getByTestId("dispatch-perm-args").textContent).toBe("ls [sandbox off]");
+    rerender(<NeedsYou acts={[perm()]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
+    expect(screen.queryByTestId("dispatch-needs-note")).toBeNull();
+  });
+});

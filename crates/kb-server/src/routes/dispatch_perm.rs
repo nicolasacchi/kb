@@ -198,6 +198,34 @@ pub(crate) fn perm_rule_verdict(
     })
 }
 
+/// DISPFIX3: a Bash call whose `tool_input` carries the JSON boolean
+/// `dangerouslyDisableSandbox: true`. Anything else (absent, `false`, the
+/// string `"true"`, another tool) is not.
+pub(crate) fn asks_outside_sandbox(tool: &str, input: &Value) -> bool {
+    tool == "Bash"
+        && input
+            .get("dangerouslyDisableSandbox")
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
+/// The suffix the board and `kb dispatch show` read for the two Bash flags
+/// (fixed vocabulary, appended AFTER the cap and never part of the raw
+/// argument rules match on).
+pub(crate) const SUFFIX_SANDBOX_OFF: &str = " [sandbox off]";
+const SUFFIX_BACKGROUND: &str = " [background]";
+
+fn flag_suffix(tool: &str, input: &Value) -> String {
+    let mut out = String::new();
+    if asks_outside_sandbox(tool, input) {
+        out.push_str(SUFFIX_SANDBOX_OFF);
+    }
+    if tool == "Bash" && input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
+        out.push_str(SUFFIX_BACKGROUND);
+    }
+    out
+}
+
 /// The RAW argument rules match on: the Bash `command` or a file tool's
 /// `file_path`, exactly as the harness sent it. `complete` is false when the
 /// request's argument was cut or dropped by the caps (longer than
@@ -213,10 +241,12 @@ pub(crate) fn raw_arg_for<'a>(tool: &str, input: &'a Value) -> drules::ArgInput<
         Some(raw) => drules::ArgInput {
             raw,
             complete: raw.len() <= ARG_CAP,
+            sandbox_off: asks_outside_sandbox(tool, input),
         },
         None => drules::ArgInput {
             raw: "",
             complete: false,
+            sandbox_off: asks_outside_sandbox(tool, input),
         },
     }
 }
@@ -370,6 +400,14 @@ fn one_line(s: &str, max_chars: usize) -> String {
 /// The argument a card shows: the Bash `command`, the `file_path` of a file
 /// tool, or a one-line summary of the input's keys and string values.
 pub(crate) fn args_for(tool: &str, input: &Value) -> String {
+    let suffix = flag_suffix(tool, input);
+    let base = args_base(tool, input, suffix.len());
+    format!("{base}{suffix}")
+}
+
+/// [`args_for`] without the flag suffix; the cuts leave `reserve` bytes of
+/// room under the caps so the suffixed text still fits them.
+fn args_base(tool: &str, input: &Value, reserve: usize) -> String {
     let field = |k: &str| input.get(k).and_then(Value::as_str);
     let direct = match tool {
         "Bash" => field("command"),
@@ -378,7 +416,7 @@ pub(crate) fn args_for(tool: &str, input: &Value) -> String {
         _ => None,
     };
     if let Some(d) = direct {
-        return scrub_cap(d, ARG_CAP);
+        return scrub_cap(d, ARG_CAP - reserve);
     }
     let summary = match input {
         Value::Object(m) => m
@@ -395,7 +433,7 @@ pub(crate) fn args_for(tool: &str, input: &Value) -> String {
     if summary.is_empty() {
         return "(no arguments)".to_string();
     }
-    scrub_cap(&summary, SUMMARY_CAP)
+    scrub_cap(&summary, SUMMARY_CAP - reserve)
 }
 
 /// `Bash`, `mcp__server__tool`, ...: a plain token a ledger field can hold.
@@ -1505,6 +1543,45 @@ mod tests {
     }
 
     #[test]
+    fn the_sandbox_flag_is_the_json_boolean_true_on_bash_only() {
+        let off = json!({"command": "ls", "dangerouslyDisableSandbox": true});
+        assert!(raw_arg_for("Bash", &off).sandbox_off);
+        assert_eq!(args_for("Bash", &off), "ls [sandbox off]");
+        for v in [json!(false), json!("true"), json!(1), json!(null)] {
+            let input = json!({"command": "ls", "dangerouslyDisableSandbox": v});
+            assert!(!raw_arg_for("Bash", &input).sandbox_off, "{v}");
+            assert_eq!(args_for("Bash", &input), "ls", "{v}");
+        }
+        // Another tool never carries the flag word.
+        let w = json!({"file_path": "/w/a.rs", "dangerouslyDisableSandbox": true});
+        assert!(!raw_arg_for("Write", &w).sandbox_off);
+        assert_eq!(args_for("Write", &w), "/w/a.rs");
+        // The raw argument is untouched by the suffix.
+        assert_eq!(raw_arg_for("Bash", &off).raw, "ls");
+    }
+
+    #[test]
+    fn the_background_flag_is_named_but_never_changes_the_raw_argument() {
+        let bg = json!({"command": "npm test", "run_in_background": true});
+        assert_eq!(args_for("Bash", &bg), "npm test [background]");
+        let a = raw_arg_for("Bash", &bg);
+        assert_eq!((a.raw, a.sandbox_off), ("npm test", false));
+        let both = json!({
+            "command": "npm test",
+            "run_in_background": true,
+            "dangerouslyDisableSandbox": true
+        });
+        assert_eq!(
+            args_for("Bash", &both),
+            "npm test [sandbox off] [background]"
+        );
+        // The suffixed text still fits under the cap.
+        let long = json!({"command": "x".repeat(ARG_CAP * 2), "dangerouslyDisableSandbox": true});
+        assert!(args_for("Bash", &long).len() <= ARG_CAP);
+        assert!(args_for("Bash", &long).ends_with(SUFFIX_SANDBOX_OFF));
+    }
+
+    #[test]
     fn the_scrub_runs_before_the_cut_and_the_cut_is_capped() {
         let cmd = format!("{}echo {SENTINEL}", "x".repeat(1990));
         let out = args_for("Bash", &json!({"command": cmd}));
@@ -1717,6 +1794,7 @@ mod tests {
         let arg = drules::ArgInput {
             raw: "ls",
             complete: true,
+            sandbox_off: false,
         };
         assert!(perm_rule_verdict(&rows, &ctx, "Bash", &arg, 1_000).is_none());
     }

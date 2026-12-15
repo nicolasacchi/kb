@@ -448,7 +448,12 @@ export function ruleFormFromPerm(
   const sid = a.to?.session_id;
   if (!ans || !sid) return { ok: false, why: "This request names no session." };
   if (!PREFILL_TOOLS.has(ans.tool)) return { ok: false, why: "Standing rules cover Bash and file tools only." };
-  const arg = ans.args_scrubbed;
+  // DISPFIX3: the daemon appends fixed flag words to a Bash argument; they
+  // are not part of the command a rule matches.
+  if (ans.args_scrubbed.includes(" [sandbox off]")) {
+    return { ok: false, why: "A call outside the sandbox is never covered by a standing allow rule." };
+  }
+  const arg = ans.args_scrubbed.replace(/ \[background\]$/, "");
   if (arg === "" || arg === "(no arguments)") return { ok: false, why: "The request carries no argument to match." };
   if (arg.endsWith("...[truncated]")) return { ok: false, why: "The argument was cut: a rule needs the whole of it." };
   if (/\[redacted:|\[masked\]/.test(arg)) {

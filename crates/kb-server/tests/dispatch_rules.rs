@@ -1074,3 +1074,129 @@ async fn a_rule_note_never_leaves_scrubbed_text_on_the_list_or_the_board() {
         send(reqwest::Client::new().get(format!("http://{}/api/dispatch?kind=rule", s.addr))).await;
     assert!(!text.contains("ghp_"), "{text}");
 }
+
+/// DISPFIX3: an ALLOW rule never answers a Bash call that asks to run
+/// outside the sandbox; the same command without the flag is allowed, and a
+/// DENY rule still applies to the flagged call.
+#[tokio::test]
+async fn an_allow_rule_never_answers_a_sandbox_off_call_but_a_deny_rule_does() {
+    let s = on().await;
+    let harness_rule = |effect: &str, pattern: &str| {
+        rule(
+            ("harness", "claude"),
+            "Bash",
+            "exact",
+            effect,
+            pattern,
+            3_600,
+            Some("no"),
+        )
+    };
+    make_rule(s.addr, &harness_rule("allow", "touch /tmp/kbperm-s")).await;
+    make_rule(s.addr, &harness_rule("deny", "touch /tmp/kbperm-d")).await;
+
+    // The plain command is answered by the allow rule.
+    let (_, v) = perm(s.addr, "claude-sb-0", "touch /tmp/kbperm-s").await;
+    assert_eq!(v["state"], "allow", "{v}");
+
+    // The same command with the sandbox switched off waits for the operator.
+    let addr = s.addr;
+    let flagged = |sid: &'static str, cmd: &'static str, extra: Value| async move {
+        let mut input = json!({"command": cmd});
+        for (k, val) in extra.as_object().unwrap() {
+            input[k] = val.clone();
+        }
+        perm_tool_input(addr, sid, input).await
+    };
+    let (st, v) = flagged(
+        "claude-sb-1",
+        "touch /tmp/kbperm-s",
+        json!({"dangerouslyDisableSandbox": true}),
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["state"], "pending-operator", "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    assert!(
+        decisions(&s.paths).len() == 1,
+        "only the plain call was decided"
+    );
+    // The card names the flag plainly, in the argument and in the note.
+    let show = get_json(s.addr, &format!("/api/dispatch/{id}")).await;
+    assert_eq!(
+        show["answers"]["args_scrubbed"],
+        "touch /tmp/kbperm-s [sandbox off]"
+    );
+    assert_eq!(
+        show["consent_note"],
+        "This call asks to run OUTSIDE the sandbox; standing allow rules do not cover it.",
+        "{show}"
+    );
+
+    // A flag that is not the JSON boolean true is not the flag.
+    for (i, val) in [json!(false), json!("true"), json!(1)]
+        .into_iter()
+        .enumerate()
+    {
+        let sid: &'static str = ["claude-sb-f0", "claude-sb-f1", "claude-sb-f2"][i];
+        let (_, v) = flagged(
+            sid,
+            "touch /tmp/kbperm-s",
+            json!({"dangerouslyDisableSandbox": val}),
+        )
+        .await;
+        assert_eq!(v["state"], "allow", "{val}: {v}");
+    }
+
+    // A deny rule still answers the flagged call.
+    let (_, v) = flagged(
+        "claude-sb-2",
+        "touch /tmp/kbperm-d",
+        json!({"dangerouslyDisableSandbox": true}),
+    )
+    .await;
+    assert_eq!(v["state"], "deny", "{v}");
+}
+
+/// DISPFIX3 decision: `run_in_background` does not change the verdict (the
+/// rule answers the same command), but the ledger text names the flag.
+#[tokio::test]
+async fn a_background_call_is_still_answered_by_the_rule_and_the_row_names_the_flag() {
+    let s = on().await;
+    make_rule(
+        s.addr,
+        &rule(
+            ("harness", "claude"),
+            "Bash",
+            "exact",
+            "allow",
+            "touch /tmp/kbperm-b",
+            3_600,
+            None,
+        ),
+    )
+    .await;
+    let (_, v) = perm_tool_input(
+        s.addr,
+        "claude-bg-0",
+        json!({"command": "touch /tmp/kbperm-b", "run_in_background": true}),
+    )
+    .await;
+    assert_eq!(v["state"], "allow", "{v}");
+    let id = v["id"].as_str().unwrap();
+    let show = get_json(s.addr, &format!("/api/dispatch/{id}")).await;
+    assert_eq!(
+        show["answers"]["args_scrubbed"],
+        "touch /tmp/kbperm-b [background]"
+    );
+    // No sandbox note for a background call.
+    assert!(
+        show.get("consent_note").is_none_or(|n| n.is_null()),
+        "{show}"
+    );
+}
+
+/// A permission request with an explicit `tool_input`.
+async fn perm_tool_input(addr: std::net::SocketAddr, sid: &str, input: Value) -> (u16, Value) {
+    perm_tool(addr, sid, "Bash", input).await
+}
