@@ -20,6 +20,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/dispatch` | `routes::dispatch_api::list` |
 | POST | `/api/dispatch` | `routes::dispatch_start::start` |
 | POST | `/api/dispatch/hands-off` | `routes::dispatch_ops::hands_off` |
+| POST | `/api/dispatch/keys-answer` | `routes::dispatch_keys::answer` |
+| GET | `/api/dispatch/keys-offer` | `routes::dispatch_keys::offer` |
 | POST | `/api/dispatch/pause` | `routes::dispatch_ops::pause` |
 | POST | `/api/dispatch/perm` | `routes::dispatch_perm::post` |
 | GET | `/api/dispatch/perm/{id}` | `routes::dispatch_perm::poll_route` |
@@ -308,4 +310,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_298 routes._
+_300 routes._
