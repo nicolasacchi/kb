@@ -81,7 +81,7 @@
 //! message cannot be told from the operator typing); the list of acts it is
 //! waiting on is memory only and a restart drops it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -288,6 +288,23 @@ impl AuditCtx {
             "dispatch act"
         );
     }
+}
+
+/// What [`DeliveryService::send_answer_key`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeySend {
+    /// The runner took the key.
+    Sent,
+    /// This `(session, blocked_since)` already had its one key sequence.
+    AlreadyAnswered,
+    /// The registry no longer showed the dialog the tap was for: no key.
+    Stale,
+    /// The runner no longer knows the terminal.
+    Gone,
+    /// The runner refused with this (sanitized) code.
+    Refused(String),
+    /// The runner could not be reached or answered garbage.
+    Unavailable,
 }
 
 /// The real runner: the relay's `UnixRunner`, built per call from config.
@@ -664,6 +681,12 @@ pub struct DeliveryService {
     /// than appended onto the leftover text. Memory only, never held across
     /// an `.await`.
     dirty: Mutex<HashSet<String>>,
+    /// DISP45: the `(session, blocked_since_unix)` pairs a keys-fallback
+    /// answer was already attempted for, newest last, bounded. Inserted
+    /// BEFORE the key is written, so a failed write still spends the one
+    /// sequence per block. Memory only (a restart empties it; the registry
+    /// compare is the backstop); never held across an `.await`.
+    keys_sent: Mutex<VecDeque<(String, i64)>>,
     /// DISPSLASH: terminals a slash command was delivered to, until a beat
     /// shows the target took input again, the window passes, or the session
     /// ends. Memory only, never held across an `.await`.
@@ -729,6 +752,7 @@ impl DeliveryService {
             awaiting_seen: Mutex::new(HashMap::new()),
             pending: Mutex::new(PendingBook::default()),
             dirty: Mutex::new(HashSet::new()),
+            keys_sent: Mutex::new(VecDeque::new()),
             after_slash: Mutex::new(HashMap::new()),
             #[cfg(test)]
             read_park: Mutex::new(None),
@@ -1758,6 +1782,72 @@ impl DeliveryService {
             self.dirty_set().insert(term.to_string());
         }
         clean
+    }
+
+    /// DISP45: write ONE operator-chosen answering key into `term`'s dialog.
+    ///
+    /// The same explicit-key path as the rest of the service (`Keys` on the
+    /// hidden viewer after `ViewerOpen`); never `paste_enter`, and the
+    /// DISPFIX3 dirty set is deliberately NOT consulted (the key is not
+    /// text, and typing nothing into the line cannot append to it).
+    ///
+    /// Order: spend the `(session, blocked_since)` slot (a second attempt
+    /// is [`KeySend::AlreadyAnswered`], even after a failed write), open the
+    /// viewer, run `recheck` (a SYNCHRONOUS re-read of the registry: `false`
+    /// = the dialog changed, nothing is sent), then the one `Keys` call with
+    /// no await in between.
+    pub async fn send_answer_key(
+        &self,
+        term: &str,
+        session: &str,
+        blocked_since: i64,
+        key: KeyInput,
+        recheck: impl FnOnce() -> bool,
+    ) -> KeySend {
+        if !self.spend_key_slot(session, blocked_since) {
+            return KeySend::AlreadyAnswered;
+        }
+        self.open_viewer(term).await;
+        if !recheck() {
+            return KeySend::Stale;
+        }
+        let req = RunnerRequest::Keys {
+            id: term.to_string(),
+            viewer: SPA_VIEWER.to_string(),
+            input: key,
+        };
+        match self.runner.call(&req).await {
+            Ok(RunnerReply::Ok { .. }) => KeySend::Sent,
+            Ok(RunnerReply::Err { code, .. }) => match code.as_str() {
+                "not-found" | "no-session" => KeySend::Gone,
+                other => KeySend::Refused(sanitize_code(other)),
+            },
+            Err(_) => KeySend::Unavailable,
+        }
+    }
+
+    /// Whether `(session, blocked_since)` has already had its one key
+    /// sequence (without spending it).
+    pub fn key_slot_spent(&self, session: &str, blocked_since: i64) -> bool {
+        self.keys_sent
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|(s, t)| s == session && *t == blocked_since)
+    }
+
+    /// Spend the slot: `true` for the first caller only.
+    fn spend_key_slot(&self, session: &str, blocked_since: i64) -> bool {
+        const CAP: usize = 512;
+        let mut g = self.keys_sent.lock().unwrap_or_else(|p| p.into_inner());
+        if g.iter().any(|(s, t)| s == session && *t == blocked_since) {
+            return false;
+        }
+        if g.len() >= CAP {
+            g.pop_front();
+        }
+        g.push_back((session.to_string(), blocked_since));
+        true
     }
 
     /// The hidden viewer, best effort and idempotent.
@@ -4016,6 +4106,119 @@ mod tests {
             "no Esc reaches a terminal whose input line is dirty"
         );
         assert_eq!(r.runner.pasted_texts(), ["first"]);
+    }
+    // ---- DISP45: the keys-fallback answer key -------------------------
+
+    fn named(k: &str) -> KeyInput {
+        KeyInput::Named {
+            named: vec![k.to_string()],
+        }
+    }
+
+    fn keys_calls(r: &Rig) -> Vec<KeyInput> {
+        r.runner
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|c| match c {
+                RunnerRequest::Keys { input, .. } => Some(input.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_answer_key_opens_the_viewer_then_sends_exactly_one_key_once_per_block() {
+        let r = rig();
+        let out = r
+            .svc
+            .send_answer_key("t1", "s-1", 100, named("1"), || true)
+            .await;
+        assert_eq!(out, KeySend::Sent);
+        assert_eq!(r.runner.ops(), ["viewer_open", "keys"]);
+        assert_eq!(keys_calls(&r), [named("1")]);
+        // The same block again, with the other key: nothing reaches the runner.
+        let again = r
+            .svc
+            .send_answer_key("t1", "s-1", 100, named("Esc"), || true)
+            .await;
+        assert_eq!(again, KeySend::AlreadyAnswered);
+        assert_eq!(r.runner.ops(), ["viewer_open", "keys"]);
+        // A later block of the same session is a new slot.
+        let next = r
+            .svc
+            .send_answer_key("t1", "s-1", 101, named("Esc"), || true)
+            .await;
+        assert_eq!(next, KeySend::Sent);
+        assert_eq!(keys_calls(&r), [named("1"), named("Esc")]);
+    }
+
+    #[tokio::test]
+    async fn a_changed_registry_at_write_time_sends_nothing() {
+        let r = rig();
+        let out = r
+            .svc
+            .send_answer_key("t1", "s-1", 100, named("1"), || false)
+            .await;
+        assert_eq!(out, KeySend::Stale);
+        assert!(keys_calls(&r).is_empty(), "no key after a failed re-check");
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_still_spends_the_slot() {
+        let r = rig();
+        r.runner.set(Box::new(|q| match q {
+            RunnerRequest::Keys { .. } => Some(Err(CallError::Unavailable)),
+            _ => None,
+        }));
+        let first = r
+            .svc
+            .send_answer_key("t1", "s-1", 100, named("1"), || true)
+            .await;
+        assert_eq!(first, KeySend::Unavailable);
+        assert!(r.svc.key_slot_spent("s-1", 100));
+        let second = r
+            .svc
+            .send_answer_key("t1", "s-1", 100, named("1"), || true)
+            .await;
+        assert_eq!(second, KeySend::AlreadyAnswered);
+        assert_eq!(keys_calls(&r).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn runner_codes_map_to_gone_or_a_sanitized_refusal() {
+        for (code, want) in [
+            ("not-found", KeySend::Gone),
+            ("no-session", KeySend::Gone),
+            ("grid-owned", KeySend::Refused("grid-owned".into())),
+            ("Bad Code!", KeySend::Refused("unknown".into())),
+        ] {
+            let r = rig();
+            r.runner.set(Box::new(move |q| match q {
+                RunnerRequest::Keys { .. } => Some(err(code)),
+                _ => None,
+            }));
+            let out = r
+                .svc
+                .send_answer_key("t1", "s-1", 100, named("1"), || true)
+                .await;
+            assert_eq!(out, want, "{code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dirty_terminal_still_gets_the_answer_key_and_no_cleanup() {
+        let r = rig();
+        r.svc.dirty_set().insert("t1".to_string());
+        let out = r
+            .svc
+            .send_answer_key("t1", "s-1", 100, named("Esc"), || true)
+            .await;
+        assert_eq!(out, KeySend::Sent);
+        // One key, the answer: no Ctrl-U cleanup first, the mark untouched.
+        assert_eq!(keys_calls(&r), [named("Esc")]);
+        assert!(r.svc.dirty_set().contains("t1"));
     }
 
     // -- DISPSLASH hold after a slash delivery --------------------------------

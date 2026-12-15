@@ -8,6 +8,7 @@
 //! both call `serve_loop`; `serve(config)` is a single-shot convenience.
 
 pub mod dispatch_delivery;
+pub mod dispatch_keys;
 pub mod dispatch_rules;
 pub mod dispatch_slash;
 pub mod embed_cache;

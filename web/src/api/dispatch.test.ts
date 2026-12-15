@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DispatchApiError,
+  answerKeys,
   approveAct,
   createRule,
   decidePerm,
   fetchDispatchList,
+  fetchKeysOffer,
   fetchDispatchRules,
   fetchDispatchPolicy,
   revokeRule,
@@ -200,5 +202,60 @@ describe("DISP43 standing rules", () => {
       expires_in_secs: 999_999,
     }).catch((x) => x)) as DispatchApiError;
     expect(e.code).toBe("rule-ttl");
+  });
+});
+
+describe("DISP45 keys fallback wire", () => {
+  const offer = {
+    session_id: "sess-k-1",
+    tool: "Bash",
+    args_sha: "ab".repeat(32),
+    blocked_since_unix: 1_700_000_123,
+    allow_label: "Allow once",
+    deny_label: "Deny",
+  };
+
+  it("reads the offer with the intent header and the session in the query", async () => {
+    const f = stubFetch(new Response(JSON.stringify({ keys_offer: offer }), { status: 200 }));
+    const r = await fetchKeysOffer("sess k/1");
+    expect(r).toEqual({ kind: "ok", data: { keys_offer: offer } });
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/dispatch/keys-offer?session_id=sess%20k%2F1");
+    expect((init.headers as Record<string, string>)[TERMINAL_INTENT_HEADER]).toBe(TERMINAL_INTENT_VALUE);
+  });
+
+  it("a bodiless 404 is `off` (keys_fallback off) and a 403 is `denied`, never a throw", async () => {
+    stubFetch(new Response(null, { status: 404 }));
+    expect(await fetchKeysOffer("s")).toEqual({ kind: "off" });
+    stubFetch(new Response("no", { status: 403 }));
+    expect(await fetchKeysOffer("s")).toEqual({ kind: "denied", status: 403 });
+  });
+
+  it("answerKeys posts the offer's own tool, hash and block instant and nothing else", async () => {
+    const f = stubFetch(new Response(JSON.stringify({ state: "sent", decision: "deny" }), { status: 200 }));
+    await answerKeys("deny", { ...offer, why: undefined });
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/dispatch/keys-answer");
+    expect((init.headers as Record<string, string>)[TERMINAL_INTENT_HEADER]).toBe(TERMINAL_INTENT_VALUE);
+    expect(JSON.parse(String(init.body))).toEqual({
+      session_id: "sess-k-1",
+      decision: "deny",
+      tool: "Bash",
+      args_sha: "ab".repeat(32),
+      blocked_since_unix: 1_700_000_123,
+    });
+  });
+
+  it("a stale dialog keeps the daemon's words for the card caption", async () => {
+    stubFetch(
+      new Response(JSON.stringify({ detail: "the dialog changed since the card was drawn" }), {
+        status: 409,
+        headers: { "Content-Type": "application/problem+json" },
+      }),
+    );
+    const e = (await answerKeys("allow", offer).catch((x) => x)) as DispatchApiError;
+    expect(e).toBeInstanceOf(DispatchApiError);
+    expect(e.status).toBe(409);
+    expect(e.message).toBe("the dialog changed since the card was drawn");
   });
 });
