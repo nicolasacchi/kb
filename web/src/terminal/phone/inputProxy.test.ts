@@ -24,6 +24,7 @@ import {
 import { createStickyMods } from "./stickyMods";
 import { createDirectLine } from "./directLine";
 import type { ConfirmFn } from "./driveApi";
+import { lineFact } from "./lineFact";
 
 describe("diffValue / encodeDiff golden table", () => {
   const rows: Array<[string, string, string, number, string]> = [
@@ -568,6 +569,25 @@ function rig2(opts: { harness?: string; confirm?: ConfirmFn | null } = {}) {
     core.onKeyDown({ key: k, keyCode: 0, ctrlKey: false, altKey: false, metaKey: false, isComposing: false });
   return { core, sent, mods, line, type, key, tick: (ms: number) => (clock += ms) };
 }
+
+describe("TERMLEFT: the proxy feeds the line fact and never guards the hardware Left", () => {
+  it("a typed character sets the fact; ArrowLeft still emits ESC [ D with no confirm", () => {
+    const confirm = vi.fn(async () => true);
+    const r = rig2({ harness: "claude", confirm });
+    r.line.configure("claude", confirm, "tl-proxy");
+    lineFact.clear("tl-proxy");
+    expect(lineFact.get("tl-proxy")).toBe(false);
+    expect(r.key("ArrowLeft")).toBe(true);
+    expect(r.sent).toEqual(["\x1b[D"]);
+    expect(lineFact.get("tl-proxy")).toBe(false);
+    r.type("a");
+    expect(lineFact.get("tl-proxy")).toBe(true);
+    r.key("ArrowLeft");
+    expect(r.sent).toEqual(["\x1b[D", "a", "\x1b[D"]);
+    expect(confirm).not.toHaveBeenCalled();
+    lineFact.clear("tl-proxy");
+  });
+});
 
 describe("PHIN2 core: sticky Ctrl", () => {
   it("armed + c sends ^C and the latch is off afterwards", () => {

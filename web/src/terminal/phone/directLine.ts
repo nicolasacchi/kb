@@ -9,10 +9,11 @@
 
 import type { ConfirmFn } from "./driveApi";
 import { needsConfirm } from "./guards";
+import { lineFact, reduceLineFact } from "./lineFact";
 
 export interface DirectLine {
   /** The harness and the confirm host the Enter guard asks (call on every render; cheap). */
-  configure(harness: string, confirm: ConfirmFn | null): void;
+  configure(harness: string, confirm: ConfirmFn | null, termId?: string): void;
   text(): string;
   /** Account for bytes that went out (text, DEL, \r, control bytes). Escape sequences are ignored. */
   feed(bytes: string): void;
@@ -33,20 +34,36 @@ export function createDirectLine(): DirectLine {
   let pending = false;
   let harness = "";
   let confirm: ConfirmFn | null = null;
+  let termId: string | null = null;
   return {
-    configure(h, c) {
+    configure(h, c, id) {
       harness = h;
       confirm = c;
+      termId = id ?? null;
     },
     text: () => cps.join(""),
     feed(bytes) {
       if (bytes.length > 1 && (bytes.startsWith("\x1b[") || bytes.startsWith("\x1bO"))) return;
+      let fact = termId === null ? false : lineFact.get(termId);
       for (const ch of bytes) {
         const c = ch.codePointAt(0) ?? 0;
-        if (c === 0x7f) cps.pop();
-        else if (c === 0x0d || c === 0x03 || c === 0x15 || c === 0x1b) cps = [];
-        else if (c >= 0x20) cps.push(ch);
+        if (c === 0x7f) {
+          cps.pop();
+          fact = reduceLineFact(fact, { kind: "backspace" });
+        } else if (c === 0x0d) {
+          cps = [];
+          fact = reduceLineFact(fact, { kind: "submit" });
+        } else if (c === 0x03 || c === 0x15 || c === 0x1b) {
+          cps = [];
+          fact = reduceLineFact(fact, { kind: c === 0x03 ? "ctrl-c" : c === 0x15 ? "ctrl-u" : "esc" });
+        } else if (c >= 0x20) {
+          // Any printable byte sets the fact, including a digit/y/n (the REST path's keyLineEvent treats
+          // those choice keys as untracked). The direct bar sends none today; this errs toward not asking.
+          cps.push(ch);
+          fact = reduceLineFact(fact, { kind: "typed" });
+        }
       }
+      if (termId !== null) lineFact.set(termId, fact);
     },
     reset() {
       if (!pending) cps = [];
@@ -56,9 +73,14 @@ export function createDirectLine(): DirectLine {
     },
     enter(sendCr) {
       if (pending) return;
+      const sent = (): boolean => {
+        const ok = sendCr();
+        if (ok && termId !== null) lineFact.feed(termId, { kind: "submit" });
+        return ok;
+      };
       const copy = needsConfirm(harness, { kind: "text", text: cps.join("") });
       if (copy === null) {
-        if (sendCr()) cps = [];
+        if (sent()) cps = [];
         return;
       }
       if (confirm === null) return;
@@ -66,7 +88,7 @@ export function createDirectLine(): DirectLine {
       confirm(copy).then(
         (ok) => {
           pending = false;
-          if (ok && sendCr()) cps = [];
+          if (ok && sent()) cps = [];
         },
         () => {
           pending = false;

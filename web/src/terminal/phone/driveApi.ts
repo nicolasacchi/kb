@@ -16,6 +16,8 @@ import { currentDaemonBase } from "../../api/base";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "../../api/terms";
 import type { ConfirmOptions } from "../../components/ConfirmProvider";
 import { needsConfirm } from "./guards";
+import { askGuard } from "./leftConfirm";
+import { guardCtx, keyLineEvent, lineFact } from "./lineFact";
 import type { KeyName } from "./keys";
 
 /** A non-2xx answer (or a client-side refusal, status 0) from a Drive call. */
@@ -84,21 +86,29 @@ export interface Drive {
 /** `POST …/paste`. Throws `DriveError` (422 `multi-line-refused`, …). */
 export async function paste(d: Drive, text: string): Promise<void> {
   await postJson(d.termId, "paste", withViewer({ text }, d.viewer));
+  lineFact.feed(d.termId, { kind: "paste" });
 }
 
 /** `POST …/enter`: the runner waits for a quiet pane and refuses (409) while the session is blocked. */
 export async function pressEnter(d: Drive): Promise<void> {
   await postJson(d.termId, "enter", withViewer({}, d.viewer));
+  lineFact.feed(d.termId, { kind: "submit" });
 }
 
 /** `POST …/keys` with ONE named key (no guard: use [`sendKey`]). */
 export async function postKey(d: Drive, key: KeyName): Promise<void> {
   await postJson(d.termId, "keys", withViewer({ keys: [key] }, d.viewer));
+  const ev = keyLineEvent(key);
+  if (ev) lineFact.feed(d.termId, ev);
 }
 
 /** `POST …/keys` with several named keys in ONE request (no guard: use [`sendKeys`]). */
 export async function postKeys(d: Drive, keys: readonly KeyName[]): Promise<void> {
   await postJson(d.termId, "keys", withViewer({ keys: [...keys] }, d.viewer));
+  for (const key of keys) {
+    const ev = keyLineEvent(key);
+    if (ev) lineFact.feed(d.termId, ev);
+  }
 }
 
 export interface GridData {
@@ -125,8 +135,8 @@ export type SendKeyResult = { kind: "sent" } | { kind: "declined" };
 
 /** Send one key. The Claude guard asks first (every `Left`); declining sends nothing. */
 export async function sendKey(d: Drive, key: KeyName): Promise<SendKeyResult> {
-  const copy = needsConfirm(d.harness, { kind: "key", key });
-  if (copy !== null && !(await d.confirm(copy))) return { kind: "declined" };
+  const copy = needsConfirm(d.harness, { kind: "key", key }, guardCtx(d.termId));
+  if (copy !== null && !(await askGuard(d.confirm, copy, d.termId, key))) return { kind: "declined" };
   await postKey(d, key);
   return { kind: "sent" };
 }
@@ -134,8 +144,8 @@ export async function sendKey(d: Drive, key: KeyName): Promise<SendKeyResult> {
 /** Send several keys in one request. The guard asks about each key first; declining sends nothing. */
 export async function sendKeys(d: Drive, keys: readonly KeyName[]): Promise<SendKeyResult> {
   for (const key of keys) {
-    const copy = needsConfirm(d.harness, { kind: "key", key });
-    if (copy !== null && !(await d.confirm(copy))) return { kind: "declined" };
+    const copy = needsConfirm(d.harness, { kind: "key", key }, guardCtx(d.termId));
+    if (copy !== null && !(await askGuard(d.confirm, copy, d.termId, key))) return { kind: "declined" };
   }
   await postKeys(d, keys);
   return { kind: "sent" };
@@ -173,6 +183,8 @@ export async function sendText(
     "paste",
     withViewer(opts.enter ? { text, enter: true } : { text }, d.viewer),
   );
+  // The text is in the pane either way; only a delivered Enter empties the line.
+  lineFact.feed(d.termId, opts.enter && reply.entered !== false ? { kind: "submit" } : { kind: "composer-send-no-enter" });
   if (opts.enter && reply.entered === false) {
     const e = reply.enter_error;
     return {

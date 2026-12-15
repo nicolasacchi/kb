@@ -176,6 +176,33 @@ test.describe("T18 phone Drive: Claude guards", () => {
   });
 });
 
+test.describe("TERMLEFT: Left asks only when needed", () => {
+  test("text pasted without Enter lets Left through with no dialog", async ({ page }) => {
+    const stats = await openDrive(page, { harness: "claude", bracketPaste: true });
+    // A leading / pastes only: the line may now hold text.
+    await typeAndSend(page, "/help");
+    await expect.poll(() => ops(stats)).toEqual(["paste"]);
+    await page.locator(id("kb-drive-key-Left")).click();
+    await expect.poll(() => ops(stats)).toEqual(["paste", "keys"]);
+    expect(stats.drive[1].json).toEqual({ keys: ["Left"], viewer: VIEWER });
+    await expect(page.locator(".confirm__go")).toBeHidden();
+  });
+
+  test("a fresh page asks with the do-not-ask box; ticking it stops the asking", async ({ page }) => {
+    const stats = await openDrive(page, { harness: "claude", bracketPaste: true });
+    await page.locator(id("kb-drive-key-Left")).click();
+    await expect(page.locator(".confirm__go")).toBeVisible();
+    await expect(page.locator(id("kb-drive-left-noask"))).toBeVisible();
+    await page.locator(id("kb-drive-left-noask")).check();
+    await page.locator(".confirm__go").click();
+    await expect.poll(() => ops(stats)).toEqual(["keys"]);
+
+    await page.locator(id("kb-drive-key-Left")).click();
+    await expect.poll(() => ops(stats)).toEqual(["keys", "keys"]);
+    await expect(page.locator(".confirm__go")).toBeHidden();
+  });
+});
+
 test.describe("T18 phone Drive: Fit to phone", () => {
   test("sends exactly one take-size with the cols and rows the page measures", async ({ page }) => {
     const stats = await openDrive(page, { bracketPaste: true });

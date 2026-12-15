@@ -24,6 +24,8 @@ import { usePhoneDirectPref } from "./phoneDirectPref";
 import { KEYBAR_KEYS, NAV_KEY_NAMES, SHIFT_ENTER, ctrlArrowBytes, keyBytes, navKeyBytes, type KeyName, type NavKeyName } from "./keys";
 import { useDirectInput } from "./directInput";
 import { needsConfirm } from "./guards";
+import { askGuard } from "./leftConfirm";
+import { guardCtx } from "./lineFact";
 import type { StickyMods } from "./stickyMods";
 import { useHoldConfirm } from "./useHoldConfirm";
 
@@ -202,9 +204,9 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
       d.line.feed(bytes);
       onTyped?.();
     };
-    const copy = needsConfirm(drive.harness, { kind: "key", key });
+    const copy = needsConfirm(drive.harness, { kind: "key", key }, guardCtx(drive.termId));
     if (copy === null) go();
-    else void drive.confirm(copy).then((ok) => (ok ? go() : undefined), failed);
+    else void askGuard(drive.confirm, copy, drive.termId, key).then((ok) => (ok ? go() : undefined), failed);
   };
 
   /**

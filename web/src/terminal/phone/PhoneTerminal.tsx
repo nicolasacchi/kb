@@ -239,7 +239,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   const confirm = useConfirmOptional();
   const [mods] = useState(() => createStickyMods());
   const [line] = useState(() => createDirectLine());
-  line.configure(harness || "", confirm);
+  const rail = useTermRail();
+  line.configure(harness || "", confirm, rail.termId || undefined);
   const sendRef = useRef(sendInput);
   sendRef.current = sendInput;
   // CVPHONE: a SEND (an Enter outside a paste, see convSend.ts) brings the live terminal back; CVTYPE: typed
@@ -311,7 +312,6 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // SCROLLPIN: a drag that starts on the chrome never scrolls or rubber-bands the page.
   useTouchGuard(root);
   // CVPHONE: the Conversation view (sid, harness and terminal id come from the shell's rail context).
-  const rail = useTermRail();
   const conv = usePhoneConvView({
     term: term as unknown as PhoneConvTerm | null,
     watch,
