@@ -4738,7 +4738,7 @@ enum DispatchAction {
     /// target's terminal and transcript are never written. A fork loads the
     /// target's working context, so it costs real tokens on your account
     /// (roughly 190k input tokens for a large session). Needs `[dispatch]`
-    /// enabled and a local daemon. Exit 0 answered · 1 error · 2 unknown act
+    /// enabled and a local daemon (or the daemon token). Exit 0 answered · 1 error · 2 unknown act
     /// or target · 3 refused (denied, expired, a pause, a cap, an
     /// unsupported harness, dispatch off) · 4 the fork timed out · 5 the fork
     /// failed.
@@ -4760,8 +4760,8 @@ enum DispatchAction {
     /// (`--json`: `{id, text}`, plus `interrupt: true` for an approved
     /// interrupt). Exit 0 claimed · 1 error · 2 unknown act ·
     /// 3 refused (not the target, already claimed, not queued, a pause,
-    /// hands-off, expired, bound to kb-term, not loopback). The daemon
-    /// answers it on loopback only.
+    /// hands-off, expired, bound to kb-term, not loopback or token). The daemon
+    /// answers it on loopback or with the daemon token.
     Claim {
         /// The act (`d-N`).
         id: String,

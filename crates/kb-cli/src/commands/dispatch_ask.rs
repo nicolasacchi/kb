@@ -9,7 +9,7 @@
 //!    for the operator's tap (this verb polls until the act is released, and
 //!    exits 3 when the operator denies it or the window closes).
 //! 2. Only once the act is released: `POST /api/dispatch/{id}/fork` (once,
-//!    loopback) answers the target's harness session id and working
+//!    loopback or the daemon token) answers the target's harness session id and working
 //!    directory.
 //! 3. The fork runs HERE, as an argv vector (never a shell string), in that
 //!    directory: `claude -p <prompt> --resume <id> --fork-session
@@ -523,12 +523,17 @@ pub async fn ask(
     bearer: Option<&str>,
 ) -> Result<()> {
     let c = Conn::resolve(daemon, bearer, json_out).await?;
-    if !base_is_local(&c.base) {
+    // A daemon on another address is fine when this caller holds its token
+    // (a containerised daemon published on a host port reads as a bridge
+    // address to the daemon, and a remote one is the operator's choice); the
+    // fork still runs here, and `run_fork` refuses a working directory that
+    // does not exist on this machine before it spawns anything.
+    if !base_is_local(&c.base) && c.bearer.is_none() {
         die(
             &c,
             EXIT_ERROR,
             "ask runs the fork on this machine, where the target session lives: \
-             point --daemon at a local daemon",
+             point --daemon at a local daemon, or reach it with the daemon token",
         );
     }
     let question = normalise_prompt(&text_arg(&a.question)?);
