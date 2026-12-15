@@ -566,6 +566,10 @@ struct Entry {
     /// DISPSLASH: this entry is held only because of the slash window, so
     /// `tick` may re-attempt it once the mark clears or expires.
     slash_held: bool,
+    /// DISPSLASH2: this entry is held only because its target is `working`
+    /// after a slash delivery of ours, so `tick` re-attempts it every pass
+    /// (the busy hold is bounded, not left to a `turn_end`).
+    busy_after_slash: bool,
 }
 
 /// DISPSLASH: a slash command was delivered to a terminal. Memory only; no
@@ -691,6 +695,13 @@ pub struct DeliveryService {
     /// shows the target took input again, the window passes, or the session
     /// ends. Memory only, never held across an `.await`.
     after_slash: Mutex<HashMap<String, SlashMark>>,
+    /// DISPSLASH2: the delivery time of the last slash paste per terminal.
+    /// Unlike `after_slash` a beat does not clear it: it bounds the BUSY
+    /// hold of a target that stays `working` after a command that ran no
+    /// turn. Cleared by a `turn_end`, the session ending, a gone terminal
+    /// and the release itself. Memory only, no text, never held across an
+    /// `.await`.
+    slash_sent: Mutex<HashMap<String, SlashMark>>,
     /// Test seam: parks the NEXT ledger read after it has read, so a test
     /// can interleave a second submit between a read and what follows it.
     #[cfg(test)]
@@ -754,6 +765,7 @@ impl DeliveryService {
             dirty: Mutex::new(HashSet::new()),
             keys_sent: Mutex::new(VecDeque::new()),
             after_slash: Mutex::new(HashMap::new()),
+            slash_sent: Mutex::new(HashMap::new()),
             #[cfg(test)]
             read_park: Mutex::new(None),
         }
@@ -936,6 +948,7 @@ impl DeliveryService {
             plain_send: false,
             after_slash_release: false,
             slash_held: false,
+            busy_after_slash: false,
         };
         Ok(self.drive(act_seq, entry, Trigger::Submit).await)
     }
@@ -995,6 +1008,7 @@ impl DeliveryService {
     /// The beat handler's hook: retry every entry held for `session_id`, in
     /// seq order. Returns what each attempt ended in.
     pub async fn on_turn_end(&self, session_id: &str) -> Vec<(u64, SubmitOutcome)> {
+        self.clear_slash_sent_for(session_id);
         let taken: Vec<(u64, Entry)> = {
             let mut q = self.lock();
             let keys: Vec<u64> = q
@@ -1171,6 +1185,31 @@ impl DeliveryService {
             .remove(session_id);
         self.marks()
             .retain(|_, m| m.session.as_deref() != Some(session_id));
+        self.slash_sent_book()
+            .retain(|_, m| m.session.as_deref() != Some(session_id));
+    }
+
+    fn slash_sent_book(&self) -> std::sync::MutexGuard<'_, HashMap<String, SlashMark>> {
+        self.slash_sent.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// DISPSLASH2: a `turn_end` of `session_id` proves the target ran a
+    /// turn, so the busy-after-slash record of its terminal goes.
+    fn clear_slash_sent_for(&self, session_id: &str) {
+        let terms: Vec<String> = self.slash_sent_book().keys().cloned().collect();
+        let bound: Vec<(String, Option<String>)> = terms
+            .into_iter()
+            .map(|t| {
+                let b = self.probe.gate(&t).bound_session;
+                (t, b)
+            })
+            .collect();
+        self.slash_sent_book().retain(|t, m| {
+            !(m.session.as_deref() == Some(session_id)
+                || bound
+                    .iter()
+                    .any(|(bt, b)| bt == t && b.as_deref() == Some(session_id)))
+        });
     }
 
     fn marks(&self) -> std::sync::MutexGuard<'_, HashMap<String, SlashMark>> {
@@ -1275,6 +1314,7 @@ impl DeliveryService {
                 .iter()
                 .filter(|(_, e)| {
                     (matches!(e.op, Op::Start { .. }) && e.launched.is_some())
+                        || e.busy_after_slash
                         || (e.slash_held
                             && Self::entry_term(e).is_some_and(|t| {
                                 marks.get(t).is_none_or(|at| now - at >= SLASH_SETTLE_SECS)
@@ -1459,13 +1499,12 @@ impl DeliveryService {
                 _ => false,
             };
             if let (true, Some(term)) = (slash, term_id) {
-                self.marks().insert(
-                    term.to_string(),
-                    SlashMark {
-                        at: self.clock.now_unix(),
-                        session: session_id.or(e.session.as_deref()).map(str::to_string),
-                    },
-                );
+                let mark = || SlashMark {
+                    at: self.clock.now_unix(),
+                    session: session_id.or(e.session.as_deref()).map(str::to_string),
+                };
+                self.marks().insert(term.to_string(), mark());
+                self.slash_sent_book().insert(term.to_string(), mark());
             }
             if let Some(sid) = session_id.or(e.session.as_deref()) {
                 self.awaiting_seen
@@ -1562,10 +1601,29 @@ impl DeliveryService {
                 if matches!(trig, Trigger::Submit | Trigger::Tick)
                     && facts.state == Some(LiveState::Working)
                 {
-                    // A busy target: the next turn_end retries it, not tick.
-                    e.slash_held = false;
-                    return Step::Hold(e);
+                    // DISPSLASH2: a target still `working` after a slash
+                    // delivery of ours, with no beat of any kind for the
+                    // settle window, ran no turn for it: not busy, deliver
+                    // flagged. A recent beat keeps it busy.
+                    let sent = self.slash_sent_book().get(&term).map(|m| m.at);
+                    let now = self.clock.now_unix();
+                    let released = sent.is_some_and(|at| {
+                        now - at >= SLASH_SETTLE_SECS
+                            && facts
+                                .last_activity_unix
+                                .is_none_or(|a| now - a >= SLASH_SETTLE_SECS)
+                    });
+                    if !released {
+                        // A busy target: the next turn_end retries it; one
+                        // that follows our slash is also re-tried by tick.
+                        e.slash_held = false;
+                        e.busy_after_slash = sent.is_some();
+                        return Step::Hold(e);
+                    }
+                    self.slash_sent_book().remove(&term);
+                    e.after_slash_release = true;
                 }
+                e.busy_after_slash = false;
                 self.paste_enter(e, term, text, None).await
             }
             Plan::Interrupt(term, text) => self.interrupt_paste(e, term, text).await,
@@ -1849,6 +1907,7 @@ impl DeliveryService {
                     }
                     if matches!(code.as_str(), "not-found" | "no-session") {
                         self.marks().remove(&term);
+                        self.slash_sent_book().remove(&term);
                     }
                     return self.refuse(&e, &map_code(&code)).await;
                 }
@@ -2684,6 +2743,7 @@ mod tests {
             plain_send: false,
             after_slash_release: false,
             slash_held: false,
+            busy_after_slash: false,
         };
         let s = format!("{op:?} {e:?}");
         assert!(!s.contains(secret), "{s}");
@@ -4303,6 +4363,126 @@ mod tests {
         assert_eq!(
             r2.svc.submit(c, paste_op("hello")).await.unwrap(),
             SubmitOutcome::Delivered
+        );
+    }
+    // -- DISPSLASH2 busy-after-slash is bounded --------------------------------
+
+    fn set_activity(r: &Rig, at: Option<i64>) {
+        r.probe.0.lock().unwrap().last_activity_unix = at;
+    }
+
+    /// A slash delivered at t=1000, then the harness fired a `prompt` beat
+    /// (state `working`) and nothing else, and `hello` was sent at t=1005.
+    async fn slash_then_working_then_send(r: &Rig) -> u64 {
+        deliver_slash(r).await;
+        r.set_state(Some(LiveState::Working), false);
+        r.clock.0.store(1_002, Ordering::SeqCst);
+        r.svc.on_beat("sess-1").await;
+        set_activity(r, Some(1_002));
+        r.clock.0.store(1_005, Ordering::SeqCst);
+        let b = r.send("hello");
+        assert_eq!(
+            r.svc.submit(b, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert_eq!(r.runner.pasted_texts(), ["/compact"]);
+        b
+    }
+
+    #[tokio::test]
+    async fn a_working_target_with_no_beat_after_a_slash_is_released_unconfirmed() {
+        let r = slash_rig();
+        let b = slash_then_working_then_send(&r).await;
+        r.clock.0.store(1_021, Ordering::SeqCst);
+        assert!(
+            r.svc.tick().await.is_empty(),
+            "20 s since the slash, not since the beat"
+        );
+        r.clock.0.store(1_030, Ordering::SeqCst);
+        assert_eq!(r.svc.tick().await, vec![(b, SubmitOutcome::Delivered)]);
+        assert_eq!(r.runner.pasted_texts(), ["/compact", "hello"]);
+        assert_eq!(
+            delivered_reason(&r, b).as_deref(),
+            Some("unconfirmed-after-slash")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_later_beat_keeps_the_working_target_held() {
+        let r = slash_rig();
+        let b = slash_then_working_then_send(&r).await;
+        set_activity(&r, Some(1_025));
+        r.clock.0.store(1_030, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty());
+        assert_eq!(r.runner.pasted_texts(), ["/compact"]);
+        assert_eq!(r.state(b), "queued");
+    }
+
+    #[tokio::test]
+    async fn a_turn_end_releases_the_busy_hold_with_no_caveat() {
+        let r = slash_rig();
+        let b = slash_then_working_then_send(&r).await;
+        r.clock.0.store(1_008, Ordering::SeqCst);
+        r.set_state(Some(LiveState::Waiting), false);
+        r.svc.on_beat("sess-1").await;
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(out, vec![(b, SubmitOutcome::Delivered)]);
+        assert_eq!(delivered_reason(&r, b), None);
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_session_drops_the_busy_after_slash_record() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        r.svc.forget_session("sess-1");
+        r.set_state(Some(LiveState::Working), false);
+        r.clock.0.store(1_030, Ordering::SeqCst);
+        let b = r.send("hello");
+        assert_eq!(
+            r.svc.submit(b, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held,
+            "a plain busy target is held as before"
+        );
+        assert!(r.svc.tick().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_working_target_never_sent_a_slash_is_held_and_not_retried_by_tick() {
+        let r = slash_rig();
+        r.set_state(Some(LiveState::Working), false);
+        set_activity(&r, None);
+        let b = r.send("hello");
+        assert_eq!(
+            r.svc.submit(b, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        r.clock.0.store(1_500, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty());
+        assert!(r.runner.pasted_texts().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_queue_ttl_still_ends_a_busy_after_slash_hold() {
+        let r = slash_rig();
+        let b = slash_then_working_then_send(&r).await;
+        set_activity(&r, Some(1_000 + QUEUE_TTL_SECS));
+        r.clock
+            .0
+            .store(1_000 + QUEUE_TTL_SECS + 1, Ordering::SeqCst);
+        let out = r.svc.sweep().await;
+        assert_eq!(out, vec![(b, SubmitOutcome::Refused("expired".into()))]);
+    }
+
+    #[tokio::test]
+    async fn a_blocked_target_after_a_slash_still_refuses() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        r.set_state(Some(LiveState::Working), true);
+        r.clock.0.store(1_030, Ordering::SeqCst);
+        let b = r.send("hello");
+        assert_eq!(
+            r.svc.submit(b, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Refused("target-blocked".into())
         );
     }
 }

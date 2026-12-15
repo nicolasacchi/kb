@@ -92,6 +92,14 @@
 #                                 hook_event_name is PermissionRequest, or that carries a
 #                                 valid kb_request, passes the Notification filter below.
 #                                 kb_request is read on a blocked beat only.
+#   (prompt, claude) a prompt that is a LOCAL built-in command (compact clear cost
+#                                 status config model help mcp permissions memory doctor
+#                                 hooks ide terminal-setup theme bashes tasks) posts
+#                                 nothing; any other prompt, skills and custom commands
+#                                 included, posts as usual (DISPSLASH2).
+#   (precompact, claude) argv-only, never on the wire: a MANUAL trigger leaves a
+#                                 10-minute marker; the next SessionStart source=compact
+#                                 then posts `turn_end` instead of `start` (DISPSLASH2).
 #   (prompt, claude) the FIRST prompt of a session also sends a top-level
 #                                 `first_prompt` (one line, <=70 chars; a marker under
 #                                 the hook cache, cleared at start/end).
@@ -249,6 +257,35 @@ if [ -n "$_beat_dir" ] && [ -r "$_beat_dir/kb-hook-lib.sh" ]; then
   . "$_beat_dir/kb-hook-lib.sh" 2>/dev/null || true
 fi
 
+# DISPSLASH2: PreCompact is an argv-only word of this script, NEVER sent on the
+# wire. A MANUAL compaction leaves a short-lived per-session marker; the
+# SessionStart(source=compact) that follows it posts `turn_end` instead of
+# `start` (a compaction run by the user is not a turn the agent is still
+# holding, and no Stop follows it). An auto-compact (mid-turn) leaves no marker.
+_cache_kb="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
+if [ "$event" = "precompact" ]; then
+  if [ "$harness" = "claude" ] && command -v hook_sid_key >/dev/null 2>&1 \
+     && [ "$(jq_field '.trigger // empty | strings' "$input")" = "manual" ] \
+     && mkdir -p "$_cache_kb" 2>/dev/null; then
+    date +%s >"$_cache_kb/compact-manual-$(hook_sid_key "$session_id")" 2>/dev/null || true
+  fi
+  exit 0
+fi
+
+# DISPSLASH2: a prompt that is one of the harness's LOCAL built-in commands runs
+# no model turn and no Stop follows, so it must not read as "the agent holds the
+# ball". Closed list, each name checked against the Claude Code commands
+# reference; skills, custom commands and any other `/name` still post `prompt`.
+if [ "$harness" = "claude" ] && [ "$event" = "prompt" ]; then
+  _slash_cmd="$(printf '%s' "$input" | jq -r '
+    (.prompt | if type == "string" then . else "" end)
+    | capture("^/(?<c>[A-Za-z0-9_-]+)(\\s|$)")? | .c | ascii_downcase' 2>/dev/null)" || _slash_cmd=""
+  case "$_slash_cmd" in
+    compact | clear | cost | status | config | model | help | mcp | permissions | memory \
+      | doctor | hooks | ide | terminal-setup | theme | bashes | tasks) exit 0 ;;
+  esac
+fi
+
 # last_line — Claude Stop and omp session_stop (hook_last_line_harness):
 # .last_assistant_message, capped at 240 chars, opt-out via KB_BEAT_CONTENT=0.
 # omp's extension sends a STRING built from the text blocks only.
@@ -315,6 +352,19 @@ case "$event" in
         resume | compact) ;;
         *) rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/kb/first-prompt-$(hook_sid_key "$session_id")" 2>/dev/null || true ;;
       esac
+      # DISPSLASH2: the start after a MANUAL compaction returns the ball.
+      if [ "$harness" = "claude" ] && [ "$_start_src" = "compact" ]; then
+        _cm="$_cache_kb/compact-manual-$(hook_sid_key "$session_id")"
+        if [ -f "$_cm" ]; then
+          _cm_at="$(head -1 "$_cm" 2>/dev/null)"
+          rm -f "$_cm" 2>/dev/null || true
+          _cm_now="$(date +%s 2>/dev/null)" || _cm_now=""
+          case "$_cm_at$_cm_now" in
+            '' | *[!0-9]*) ;;
+            *) [ -n "$_cm_at" ] && [ -n "$_cm_now" ] && [ $((_cm_now - _cm_at)) -le 600 ] && event="turn_end" ;;
+          esac
+        fi
+      fi
     fi
     ;;
 esac

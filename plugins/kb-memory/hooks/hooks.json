@@ -136,6 +136,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/kb-capture-throttle.sh\"",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/kb-beat.sh\" claude precompact",
+            "timeout": 5
           }
         ]
       }
