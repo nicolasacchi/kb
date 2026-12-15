@@ -1574,7 +1574,9 @@ kb dispatch ask <SESSION|d-N> [--max-turns N] [--timeout S] <QUESTION...|->
                                     context (about 190k input tokens for a
                                     large session, roughly $0.19 on a small
                                     model), billed to you. Needs `[dispatch]`
-                                    and a daemon on this machine; the target
+                                    and a daemon on this machine, or one
+                                    reached with the daemon token (the
+                                    working directory must exist here); the target
                                     must be a registry-known session. Env
                                     `KB_DISPATCH_CLAUDE_BIN` / `KB_DISPATCH_OMP_BIN`
                                     override the program. Exit 0 answered ·
@@ -1650,12 +1652,14 @@ kb dispatch claim <d-N> --session SID
                                     (the marker line, then the text; a slash
                                     command alone); `--json` prints
                                     `{id, text}` (plus `interrupt: true` for
-                                    an approved interrupt). Loopback only, even with the daemon token (the answer is raw text). Exit 0
+                                    an approved interrupt). A loopback caller or the daemon
+                                    token (a host caller of a containerised
+                                    daemon). Exit 0
                                     claimed · 1 error · 2 unknown act · 3
                                     refused (not the target, already
                                     claimed, not queued, expired, a pause,
                                     hands-off, bound to kb-term, not
-                                    loopback, the rate cap).
+                                    loopback or token, the rate cap).
 kb dispatch report <d-N> --session SID --outcome delivered|failed [--reason R]
                                     the extension's second half: the session
                                     that claimed the act says what happened.

@@ -21,15 +21,17 @@
 //!
 //! Posture (the decisions this unit documents):
 //!
-//! - CLAIM is LOOPBACK-ONLY, hard. The claim answer carries raw operator or
-//!   agent text no off-loopback read holds. A caller whose real client
-//!   address is not loopback (the same `is_loopback_origin` rule as
-//!   everywhere, XFF walked) gets 403 `urn:kb:errors:loopback-only` and the
-//!   hold is untouched. REPORT admits a loopback caller OR a caller the
-//!   auth layer resolved by token (registry or shared; `seam_caller_ok`),
-//!   because it only records an outcome and a daemon in a container sees a
-//!   host caller as a bridge address. A trusted-hop identity header and the
-//!   token-less `KB_ALLOW_NO_AUTH` fallback never admit off loopback.
+//! - CLAIM and REPORT admit a loopback caller OR a caller the auth layer
+//!   resolved by token (registry or shared; `seam_caller_ok`), because a
+//!   daemon in a container sees a host caller as a bridge address
+//!   (operator ruling 2026-12-15, extending the DISPHOST rule to claim).
+//!   The claim answer carries the act's raw text, which no ledger read
+//!   holds; only the named session's caller gets it (`not-target`). A
+//!   caller whose real client address is not loopback (the same
+//!   `is_loopback_origin` rule as everywhere, XFF walked) and that holds no
+//!   token gets 403 `urn:kb:errors:loopback-only` and the hold is
+//!   untouched. A trusted-hop identity header and the token-less
+//!   `KB_ALLOW_NO_AUTH` fallback never admit off loopback.
 //! - The caller is always a CLAIMED agent session. These routes never call
 //!   the terminal-tier gate, so a request that would pass it is still
 //!   labelled `session`/`claimed`, never `operator`.
@@ -543,19 +545,24 @@ fn unknown_act(id: &str) -> Response<Body> {
 /// Who a dispatch seam admits from off loopback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Admit {
-    /// Loopback only (a seam that returns text the token cannot read).
+    /// Loopback only (no seam uses this since 2026-12-15; kept for the rule's table).
+    #[cfg_attr(not(test), allow(dead_code))]
     Loopback,
     /// Loopback, or a caller the `auth_bearer` ladder authenticated by a
     /// token (registry or legacy shared).
     LoopbackOrToken,
 }
 
-/// `claim` returns the RAW act text, which no off-loopback read holds
-/// (the ledger keeps only the scrubbed copy): a token holder naming a
-/// session id would take unscrubbed text and consume the hold. Loopback only.
-pub(crate) const ADMIT_CLAIM: Admit = Admit::Loopback;
+/// `claim` returns the RAW act text (the ledger keeps only the scrubbed
+/// copy). Operator ruling 2026-12-15: a token holder is admitted. The token
+/// is kb's one trust tier; a token holder can already read the board and
+/// send acts, and only a caller naming the act's target session gets the
+/// text (`not-target`) and consumes the once-only hold.
+pub(crate) const ADMIT_CLAIM: Admit = Admit::LoopbackOrToken;
 /// `fork` returns `resume_id` and the full `cwd`, in that answer only.
-pub(crate) const ADMIT_FORK: Admit = Admit::Loopback;
+/// Operator ruling 2026-12-15: a token holder is admitted; only the act's
+/// sender session gets them (`not-sender`), once (`already-started`).
+pub(crate) const ADMIT_FORK: Admit = Admit::LoopbackOrToken;
 /// Every other seam (report, fork-report, perm, question) accepts text from
 /// the caller or returns state the caller's own request produced.
 pub(crate) const ADMIT_SEAM: Admit = Admit::LoopbackOrToken;
@@ -1491,9 +1498,9 @@ mod tests {
     }
 
     #[test]
-    fn claim_and_fork_stay_loopback_only_and_the_rest_admit_a_token() {
-        assert_eq!(ADMIT_CLAIM, Admit::Loopback);
-        assert_eq!(ADMIT_FORK, Admit::Loopback);
+    fn claim_fork_and_the_rest_all_admit_a_token() {
+        assert_eq!(ADMIT_CLAIM, Admit::LoopbackOrToken);
+        assert_eq!(ADMIT_FORK, Admit::LoopbackOrToken);
         assert_eq!(ADMIT_SEAM, Admit::LoopbackOrToken);
     }
 }
