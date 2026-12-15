@@ -18,7 +18,6 @@ import { resetPhoneDirectPrefForTest } from "./phoneDirectPref";
 import { MoreActionsContext, createMoreActions, type MoreActionsStore } from "./moreActions";
 import { lineFact } from "./lineFact";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createRoot } from "react-dom/client";
 import type { ConfirmOptions } from "../../components/ConfirmProvider";
 import { wrap } from "../commands/palette/paletteTestkit";
 
@@ -356,19 +355,13 @@ describe("KeyBar", () => {
     });
 
     it("TERMLEFT: Left on a fresh terminal asks with the do-not-ask box; ticked+confirmed suppresses", async () => {
+      // The box's own onChange wiring is driven in the Playwright test (`check()`); here the shared state
+      // object the body carries is ticked, which is exactly what the checkbox does.
       const confirm = vi.fn(async (o: ConfirmOptions) => {
-        await Promise.resolve();
-        const host = document.createElement("div");
-        document.body.appendChild(host);
-        const root = createRoot(host);
-        act(() => root.render(<>{o.body}</>));
-        const box = host.querySelector<HTMLInputElement>("[data-testid=kb-drive-left-noask]");
-        expect(box).not.toBeNull();
-        expect(box!.checked).toBe(false);
-        expect(host.textContent).toContain("Do not ask again for this terminal");
-        act(() => box!.click());
-        act(() => root.unmount());
-        host.remove();
+        expect(renderToStaticMarkup(<>{o.body}</>)).toContain("Do not ask again for this terminal");
+        const el = o.body as React.ReactElement<{ box: { checked: boolean } }>;
+        expect(el.props.box.checked).toBe(false);
+        el.props.box.checked = true;
         return true;
       });
       const d = mkDrive({ harness: "claude", confirm });
