@@ -3314,6 +3314,116 @@ async fn a_stopped_session_is_refused_to_an_agent_held_for_the_operator_and_lift
 }
 
 #[tokio::test]
+async fn a_pending_resume_naming_another_chain_member_still_carries_the_stopped_note() {
+    let s = boot(Opts::on(), seed_stopped).await;
+    // `child-1` (the stopped, bound child) is part 2 of a chain whose raw id
+    // is `chain-0`: the act names the raw id, the stop the child.
+    capture_row(&s.paths, "chain-0", None, Some("/work/proj"), "claude");
+    capture_row(
+        &s.paths,
+        "child-1",
+        Some(("chain-0", 2)),
+        Some("/work/proj"),
+        "claude",
+    );
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("child-1", "please continue", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    let act = rows_of(&s.paths, Kind::Resume)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    assert_eq!(
+        act.to.as_ref().and_then(|t| t.session_id.as_deref()),
+        Some("chain-0"),
+        "the act names the chain's raw id, not the stopped child"
+    );
+    let shown = show(s.addr, &id).await;
+    let note = shown["consent_note"].as_str().unwrap_or_default();
+    assert!(note.contains("lifts the stop"), "{shown}");
+}
+
+#[tokio::test]
+async fn a_refused_operator_resume_takes_its_stop_lift_back_and_the_session_stays_stopped() {
+    let s = boot(
+        Opts {
+            max_terms: Some(1),
+            ..Opts::on()
+        },
+        seed_stopped,
+    )
+    .await;
+    capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
+    // The terminal cap is full: the launch is refused after the lift.
+    s.fake.rows.lock().unwrap().push(row("tfull"));
+    let (st, v) = post_start(s.addr, &resume_body("child-1", "back to work", None), true).await;
+    assert!(matches!(st, 409 | 429), "{st}: {v}");
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+    let undone: Vec<Row> = rows_of(&s.paths, Kind::Policy)
+        .into_iter()
+        .filter(|r| r.reason.as_deref() == Some("stop-lift-undone"))
+        .collect();
+    assert_eq!(undone.len(), 1, "{undone:?}");
+    assert_eq!(undone[0].from.kind, FromKind::Operator);
+    assert!(
+        kb_core::dispatch::stopped_sessions(&ledger_rows(&s.paths)).contains("child-1"),
+        "the session is still stopped"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_approved_resume_takes_its_stop_lift_back_and_the_session_stays_stopped() {
+    // The approve path (`release_resume`) compensates like the direct path.
+    let s = boot(
+        Opts {
+            max_terms: Some(1),
+            ..Opts::on()
+        },
+        seed_stopped,
+    )
+    .await;
+    capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("child-1", "please continue", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    // The terminal cap fills before the operator taps approve.
+    s.fake.rows.lock().unwrap().push(row("tfull"));
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+    assert_eq!(lift_rows(&s.paths).len(), 1, "the lift was written first");
+    let undone: Vec<Row> = rows_of(&s.paths, Kind::Policy)
+        .into_iter()
+        .filter(|r| r.reason.as_deref() == Some("stop-lift-undone"))
+        .collect();
+    assert_eq!(undone.len(), 1, "{undone:?}");
+    assert_eq!(undone[0].from.kind, FromKind::Operator);
+    assert_eq!(undone[0].of.as_deref(), Some(id.as_str()));
+    assert!(
+        kb_core::dispatch::stopped_sessions(&ledger_rows(&s.paths)).contains("child-1"),
+        "the session is still stopped"
+    );
+}
+
+#[tokio::test]
 async fn the_operators_own_resume_of_a_stopped_session_lifts_the_stop_and_a_newer_stop_stops_again()
 {
     let s = boot(Opts::on(), seed_stopped).await;
@@ -3410,6 +3520,24 @@ async fn a_silent_session_with_a_bound_terminal_is_not_finished_a_send_lands_and
         (202, Some("pending-operator")),
         "{v}"
     );
+}
+
+#[tokio::test]
+async fn a_resume_is_accepted_when_the_runner_no_longer_lists_the_bound_terminal() {
+    let s = boot(Opts::on(), |_| {}).await;
+    capture_row(&s.paths, "quiet-1", None, Some("/work/proj"), "claude");
+    up_silent(&s, "quiet-1", "tquiet").await;
+    // Still listed: refused, as before.
+    let (st, v) = post_start(s.addr, &resume_body("quiet-1", "go on", None), true).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-live");
+    // The pane is killed with no `end` beat: the runner stops listing it.
+    s.fake.rows.lock().unwrap().clear();
+    // The shared directory refresh has a one-second guard.
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    let (st, v) = post_start(s.addr, &resume_body("quiet-1", "go on", None), true).await;
+    assert_eq!(st, 202, "{v}");
+    until("the resume launched", || launches(&s).len() == 1).await;
 }
 
 #[tokio::test]

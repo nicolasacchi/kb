@@ -959,7 +959,9 @@ pub fn descendants(rows: &[Row], sid: &str) -> std::collections::HashSet<String>
 ///
 /// An operator `stop-lifted` policy row naming a session removes that
 /// session AND its descendants from the set, for every stop with a smaller
-/// `seq` than the lift. A stop minted after the lift stops again.
+/// `seq` than the lift. A stop minted after the lift stops again. A lift
+/// followed by an operator `stop-lift-undone` row for the same session (the
+/// resume it served was never accepted) no longer counts.
 pub fn stopped_sessions(rows: &[Row]) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     for stop in rows
@@ -990,6 +992,7 @@ pub fn stopped_sessions(rows: &[Row]) -> std::collections::HashSet<String> {
                         && r.reason.as_deref() == Some(STOP_LIFTED)
                         && r.seq > stop.seq
                         && r.from.kind == FromKind::Operator
+                        && !lift_undone(rows, r)
                 })
                 .filter_map(|r| r.to.as_ref().and_then(|t| t.session_id.clone()))
                 .flat_map(|sid| {
@@ -1006,6 +1009,23 @@ pub fn stopped_sessions(rows: &[Row]) -> std::collections::HashSet<String> {
 
 /// The `reason` of the operator policy row that lifts a stop.
 pub const STOP_LIFTED: &str = "stop-lifted";
+
+/// The `reason` of the operator policy row that takes a lift back: the resume
+/// the lift was written for was never accepted, so the session stays stopped.
+pub const STOP_LIFT_UNDONE: &str = "stop-lift-undone";
+
+/// An operator `stop-lift-undone` row for the same session is newer than
+/// `lift`.
+fn lift_undone(rows: &[Row], lift: &Row) -> bool {
+    let sid = lift.to.as_ref().and_then(|t| t.session_id.as_deref());
+    rows.iter().any(|u| {
+        u.kind == Kind::Policy
+            && u.reason.as_deref() == Some(STOP_LIFT_UNDONE)
+            && u.seq > lift.seq
+            && u.from.kind == FromKind::Operator
+            && u.to.as_ref().and_then(|t| t.session_id.as_deref()) == sid
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -1858,6 +1878,41 @@ mod tests {
             cwd_basename: String::new(),
         });
         l.append(p).unwrap();
+    }
+
+    fn undo_row(l: &DispatchLedger, at: i64, sid: &str, from: Actor) {
+        let mut p = NewRow::new(at, Kind::Policy, from);
+        p.consent = Consent::Free;
+        p.reason = Some(STOP_LIFT_UNDONE.into());
+        p.to = Some(Target {
+            session_id: Some(sid.into()),
+            term_id: None,
+            harness: String::new(),
+            cwd_basename: String::new(),
+        });
+        l.append(p).unwrap();
+    }
+
+    #[test]
+    fn an_undone_lift_leaves_the_session_stopped_until_a_newer_lift() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
+        let first = bound_start(&l, 1, "a", "b");
+        stop_row(&l, 2, &first.id);
+        lift_row(&l, 3, "b", operator());
+        assert!(stopped(&l).is_empty());
+        // An agent's undo row means nothing.
+        undo_row(&l, 4, "b", session("a"));
+        assert!(stopped(&l).is_empty(), "only the operator undoes a lift");
+        // An undo of another session means nothing.
+        undo_row(&l, 5, "zzz", operator());
+        assert!(stopped(&l).is_empty());
+        // The operator's undo for this session restores the stop.
+        undo_row(&l, 6, "b", operator());
+        assert_eq!(stopped(&l), ["b"]);
+        // A newer lift (a later accepted resume) clears it again.
+        lift_row(&l, 7, "b", operator());
+        assert!(stopped(&l).is_empty());
     }
 
     fn stopped(l: &DispatchLedger) -> Vec<String> {

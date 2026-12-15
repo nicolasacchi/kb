@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { DispatchAct, DispatchRule } from "../../api/dispatch";
 import type { DispatchActions } from "../../hooks/useDispatchActions";
-import { ruleBody, ruleDecisionText, ruleFormFromPerm, ruleLeftText, type RuleForm } from "../../lib/dispatchBoard";
+import { permFlags, ruleBody, ruleDecisionText, ruleFormFromPerm, ruleLeftText, type RuleForm } from "../../lib/dispatchBoard";
 
 const { createRule } = vi.hoisted(() => ({
   createRule: vi.fn(async (..._args: unknown[]) => ({ id: "d-30", expires_at: 9_999_999_999 })),
@@ -360,6 +360,31 @@ describe("the audit trail and the pure helpers", () => {
     expect(screen.getByTestId("dispatch-rule-by").textContent).toBe("allowed by rule d-12");
   });
 
+  it("a rule at or past its expiry reads expired with no Revoke and is not counted, with no refetch (DISPCLEAN)", () => {
+    const stale = rule({ id: "d-20", expires_at: NOW_S - 1, remaining_secs: 5, state: "active" });
+    const live = rule({ id: "d-21" });
+    const view = render(
+      <Rules rules={[stale, live]} canAct actions={actions()} draft={null} onDraftDone={() => {}} onRevoke={() => {}} now={NOW} />,
+    );
+    const rows = screen.getAllByTestId("dispatch-rule-row");
+    expect(rows[0].getAttribute("data-state")).toBe("expired");
+    expect(within(rows[0]).getByTestId("dispatch-rule-left").textContent).toBe("expired");
+    expect(within(rows[0]).queryByTestId("dispatch-rule-revoke")).toBeNull();
+    expect(within(rows[1]).getByTestId("dispatch-rule-revoke")).toBeTruthy();
+    expect(view.container.querySelector(".kb-dispatch__count")?.textContent).toBe("1");
+    // The clock ticks past the live rule's expiry: same props, no refetch.
+    view.rerender(
+      <Rules rules={[stale, live]} canAct actions={actions()} draft={null} onDraftDone={() => {}} onRevoke={() => {}} now={NOW + 3_000_000} />,
+    );
+    expect(screen.queryAllByTestId("dispatch-rule-revoke")).toHaveLength(0);
+    expect(view.container.querySelector(".kb-dispatch__count")?.textContent).toBe("0");
+  });
+
+  it("the editor says a deny rule is a convenience, not a guard", () => {
+    render(<Rules rules={[]} canAct actions={actions()} draft={null} onDraftDone={() => {}} onRevoke={() => {}} now={NOW} />);
+    expect(screen.getByTestId("dispatch-rules").textContent).toContain("a deny rule is a convenience, not a guard");
+  });
+
   it("the time left is spoken in hours, minutes and seconds", () => {
     expect(ruleLeftText(0)).toBe("expired");
     expect(ruleLeftText(45)).toBe("45 s");
@@ -383,5 +408,19 @@ describe("the audit trail and the pure helpers", () => {
     const off = ruleFormFromPerm(withArgs("npm test [sandbox off]"));
     expect(off.ok).toBe(false);
     expect(ruleFormFromPerm(withArgs("npm test [sandbox off] [background]")).ok).toBe(false);
+  });
+
+  it("the sandbox flag is read by position: the words mid-command do not refuse (DISPCLEAN)", () => {
+    const withArgs = (args_scrubbed: string) => ({
+      kind: "answer" as const,
+      answers: { tool: "Bash", args_sha: "x", args_scrubbed },
+      to: perm().to,
+    });
+    const mid = ruleFormFromPerm(withArgs("echo [sandbox off] hi"));
+    expect(mid.ok && mid.form.pattern).toBe("echo [sandbox off] hi");
+    expect(permFlags("echo [sandbox off] hi")).toEqual({ sandboxOff: false, background: false });
+    expect(permFlags("npm test [sandbox off]")).toEqual({ sandboxOff: true, background: false });
+    expect(permFlags("npm test [sandbox off] [background]")).toEqual({ sandboxOff: true, background: true });
+    expect(permFlags("npm test [background]")).toEqual({ sandboxOff: false, background: true });
   });
 });

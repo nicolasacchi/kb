@@ -1425,7 +1425,12 @@ kb dispatch rules [--json]          LIST the operator's standing permission
                                     minutes left and how often each decided.
                                     Read-only: NO verb creates, edits or
                                     revokes a rule; that is the operator's
-                                    gesture on the Dispatch board.
+                                    gesture on the Dispatch board. A Bash
+                                    rule counts runs of spaces and tabs as
+                                    one; a quoted, env-prefixed or path
+                                    variant of a command is NOT matched, so
+                                    a deny rule is a convenience, not a
+                                    guard.
 kb dispatch wait <d-N> [--until delivered|seen|replied|terminal] [--timeout S] [--json]
                                     block until the act is replied to or can
                                     never be (read-only; subscribes to
@@ -1668,10 +1673,13 @@ kb dispatch report <d-N> --session SID --outcome delivered|failed [--reason R]
                                     (R: extension-failed (default),
                                     not-idle, send-error, unsupported,
                                     interrupt-unsupported). Once,
-                                    and only by the claimer. Same exits as
-                                    `claim`. A loopback caller or the
-                                    daemon token (a host caller of a
-                                    containerised daemon).
+                                    and only by the claimer. Exit 0
+                                    reported · 1 error · 2 unknown act · 3
+                                    refused (not the claimer, already
+                                    reported, a pause, the rate cap). Like
+                                    `claim`, it is answered to a loopback
+                                    caller OR the daemon token (a host
+                                    caller of a containerised daemon).
 kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...|->
                                     START a new session in DIR with a first
                                     prompt (`-` reads it from stdin; CRLF

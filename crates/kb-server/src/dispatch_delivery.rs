@@ -1046,11 +1046,35 @@ impl DeliveryService {
     pub fn cancel(&self, act_seq: u64) -> bool {
         self.drop_pending(act_seq);
         let mut q = self.lock();
-        let had = q.held.remove(&act_seq).is_some();
+        let held = q.held.remove(&act_seq);
+        let had = held.is_some();
         if had {
             q.active.remove(&act_seq);
         }
+        drop(q);
+        // DISPCLEAN: a held Enter leaves the daemon's pasted text in the
+        // input line. This is sync, so it marks the terminal dirty and
+        // `input_clean` runs the Ctrl-U before the next delivery. The mark
+        // is memory only: a daemon restart forgets it.
+        if let Some(e) = held {
+            if e.pasted {
+                if let Some(term) = Self::entry_term(&e) {
+                    self.dirty_set().insert(term.to_string());
+                }
+            }
+        }
         had
+    }
+
+    /// DISPCLEAN: a held entry whose text was pasted (the Enter was busy)
+    /// ends without delivery: clear the daemon's text from the line (one
+    /// Ctrl-U; a failed cleanup marks the terminal dirty).
+    async fn release_pasted(&self, e: &Entry) {
+        if e.pasted {
+            if let Some(term) = Self::entry_term(e) {
+                let _ = self.clear_input(term).await;
+            }
+        }
     }
 
     fn pending_book(&self) -> std::sync::MutexGuard<'_, PendingBook> {
@@ -1401,6 +1425,7 @@ impl DeliveryService {
                 // to land). Only the act id is logged.
                 if now - e.enq_at >= QUEUE_TTL_SECS {
                     tracing::warn!(act = %e.act_id, "dispatch ledger unreadable past the ttl; text dropped");
+                    self.release_pasted(&e).await;
                     return Step::Done(SubmitOutcome::Refused("expired".into()));
                 }
                 return Step::Hold(e);
@@ -1410,20 +1435,27 @@ impl DeliveryService {
             Some(DerivedState::Queued) => {}
             // Stopped or denied meanwhile: drop the text, append nothing.
             Some(other) => {
+                self.release_pasted(&e).await;
                 return Step::Done(SubmitOutcome::Refused(other.as_wire()));
             }
-            None => return Step::Done(SubmitOutcome::Refused("gone".into())),
+            None => {
+                self.release_pasted(&e).await;
+                return Step::Done(SubmitOutcome::Refused("gone".into()));
+            }
         }
         if now - e.enq_at >= QUEUE_TTL_SECS {
+            self.release_pasted(&e).await;
             self.finish_row(&e, OutcomeState::Expired, Some("ttl"))
                 .await;
             return Step::Done(SubmitOutcome::Refused("expired".into()));
         }
         if !self.switch.enabled().await {
+            self.release_pasted(&e).await;
             return self.refuse(&e, "dispatch-disabled").await;
         }
         let policy = PolicyView::from_rows(&rows);
         if policy.paused() {
+            self.release_pasted(&e).await;
             return self.refuse(&e, "dispatch-paused").await;
         }
         let mut scopes: Vec<String> = e.session.iter().cloned().collect();
@@ -1441,12 +1473,14 @@ impl DeliveryService {
             Op::Launch { .. } => {}
         }
         if scopes.iter().any(|s| policy.is_hands_off(s)) {
+            self.release_pasted(&e).await;
             return self.refuse(&e, "hands-off").await;
         }
         // A free `stop` of the child's start closed its chain: nothing more
         // is delivered to it or to its descendants.
         if let Some(sid) = &e.session {
             if kb_core::dispatch::stopped_sessions(&rows).contains(sid) {
+                self.release_pasted(&e).await;
                 return self.refuse(&e, "target-stopped").await;
             }
         }
@@ -3981,6 +4015,92 @@ mod tests {
         assert_eq!(r.keys_sent(), 0);
     }
 
+    // -- DISPCLEAN: a pasted, held act that ends undelivered clears the line --
+
+    /// A rig whose first Enter is busy: the text is pasted and held.
+    async fn held_after_paste(text: &str) -> (Rig, u64) {
+        let r = rig();
+        r.runner.set(first_enter_refused("busy", None));
+        let a = r.send(text);
+        assert_eq!(
+            r.svc.submit(a, paste_op(text)).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert_eq!(r.keys_sent(), 0, "the busy hold itself sends nothing");
+        (r, a)
+    }
+
+    #[tokio::test]
+    async fn a_held_paste_that_is_stopped_clears_the_line() {
+        let (r, a) = held_after_paste("held").await;
+        let id = r.rows()[0].id.clone();
+        let mut stop = NewRow::new(950, Kind::Stop, sender());
+        stop.of = Some(id);
+        stop.consent = Consent::Free;
+        r.ledger.append(stop).unwrap();
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(out, vec![(a, SubmitOutcome::Refused("cancelled".into()))]);
+        assert_eq!(r.runner.byte_keys(), ["FQ=="], "one Ctrl-U");
+    }
+
+    #[tokio::test]
+    async fn a_held_paste_that_expires_clears_the_line() {
+        let (r, _a) = held_after_paste("held").await;
+        r.clock.0.store(1_000 + QUEUE_TTL_SECS, Ordering::SeqCst);
+        let out = r.svc.sweep().await;
+        assert_eq!(out.len(), 1);
+        assert_eq!(r.runner.byte_keys(), ["FQ=="]);
+    }
+
+    #[tokio::test]
+    async fn a_held_paste_refused_by_a_switch_clears_the_line() {
+        // paused
+        let (r, a) = held_after_paste("held").await;
+        r.policy("pause", None);
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(
+            out,
+            vec![(a, SubmitOutcome::Refused("dispatch-paused".into()))]
+        );
+        assert_eq!(r.runner.byte_keys(), ["FQ=="], "paused");
+        // disabled
+        let (r, a) = held_after_paste("held").await;
+        r.switch.0.store(false, Ordering::SeqCst);
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(
+            out,
+            vec![(a, SubmitOutcome::Refused("dispatch-disabled".into()))]
+        );
+        assert_eq!(r.runner.byte_keys(), ["FQ=="], "disabled");
+        // hands-off
+        let (r, a) = held_after_paste("held").await;
+        r.policy("hands-off", Some("sess-1"));
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(out, vec![(a, SubmitOutcome::Refused("hands-off".into()))]);
+        assert_eq!(r.runner.byte_keys(), ["FQ=="], "hands-off");
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_pasted_held_act_marks_the_terminal_dirty_until_cleaned() {
+        let (r, a) = held_after_paste("first").await;
+        let id = r.rows()[0].id.clone();
+        let mut stop = NewRow::new(950, Kind::Stop, sender());
+        stop.of = Some(id);
+        stop.consent = Consent::Free;
+        r.ledger.append(stop).unwrap();
+        assert!(r.svc.cancel(a));
+        assert_eq!(r.keys_sent(), 0, "the sync cancel sends nothing itself");
+        r.runner.set(Box::new(|_| None));
+        let b = r.send("second");
+        assert_eq!(
+            r.svc.submit(b, paste_op("second")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        let ops = r.runner.ops();
+        let tail = &ops[ops.len() - 4..];
+        assert_eq!(tail, ["viewer_open", "keys", "paste", "enter"]);
+    }
+
     #[tokio::test]
     async fn a_terminal_the_runner_no_longer_knows_needs_no_cleanup_and_is_not_dirty() {
         let r = rig();
@@ -4351,6 +4471,40 @@ mod tests {
         let out = r.svc.sweep().await;
         assert_eq!(out, vec![(b, SubmitOutcome::Refused("expired".into()))]);
         assert_eq!(r.runner.pasted_texts(), ["/compact"]);
+    }
+
+    #[tokio::test]
+    async fn a_slash_held_act_that_ends_undelivered_sends_no_cleanup_key() {
+        // DISPCLEAN x DISPSLASH: the act held behind the after-slash mark has
+        // pasted nothing, so no Ctrl-U is sent for it and the terminal is not
+        // marked dirty (the next delivery pastes without a cleanup key).
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        let base = r.keys_sent();
+        // Expiry through the sweeper.
+        let b = r.send("hello");
+        assert_eq!(
+            r.svc.submit(b, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        r.clock
+            .0
+            .store(1_000 + QUEUE_TTL_SECS + 1, Ordering::SeqCst);
+        let out = r.svc.sweep().await;
+        assert_eq!(out, vec![(b, SubmitOutcome::Refused("expired".into()))]);
+        assert_eq!(r.keys_sent(), base, "no cleanup key for a held act");
+        // A stop through the sync cancel leaves no dirty mark either.
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        let base = r.keys_sent();
+        let c = r.send("hello");
+        assert_eq!(
+            r.svc.submit(c, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert!(r.svc.cancel(c));
+        assert_eq!(r.keys_sent(), base);
+        assert!(r.svc.dirty_set().is_empty(), "nothing was pasted");
     }
 
     #[tokio::test]

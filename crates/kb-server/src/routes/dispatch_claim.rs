@@ -83,8 +83,9 @@ use crate::middleware::{is_loopback_origin, Identity, IdentitySource};
 use crate::routes::dispatch_send::act_id_ok;
 use crate::routes::dispatch_start::{
     append_blocking, bad_request, bodiless_404, compose_paste, compose_paste_edited,
-    ensure_service, internal_problem, marker_id_ok, no_store_json, problem, read_rows, recent_acts,
-    refuse_row, sender_harness, ERR_DISPATCH_PAUSED, ERR_PAYLOAD_TOO_LARGE, ERR_RATE_CAP,
+    ensure_service, internal_problem, marker_id_ok, no_store_json, problem, read_rows,
+    recent_acts_where, refuse_row, sender_harness, ERR_DISPATCH_PAUSED, ERR_PAYLOAD_TOO_LARGE,
+    ERR_RATE_CAP,
 };
 use crate::state::KbHandles;
 
@@ -636,8 +637,22 @@ pub(crate) fn rate_check(
     before: usize,
     now: i64,
 ) -> Result<(), Response<Body>> {
+    rate_check_where(rows, actor, before, now, |_| true)
+}
+
+/// [`rate_check`] counting only the acts `keep` admits. The permission
+/// request uses it to leave out its own `permission` answer rows: each request
+/// is already one `note_attempt`, and counting its row too halved the cap.
+#[allow(clippy::result_large_err)]
+pub(crate) fn rate_check_where(
+    rows: &[Row],
+    actor: &Actor,
+    before: usize,
+    now: i64,
+    keep: impl Fn(&Row) -> bool,
+) -> Result<(), Response<Body>> {
     let cap = 2 * RATE_PER_MIN_PER_SENDER as usize;
-    if before + recent_acts(rows, actor, now) >= cap {
+    if before + recent_acts_where(rows, actor, now, keep) >= cap {
         return Err(problem(
             ERR_RATE_CAP,
             StatusCode::TOO_MANY_REQUESTS,
