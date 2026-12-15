@@ -2,8 +2,8 @@
 //! to a registry-known omp session that is NOT in kb-term is held (raw text
 //! in memory only) and stays `queued`; the target's own extension claims it
 //! once (`POST /api/dispatch/{id}/claim`) and reports what happened
-//! (`POST /api/dispatch/{id}/report`). Both routes are loopback-only and
-//! never operator-labelled. A stateful fake runner proves a kb-term session
+//! (`POST /api/dispatch/{id}/report`). Both routes admit loopback or the
+//! daemon token and are never operator-labelled. A stateful fake runner proves a kb-term session
 //! still gets the runner paste ONLY.
 
 mod common;
@@ -436,7 +436,7 @@ async fn report(
 
 /// A forged non-loopback client WITH the daemon's bearer token: past
 /// `auth_bearer` (which would 401 a token-less outsider first), so the
-/// handler's own loopback-only rule is what answers.
+/// handler's own seam rule is what answers.
 const TOKEN: &str = "test-token-fixture-deadbeef";
 const XFF: [(&str, &str); 2] = [
     ("X-Forwarded-For", "203.0.113.9"),
@@ -930,14 +930,15 @@ async fn only_the_claiming_session_reports_and_only_once_with_a_closed_reason() 
 }
 
 #[tokio::test]
-async fn a_non_loopback_token_caller_cannot_claim_but_may_report_and_the_hold_is_intact() {
+async fn a_non_loopback_token_caller_claims_once_and_reports() {
     let s = boot(opts_on(), |paths| {
         std::fs::create_dir_all(&paths.config).unwrap();
         std::fs::write(paths.token_file(), TOKEN).unwrap();
     })
     .await;
     omp_up(s.addr, "omp-ext-1").await;
-    let (st, v) = op_send(s.addr, "omp-ext-1", "loopback only").await;
+    omp_up(s.addr, "omp-other-1").await;
+    let (st, v) = op_send(s.addr, "omp-ext-1", "host caller").await;
     assert_eq!(st, 202, "{v}");
     let id = v["id"].as_str().unwrap().to_string();
     // Without the token a forged outsider never even reaches the handler.
@@ -950,6 +951,20 @@ async fn a_non_loopback_token_caller_cannot_claim_but_may_report_and_the_hold_is
     )
     .await;
     assert_eq!(st, 401);
+    // A wrong session id is `not-target` and does not consume the hold.
+    let (st, v) = seam(
+        s.addr,
+        &id,
+        "claim",
+        &json!({"session_id": "omp-other-1"}),
+        &XFF,
+    )
+    .await;
+    assert_eq!(st, 403, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:not-target");
+    assert!(v.get("text").is_none());
+    assert_eq!(state_of(&s.paths, &id), "queued");
+    // The target's token-holding caller off loopback gets the raw text.
     let (st, v) = seam(
         s.addr,
         &id,
@@ -958,20 +973,19 @@ async fn a_non_loopback_token_caller_cannot_claim_but_may_report_and_the_hold_is
         &XFF,
     )
     .await;
-    assert_eq!(st, 403, "{v}");
-    assert_eq!(problem_type(&v), "urn:kb:errors:loopback-only");
-    assert!(v.get("text").is_none());
-    assert_eq!(state_of(&s.paths, &id), "queued");
-    assert!(
-        ledger_rows(&s.paths)
-            .iter()
-            .all(|r| r.reason.as_deref() != Some("claimed")),
-        "a refused claim writes nothing"
-    );
-    let (st, c) = claim(s.addr, &id, "omp-ext-1").await;
-    assert_eq!(st, 200, "the hold is intact: {c}");
-    // The report only records an outcome: a token holder off loopback (a
-    // daemon in a container sees the host as a bridge address) is admitted.
+    assert_eq!(st, 200, "{v}");
+    assert!(v["text"].as_str().unwrap().ends_with("host caller"), "{v}");
+    // Once only.
+    let (st, v) = seam(
+        s.addr,
+        &id,
+        "claim",
+        &json!({"session_id": "omp-ext-1"}),
+        &XFF,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v["detail"].as_str().unwrap().contains("already-claimed"));
     let (st, v) = seam(
         s.addr,
         &id,
