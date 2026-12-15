@@ -285,6 +285,11 @@ pub struct Ctx<'a> {
 pub struct ArgInput<'a> {
     pub raw: &'a str,
     pub complete: bool,
+    /// DISPFIX3: a Bash call that asks to run OUTSIDE the sandbox
+    /// (`dangerouslyDisableSandbox: true`). No allow rule answers it; a deny
+    /// rule still does. `run_in_background` is deliberately NOT carried: the
+    /// rule answers the same command either way.
+    pub sandbox_off: bool,
 }
 
 fn bash_prefix(arg: &str, pat: &str) -> bool {
@@ -336,6 +341,9 @@ pub fn verdict<'a>(
     now: i64,
 ) -> Option<&'a RuleRecord> {
     [Effect::Deny, Effect::Allow].into_iter().find_map(|eff| {
+        if eff == Effect::Allow && arg.sandbox_off {
+            return None;
+        }
         recs.iter()
             .filter(|r| r.def.effect == eff && matches(r, ctx, tool, arg, now))
             .min_by_key(|r| r.seq)
@@ -379,6 +387,7 @@ mod tests {
         let arg = ArgInput {
             raw: case["raw"].as_str().unwrap(),
             complete: case["complete"].as_bool().unwrap(),
+            sandbox_off: case["sandbox_off"].as_bool().unwrap_or(false),
         };
         verdict(
             recs,

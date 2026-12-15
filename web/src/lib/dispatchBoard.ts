@@ -453,7 +453,12 @@ export function ruleFormFromPerm(
     return { ok: false, why: "omp requests may arrive without their whole arguments, so no rule is pre-filled from one." };
   }
   if (!PREFILL_TOOLS.has(ans.tool)) return { ok: false, why: "Standing rules cover Bash and file tools only." };
-  const arg = ans.args_scrubbed;
+  // DISPFIX3: the daemon appends fixed flag words to a Bash argument; they
+  // are not part of the command a rule matches.
+  if (ans.args_scrubbed.includes(" [sandbox off]")) {
+    return { ok: false, why: "A call outside the sandbox is never covered by a standing allow rule." };
+  }
+  const arg = ans.args_scrubbed.replace(/ \[background\]$/, "");
   if (arg === "" || arg === "(no arguments)") return { ok: false, why: "The request carries no argument to match." };
   if (arg.endsWith("...[truncated]")) return { ok: false, why: "The argument was cut: a rule needs the whole of it." };
   if (/\[redacted:|\[masked\]/.test(arg)) {

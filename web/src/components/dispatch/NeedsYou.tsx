@@ -100,6 +100,11 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, now }: CardProps) {
           a suggestion: nothing happens until you tap.
         </p>
       )}
+      {a.consent_note && (
+        <p className="kb-dispatch__warn" role="note" data-testid="dispatch-needs-note">
+          {a.consent_note}
+        </p>
+      )}
       {ans && (
         <dl className="kb-dispatch__answers" data-testid="dispatch-needs-answers">
           <dt>Session</dt>

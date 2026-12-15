@@ -2780,6 +2780,149 @@
    "now": 500,
    "rules": [],
    "expect": null
+  },
+  {
+   "name": "allow-never-answers-sandbox-off",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "ls",
+   "complete": true,
+   "now": 500,
+   "sandbox_off": true,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "ls",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ]
+  },
+  {
+   "name": "deny-still-answers-sandbox-off",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "ls",
+   "complete": true,
+   "now": 500,
+   "sandbox_off": true,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "deny",
+      "pattern": "ls",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:deny"
+  },
+  {
+   "name": "deny-beats-allow-with-sandbox-off",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "ls",
+   "complete": true,
+   "now": 500,
+   "sandbox_off": true,
+   "rules": [
+    {
+     "name": "a",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "ls",
+      "expires_at": 1000,
+      "note": ""
+     }
+    },
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "deny",
+      "pattern": "ls",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "d:deny"
+  },
+  {
+   "name": "allow-still-answers-run-in-background",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "ls",
+   "complete": true,
+   "now": 500,
+   "background": true,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "ls",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
   }
  ]
 }

@@ -114,8 +114,13 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
     let reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let reply_pid = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let pane_pid = Arc::new(std::sync::atomic::AtomicI64::new(PANE_PID));
+    // DISPFIX3: the paste-only flag of the REAL runner gate, kept as the
+    // runner's `rpc.rs` keeps it (set by a paste, cleared by an Enter or a
+    // key), so a slash or `@` delivery is judged by the real rule.
+    let paste_only = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (r2, q2) = (rows.clone(), reqs.clone());
     let (rp2, pp2) = (reply_pid.clone(), pane_pid.clone());
+    let po2 = paste_only.clone();
     tokio::spawn(async move {
         let seq = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         loop {
@@ -124,6 +129,7 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
             };
             let (rows, reqs, seq) = (r2.clone(), q2.clone(), seq.clone());
             let (rp, pp) = (rp2.clone(), pp2.clone());
+            let po = po2.clone();
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stream);
                 let mut line = String::new();
@@ -149,7 +155,33 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
                             json!({"status": "ok", "data": {"id": id}})
                         }
                     }
-                    "viewer_open" | "viewer_close" | "paste" | "enter" | "keys" => {
+                    "paste" => {
+                        po.store(
+                            kb_term::runner::paste::is_paste_only(
+                                req["text"].as_str().unwrap_or_default(),
+                            ),
+                            std::sync::atomic::Ordering::SeqCst,
+                        );
+                        json!({"status": "ok", "data": {}})
+                    }
+                    "enter" => match kb_term::runner::enter::enter_gate(
+                        req["blocked"].as_bool().unwrap_or(false),
+                        req["from_composer"].as_bool().unwrap_or(false),
+                        po.load(std::sync::atomic::Ordering::SeqCst),
+                    ) {
+                        Ok(()) => {
+                            po.store(false, std::sync::atomic::Ordering::SeqCst);
+                            json!({"status": "ok", "data": {}})
+                        }
+                        Err(e) => {
+                            json!({"status": "err", "code": e.code(), "message": "gate"})
+                        }
+                    },
+                    "keys" => {
+                        po.store(false, std::sync::atomic::Ordering::SeqCst);
+                        json!({"status": "ok", "data": {}})
+                    }
+                    "viewer_open" | "viewer_close" => {
                         json!({"status": "ok", "data": {}})
                     }
                     _ => json!({"status": "err", "code": "not-found", "message": "no script"}),
@@ -1577,6 +1609,86 @@ async fn stopping_a_queued_act_cancels_it_and_a_strangers_stop_changes_nothing()
     assert_eq!(problem_type(&v), "urn:kb:errors:not-stoppable");
 }
 
+/// DISPFIX3: the sender's own start that is still `queued` (its child never
+/// bound a session, e.g. it sits at a folder-trust prompt) is cancelled by
+/// the same sender's stop, its terminal is left running, and a second stop
+/// of the now final act names the final state.
+#[tokio::test]
+async fn the_sender_stops_its_own_queued_start_and_the_terminal_stays_open() {
+    let s = boot(Opts::on(), |_| {}).await;
+    beat(s.addr, "parent-1", "start", None).await;
+    let (st, v) = post_start(s.addr, &agent_body("child work", "parent-1"), false).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["state"], "queued", "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!(s.fake.count("launch"), 1);
+
+    let (st, v) = post_start(s.addr, &stop_body(&id, Some("parent-1")), false).await;
+    assert_eq!(st, 202, "a queued start of yours is stoppable: {v}");
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{id} is now cancelled")),
+        "{v}"
+    );
+    assert_eq!(show(s.addr, &id).await["state"], "cancelled");
+    assert_eq!(s.fake.count("kill"), 0, "the terminal is left running");
+    assert_eq!(s.fake.count("paste"), 0);
+
+    let (st, v) = post_start(s.addr, &stop_body(&id, Some("parent-1")), false).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:not-stoppable");
+    let detail = v["detail"].as_str().unwrap();
+    assert!(
+        detail.contains(&format!("{id} already ended: cancelled")),
+        "the detail names the final state: {detail}"
+    );
+}
+
+/// DISPFIX3: a start whose terminal never bound a session ends
+/// `refused:not-ready`; a later stop says so by name (and the act stays
+/// refused), where the generic refusal read like a queued act being refused.
+#[tokio::test]
+async fn stopping_a_start_that_ended_not_ready_names_its_final_state() {
+    let s = boot(Opts::on(), |p| {
+        let l = DispatchLedger::open(p).unwrap();
+        let mut st = NewRow::new(
+            chrono::Utc::now().timestamp() - 600,
+            Kind::Start,
+            agent("parent-1"),
+        );
+        st.consent = Consent::Free;
+        st.depth = 1;
+        st.to = Some(kb_core::dispatch::Target {
+            harness: "claude".into(),
+            cwd_basename: "proj".into(),
+            ..Default::default()
+        });
+        st.body_raw = Some("seeded");
+        let act = l.append(st).unwrap();
+        let mut o = NewRow::new(act.at + 1, Kind::Outcome, daemon());
+        o.of = Some(act.id);
+        o.state = Some(OutcomeState::Refused);
+        o.reason = Some("not-ready".into());
+        o.consent = Consent::Free;
+        l.append(o).unwrap();
+    })
+    .await;
+    beat(s.addr, "parent-1", "start", None).await;
+    let (st, v) = post_start(s.addr, &stop_body("d-1", Some("parent-1")), false).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:not-stoppable");
+    assert!(
+        v["detail"]
+            .as_str()
+            .unwrap()
+            .contains("d-1 already ended: refused:not-ready"),
+        "{v}"
+    );
+    assert_eq!(show(s.addr, "d-1").await["state"], "refused:not-ready");
+}
+
 /// An operator route (`pause`, `deny`, `stop-chain`) with the SPA headers.
 async fn operator_post(addr: std::net::SocketAddr, path: &str) -> u16 {
     reqwest::Client::new()
@@ -1838,6 +1950,44 @@ async fn a_slash_command_is_delegable_and_pasted_alone_without_the_marker() {
     );
     assert_eq!(row.body.as_ref().unwrap().scrubbed, "/exit");
     assert_eq!(row.consent, Consent::Operator);
+}
+
+/// DISPFIX3: the fake runner here applies the REAL runner gate, so a slash
+/// or `@` text is submitted only when the daemon sends the Enter on the
+/// explicit key path (`from_composer: false`), never as a composer Enter.
+#[tokio::test]
+async fn slash_and_at_texts_are_submitted_through_the_real_runner_gate() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    for (i, text) in ["/cost", "@README.md hi", "plain words"].iter().enumerate() {
+        let (st, v) =
+            post_start(s.addr, &send_body("child-1", text, Some("parent-1")), false).await;
+        assert_eq!(
+            (st, v["state"].as_str()),
+            (202, Some("delivered")),
+            "{text}: {v}"
+        );
+        assert_eq!(s.fake.count("enter"), i + 1, "{text}");
+    }
+    let enters: Vec<Value> = s
+        .fake
+        .reqs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["op"] == "enter")
+        .cloned()
+        .collect();
+    assert_eq!(enters.len(), 3);
+    assert!(
+        enters.iter().all(|r| r["from_composer"] == json!(false)),
+        "{enters:?}"
+    );
+    assert_eq!(
+        s.fake.count("keys"),
+        0,
+        "nothing was refused, nothing cleared"
+    );
 }
 
 #[tokio::test]

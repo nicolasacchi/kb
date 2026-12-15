@@ -376,6 +376,11 @@ approving starts a second copy on the same transcript if it is.";
 pub(crate) const NOTE_FORK_COST: &str =
     "Approving runs a fork that costs tokens on the operator's account.";
 
+/// DISPFIX3: the card paragraph of a permission request that asks to run
+/// OUTSIDE the sandbox. Fixed text, selected by the flag suffix alone.
+pub(crate) const NOTE_SANDBOX_OFF: &str = "This call asks to run OUTSIDE the sandbox; \
+standing allow rules do not cover it.";
+
 impl<'a> Index<'a> {
     fn new(rows: &'a [Row]) -> Self {
         let mut sorted: Vec<&Row> = rows.iter().collect();
@@ -417,6 +422,16 @@ impl<'a> Index<'a> {
             }
             Kind::Ask if !crate::routes::dispatch_question::is_question(r) => {
                 Some(NOTE_FORK_COST.to_string())
+            }
+            Kind::Answer
+                if crate::routes::dispatch_perm::is_perm(r)
+                    && r.answers.as_ref().is_some_and(|a| {
+                        a.tool == "Bash"
+                            && a.args_scrubbed
+                                .contains(crate::routes::dispatch_perm::SUFFIX_SANDBOX_OFF)
+                    }) =>
+            {
+                Some(NOTE_SANDBOX_OFF.to_string())
             }
             _ => None,
         }
