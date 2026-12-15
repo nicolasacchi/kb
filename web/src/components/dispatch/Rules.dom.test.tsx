@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { DispatchAct, DispatchRule } from "../../api/dispatch";
 import type { DispatchActions } from "../../hooks/useDispatchActions";
-import { ruleBody, ruleDecisionText, ruleFormFromPerm, ruleLeftText, type RuleForm } from "../../lib/dispatchBoard";
+import { permFlags, ruleBody, ruleDecisionText, ruleFormFromPerm, ruleLeftText, type RuleForm } from "../../lib/dispatchBoard";
 
 const { createRule } = vi.hoisted(() => ({
   createRule: vi.fn(async (..._args: unknown[]) => ({ id: "d-30", expires_at: 9_999_999_999 })),
@@ -383,5 +383,19 @@ describe("the audit trail and the pure helpers", () => {
     const off = ruleFormFromPerm(withArgs("npm test [sandbox off]"));
     expect(off.ok).toBe(false);
     expect(ruleFormFromPerm(withArgs("npm test [sandbox off] [background]")).ok).toBe(false);
+  });
+
+  it("the sandbox flag is read by position: the words mid-command do not refuse (DISPCLEAN)", () => {
+    const withArgs = (args_scrubbed: string) => ({
+      kind: "answer" as const,
+      answers: { tool: "Bash", args_sha: "x", args_scrubbed },
+      to: perm().to,
+    });
+    const mid = ruleFormFromPerm(withArgs("echo [sandbox off] hi"));
+    expect(mid.ok && mid.form.pattern).toBe("echo [sandbox off] hi");
+    expect(permFlags("echo [sandbox off] hi")).toEqual({ sandboxOff: false, background: false });
+    expect(permFlags("npm test [sandbox off]")).toEqual({ sandboxOff: true, background: false });
+    expect(permFlags("npm test [sandbox off] [background]")).toEqual({ sandboxOff: true, background: true });
+    expect(permFlags("npm test [background]")).toEqual({ sandboxOff: false, background: true });
   });
 });

@@ -427,8 +427,8 @@ impl<'a> Index<'a> {
                 if crate::routes::dispatch_perm::is_perm(r)
                     && r.answers.as_ref().is_some_and(|a| {
                         a.tool == "Bash"
-                            && a.args_scrubbed
-                                .contains(crate::routes::dispatch_perm::SUFFIX_SANDBOX_OFF)
+                            && crate::routes::dispatch_perm::perm_flags(&a.args_scrubbed)
+                                .sandbox_off
                     }) =>
             {
                 Some(NOTE_SANDBOX_OFF.to_string())
