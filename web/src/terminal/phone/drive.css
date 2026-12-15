@@ -621,3 +621,11 @@
 .kb-drive__input {
   overscroll-behavior: contain;
 }
+
+/* TERMLEFT: the Left confirm's "do not ask again" row is a touch target. */
+.kb-drive__noask {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--touch-min);
+}
