@@ -955,9 +955,12 @@ export function startSseInvalidationBridge(): () => void {
       checkIdentity(true);
     }),
   );
-  checkIdentity(false);
+  // The baseline is read a few seconds after boot (never inside the first
+  // paint's request burst); a flip before it lands takes the baseline itself.
+  const baselineTimer = setTimeout(() => checkIdentity(false), 3_000);
   offs.push(() => {
     alive = false;
+    clearTimeout(baselineTimer);
   });
 
   return () => offs.forEach((off) => off());

@@ -509,22 +509,30 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it("a changed daemon started_at at the flip invalidates everything", async () => {
-    await new Promise((r) => setTimeout(r, 0));
+  const worldCalls = () => spy.mock.calls.filter((c: unknown[]) => c.length === 0).length;
+  const settle = () => new Promise((r) => setTimeout(r, 10));
+
+  it("a changed daemon started_at at a later flip invalidates everything", async () => {
+    // First flip: no baseline yet, it takes one and keeps the cache.
+    emitStatus("disconnected");
+    emitStatus("idle");
+    await settle();
+    expect(worldCalls()).toBe(0);
+    // The daemon restarted: a new started_at at the next flip.
     identityStartedAt = "t1";
     emitStatus("disconnected");
     emitStatus("idle");
-    await vi.waitFor(() => {
-      expect(spy.mock.calls.some((c: unknown[]) => c.length === 0)).toBe(true);
-    });
+    await vi.waitFor(() => expect(worldCalls()).toBe(1));
   });
 
-  it("an unchanged daemon started_at at the flip keeps the world cache", async () => {
-    await new Promise((r) => setTimeout(r, 0));
+  it("an unchanged daemon started_at at a later flip keeps the world cache", async () => {
     emitStatus("disconnected");
     emitStatus("idle");
-    await new Promise((r) => setTimeout(r, 10));
-    expect(spy.mock.calls.some((c: unknown[]) => c.length === 0)).toBe(false);
+    await settle();
+    emitStatus("disconnected");
+    emitStatus("idle");
+    await settle();
+    expect(worldCalls()).toBe(0);
   });
 
   // FXA4 — real-client pins (brief §7): seed the actual cache and observe
