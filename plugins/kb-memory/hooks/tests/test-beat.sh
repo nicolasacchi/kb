@@ -1715,6 +1715,13 @@ for src in clear resume startup; do
   [ "$(jget "$o" '.event')" = "start" ] || bad "DISPSLASH2: source=$src start changed (got: $o)"
 done
 ok "DISPSLASH2: clear/resume/startup starts are unchanged (start)"
+# the synthetic turn_end carries NO companion status even with permission_mode
+: >"$KB_BEAT_COMPANION_LOG"
+ds_pre ds2-pm manual >/dev/null
+o="$(jq -cn --arg c "$CREPO" '{session_id:"ds2-pm",cwd:$c,source:"compact",permission_mode:"plan"}' | env KB_BEAT_DRYRUN=1 "$BEAT" claude start 2>/dev/null)"
+sleep 1
+[ "$(jget "$o" '.event')" = "turn_end" ] && [ ! -s "$KB_BEAT_COMPANION_LOG" ] \
+  && ok "DISPSLASH2: the synthetic turn_end sends no companion status" || bad "synthetic turn_end companion (o=$o log=$(cat "$KB_BEAT_COMPANION_LOG"))"
 o="$(jq -cn '{session_id:"ds2-kill",prompt:"/compact"}' | env KB_BEAT=0 KB_BEAT_DRYRUN=1 "$BEAT" claude prompt 2>/dev/null)"
 [ -z "$o" ] && ok "DISPSLASH2: KB_BEAT=0 stays silent" || bad "KB_BEAT=0 (got: $o)"
 

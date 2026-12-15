@@ -361,7 +361,7 @@ case "$event" in
           _cm_now="$(date +%s 2>/dev/null)" || _cm_now=""
           case "$_cm_at$_cm_now" in
             '' | *[!0-9]*) ;;
-            *) [ -n "$_cm_at" ] && [ -n "$_cm_now" ] && [ $((_cm_now - _cm_at)) -le 600 ] && event="turn_end" ;;
+            *) [ -n "$_cm_at" ] && [ -n "$_cm_now" ] && [ $((_cm_now - _cm_at)) -le 600 ] && { event="turn_end"; _beat_synth_turn_end=1; } ;;
           esac
         fi
       fi
@@ -680,6 +680,8 @@ fi
 beat_companion() {
   [ "$harness" = "claude" ] || return 0
   case "$event" in prompt | turn_end) ;; *) return 0 ;; esac
+  # DISPSLASH2: a SessionStart rewritten to turn_end is not a real turn end.
+  [ "${_beat_synth_turn_end:-0}" != "1" ] || return 0
   [ "${KB_BEAT_STATUS:-}" != "0" ] || return 0
   local pmode cbranch cin
   pmode="$(jq_field '.permission_mode // empty | strings' "$input")"

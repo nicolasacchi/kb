@@ -698,8 +698,9 @@ pub struct DeliveryService {
     /// DISPSLASH2: the delivery time of the last slash paste per terminal.
     /// Unlike `after_slash` a beat does not clear it: it bounds the BUSY
     /// hold of a target that stays `working` after a command that ran no
-    /// turn. Cleared by a `turn_end`, the session ending, a gone terminal
-    /// and the release itself. Memory only, no text, never held across an
+    /// turn. Cleared by a `turn_end`, the session ending, a gone terminal,
+    /// the release itself and any later non-slash delivery to the terminal;
+    /// ignored once older than the queue TTL. Memory only, no text, never held across an
     /// `.await`.
     slash_sent: Mutex<HashMap<String, SlashMark>>,
     /// Test seam: parks the NEXT ledger read after it has read, so a test
@@ -1539,6 +1540,10 @@ impl DeliveryService {
                 };
                 self.marks().insert(term.to_string(), mark());
                 self.slash_sent_book().insert(term.to_string(), mark());
+            } else if let (false, Some(term)) = (slash, term_id) {
+                // DISPSLASH2: later non-slash text went in, so the slash
+                // record no longer describes this terminal's state.
+                self.slash_sent_book().remove(term);
             }
             if let Some(sid) = session_id.or(e.session.as_deref()) {
                 self.awaiting_seen
@@ -1639,8 +1644,14 @@ impl DeliveryService {
                     // delivery of ours, with no beat of any kind for the
                     // settle window, ran no turn for it: not busy, deliver
                     // flagged. A recent beat keeps it busy.
-                    let sent = self.slash_sent_book().get(&term).map(|m| m.at);
                     let now = self.clock.now_unix();
+                    // A record older than the queue TTL no longer describes
+                    // the aftermath of a command: ordinary busy rules apply.
+                    let sent = self
+                        .slash_sent_book()
+                        .get(&term)
+                        .map(|m| m.at)
+                        .filter(|at| now - at < QUEUE_TTL_SECS);
                     let released = sent.is_some_and(|at| {
                         now - at >= SLASH_SETTLE_SECS
                             && facts
@@ -4585,6 +4596,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_turn_end_clears_the_record_so_a_later_quiet_working_target_stays_held() {
+        let r = slash_rig();
+        let b = slash_then_working_then_send(&r).await;
+        r.clock.0.store(1_008, Ordering::SeqCst);
+        r.set_state(Some(LiveState::Waiting), false);
+        r.svc.on_beat("sess-1").await;
+        assert_eq!(
+            r.svc.on_turn_end("sess-1").await,
+            vec![(b, SubmitOutcome::Delivered)]
+        );
+        r.set_state(Some(LiveState::Working), false);
+        set_activity(&r, None);
+        r.clock.0.store(1_100, Ordering::SeqCst);
+        let c = r.send("again");
+        assert_eq!(
+            r.svc.submit(c, paste_op("again")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert!(r.svc.tick().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_later_non_slash_delivery_drops_the_record() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        // Past the window, target idle: a plain delivery goes out.
+        r.clock.0.store(1_030, Ordering::SeqCst);
+        let b = r.send("do X");
+        assert_eq!(
+            r.svc.submit(b, paste_op("do X")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        // A real turn is running and has been quiet for 30 s.
+        r.set_state(Some(LiveState::Working), false);
+        set_activity(&r, Some(1_030));
+        r.clock.0.store(1_060, Ordering::SeqCst);
+        let c = r.send("third");
+        assert_eq!(
+            r.svc.submit(c, paste_op("third")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        r.clock.0.store(1_100, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty());
+        assert_eq!(r.runner.pasted_texts(), ["/compact", "do X"]);
+    }
+
+    #[tokio::test]
+    async fn a_record_older_than_the_queue_ttl_is_ignored() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        r.set_state(Some(LiveState::Working), false);
+        set_activity(&r, None);
+        r.clock.0.store(1_000 + QUEUE_TTL_SECS + 5, Ordering::SeqCst);
+        let b = r.send("late");
+        assert_eq!(
+            r.svc.submit(b, paste_op("late")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert!(r.svc.tick().await.is_empty());
+        assert_eq!(r.runner.pasted_texts(), ["/compact"]);
+    }
+
+    #[tokio::test]
+    async fn a_gone_terminal_drops_the_record() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        r.runner.set(Box::new(|q| match q {
+            RunnerRequest::Paste { .. } => Some(err("not-found")),
+            _ => None,
+        }));
+        r.clock.0.store(1_030, Ordering::SeqCst);
+        let b = r.send("gone");
+        assert_eq!(
+            r.svc.submit(b, paste_op("gone")).await.unwrap(),
+            SubmitOutcome::Refused("target-gone".into())
+        );
+        r.runner.set(real_gate(Arc::new(AtomicBool::new(false))));
+        r.set_state(Some(LiveState::Working), false);
+        set_activity(&r, None);
+        r.clock.0.store(1_100, Ordering::SeqCst);
+        let c = r.send("back");
+        assert_eq!(
+            r.svc.submit(c, paste_op("back")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert!(r.svc.tick().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn a_forgotten_session_drops_the_busy_after_slash_record() {
         let r = slash_rig();
         deliver_slash(&r).await;
@@ -4609,6 +4709,10 @@ mod tests {
         assert_eq!(
             r.svc.submit(b, paste_op("hello")).await.unwrap(),
             SubmitOutcome::Held
+        );
+        assert!(
+            r.svc.lock().held.values().all(|e| !e.busy_after_slash),
+            "no slash was sent: the entry is not a busy-after-slash hold"
         );
         r.clock.0.store(1_500, Ordering::SeqCst);
         assert!(r.svc.tick().await.is_empty());
