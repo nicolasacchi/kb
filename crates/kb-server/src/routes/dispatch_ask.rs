@@ -25,9 +25,12 @@
 //!
 //! Posture:
 //!
-//! - Both routes are LOOPBACK-ONLY, hard (the same `preflight` as claim and
-//!   report): the begin answer names a working directory, and the fork runs
-//!   on the daemon's host.
+//! - Both routes admit a loopback caller or one holding the daemon token
+//!   (the same `preflight` as claim and report; operator ruling 2026-12-15,
+//!   a host caller of a containerised daemon is a bridge address). The begin
+//!   answer names a working directory and a resume id, which only the act's
+//!   sender gets (`not-sender`); the CLI checks the directory exists on its
+//!   own machine before it forks.
 //! - The caller is always a CLAIMED agent. It must be the act's sender: a
 //!   session sender needs the same `session_id`; an ask made without a
 //!   session (the CLI with no `KB_SESSION_ID`) is begun without one. An

@@ -490,7 +490,7 @@ async fn report(
 
 /// A forged non-loopback client WITH the daemon's bearer token: past
 /// `auth_bearer` (which would 401 a token-less outsider first), so the
-/// handler's own loopback-only rule is what answers.
+/// handler's own seam rule is what answers.
 const TOKEN: &str = "test-token-fixture-deadbeef";
 const XFF: [(&str, &str); 2] = [
     ("X-Forwarded-For", "203.0.113.9"),
@@ -1298,7 +1298,7 @@ async fn an_approved_interrupt_to_an_omp_session_outside_kb_term_is_claimed_once
 }
 
 #[tokio::test]
-async fn a_plain_claim_carries_no_interrupt_key_and_a_non_loopback_claim_is_403() {
+async fn a_plain_claim_carries_no_interrupt_key_and_a_non_loopback_token_claim_carries_it() {
     let s = boot(opts_on(), |paths| {
         std::fs::create_dir_all(&paths.config).unwrap();
         std::fs::write(paths.token_file(), TOKEN).unwrap();
@@ -1333,10 +1333,13 @@ async fn a_plain_claim_carries_no_interrupt_key_and_a_non_loopback_claim_is_403(
         &XFF,
     )
     .await;
-    assert_eq!(st, 403, "{v}");
-    assert_eq!(problem_type(&v), "urn:kb:errors:loopback-only");
-    assert!(v.get("text").is_none() && v.get("interrupt").is_none());
-    assert_eq!(state_of(&s.paths, &id), "queued", "the hold is intact");
-    let (st, c) = claim(s.addr, &id, "omp-ext-1").await;
-    assert_eq!((st, &c["interrupt"]), (200, &json!(true)), "{c}");
+    // A token holder off loopback (2026-12-15 ruling) is admitted and gets
+    // the same answer, interrupt flag included; the hold is then consumed.
+    assert_eq!((st, &v["interrupt"]), (200, &json!(true)), "{v}");
+    assert!(
+        v["text"].as_str().unwrap().ends_with("stop and read"),
+        "{v}"
+    );
+    let (st, _) = claim(s.addr, &id, "omp-ext-1").await;
+    assert_eq!(st, 409, "claimed once");
 }

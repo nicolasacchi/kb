@@ -1,7 +1,7 @@
 //! kbt2 DISP36 — the daemon half of a side question by linked fork, over the
 //! REAL router. `kind=ask` records an act (consent as `send`, nothing pasted
 //! or held); once it is released `POST /api/dispatch/{id}/fork` hands the
-//! asking CLI the resume id and cwd, once, loopback only; `fork-report`
+//! asking CLI the resume id and cwd, once, loopback or the daemon token; `fork-report`
 //! records the fork's answer as a `reply` linked to the ask. A fake runner
 //! proves the runner is never involved, and a source scan proves the daemon
 //! spawns no process.
@@ -352,7 +352,7 @@ async fn seam(
 
 /// A forged non-loopback client WITH the daemon's bearer token: past
 /// `auth_bearer` (which would 401 a token-less outsider first), so the
-/// handler's own loopback-only rule is what answers.
+/// handler's own seam rule is what answers.
 const TOKEN: &str = "test-token-fixture-deadbeef";
 const XFF: [(&str, &str); 2] = [
     ("X-Forwarded-For", "203.0.113.9"),
@@ -913,7 +913,7 @@ async fn an_answer_is_scrubbed_capped_with_a_marker_and_never_starts_with_a_ment
 }
 
 #[tokio::test]
-async fn a_non_loopback_token_caller_cannot_fork() {
+async fn a_non_loopback_token_caller_forks_once() {
     let s = boot(opts_on(), |paths| {
         seed_chain(paths);
         std::fs::create_dir_all(&paths.config).unwrap();
@@ -934,9 +934,13 @@ async fn a_non_loopback_token_caller_cannot_fork() {
     )
     .await;
     assert_eq!(st, 401);
-    // `fork` hands out the resume id and the full cwd, which no ledger read
-    // exposes: it stays loopback-only even for a token holder. (`fork-report`
-    // only records an outcome and admits one: tests/dispatch_host.rs.)
+    // Another session id is `not-sender` and starts nothing.
+    let (st, v) = seam(s.addr, &id, "fork", &json!({"session_id": "child-1"}), &XFF).await;
+    assert_eq!(st, 403, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:not-sender");
+    assert!(v.get("cwd").is_none());
+    assert!(rows_of(&s.paths, |r| r.reason.as_deref() == Some("fork-started")).is_empty());
+    // The sender's token-holding caller off loopback gets the begin answer.
     let (st, v) = seam(
         s.addr,
         &id,
@@ -945,11 +949,20 @@ async fn a_non_loopback_token_caller_cannot_fork() {
         &XFF,
     )
     .await;
-    assert_eq!(st, 403, "{v}");
-    assert_eq!(problem_type(&v), "urn:kb:errors:loopback-only");
-    assert!(v.get("cwd").is_none());
-    assert!(rows_of(&s.paths, |r| r.reason.as_deref() == Some("fork-started")).is_empty());
-    assert_eq!(fork(s.addr, &id, Some("parent-1")).await.0, 200);
+    assert_eq!(st, 200, "{v}");
+    for k in ["id", "harness", "resume_id", "cwd", "to_session"] {
+        assert!(v.get(k).is_some(), "{k}: {v}");
+    }
+    let (st, v) = seam(
+        s.addr,
+        &id,
+        "fork",
+        &json!({"session_id": "parent-1"}),
+        &XFF,
+    )
+    .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:already-started");
 }
 
 #[tokio::test]

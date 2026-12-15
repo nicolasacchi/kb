@@ -610,7 +610,7 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         )
         .route("/dispatch/{id}/deny", post(routes::dispatch_ops::deny))
         // kbt2 DISP35 (sessctl U3.4) -- the omp extension's claim/report
-        // seam. Loopback-only (the claim answer carries raw text), claimed
+        // seam. Loopback or the daemon token (the claim answer carries raw text), claimed
         // agents only, never operator-labelled; same `auth_bearer`, same
         // empty 404 when `[dispatch]` is off.
         .route("/dispatch/{id}/claim", post(routes::dispatch_claim::claim))
@@ -620,7 +620,7 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         )
         // kbt2 DISP36 (sessctl U3.5) -- the daemon half of a side question
         // by linked fork: hand the asking CLI the resume id and cwd once the
-        // ask is released, and record the fork's answer. Loopback-only,
+        // ask is released, and record the fork's answer. Loopback or the daemon token,
         // claimed agents only; the daemon spawns nothing.
         .route("/dispatch/{id}/fork", post(routes::dispatch_ask::fork))
         .route(
@@ -628,7 +628,7 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
             post(routes::dispatch_ask::fork_report),
         )
         // kbt2 DISP42 (sessctl U4.2) -- the Claude permission hook. The two
-        // hook routes are loopback-only and claimed-agent only, and a
+        // hook routes admit loopback or the daemon token (DISPHOST) and claimed agents only, and a
         // bodiless 404 unless `[dispatch] permission_hook` is on; the
         // decision sits behind the terminal-tier gate; `permit` is an agent
         // PROPOSAL that always waits for the operator.

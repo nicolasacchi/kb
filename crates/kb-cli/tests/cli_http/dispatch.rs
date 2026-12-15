@@ -2091,3 +2091,181 @@ async fn rules_lists_standing_rules_and_nothing_writes_one() {
     let (code, _, _) = run(&tmp, &url, &["dispatch", "revoke", "d-1"]);
     assert_ne!(code, 0);
 }
+
+// ---------------------------------------------------------------------------
+// DISPHOST2: claim / report / ask send the daemon token, and `ask` reaches a
+// daemon on another address when it holds one.
+// ---------------------------------------------------------------------------
+
+const HOST_TOKEN: &str = "host-token-fixture-0123456789";
+
+struct BearerFake {
+    url: String,
+    /// `(request line, lowercased head)` of every request.
+    seen: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+}
+
+impl BearerFake {
+    fn heads_of(&self, prefix: &str) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(l, _)| l.starts_with(prefix))
+            .map(|(_, h)| h.clone())
+            .collect()
+    }
+}
+
+/// A fake daemon on `host` that records every request head. `claim`,
+/// `report` and the ask act answer fixed bodies; `fork` names `cwd`.
+async fn bearer_fake(host: &str, cwd: &str) -> BearerFake {
+    let listener = TcpListener::bind(format!("{host}:0")).await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    let cwd = cwd.to_string();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let (s2, cwd) = (s2.clone(), cwd.clone());
+            tokio::spawn(async move {
+                let (head, _body) = read_request(&mut sock).await;
+                let line = head
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches(" HTTP/1.1")
+                    .to_string();
+                s2.lock()
+                    .unwrap()
+                    .push((line.clone(), head.to_ascii_lowercase()));
+                let resp = if line.ends_with("/claim") {
+                    http_reply(200, CLAIMED)
+                } else if line.ends_with("/fork-report") || line.ends_with("/report") {
+                    http_reply(200, r#"{"id":"d-3","state":"delivered"}"#)
+                } else if line.ends_with("/fork") {
+                    http_reply(
+                        200,
+                        &json!({"id": "d-7", "harness": "claude", "resume_id": "child-1",
+                                "cwd": cwd, "to_session": "child-1"})
+                        .to_string(),
+                    )
+                } else if line == "POST /api/dispatch" {
+                    http_reply(202, ASK_ACCEPTED)
+                } else {
+                    http_reply(200, "{}")
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    BearerFake { url, seen }
+}
+
+/// A kb command whose config dir holds `token` (or no token file at all).
+fn kb_with_token(
+    tmp: &tempfile::TempDir,
+    token: Option<&str>,
+    url: &str,
+    args: &[&str],
+) -> Command {
+    let cfg = tmp.path().join("cfg");
+    std::fs::create_dir_all(&cfg).unwrap();
+    if let Some(t) = token {
+        std::fs::write(cfg.join("token"), format!("{t}\n")).unwrap();
+    }
+    let cache = tmp.path().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let mut cmd = Command::cargo_bin("kb").unwrap();
+    cmd.env("KB_TEST_HTTP_TIMEOUT_SECS", common::http_timeout_secs())
+        .env("XDG_CACHE_HOME", &cache)
+        .env("KB_CONFIG_DIR", &cfg)
+        .env_remove("KB_SESSION_ID")
+        .args(["dispatch", "--daemon", url])
+        .args(args);
+    cmd
+}
+
+fn has_bearer(head: &str) -> bool {
+    head.contains(&format!("authorization: bearer {HOST_TOKEN}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claim_and_report_send_the_token_file_as_a_bearer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = bearer_fake("127.0.0.1", "/nonexistent").await;
+    let o = kb_with_token(
+        &tmp,
+        Some(HOST_TOKEN),
+        &fake.url,
+        &["claim", "d-3", "--session", "s-9"],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let o = kb_with_token(
+        &tmp,
+        Some(HOST_TOKEN),
+        &fake.url,
+        &[
+            "report",
+            "d-3",
+            "--session",
+            "s-9",
+            "--outcome",
+            "delivered",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    for verb in ["claim", "report"] {
+        let heads = fake.heads_of(&format!("POST /api/dispatch/d-3/{verb}"));
+        assert_eq!(heads.len(), 1, "{verb}");
+        assert!(has_bearer(&heads[0]), "{verb}: {}", heads[0]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_with_a_token_reaches_a_non_local_base_and_checks_the_cwd_here() {
+    let tmp = tempfile::tempdir().unwrap();
+    // 127.0.0.2 is this host but not one of the three names `base_is_local`
+    // knows, so the guard sees a daemon on another address.
+    let fake = bearer_fake("127.0.0.2", "/nonexistent/disphost2-cwd").await;
+    assert!(!fake.url.contains("127.0.0.1"));
+    let o = kb_with_token(&tmp, Some(HOST_TOKEN), &fake.url, &["ask", "child-1", "q"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!err.contains("point --daemon at a local daemon"), "{err}");
+    assert!(err.contains("not on this machine"), "{err}");
+    for line in ["POST /api/dispatch", "POST /api/dispatch/d-7/fork"] {
+        let heads = fake.heads_of(line);
+        assert!(
+            heads.iter().any(|h| has_bearer(h)),
+            "{line} carried no bearer: {heads:?}"
+        );
+    }
+    // The fork-report that records the failure also carries it.
+    let heads = fake.heads_of("POST /api/dispatch/d-7/fork-report");
+    assert!(heads.iter().all(|h| has_bearer(h)), "{heads:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_without_a_token_still_refuses_a_non_local_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = bearer_fake("127.0.0.2", "/nonexistent/disphost2-cwd").await;
+    let o = kb_with_token(&tmp, None, &fake.url, &["ask", "child-1", "q"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(err.contains("point --daemon at a local daemon"), "{err}");
+    assert!(
+        fake.heads_of("POST /api/dispatch").is_empty(),
+        "nothing was posted"
+    );
+}

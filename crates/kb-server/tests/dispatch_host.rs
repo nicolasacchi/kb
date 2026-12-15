@@ -138,7 +138,7 @@ enum Seam {
 
 /// The seams a token holder is admitted to, with the status each answers
 /// once past the gate (an unknown act is a 404, a filed request a 202).
-const OPEN: [(Seam, u16); 8] = [
+const OPEN: [(Seam, u16); 10] = [
     (Seam::PermPost, 202),
     (Seam::PermPoll, 404),
     (Seam::PermGiveup, 404),
@@ -147,9 +147,10 @@ const OPEN: [(Seam, u16); 8] = [
     (Seam::QuestionGiveup, 404),
     (Seam::Report, 404),
     (Seam::ForkReport, 404),
+    // 2026-12-15 operator ruling: claim and fork join the open seams.
+    (Seam::Claim, 404),
+    (Seam::Fork, 404),
 ];
-/// The seams that hand out something no off-loopback read holds.
-const CLOSED: [Seam; 2] = [Seam::Claim, Seam::Fork];
 
 fn req(
     addr: std::net::SocketAddr,
@@ -250,28 +251,30 @@ async fn a_legacy_token_caller_off_loopback_is_admitted_to_every_open_seam() {
 
 #[tokio::test]
 async fn a_registry_token_caller_off_loopback_is_admitted_on_either_header() {
-    let s = boot(true, true).await;
+    // One stack per header: the claim/report/fork seams share a per-session
+    // rate budget, so each header gets its own ledger.
     let bearer = format!("Bearer {REGISTRY}");
-    for (seam, want) in OPEN {
-        let (st, text, _) = call(s.addr, seam, &[OUT, ("Authorization", bearer.as_str())]).await;
-        assert_eq!(st, want, "{seam:?} authorization: {text}");
-        let (st, text, _) = call(s.addr, seam, &[OUT, ("X-Kb-Token", REGISTRY)]).await;
-        assert_eq!(st, want, "{seam:?} x-kb-token: {text}");
+    for (name, value) in [("Authorization", bearer.as_str()), ("X-Kb-Token", REGISTRY)] {
+        let s = boot(true, true).await;
+        for (seam, want) in OPEN {
+            let (st, text, _) = call(s.addr, seam, &[OUT, (name, value)]).await;
+            assert_eq!(st, want, "{seam:?} {name}: {text}");
+        }
     }
 }
 
 #[tokio::test]
-async fn claim_and_fork_stay_loopback_only_for_a_token_holder() {
+async fn claim_and_fork_admit_a_token_holder_off_loopback_but_not_a_header_or_nothing() {
     let s = boot(true, true).await;
     for tok in [format!("Bearer {LEGACY}"), format!("Bearer {REGISTRY}")] {
-        for seam in CLOSED {
+        for seam in [Seam::Claim, Seam::Fork] {
             let (st, _, v) = call(s.addr, seam, &[OUT, ("Authorization", tok.as_str())]).await;
-            refused_loopback_only(seam, st, &v);
-            assert!(v.get("text").is_none() && v.get("cwd").is_none(), "{v}");
+            assert_eq!(st, 404, "{seam:?}: {v}");
+            assert_eq!(urn(&v), "urn:kb:errors:dispatch-unknown", "{seam:?}: {v}");
         }
     }
-    // The same two from a loopback caller are past the rule (unknown act).
-    for seam in CLOSED {
+    // Loopback stays past the rule too (unknown act).
+    for seam in [Seam::Claim, Seam::Fork] {
         let (st, _, v) = call(s.addr, seam, &[]).await;
         assert_eq!(st, 404, "{seam:?}: {v}");
     }
@@ -294,10 +297,6 @@ async fn a_token_less_outsider_is_refused_at_every_seam() {
     // layer as the token-less fallback, refused by the seam rule.
     let s = boot(false, true).await;
     for (seam, _) in OPEN {
-        let (st, _, v) = call(s.addr, seam, &[OUT]).await;
-        refused_loopback_only(seam, st, &v);
-    }
-    for seam in CLOSED {
         let (st, _, v) = call(s.addr, seam, &[OUT]).await;
         refused_loopback_only(seam, st, &v);
     }
