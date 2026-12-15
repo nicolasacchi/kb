@@ -69,7 +69,9 @@ use serde_json::Value;
 use crate::dispatch_delivery::{AuditCtx, PolicyView};
 use crate::dispatch_rules as drules;
 use crate::middleware::Identity;
-use crate::routes::dispatch_claim::{agent, open_ledger, preflight, rate_check, ADMIT_SEAM};
+use crate::routes::dispatch_claim::{
+    agent, open_ledger, preflight, rate_check, rate_check_where, ADMIT_SEAM,
+};
 use crate::routes::dispatch_ops::{operator_gate, OpsWire};
 use crate::routes::dispatch_send::act_id_ok;
 use crate::routes::dispatch_start::{
@@ -958,7 +960,9 @@ async fn post_core(
         return problem(ERR_HANDS_OFF, StatusCode::CONFLICT, "hands-off");
     }
     let actor = agent(state, &sid);
-    if let Err(e) = rate_check(&rows, &actor, before, now) {
+    // A permission request is counted ONCE: by the attempt just noted, not
+    // again by the earlier `permission` answer rows it left in the ledger.
+    if let Err(e) = rate_check_where(&rows, &actor, before, now, |r| !is_perm(r)) {
         return e;
     }
     let view = registry_view(state, &sid, now);

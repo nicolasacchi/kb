@@ -19,10 +19,12 @@
 //!   (no `dispatch/` directory is created). The gate also requires
 //!   `[terminal] enabled`, so with the terminal tier off these routes are
 //!   404 even when dispatch is on.
-//! - THIS module is the ONLY place `Kind::Approve` is written. The ledger
-//!   alone cannot tell an operator approve from an agent's (an approve row
-//!   is just a row), so the ROUTE layer is the guard: no agent-reachable
-//!   route may write one. A source-scan test pins it.
+//! - THIS module is the place `Kind::Approve` is written for acts, plus the
+//!   two permission writers in `dispatch_perm.rs` (the operator's tap and a
+//!   standing rule's decision). The ledger alone cannot tell an operator
+//!   approve from an agent's (an approve row is just a row), so the ROUTE
+//!   layer is the guard: no agent-reachable route may write one. A
+//!   source-scan test pins the exact list of files.
 //! - Each appended row has `from.kind = operator`, `strength = operator`,
 //!   and fires `dispatch.updated` once through
 //!   [`dispatch_api::emit_updated`] (ids and state only, no text).
@@ -1341,6 +1343,13 @@ mod tests {
             "routes/dispatch_api.rs",
             "word table + thread/state rendering of approve rows (a read route)",
         )];
+        // The writers besides this module, each named with the reason. A rule
+        // decision is the operator's standing consent (creating operator,
+        // `claimed` strength), not an agent's call.
+        const OTHER_WRITERS: [(&str, &str); 1] = [(
+            "routes/dispatch_perm.rs",
+            "decide_by_rule (a standing rule's decision) and the operator's perm tap",
+        )];
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for ent in std::fs::read_dir(dir).unwrap().flatten() {
                 let p = ent.path();
@@ -1357,8 +1366,11 @@ mod tests {
         let mut naming = Vec::new();
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap();
-            // Non-test code only: everything before the first `#[cfg(test)]`.
-            let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            // Non-test code only: everything before the file's top-level
+            // `mod tests`. A bare `#[cfg(test)]` is NOT the boundary: a
+            // test-only field or fn earlier in a file used to hide every
+            // later writer from this scan (the rule decision was one).
+            let code = text.split("\n#[cfg(test)]\nmod tests").next().unwrap_or("");
             // Build the needle at runtime so this test does not name itself.
             let needle = format!("Kind::{}", "Approve");
             if code.contains(&needle) {
@@ -1372,12 +1384,13 @@ mod tests {
         }
         naming.sort();
         let mut expected: Vec<String> = READ_SIDE.iter().map(|(p, _)| p.to_string()).collect();
+        expected.extend(OTHER_WRITERS.iter().map(|(p, _)| p.to_string()));
         expected.push("routes/dispatch_ops.rs".into());
         expected.sort();
         assert_eq!(
             naming, expected,
             "Kind::Approve must appear in non-test code only in the operator ops module \
-             (writer) and the listed read-side files"
+             (writer), the listed other writers and the listed read-side files"
         );
     }
 }
