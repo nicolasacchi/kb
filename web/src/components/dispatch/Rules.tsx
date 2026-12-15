@@ -45,6 +45,11 @@ export function Rules({ rules, canAct, actions, draft, onDraftDone, onRevoke, no
   }, [draft]);
 
   const nowSecs = Math.floor(now / 1000);
+  // DISPCLEAN: the state is derived from `expires_at` and the ticking clock, not read from the last fetch: a rule at
+  // or past its expiry is expired NOW (no Revoke, not counted) without waiting for a refetch.
+  const stateOf = (r: DispatchRule): DispatchRule["state"] =>
+    r.state === "active" && r.expires_at <= nowSecs ? "expired" : r.state;
+  const activeCount = rules.filter((r) => stateOf(r) === "active").length;
   const built = ruleBody(form);
   const busy = actions.busy("rule:create");
   const err = actions.error("rule:create");
@@ -66,11 +71,13 @@ export function Rules({ rules, canAct, actions, draft, onDraftDone, onRevoke, no
   return (
     <section className="kb-dispatch__rules" aria-labelledby="kb-dispatch-rules-h" data-testid="dispatch-rules">
       <h2 id="kb-dispatch-rules-h" className="kb-dispatch__h2">
-        Standing rules <span className="kb-dispatch__count">{rules.filter((r) => r.state === "active").length}</span>
+        Standing rules <span className="kb-dispatch__count">{activeCount}</span>
       </h2>
       <p className="kb-dispatch__hint">
         A rule answers a permission request at once, without a card. Each lives at most 24 hours, matches the exact
-        command or a prefix (never a pattern), and a deny rule always wins. Pause and hands-off still come first.
+        command or a prefix (never a pattern), and a deny rule always wins. Runs of spaces and tabs count as one, but a
+        quoted, env-prefixed or path variant of a command is a different command and is not matched: a deny rule is a
+        convenience, not a guard. Pause and hands-off still come first.
       </p>
       {rules.length === 0 ? (
         <p className="kb-dispatch__quiet" data-testid="dispatch-rules-empty">
@@ -79,16 +86,17 @@ export function Rules({ rules, canAct, actions, draft, onDraftDone, onRevoke, no
       ) : (
         <ul className="kb-dispatch__rule-list" data-testid="dispatch-rule-list">
           {rules.map((r) => {
-            const left = r.state === "active" ? r.expires_at - nowSecs : 0;
+            const state = stateOf(r);
+            const left = state === "active" ? r.expires_at - nowSecs : 0;
             const key = `rule:revoke:${r.id}`;
             const rerr = actions.error(key);
             return (
               <li
                 key={r.id}
-                className={`kb-dispatch__rule${r.state === "active" ? "" : " is-ended"}`}
+                className={`kb-dispatch__rule${state === "active" ? "" : " is-ended"}`}
                 data-testid="dispatch-rule-row"
                 data-rule-id={r.id}
-                data-state={r.state}
+                data-state={state}
               >
                 <span className="kb-dispatch__id">{r.id}</span>
                 <span className={`kb-dispatch__chip kb-dispatch__chip--${r.effect}`} data-testid="dispatch-rule-effect">
@@ -103,7 +111,7 @@ export function Rules({ rules, canAct, actions, draft, onDraftDone, onRevoke, no
                 </code>
                 <span data-testid="dispatch-rule-scope">{scopeText(r)}</span>
                 <span className="kb-dispatch__left" data-testid="dispatch-rule-left">
-                  {r.state === "active" ? `${ruleLeftText(left)} left` : r.state}
+                  {state === "active" ? `${ruleLeftText(left)} left` : state}
                 </span>
                 <span className="kb-dispatch__hint" data-testid="dispatch-rule-uses">
                   used {r.use_count}
@@ -113,7 +121,7 @@ export function Rules({ rules, canAct, actions, draft, onDraftDone, onRevoke, no
                     {r.note}
                   </span>
                 )}
-                {r.state === "active" && (
+                {state === "active" && (
                   <button
                     type="button"
                     className="kb-dispatch__btn kb-dispatch__btn--quiet"
