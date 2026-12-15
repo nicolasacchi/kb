@@ -516,6 +516,11 @@ pub(crate) fn refusal_response(act_id: &str, reason: &str) -> Response<Body> {
         "children-cap" => problem(ERR_CHILDREN_CAP, StatusCode::TOO_MANY_REQUESTS, detail),
         "rate-cap" => problem(ERR_RATE_CAP, StatusCode::TOO_MANY_REQUESTS, detail),
         "target-blocked" => problem(ERR_TARGET_BLOCKED, StatusCode::CONFLICT, detail),
+        "slash-panel" => problem(
+            crate::routes::dispatch_send::ERR_SLASH_PANEL,
+            StatusCode::CONFLICT,
+            detail,
+        ),
         "input-dirty" => problem(
             ERR_INPUT_DIRTY,
             StatusCode::CONFLICT,
@@ -733,6 +738,20 @@ pub async fn start(
             Consent::Operator
         }
     };
+    // DISPSLASH: a slash first prompt is sorted like any delegated slash
+    // text. An Unknown one always waits for the operator (never for the
+    // operator's own gesture); a Panel one is refused after the act row.
+    let class = if parsed.prompt.starts_with('/') {
+        let cat = crate::dispatch_slash::SlashCatalogue::load(state.paths.clone()).await;
+        crate::dispatch_slash::classify(harness.as_str(), &parsed.prompt, &cat)
+    } else {
+        crate::dispatch_slash::SlashClass::NotSlash
+    };
+    let consent = if class == crate::dispatch_slash::SlashClass::Unknown && !operator {
+        Consent::Operator
+    } else {
+        consent
+    };
     let loopback = is_loopback_origin(
         Some(peer.ip()),
         &headers,
@@ -808,6 +827,14 @@ pub async fn start(
         refuse_row(&state, &ledger, &act, v.reason(), now).await;
         return refusal_response(&act.id, v.reason());
     }
+    if class == crate::dispatch_slash::SlashClass::Panel {
+        refuse_row(&state, &ledger, &act, "slash-panel", now).await;
+        return problem(
+            crate::routes::dispatch_send::ERR_SLASH_PANEL,
+            StatusCode::CONFLICT,
+            crate::dispatch_slash::panel_detail(&act.id, &parsed.prompt),
+        );
+    }
     if consent != Consent::Free {
         // DISP31: the raw prompt and cwd wait in memory for the operator's
         // tap (the ledger holds the scrubbed copy only).
@@ -824,7 +851,12 @@ pub async fn start(
             &ledger,
             &act.id,
             loopback,
-            Some("waiting for the operator to approve this start"),
+            Some(if class == crate::dispatch_slash::SlashClass::Unknown {
+                "waiting for the operator to approve this start: its first prompt is a slash \
+                 command not known to kb that may open a panel that only Esc closes"
+            } else {
+                "waiting for the operator to approve this start"
+            }),
         )
         .await;
         return match reply {

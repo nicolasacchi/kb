@@ -115,6 +115,15 @@ pub const START_SETTLE_SECS: i64 = 3;
 /// 3 s settle; a slower host would need a config key, not a larger constant.
 pub const START_READY_SECS: i64 = 60;
 
+/// DISPSLASH: seconds after a delivered slash command during which the next
+/// delivery to the same terminal is held. The daemon cannot see whether the
+/// command opened a panel that swallows input; a `prompt` or `turn_end` beat
+/// strictly after the delivery proves the target took input again and ends
+/// the hold at once. Past this window the held act is delivered anyway, with
+/// reason `unconfirmed-after-slash` so the board says it may not have landed.
+/// The daemon never sends `Esc` on its own initiative. Assumed, not measured.
+pub const SLASH_SETTLE_SECS: i64 = 20;
+
 /// Act kinds the service can find `queued` at boot.
 const ACT_KINDS: [Kind; 8] = [
     Kind::Start,
@@ -534,6 +543,19 @@ struct Entry {
     /// `Op::InterruptPaste` only: the target was not working, so the act
     /// was settled as a plain send (no key); a retry keeps that decision.
     plain_send: bool,
+    /// DISPSLASH: the hold window after a slash delivery passed, so this
+    /// delivery goes out reason `unconfirmed-after-slash`.
+    after_slash_release: bool,
+    /// DISPSLASH: this entry is held only because of the slash window, so
+    /// `tick` may re-attempt it once the mark clears or expires.
+    slash_held: bool,
+}
+
+/// DISPSLASH: a slash command was delivered to a terminal. Memory only; no
+/// text.
+struct SlashMark {
+    at: i64,
+    session: Option<String>,
 }
 
 /// A terminal a `Start` launched.
@@ -642,6 +664,10 @@ pub struct DeliveryService {
     /// than appended onto the leftover text. Memory only, never held across
     /// an `.await`.
     dirty: Mutex<HashSet<String>>,
+    /// DISPSLASH: terminals a slash command was delivered to, until a beat
+    /// shows the target took input again, the window passes, or the session
+    /// ends. Memory only, never held across an `.await`.
+    after_slash: Mutex<HashMap<String, SlashMark>>,
     /// Test seam: parks the NEXT ledger read after it has read, so a test
     /// can interleave a second submit between a read and what follows it.
     #[cfg(test)]
@@ -703,6 +729,7 @@ impl DeliveryService {
             awaiting_seen: Mutex::new(HashMap::new()),
             pending: Mutex::new(PendingBook::default()),
             dirty: Mutex::new(HashSet::new()),
+            after_slash: Mutex::new(HashMap::new()),
             #[cfg(test)]
             read_park: Mutex::new(None),
         }
@@ -883,6 +910,8 @@ impl DeliveryService {
             bound: None,
             interrupted: false,
             plain_send: false,
+            after_slash_release: false,
+            slash_held: false,
         };
         Ok(self.drive(act_seq, entry, Trigger::Submit).await)
     }
@@ -1054,6 +1083,15 @@ impl DeliveryService {
         b.holds.remove(&act_seq).is_some()
     }
 
+    /// DISPSLASH: a copy of the held raw text of a pending act (memory
+    /// only), so the approve route can classify it before releasing it.
+    pub fn pending_text(&self, act_seq: u64) -> Option<String> {
+        self.pending_book()
+            .holds
+            .get(&act_seq)
+            .map(|h| h.raw_text.clone())
+    }
+
     /// DISP31: whether a raw text is held for `act_seq` (never the text).
     pub fn has_pending_text(&self, act_seq: u64) -> bool {
         self.pending_book().holds.contains_key(&act_seq)
@@ -1141,6 +1179,33 @@ impl DeliveryService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(session_id);
+        self.marks()
+            .retain(|_, m| m.session.as_deref() != Some(session_id));
+    }
+
+    fn marks(&self) -> std::sync::MutexGuard<'_, HashMap<String, SlashMark>> {
+        self.after_slash.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// DISPSLASH: a beat at `now` for `session_id` clears the slash mark of
+    /// the terminal bound to it, when the beat is strictly after the mark.
+    fn clear_marks_for(&self, session_id: &str) {
+        let now = self.clock.now_unix();
+        let terms: Vec<String> = self.marks().keys().cloned().collect();
+        let bound: Vec<(String, Option<String>)> = terms
+            .into_iter()
+            .map(|t| {
+                let b = self.probe.gate(&t).bound_session;
+                (t, b)
+            })
+            .collect();
+        self.marks().retain(|t, m| {
+            let mine = m.session.as_deref() == Some(session_id)
+                || bound
+                    .iter()
+                    .any(|(bt, b)| bt == t && b.as_deref() == Some(session_id));
+            !(mine && now > m.at)
+        });
     }
 
     /// The beat handler's second hook, called for a `prompt` or `turn_end`
@@ -1150,6 +1215,7 @@ impl DeliveryService {
     /// our text from the operator typing (the beat carries no prompt text),
     /// so `seen` is never confirmed. Returns how many rows were appended.
     pub async fn on_beat(&self, session_id: &str) -> usize {
+        self.clear_marks_for(session_id);
         let ids = self
             .awaiting_seen
             .lock()
@@ -1206,12 +1272,24 @@ impl DeliveryService {
     /// The readiness pass: re-run every held `Start` whose terminal was
     /// launched. The daemon's 1 s loop calls it; nothing is spawned here.
     pub async fn tick(&self) -> Vec<(u64, SubmitOutcome)> {
+        let now = self.clock.now_unix();
+        let marks: HashMap<String, i64> = self
+            .marks()
+            .iter()
+            .map(|(t, m)| (t.clone(), m.at))
+            .collect();
         let taken: Vec<(u64, Entry)> = {
             let mut q = self.lock();
             let keys: Vec<u64> = q
                 .held
                 .iter()
-                .filter(|(_, e)| matches!(e.op, Op::Start { .. }) && e.launched.is_some())
+                .filter(|(_, e)| {
+                    (matches!(e.op, Op::Start { .. }) && e.launched.is_some())
+                        || (e.slash_held
+                            && Self::entry_term(e).is_some_and(|t| {
+                                marks.get(t).is_none_or(|at| now - at >= SLASH_SETTLE_SECS)
+                            }))
+                })
                 .map(|(k, _)| *k)
                 .collect();
             keys.into_iter()
@@ -1223,6 +1301,16 @@ impl DeliveryService {
             .into_iter()
             .filter(|(_, o)| *o != SubmitOutcome::Held)
             .collect()
+    }
+
+    fn entry_term(e: &Entry) -> Option<&str> {
+        match &e.op {
+            Op::PasteEnter { term_id, .. } | Op::InterruptPaste { term_id, .. } => {
+                Some(term_id.as_str())
+            }
+            Op::Start { .. } => e.launched.as_ref().map(|l| l.term_id.as_str()),
+            _ => None,
+        }
     }
 
     async fn attempt_all(
@@ -1356,6 +1444,15 @@ impl DeliveryService {
         session_id: Option<&str>,
         reason: Option<&str>,
     ) -> Step {
+        // The slash caveat wins over any other reason: an interrupt that
+        // was a plain send and was released after the window says
+        // `unconfirmed-after-slash`, not `not-working-plain-send`, because
+        // "may not have landed" is the fact the board must show.
+        let reason = if e.after_slash_release {
+            Some("unconfirmed-after-slash")
+        } else {
+            reason
+        };
         if let Err(err) = self
             .append_outcome(
                 &e.act_id,
@@ -1375,6 +1472,21 @@ impl DeliveryService {
             e.op,
             Op::PasteEnter { .. } | Op::InterruptPaste { .. } | Op::Start { .. }
         ) {
+            let slash = match &e.op {
+                Op::PasteEnter { text, .. }
+                | Op::InterruptPaste { text, .. }
+                | Op::Start { text, .. } => text.starts_with('/'),
+                _ => false,
+            };
+            if let (true, Some(term)) = (slash, term_id) {
+                self.marks().insert(
+                    term.to_string(),
+                    SlashMark {
+                        at: self.clock.now_unix(),
+                        session: session_id.or(e.session.as_deref()).map(str::to_string),
+                    },
+                );
+            }
             if let Some(sid) = session_id.or(e.session.as_deref()) {
                 self.awaiting_seen
                     .lock()
@@ -1467,7 +1579,11 @@ impl DeliveryService {
                 if facts.blocked {
                     return self.refuse(&e, "target-blocked").await;
                 }
-                if trig == Trigger::Submit && facts.state == Some(LiveState::Working) {
+                if matches!(trig, Trigger::Submit | Trigger::Tick)
+                    && facts.state == Some(LiveState::Working)
+                {
+                    // A busy target: the next turn_end retries it, not tick.
+                    e.slash_held = false;
                     return Step::Hold(e);
                 }
                 self.paste_enter(e, term, text, None).await
@@ -1581,11 +1697,26 @@ impl DeliveryService {
     /// before an Enter-only retry), paste once, send Enter.
     async fn paste_enter(
         &self,
-        e: Entry,
+        mut e: Entry,
         term: String,
         text: String,
         session: Option<String>,
     ) -> Step {
+        if !e.pasted && !e.interrupted {
+            // DISPSLASH: a slash command went in earlier and may have opened
+            // a panel; do not paste into the void. Held until a beat shows
+            // the target took input, or the window passes.
+            let mark_at = self.marks().get(&term).map(|m| m.at);
+            if let Some(at) = mark_at {
+                if self.clock.now_unix() - at < SLASH_SETTLE_SECS {
+                    e.slash_held = true;
+                    return Step::Hold(e);
+                }
+                self.marks().remove(&term);
+                e.after_slash_release = true;
+            }
+            e.slash_held = false;
+        }
         self.open_viewer(&term).await;
         if !e.pasted && !self.input_clean(&term).await {
             return self.refuse(&e, "input-dirty").await;
@@ -1669,6 +1800,9 @@ impl DeliveryService {
                 Ok(RunnerReply::Err { code, .. }) => {
                     if is_busy(&code) {
                         return Step::Hold(e);
+                    }
+                    if matches!(code.as_str(), "not-found" | "no-session") {
+                        self.marks().remove(&term);
                     }
                     return self.refuse(&e, &map_code(&code)).await;
                 }
@@ -2502,6 +2636,8 @@ mod tests {
             bound: None,
             interrupted: false,
             plain_send: false,
+            after_slash_release: false,
+            slash_held: false,
         };
         let s = format!("{op:?} {e:?}");
         assert!(!s.contains(secret), "{s}");
@@ -3890,5 +4026,244 @@ mod tests {
             "no Esc reaches a terminal whose input line is dirty"
         );
         assert_eq!(r.runner.pasted_texts(), ["first"]);
+    }
+
+    // -- DISPSLASH hold after a slash delivery --------------------------------
+
+    fn delivered_reason(r: &Rig, act_seq: u64) -> Option<String> {
+        let id = r
+            .rows()
+            .iter()
+            .find(|x| x.seq == act_seq)
+            .unwrap()
+            .id
+            .clone();
+        r.rows()
+            .iter()
+            .find(|x| {
+                x.kind == Kind::Outcome
+                    && x.state == Some(OutcomeState::Delivered)
+                    && x.of.as_deref() == Some(id.as_str())
+            })
+            .and_then(|x| x.reason.clone())
+    }
+
+    fn slash_rig() -> Rig {
+        let r = rig();
+        r.runner.set(real_gate(Arc::new(AtomicBool::new(false))));
+        r.set_state(Some(LiveState::Waiting), false);
+        r
+    }
+
+    async fn deliver_slash(r: &Rig) {
+        let a = r.send("/compact");
+        assert_eq!(
+            r.svc.submit(a, paste_op("/compact")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delivery_after_a_slash_is_held_and_pastes_nothing() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        r.clock.0.store(1_001, Ordering::SeqCst);
+        let b = r.send("hello");
+        assert_eq!(
+            r.svc.submit(b, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert_eq!(
+            r.runner.pasted_texts(),
+            ["/compact"],
+            "zero pastes for the held act"
+        );
+        assert_eq!(r.state(b), "queued");
+        // Nothing changes while the window runs.
+        assert!(r.svc.tick().await.is_empty());
+        assert_eq!(r.runner.pasted_texts(), ["/compact"]);
+    }
+
+    #[tokio::test]
+    async fn a_prompt_beat_after_the_slash_releases_the_hold() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        let b = r.send("hello");
+        r.clock.0.store(1_002, Ordering::SeqCst);
+        assert_eq!(
+            r.svc.submit(b, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        r.svc.on_beat("sess-1").await;
+        assert_eq!(r.svc.tick().await, vec![(b, SubmitOutcome::Delivered)]);
+        assert_eq!(r.runner.pasted_texts(), ["/compact", "hello"]);
+        assert_eq!(
+            delivered_reason(&r, b),
+            None,
+            "a beat confirmed it: no caveat"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_beat_in_the_same_second_as_the_slash_does_not_release() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        let b = r.send("hello");
+        assert_eq!(
+            r.svc.submit(b, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        r.svc.on_beat("sess-1").await;
+        assert!(r.svc.tick().await.is_empty());
+        assert_eq!(r.runner.pasted_texts(), ["/compact"]);
+    }
+
+    #[tokio::test]
+    async fn past_the_window_the_held_act_is_delivered_unconfirmed_after_slash() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        let b = r.send("hello");
+        assert_eq!(
+            r.svc.submit(b, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        r.clock
+            .0
+            .store(1_000 + SLASH_SETTLE_SECS - 1, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty(), "still inside the window");
+        r.clock.0.store(1_000 + SLASH_SETTLE_SECS, Ordering::SeqCst);
+        assert_eq!(r.svc.tick().await, vec![(b, SubmitOutcome::Delivered)]);
+        assert_eq!(r.runner.pasted_texts(), ["/compact", "hello"]);
+        assert_eq!(
+            delivered_reason(&r, b).as_deref(),
+            Some("unconfirmed-after-slash")
+        );
+        // The mark is spent: the next delivery goes straight through.
+        let c = r.send("again");
+        assert_eq!(
+            r.svc.submit(c, paste_op("again")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(delivered_reason(&r, c), None);
+    }
+
+    #[tokio::test]
+    async fn a_released_plain_send_interrupt_says_the_slash_caveat_not_plain_send() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        let seq = r.interrupt("claude", "hello");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert_eq!(r.keys_sent(), 0, "a target that is not working gets no key");
+        r.clock.0.store(1_000 + SLASH_SETTLE_SECS, Ordering::SeqCst);
+        assert_eq!(r.svc.tick().await, vec![(seq, SubmitOutcome::Delivered)]);
+        assert_eq!(
+            delivered_reason(&r, seq).as_deref(),
+            Some("unconfirmed-after-slash")
+        );
+        assert_eq!(
+            r.keys_sent(),
+            0,
+            "never an Esc on the daemon's own initiative"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plain_delivery_sets_no_mark_and_another_terminal_is_unaffected() {
+        let r = slash_rig();
+        let a = r.send("hello");
+        r.svc.submit(a, paste_op("hello")).await.unwrap();
+        let b = r.send("again");
+        assert_eq!(
+            r.svc.submit(b, paste_op("again")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        // A slash on t1 does not hold a send to t2.
+        deliver_slash(&r).await;
+        let c = r.send("other terminal");
+        let op = Op::PasteEnter {
+            term_id: "t2".into(),
+            text: "other terminal".into(),
+        };
+        assert_eq!(r.svc.submit(c, op).await.unwrap(), SubmitOutcome::Delivered);
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_that_sent_its_esc_is_not_held_by_a_slash_mark() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        r.set_state(Some(LiveState::Working), false);
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(r.keys_sent(), 1, "the one Esc");
+    }
+
+    #[tokio::test]
+    async fn the_queue_ttl_still_ends_a_slash_hold() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        let b = r.send("hello");
+        assert_eq!(
+            r.svc.submit(b, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        r.clock
+            .0
+            .store(1_000 + QUEUE_TTL_SECS + 1, Ordering::SeqCst);
+        let out = r.svc.sweep().await;
+        assert_eq!(out, vec![(b, SubmitOutcome::Refused("expired".into()))]);
+        assert_eq!(r.runner.pasted_texts(), ["/compact"]);
+    }
+
+    #[tokio::test]
+    async fn a_slash_held_act_that_ends_undelivered_sends_no_cleanup_key() {
+        // DISPCLEAN x DISPSLASH: the act held behind the after-slash mark has
+        // pasted nothing, so no Ctrl-U is sent for it and the terminal is not
+        // marked dirty (the next delivery pastes without a cleanup key).
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        let base = r.keys_sent();
+        // Expiry through the sweeper.
+        let b = r.send("hello");
+        assert_eq!(
+            r.svc.submit(b, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        r.clock
+            .0
+            .store(1_000 + QUEUE_TTL_SECS + 1, Ordering::SeqCst);
+        let out = r.svc.sweep().await;
+        assert_eq!(out, vec![(b, SubmitOutcome::Refused("expired".into()))]);
+        assert_eq!(r.keys_sent(), base, "no cleanup key for a held act");
+        // A stop through the sync cancel leaves no dirty mark either.
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        let base = r.keys_sent();
+        let c = r.send("hello");
+        assert_eq!(
+            r.svc.submit(c, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert!(r.svc.cancel(c));
+        assert_eq!(r.keys_sent(), base);
+        assert!(r.svc.dirty_set().is_empty(), "nothing was pasted");
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_session_releases_its_mark() {
+        // The session ending drops its mark.
+        let r2 = slash_rig();
+        deliver_slash(&r2).await;
+        r2.svc.forget_session("sess-1");
+        let c = r2.send("hello");
+        assert_eq!(
+            r2.svc.submit(c, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
     }
 }

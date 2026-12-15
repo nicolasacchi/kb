@@ -399,7 +399,9 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
                     .as_ref()
                     .is_some_and(|t| t.members.iter().any(|m| kids.contains(m)))
         });
-    let free = cx.operator || own;
+    let class = crate::routes::dispatch_send::slash_class(cx, &to.harness, text).await;
+    let unknown_slash = class == crate::dispatch_slash::SlashClass::Unknown && !cx.operator;
+    let free = cx.operator || (own && !unknown_slash);
     let consent = if free {
         Consent::Free
     } else {
@@ -433,6 +435,9 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
         if me == sid || me == raw {
             return refused(cx, &act, "self-direction", None).await;
         }
+    }
+    if class == crate::dispatch_slash::SlashClass::Panel {
+        return crate::routes::dispatch_send::panel_refused(cx, &act, text).await;
     }
     let Some(t) = target else {
         // DISPFIX2: a session the registry shows running that no kb has a
@@ -476,8 +481,14 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
         hold_text_with_cwd(cx, &act, text, Some(cwd));
         AuditCtx::from_row(&act).emit("pending-operator");
         // The card's own paragraphs, said in the CLI text too.
-        let mut why =
-            String::from("waiting for the operator: that session is not one of your own chain");
+        let mut why = if unknown_slash {
+            String::from(
+                "waiting for the operator: this slash command is not known to kb and may open \
+                 a panel that only Esc closes",
+            )
+        } else {
+            String::from("waiting for the operator: that session is not one of your own chain")
+        };
         if !stopped_among(&cx.rows, &ids).is_empty() {
             why.push_str(". ");
             why.push_str(crate::routes::dispatch_api::NOTE_STOPPED);

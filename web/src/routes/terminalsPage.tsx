@@ -33,6 +33,7 @@ import { isLaunchHarness } from "../lib/termLaunch";
 import { useTerms } from "../terminal/useTerms";
 import { LaunchDialog } from "../terminal/hub/LaunchDialog";
 import { useConfirm } from "../components/ConfirmProvider";
+import { pruneLeftSuppressed } from "../terminal/phone/lineFact";
 import { LABELS_KEY, PINS_KEY, loadPrefs, prunePrefs } from "../terminal/hub/termPrefs";
 import { HubRowActions } from "../terminal/hub/HubRowActions";
 import { EndAllLive } from "../terminal/hub/EndAllLive";
@@ -231,6 +232,7 @@ function HubList(): ReactElement {
     if (lastPruned.current === idKey) return;
     lastPruned.current = idKey;
     prunePrefs(idKey.split(","));
+    pruneLeftSuppressed(idKey.split(","));
   }, [idKey, isLoading, isError, fetching]);
   const needsCount = useMemo(() => all.filter((r) => r.tier === "needs").length, [all]);
   const options = useMemo(() => hubFilterOptions(all), [all]);

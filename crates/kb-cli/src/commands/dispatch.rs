@@ -37,10 +37,8 @@
 //! (printed alone, or `{id, text}` under `--json`) and then reports what
 //! happened. Exits: 0 done · 1 error · 2 unknown act · 3 refused (HTTP 403,
 //! 409, 429, 503: not the target, already claimed, bound to kb-term, paused,
-//! ...). Only `claim` can be refused for not being loopback: the daemon
-//! answers it (it returns the act's raw text) to a loopback caller only, even
-//! with the daemon token. `report` (and `fork-report`) are answered to a
-//! loopback caller OR the daemon token.
+//! ...). The daemon answers `claim` and `report` to a loopback caller or a
+//! caller holding the daemon token (operator ruling 2026-12-15).
 //!
 //! `ask <session|d-N> <question|->` (DISP36, unit U3.5) is a side question by
 //! linked fork and lives in `commands::dispatch_ask`: it records an `ask` act
@@ -840,7 +838,7 @@ pub(crate) fn report_body(session: &str, outcome: &str, reason: Option<&str>) ->
 /// What a non-2xx answer to `claim`/`report` means: `(exit code, message)`.
 /// The daemon REFUSING is exit 3: 409 (already claimed, not queued, bound to
 /// kb-term, expired, hands-off, not claimed, already reported), 403 (not the
-/// target, not the claimer, not loopback), 429, 503. An unknown act id is 2.
+/// target, not the claimer, not loopback or token), 429, 503. An unknown act id is 2.
 pub(crate) fn claim_refusal(status: u16, body: &Value, raw: &str) -> (i32, String) {
     if status == 403 && !raw.trim().is_empty() {
         let detail = body
@@ -889,8 +887,8 @@ async fn post_seam(
 
 /// `kb dispatch claim <d-N> --session SID`: the target session's own
 /// extension takes the act's text, once. Prints only the text (`--json`: the
-/// answer). Loopback-only on the daemon, even with the token: the answer is
-/// the raw text of the act.
+/// answer). The daemon admits a loopback caller or the daemon token; the
+/// answer is the raw text of the act, given only to the target session.
 pub async fn claim(
     id: &str,
     session: &str,

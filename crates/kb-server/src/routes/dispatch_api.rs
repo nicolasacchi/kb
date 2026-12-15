@@ -364,6 +364,9 @@ struct Index<'a> {
     /// DISPFIX2: the sessions a free stop closed and no operator lift
     /// reopened ([`kb_core::dispatch::stopped_sessions`]).
     stopped: std::collections::HashSet<String>,
+    /// DISPSLASH: the catalogue snapshot the slash note is derived from.
+    /// `None` (a caller that has none) derives no slash note.
+    cat: Option<&'a crate::dispatch_slash::SlashCatalogue>,
 }
 
 /// DISPFIX2: the card paragraph of a pending resume of a stopped session.
@@ -404,7 +407,30 @@ impl<'a> Index<'a> {
             acting,
             children,
             stopped: kb_core::dispatch::stopped_sessions(rows),
+            cat: None,
         }
+    }
+
+    fn with_catalogue(mut self, cat: &'a crate::dispatch_slash::SlashCatalogue) -> Self {
+        self.cat = Some(cat);
+        self
+    }
+
+    /// DISPSLASH: the card paragraph of a pending text act whose slash
+    /// command kb does not know.
+    fn slash_note(&self, r: &Row) -> Option<String> {
+        let cat = self.cat?;
+        if !matches!(
+            r.kind,
+            Kind::Send | Kind::Reply | Kind::Interrupt | Kind::Start | Kind::Resume
+        ) {
+            return None;
+        }
+        let text = r.body.as_ref()?.scrubbed.as_str();
+        let harness = r.to.as_ref().map(|t| t.harness.as_str()).unwrap_or("");
+        (crate::dispatch_slash::classify(harness, text, cat)
+            == crate::dispatch_slash::SlashClass::Unknown)
+            .then(|| crate::dispatch_slash::NOTE_SLASH_UNKNOWN.to_string())
     }
 
     /// DISPFIX2: the pure part of the consent note (the registry part is
@@ -415,11 +441,17 @@ impl<'a> Index<'a> {
         }
         match r.kind {
             Kind::Resume => {
-                r.to.as_ref()
-                    .and_then(|t| t.session_id.as_deref())
-                    .filter(|sid| self.stopped.contains(*sid))
-                    .map(|_| NOTE_STOPPED.to_string())
+                let stopped =
+                    r.to.as_ref()
+                        .and_then(|t| t.session_id.as_deref())
+                        .filter(|sid| self.stopped.contains(*sid))
+                        .map(|_| NOTE_STOPPED.to_string());
+                match (stopped, self.slash_note(r)) {
+                    (Some(a), Some(b)) => Some(format!("{a} {b}")),
+                    (a, b) => a.or(b),
+                }
             }
+            Kind::Send | Kind::Reply | Kind::Interrupt | Kind::Start => self.slash_note(r),
             Kind::Ask if !crate::routes::dispatch_question::is_question(r) => {
                 Some(NOTE_FORK_COST.to_string())
             }
@@ -935,7 +967,20 @@ fn state_matches(state: &str, wanted: &[String]) -> bool {
 
 /// Build one page of the list. PURE over `rows`.
 pub fn build_list(rows: &[Row], f: &Filters, loopback: bool) -> ListWire {
-    let ix = Index::new(rows);
+    build_list_with(Index::new(rows), rows, f, loopback)
+}
+
+/// [`build_list`] that also derives the slash-command note from `cat`.
+pub fn build_list_cat(
+    rows: &[Row],
+    f: &Filters,
+    loopback: bool,
+    cat: &crate::dispatch_slash::SlashCatalogue,
+) -> ListWire {
+    build_list_with(Index::new(rows).with_catalogue(cat), rows, f, loopback)
+}
+
+fn build_list_with(ix: Index<'_>, rows: &[Row], f: &Filters, loopback: bool) -> ListWire {
     let mut acts: Vec<&Row> = rows.iter().filter(|r| is_act(r.kind)).collect();
     acts.sort_by_key(|r| std::cmp::Reverse(r.seq));
     let mut items = Vec::new();
@@ -977,7 +1022,20 @@ pub fn build_list(rows: &[Row], f: &Filters, loopback: bool) -> ListWire {
 /// Build the show response for `id`, or `None` for an unknown id or a row
 /// that is not an act.
 pub fn build_show(rows: &[Row], id: &str, loopback: bool) -> Option<ShowWire> {
-    let ix = Index::new(rows);
+    build_show_with(Index::new(rows), id, loopback)
+}
+
+/// [`build_show`] that also derives the slash-command note from `cat`.
+pub fn build_show_cat(
+    rows: &[Row],
+    id: &str,
+    loopback: bool,
+    cat: &crate::dispatch_slash::SlashCatalogue,
+) -> Option<ShowWire> {
+    build_show_with(Index::new(rows).with_catalogue(cat), id, loopback)
+}
+
+fn build_show_with(ix: Index<'_>, id: &str, loopback: bool) -> Option<ShowWire> {
     let r = *ix.by_id.get(id)?;
     if !is_act(r.kind) {
         return None;
@@ -1077,7 +1135,12 @@ async fn fill_resume_cost(
     }
     if let Some(sid) = act.to.as_ref().and_then(|t| t.session_id.clone()) {
         act.resume_cost = Some(crate::routes::dispatch_resume::resume_cost(state, &sid).await);
-        if act.consent_note.is_none() && !stopped.is_empty() {
+        if !stopped.is_empty()
+            && !act
+                .consent_note
+                .as_deref()
+                .is_some_and(|n| n.contains(NOTE_STOPPED))
+        {
             let mut ids = vec![sid.clone()];
             ids.extend(
                 crate::routes::sessions::session_chain_parts(state, &sid)
@@ -1086,7 +1149,12 @@ async fn fill_resume_cost(
                     .map(|p| p.session_id),
             );
             if ids.iter().any(|i| stopped.contains(i)) {
-                act.consent_note = Some(NOTE_STOPPED.to_string());
+                // A slash-unknown note may already be there: keep both, the
+                // stopped paragraph first (the order `consent_note_of` uses).
+                act.consent_note = Some(match act.consent_note.take() {
+                    Some(n) => format!("{NOTE_STOPPED} {n}"),
+                    None => NOTE_STOPPED.to_string(),
+                });
             }
         }
         // Outside kb-term there is nothing to consult: say so on the card.
@@ -1119,9 +1187,11 @@ pub async fn list(
         Ok(r) => r,
         Err(resp) => return resp,
     };
+    let paths = state.paths.clone();
     let built = tokio::task::spawn_blocking(move || {
+        let cat = crate::dispatch_slash::SlashCatalogue::load_blocking(&paths);
         let stopped = kb_core::dispatch::stopped_sessions(&rows);
-        (build_list(&rows, &filters, loopback), stopped)
+        (build_list_cat(&rows, &filters, loopback, &cat), stopped)
     })
     .await;
     match join_or_500(built) {
@@ -1161,9 +1231,11 @@ pub async fn show(
         Err(resp) => return resp,
     };
     let want = id.clone();
+    let paths = state.paths.clone();
     let built = tokio::task::spawn_blocking(move || {
+        let cat = crate::dispatch_slash::SlashCatalogue::load_blocking(&paths);
         let stopped = kb_core::dispatch::stopped_sessions(&rows);
-        (build_show(&rows, &want, loopback), stopped)
+        (build_show_cat(&rows, &want, loopback, &cat), stopped)
     })
     .await;
     match join_or_500(built) {

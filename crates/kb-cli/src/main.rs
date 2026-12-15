@@ -4634,7 +4634,10 @@ enum DispatchAction {
     /// the prompt once the child is ready. Prints the act id and how to wait:
     /// `kb dispatch wait d-N`. Exit 0 accepted (queued, or pending the
     /// operator's tap) · 1 error · 3 refused (a cap, a pause, a blocked
-    /// target). Needs `[dispatch]` and `[terminal]` enabled.
+    /// target). Needs `[dispatch]` and `[terminal]` enabled. A first prompt
+    /// starting with `/` is a slash command: a built-in that opens a panel is
+    /// refused (`slash-panel`), and one kb does not know always waits for the
+    /// operator.
     New {
         /// Working directory of the new session (made absolute).
         #[arg(long)]
@@ -4656,7 +4659,10 @@ enum DispatchAction {
     /// `pending-operator` and nothing is delivered. A busy target is held and
     /// delivered at its next turn end. Exit 0 accepted (delivered, queued or
     /// pending the operator) · 1 error · 3 refused (a pause, a cap, a blocked
-    /// or hands-off target, a duplicate, a cycle, an unknown target).
+    /// or hands-off target, a duplicate, a cycle, an unknown target). A text
+    /// starting with `/` is a slash command: a built-in that opens a panel is
+    /// refused (`slash-panel`), and one kb does not know always waits for the
+    /// operator, even on your own chain.
     Send {
         /// The target session id, or the start act (`d-N`) that made it.
         to: String,
@@ -4671,7 +4677,8 @@ enum DispatchAction {
     /// session of your own chain is resumed at once; any other is recorded
     /// `pending-operator` with a cost hint. Refused: still running (use
     /// `send`), never captured, no known directory or harness, too large.
-    /// Same exits as `send`: 0 accepted · 1 error · 3 refused.
+    /// Same exits as `send`: 0 accepted · 1 error · 3 refused. A message
+    /// starting with `/` follows `send`'s slash-command rules.
     Resume {
         /// The finished session id (any member of its chain).
         session: String,
@@ -4738,7 +4745,7 @@ enum DispatchAction {
     /// target's terminal and transcript are never written. A fork loads the
     /// target's working context, so it costs real tokens on your account
     /// (roughly 190k input tokens for a large session). Needs `[dispatch]`
-    /// enabled and a local daemon. Exit 0 answered · 1 error · 2 unknown act
+    /// enabled and a local daemon (or the daemon token). Exit 0 answered · 1 error · 2 unknown act
     /// or target · 3 refused (denied, expired, a pause, a cap, an
     /// unsupported harness, dispatch off) · 4 the fork timed out · 5 the fork
     /// failed.
@@ -4760,9 +4767,8 @@ enum DispatchAction {
     /// (`--json`: `{id, text}`, plus `interrupt: true` for an approved
     /// interrupt). Exit 0 claimed · 1 error · 2 unknown act ·
     /// 3 refused (not the target, already claimed, not queued, a pause,
-    /// hands-off, expired, bound to kb-term, or the call is not from
-    /// loopback). The daemon answers `claim` on loopback only, even with the
-    /// daemon token (the answer is raw text).
+    /// hands-off, expired, bound to kb-term, not loopback or token). The daemon
+    /// answers it on loopback or with the daemon token.
     Claim {
         /// The act (`d-N`).
         id: String,
@@ -4795,7 +4801,8 @@ enum DispatchAction {
     /// verb approves. A target that is not working when they approve just
     /// gets the message. Exit 0 accepted (pending the operator) · 1 error ·
     /// 3 refused (a pause, a cap, a finished or blocked target, an
-    /// unsupported harness, a duplicate, a cycle, an unknown target).
+    /// unsupported harness, a duplicate, a cycle, an unknown target). A
+    /// message starting with `/` follows `send`'s slash-command rules.
     Interrupt {
         /// The target session id, or the start act (`d-N`) that made it.
         to: String,

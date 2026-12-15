@@ -29,4 +29,15 @@ describe("needsConfirm", () => {
     expect(needsConfirm("claude", { kind: "key", key: "Esc" })).toBeNull();
     expect(needsConfirm("codex", { kind: "key", key: "Left" })).toBeNull();
   });
+
+  it("TERMLEFT: Left is relaxed by a non-empty line or the per-terminal flag, never `/bg`", () => {
+    const left = { kind: "key", key: "Left" } as const;
+    expect(needsConfirm("claude", left, { lineNonEmpty: true, leftSuppressed: false })).toBeNull();
+    expect(needsConfirm("claude", left, { lineNonEmpty: false, leftSuppressed: true })).toBeNull();
+    expect(needsConfirm("claude", left, { lineNonEmpty: false, leftSuppressed: false })).not.toBeNull();
+    expect(needsConfirm("claude", left)).not.toBeNull();
+    expect(needsConfirm("omp", left, { lineNonEmpty: false, leftSuppressed: false })).toBeNull();
+    const bg = { kind: "text", text: "/bg" } as const;
+    expect(needsConfirm("claude", bg, { lineNonEmpty: true, leftSuppressed: true })).not.toBeNull();
+  });
 });
