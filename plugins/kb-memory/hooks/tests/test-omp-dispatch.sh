@@ -693,10 +693,14 @@ test("a strict no-op: no child, no output, probe count as expected, never a tigh
   await handlers.get("session_start")({}, ctx);
   // The slate child proves the extension is alive and the log is being written.
   expect(await until(() => count("CALL slate watch") >= 1)).toBe(true);
-  await Bun.sleep(1_500);
+  // Wait for the expected probes to LAND (poll, generous cap) instead of a
+  // fixed sleep: on a loaded runner the fake-kb spawn can take longer than any
+  // fixed sleep, which made the exact-count assertion below flaky.
+  expect(await until(() => count("CALL dispatch ls") >= probes, 15_000)).toBe(true);
   // A second session_start inside the 5-minute window must not re-probe.
   await handlers.get("session_start")({}, ctx);
-  await Bun.sleep(500);
+  // Settle: a (wrong) re-probe, if there were one, would have landed by now.
+  await Bun.sleep(1_000);
   expect(count("CALL dispatch watch")).toBe(0);
   expect(count("CALL dispatch show")).toBe(0);
   expect(count("CALL dispatch ls")).toBe(probes);
