@@ -1654,7 +1654,8 @@ impl DeliveryService {
                 // The paste landed and the Enter was refused: clear what
                 // the daemon pasted so the next delivery never lands after
                 // it (one Ctrl-U; a failed cleanup marks the terminal dirty).
-                self.clear_after_refused_enter(&term, Some(code.as_str())).await;
+                self.clear_after_refused_enter(&term, Some(code.as_str()))
+                    .await;
                 self.refuse(&e, &map_code(&code)).await
             }
             Ok(RunnerReply::Ok { .. }) => {
