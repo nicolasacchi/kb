@@ -3306,6 +3306,34 @@ async fn a_stopped_session_is_refused_to_an_agent_held_for_the_operator_and_lift
 }
 
 #[tokio::test]
+async fn a_refused_operator_resume_takes_its_stop_lift_back_and_the_session_stays_stopped() {
+    let s = boot(
+        Opts {
+            max_terms: Some(1),
+            ..Opts::on()
+        },
+        seed_stopped,
+    )
+    .await;
+    capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
+    // The terminal cap is full: the launch is refused after the lift.
+    s.fake.rows.lock().unwrap().push(row("tfull"));
+    let (st, v) = post_start(s.addr, &resume_body("child-1", "back to work", None), true).await;
+    assert!(matches!(st, 409 | 429), "{st}: {v}");
+    assert!(launches(&s).is_empty(), "{:?}", s.fake.ops());
+    let undone: Vec<Row> = rows_of(&s.paths, Kind::Policy)
+        .into_iter()
+        .filter(|r| r.reason.as_deref() == Some("stop-lift-undone"))
+        .collect();
+    assert_eq!(undone.len(), 1, "{undone:?}");
+    assert_eq!(undone[0].from.kind, FromKind::Operator);
+    assert!(
+        kb_core::dispatch::stopped_sessions(&ledger_rows(&s.paths)).contains("child-1"),
+        "the session is still stopped"
+    );
+}
+
+#[tokio::test]
 async fn the_operators_own_resume_of_a_stopped_session_lifts_the_stop_and_a_newer_stop_stops_again()
 {
     let s = boot(Opts::on(), seed_stopped).await;

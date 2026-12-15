@@ -665,6 +665,49 @@ pub(crate) async fn write_stop_lifts(
         .map(|(appended, _)| appended)
 }
 
+/// DISPCLEAN: take the lifts of `write_stop_lifts` back: one operator
+/// `stop-lift-undone` policy row per session, written when the resume launch
+/// that the lift served was not accepted, so the session stays stopped.
+pub(crate) async fn undo_stop_lifts(
+    state: &Arc<KbHandles>,
+    actor: &Actor,
+    act_id: &str,
+    sids: &[String],
+    at: i64,
+) {
+    let news: Vec<NewRow<'static>> = sids
+        .iter()
+        .map(|sid| {
+            let mut n = NewRow::new(at, Kind::Policy, actor.clone());
+            n.consent = Consent::Free;
+            n.reason = Some(kb_core::dispatch::STOP_LIFT_UNDONE.to_string());
+            n.of = Some(act_id.to_string());
+            n.to = Some(Target {
+                session_id: Some(sid.clone()),
+                term_id: None,
+                harness: String::new(),
+                cwd_basename: String::new(),
+            });
+            n
+        })
+        .collect();
+    if append_and_emit(state, news).await.is_err() {
+        tracing::warn!(act = %act_id, "stop-lift undo row could not be written");
+    }
+}
+
+/// DISPCLEAN: the resume launch was not accepted: a cap or the runner
+/// refused it, or the service refused or failed the act. `Held` and
+/// `Delivered` keep the lift.
+pub(crate) fn launch_not_accepted(l: &Launch) -> bool {
+    use crate::dispatch_delivery::SubmitOutcome;
+    match l {
+        Launch::Refused(_) => true,
+        Launch::Submitted(Ok(SubmitOutcome::Refused(_))) | Launch::Submitted(Err(_)) => true,
+        Launch::Submitted(Ok(_)) => false,
+    }
+}
+
 /// A send/reply: paste through the service, exactly like a free act. Every
 /// refusal is a named outcome row on the act.
 async fn release_paste(cx: &Release<'_>, text: &str, edited: bool) {
@@ -879,6 +922,16 @@ async fn release_resume(cx: &Release<'_>, text: &str, edited: bool) {
         },
     )
     .await;
+    if !lift.is_empty() && launch_not_accepted(&launched) {
+        undo_stop_lifts(
+            cx.state,
+            &operator_actor(cx.identity),
+            &act.id,
+            &lift,
+            cx.now,
+        )
+        .await;
+    }
     if let Launch::Submitted(out) = launched {
         close_submit(cx, out).await;
     }

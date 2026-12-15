@@ -490,6 +490,7 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
     }
     // DISPFIX2: the operator's resume of a stopped session writes the lift
     // row FIRST (the board names who lifted it), then launches.
+    let mut lifted: Vec<String> = Vec::new();
     if cx.operator {
         let stopped = stopped_among(&cx.rows, &ids);
         if !stopped.is_empty() {
@@ -500,6 +501,7 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
             {
                 return resp;
             }
+            lifted = stopped;
         }
     }
     let paste = compose_paste(&act.id, &cx.actor, &cx.actor.harness, text);
@@ -519,6 +521,12 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
         },
     )
     .await;
+    // DISPCLEAN: the lift is written before the launch (the service reads
+    // it), so a launch that is not accepted takes it back.
+    if !lifted.is_empty() && crate::routes::dispatch_ops::launch_not_accepted(&launched) {
+        crate::routes::dispatch_ops::undo_stop_lifts(cx.state, &cx.actor, &act.id, &lifted, cx.now)
+            .await;
+    }
     match launched {
         Launch::Refused(resp) => resp,
         Launch::Submitted(out) => {

@@ -694,6 +694,9 @@ fn thread_text(t: &ThreadRowWire) -> String {
         };
         return format!("{} stop lifted by {by}", t.id);
     }
+    if t.kind == Kind::Policy && t.reason.as_deref() == Some(kb_core::dispatch::STOP_LIFT_UNDONE) {
+        return format!("{} stop lift undone: the resume was not accepted", t.id);
+    }
     let mut s = format!("{} {} {}", t.id, who(&t.actor), kind_word(t.kind));
     if let Some(st) = t.state {
         s.push(' ');
