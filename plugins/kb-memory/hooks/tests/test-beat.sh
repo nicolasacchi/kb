@@ -1716,12 +1716,20 @@ for src in clear resume startup; do
 done
 ok "DISPSLASH2: clear/resume/startup starts are unchanged (start)"
 # the synthetic turn_end carries NO companion status even with permission_mode
-: >"$KB_BEAT_COMPANION_LOG"
+ds_clog="$TMPROOT/ds2-companion.log"
+: >"$ds_clog"
+ds_cr="$TMPROOT/ds2-crepo"
+git init -q -b feat/c "$ds_cr" 2>/dev/null
 ds_pre ds2-pm manual >/dev/null
-o="$(jq -cn --arg c "$CREPO" '{session_id:"ds2-pm",cwd:$c,source:"compact",permission_mode:"plan"}' | env KB_BEAT_DRYRUN=1 "$BEAT" claude start 2>/dev/null)"
+o="$(jq -cn --arg c "$ds_cr" '{session_id:"ds2-pm",cwd:$c,source:"compact",permission_mode:"plan"}' | env KB_BEAT_DRYRUN=1 KB_BEAT_COMPANION_LOG="$ds_clog" "$BEAT" claude start 2>/dev/null)"
 sleep 1
-[ "$(jget "$o" '.event')" = "turn_end" ] && [ ! -s "$KB_BEAT_COMPANION_LOG" ] \
-  && ok "DISPSLASH2: the synthetic turn_end sends no companion status" || bad "synthetic turn_end companion (o=$o log=$(cat "$KB_BEAT_COMPANION_LOG"))"
+[ "$(jget "$o" '.event')" = "turn_end" ] && [ ! -s "$ds_clog" ] \
+  && ok "DISPSLASH2: the synthetic turn_end sends no companion status" || bad "synthetic turn_end companion (o=$o log=$(cat "$ds_clog"))"
+# control: a real turn_end with the same input does send one
+ds_pre ds2-pm2 manual >/dev/null
+jq -cn --arg c "$ds_cr" '{session_id:"ds2-pm2",cwd:$c,permission_mode:"plan"}' | env KB_BEAT_DRYRUN=1 KB_BEAT_COMPANION_LOG="$ds_clog" "$BEAT" claude turn_end >/dev/null 2>&1
+for _ in $(seq 1 30); do [ -s "$ds_clog" ] && break; sleep 0.1; done
+[ -s "$ds_clog" ] && ok "DISPSLASH2: a real turn_end still sends its companion status" || bad "control companion missing"
 o="$(jq -cn '{session_id:"ds2-kill",prompt:"/compact"}' | env KB_BEAT=0 KB_BEAT_DRYRUN=1 "$BEAT" claude prompt 2>/dev/null)"
 [ -z "$o" ] && ok "DISPSLASH2: KB_BEAT=0 stays silent" || bad "KB_BEAT=0 (got: $o)"
 

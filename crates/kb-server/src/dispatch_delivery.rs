@@ -4648,7 +4648,9 @@ mod tests {
         deliver_slash(&r).await;
         r.set_state(Some(LiveState::Working), false);
         set_activity(&r, None);
-        r.clock.0.store(1_000 + QUEUE_TTL_SECS + 5, Ordering::SeqCst);
+        r.clock
+            .0
+            .store(1_000 + QUEUE_TTL_SECS + 5, Ordering::SeqCst);
         let b = r.send("late");
         assert_eq!(
             r.svc.submit(b, paste_op("late")).await.unwrap(),
