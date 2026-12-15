@@ -16,6 +16,10 @@ import { createDirectLine } from "./directLine";
 import { createStickyMods } from "./stickyMods";
 import { resetPhoneDirectPrefForTest } from "./phoneDirectPref";
 import { MoreActionsContext, createMoreActions, type MoreActionsStore } from "./moreActions";
+import { lineFact } from "./lineFact";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createRoot } from "react-dom/client";
+import type { ConfirmOptions } from "../../components/ConfirmProvider";
 import { wrap } from "../commands/palette/paletteTestkit";
 
 // CMDSHEET: the sheet's list reads the identity gate; not admitted = the shipped catalogue, no fetch.
@@ -30,6 +34,8 @@ let rig: FetchRig;
 let more: MoreActionsStore;
 
 beforeEach(() => {
+  localStorage.clear();
+  lineFact.clear("abcd1234");
   rig = rigFetch();
   more = createMoreActions();
 });
@@ -349,6 +355,62 @@ describe("KeyBar", () => {
       expect(rig.calls).toHaveLength(0);
     });
 
+    it("TERMLEFT: Left on a fresh terminal asks with the do-not-ask box; ticked+confirmed suppresses", async () => {
+      const confirm = vi.fn(async (o: ConfirmOptions) => {
+        const host = document.createElement("div");
+        document.body.appendChild(host);
+        const root = createRoot(host);
+        act(() => root.render(<>{o.body}</>));
+        const box = host.querySelector<HTMLInputElement>("[data-testid=kb-drive-left-noask]");
+        expect(box).not.toBeNull();
+        expect(box!.checked).toBe(false);
+        expect(host.textContent).toContain("Do not ask again for this terminal");
+        act(() => box!.click());
+        act(() => root.unmount());
+        host.remove();
+        return true;
+      });
+      const d = mkDrive({ harness: "claude", confirm });
+      bar(d);
+      press(byId(m!.host, "kb-drive-key-Left"));
+      await settle();
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(localStorage.getItem(`kb.term.leftok.${d.termId}`)).toBe("1");
+      press(byId(m!.host, "kb-drive-key-Left"));
+      await settle();
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(rig.calls).toHaveLength(2);
+    });
+
+    it("TERMLEFT: ticked then cancelled records nothing; the body renders the box", async () => {
+      const confirm = vi.fn(async (o: ConfirmOptions) => {
+        expect(renderToStaticMarkup(<>{o.body}</>)).toContain("kb-drive-left-noask");
+        return false;
+      });
+      const d = mkDrive({ harness: "claude", confirm });
+      bar(d);
+      press(byId(m!.host, "kb-drive-key-Left"));
+      await settle();
+      expect(localStorage.getItem(`kb.term.leftok.${d.termId}`)).toBeNull();
+      expect(rig.calls).toHaveLength(0);
+    });
+
+    it("TERMLEFT: Left after text sent goes at once; Enter makes it ask again", async () => {
+      const confirm = vi.fn(async () => true);
+      const d = mkDrive({ harness: "claude", confirm });
+      lineFact.set(d.termId, true);
+      bar(d);
+      press(byId(m!.host, "kb-drive-key-Left"));
+      await settle();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(keyBody(0)).toEqual(["Left"]);
+      press(byId(m!.host, "kb-drive-key-Enter"));
+      await settle();
+      press(byId(m!.host, "kb-drive-key-Left"));
+      await settle();
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
     it("asks on every Left (the SPA cannot see the prompt)", async () => {
       const confirm = vi.fn(async () => true);
       bar(mkDrive({ harness: "claude", confirm }));
@@ -576,6 +638,23 @@ describe("KeyBar over the direct-typing WS path (PHIN2)", () => {
     tap("Left");
     await settle();
     expect(send.mock.calls.map((x) => x[0])).toEqual(["\x1b[D"]);
+  });
+
+  it("TERMLEFT: on the direct bar, typed text lets Left through and Enter clears it", async () => {
+    const confirm = vi.fn(async () => true);
+    const drive = mkDrive({ harness: "claude", confirm });
+    const { send, direct } = directBar({}, drive);
+    direct.line.configure("claude", confirm, drive.termId);
+    direct.line.feed("hello");
+    tap("Left");
+    await settle();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(send.mock.calls.map((x) => x[0])).toEqual(["\x1b[D"]);
+    tap("Enter");
+    await settle();
+    tap("Left");
+    await settle();
+    expect(confirm).toHaveBeenCalledTimes(1);
   });
 
   it("Enter is a CR on the WS; a typed /bg on claude asks first and only a yes sends it", async () => {
