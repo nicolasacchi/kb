@@ -19,20 +19,6 @@ Object.defineProperty(globalThis, "localStorage", {
   },
 });
 
-beforeEach, describe, expect, it } from "vitest";
-import { guardCtx, isLeftSuppressed, keyLineEvent, lineFact, pruneLeftSuppressed, reduceLineFact, setLeftSuppressed, type LineEvent } from "./lineFact";
-
-// The vitest environment here is node: give the module a Storage.
-const mem = new Map<string, string>();
-(globalThis as { localStorage?: unknown }).localStorage = {
-  getItem: (k: string) => mem.get(k) ?? null,
-  setItem: (k: string, v: string) => void mem.set(k, v),
-  removeItem: (k: string) => void mem.delete(k),
-  key: (i: number) => [...mem.keys()][i] ?? null,
-  get length() {
-    return mem.size;
-  },
-};
 
 beforeEach(() => {
   mem.clear();
