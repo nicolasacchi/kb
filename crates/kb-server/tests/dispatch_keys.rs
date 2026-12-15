@@ -21,6 +21,9 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tracing_subscriber::fmt::MakeWriter;
 
+/// A parked `viewer_open`: `.0` = arrived, `.1` = release.
+type Gate = Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>;
+
 const DEADLINE: Duration = Duration::from_secs(15);
 const BEAT_ORIGIN: &str = "http://localhost:4000";
 const PANE_PID: i64 = 4242;
@@ -70,7 +73,7 @@ struct Fake {
     /// When set, every `keys` call answers this error code.
     keys_err: Arc<Mutex<Option<String>>>,
     /// When set, `viewer_open` signals `.0` (arrived) then waits on `.1`.
-    gate: Arc<Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>>,
+    gate: Arc<Mutex<Gate>>,
 }
 
 impl Fake {
@@ -130,7 +133,7 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
     let rows = Arc::new(Mutex::new(Vec::new()));
     let reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let keys_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let gate: Arc<Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>> =
+    let gate: Arc<Mutex<Gate>> =
         Arc::new(Mutex::new(None));
     let g2 = gate.clone();
     let (r2, q2, e2) = (rows.clone(), reqs.clone(), keys_err.clone());
@@ -438,6 +441,11 @@ fn now() -> i64 {
 /// Bind `sid` to terminal `term` (waits for the daemon's listing to show it).
 async fn bind(s: &Stack, sid: &str, harness: &str, term: &str) {
     s.fake.rows.lock().unwrap().push(row(term, harness));
+    rebind(s, sid, harness, term).await;
+}
+
+/// Beat `start` for `sid` in an already listed `term` until the listing shows it bound there.
+async fn rebind(s: &Stack, sid: &str, harness: &str, term: &str) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         let _ = send(operator(
@@ -936,16 +944,9 @@ async fn a_stolen_binding_refuses_the_old_sessions_card_and_sends_nothing() {
     blocked_bash(&s).await;
     let o = offer(s.addr, SID).await;
     // A new session starts in the same pane and takes the binding.
-    beat_with(
-        s.addr,
-        "claude-keys-2",
-        "claude",
-        "start",
-        Some(TERM),
-        now() + 5,
-        json!({}),
-    )
-    .await;
+    // (A tie on the bind second goes to the smaller id, so cross the second.)
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    rebind(&s, "claude-keys-2", "claude", TERM).await;
     let (st, v) = answer(s.addr, SID, "allow", &o).await;
     assert_ne!(st, 200, "{v}");
     assert_eq!(s.fake.key_count(), 0, "nothing reaches the new dialog");
