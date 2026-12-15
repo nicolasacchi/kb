@@ -1964,7 +1964,10 @@ async fn slash_and_at_texts_are_submitted_through_the_real_runner_gate() {
     chain_up(&s).await;
     // `/compact` last: a delivered slash holds the next paste (DISPSLASH), and
     // `/cost` is a panel opener, refused.
-    for (i, text) in ["@README.md hi", "plain words", "/compact"].iter().enumerate() {
+    for (i, text) in ["@README.md hi", "plain words", "/compact"]
+        .iter()
+        .enumerate()
+    {
         let (st, v) =
             post_start(s.addr, &send_body("child-1", text, Some("parent-1")), false).await;
         assert_eq!(
