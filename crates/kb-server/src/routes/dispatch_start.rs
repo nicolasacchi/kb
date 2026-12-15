@@ -85,6 +85,7 @@ pub(crate) const ERR_DEPTH_CAP: &str = "urn:kb:errors:depth-cap";
 pub(crate) const ERR_CHILDREN_CAP: &str = "urn:kb:errors:children-cap";
 pub(crate) const ERR_RATE_CAP: &str = "urn:kb:errors:rate-cap";
 pub(crate) const ERR_TARGET_BLOCKED: &str = "urn:kb:errors:target-blocked";
+pub(crate) const ERR_INPUT_DIRTY: &str = "urn:kb:errors:input-dirty";
 pub(crate) const ERR_REFUSED: &str = "urn:kb:errors:dispatch-refused";
 pub(crate) const ERR_RUNNER: &str = "urn:kb:errors:dispatch-runner";
 pub(crate) const ERR_INTERNAL: &str = "urn:kb:errors:dispatch-failed";
@@ -484,15 +485,33 @@ pub(crate) fn pre_refusal(
     None
 }
 
+/// DISPFIX3: the likely cause of a start that never became ready. Fixed text
+/// chosen by the reason alone; no terminal byte is read to pick it.
+pub(crate) const NOT_READY_HINT: &str =
+    "the harness may be waiting at its folder-trust prompt for \
+a directory it has not trusted; open the terminal, answer it, then start again";
+
 /// HTTP answer for a refusal reason (a service reason or one of ours).
 pub(crate) fn refusal_response(act_id: &str, reason: &str) -> Response<Body> {
-    let detail = format!("{act_id} refused: {reason}");
+    let mut detail = format!("{act_id} refused: {reason}");
+    if reason == "not-ready" {
+        detail.push_str("; ");
+        detail.push_str(NOT_READY_HINT);
+    }
     match reason {
         "dispatch-paused" => problem(ERR_DISPATCH_PAUSED, StatusCode::SERVICE_UNAVAILABLE, detail),
         "depth-cap" => problem(ERR_DEPTH_CAP, StatusCode::TOO_MANY_REQUESTS, detail),
         "children-cap" => problem(ERR_CHILDREN_CAP, StatusCode::TOO_MANY_REQUESTS, detail),
         "rate-cap" => problem(ERR_RATE_CAP, StatusCode::TOO_MANY_REQUESTS, detail),
         "target-blocked" => problem(ERR_TARGET_BLOCKED, StatusCode::CONFLICT, detail),
+        "input-dirty" => problem(
+            ERR_INPUT_DIRTY,
+            StatusCode::CONFLICT,
+            format!(
+                "{detail}; an earlier delivery left text in that terminal's input line and \
+                 the daemon could not clear it: clear it in the terminal, then try again"
+            ),
+        ),
         r if r.starts_with("runner-") => problem(ERR_RUNNER, StatusCode::BAD_GATEWAY, detail),
         _ => problem(ERR_REFUSED, StatusCode::CONFLICT, detail),
     }
@@ -1324,6 +1343,7 @@ mod tests {
             assert_eq!(status(r), StatusCode::TOO_MANY_REQUESTS, "{r}");
         }
         assert_eq!(status("target-blocked"), StatusCode::CONFLICT);
+        assert_eq!(status("input-dirty"), StatusCode::CONFLICT);
         assert_eq!(status("runner-unavailable"), StatusCode::BAD_GATEWAY);
         assert_eq!(status("terminal-disabled"), StatusCode::CONFLICT);
     }
@@ -1342,5 +1362,32 @@ mod tests {
         assert_eq!(v["type"], ERR_REFUSED, "{v}");
         assert_ne!(v["type"], ERR_TARGET_BLOCKED, "{v}");
         assert!(v["detail"].as_str().unwrap().contains("not-ready"), "{v}");
+        assert!(
+            v["detail"]
+                .as_str()
+                .unwrap()
+                .contains("folder-trust prompt"),
+            "the likely cause is named: {v}"
+        );
+    }
+
+    /// Only `not-ready` carries the folder-trust hint, and the type of an
+    /// input-dirty refusal is its own.
+    #[tokio::test]
+    async fn only_not_ready_names_the_trust_prompt_and_input_dirty_has_its_type() {
+        let body = |r: &'static str| async move {
+            let resp = refusal_response("d-7", r);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let other = body("target-blocked").await;
+        assert!(
+            !other["detail"].as_str().unwrap().contains("trust"),
+            "{other}"
+        );
+        let dirty = body("input-dirty").await;
+        assert_eq!(dirty["type"], ERR_INPUT_DIRTY, "{dirty}");
     }
 }

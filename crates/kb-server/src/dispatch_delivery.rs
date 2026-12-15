@@ -100,6 +100,10 @@ use crate::terminal::wire::{Harness, KeyInput, RunnerReply, RunnerRequest};
 /// The hidden-client viewer the relay uses for every input call.
 const SPA_VIEWER: &str = "spa";
 
+/// Base64 of Ctrl-U (`0x15`): the cleanup key that clears the input line a
+/// refused delivery left filled (DISPFIX3).
+const CTRL_U_B64: &str = "FQ==";
+
 /// Seconds the child's binding must have been seen (not blocked, not
 /// working) before the first prompt of a `start` is pasted.
 pub const START_SETTLE_SECS: i64 = 3;
@@ -632,6 +636,12 @@ pub struct DeliveryService {
     /// DISP31: pending-operator acts' raw texts and consent windows. Memory
     /// only; never held across an `.await`.
     pending: Mutex<PendingBook>,
+    /// DISPFIX3: terminals where the daemon pasted text, was refused the
+    /// Enter and could not clear the line again. A later delivery to one of
+    /// them is refused `input-dirty` (after one more cleanup attempt) rather
+    /// than appended onto the leftover text. Memory only, never held across
+    /// an `.await`.
+    dirty: Mutex<HashSet<String>>,
     /// Test seam: parks the NEXT ledger read after it has read, so a test
     /// can interleave a second submit between a read and what follows it.
     #[cfg(test)]
@@ -692,6 +702,7 @@ impl DeliveryService {
             queue: Mutex::new(Queue::default()),
             awaiting_seen: Mutex::new(HashMap::new()),
             pending: Mutex::new(PendingBook::default()),
+            dirty: Mutex::new(HashSet::new()),
             #[cfg(test)]
             read_park: Mutex::new(None),
         }
@@ -1532,7 +1543,56 @@ impl DeliveryService {
         session: Option<String>,
     ) -> Step {
         self.open_viewer(&term).await;
+        if !e.pasted && !self.input_clean(&term).await {
+            return self.refuse(&e, "input-dirty").await;
+        }
         self.paste_after_open(e, term, text, session).await
+    }
+
+    fn dirty_set(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.dirty.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The terminal's input line holds nothing the daemon left behind.
+    /// A terminal marked dirty gets one more cleanup (Ctrl-U); the mark
+    /// stays when that fails too, and goes when the runner says the
+    /// terminal is gone.
+    async fn input_clean(&self, term: &str) -> bool {
+        if !self.dirty_set().contains(term) {
+            return true;
+        }
+        self.clear_input(term).await
+    }
+
+    /// One best-effort Ctrl-U (`0x15`) on the hidden viewer. `true` when the
+    /// line was cleared or the terminal is gone (nothing left to be dirty);
+    /// the dirty mark follows the answer. A blocked target is never typed
+    /// into: the mark stays.
+    async fn clear_input(&self, term: &str) -> bool {
+        if self.probe.gate(term).blocked {
+            self.dirty_set().insert(term.to_string());
+            return false;
+        }
+        let req = RunnerRequest::Keys {
+            id: term.to_string(),
+            viewer: SPA_VIEWER.to_string(),
+            input: KeyInput::Bytes {
+                bytes_b64: CTRL_U_B64.to_string(),
+            },
+        };
+        let clean = match self.runner.call(&req).await {
+            Ok(RunnerReply::Ok { .. }) => true,
+            Ok(RunnerReply::Err { code, .. }) => {
+                matches!(code.as_str(), "not-found" | "no-session")
+            }
+            Err(_) => false,
+        };
+        if clean {
+            self.dirty_set().remove(term);
+        } else {
+            self.dirty_set().insert(term.to_string());
+        }
+        clean
     }
 
     /// The hidden viewer, best effort and idempotent.
@@ -1571,20 +1631,30 @@ impl DeliveryService {
                 Ok(RunnerReply::Ok { .. }) => e.pasted = true,
             }
         }
+        // DISPFIX3: the daemon composed this text (it vetted it through
+        // `prompt_problem` and the single-line rule for `/`), so it submits
+        // it with the explicit key path. `from_composer` exists to stop a
+        // HUMAN-typed Enter after a paste-only (`/` or `@`) paste; sending
+        // it here made every slash delivery end `refused:paste-only`.
         let req = RunnerRequest::Enter {
             id: term.clone(),
             viewer: SPA_VIEWER.to_string(),
             blocked: false,
-            from_composer: true,
+            from_composer: false,
         };
         match self.runner.call(&req).await {
-            Err(c) => self.refuse(&e, call_reason(c)).await,
+            Err(c) => {
+                self.clear_after_refused_enter(&term, None).await;
+                self.refuse(&e, call_reason(c)).await
+            }
             Ok(RunnerReply::Err { code, .. }) => {
                 if is_busy(&code) {
                     return Step::Hold(e);
                 }
-                // The paste landed: the text stays in the input
-                // line and no cleanup key is sent.
+                // The paste landed and the Enter was refused: clear what
+                // the daemon pasted so the next delivery never lands after
+                // it (one Ctrl-U; a failed cleanup marks the terminal dirty).
+                self.clear_after_refused_enter(&term, Some(code.as_str())).await;
                 self.refuse(&e, &map_code(&code)).await
             }
             Ok(RunnerReply::Ok { .. }) => {
@@ -1600,6 +1670,19 @@ impl DeliveryService {
                     .await
             }
         }
+    }
+
+    /// The Enter after a successful paste was refused: best-effort cleanup.
+    /// A terminal the runner no longer knows has nothing to clean.
+    async fn clear_after_refused_enter(&self, term: &str, code: Option<&str>) {
+        if matches!(code, Some("not-found" | "no-session")) {
+            self.dirty_set().remove(term);
+            return;
+        }
+        if code == Some("no-viewer") {
+            self.open_viewer(term).await;
+        }
+        let _ = self.clear_input(term).await;
     }
 
     /// DISP33: the interrupt of an approved act. Order, observed on the
@@ -1630,8 +1713,12 @@ impl DeliveryService {
         }
         if !e.interrupted && !e.plain_send {
             if facts.state == Some(LiveState::Working) {
-                e.interrupted = true;
                 self.open_viewer(&term).await;
+                // Decided BEFORE the key: a dirty terminal gets no Esc.
+                if !self.input_clean(&term).await {
+                    return self.refuse(&e, "input-dirty").await;
+                }
+                e.interrupted = true;
                 let esc = RunnerRequest::Keys {
                     id: term.clone(),
                     viewer: SPA_VIEWER.to_string(),
@@ -3394,5 +3481,283 @@ mod tests {
             !shown.contains("TOPSECRET") && !shown.contains("private"),
             "{shown}"
         );
+    }
+
+    // -- DISPFIX3 -------------------------------------------------------------
+
+    /// A runner whose `paste`/`enter`/`keys` answers come from the REAL
+    /// runner gate (`kb_term`'s `is_paste_only` and `enter_gate`), with the
+    /// paste-only flag kept exactly as `rpc.rs` keeps it: set by a paste,
+    /// cleared by a successful Enter and by any key.
+    fn real_gate(flag: Arc<AtomicBool>) -> Script {
+        Box::new(move |q| match q {
+            RunnerRequest::Paste { text, .. } => {
+                flag.store(
+                    kb_term::runner::paste::is_paste_only(text),
+                    Ordering::SeqCst,
+                );
+                Some(ok(serde_json::json!({})))
+            }
+            RunnerRequest::Enter {
+                blocked,
+                from_composer,
+                ..
+            } => match kb_term::runner::enter::enter_gate(
+                *blocked,
+                *from_composer,
+                flag.load(Ordering::SeqCst),
+            ) {
+                Ok(()) => {
+                    flag.store(false, Ordering::SeqCst);
+                    Some(ok(serde_json::json!({})))
+                }
+                Err(e) => Some(err(e.code())),
+            },
+            RunnerRequest::Keys { .. } => {
+                flag.store(false, Ordering::SeqCst);
+                None
+            }
+            _ => None,
+        })
+    }
+
+    impl FakeRunner {
+        fn enters(&self) -> Vec<bool> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|r| match r {
+                    RunnerRequest::Enter { from_composer, .. } => Some(*from_composer),
+                    _ => None,
+                })
+                .collect()
+        }
+        /// The base64 payloads of every `Bytes` key call, in order.
+        fn byte_keys(&self) -> Vec<String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|r| match r {
+                    RunnerRequest::Keys {
+                        input: KeyInput::Bytes { bytes_b64 },
+                        ..
+                    } => Some(bytes_b64.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn slash_and_at_deliveries_pass_the_real_runner_gate() {
+        for text in ["/cost", "@README.md hi", "plain words"] {
+            let r = rig();
+            r.runner.set(real_gate(Arc::new(AtomicBool::new(false))));
+            let seq = r.send(text);
+            let out = r.svc.submit(seq, paste_op(text)).await.unwrap();
+            assert_eq!(out, SubmitOutcome::Delivered, "{text}");
+            assert_eq!(r.state(seq), "delivered", "{text}");
+            assert_eq!(
+                r.runner.enters(),
+                vec![false],
+                "the daemon composed the text, so it submits with the explicit key path"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_fake_gate_is_faithful_a_composer_enter_after_a_slash_paste_is_refused() {
+        let r = rig();
+        r.runner.set(real_gate(Arc::new(AtomicBool::new(false))));
+        let paste = RunnerRequest::Paste {
+            id: "t1".into(),
+            viewer: SPA_VIEWER.into(),
+            text: "/cost".into(),
+        };
+        let enter = |from_composer| RunnerRequest::Enter {
+            id: "t1".into(),
+            viewer: SPA_VIEWER.into(),
+            blocked: false,
+            from_composer,
+        };
+        assert!(matches!(
+            r.runner.call(&paste).await,
+            Ok(RunnerReply::Ok { .. })
+        ));
+        assert!(matches!(
+            r.runner.call(&enter(true)).await,
+            Ok(RunnerReply::Err { code, .. }) if code == "paste-only"
+        ));
+        assert!(matches!(
+            r.runner.call(&enter(false)).await,
+            Ok(RunnerReply::Ok { .. })
+        ));
+    }
+
+    /// A script whose first Enter is refused with `code` and whose later
+    /// Enters follow the real gate.
+    fn first_enter_refused(code: &'static str, keys: Option<&'static str>) -> Script {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        Box::new(move |q| match q {
+            RunnerRequest::Enter { .. } if n.fetch_add(1, Ordering::SeqCst) == 0 => Some(err(code)),
+            RunnerRequest::Keys { .. } => keys.map(err),
+            _ => None,
+        })
+    }
+
+    #[tokio::test]
+    async fn a_refused_enter_clears_the_pasted_text_before_the_next_delivery() {
+        let r = rig();
+        r.runner.set(first_enter_refused("grid-owned", None));
+        let a = r.send("first");
+        assert_eq!(
+            r.svc.submit(a, paste_op("first")).await.unwrap(),
+            SubmitOutcome::Refused("grid-owned".into())
+        );
+        assert_eq!(r.state(a), "refused:grid-owned");
+        // One cleanup, Ctrl-U, on the same viewer, right after the Enter.
+        assert_eq!(r.runner.ops(), ["viewer_open", "paste", "enter", "keys"]);
+        assert_eq!(r.runner.byte_keys(), ["FQ=="]);
+        let b = r.send("second");
+        assert_eq!(
+            r.svc.submit(b, paste_op("second")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(
+            r.runner.ops(),
+            [
+                "viewer_open",
+                "paste",
+                "enter",
+                "keys",
+                "viewer_open",
+                "paste",
+                "enter"
+            ],
+            "the next paste lands after the cleanup, never onto leftover text"
+        );
+        assert_eq!(r.runner.pasted_texts(), ["first", "second"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_cleanup_marks_the_terminal_dirty_until_one_succeeds() {
+        let r = rig();
+        r.runner
+            .set(first_enter_refused("grid-owned", Some("grid-owned")));
+        let a = r.send("first");
+        assert_eq!(
+            r.svc.submit(a, paste_op("first")).await.unwrap(),
+            SubmitOutcome::Refused("grid-owned".into())
+        );
+        // The reason of the act is the Enter's, not the cleanup's.
+        assert_eq!(r.state(a), "refused:grid-owned");
+        let b = r.send("second");
+        assert_eq!(
+            r.svc.submit(b, paste_op("second")).await.unwrap(),
+            SubmitOutcome::Refused("input-dirty".into())
+        );
+        assert_eq!(r.state(b), "refused:input-dirty");
+        assert_eq!(
+            r.runner.pasted_texts(),
+            ["first"],
+            "nothing is pasted onto a dirty line"
+        );
+        assert_eq!(r.runner.byte_keys().len(), 2, "one more cleanup attempt");
+        // The runner takes the cleanup now: the next delivery goes through.
+        r.runner.set(Box::new(|_| None));
+        let c = r.send("third");
+        assert_eq!(
+            r.svc.submit(c, paste_op("third")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(r.runner.pasted_texts(), ["first", "third"]);
+        let ops = r.runner.ops();
+        let tail = &ops[ops.len() - 4..];
+        assert_eq!(tail, ["viewer_open", "keys", "paste", "enter"]);
+    }
+
+    #[tokio::test]
+    async fn a_busy_enter_holds_the_paste_and_sends_no_cleanup() {
+        let r = rig();
+        r.runner.set(first_enter_refused("busy", None));
+        let a = r.send("held");
+        assert_eq!(
+            r.svc.submit(a, paste_op("held")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert_eq!(r.keys_sent(), 0, "the paste is kept, nothing is cleared");
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(out, vec![(a, SubmitOutcome::Delivered)]);
+        assert_eq!(r.runner.pasted_texts(), ["held"]);
+        assert_eq!(r.keys_sent(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_the_runner_no_longer_knows_needs_no_cleanup_and_is_not_dirty() {
+        let r = rig();
+        r.runner.set(first_enter_refused("no-session", None));
+        let a = r.send("first");
+        assert_eq!(
+            r.svc.submit(a, paste_op("first")).await.unwrap(),
+            SubmitOutcome::Refused("target-gone".into())
+        );
+        assert_eq!(r.keys_sent(), 0);
+        let b = r.send("second");
+        assert_eq!(
+            r.svc.submit(b, paste_op("second")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_runner_after_the_paste_marks_the_terminal_dirty() {
+        let r = rig();
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        r.runner.set(Box::new(move |q| match q {
+            RunnerRequest::Enter { .. } if n.fetch_add(1, Ordering::SeqCst) == 0 => {
+                Some(Err(CallError::Unavailable))
+            }
+            RunnerRequest::Keys { .. } => Some(Err(CallError::Unavailable)),
+            _ => None,
+        }));
+        let a = r.send("first");
+        assert_eq!(
+            r.svc.submit(a, paste_op("first")).await.unwrap(),
+            SubmitOutcome::Refused("runner-unavailable".into())
+        );
+        let b = r.send("second");
+        assert_eq!(
+            r.svc.submit(b, paste_op("second")).await.unwrap(),
+            SubmitOutcome::Refused("input-dirty".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dirty_terminal_gets_no_interrupt_key() {
+        let r = rig();
+        r.runner
+            .set(first_enter_refused("grid-owned", Some("grid-owned")));
+        let a = r.send("first");
+        let _ = r.svc.submit(a, paste_op("first")).await.unwrap();
+        r.set_state(Some(LiveState::Working), false);
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Refused("input-dirty".into())
+        );
+        let calls = r.runner.calls.lock().unwrap().clone();
+        assert!(
+            !calls.iter().any(|c| matches!(
+                c,
+                RunnerRequest::Keys {
+                    input: KeyInput::Named { .. },
+                    ..
+                }
+            )),
+            "no Esc reaches a terminal whose input line is dirty"
+        );
+        assert_eq!(r.runner.pasted_texts(), ["first"]);
     }
 }
