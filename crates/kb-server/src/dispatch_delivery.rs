@@ -1253,9 +1253,7 @@ impl DeliveryService {
                     (matches!(e.op, Op::Start { .. }) && e.launched.is_some())
                         || (e.slash_held
                             && Self::entry_term(e).is_some_and(|t| {
-                                marks
-                                    .get(t)
-                                    .map_or(true, |at| now - at >= SLASH_SETTLE_SECS)
+                                marks.get(t).is_none_or(|at| now - at >= SLASH_SETTLE_SECS)
                             }))
                 })
                 .map(|(k, _)| *k)
