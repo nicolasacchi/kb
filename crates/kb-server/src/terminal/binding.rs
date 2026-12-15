@@ -96,6 +96,14 @@ impl TermDirectory {
             .get(id)
             .copied()
     }
+    /// DISPCLEAN: the runner still lists `id`. Unknown ONLY when a list was
+    /// ever applied (`last_refresh` is set) and `id` is absent from it; a
+    /// directory that was never refreshed fails closed (every id counts as
+    /// known, so a binding is never dismissed on a guess).
+    pub fn knows(&self, id: &str) -> bool {
+        self.last_refresh().is_none() || self.pane_pid(id).is_some()
+    }
+
     /// The `now` of the last successful `replace`, if any.
     pub fn last_refresh(&self) -> Option<i64> {
         *self.refreshed_at.lock().unwrap_or_else(|e| e.into_inner())
@@ -196,6 +204,18 @@ pub fn pick_session_hint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_is_false_only_for_an_absent_id_of_a_refreshed_directory() {
+        let d = TermDirectory::new();
+        // Never refreshed: fail closed, every id counts as known.
+        assert!(d.knows("aaaa1111"));
+        d.replace([("aaaa1111".to_string(), 10)], 1);
+        assert!(d.knows("aaaa1111"));
+        assert!(!d.knows("bbbb2222"));
+        d.insert("bbbb2222", 20);
+        assert!(d.knows("bbbb2222"));
+    }
 
     #[test]
     fn insert_keeps_the_other_entries_and_ignores_a_bad_pid() {

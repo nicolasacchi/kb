@@ -3405,6 +3405,24 @@ async fn a_silent_session_with_a_bound_terminal_is_not_finished_a_send_lands_and
 }
 
 #[tokio::test]
+async fn a_resume_is_accepted_when_the_runner_no_longer_lists_the_bound_terminal() {
+    let s = boot(Opts::on(), |_| {}).await;
+    capture_row(&s.paths, "quiet-1", None, Some("/work/proj"), "claude");
+    up_silent(&s, "quiet-1", "tquiet").await;
+    // Still listed: refused, as before.
+    let (st, v) = post_start(s.addr, &resume_body("quiet-1", "go on", None), true).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:target-live");
+    // The pane is killed with no `end` beat: the runner stops listing it.
+    s.fake.rows.lock().unwrap().clear();
+    // The shared directory refresh has a one-second guard.
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    let (st, v) = post_start(s.addr, &resume_body("quiet-1", "go on", None), true).await;
+    assert_eq!(st, 202, "{v}");
+    until("the resume launched", || launches(&s).len() == 1).await;
+}
+
+#[tokio::test]
 async fn a_presumed_ended_session_with_no_terminal_is_finished_and_its_cards_say_kb_cannot_see() {
     let s = boot(Opts::on(), |_| {}).await;
     capture_row(&s.paths, "gone-2", None, Some("/work/proj"), "claude");
