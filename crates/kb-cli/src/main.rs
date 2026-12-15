@@ -4760,8 +4760,9 @@ enum DispatchAction {
     /// (`--json`: `{id, text}`, plus `interrupt: true` for an approved
     /// interrupt). Exit 0 claimed · 1 error · 2 unknown act ·
     /// 3 refused (not the target, already claimed, not queued, a pause,
-    /// hands-off, expired, bound to kb-term, not loopback). The daemon
-    /// answers it on loopback only.
+    /// hands-off, expired, bound to kb-term, or the call is not from
+    /// loopback). The daemon answers `claim` on loopback only, even with the
+    /// daemon token (the answer is raw text).
     Claim {
         /// The act (`d-N`).
         id: String,
@@ -4770,7 +4771,10 @@ enum DispatchAction {
         session: String,
     },
     /// The omp extension's seam: say what happened to a claimed act. Only the
-    /// session that claimed it may report, once. Same exits as `claim`.
+    /// session that claimed it may report, once. Exit 0 reported · 1 error ·
+    /// 2 unknown act · 3 refused (not the claimer, already reported, a
+    /// pause, the rate cap). Unlike `claim`, the daemon answers `report` to a
+    /// loopback caller OR the daemon token.
     Report {
         /// The act (`d-N`).
         id: String,

@@ -37,8 +37,10 @@
 //! (printed alone, or `{id, text}` under `--json`) and then reports what
 //! happened. Exits: 0 done · 1 error · 2 unknown act · 3 refused (HTTP 403,
 //! 409, 429, 503: not the target, already claimed, bound to kb-term, paused,
-//! ...). The daemon answers `report` to a loopback caller or the daemon
-//! token, and `claim` (it returns the act's raw text) to a loopback caller only.
+//! ...). Only `claim` can be refused for not being loopback: the daemon
+//! answers it (it returns the act's raw text) to a loopback caller only, even
+//! with the daemon token. `report` (and `fork-report`) are answered to a
+//! loopback caller OR the daemon token.
 //!
 //! `ask <session|d-N> <question|->` (DISP36, unit U3.5) is a side question by
 //! linked fork and lives in `commands::dispatch_ask`: it records an `ask` act
