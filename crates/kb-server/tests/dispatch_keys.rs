@@ -249,6 +249,8 @@ async fn boot(opts: Opts) -> Stack {
         ..Default::default()
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
+    // A daemon token, so a bearer caller is a real token identity.
+    std::fs::write(paths.token_file(), TOKEN).unwrap();
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths.clone())
         .await
         .expect("serve");
