@@ -20,7 +20,9 @@ import {
   targetText,
   type RuleForm,
 } from "../../lib/dispatchBoard";
+import { KeysCard } from "./KeysCard";
 import { SenderChip } from "./SenderChip";
+import type { KeysEntry } from "../../hooks/useKeysOffers";
 
 export interface NeedsYouProps {
   acts: DispatchAct[];
@@ -32,6 +34,8 @@ export interface NeedsYouProps {
   onDeny: (id: string) => void;
   /** DISP43: "Always allow this for..." on a permission card hands the board a PRE-FILLED rule form (nothing is posted). */
   onAlwaysAllow?: (form: RuleForm) => void;
+  /** DISP45: blocked permission dialogs with no hook request, offered the keys fallback (empty or absent = none). */
+  keys?: KeysEntry[];
   now?: number;
 }
 
@@ -370,14 +374,14 @@ function GenericConsentCard({ a, canAct, actions, onApprove, onDeny, now }: Card
   );
 }
 
-export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, onAlwaysAllow, now }: NeedsYouProps) {
+export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, onAlwaysAllow, keys, now }: NeedsYouProps) {
   const tick = now ?? Date.now();
   return (
     <section className="kb-dispatch__needs" aria-labelledby="kb-dispatch-needs-h" data-testid="dispatch-needs">
       <h2 id="kb-dispatch-needs-h" className="kb-dispatch__h2">
         Needs you <span className="kb-dispatch__count">{acts.length}</span>
       </h2>
-      {acts.length === 0 ? (
+      {acts.length === 0 && (keys?.length ?? 0) === 0 ? (
         <p className="kb-dispatch__quiet" data-testid="dispatch-needs-empty">
           Nothing is waiting for you.
         </p>
@@ -393,6 +397,16 @@ export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, onAlwaysAll
               onDeny={onDeny}
               onAlwaysAllow={onAlwaysAllow}
               now={tick}
+            />
+          ))}
+          {keys?.map((k) => (
+            <KeysCard
+              key={`keys:${k.offer.session_id}`}
+              offer={k.offer}
+              name={k.name}
+              summary={k.summary}
+              canAct={canAct}
+              actions={actions}
             />
           ))}
         </ul>

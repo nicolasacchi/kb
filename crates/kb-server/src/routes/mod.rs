@@ -154,6 +154,7 @@ pub mod dispatch;
 pub mod dispatch_api;
 pub mod dispatch_ask;
 pub mod dispatch_claim;
+pub mod dispatch_keys;
 pub mod dispatch_ops;
 pub mod dispatch_perm;
 pub mod dispatch_question;

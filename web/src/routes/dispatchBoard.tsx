@@ -5,6 +5,8 @@ import { StateCard } from "@kb/ui/StateCard";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useDispatch, useDispatchRules } from "../hooks/useDispatch";
 import { useDispatchActions } from "../hooks/useDispatchActions";
+import { useKeysOffers } from "../hooks/useKeysOffers";
+import { useLiveSessions } from "../hooks/useLiveSessions";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useNowTick } from "../hooks/useNowTick";
 import { useConfirm } from "../components/ConfirmProvider";
@@ -21,6 +23,7 @@ import {
 import {
   chainSummaries,
   filterActs,
+  isPermission,
   needsYou,
   parseBoardFilter,
   READ_ONLY_TEXT,
@@ -63,6 +66,14 @@ export default function DispatchBoardRoute() {
   const canAct = identity?.terminal_admitted === true;
 
   const needs = useMemo(() => needsYou(data.acts), [data.acts]);
+  // DISP45: a session blocked on a permission dialog with NO hook request is offered the keys fallback. A session
+  // that already has a permission card is skipped here (the hook path wins; the daemon answers null for it too).
+  const live = useLiveSessions();
+  const permSessions = useMemo(
+    () => new Set(needs.filter(isPermission).flatMap((a) => (a.to?.session_id ? [a.to.session_id] : []))),
+    [needs],
+  );
+  const keys = useKeysOffers(live.rows, permSessions, canAct && data.status === "ready");
   // DISP43: the standing rules (null while loading or when the permission hook is off: no editor then) and the
   // pre-filled draft an "Always allow this for..." tap hands over. The draft posts nothing by itself.
   const rules = useDispatchRules(data.status === "ready");
@@ -159,6 +170,7 @@ export default function DispatchBoardRoute() {
           onApprove={(id, text) => void actions.run(`approve:${id}`, () => approveAct(id, text))}
           onDeny={(id) => void actions.run(`deny:${id}`, () => denyAct(id))}
           onAlwaysAllow={rules === null ? undefined : (form) => setDraft(form)}
+          keys={keys}
         />
         {rules !== null && (
           <Rules

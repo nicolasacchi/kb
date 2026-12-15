@@ -296,3 +296,52 @@ export const createRule = (body: RuleDraftBody) =>
 
 /** DISP43: the operator revokes a rule; effective on the very next permission request. */
 export const revokeRule = (id: string) => operatorPost(`/api/dispatch/rules/${encodeURIComponent(id)}/revoke`);
+
+/**
+ * DISP45: what the board may offer for a session blocked on a permission dialog that has no hook request. The daemon
+ * computes `args_sha` and `blocked_since_unix`; the card sends this object back verbatim and never derives either.
+ * `allow_label`/`deny_label` are present exactly when a key may be sent, `why` exactly when none may.
+ */
+export interface KeysOffer {
+  session_id: string;
+  tool: string;
+  args_sha: string;
+  blocked_since_unix: number;
+  allow_label?: string;
+  deny_label?: string;
+  deny_note?: string;
+  why?: string;
+}
+
+/**
+ * `GET /api/dispatch/keys-offer?session_id=`. Needs the terminal-tier intent header (it is an operator read); a
+ * bodiless 404 is a VALUE (`off`: dispatch or `[dispatch] keys_fallback` is off), and `data.keys_offer` is null when
+ * there is nothing to offer.
+ */
+export async function fetchKeysOffer(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<DispatchRead<{ keys_offer: KeysOffer | null }>> {
+  const res = await fetch(
+    `${currentDaemonBase()}/api/dispatch/keys-offer?session_id=${encodeURIComponent(sessionId)}`,
+    { headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE }, signal },
+  );
+  if (res.status === 404) return { kind: "off" };
+  if (res.status === 401 || res.status === 403) return { kind: "denied", status: res.status };
+  if (!res.ok) throw await opError(res);
+  return { kind: "ok", data: (await res.json()) as { keys_offer: KeysOffer | null } };
+}
+
+/**
+ * DISP45: the operator's tap on Allow once or Deny for a keys offer. The body is the offer's own tool, hash and block
+ * instant: a dialog that changed since the card was drawn is 409 `stale-dialog`, a second tap on one block is 409
+ * `already-answered`, and no key is sent for either.
+ */
+export const answerKeys = (decision: "allow" | "deny", offer: KeysOffer) =>
+  operatorPost<{ state: string; decision: string }>("/api/dispatch/keys-answer", {
+    session_id: offer.session_id,
+    decision,
+    tool: offer.tool,
+    args_sha: offer.args_sha,
+    blocked_since_unix: offer.blocked_since_unix,
+  });
