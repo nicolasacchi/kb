@@ -4465,10 +4465,11 @@ mod tests {
     async fn the_queue_ttl_still_ends_a_busy_after_slash_hold() {
         let r = slash_rig();
         let b = slash_then_working_then_send(&r).await;
-        set_activity(&r, Some(1_000 + QUEUE_TTL_SECS));
+        // The act was queued at t=1005; a beat keeps the target busy.
+        set_activity(&r, Some(1_005 + QUEUE_TTL_SECS));
         r.clock
             .0
-            .store(1_000 + QUEUE_TTL_SECS + 1, Ordering::SeqCst);
+            .store(1_005 + QUEUE_TTL_SECS + 1, Ordering::SeqCst);
         let out = r.svc.sweep().await;
         assert_eq!(out, vec![(b, SubmitOutcome::Refused("expired".into()))]);
     }
