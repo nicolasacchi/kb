@@ -1558,9 +1558,8 @@ kb dispatch ask <SESSION|d-N> [--max-turns N] [--timeout S] <QUESTION...|->
                                     large session, roughly $0.19 on a small
                                     model), billed to you. Needs `[dispatch]`
                                     and a daemon on this machine, or one
-                                    reached with the daemon token (loopback
-                                    or the daemon token; the working
-                                    directory must exist here); the target
+                                    reached with the daemon token (the
+                                    working directory must exist here); the target
                                     must be a registry-known session. Env
                                     `KB_DISPATCH_CLAUDE_BIN` / `KB_DISPATCH_OMP_BIN`
                                     override the program. Exit 0 answered ·
