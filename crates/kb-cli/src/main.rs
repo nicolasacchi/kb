@@ -4777,7 +4777,10 @@ enum DispatchAction {
         session: String,
     },
     /// The omp extension's seam: say what happened to a claimed act. Only the
-    /// session that claimed it may report, once. Same exits as `claim`.
+    /// session that claimed it may report, once. Exit 0 reported · 1 error ·
+    /// 2 unknown act · 3 refused (not the claimer, already reported, a
+    /// pause, the rate cap). Like `claim`, the daemon answers `report` to a
+    /// loopback caller OR the daemon token.
     Report {
         /// The act (`d-N`).
         id: String,

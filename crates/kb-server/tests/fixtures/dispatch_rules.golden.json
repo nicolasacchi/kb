@@ -2923,6 +2923,332 @@
     }
    ],
    "expect": "p:allow"
+  },
+  {
+   "name": "ws-deny-prefix-doubled-space",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "rm  -rf x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "deny",
+      "pattern": "rm -rf",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "d:deny"
+  },
+  {
+   "name": "ws-deny-exact-doubled-space",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "rm  -rf   x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "deny",
+      "pattern": "rm -rf x",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "d:deny"
+  },
+  {
+   "name": "ws-deny-prefix-tab-run",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "rm\t\t-rf x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "deny",
+      "pattern": "rm -rf",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "d:deny"
+  },
+  {
+   "name": "ws-deny-wins-over-allow-with-doubled-space",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "rm  -rf x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "a",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "rm",
+      "expires_at": 1000,
+      "note": ""
+     }
+    },
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "deny",
+      "pattern": "rm -rf",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "d:deny"
+  },
+  {
+   "name": "ws-allow-exact-doubled-space",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm  test",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "exact",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "ws-pattern-with-doubled-space-matches-single",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm test x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm  test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": "p:allow"
+  },
+  {
+   "name": "ws-leading-space-still-differs",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": " rm -rf x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "deny",
+      "pattern": "rm -rf",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "ws-quoted-variant-is-not-matched",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "'rm' -rf x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "deny",
+      "pattern": "rm -rf",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "ws-env-prefixed-variant-is-not-matched",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "FOO=1 rm -rf x",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "d",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "deny",
+      "pattern": "rm -rf",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
+  },
+  {
+   "name": "ws-newline-stays-forbidden-in-a-remainder",
+   "ctx": {
+    "session": "s1",
+    "harness": "claude",
+    "project": "proj"
+   },
+   "tool": "Bash",
+   "raw": "npm  test\nls",
+   "complete": true,
+   "now": 500,
+   "rules": [
+    {
+     "name": "p",
+     "def": {
+      "scope": {
+       "kind": "session",
+       "value": "s1"
+      },
+      "tool": "Bash",
+      "arg_field": "command",
+      "match": "prefix",
+      "effect": "allow",
+      "pattern": "npm test",
+      "expires_at": 1000,
+      "note": ""
+     }
+    }
+   ],
+   "expect": null
   }
  ]
 }

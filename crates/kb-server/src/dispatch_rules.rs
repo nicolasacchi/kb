@@ -26,6 +26,15 @@
 //!   (`//` collapsed, `.` dropped) and compared by path component; a `..` in
 //!   the argument or the pattern never matches; the root alone is not a
 //!   usable pattern. Symlinks are not resolved: the match is lexical.
+//! - Whitespace (DISPCLEAN): for a Bash `command`, runs of spaces and tabs
+//!   are collapsed to one space in BOTH the argument and the pattern before
+//!   `exact` and `prefix` matching, for deny and allow alike (a newline or a
+//!   carriage return is never collapsed and stays forbidden). That is the
+//!   whole of the normalisation: a quoted (`'rm' -rf x`), an env-prefixed
+//!   (`FOO=1 rm -rf x`), a path (`/bin/rm`) or an aliased variant of a
+//!   command is a different string and is NOT matched. A deny rule is a
+//!   convenience for the operator, never a guard: it must not be read as
+//!   "this command cannot run".
 //! - Glob is NOT built in v1.
 //!
 //! Order: any matching `deny` wins over any matching `allow`; among equals
@@ -292,6 +301,29 @@ pub struct ArgInput<'a> {
     pub sandbox_off: bool,
 }
 
+/// Collapse every run of spaces and tabs to one space (DISPCLEAN). A newline
+/// or carriage return is left alone.
+fn squash_blanks(s: &str) -> std::borrow::Cow<'_, str> {
+    let needs = s.contains('\t') || s.contains("  ");
+    if !needs {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut prev_blank = false;
+    for c in s.chars() {
+        let blank = c == ' ' || c == '\t';
+        if blank {
+            if !prev_blank {
+                out.push(' ');
+            }
+        } else {
+            out.push(c);
+        }
+        prev_blank = blank;
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 fn bash_prefix(arg: &str, pat: &str) -> bool {
     let Some(rest) = arg.strip_prefix(pat) else {
         return false;
@@ -325,8 +357,13 @@ pub fn matches(rec: &RuleRecord, ctx: &Ctx<'_>, tool: &str, arg: &ArgInput<'_>, 
         return false;
     }
     match (d.match_kind, d.arg_field) {
+        (MatchKind::Exact, ArgField::Command) => {
+            squash_blanks(arg.raw) == squash_blanks(&d.pattern)
+        }
         (MatchKind::Exact, _) => arg.raw == d.pattern,
-        (MatchKind::Prefix, ArgField::Command) => bash_prefix(arg.raw, &d.pattern),
+        (MatchKind::Prefix, ArgField::Command) => {
+            bash_prefix(&squash_blanks(arg.raw), &squash_blanks(&d.pattern))
+        }
         (MatchKind::Prefix, ArgField::FilePath) => path_prefix(arg.raw, &d.pattern),
     }
 }

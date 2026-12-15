@@ -437,6 +437,20 @@ export function ruleBody(f: RuleForm): { ok: true; body: RuleDraftBody } | { ok:
 const PREFILL_TOOLS = new Set<string>(["Bash", "Write", "Edit", "Read", "MultiEdit"]);
 
 /**
+ * DISPCLEAN: the flag words the daemon appends to a scrubbed Bash argument,
+ * read by POSITION (twin of the daemon's `perm_flags`): only a trailing
+ * " [sandbox off]", optionally followed by " [background]", counts. A command
+ * that mentions the words mid-text is not flagged; one that itself ENDS in the
+ * literal reads as flagged, the safe direction.
+ */
+export function permFlags(args: string): { sandboxOff: boolean; background: boolean } {
+  const bg = " [background]";
+  const background = args.endsWith(bg);
+  const rest = background ? args.slice(0, -bg.length) : args;
+  return { sandboxOff: rest.endsWith(" [sandbox off]"), background };
+}
+
+/**
  * "Always allow this for...": the form a permission card pre-fills (this session, this tool, the EXACT argument,
  * allow, one hour), or why it cannot. The card holds only the scrubbed argument, so a cut or redacted one is refused:
  * a rule made from it could never match the real request.
@@ -455,10 +469,11 @@ export function ruleFormFromPerm(
   if (!PREFILL_TOOLS.has(ans.tool)) return { ok: false, why: "Standing rules cover Bash and file tools only." };
   // DISPFIX3: the daemon appends fixed flag words to a Bash argument; they
   // are not part of the command a rule matches.
-  if (ans.args_scrubbed.includes(" [sandbox off]")) {
+  const flags = permFlags(ans.args_scrubbed);
+  if (flags.sandboxOff) {
     return { ok: false, why: "A call outside the sandbox is never covered by a standing allow rule." };
   }
-  const arg = ans.args_scrubbed.replace(/ \[background\]$/, "");
+  const arg = flags.background ? ans.args_scrubbed.slice(0, -" [background]".length) : ans.args_scrubbed;
   if (arg === "" || arg === "(no arguments)") return { ok: false, why: "The request carries no argument to match." };
   if (arg.endsWith("...[truncated]")) return { ok: false, why: "The argument was cut: a rule needs the whole of it." };
   if (/\[redacted:|\[masked\]/.test(arg)) {

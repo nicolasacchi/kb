@@ -392,12 +392,24 @@ pub(crate) fn lineage(rows: &[Row], lineage_sid: Option<&str>, operator: bool) -
 /// Acts by `sender` within the last [`RATE_WINDOW_SECS`] (refused ones
 /// included).
 pub(crate) fn recent_acts(rows: &[Row], sender: &Actor, now: i64) -> usize {
+    recent_acts_where(rows, sender, now, |_| true)
+}
+
+/// [`recent_acts`] over the rows `keep` admits (DISPCLEAN: a permission
+/// request is counted by its own attempt counter, not by its answer row too).
+pub(crate) fn recent_acts_where(
+    rows: &[Row],
+    sender: &Actor,
+    now: i64,
+    keep: impl Fn(&Row) -> bool,
+) -> usize {
     rows.iter()
         .filter(|r| {
             is_act_kind(r.kind)
                 && r.from.kind == sender.kind
                 && r.from.id == sender.id
                 && now - r.at < RATE_WINDOW_SECS
+                && keep(r)
         })
         .count()
 }

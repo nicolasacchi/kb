@@ -459,8 +459,8 @@ impl<'a> Index<'a> {
                 if crate::routes::dispatch_perm::is_perm(r)
                     && r.answers.as_ref().is_some_and(|a| {
                         a.tool == "Bash"
-                            && a.args_scrubbed
-                                .contains(crate::routes::dispatch_perm::SUFFIX_SANDBOX_OFF)
+                            && crate::routes::dispatch_perm::perm_flags(&a.args_scrubbed)
+                                .sandbox_off
                     }) =>
             {
                 Some(NOTE_SANDBOX_OFF.to_string())
@@ -725,6 +725,9 @@ fn thread_text(t: &ThreadRowWire) -> String {
             _ => who(&t.actor),
         };
         return format!("{} stop lifted by {by}", t.id);
+    }
+    if t.kind == Kind::Policy && t.reason.as_deref() == Some(kb_core::dispatch::STOP_LIFT_UNDONE) {
+        return format!("{} stop lift undone: the resume was not accepted", t.id);
     }
     let mut s = format!("{} {} {}", t.id, who(&t.actor), kind_word(t.kind));
     if let Some(st) = t.state {
@@ -1116,12 +1119,44 @@ fn loopback_of(state: &KbHandles, peer: SocketAddr, headers: &HeaderMap) -> bool
 
 /// DISP32: a pending `resume` carries what loading that session costs,
 /// computed now from the chain (never stored, never scored).
-async fn fill_resume_cost(state: &Arc<KbHandles>, act: &mut ActFields) {
+///
+/// `stopped` is `stopped_sessions` of the ledger the act was built from.
+/// DISPCLEAN: the row's own `to.session_id` is the raw id of the chain, while
+/// a stop names the bound CHILD id, which can be any other member of a
+/// segmented chain; the stopped note therefore also fires when any chain
+/// member is stopped.
+async fn fill_resume_cost(
+    state: &Arc<KbHandles>,
+    act: &mut ActFields,
+    stopped: &std::collections::HashSet<String>,
+) {
     if act.kind != Kind::Resume || act.state != "pending-operator" {
         return;
     }
     if let Some(sid) = act.to.as_ref().and_then(|t| t.session_id.clone()) {
         act.resume_cost = Some(crate::routes::dispatch_resume::resume_cost(state, &sid).await);
+        if !stopped.is_empty()
+            && !act
+                .consent_note
+                .as_deref()
+                .is_some_and(|n| n.contains(NOTE_STOPPED))
+        {
+            let mut ids = vec![sid.clone()];
+            ids.extend(
+                crate::routes::sessions::session_chain_parts(state, &sid)
+                    .await
+                    .into_iter()
+                    .map(|p| p.session_id),
+            );
+            if ids.iter().any(|i| stopped.contains(i)) {
+                // A slash-unknown note may already be there: keep both, the
+                // stopped paragraph first (the order `consent_note_of` uses).
+                act.consent_note = Some(match act.consent_note.take() {
+                    Some(n) => format!("{NOTE_STOPPED} {n}"),
+                    None => NOTE_STOPPED.to_string(),
+                });
+            }
+        }
         // Outside kb-term there is nothing to consult: say so on the card.
         if !crate::routes::dispatch_resume::bound_anywhere(state, &sid).await {
             let note = match act.consent_note.take() {
@@ -1155,13 +1190,14 @@ pub async fn list(
     let paths = state.paths.clone();
     let built = tokio::task::spawn_blocking(move || {
         let cat = crate::dispatch_slash::SlashCatalogue::load_blocking(&paths);
-        build_list_cat(&rows, &filters, loopback, &cat)
+        let stopped = kb_core::dispatch::stopped_sessions(&rows);
+        (build_list_cat(&rows, &filters, loopback, &cat), stopped)
     })
     .await;
     match join_or_500(built) {
-        Ok(mut page) => {
+        Ok((mut page, stopped)) => {
             for item in &mut page.items {
-                fill_resume_cost(&state, &mut item.act).await;
+                fill_resume_cost(&state, &mut item.act, &stopped).await;
             }
             no_store_json(page)
         }
@@ -1198,15 +1234,16 @@ pub async fn show(
     let paths = state.paths.clone();
     let built = tokio::task::spawn_blocking(move || {
         let cat = crate::dispatch_slash::SlashCatalogue::load_blocking(&paths);
-        build_show_cat(&rows, &want, loopback, &cat)
+        let stopped = kb_core::dispatch::stopped_sessions(&rows);
+        (build_show_cat(&rows, &want, loopback, &cat), stopped)
     })
     .await;
     match join_or_500(built) {
-        Ok(Some(mut w)) => {
-            fill_resume_cost(&state, &mut w.act).await;
+        Ok((Some(mut w), stopped)) => {
+            fill_resume_cost(&state, &mut w.act, &stopped).await;
             no_store_json(w)
         }
-        Ok(None) => unknown(),
+        Ok((None, _)) => unknown(),
         Err(resp) => resp,
     }
 }

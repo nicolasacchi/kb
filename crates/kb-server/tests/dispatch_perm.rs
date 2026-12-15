@@ -563,6 +563,20 @@ async fn a_newer_request_supersedes_the_older_one_answered_natively() {
 }
 
 #[tokio::test]
+async fn a_permission_request_counts_once_against_the_rate_cap() {
+    // The cap is 2 x 6 a minute; each request used to be counted by its
+    // attempt AND by its own `permission` row, so only six got through.
+    let s = on().await;
+    for i in 0..12 {
+        let (st, v) = parsed(perm_post_h(s.addr, &bash(SID, &format!("echo {i}")), &[]).await);
+        assert_eq!(st, 202, "request {i}: {v}");
+    }
+    let (st, v) = parsed(perm_post_h(s.addr, &bash(SID, "echo 12"), &[]).await);
+    assert_eq!(st, 429, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:rate-cap");
+}
+
+#[tokio::test]
 async fn a_native_answer_closes_the_request_once_and_the_poll_says_gone() {
     let s = on().await;
     beat(s.addr, SID, "start").await;

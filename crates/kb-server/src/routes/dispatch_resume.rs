@@ -239,11 +239,30 @@ pub(crate) fn registry_finished(state: &KbHandles, sid: &str, now: i64) -> bool 
 /// refused. With no binding to consult (it runs outside kb-term) the
 /// registry's word stands, as before.
 pub(crate) fn effectively_finished(state: &KbHandles, sid: &str, now: i64) -> bool {
-    registry_finished(state, sid, now)
-        && state
-            .live_registry
-            .bound_term_ignoring_silence(sid)
-            .is_none()
+    registry_finished(state, sid, now) && bound_known(state, sid).is_none()
+}
+
+/// DISPCLEAN: the terminal bound (silence ignored) to `sid`, unless the
+/// runner no longer knows it. A terminal killed with no `end` beat leaves the
+/// registry binding behind; once a runner list was applied and omits the
+/// terminal, the binding is a stale one and counts as finished. A directory
+/// that was never refreshed keeps the binding (fail closed).
+pub(crate) fn bound_known(state: &KbHandles, sid: &str) -> Option<String> {
+    state
+        .live_registry
+        .bound_term_ignoring_silence(sid)
+        .filter(|t| state.terminals.term_dir.knows(t))
+}
+
+/// DISPCLEAN: when any of `ids` still holds a binding, re-list the runner
+/// (shared 1 s guard) so [`bound_known`] answers from a fresh directory.
+pub(crate) async fn refresh_if_bound(state: &Arc<KbHandles>, ids: &[String]) {
+    if ids
+        .iter()
+        .any(|i| state.live_registry.bound_term_ignoring_silence(i).is_some())
+    {
+        crate::terminal::dir_refresh::refresh_term_dir(state).await;
+    }
 }
 
 /// DISPFIX2: some kb-term terminal is still bound (silence ignored) to `sid`
@@ -256,8 +275,8 @@ pub(crate) async fn bound_anywhere(state: &Arc<KbHandles>, sid: &str) -> bool {
             .into_iter()
             .map(|p| p.session_id),
     );
-    ids.iter()
-        .any(|i| state.live_registry.bound_term_ignoring_silence(i).is_some())
+    refresh_if_bound(state, &ids).await;
+    ids.iter().any(|i| bound_known(state, i).is_some())
 }
 
 /// Some kb holds a capture of `sid` (or `sid` is the raw id of a chain).
@@ -278,9 +297,7 @@ pub(crate) fn is_live(state: &KbHandles, ids: &[String], now: i64) -> bool {
         })
         // Silence ignored (DISPFIX2): a bound terminal is running however
         // long its session has been quiet.
-        || ids
-            .iter()
-            .any(|i| state.live_registry.bound_term_ignoring_silence(i).is_some())
+        || ids.iter().any(|i| bound_known(state, i).is_some())
 }
 
 /// The capture note of the first of `ids` whose registry row carries one.
@@ -345,6 +362,15 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
         (cfg.terminal.enabled(), cfg.terminal.max_terms())
     };
     let target = load_target(cx.state, sid).await;
+    {
+        // A terminal killed without an `end` beat must not block the resume.
+        let mut ids: Vec<String> = vec![sid.to_string()];
+        if let Some(t) = &target {
+            ids.push(t.raw_id.clone());
+            ids.extend(t.members.iter().cloned());
+        }
+        refresh_if_bound(cx.state, &ids).await;
+    }
     let raw = target
         .as_ref()
         .map(|t| t.raw_id.clone())
@@ -467,12 +493,7 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
             why.push_str(". ");
             why.push_str(crate::routes::dispatch_api::NOTE_STOPPED);
         }
-        if !t.members.iter().any(|m| {
-            cx.state
-                .live_registry
-                .bound_term_ignoring_silence(m)
-                .is_some()
-        }) {
+        if !t.members.iter().any(|m| bound_known(cx.state, m).is_some()) {
             why.push_str(". ");
             why.push_str(crate::routes::dispatch_api::NOTE_UNSEEN);
         }
@@ -480,6 +501,7 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
     }
     // DISPFIX2: the operator's resume of a stopped session writes the lift
     // row FIRST (the board names who lifted it), then launches.
+    let mut lifted: Vec<String> = Vec::new();
     if cx.operator {
         let stopped = stopped_among(&cx.rows, &ids);
         if !stopped.is_empty() {
@@ -490,6 +512,7 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
             {
                 return resp;
             }
+            lifted = stopped;
         }
     }
     let paste = compose_paste(&act.id, &cx.actor, &cx.actor.harness, text);
@@ -509,6 +532,12 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
         },
     )
     .await;
+    // DISPCLEAN: the lift is written before the launch (the service reads
+    // it), so a launch that is not accepted takes it back.
+    if !lifted.is_empty() && crate::routes::dispatch_ops::launch_not_accepted(&launched) {
+        crate::routes::dispatch_ops::undo_stop_lifts(cx.state, &cx.actor, &act.id, &lifted, cx.now)
+            .await;
+    }
     match launched {
         Launch::Refused(resp) => resp,
         Launch::Submitted(out) => {
@@ -532,6 +561,7 @@ pub(crate) async fn resolve_for_release(
     let Some(t) = load_target(state, &raw).await else {
         return Err("unknown-target");
     };
+    refresh_if_bound(state, &t.members).await;
     // Another resume of the same session (not this act) may be launching.
     let others: Vec<Row> = rows.iter().filter(|r| r.id != act.id).cloned().collect();
     if resume_in_flight(&others, &t.raw_id, now) || is_live(state, &t.members, now) {

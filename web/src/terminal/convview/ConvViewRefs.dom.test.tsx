@@ -28,6 +28,7 @@ vi.mock("../../api/sse", () => ({
       return () => set!.delete(fn);
     },
     onResync: () => () => {},
+    subscribe: () => () => {},
   },
 }));
 

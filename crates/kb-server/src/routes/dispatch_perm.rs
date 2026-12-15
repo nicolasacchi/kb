@@ -69,7 +69,9 @@ use serde_json::Value;
 use crate::dispatch_delivery::{AuditCtx, PolicyView};
 use crate::dispatch_rules as drules;
 use crate::middleware::Identity;
-use crate::routes::dispatch_claim::{agent, open_ledger, preflight, rate_check, ADMIT_SEAM};
+use crate::routes::dispatch_claim::{
+    agent, open_ledger, preflight, rate_check, rate_check_where, ADMIT_SEAM,
+};
 use crate::routes::dispatch_ops::{operator_gate, OpsWire};
 use crate::routes::dispatch_send::act_id_ok;
 use crate::routes::dispatch_start::{
@@ -216,6 +218,31 @@ pub(crate) fn asks_outside_sandbox(tool: &str, input: &Value) -> bool {
 /// argument rules match on).
 pub(crate) const SUFFIX_SANDBOX_OFF: &str = " [sandbox off]";
 const SUFFIX_BACKGROUND: &str = " [background]";
+
+/// The two fixed flag words found at the END of a scrubbed Bash argument.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PermFlags {
+    pub sandbox_off: bool,
+    pub background: bool,
+}
+
+/// DISPCLEAN: read the flag words by POSITION: only a trailing
+/// `" [sandbox off]"`, optionally followed by `" [background]"`, counts (the
+/// order [`flag_suffix`] writes them in). A command that merely mentions the
+/// words in the middle is not flagged. Residual: a raw command that itself
+/// ENDS in the literal reads as flagged, the safe direction (the board shows
+/// the sandbox note and never pre-fills a rule). No ledger field carries the
+/// flags, so the `Answers` shape stays as it was.
+pub(crate) fn perm_flags(args_scrubbed: &str) -> PermFlags {
+    let (rest, background) = match args_scrubbed.strip_suffix(SUFFIX_BACKGROUND) {
+        Some(r) => (r, true),
+        None => (args_scrubbed, false),
+    };
+    PermFlags {
+        sandbox_off: rest.ends_with(SUFFIX_SANDBOX_OFF),
+        background,
+    }
+}
 
 fn flag_suffix(tool: &str, input: &Value) -> String {
     let mut out = String::new();
@@ -933,7 +960,9 @@ async fn post_core(
         return problem(ERR_HANDS_OFF, StatusCode::CONFLICT, "hands-off");
     }
     let actor = agent(state, &sid);
-    if let Err(e) = rate_check(&rows, &actor, before, now) {
+    // A permission request is counted ONCE: by the attempt just noted, not
+    // again by the earlier `permission` answer rows it left in the ledger.
+    if let Err(e) = rate_check_where(&rows, &actor, before, now, |r| !is_perm(r)) {
         return e;
     }
     let view = registry_view(state, &sid, now);
@@ -1640,6 +1669,23 @@ mod tests {
         let long = json!({"command": "x".repeat(ARG_CAP * 2), "dangerouslyDisableSandbox": true});
         assert!(args_for("Bash", &long).len() <= ARG_CAP);
         assert!(args_for("Bash", &long).ends_with(SUFFIX_SANDBOX_OFF));
+    }
+
+    #[test]
+    fn flags_are_read_by_position_only() {
+        let f = perm_flags;
+        assert_eq!(f("ls"), PermFlags::default());
+        // Middle position: the words are part of the command.
+        assert!(!f("echo [sandbox off] hi").sandbox_off);
+        assert!(!f("echo [sandbox off] [background] hi").sandbox_off);
+        assert!(!f("echo [background] [sandbox off] x").sandbox_off);
+        // Trailing, with and without the background word.
+        assert!(f("npm test [sandbox off]").sandbox_off);
+        assert!(!f("npm test [sandbox off]").background);
+        let both = f("npm test [sandbox off] [background]");
+        assert!(both.sandbox_off && both.background);
+        let bg = f("npm test [background]");
+        assert!(!bg.sandbox_off && bg.background);
     }
 
     #[test]
