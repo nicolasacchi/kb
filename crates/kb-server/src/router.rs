@@ -646,6 +646,13 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
             post(routes::dispatch_perm::decision),
         )
         .route("/dispatch/{id}/permit", post(routes::dispatch_perm::permit))
+        // kbt2 DISP45 (sessctl U4.5) -- the keys fallback for a blocked
+        // permission dialog with no hook request: the offer the card draws
+        // and the operator's tap. Both are a bodiless 404 unless
+        // `[dispatch] keys_fallback` is on, and sit behind the terminal-tier
+        // gate (no token caller, no loopback bypass, no CLI verb).
+        .route("/dispatch/keys-offer", get(routes::dispatch_keys::offer))
+        .route("/dispatch/keys-answer", post(routes::dispatch_keys::answer))
         // kbt2 DISP43 (sessctl U4.3) -- the operator's standing permission
         // rules: create and revoke behind the terminal-tier gate (no token
         // caller, no agent), the list readable by the plain bearer so the

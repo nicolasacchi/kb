@@ -153,6 +153,14 @@ pub struct DispatchSection {
     /// hook prints nothing, so the native dialog is the only path.
     #[serde(default)]
     pub permission_hook: Option<bool>,
+    /// kbt2 DISP45 — the keys fallback: when a bound session is blocked on a
+    /// permission dialog and NO hook request exists for it, the operator may
+    /// answer from the Dispatch board and the daemon writes one single-use
+    /// key into the terminal. Needs `enabled` too. `None` (the default) =
+    /// off: the keys routes answer a bodiless 404 and the board shows no
+    /// key buttons.
+    #[serde(default)]
+    pub keys_fallback: Option<bool>,
 }
 
 impl DispatchSection {
@@ -174,6 +182,11 @@ impl DispatchSection {
     /// `permission_hook`, with `None` meaning off.
     pub fn permission_hook(&self) -> bool {
         self.permission_hook.unwrap_or(false)
+    }
+
+    /// `keys_fallback`, with `None` meaning off.
+    pub fn keys_fallback(&self) -> bool {
+        self.keys_fallback.unwrap_or(false)
     }
 }
 
@@ -5672,6 +5685,10 @@ mod docs_coverage_tests {
     fn dispatch_defaults_off_and_round_trips_through_toml() {
         assert!(!crate::config::DispatchSection::default().enabled());
         assert!(!crate::config::DispatchSection::default().permission_hook());
+        assert!(!crate::config::DispatchSection::default().keys_fallback());
+        let keys: crate::config::KbConfig =
+            toml::from_str("[dispatch]\nenabled = true\nkeys_fallback = true\n").unwrap();
+        assert!(keys.dispatch.keys_fallback());
         let hook: crate::config::KbConfig =
             toml::from_str("[dispatch]\nenabled = true\npermission_hook = true\n").unwrap();
         assert!(hook.dispatch.permission_hook());

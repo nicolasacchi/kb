@@ -527,11 +527,13 @@ way `[terminal]` does.
 | `ask_hook` | bool | `false` | Answer a Claude `AskUserQuestion` from outside the terminal: the `kb-ask.sh` PreToolUse hook (kb-memory plugin) records the question, waits a short bounded time for an answer from the Dispatch board or `kb dispatch answer`, and otherwise leaves the native dialog in charge. Needs `enabled`; both off = the routes answer a bodiless 404 and the hook prints nothing. |
 | `ask_wait_secs` | int | `20` | The longest the hook waits for an answer, in seconds (clamped to 1..=120). The wait happens BEFORE the native dialog can appear, so every second here is a second the person at the terminal waits when nobody answers elsewhere: keep it short. The hook's own `KB_ASK_WAIT_SECS` can only lower it. |
 | `permission_hook` | bool | `false` | Whether the Claude permission hook (`kb-perm.sh`) may queue permission requests in Needs you. Needs `enabled` too. Off: the hook routes answer a bodiless 404 and the hook prints nothing, so the native dialog is the only path. The operator's standing permission rules (`POST /api/dispatch/rules`, at most 24 hours each, exact or prefix, never glob) ride the same switch: with it off the rule routes answer a bodiless 404 too. The omp extension honours the same key through the daemon's answer (nothing is posted unless the daemon says it is on) plus two env off-switches, `KB_PERM=0` (shared with the Claude hook) and `KB_PERM_OMP=0`; `KB_PERM_WAIT_SECS` bounds its wait as for Claude. `KB_PERM_POLL_SECS` (1..5, default 1) is a test-only knob for the extension's poll interval. |
+| `keys_fallback` | bool | `false` | The keys fallback for a blocked permission dialog that has NO hook request (the hook is off, lost or the harness has none): the Dispatch board shows an Allow once / Deny card and, on the operator's tap, the daemon writes ONE single-use key into the session's kb-term terminal. Needs `enabled` too. Off: `GET /api/dispatch/keys-offer` and `POST /api/dispatch/keys-answer` answer a bodiless 404 and the board shows no key buttons. The key map is a closed table in code per harness and harness version family (Claude Code 2.1 on the Bash tool only; never an always-allow, don't-ask-again or auto-mode option) and the daemon needs the harness version, which it reads from the session's live transcript (`[sessions] live_transcripts_dir`): without a readable version no key is sent and the card says so. Never used while a hook request for the same session is pending. No CLI verb. |
 
 ```toml
 [dispatch]
 enabled = false
 permission_hook = false
+keys_fallback = false
 ```
 
 The ledger directory is part of the daemon-wide state that `kb backup`
