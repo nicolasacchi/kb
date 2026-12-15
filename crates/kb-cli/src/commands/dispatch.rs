@@ -1004,7 +1004,6 @@ pub async fn ls(
     Ok(())
 }
 
-/// `kb dispatch show <id>`.
 /// `kb dispatch rules`: LIST the operator's standing permission rules (DISP43).
 /// Read-only by construction: there is no verb that creates or revokes one;
 /// that is the operator's own gesture in the Dispatch board.
@@ -1067,6 +1066,7 @@ fn rule_line(r: &Value) -> String {
     line
 }
 
+/// `kb dispatch show <id>`.
 pub async fn show(
     id: &str,
     json_out: bool,
