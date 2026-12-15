@@ -5,6 +5,7 @@
 // With no key map for the harness, version or tool the buttons are absent and a caption says why.
 
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { answerKeys, type KeysOffer } from "../../api/dispatch";
 import type { DispatchActions } from "../../hooks/useDispatchActions";
 
@@ -23,13 +24,20 @@ export function KeysCard({ offer, name, summary, canAct, actions }: KeysCardProp
   const key = `keys:${offer.session_id}`;
   const busy = actions.busy(key);
   const err = actions.error(key);
+  const qc = useQueryClient();
   const [answered, setAnswered] = useState<"allow" | "deny" | null>(null);
   const canKey = offer.why === undefined && offer.allow_label !== undefined && offer.deny_label !== undefined;
   const off = !canAct || busy || answered !== null;
   const tap = (decision: "allow" | "deny") => {
     void actions.run(key, async () => {
-      await answerKeys(decision, offer);
-      setAnswered(decision);
+      try {
+        await answerKeys(decision, offer);
+        setAnswered(decision);
+      } catch (e) {
+        // A refusal (stale dialog, already answered) means the cached offer is out of date: re-read it.
+        void qc.invalidateQueries({ queryKey: ["dispatch", "keys-offer"] });
+        throw e;
+      }
     });
   };
   const who = name ?? offer.session_id;

@@ -16,6 +16,12 @@ vi.mock("../../api/dispatch", async (orig) => {
   return { ...real, answerKeys };
 });
 
+const { invalidateQueries } = vi.hoisted(() => ({ invalidateQueries: vi.fn(async (..._a: unknown[]) => undefined) }));
+vi.mock("@tanstack/react-query", async (orig) => {
+  const real = await orig<typeof import("@tanstack/react-query")>();
+  return { ...real, useQueryClient: () => ({ invalidateQueries }) };
+});
+
 import { KeysCard } from "./KeysCard";
 import { NeedsYou } from "./NeedsYou";
 import { keysCandidates } from "../../hooks/useKeysOffers";
@@ -24,6 +30,7 @@ import type { LiveStatusRow } from "../../api/sessions";
 afterEach(() => {
   cleanup();
   answerKeys.mockClear();
+  invalidateQueries.mockClear();
 });
 
 const OFFER: KeysOffer = {
@@ -99,6 +106,15 @@ describe("the keys card", () => {
     expect(screen.getByTestId("dispatch-keys-state").textContent).toContain("Sending");
     expect((screen.getByTestId("dispatch-keys-allow") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId("dispatch-keys-deny") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("re-reads the offer when the daemon refuses a tap", async () => {
+    answerKeys.mockRejectedValueOnce(new Error("stale"));
+    render(<KeysCard offer={OFFER} canAct actions={actions({ run: async (_k, fn) => void (await fn().catch(() => {})) })} />);
+    fireEvent.click(screen.getByTestId("dispatch-keys-allow"));
+    await waitFor(() =>
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["dispatch", "keys-offer"] }),
+    );
   });
 
   it("shows the daemon's refusal text and stays tappable", () => {

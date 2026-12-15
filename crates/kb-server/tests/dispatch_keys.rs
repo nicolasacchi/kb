@@ -69,6 +69,8 @@ struct Fake {
     reqs: Arc<Mutex<Vec<Value>>>,
     /// When set, every `keys` call answers this error code.
     keys_err: Arc<Mutex<Option<String>>>,
+    /// When set, `viewer_open` signals `.0` (arrived) then waits on `.1`.
+    gate: Arc<Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>>,
 }
 
 impl Fake {
@@ -128,6 +130,9 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
     let rows = Arc::new(Mutex::new(Vec::new()));
     let reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let keys_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let gate: Arc<Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>> =
+        Arc::new(Mutex::new(None));
+    let g2 = gate.clone();
     let (r2, q2, e2) = (rows.clone(), reqs.clone(), keys_err.clone());
     tokio::spawn(async move {
         loop {
@@ -135,6 +140,7 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
                 return;
             };
             let (rows, reqs, kerr) = (r2.clone(), q2.clone(), e2.clone());
+            let gate = g2.clone();
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stream);
                 let mut line = String::new();
@@ -144,6 +150,13 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
                 let req: Value = serde_json::from_str(line.trim()).unwrap_or_default();
                 let op = req["op"].as_str().unwrap_or_default().to_string();
                 reqs.lock().unwrap().push(req.clone());
+                if op == "viewer_open" {
+                    let held = gate.lock().unwrap().clone();
+                    if let Some((arrived, release)) = held {
+                        arrived.notify_one();
+                        release.notified().await;
+                    }
+                }
                 let reply = match op.as_str() {
                     "list" => json!({"status": "ok", "data": rows.lock().unwrap().clone()}),
                     "keys" if kerr.lock().unwrap().is_some() => {
@@ -166,6 +179,7 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
         rows,
         reqs,
         keys_err,
+        gate,
     }
 }
 
@@ -913,5 +927,61 @@ async fn bad_bodies_are_refused_before_anything_is_looked_up() {
     let mut big = good.clone();
     big["tool"] = json!("x".repeat(9000));
     assert_eq!(answer_raw(s.addr, &big, true, false).await.0, 400);
+    assert_eq!(s.fake.key_count(), 0);
+}
+
+#[tokio::test]
+async fn a_stolen_binding_refuses_the_old_sessions_card_and_sends_nothing() {
+    let s = boot(Opts::on()).await;
+    blocked_bash(&s).await;
+    let o = offer(s.addr, SID).await;
+    // A new session starts in the same pane and takes the binding.
+    beat_with(
+        s.addr,
+        "claude-keys-2",
+        "claude",
+        "start",
+        Some(TERM),
+        now() + 5,
+        json!({}),
+    )
+    .await;
+    let (st, v) = answer(s.addr, SID, "allow", &o).await;
+    assert_ne!(st, 200, "{v}");
+    assert_eq!(s.fake.key_count(), 0, "nothing reaches the new dialog");
+    let (st, v) = answer(s.addr, SID, "deny", &o).await;
+    assert_ne!(st, 200, "{v}");
+    assert_eq!(s.fake.key_count(), 0);
+}
+
+#[tokio::test]
+async fn a_dialog_changed_between_the_tap_and_the_write_sends_nothing() {
+    let s = boot(Opts::on()).await;
+    blocked_bash(&s).await;
+    let o = offer(s.addr, SID).await;
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *s.fake.gate.lock().unwrap() = Some((arrived.clone(), release.clone()));
+    let addr = s.addr;
+    let body = tap(SID, "allow", &o);
+    let tapped = tokio::spawn(async move { answer_raw(addr, &body, true, false).await });
+    // The tap passed its first compare and is parked at the viewer open.
+    tokio::time::timeout(DEADLINE, arrived.notified())
+        .await
+        .expect("the tap reached the viewer open");
+    beat_with(
+        s.addr,
+        SID,
+        "claude",
+        "unblocked",
+        Some(TERM),
+        now(),
+        json!({}),
+    )
+    .await;
+    release.notify_one();
+    let (st, v) = tapped.await.unwrap();
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:stale-dialog");
     assert_eq!(s.fake.key_count(), 0);
 }

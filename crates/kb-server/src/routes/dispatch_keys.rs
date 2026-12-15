@@ -73,7 +73,14 @@ fn registry_facts(state: &KbHandles, sid: &str) -> Option<DialogFacts> {
         .snapshot(now)
         .into_iter()
         .find(|(row, _, _)| row.session_id == sid)
-        .map(|(row, _, _)| DialogFacts::from_row(&row))
+        .map(|(row, _, _)| {
+            let mut f = DialogFacts::from_row(&row);
+            // The verified binding only: a row whose terminal a newer session
+            // stole (or that was never bound) is not the terminal's winner and
+            // reports no terminal, so the answer is refused, never sent there.
+            f.term = state.live_registry.bound_term_ignoring_silence(sid);
+            f
+        })
 }
 
 /// Whether a hook permission request for `sid` is still waiting for the
