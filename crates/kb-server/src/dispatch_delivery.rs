@@ -1021,21 +1021,11 @@ impl DeliveryService {
         if let Some(e) = held {
             if e.pasted {
                 if let Some(term) = Self::entry_term(&e) {
-                    self.dirty_set().insert(term);
+                    self.dirty_set().insert(term.to_string());
                 }
             }
         }
         had
-    }
-
-    /// The terminal an entry types into: the op's own, or the launched one.
-    fn entry_term(e: &Entry) -> Option<String> {
-        match &e.op {
-            Op::PasteEnter { term_id, .. } | Op::InterruptPaste { term_id, .. } => {
-                Some(term_id.clone())
-            }
-            _ => e.launched.as_ref().map(|l| l.term_id.clone()),
-        }
     }
 
     /// DISPCLEAN: a held entry whose text was pasted (the Enter was busy)
@@ -1044,7 +1034,7 @@ impl DeliveryService {
     async fn release_pasted(&self, e: &Entry) {
         if e.pasted {
             if let Some(term) = Self::entry_term(e) {
-                let _ = self.clear_input(&term).await;
+                let _ = self.clear_input(term).await;
             }
         }
     }
