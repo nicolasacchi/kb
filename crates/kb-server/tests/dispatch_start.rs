@@ -3308,13 +3308,13 @@ async fn a_stopped_session_is_refused_to_an_agent_held_for_the_operator_and_lift
 #[tokio::test]
 async fn a_pending_resume_naming_another_chain_member_still_carries_the_stopped_note() {
     let s = boot(Opts::on(), seed_stopped).await;
-    // `child-1` (the stopped, bound child) is part 1 of a two-part chain whose
-    // raw tail id is `child-1-b`: the act names the tail, the stop the child.
-    capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
+    // `child-1` (the stopped, bound child) is part 2 of a chain whose raw id
+    // is `chain-0`: the act names the raw id, the stop the child.
+    capture_row(&s.paths, "chain-0", None, Some("/work/proj"), "claude");
     capture_row(
         &s.paths,
-        "child-1-b",
-        Some(("child-1", 2)),
+        "child-1",
+        Some(("chain-0", 2)),
         Some("/work/proj"),
         "claude",
     );
@@ -3336,8 +3336,8 @@ async fn a_pending_resume_naming_another_chain_member_still_carries_the_stopped_
         .unwrap();
     assert_eq!(
         act.to.as_ref().and_then(|t| t.session_id.as_deref()),
-        Some("child-1-b"),
-        "the act names the chain's raw tail id, not the stopped child"
+        Some("chain-0"),
+        "the act names the chain's raw id, not the stopped child"
     );
     let shown = show(s.addr, &id).await;
     let note = shown["consent_note"].as_str().unwrap_or_default();
