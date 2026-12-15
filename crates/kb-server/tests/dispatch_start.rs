@@ -1895,6 +1895,21 @@ async fn a_slash_command_is_delegable_and_pasted_alone_without_the_marker() {
     let s = boot(Opts::on(), seed_chain).await;
     chain_up(&s).await;
 
+    // A text that merely contains `/` later, or starts with a space, keeps
+    // the marker line. (First: a delivered slash holds the NEXT delivery to
+    // the same terminal, DISPSLASH.)
+    for text in ["see /clear", " /clear"] {
+        let (st, _) =
+            post_start(s.addr, &send_body("child-1", text, Some("parent-1")), false).await;
+        assert_eq!(st, 202);
+        let last = s.fake.pastes().pop().unwrap();
+        assert!(
+            last.starts_with("[kb-dispatch d-") && last.ends_with(&format!("\n{text}")),
+            "{last:?}"
+        );
+    }
+    let plain = s.fake.pastes().len();
+
     // send to an own child: the paste is the command alone.
     let (st, v) = post_start(
         s.addr,
@@ -1907,21 +1922,9 @@ async fn a_slash_command_is_delegable_and_pasted_alone_without_the_marker() {
     let (st, v) = post_start(s.addr, &reply_body("d-1", "/clear", Some("child-1")), false).await;
     assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
     assert_eq!(
-        s.fake.pastes(),
+        s.fake.pastes()[plain..].to_vec(),
         vec!["/compact keep the plan".to_string(), "/clear".to_string()]
     );
-    // A text that merely contains `/` later, or starts with a space, keeps
-    // the marker line.
-    for text in ["see /clear", " /clear"] {
-        let (st, _) =
-            post_start(s.addr, &send_body("child-1", text, Some("parent-1")), false).await;
-        assert_eq!(st, 202);
-        let last = s.fake.pastes().pop().unwrap();
-        assert!(
-            last.starts_with("[kb-dispatch d-") && last.ends_with(&format!("\n{text}")),
-            "{last:?}"
-        );
-    }
 
     // Not the sender's chain: the same consent as any text. Pending, typed
     // nowhere, and the full scrubbed text is in the row for the board.
@@ -1959,7 +1962,12 @@ async fn a_slash_command_is_delegable_and_pasted_alone_without_the_marker() {
 async fn slash_and_at_texts_are_submitted_through_the_real_runner_gate() {
     let s = boot(Opts::on(), seed_chain).await;
     chain_up(&s).await;
-    for (i, text) in ["/cost", "@README.md hi", "plain words"].iter().enumerate() {
+    // `/compact` last: a delivered slash holds the next paste (DISPSLASH), and
+    // `/cost` is a panel opener, refused.
+    for (i, text) in ["@README.md hi", "plain words", "/compact"]
+        .iter()
+        .enumerate()
+    {
         let (st, v) =
             post_start(s.addr, &send_body("child-1", text, Some("parent-1")), false).await;
         assert_eq!(

@@ -698,6 +698,15 @@ pub(crate) fn read_overlay(paths: &KbPaths) -> Result<(u64, OverlayPut), StoreEr
     Ok((doc.rev, doc.overlay()))
 }
 
+/// The merged (shipped defaults + overlay) catalogue, for read-only
+/// consumers inside the daemon (DISPSLASH). BLOCKING (file read).
+pub(crate) fn merged_catalogue(
+    paths: &KbPaths,
+) -> Result<BTreeMap<String, Vec<MergedGroup>>, StoreError> {
+    let (_, overlay) = read_overlay(paths)?;
+    Ok(merge(defaults().unwrap_or(&BTreeMap::new()), &overlay))
+}
+
 /// Apply one mutation. The CALLER holds the daemon-wide lock. `if_match` is
 /// the revision the client saw (`None` = unconditional).
 pub(crate) fn apply(paths: &KbPaths, if_match: Option<u64>, op: Op) -> Result<Applied, StoreError> {

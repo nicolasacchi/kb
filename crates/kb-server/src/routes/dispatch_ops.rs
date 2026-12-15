@@ -532,6 +532,33 @@ pub async fn approve(
         );
     }
 
+    // DISPSLASH: re-classify at approve time (the catalogue may have changed
+    // since the request). A panel opener is refused for the operator too;
+    // an Unknown one is released, the operator having seen the card's note.
+    if carries_text {
+        let text_now = req
+            .text
+            .clone()
+            .or_else(|| live_svc.as_ref().and_then(|svc| svc.pending_text(act.seq)));
+        if let Some(t) = text_now.filter(|t| t.starts_with('/')) {
+            let harness = act.to.as_ref().map(|t| t.harness.as_str()).unwrap_or("");
+            let cat = crate::dispatch_slash::SlashCatalogue::load(state.paths.clone()).await;
+            if crate::dispatch_slash::classify(harness, &t, &cat)
+                == crate::dispatch_slash::SlashClass::Panel
+            {
+                if let Some(svc) = &live_svc {
+                    svc.drop_pending(act.seq);
+                }
+                refuse_row(&state, &ledger, &act, "slash-panel", at).await;
+                return problem(
+                    StatusCode::CONFLICT,
+                    "slash-panel",
+                    crate::dispatch_slash::panel_detail(&act.id, &t),
+                );
+            }
+        }
+    }
+
     // Built BEFORE the approve row: a service built after it would take the
     // just-approved (now `queued`) act for a leftover of the last process and
     // expire it as `restart`.

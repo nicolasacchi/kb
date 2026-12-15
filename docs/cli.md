@@ -1469,6 +1469,21 @@ kb dispatch send <SESSION|d-N> <TEXT...|->
                                     duplicate within 60 s, a cycle, an
                                     unknown target, one outside kb-term, or one that
                                     has ended (`target-finished`: use `resume`).
+                                    A slash command is sorted by the daemon:
+                                    `/compact` and `/clear` (and a command
+                                    you added to the terminal catalogue)
+                                    follow the rules above; a built-in that
+                                    opens a panel (`/cost`, `/model`,
+                                    `/config`, ...) is refused
+                                    `slash-panel` for every caller, because
+                                    only Esc closes the panel; any other
+                                    `/name` always waits for the operator
+                                    (`pending-operator`, with a card note),
+                                    even on your own chain. After a slash
+                                    delivery the next one to that terminal
+                                    is held up to 20 s until the target
+                                    beats, then delivered
+                                    `unconfirmed-after-slash`.
                                     Exit 0 accepted (delivered, queued or
                                     pending-operator) · 1 error.
 kb dispatch resume <SESSION> <TEXT...|->
@@ -1493,6 +1508,8 @@ kb dispatch resume <SESSION> <TEXT...|->
                                     operator is typing into that terminal (no
                                     signal exists for it). Same exits as
                                     `send`: 0 accepted · 1 error · 3 refused.
+                                    A text starting with `/` follows the
+                                    slash-command rules of `send`.
 kb dispatch stop <d-N>              STOP an act: a queued act of yours is
                                     cancelled and its text dropped; a running
                                     child you started is not interrupted and
@@ -1585,6 +1602,8 @@ kb dispatch interrupt <SESSION|d-N> <TEXT...|->
                                     pause, the rate cap, a finished or
                                     unsupported target, a stopped chain, a
                                     duplicate, a cycle, an unknown target).
+                                    A text starting with `/` follows the
+                                    slash-command rules of `send`.
 kb dispatch permit <d-N> --allow|--deny
                                     PROPOSE a decision on a Claude permission
                                     request (a card in Needs you, raised by
@@ -1672,6 +1691,10 @@ kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...
                                     pasted alone with no marker line (the
                                     harness reads it only as the first
                                     thing typed); `@` text is passed through verbatim after the marker line.
+                                    The same slash-command rules as `send`
+                                    apply: a panel-opening built-in is
+                                    refused `slash-panel`, an unknown
+                                    `/name` waits for the operator.
                                     Prints the daemon's text: the act id, its
                                     state and `kb dispatch wait d-N`. Exit 0
                                     accepted (queued or pending-operator) ·

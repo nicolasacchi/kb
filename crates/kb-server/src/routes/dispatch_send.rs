@@ -70,6 +70,7 @@ use serde::Deserialize;
 use crate::dispatch_delivery::{
     AuditCtx, DeliveryService, Op, PolicyView, SubmitError, SubmitOutcome,
 };
+use crate::dispatch_slash::{classify, panel_detail, SlashCatalogue, SlashClass};
 use crate::middleware::{is_loopback_origin, Identity};
 use crate::routes::dispatch_start::{
     append_blocking, bad_request, compose, compose_paste, ensure_service, internal_problem,
@@ -80,6 +81,11 @@ use crate::state::KbHandles;
 use crate::terminal::gate::gate;
 
 const ERR_UNKNOWN_ACT: &str = "urn:kb:errors:dispatch-unknown";
+/// DISPSLASH: a text that opens a panel in the terminal is never pasted.
+pub(crate) const ERR_SLASH_PANEL: &str = "urn:kb:errors:slash-panel";
+/// What a pending Unknown slash command says in the CLI text.
+const WAIT_SLASH_UNKNOWN: &str = "waiting for the operator: this slash command is not known to \
+kb and may open a panel that only Esc closes";
 
 /// The three verbs this module serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,6 +387,7 @@ fn urn_for(reason: &str) -> Option<&'static str> {
         "ask-unsupported" => "urn:kb:errors:ask-unsupported",
         "not-stoppable" => "urn:kb:errors:not-stoppable",
         "interrupt-unsupported" => "urn:kb:errors:interrupt-unsupported",
+        "slash-panel" => ERR_SLASH_PANEL,
         _ => return None,
     })
 }
@@ -713,6 +720,27 @@ pub(crate) async fn refused(
     answer(&act.id, reason, status)
 }
 
+/// DISPSLASH: the class of `text` for a target running `harness`. The
+/// catalogue is read only for a slash text; any load error is an empty one.
+pub(crate) async fn slash_class(cx: &Cx<'_>, harness: &str, text: &str) -> SlashClass {
+    if !text.starts_with('/') {
+        return SlashClass::NotSlash;
+    }
+    let cat = SlashCatalogue::load(cx.state.paths.clone()).await;
+    classify(harness, text, &cat)
+}
+
+/// DISPSLASH: close `act` `refused: slash-panel` (409). Nothing was pasted
+/// and no text is held.
+pub(crate) async fn panel_refused(cx: &Cx<'_>, act: &Row, text: &str) -> Response<Body> {
+    refuse_row(cx.state, cx.ledger, act, "slash-panel", cx.now).await;
+    problem(
+        ERR_SLASH_PANEL,
+        StatusCode::CONFLICT,
+        panel_detail(&act.id, text),
+    )
+}
+
 /// 202 with the daemon-composed text.
 pub(crate) async fn accepted(cx: &Cx<'_>, id: &str, extra: Option<&str>) -> Response<Body> {
     match compose(cx.ledger, id, cx.loopback, extra).await {
@@ -885,8 +913,11 @@ async fn do_send(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
             root: None,
         },
     };
+    let class = slash_class(cx, &res.harness, text).await;
+    let unknown_slash = class == SlashClass::Unknown && !cx.operator;
     let free = cx.operator
         || (cx.known
+            && !unknown_slash
             && match (cx.sender_sid.as_deref(), res.sid.as_deref()) {
                 (Some(me), Some(target)) => descendants(&cx.rows, me).contains(target),
                 _ => false,
@@ -913,15 +944,18 @@ async fn do_send(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
     if let Some(r) = text_refusal(cx, &act, &res).await {
         return r;
     }
+    if class == SlashClass::Panel {
+        return panel_refused(cx, &act, text).await;
+    }
     if !free {
         hold_text(cx, &act, text);
         AuditCtx::from_row(&act).emit("pending-operator");
-        return accepted(
-            cx,
-            &act.id,
-            Some("waiting for the operator: the target is not a session of your own chain"),
-        )
-        .await;
+        let why = if unknown_slash {
+            WAIT_SLASH_UNKNOWN
+        } else {
+            "waiting for the operator: the target is not a session of your own chain"
+        };
+        return accepted(cx, &act.id, Some(why)).await;
     }
     deliver(cx, &act, &res, text).await
 }
@@ -1084,6 +1118,7 @@ async fn do_interrupt(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
             root: None,
         },
     };
+    let class = slash_class(cx, &res.harness, text).await;
     let act = match append_act(
         cx,
         Kind::Interrupt,
@@ -1101,6 +1136,9 @@ async fn do_interrupt(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
     if let Some(r) = text_refusal(cx, &act, &res).await {
         return r;
     }
+    if class == SlashClass::Panel {
+        return panel_refused(cx, &act, text).await;
+    }
     // An early, honest refusal (re-checked when the operator approves): a
     // harness nobody observed an interrupt on.
     if !interrupt_harness_ok(&res.harness) {
@@ -1108,15 +1146,16 @@ async fn do_interrupt(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
     }
     hold_text(cx, &act, text);
     AuditCtx::from_row(&act).emit("pending-operator");
-    accepted(
-        cx,
-        &act.id,
-        Some(
-            "waiting for the operator: an interrupt always needs their ok, and approving it \
-             will stop the target's current turn",
-        ),
-    )
-    .await
+    let mut why = String::from(
+        "waiting for the operator: an interrupt always needs their ok, and approving it \
+         will stop the target's current turn",
+    );
+    if class == SlashClass::Unknown {
+        why.push_str(
+            ". This slash command is not known to kb and may open a panel that only Esc closes",
+        );
+    }
+    accepted(cx, &act.id, Some(why.as_str())).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1158,8 +1197,14 @@ async fn do_reply(cx: &Cx<'_>, of: &str, text: &str) -> Response<Body> {
         derive_state(act.seq, &cx.rows),
         Some(DerivedState::Delivered | DerivedState::Seen | DerivedState::Replied)
     );
+    let class = slash_class(cx, &res.harness, text).await;
+    let unknown_slash = class == SlashClass::Unknown && !cx.operator;
     let free = cx.operator
-        || (cx.known && reached && cx.sender_sid.is_some() && cx.sender_sid == recipient);
+        || (cx.known
+            && !unknown_slash
+            && reached
+            && cx.sender_sid.is_some()
+            && cx.sender_sid == recipient);
     let consent = if free {
         Consent::Free
     } else {
@@ -1182,15 +1227,18 @@ async fn do_reply(cx: &Cx<'_>, of: &str, text: &str) -> Response<Body> {
     if let Some(r) = text_refusal(cx, &reply, &res).await {
         return r;
     }
+    if class == SlashClass::Panel {
+        return panel_refused(cx, &reply, text).await;
+    }
     if !free {
         hold_text(cx, &reply, text);
         AuditCtx::from_row(&reply).emit("pending-operator");
-        return accepted(
-            cx,
-            &reply.id,
-            Some("waiting for the operator: you are not the recipient of that act"),
-        )
-        .await;
+        let why = if unknown_slash {
+            WAIT_SLASH_UNKNOWN
+        } else {
+            "waiting for the operator: you are not the recipient of that act"
+        };
+        return accepted(cx, &reply.id, Some(why)).await;
     }
     deliver(cx, &reply, &res, text).await
 }
