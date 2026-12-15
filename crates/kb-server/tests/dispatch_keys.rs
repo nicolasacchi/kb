@@ -133,8 +133,7 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
     let rows = Arc::new(Mutex::new(Vec::new()));
     let reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let keys_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let gate: Arc<Mutex<Gate>> =
-        Arc::new(Mutex::new(None));
+    let gate: Arc<Mutex<Gate>> = Arc::new(Mutex::new(None));
     let g2 = gate.clone();
     let (r2, q2, e2) = (rows.clone(), reqs.clone(), keys_err.clone());
     tokio::spawn(async move {
