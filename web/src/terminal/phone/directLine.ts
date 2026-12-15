@@ -57,6 +57,8 @@ export function createDirectLine(): DirectLine {
           cps = [];
           fact = reduceLineFact(fact, { kind: c === 0x03 ? "ctrl-c" : c === 0x15 ? "ctrl-u" : "esc" });
         } else if (c >= 0x20) {
+          // Any printable byte sets the fact, including a digit/y/n (the REST path's keyLineEvent treats
+          // those choice keys as untracked). The direct bar sends none today; this errs toward not asking.
           cps.push(ch);
           fact = reduceLineFact(fact, { kind: "typed" });
         }

@@ -1723,8 +1723,8 @@ composer stay and Fit to phone floats over the pane.
     "line may be non-empty" fact from what this client sent since the last submit (text, paste, composer send without Enter, an
     upload path, direct typing set it; Enter, Ctrl-C, Ctrl-U and Esc clear it; Backspace leaves it). While it is set, `Left` is sent
     at once. When it is not (a fresh terminal, after a submit, after a reload) the confirm carries a "Do not ask again for this
-    terminal" checkbox; confirming with it ticked stores a browser-local flag for that terminal, dropped when the terminal is no
-    longer in the terminal list. The same decision covers the phone key bar, the direct key bar and the palette; the hardware
+    terminal" checkbox; confirming with it ticked stores a browser-local flag for that terminal, dropped when the Terminals page
+    next loads its list and the terminal is no longer in it. The same decision covers the phone key bar, the direct key bar and the palette; the hardware
     keyboard's Left is not guarded. The SPA cannot see the prompt: text typed from another client, or removed with Backspace, is not
     known. This is a misfire guard, not a security boundary.
   - The keyboard opening or closing never resizes the pty. Back closes the panel: through the platform close request where the browser has

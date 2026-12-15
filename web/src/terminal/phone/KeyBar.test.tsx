@@ -379,6 +379,7 @@ describe("KeyBar", () => {
     it("TERMLEFT: ticked then cancelled records nothing; the body renders the box", async () => {
       const confirm = vi.fn(async (o: ConfirmOptions) => {
         expect(renderToStaticMarkup(<>{o.body}</>)).toContain("kb-drive-left-noask");
+        (o.body as React.ReactElement<{ box: { checked: boolean } }>).props.box.checked = true;
         return false;
       });
       const d = mkDrive({ harness: "claude", confirm });
