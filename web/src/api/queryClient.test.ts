@@ -16,6 +16,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 type EventCb = (payload: Record<string, unknown>, daemonUrl: string) => void;
 const listeners = new Map<string, Set<EventCb>>();
 const resyncListeners = new Set<() => void>();
+type StatusFn = (s: { daemons: Array<{ phase: string }> }) => void;
+const statusListeners = new Set<StatusFn>();
+let identityStartedAt = "t0";
+
+vi.mock("./client", async (orig) => ({
+  ...(await orig<typeof import("./client")>()),
+  fetchIdentity: async () => ({ started_at: identityStartedAt }),
+}));
 
 vi.mock("./sse", () => ({
   sse: {
@@ -32,8 +40,16 @@ vi.mock("./sse", () => ({
       resyncListeners.add(fn);
       return () => resyncListeners.delete(fn);
     },
+    subscribe: (fn: StatusFn) => {
+      statusListeners.add(fn);
+      fn({ daemons: [{ phase: "idle" }] });
+      return () => statusListeners.delete(fn);
+    },
   },
 }));
+function emitStatus(phase: string) {
+  statusListeners.forEach((fn) => fn({ daemons: [{ phase }] }));
+}
 
 function emit(type: string, payload: Record<string, unknown> = {}) {
   listeners.get(type)?.forEach((fn) => fn(payload, "http://daemon"));
@@ -59,6 +75,8 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     teardown();
     listeners.clear();
     resyncListeners.clear();
+    statusListeners.clear();
+    identityStartedAt = "t0";
     spy.mockRestore();
   });
 
@@ -463,8 +481,50 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
 
   it("a gap/resync invalidates the whole cache with no key filter", () => {
     emitGap();
-    expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy).toHaveBeenCalledWith();
+    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy).toHaveBeenNthCalledWith(1);
+  });
+
+  // DISPCLEAN — the board must not wait for the next dispatch.updated after
+  // a daemon change.
+  it("a gap/resync also names the dispatch board and the session cards", () => {
+    emitGap();
+    expect(
+      spy.mock.calls
+        .slice(1)
+        .map((c: unknown[]) => (c[0] as { queryKey: unknown[] }).queryKey),
+    ).toEqual([["dispatch"], ["sessions", "card"]]);
+  });
+
+  it("a disconnected -> connected flip invalidates dispatch and cards", () => {
+    emitStatus("disconnected");
+    expect(spy).not.toHaveBeenCalled();
+    emitStatus("idle");
+    expect(keys()).toEqual([["dispatch"], ["sessions", "card"]]);
+  });
+
+  it("a steady connected status does not invalidate", () => {
+    emitStatus("idle");
+    emitStatus("indexing");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("a changed daemon started_at at the flip invalidates everything", async () => {
+    await new Promise((r) => setTimeout(r, 0));
+    identityStartedAt = "t1";
+    emitStatus("disconnected");
+    emitStatus("idle");
+    await vi.waitFor(() => {
+      expect(spy.mock.calls.some((c: unknown[]) => c.length === 0)).toBe(true);
+    });
+  });
+
+  it("an unchanged daemon started_at at the flip keeps the world cache", async () => {
+    await new Promise((r) => setTimeout(r, 0));
+    emitStatus("disconnected");
+    emitStatus("idle");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(spy.mock.calls.some((c: unknown[]) => c.length === 0)).toBe(false);
   });
 
   // FXA4 — real-client pins (brief §7): seed the actual cache and observe

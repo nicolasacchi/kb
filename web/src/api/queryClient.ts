@@ -18,7 +18,7 @@
 // no-op, so the bridge is safe to run from day one.
 
 import { notifyManager, QueryClient } from "@tanstack/react-query";
-import { ApiError } from "./client";
+import { ApiError, fetchIdentity } from "./client";
 import { sse } from "./sse";
 import { onReviewMutation } from "./reviewIntent";
 
@@ -909,7 +909,56 @@ export function startSseInvalidationBridge(): () => void {
   // Gap: the events inside the gap are unknowable — every cached
   // server-state entry may be stale, so invalidate the world. Active
   // queries refetch; inactive ones refetch on next mount.
-  offs.push(sse.onResync(() => void queryClient.invalidateQueries()));
+  offs.push(
+    sse.onResync(() => {
+      void queryClient.invalidateQueries();
+      // DISPCLEAN — named explicitly too: the board must resync at once on a
+      // gap, never wait for the next dispatch.updated.
+      invalidate(["dispatch"]);
+      invalidate(["sessions", "card"]);
+    }),
+  );
+
+  // DISPCLEAN — a daemon restart can come back with a ring that still covers
+  // our cursor (no gap frame), or a refetch can fail inside the restart
+  // window and leave the board on stale data. So every disconnected ->
+  // connected flip re-reads the dispatch board and the session cards, and a
+  // changed daemon identity (`started_at`) invalidates the whole cache.
+  let sawDisconnect = false;
+  let lastStartedAt: string | null = null;
+  let alive = true;
+  const checkIdentity = (resyncOnChange: boolean) => {
+    fetchIdentity()
+      .then((id) => {
+        if (!alive) return;
+        const changed =
+          lastStartedAt !== null && id.started_at !== lastStartedAt;
+        lastStartedAt = id.started_at;
+        if (changed && resyncOnChange) void queryClient.invalidateQueries();
+      })
+      .catch(() => {
+        // Best effort: the next flip tries again.
+      });
+  };
+  offs.push(
+    sse.subscribe((s) => {
+      const up =
+        s.daemons.length > 0 && s.daemons.every((d) => d.phase !== "disconnected");
+      if (!up) {
+        sawDisconnect = true;
+        return;
+      }
+      if (!sawDisconnect) return;
+      sawDisconnect = false;
+      invalidate(["dispatch"]);
+      invalidate(["sessions", "card"]);
+      checkIdentity(true);
+    }),
+  );
+  checkIdentity(false);
+  offs.push(() => {
+    alive = false;
+  });
 
   return () => offs.forEach((off) => off());
 }
