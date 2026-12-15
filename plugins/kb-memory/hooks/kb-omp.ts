@@ -67,7 +67,7 @@
 // symlink's realpath first, so import.meta.dir below IS this hooks
 // directory and the sibling scripts resolve regardless of repo location.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -1194,6 +1194,126 @@ export function dispatchFeed(
     st.skipping = true;
   }
   return out;
+}
+
+// ============================================================ DISP44 (pure)
+// omp permission capture: the pure parts. The wire is the daemon's
+// `POST /api/dispatch/perm` seam (the one kb-perm.sh uses for Claude); the body
+// is JSON only, so no argument ever reaches a command line.
+
+/** Env gates for the omp permission capture: `KB_PERM=0` (shared with kb-perm.sh) or `KB_PERM_OMP=0` switch it off. */
+export function permEnvAllows(env: Record<string, string | undefined>): boolean {
+  return env.KB_PERM !== "0" && env.KB_PERM_OMP !== "0";
+}
+
+/** `KB_PERM_WAIT_SECS`: default 120, clamped to 5..300, anything unparseable is the default. */
+export function permWaitSecs(env: Record<string, string | undefined>): number {
+  const raw = env.KB_PERM_WAIT_SECS;
+  let n = typeof raw === "string" && /^[0-9]{1,6}$/.test(raw) ? Number(raw) : 120;
+  if (n < 5) n = 5;
+  if (n > 300) n = 300;
+  return n;
+}
+
+/** `KB_PERM_POLL_SECS`: default 1, clamped to 1..5. */
+export function permPollSecs(env: Record<string, string | undefined>): number {
+  const raw = env.KB_PERM_POLL_SECS;
+  let n = typeof raw === "string" && /^[0-9]{1,3}$/.test(raw) ? Number(raw) : 1;
+  if (n < 1) n = 1;
+  if (n > 5) n = 5;
+  return n;
+}
+
+const PERM_VALUE_CAP = 2000;
+const PERM_BODY_CAP = 16 * 1024;
+
+/** Set whenever the cap pass cut or dropped anything. The daemon must know. */
+type PermCut = { cut: boolean };
+
+function permCapValue(v: unknown, depth: number, st: PermCut): unknown {
+  if (typeof v === "string") {
+    if (v.length > PERM_VALUE_CAP) {
+      st.cut = true;
+      return v.slice(0, PERM_VALUE_CAP);
+    }
+    return v;
+  }
+  if (depth >= 3) {
+    if (typeof v === "number" || typeof v === "boolean") return v;
+    if (v !== null && v !== undefined) st.cut = true;
+    return null;
+  }
+  if (Array.isArray(v)) {
+    if (v.length > 50) st.cut = true;
+    return v.slice(0, 50).map((x) => permCapValue(x, depth + 1, st));
+  }
+  if (v && typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    const entries = Object.entries(v as Record<string, unknown>);
+    if (entries.length > 50) st.cut = true;
+    for (const [k, x] of entries.slice(0, 50)) {
+      if (k.length > 64) st.cut = true;
+      out[k.slice(0, 64)] = permCapValue(x, depth + 1, st);
+    }
+    return out;
+  }
+  if (typeof v === "number" || typeof v === "boolean" || v === null) return v;
+  st.cut = true;
+  return null;
+}
+
+/**
+ * The JSON body of the permission POST, or null when `session_id`/`tool_name`
+ * are unusable. The arguments are the event's `input` when it is a plain object
+ * (each string capped at 2000 chars), else the short `prompt.compact` line when
+ * the event carries one (a string value: the daemon summarizes and caps it),
+ * else `{}`. `prompt.full` is never read. The whole body is held under 16 KiB.
+ * Whenever ANY value, array, key or the whole input was cut, the body carries
+ * `truncated: true` so the daemon never treats the argument as complete.
+ */
+export function permRequestBody(
+  sid: string,
+  event: any,
+  waitSecs: number,
+): { text: string } | null {
+  const tool = event?.toolName;
+  if (!dispatchPlainToken(sid) || typeof tool !== "string" || !tool || tool.length > 128) return null;
+  const st: PermCut = { cut: false };
+  let input: unknown = {};
+  const raw = event?.input;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    input = permCapValue(raw, 0, st);
+  } else {
+    const compact = event?.prompt?.compact;
+    if (typeof compact === "string" && compact) {
+      if (compact.length > PERM_VALUE_CAP) st.cut = true;
+      input = compact.slice(0, PERM_VALUE_CAP);
+    }
+  }
+  const mk = (i: unknown) =>
+    JSON.stringify({
+      session_id: sid,
+      tool_name: tool,
+      tool_input: i,
+      harness: "omp",
+      wait_secs: waitSecs,
+      ...(st.cut ? { truncated: true } : {}),
+    });
+  let text = mk(input);
+  if (Buffer.byteLength(text) > PERM_BODY_CAP) {
+    // Too wide: keep only short top-level string values, then nothing.
+    st.cut = true;
+    const slim: Record<string, string> = {};
+    if (input && typeof input === "object") {
+      for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+        if (typeof v === "string") slim[k.slice(0, 32)] = v.slice(0, 300);
+      }
+    }
+    text = mk(slim);
+    if (Buffer.byteLength(text) > PERM_BODY_CAP) text = mk({});
+  }
+  if (Buffer.byteLength(text) > PERM_BODY_CAP) return null;
+  return { text };
 }
 
 export default function kbMemoryOmp(pi: {
@@ -3038,6 +3158,156 @@ export default function kbMemoryOmp(pi: {
     } catch {}
   });
 
+  // ============================================================ DISP44 region
+  // omp permission capture. omp fires `tool_approval_requested` only when a
+  // native approval prompt really exists (never in the default `yolo` mode), so
+  // the capture rides it and NEVER waits inside `tool_call` (a waiting
+  // `tool_call` would stall every tool in yolo mode and omp fails it closed
+  // after 30 s). The request goes to the daemon's permission seam; the
+  // operator's Allow once / Deny is applied to omp's own prompt with
+  // `ctx.resolveToolApproval(id, "once"|"deny")` (one call, never "session").
+  // The human at the terminal can answer first: `tool_approval_resolved` for the
+  // same id stops the watch. EVERY other path (feature off, daemon unreachable,
+  // pause, hands-off, timeout, any error) does nothing and omp keeps its own
+  // prompt. The deny message is not deliverable through resolveToolApproval.
+  type PermWatch = { done: boolean; wake: (() => void) | null };
+  const permWatches = new Map<string, PermWatch>();
+
+  const permToken = (): string => {
+    try {
+      const dir = process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), ".config");
+      return (readFileSync(join(dir, "kb", "token"), "utf8").split("\n")[0] || "").trim();
+    } catch {
+      return "";
+    }
+  };
+
+  /** The human answered at the terminal: stop the watch for that approval. */
+  const permHumanAnswered = (event: any) => {
+    try {
+      const w = permWatches.get(String(event?.approvalId ?? ""));
+      if (!w) return;
+      w.done = true;
+      w.wake?.();
+    } catch {}
+  };
+
+  const permCapture = (event: any, ctx: any, info: { sid: string; isSub: boolean }) => {
+    try {
+      if (kbOff() || info.isSub || !info.sid) return;
+      if (!permEnvAllows(process.env)) return;
+      if (event?.answerable !== true) return;
+      const approvalId = event?.approvalId;
+      if (!dispatchPlainToken(approvalId) || permWatches.has(approvalId) || permWatches.size >= 8) return;
+      if (typeof ctx?.resolveToolApproval !== "function") return;
+      const wait = permWaitSecs(process.env);
+      const req = permRequestBody(info.sid, event, wait);
+      if (!req) return;
+      const w: PermWatch = { done: false, wake: null };
+      permWatches.set(approvalId, w);
+      void permWatch(approvalId, info.sid, req.text, wait, w, ctx)
+        .catch(() => {})
+        .finally(() => permWatches.delete(approvalId));
+    } catch {}
+  };
+
+  const permWatch = async (
+    approvalId: string,
+    sid: string,
+    body: string,
+    wait: number,
+    w: PermWatch,
+    ctx: any,
+  ): Promise<void> => {
+    const base = (process.env.KB_DAEMON_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
+    const token = permToken();
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const call = async (method: string, url: string, payload?: string) => {
+      const r = await fetch(url, {
+        method,
+        headers,
+        ...(payload === undefined ? {} : { body: payload }),
+        signal: AbortSignal.timeout(3_000),
+      });
+      return r;
+    };
+    const stateOf = async (r: Response): Promise<{ state: string }> => {
+      const j: any = await r.json().catch(() => null);
+      return { state: typeof j?.state === "string" ? j.state : "" };
+    };
+    let applied = false;
+    const apply = async (state: string) => {
+      if (applied || w.done || (state !== "allow" && state !== "deny")) return;
+      applied = true;
+      try {
+        // Exactly one call; the result (false = the human got there first) is ignored.
+        await ctx.resolveToolApproval(approvalId, state === "allow" ? "once" : "deny");
+      } catch {}
+    };
+    const posted = await call("POST", `${base}/api/dispatch/perm`, body);
+    if (posted.status !== 202) return;
+    const pj: any = await posted.json().catch(() => null);
+    const rid = pj?.id;
+    if (typeof rid !== "string" || !/^d-[0-9]{1,18}$/.test(rid)) return;
+    const deadline = Date.now() + wait * 1000;
+    const pollMs = permPollSecs(process.env) * 1000;
+    let left: "native" | "deadline" | "error" | "gone" = "deadline";
+    for (;;) {
+      if (w.done) {
+        left = "native";
+        break;
+      }
+      if (Date.now() >= deadline) break;
+      let st = "";
+      try {
+        const r = await call("GET", `${base}/api/dispatch/perm/${rid}?session_id=${encodeURIComponent(sid)}`);
+        if (r.status !== 200) {
+          left = "error";
+          break;
+        }
+        st = (await stateOf(r)).state;
+      } catch {
+        left = "error";
+        break;
+      }
+      if (st === "allow" || st === "deny") {
+        await apply(st);
+        return;
+      }
+      if (st === "gone") {
+        left = "gone";
+        break;
+      }
+      if (st !== "pending") {
+        left = "error";
+        break;
+      }
+      if (w.done) continue;
+      await new Promise<void>((res) => {
+        const t = setTimeout(res, pollMs);
+        (t as any).unref?.();
+        w.wake = () => {
+          clearTimeout(t);
+          res();
+        };
+      });
+      w.wake = null;
+    }
+    // Leaving without an answer: close the request so the card leaves Needs
+    // you. At the deadline (or a poll error) its reply is a last poll, so a tap
+    // in the final second is still applied; never after the human answered.
+    try {
+      const g = await call(
+        "POST",
+        `${base}/api/dispatch/perm/${rid}/giveup`,
+        JSON.stringify({ session_id: sid }),
+      );
+      if (g.status === 200 && (left === "deadline" || left === "error")) await apply((await stateOf(g)).state);
+    } catch {}
+  };
+  // ========================================================== end DISP44 region
+
   // Blocked / unblocked — the holder axis of the live-sessions cockpit: an
   // approval prompt hands the turn to the human, its resolution hands it
   // back. kb-beat.sh reads `.message` for the blocked reason.
@@ -3058,10 +3328,13 @@ export default function kbMemoryOmp(pi: {
       });
       openBlock(info, "approval:" + String(event?.toolCallId ?? "?"));
       liveCapture(info, true);
+      // DISP44: after the blocked beat; fire-and-forget, never awaited.
+      permCapture(event, ctx, info);
     } catch {}
   });
 
   pi.on("tool_approval_resolved", async (event, ctx) => {
+    permHumanAnswered(event); // DISP44: the human answered first; stop any capture watch
     try {
       if (!HOOKS || kbOff()) return;
       const info = await sessionInfo(ctx);

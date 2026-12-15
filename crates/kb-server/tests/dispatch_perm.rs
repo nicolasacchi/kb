@@ -428,6 +428,39 @@ async fn deny_carries_its_one_line_message_and_the_message_is_never_on_disk() {
 }
 
 #[tokio::test]
+async fn an_omp_bare_string_input_shows_whole_or_ends_with_the_marker() {
+    let s = on().await;
+    let long = format!("Command: {}", "x".repeat(1500));
+    let body =
+        json!({"session_id": SID, "tool_name": "bash", "tool_input": long, "harness": "omp"});
+    let (st, v) = parsed(perm_post_h(s.addr, &body, &[]).await);
+    assert_eq!(st, 202, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let row = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    let args = &row.answers.as_ref().unwrap().args_scrubbed;
+    assert_eq!(args, &long, "a string under the cap is whole");
+    let huge = "y".repeat(5000);
+    let body =
+        json!({"session_id": SID, "tool_name": "bash", "tool_input": huge, "harness": "omp"});
+    let (st, v) = parsed(perm_post_h(s.addr, &body, &[]).await);
+    assert_eq!(st, 202, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let row = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    let args = &row.answers.as_ref().unwrap().args_scrubbed;
+    assert!(
+        args.ends_with("...[truncated]") && args.len() <= 2000,
+        "{}",
+        args.len()
+    );
+}
+
+#[tokio::test]
 async fn args_are_scrubbed_and_capped_in_the_ledger_and_on_the_wire() {
     let s = boot(
         Opts {
@@ -1213,4 +1246,87 @@ async fn a_global_pause_refuses_a_new_permission_and_a_new_question_alike() {
             .all(|r| r.kind != Kind::Answer && r.kind != Kind::Ask),
         "neither hook queued anything"
     );
+}
+
+// DISP44: an omp extension names its harness, the registry still wins, and
+// omp's lower-case tool names show their command and path on the card.
+
+fn omp_body(sid: &str, tool: &str, input: Value, harness: Value) -> Value {
+    json!({"session_id": sid, "tool_name": tool, "tool_input": input, "harness": harness})
+}
+
+#[tokio::test]
+async fn an_omp_harness_in_the_body_lands_in_the_ledger_target_and_the_args_show() {
+    let s = on().await;
+    let body = omp_body(
+        "omp-sess-1",
+        "bash",
+        json!({"command": "echo hi"}),
+        json!("omp"),
+    );
+    let (st, v) = parsed(perm_post_h(s.addr, &body, &[]).await);
+    assert_eq!(st, 202, "{v}");
+    let id = v["id"].as_str().unwrap();
+    let row = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    assert_eq!(row.to.as_ref().unwrap().harness, "omp");
+    assert_eq!(row.answers.as_ref().unwrap().tool, "bash");
+    assert_eq!(row.answers.as_ref().unwrap().args_scrubbed, "echo hi");
+    let wire: Value = reqwest::Client::new()
+        .get(format!("http://{}/api/dispatch/{id}", s.addr))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(wire["to"]["harness"], "omp");
+    let body = omp_body(
+        "omp-sess-2",
+        "write",
+        json!({"path": "a/b.txt"}),
+        json!("omp"),
+    );
+    let (st, v) = parsed(perm_post_h(s.addr, &body, &[]).await);
+    assert_eq!(st, 202, "{v}");
+    let row = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.id == v["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(row.answers.as_ref().unwrap().args_scrubbed, "a/b.txt");
+}
+
+#[tokio::test]
+async fn a_harness_outside_the_closed_set_is_a_bad_request_and_absent_stays_claude() {
+    let s = on().await;
+    let body = omp_body(
+        "omp-sess-3",
+        "bash",
+        json!({"command": "x"}),
+        json!("codex"),
+    );
+    let (st, _) = perm_post_h(s.addr, &body, &[]).await;
+    assert_eq!(st, 400);
+    let id = request(s.addr, "omp-sess-4", "ls").await;
+    let row = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    assert_eq!(row.to.as_ref().unwrap().harness, "claude");
+}
+
+#[tokio::test]
+async fn the_registry_harness_wins_over_the_body() {
+    let s = on().await;
+    beat(s.addr, "reg-sess-1", "start").await;
+    let body = omp_body("reg-sess-1", "Bash", json!({"command": "ls"}), json!("omp"));
+    let (st, v) = parsed(perm_post_h(s.addr, &body, &[]).await);
+    assert_eq!(st, 202, "{v}");
+    let row = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.id == v["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(row.to.as_ref().unwrap().harness, "claude");
 }

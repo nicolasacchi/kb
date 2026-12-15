@@ -318,6 +318,24 @@ describe("Always allow this for...", () => {
     }
   });
 
+  it("is disabled, with the reason, for an omp request (its arguments may not have reached kb whole)", () => {
+    render(
+      <Board
+        acts={[
+          perm({
+            to: { session_id: "sess-omp-1", harness: "omp", cwd_basename: "demo" },
+            answers: { tool: "Bash", args_sha: "a", args_scrubbed: "touch /tmp/kbperm-a" },
+          }),
+        ]}
+      />,
+    );
+    const always = screen.getByTestId("dispatch-perm-always") as HTMLButtonElement;
+    expect(always.disabled).toBe(true);
+    expect(screen.getByTestId("dispatch-perm-always-why").textContent).toMatch(/omp requests may arrive/);
+    fireEvent.click(always);
+    expect(screen.queryByTestId("dispatch-rule-form")).toBeNull();
+  });
+
   it("is disabled when the caller cannot act and absent on an agent's proposal", () => {
     const { unmount } = render(<Board acts={[perm()]} canAct={false} />);
     expect((screen.getByTestId("dispatch-perm-always") as HTMLButtonElement).disabled).toBe(true);

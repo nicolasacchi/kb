@@ -727,6 +727,17 @@ merged code (names and shapes only; none of it has been confirmed on a real omp
   `tool_approval_resolved`, the `ask` call's `tool_result` and
   `plan_review_resolved`; `unblocked` is sent only when the set becomes empty.
   `session_stop` and `session_shutdown` drop the set silently (no beat), and a
+- **Permission capture (DISP44).** After the blocked beat, `tool_approval_requested`
+  also starts a background watch (never awaited) that posts the tool and its capped
+  arguments to the daemon's perm route and applies the operator's Allow once or Deny to
+  omp's own prompt with one `resolveToolApproval` call. Whenever the extension cuts
+  anything before posting (a string over 2000 chars, an array over 50 entries, a key
+  over 64 chars, nesting past three levels, or the 16 KiB slim fallback) the body
+  carries `truncated: true`; the daemon then treats the argument as incomplete, so no
+  standing rule can answer it, and the card shows the truncation marker. At the
+  deadline (`KB_PERM_WAIT_SECS`) or on a poll error the extension calls `giveup` and
+  applies only an allow or deny that the giveup reply itself carries (a tap in the
+  last second); otherwise it makes no resolve call and omp keeps its own prompt.
   subagent never adds to or clears it.
 - **Plan mode.** omp's `mode_changed` event (and one `getState` probe at
   `session_start`) maps plan active to `permission_mode: plan` and anything else to

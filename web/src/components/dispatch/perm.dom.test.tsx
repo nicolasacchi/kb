@@ -178,6 +178,28 @@ describe("the permission card", () => {
     expect(within(byId("d-13")).getByRole("button", { name: "Approve d-13" })).toBeTruthy();
   });
 
+  it("an omp card shows the harness and the note, keeps both buttons, and hides the undeliverable message", () => {
+    const omp = perm({
+      to: { session_id: "sess-perm-1", harness: "omp", cwd_basename: "demo" },
+      answers: { tool: "bash", args_sha: "beef02", args_scrubbed: "echo hi" },
+    });
+    render(<NeedsYou acts={[omp]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
+    expect(screen.getByTestId("dispatch-perm-harness").textContent).toBe("omp");
+    expect(screen.getByTestId("dispatch-perm-omp-note").textContent).toContain("omp's own prompt");
+    expect(screen.queryByTestId("dispatch-perm-message")).toBeNull();
+    fireEvent.click(screen.getByTestId("dispatch-perm-allow"));
+    expect(decidePerm).toHaveBeenLastCalledWith("d-9", "allow", "bash", "beef02", undefined);
+    fireEvent.click(screen.getByTestId("dispatch-perm-deny"));
+    expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "bash", "beef02", undefined);
+  });
+
+  it("a Claude card has no harness row and no omp note", () => {
+    render(<NeedsYou acts={[perm()]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
+    expect(screen.queryByTestId("dispatch-perm-harness")).toBeNull();
+    expect(screen.queryByTestId("dispatch-perm-omp-note")).toBeNull();
+    expect(screen.getByTestId("dispatch-perm-message")).toBeTruthy();
+  });
+
   it("classifies permission rows and proposals", () => {
     expect(isPermission(perm())).toBe(true);
     expect(isPermProposal(perm())).toBe(false);
