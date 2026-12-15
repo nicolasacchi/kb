@@ -3306,6 +3306,45 @@ async fn a_stopped_session_is_refused_to_an_agent_held_for_the_operator_and_lift
 }
 
 #[tokio::test]
+async fn a_pending_resume_naming_another_chain_member_still_carries_the_stopped_note() {
+    let s = boot(Opts::on(), seed_stopped).await;
+    // `child-1` (the stopped, bound child) is part 1 of a two-part chain whose
+    // raw tail id is `child-1-b`: the act names the tail, the stop the child.
+    capture_row(&s.paths, "child-1", None, Some("/work/proj"), "claude");
+    capture_row(
+        &s.paths,
+        "child-1-b",
+        Some(("child-1", 2)),
+        Some("/work/proj"),
+        "claude",
+    );
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("child-1", "please continue", Some("stranger-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    let act = rows_of(&s.paths, Kind::Resume)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    assert_eq!(
+        act.to.as_ref().and_then(|t| t.session_id.as_deref()),
+        Some("child-1-b"),
+        "the act names the chain's raw tail id, not the stopped child"
+    );
+    let shown = show(s.addr, &id).await;
+    let note = shown["consent_note"].as_str().unwrap_or_default();
+    assert!(note.contains("lifts the stop"), "{shown}");
+}
+
+#[tokio::test]
 async fn a_refused_operator_resume_takes_its_stop_lift_back_and_the_session_stays_stopped() {
     let s = boot(
         Opts {
