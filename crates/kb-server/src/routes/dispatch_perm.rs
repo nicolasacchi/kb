@@ -80,6 +80,8 @@ use crate::state::KbHandles;
 
 /// Bytes of the argument kept on the row and on the wire.
 pub(crate) const ARG_CAP: usize = 2000;
+/// The visible marker on an argument the caller or the daemon cut.
+const TRUNC_MARK: &str = "...[truncated]";
 /// Bytes of the one-line summary of an unknown tool's arguments.
 const SUMMARY_CAP: usize = 200;
 /// Characters of the operator's deny message.
@@ -232,12 +234,20 @@ fn flag_suffix(tool: &str, input: &Value) -> String {
 /// [`ARG_CAP`]), is absent or not a string, or the tool has no direct field:
 /// no rule ever matches then.
 pub(crate) fn raw_arg_for<'a>(tool: &str, input: &'a Value) -> drules::ArgInput<'a> {
-    let field = match tool {
-        "Bash" => Some("command"),
-        "Write" | "Edit" | "Read" | "MultiEdit" | "NotebookEdit" => Some("file_path"),
+    // omp spells its tools in lower case and its file argument `path`; a bare
+    // string (its compact-line fallback) has no field at all, so it is never
+    // complete and no rule can answer it.
+    let canon = rule_tool(tool);
+    let raw = match canon {
+        "Bash" => input.get("command").and_then(Value::as_str),
+        "Write" | "Edit" | "Read" | "MultiEdit" => input
+            .get("file_path")
+            .or_else(|| input.get("path"))
+            .and_then(Value::as_str),
+        "NotebookEdit" => input.get("file_path").and_then(Value::as_str),
         _ => None,
     };
-    match field.and_then(|k| input.get(k)).and_then(Value::as_str) {
+    match raw {
         Some(raw) => drules::ArgInput {
             raw,
             complete: raw.len() <= ARG_CAP,
@@ -248,6 +258,19 @@ pub(crate) fn raw_arg_for<'a>(tool: &str, input: &'a Value) -> drules::ArgInput<
             complete: false,
             sandbox_off: asks_outside_sandbox(tool, input),
         },
+    }
+}
+
+/// The name a standing rule is written against: omp's lower-case built-in
+/// tools map to the Claude spelling, anything else is returned unchanged.
+pub(crate) fn rule_tool(tool: &str) -> &str {
+    match tool {
+        "bash" => "Bash",
+        "write" => "Write",
+        "edit" => "Edit",
+        "read" => "Read",
+        "multiedit" => "MultiEdit",
+        t => t,
     }
 }
 
@@ -409,14 +432,30 @@ pub(crate) fn args_for(tool: &str, input: &Value) -> String {
 /// room under the caps so the suffixed text still fits them.
 fn args_base(tool: &str, input: &Value, reserve: usize) -> String {
     let field = |k: &str| input.get(k).and_then(Value::as_str);
+    // omp spells its tools in lower case and its file argument `path`.
     let direct = match tool {
         "Bash" => field("command"),
-        "Write" | "Edit" | "Read" | "MultiEdit" => field("file_path"),
+        "Write" | "Edit" | "Read" | "MultiEdit" => field("file_path").or_else(|| field("path")),
         "NotebookEdit" => field("file_path").or_else(|| field("notebook_path")),
-        _ => None,
+        _ => match tool.to_ascii_lowercase().as_str() {
+            "bash" => field("command"),
+            "write" | "edit" | "read" | "multiedit" => field("path").or_else(|| field("file_path")),
+            _ => None,
+        },
     };
     if let Some(d) = direct {
         return scrub_cap(d, ARG_CAP - reserve);
+    }
+    // A bare string (omp's compact line) is shown whole up to the same cap
+    // as a Bash command, with the visible marker when it is cut.
+    if let Value::String(s) = input {
+        let one: String = s
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        if !one.trim().is_empty() {
+            return scrub_cap(&one, ARG_CAP);
+        }
     }
     let summary = match input {
         Value::Object(m) => m
@@ -526,6 +565,16 @@ struct PermBody {
     /// a little after it. Absent = the hook's default.
     #[serde(default)]
     wait_secs: Option<u64>,
+    /// `claude` or `omp`: used only when the live registry knows no harness
+    /// for the session (an omp extension posts before its beat may have landed).
+    #[serde(default)]
+    harness: Option<String>,
+    /// The caller cut the input (a value, an array, a key, or the whole body)
+    /// before sending it. Never trust length arithmetic alone: when set the
+    /// argument is NOT complete, no standing rule can answer it, and the card
+    /// shows the truncation marker.
+    #[serde(default)]
+    truncated: bool,
 }
 
 /// `202` body of a request.
@@ -843,11 +892,22 @@ async fn post_core(
     if !tool_ok(&req.tool_name) {
         return bad_request("tool_name must be a plain token");
     }
+    if let Some(h) = req.harness.as_deref() {
+        if !matches!(h, "claude" | "omp") {
+            return bad_request("harness must be claude or omp");
+        }
+    }
     let sid = req.session_id;
     let tool = req.tool_name;
     let wait = req.wait_secs;
-    let args = args_for(&tool, &req.tool_input);
-    let raw = raw_arg_for(&tool, &req.tool_input);
+    let mut args = args_for(&tool, &req.tool_input);
+    let mut raw = raw_arg_for(&tool, &req.tool_input);
+    if req.truncated {
+        raw.complete = false;
+        if !args.ends_with(TRUNC_MARK) {
+            args.push_str(TRUNC_MARK);
+        }
+    }
     let before = state.dispatch_start.claims.note_attempt(&sid, now);
     let Ok(ledger) = open_ledger(state).await else {
         return internal_problem();
@@ -881,6 +941,7 @@ async fn post_core(
         .as_ref()
         .map(|v| v.1.clone())
         .filter(|h| !h.is_empty())
+        .or_else(|| req.harness.clone())
         .unwrap_or_else(|| "claude".to_string());
     let project = cwd_base(view.as_ref().and_then(|v| v.2.as_deref()));
     // The seam: a standing rule is consulted BEFORE anything is queued, on
@@ -892,7 +953,7 @@ async fn post_core(
             harness: &harness,
             project: &project,
         },
-        &tool,
+        rule_tool(&tool),
         &raw,
         now,
     );
@@ -1582,6 +1643,25 @@ mod tests {
     }
 
     #[test]
+    fn an_omp_object_input_is_complete_and_a_bare_string_never_is() {
+        let cmd = json!({"command": "ls -l"});
+        let a = raw_arg_for("bash", &cmd);
+        assert_eq!((a.raw, a.complete), ("ls -l", true));
+        let file = json!({"path": "/w/a.rs"});
+        let a = raw_arg_for("write", &file);
+        assert_eq!((a.raw, a.complete), ("/w/a.rs", true));
+        // The compact-line fallback: kb never saw the real arguments.
+        let bare = json!("ls -l");
+        for t in ["bash", "Bash", "write", "edit"] {
+            let a = raw_arg_for(t, &bare);
+            assert!(!a.complete, "{t}: a bare string must be incomplete");
+            assert_eq!(a.raw, "");
+        }
+        assert_eq!(rule_tool("bash"), "Bash");
+        assert_eq!(rule_tool("mcp__x__go"), "mcp__x__go");
+    }
+
+    #[test]
     fn the_scrub_runs_before_the_cut_and_the_cut_is_capped() {
         let cmd = format!("{}echo {SENTINEL}", "x".repeat(1990));
         let out = args_for("Bash", &json!({"command": cmd}));
@@ -1716,7 +1796,19 @@ mod tests {
             tool_name: "Bash".into(),
             tool_input: json!({"command": cmd}),
             wait_secs: None,
+            harness: None,
+            truncated: false,
         }
+    }
+
+    #[test]
+    fn omp_lower_case_tools_show_their_command_and_path() {
+        let a = |t: &str, v: Value| args_for(t, &v);
+        assert_eq!(a("bash", json!({"command": "echo hi"})), "echo hi");
+        assert_eq!(a("write", json!({"path": "a/b.txt"})), "a/b.txt");
+        assert_eq!(a("Edit", json!({"path": "c.rs"})), "c.rs");
+        assert_eq!(a("edit", json!({"file_path": "d.rs"})), "d.rs");
+        assert!(a("grep", json!({"pattern": "x"})).contains("pattern=x"));
     }
 
     #[test]
@@ -1797,6 +1889,49 @@ mod tests {
             sandbox_off: false,
         };
         assert!(perm_rule_verdict(&rows, &ctx, "Bash", &arg, 1_000).is_none());
+    }
+
+    struct Seen(std::sync::Mutex<Vec<(String, String, bool)>>);
+
+    impl PermRules for Seen {
+        fn verdict(
+            &self,
+            _r: &[Row],
+            c: &drules::Ctx<'_>,
+            t: &str,
+            a: &drules::ArgInput<'_>,
+            _n: i64,
+        ) -> Option<RuleHit> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((c.harness.to_string(), t.to_string(), a.complete));
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn an_omp_request_reaches_the_rule_seam_with_the_rule_spelling_and_completeness() {
+        let r = rig();
+        let seen = Seen(Default::default());
+        let mut obj = body("s-o1", "ls");
+        obj.tool_name = "bash".into();
+        obj.harness = Some("omp".into());
+        post_core(&r.state, &seen, obj, 1_000).await;
+        // The compact-line fallback: a bare string, never complete.
+        let mut bare = body("s-o2", "ls");
+        bare.tool_name = "bash".into();
+        bare.tool_input = json!("ls -l");
+        bare.harness = Some("omp".into());
+        post_core(&r.state, &seen, bare, 1_001).await;
+        let got = seen.0.lock().unwrap().clone();
+        assert_eq!(
+            got,
+            vec![
+                ("omp".to_string(), "Bash".to_string(), true),
+                ("omp".to_string(), "Bash".to_string(), false),
+            ]
+        );
     }
 
     #[tokio::test]

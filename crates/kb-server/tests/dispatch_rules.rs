@@ -1200,3 +1200,55 @@ async fn a_background_call_is_still_answered_by_the_rule_and_the_row_names_the_f
 async fn perm_tool_input(addr: std::net::SocketAddr, sid: &str, input: Value) -> (u16, Value) {
     perm_tool(addr, sid, "Bash", input).await
 }
+
+// DISP44: an omp command the extension cut (`truncated: true`) never reaches
+// the rule seam as complete, whatever its length.
+#[tokio::test]
+async fn a_truncated_omp_command_is_never_answered_by_a_standing_allow_rule() {
+    let s = on().await;
+    let rid = make_rule(s.addr, &bash_rule("prefix", "allow", "npm test", None)).await;
+    let post = |truncated: Option<bool>| {
+        let mut body = json!({
+            "session_id": SID, "tool_name": "bash", "harness": "omp",
+            "tool_input": {"command": "npm test --silent"},
+        });
+        if let Some(t) = truncated {
+            body["truncated"] = json!(t);
+        }
+        let req = reqwest::Client::new()
+            .post(format!("http://{}/api/dispatch/perm", s.addr))
+            .header("Content-Type", "application/json")
+            .body(body.to_string());
+        async move { parsed(send(req).await) }
+    };
+    // Control: the same short command, not flagged, is answered by the rule.
+    let (st, v) = post(Some(false)).await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("allow")), "{v}");
+    assert_eq!(v["rule_id"], rid);
+    // Flagged: it queues for the operator and no rule answers it.
+    let (st, v) = post(Some(true)).await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    assert!(v.get("rule_id").is_none(), "{v}");
+    let id = v["id"].as_str().unwrap();
+    let row = ledger_rows(&s.paths)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    assert!(
+        row.answers
+            .as_ref()
+            .unwrap()
+            .args_scrubbed
+            .ends_with("...[truncated]"),
+        "the card must carry the marker"
+    );
+    assert_eq!(
+        list_rules(s.addr).await[0]["use_count"],
+        1,
+        "only the control used the rule"
+    );
+}

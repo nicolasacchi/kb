@@ -447,6 +447,11 @@ export function ruleFormFromPerm(
   const ans = a.answers;
   const sid = a.to?.session_id;
   if (!ans || !sid) return { ok: false, why: "This request names no session." };
+  if (a.to?.harness === "omp") {
+    // An omp request may carry only its one-line summary (the real arguments never reached kb), and the card cannot
+    // tell the two apart: a rule made from it could answer a call nobody saw whole.
+    return { ok: false, why: "omp requests may arrive without their whole arguments, so no rule is pre-filled from one." };
+  }
   if (!PREFILL_TOOLS.has(ans.tool)) return { ok: false, why: "Standing rules cover Bash and file tools only." };
   // DISPFIX3: the daemon appends fixed flag words to a Bash argument; they
   // are not part of the command a rule matches.
