@@ -1676,11 +1676,10 @@ kb dispatch report <d-N> --session SID --outcome delivered|failed [--reason R]
                                     and only by the claimer. Exit 0
                                     reported · 1 error · 2 unknown act · 3
                                     refused (not the claimer, already
-                                    reported, a pause, the rate cap). Unlike
+                                    reported, a pause, the rate cap). Like
                                     `claim`, it is answered to a loopback
                                     caller OR the daemon token (a host
-                                    caller of a containerised daemon), so
-                                    "not loopback" is never its refusal.
+                                    caller of a containerised daemon).
 kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...|->
                                     START a new session in DIR with a first
                                     prompt (`-` reads it from stdin; CRLF
