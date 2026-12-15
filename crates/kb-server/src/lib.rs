@@ -10,6 +10,7 @@
 pub mod dispatch_delivery;
 pub mod dispatch_keys;
 pub mod dispatch_rules;
+pub mod dispatch_slash;
 pub mod embed_cache;
 pub mod live_registry;
 pub mod live_tail_cache;
