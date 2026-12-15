@@ -251,13 +251,15 @@ async fn a_legacy_token_caller_off_loopback_is_admitted_to_every_open_seam() {
 
 #[tokio::test]
 async fn a_registry_token_caller_off_loopback_is_admitted_on_either_header() {
-    let s = boot(true, true).await;
+    // One stack per header: the claim/report/fork seams share a per-session
+    // rate budget, so each header gets its own ledger.
     let bearer = format!("Bearer {REGISTRY}");
-    for (seam, want) in OPEN {
-        let (st, text, _) = call(s.addr, seam, &[OUT, ("Authorization", bearer.as_str())]).await;
-        assert_eq!(st, want, "{seam:?} authorization: {text}");
-        let (st, text, _) = call(s.addr, seam, &[OUT, ("X-Kb-Token", REGISTRY)]).await;
-        assert_eq!(st, want, "{seam:?} x-kb-token: {text}");
+    for (name, value) in [("Authorization", bearer.as_str()), ("X-Kb-Token", REGISTRY)] {
+        let s = boot(true, true).await;
+        for (seam, want) in OPEN {
+            let (st, text, _) = call(s.addr, seam, &[OUT, (name, value)]).await;
+            assert_eq!(st, want, "{seam:?} {name}: {text}");
+        }
     }
 }
 
