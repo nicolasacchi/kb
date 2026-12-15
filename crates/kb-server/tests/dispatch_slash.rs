@@ -4,7 +4,6 @@
 //! the operator even on the sender's own chain (the operator's own send
 //! delivers with no second tap); a Free one follows the usual consent rules;
 //! the approve route re-classifies at approve time.
-#![allow(dead_code)]
 
 mod common;
 
@@ -16,6 +15,7 @@ use kb_core::dispatch::{
     Actor, Consent, DispatchLedger, FromKind, Kind, NewRow, OutcomeState, Row, Strength,
 };
 use kb_core::paths::KbPaths;
+use kb_core::storage::sqlite::{Db, SessionRow};
 use kb_core::types::KbName;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -65,8 +65,6 @@ struct Fake {
     socket: std::path::PathBuf,
     rows: Arc<Mutex<Vec<Value>>>,
     reqs: Arc<Mutex<Vec<Value>>>,
-    /// The next N `paste` calls answer `busy` (a held-then-retried act).
-    busy_pastes: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Fake {
@@ -80,37 +78,6 @@ impl Fake {
     }
     fn count(&self, op: &str) -> usize {
         self.ops().iter().filter(|o| *o == op).count()
-    }
-    /// Every `keys` request's key names, in order.
-    fn keys(&self) -> Vec<Vec<String>> {
-        self.reqs
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|r| r["op"] == "keys")
-            .map(|r| {
-                r["input"]["named"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .map(|k| k.as_str().unwrap_or_default().to_string())
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            })
-            .collect()
-    }
-    /// How many requests the runner has seen so far.
-    fn mark(&self) -> usize {
-        self.reqs.lock().unwrap().len()
-    }
-    /// The ops after `mark`, without the directory listings.
-    fn ops_since(&self, mark: usize) -> Vec<String> {
-        self.ops()
-            .into_iter()
-            .skip(mark)
-            .filter(|o| o != "list")
-            .collect()
     }
     fn pastes(&self) -> Vec<String> {
         self.reqs
@@ -135,15 +102,14 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let rows = Arc::new(Mutex::new(initial));
     let reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-    let busy_pastes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (r2, q2, b2) = (rows.clone(), reqs.clone(), busy_pastes.clone());
+    let (r2, q2) = (rows.clone(), reqs.clone());
     tokio::spawn(async move {
         let seq = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 return;
             };
-            let (rows, reqs, seq, busy) = (r2.clone(), q2.clone(), seq.clone(), b2.clone());
+            let (rows, reqs, seq) = (r2.clone(), q2.clone(), seq.clone());
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stream);
                 let mut line = String::new();
@@ -162,17 +128,6 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
                         rows.lock().unwrap().push(row(&id, "claude"));
                         json!({"status": "ok", "data": {"id": id}})
                     }
-                    "paste"
-                        if busy
-                            .fetch_update(
-                                std::sync::atomic::Ordering::SeqCst,
-                                std::sync::atomic::Ordering::SeqCst,
-                                |n| n.checked_sub(1),
-                            )
-                            .is_ok() =>
-                    {
-                        json!({"status": "err", "code": "busy", "message": "busy"})
-                    }
                     "viewer_open" | "viewer_close" | "paste" | "enter" | "keys" => {
                         json!({"status": "ok", "data": {}})
                     }
@@ -184,12 +139,7 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
             });
         }
     });
-    Fake {
-        socket,
-        rows,
-        reqs,
-        busy_pastes,
-    }
+    Fake { socket, rows, reqs }
 }
 
 // ------------------------------------------------------------ boot
@@ -342,11 +292,6 @@ async fn beat(
     assert_eq!(resp.status().as_u16(), 200, "{:?}", resp.text().await);
 }
 
-/// A live omp session that is NOT in kb-term.
-async fn omp_up(addr: std::net::SocketAddr, sid: &str) {
-    beat(addr, sid, "omp", "start", None).await;
-}
-
 /// Bind `sid` to terminal `term` (waits for the daemon's listing to show it).
 async fn bind(s: &Stack, sid: &str, harness: &str, term: &str, idle: bool) {
     s.fake.rows.lock().unwrap().push(row(term, harness));
@@ -386,57 +331,6 @@ async fn op_send(addr: std::net::SocketAddr, to: &str, text: &str) -> (u16, Valu
     post_start(addr, &json!({"kind": "send", "to": to, "text": text}), true).await
 }
 
-/// POST `/api/dispatch/{id}/{verb}`; `extra` are request headers.
-async fn seam(
-    addr: std::net::SocketAddr,
-    id: &str,
-    verb: &str,
-    body: &Value,
-    extra: &[(&str, &str)],
-) -> (u16, Value) {
-    let mut req = reqwest::Client::new()
-        .post(format!("http://{addr}/api/dispatch/{id}/{verb}"))
-        .header("Content-Type", "application/json")
-        .body(body.to_string());
-    for (k, v) in extra {
-        req = req.header(*k, *v);
-    }
-    let resp = tokio::time::timeout(DEADLINE, req.send())
-        .await
-        .expect("seam deadline")
-        .unwrap();
-    let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap_or_default();
-    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
-}
-
-async fn claim(addr: std::net::SocketAddr, id: &str, sid: &str) -> (u16, Value) {
-    seam(addr, id, "claim", &json!({"session_id": sid}), &[]).await
-}
-
-async fn report(
-    addr: std::net::SocketAddr,
-    id: &str,
-    sid: &str,
-    outcome: &str,
-    reason: Option<&str>,
-) -> (u16, Value) {
-    let mut b = json!({"session_id": sid, "outcome": outcome});
-    if let Some(r) = reason {
-        b["reason"] = json!(r);
-    }
-    seam(addr, id, "report", &b, &[]).await
-}
-
-/// A forged non-loopback client WITH the daemon's bearer token: past
-/// `auth_bearer` (which would 401 a token-less outsider first), so the
-/// handler's own loopback-only rule is what answers.
-const TOKEN: &str = "test-token-fixture-deadbeef";
-const XFF: [(&str, &str); 2] = [
-    ("X-Forwarded-For", "203.0.113.9"),
-    ("Authorization", "Bearer test-token-fixture-deadbeef"),
-];
-
 async fn show(addr: std::net::SocketAddr, id: &str) -> Value {
     let resp = reqwest::Client::new()
         .get(format!("http://{addr}/api/dispatch/{id}"))
@@ -466,20 +360,6 @@ fn refusal_of(paths: &KbPaths, act_id: &str) -> Option<String> {
         .and_then(|r| r.reason.clone())
 }
 
-async fn operator_json(addr: std::net::SocketAddr, path: &str, body: &Value) -> u16 {
-    reqwest::Client::new()
-        .post(format!("http://{addr}/api/dispatch/{path}"))
-        .header("Origin", format!("http://{addr}"))
-        .header("x-kb-intent", "terminal")
-        .header("Content-Type", "application/json")
-        .body(body.to_string())
-        .send()
-        .await
-        .unwrap()
-        .status()
-        .as_u16()
-}
-
 // ------------------------------------------------------------ rig additions
 
 fn interrupt_body(to: &str, text: &str, sid: Option<&str>) -> Value {
@@ -492,14 +372,6 @@ fn interrupt_body(to: &str, text: &str, sid: Option<&str>) -> Value {
 
 fn send_body(to: &str, text: &str, sid: Option<&str>) -> Value {
     let mut b = json!({"kind": "send", "to": to, "text": text});
-    if let Some(s) = sid {
-        b["session_id"] = json!(s);
-    }
-    b
-}
-
-fn stop_body(of: &str, sid: Option<&str>) -> Value {
-    let mut b = json!({"kind": "stop", "of": of});
     if let Some(s) = sid {
         b["session_id"] = json!(s);
     }
@@ -609,27 +481,12 @@ async fn approve(addr: std::net::SocketAddr, id: &str, body: Option<Value>) -> (
     consent_post(addr, &format!("{id}/approve"), body, true).await
 }
 
-async fn operator_post(addr: std::net::SocketAddr, path: &str) -> u16 {
-    consent_post(addr, path, None, true).await.0
-}
-
 async fn until(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while !f() {
         assert!(std::time::Instant::now() < deadline, "timed out: {what}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-}
-
-fn rows_of(paths: &KbPaths, kind: Kind) -> Vec<Row> {
-    ledger_rows(paths)
-        .into_iter()
-        .filter(|r| r.kind == kind)
-        .collect()
-}
-
-fn approve_rows(paths: &KbPaths) -> Vec<Row> {
-    rows_of(paths, Kind::Approve)
 }
 
 /// The reason of the act's `delivered` outcome row.
@@ -870,4 +727,297 @@ async fn the_next_delivery_after_a_slash_is_held_until_a_beat_shows_input_was_ta
     // A plain delivery sets no mark: the next one goes straight through.
     let (st, v) = op_send(s.addr, "stranger-1", "again").await;
     assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+}
+
+// ------------------------------------------------------------ the other verbs
+
+/// The `launch` requests the runner saw.
+fn launches(s: &Stack) -> usize {
+    s.fake.count("launch")
+}
+
+fn start_body(prompt: &str, sid: &str) -> Value {
+    json!({
+        "kind": "start", "harness": "claude", "cwd": "/work/proj",
+        "prompt": prompt, "session_id": sid,
+    })
+}
+
+/// One capture row of the daemon's `smoke` kb (the sessions store a resume
+/// resolves against).
+fn capture_row(paths: &KbPaths, sid: &str, cwd: &str, harness: &str) {
+    let mut db = Db::open(&paths.kb_sqlite(&KbName::new("smoke").unwrap())).unwrap();
+    db.sessions_upsert(&SessionRow {
+        artifact_id: format!("art-{sid}"),
+        session_id: sid.into(),
+        started_at: 1_000,
+        ended_at: 1_600,
+        source_relative: format!("sessions/session-{sid}.html"),
+        harness: harness.into(),
+        cwd: Some(cwd.to_string()),
+        ..Default::default()
+    })
+    .unwrap();
+}
+
+fn resume_body(to: &str, text: &str, sid: Option<&str>) -> Value {
+    let mut b = json!({"kind": "resume", "to": to, "text": text});
+    if let Some(s) = sid {
+        b["session_id"] = json!(s);
+    }
+    b
+}
+
+#[tokio::test]
+async fn an_unknown_slash_reply_waits_even_for_the_recipient_and_the_operators_does_not() {
+    let s = boot(opts_on(), seed_chain).await;
+    idle_chain(&s).await;
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "plain words", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    let of = v["id"].as_str().unwrap().to_string();
+
+    // The recipient's own reply is free as a rule; an unknown slash is not.
+    let mut b = reply_body(&of, "/review");
+    b["session_id"] = json!("child-1");
+    let (st, v) = post_start(s.addr, &b, false).await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    assert!(
+        v["text"].as_str().unwrap().contains("not known to kb"),
+        "{v}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!(show(s.addr, &id).await["consent_note"], NOTE);
+    assert_eq!(s.fake.pastes().len(), 1, "nothing delivered yet");
+
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    until("the approved reply is delivered", || {
+        state_of(&s.paths, &id) == "delivered"
+    })
+    .await;
+    assert_eq!(s.fake.pastes().last().unwrap(), "/review");
+
+    // The operator's own reply needs no second tap (held behind the slash
+    // just delivered to that terminal until a beat, then delivered).
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    beat(s.addr, "parent-1", "claude", "turn_end", Some("tparent")).await;
+    let (st, v) = post_start(s.addr, &reply_body(&of, "/init"), true).await;
+    assert_eq!(st, 202, "{v}");
+    assert_ne!(v["state"], "pending-operator", "{v}");
+    let id2 = v["id"].as_str().unwrap().to_string();
+    until("the operator's reply is delivered", || {
+        state_of(&s.paths, &id2) == "delivered"
+    })
+    .await;
+    assert_eq!(s.fake.pastes().last().unwrap(), "/init");
+}
+
+#[tokio::test]
+async fn an_unknown_slash_interrupt_carries_the_note_and_approve_delivers_it() {
+    let s = boot(opts_on(), seed_chain).await;
+    idle_chain(&s).await;
+    let (st, v) = post_start(
+        s.addr,
+        &interrupt_body("stranger-1", "/review", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    let text = v["text"].as_str().unwrap();
+    assert!(text.contains("always needs their ok"), "{text}");
+    assert!(
+        text.contains("This slash command is not known to kb and may open a panel"),
+        "{text}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!(show(s.addr, &id).await["consent_note"], NOTE);
+    assert!(s.fake.pastes().is_empty());
+
+    // A free slash interrupt says nothing about panels.
+    let (_, v) = post_start(
+        s.addr,
+        &interrupt_body("gc-1", "/compact", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert!(
+        !v["text"].as_str().unwrap().contains("not known to kb"),
+        "{v}"
+    );
+    assert!(show(s.addr, v["id"].as_str().unwrap())
+        .await
+        .get("consent_note")
+        .is_none());
+
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    until("the approved interrupt is delivered", || {
+        state_of(&s.paths, &id) == "delivered"
+    })
+    .await;
+    assert_eq!(s.fake.pastes(), vec!["/review".to_string()]);
+    assert_eq!(
+        delivered_reason(&s.paths, &id).as_deref(),
+        Some("not-working-plain-send")
+    );
+}
+
+#[tokio::test]
+async fn an_agents_start_with_an_unknown_slash_prompt_waits_and_a_free_one_launches() {
+    let s = boot(opts_on(), seed_chain).await;
+    bind(&s, "parent-1", "claude", "tparent", true).await;
+
+    let (st, v) = post_start(s.addr, &start_body("/review", "parent-1"), false).await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .contains("not known to kb that may open a panel"),
+        "{v}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!(show(s.addr, &id).await["consent_note"], NOTE);
+    assert_eq!(launches(&s), 0, "nothing launched before the tap");
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(!v["state"].as_str().unwrap().starts_with("refused"), "{v}");
+    assert_eq!(launches(&s), 1);
+
+    // The operator's own start of the same text needs no tap.
+    let (st, v) = post_start(
+        s.addr,
+        &json!({"kind": "start", "harness": "claude", "cwd": "/work/proj", "prompt": "/init"}),
+        true,
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    assert_ne!(v["state"], "pending-operator", "{v}");
+    assert_eq!(launches(&s), 2);
+}
+
+#[tokio::test]
+async fn an_agents_start_with_a_free_slash_prompt_launches_on_its_own_chain() {
+    let s = boot(opts_on(), seed_chain).await;
+    bind(&s, "parent-1", "claude", "tparent", true).await;
+    let (st, v) = post_start(s.addr, &start_body("/compact", "parent-1"), false).await;
+    assert_eq!(st, 202, "{v}");
+    assert_ne!(v["state"], "pending-operator", "{v}");
+    assert_eq!(launches(&s), 1, "{:?}", s.fake.ops());
+    let id = v["id"].as_str().unwrap();
+    assert!(show(s.addr, id).await.get("consent_note").is_none());
+}
+
+#[tokio::test]
+async fn a_resume_text_is_sorted_like_any_other_slash() {
+    let s = boot(opts_on(), seed_chain).await;
+    capture_row(&s.paths, "child-1", "/work/proj", "claude");
+    beat(s.addr, "parent-1", "claude", "start", None).await;
+
+    // Panel: refused for the own-chain agent and for the operator alike.
+    for (sid, op) in [(Some("parent-1"), false), (None, true)] {
+        let (st, v) = post_start(s.addr, &resume_body("child-1", "/cost", sid), op).await;
+        assert_eq!(st, 409, "{v}");
+        assert_eq!(problem_type(&v), "urn:kb:errors:slash-panel", "{v}");
+    }
+    assert_eq!(launches(&s), 0);
+    let refused = ledger_rows(&s.paths)
+        .into_iter()
+        .filter(|r| r.kind == Kind::Resume)
+        .map(|r| refusal_of(&s.paths, &r.id))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        refused,
+        vec![Some("slash-panel".to_string()); 2],
+        "both resume acts were closed by the refusal"
+    );
+
+    // Unknown: an own-chain agent's resume waits, with the note.
+    let (st, v) = post_start(
+        s.addr,
+        &resume_body("child-1", "/review", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
+    assert!(
+        v["text"].as_str().unwrap().contains("not known to kb"),
+        "{v}"
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    let note = show(s.addr, &id).await["consent_note"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(note.starts_with(NOTE), "{note}");
+    assert_eq!(launches(&s), 0, "nothing launched before the tap");
+    let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(launches(&s), 1, "approve launches the resume");
+}
+
+#[tokio::test]
+async fn an_operator_authored_catalogue_command_is_free_and_a_shipped_slash_one_is_not() {
+    let s = boot(opts_on(), |paths: &KbPaths| {
+        let overlay = json!({
+            "schema": "kb-term-commands/1", "rev": 1,
+            "harnesses": {"claude": {"groups": [{
+                "id": "mine", "label": "Mine",
+                "items": [{
+                    "id": "mycmd", "kind": "command", "label": "mycmd",
+                    "text": "/mycmd", "mode": "paste"
+                }]
+            }]}},
+            "hidden": {}
+        });
+        seed_chain(paths);
+        std::fs::create_dir_all(paths.term_commands_file().parent().unwrap()).unwrap();
+        std::fs::write(paths.term_commands_file(), overlay.to_string()).unwrap();
+    })
+    .await;
+    idle_chain(&s).await;
+
+    // Own chain: the operator's own command delivers at once.
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("child-1", "/mycmd now", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("delivered")), "{v}");
+    assert_eq!(s.fake.pastes(), vec!["/mycmd now".to_string()]);
+
+    // A built-in the catalogue ships is still unknown to the classifier.
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("stranger-1", "/review", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (st, v["state"].as_str()),
+        (202, Some("pending-operator")),
+        "{v}"
+    );
 }

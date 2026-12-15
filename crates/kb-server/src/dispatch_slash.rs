@@ -72,6 +72,10 @@ fn builtin(harness: &str) -> (&'static [&'static str], &'static [&'static str]) 
     match harness {
         "claude" => (CLAUDE_FREE, CLAUDE_PANEL),
         "omp" => (OMP_FREE, OMP_PANEL),
+        // A target whose harness the registry could not name: nothing is
+        // Free (no verified harness), but the claude panel names are still
+        // refused, so a missing harness never lets a panel opener through.
+        "" => (&[], CLAUDE_PANEL),
         _ => (&[], &[]),
     }
 }
@@ -249,6 +253,9 @@ mod tests {
             ("omp", "/tree", Unknown),
             ("omp", "hi", NotSlash),
             ("", "/compact", Unknown),
+            ("", "/cost", Panel),
+            ("", "/Sandbox on", Panel),
+            ("", "/review", Unknown),
             ("bogus", "/clear", Unknown),
         ];
         for (h, t, want) in rows {

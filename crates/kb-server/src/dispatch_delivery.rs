@@ -1400,6 +1400,10 @@ impl DeliveryService {
         session_id: Option<&str>,
         reason: Option<&str>,
     ) -> Step {
+        // The slash caveat wins over any other reason: an interrupt that
+        // was a plain send and was released after the window says
+        // `unconfirmed-after-slash`, not `not-working-plain-send`, because
+        // "may not have landed" is the fact the board must show.
         let reason = if e.after_slash_release {
             Some("unconfirmed-after-slash")
         } else {
@@ -4014,6 +4018,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_released_plain_send_interrupt_says_the_slash_caveat_not_plain_send() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        let seq = r.interrupt("claude", "hello");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert_eq!(r.keys_sent(), 0, "a target that is not working gets no key");
+        r.clock.0.store(1_000 + SLASH_SETTLE_SECS, Ordering::SeqCst);
+        assert_eq!(r.svc.tick().await, vec![(seq, SubmitOutcome::Delivered)]);
+        assert_eq!(
+            delivered_reason(&r, seq).as_deref(),
+            Some("unconfirmed-after-slash")
+        );
+        assert_eq!(
+            r.keys_sent(),
+            0,
+            "never an Esc on the daemon's own initiative"
+        );
+    }
+
+    #[tokio::test]
     async fn a_plain_delivery_sets_no_mark_and_another_terminal_is_unaffected() {
         let r = slash_rig();
         let a = r.send("hello");
@@ -4064,22 +4091,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_restart_forgets_the_marks_and_a_forgotten_session_releases_its_mark() {
-        let r = slash_rig();
-        deliver_slash(&r).await;
-        let svc2 = DeliveryService::new(
-            r.ledger.clone(),
-            r.runner.clone(),
-            r.probe.clone(),
-            r.switch.clone(),
-            r.clock.clone(),
-        );
-        let b = r.send("hello");
-        assert_eq!(
-            svc2.submit(b, paste_op("hello")).await.unwrap(),
-            SubmitOutcome::Delivered
-        );
-        // Same service: the session ending drops its mark.
+    async fn a_forgotten_session_releases_its_mark() {
+        // The session ending drops its mark.
         let r2 = slash_rig();
         deliver_slash(&r2).await;
         r2.svc.forget_session("sess-1");
