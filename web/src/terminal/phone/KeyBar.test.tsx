@@ -357,6 +357,7 @@ describe("KeyBar", () => {
 
     it("TERMLEFT: Left on a fresh terminal asks with the do-not-ask box; ticked+confirmed suppresses", async () => {
       const confirm = vi.fn(async (o: ConfirmOptions) => {
+        await Promise.resolve();
         const host = document.createElement("div");
         document.body.appendChild(host);
         const root = createRoot(host);
