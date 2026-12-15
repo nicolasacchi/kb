@@ -4682,8 +4682,10 @@ enum DispatchAction {
     /// Stop an act. A queued act of yours is cancelled and its text dropped;
     /// a running child you started is not interrupted and no terminal is
     /// killed, but nothing more is delivered to it or its descendants. Any
-    /// other act is recorded `pending-operator`. Exit 0 accepted · 1 error ·
-    /// 2 unknown act · 3 refused (e.g. already final).
+    /// other act is recorded `pending-operator`. An act that already ended
+    /// (a start that went `refused:not-ready` after 60 s, say) is final:
+    /// refused, and the answer names its final state. Exit 0 accepted · 1
+    /// error · 2 unknown act · 3 refused (e.g. already final).
     Stop {
         /// The act to stop (`d-N`).
         id: String,

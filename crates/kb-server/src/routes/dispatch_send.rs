@@ -1285,7 +1285,22 @@ async fn do_stop(cx: &Cx<'_>, of: &str) -> Response<Body> {
         return refused(cx, &stop, reason, None).await;
     }
     if !stoppable {
-        return refused(cx, &stop, "not-stoppable", None).await;
+        // DISPFIX3: name the act's FINAL state so an act that already ended
+        // (a start that ended `refused:not-ready`, say) is not mistaken for
+        // a refusal of a queued one.
+        let ended = state
+            .map(|s| s.as_wire())
+            .unwrap_or_else(|| "unknown".into());
+        refuse_row(cx.state, cx.ledger, &stop, "not-stoppable", cx.now).await;
+        return problem(
+            "urn:kb:errors:not-stoppable",
+            StatusCode::CONFLICT,
+            format!(
+                "{} already ended: {ended}; there is nothing left to stop (a queued act of \
+                 yours is cancelled, a running child is stopped; a final act is neither)",
+                act.id
+            ),
+        );
     }
     if !free {
         // No text to hold, but the consent window still expires.

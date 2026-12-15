@@ -1501,6 +1501,10 @@ kb dispatch stop <d-N>              STOP an act: a queued act of yours is
                                     An act that is not yours is recorded
                                     `pending-operator` and nothing changes.
                                     A stop is accepted during a global pause.
+                                    An act that already ended (a start that
+                                    went `refused:not-ready` after 60 s) is
+                                    final: refused, and the answer names its
+                                    final state.
                                     Exit 0 accepted · 1 error · 2 unknown act
                                     · 3 refused (a final act, the rate cap).
 kb dispatch reply <d-N> <TEXT...|->
