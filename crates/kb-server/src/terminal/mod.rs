@@ -45,6 +45,9 @@ pub struct TerminalState {
     pub(crate) refresh_inflight: std::sync::atomic::AtomicBool,
     /// T13 — the minimum interval between directory-refresh spawns.
     pub(crate) refresh_min: std::sync::Mutex<Option<std::time::Instant>>,
+    /// DISPBIND2 — a refresh was skipped (in flight or inside the minimum
+    /// interval): exactly one more list runs afterwards. In memory only.
+    pub(crate) refresh_pending: std::sync::atomic::AtomicBool,
     /// T12 — live WebSocket socket count (`ws::MAX_TERM_SOCKETS`) and
     /// the `term.ended` id dedup set (`events::EndedSet`). In memory
     /// only (LF-7).

@@ -67,6 +67,12 @@ struct Fake {
     reqs: Arc<Mutex<Vec<Value>>>,
     /// Whether a launch reply carries `pane_pid` (the real runner's does).
     reply_pid: Arc<std::sync::atomic::AtomicBool>,
+    /// DISPBIND2: a `list` answers from the rows as they were when it ARRIVED
+    /// and after this many milliseconds (a list that started before a launch
+    /// and lands after it).
+    list_hold_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// DISPBIND2: every `list` is answered with a runner error.
+    list_fail: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Fake {
@@ -114,6 +120,9 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
     let reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let reply_pid = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let pane_pid = Arc::new(std::sync::atomic::AtomicI64::new(PANE_PID));
+    let list_hold_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let list_fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (lh2, lf2) = (list_hold_ms.clone(), list_fail.clone());
     // DISPFIX3: the paste-only flag of the REAL runner gate, kept as the
     // runner's `rpc.rs` keeps it (set by a paste, cleared by an Enter or a
     // key), so a slash or `@` delivery is judged by the real rule.
@@ -130,6 +139,7 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
             let (rows, reqs, seq) = (r2.clone(), q2.clone(), seq.clone());
             let (rp, pp) = (rp2.clone(), pp2.clone());
             let po = po2.clone();
+            let (lh, lf) = (lh2.clone(), lf2.clone());
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stream);
                 let mut line = String::new();
@@ -140,7 +150,18 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
                 let op = req["op"].as_str().unwrap_or_default().to_string();
                 reqs.lock().unwrap().push(req.clone());
                 let reply = match op.as_str() {
-                    "list" => json!({"status": "ok", "data": rows.lock().unwrap().clone()}),
+                    "list" => {
+                        let snapshot = rows.lock().unwrap().clone();
+                        let hold = lh.load(std::sync::atomic::Ordering::SeqCst);
+                        if hold > 0 {
+                            tokio::time::sleep(Duration::from_millis(hold)).await;
+                        }
+                        if lf.load(std::sync::atomic::Ordering::SeqCst) {
+                            json!({"status": "err", "code": "unavailable", "message": "down"})
+                        } else {
+                            json!({"status": "ok", "data": snapshot})
+                        }
+                    }
                     "launch" => {
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         let n = seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -197,6 +218,8 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
         rows,
         reqs,
         reply_pid,
+        list_hold_ms,
+        list_fail,
     }
 }
 
@@ -3864,5 +3887,156 @@ async fn a_resumed_child_binds_without_any_listing_and_gets_its_text() {
         s.fake.pastes()[0].ends_with("\ncarry on"),
         "{:?}",
         s.fake.pastes()
+    );
+}
+
+// ------------------------------------------------------------ DISPBIND2
+//
+// The live defect: a dispatched child started right after a daemon restart
+// was bound at delivery and then lost its terminal (the card said "not
+// running in kb-term", the interrupt was refused `not-in-kb-term`). A later
+// beat whose claim could not be verified at that instant (a runner list taken
+// before the launch had replaced the directory, the repair refresh throttled
+// or failing) rewrote the bound row with no terminal, and a child writing a
+// long answer sends no further beat.
+
+async fn get_json(s: &Stack, path: &str) -> Value {
+    reqwest::Client::new()
+        .get(format!("http://{}{path}", s.addr))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap_or(Value::Null)
+}
+
+async fn delivered_to(s: &Stack, sid: &str) {
+    until("the act is delivered to the child", || {
+        ledger_rows(&s.paths).iter().any(|r| {
+            r.state == Some(OutcomeState::Delivered)
+                && r.to.as_ref().and_then(|t| t.session_id.as_deref()) == Some(sid)
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bound_child_keeps_its_terminal_when_a_stale_list_lands_and_a_later_beat_cannot_verify() {
+    let s = boot(Opts::on(), |_| {}).await;
+    beat(s.addr, "parent-1", "start", None).await;
+    // A list that STARTS before the launch (an unknown claim triggers the
+    // refresh) and answers from the empty runner after the launch seeded
+    // the directory.
+    s.fake
+        .list_hold_ms
+        .store(300, std::sync::atomic::Ordering::SeqCst);
+    let lists0 = s.fake.count("list");
+    beat(s.addr, "stranger", "prompt", Some("zzzz0000")).await;
+    until("the stale list reached the runner", || {
+        s.fake.count("list") > lists0
+    })
+    .await;
+    let (st, v) = post_start(s.addr, &agent_body("child work", "parent-1"), false).await;
+    assert_eq!(st, 202, "{v}");
+    until("the runner launched a terminal", || {
+        s.fake.count("launch") == 1 && !s.fake.rows.lock().unwrap().is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let term = s.fake.last_term();
+    beat(s.addr, "child-r", "start", Some(&term)).await;
+    wait_pastes(&s, 1).await;
+    delivered_to(&s, "child-r").await;
+    assert_eq!(s.fake.pastes().len(), 1, "pasted once");
+    // From here on the runner cannot be listed, so nothing can repair a
+    // lost binding: only the registry's own memory can keep it.
+    s.fake
+        .list_fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    beat(s.addr, "child-r", "prompt", Some(&term)).await;
+    beat(s.addr, "child-r", "tool", None).await;
+    for round in 0..2 {
+        let card = get_json(&s, "/api/sessions/child-r/card").await;
+        assert_eq!(card["terminal"]["available"], true, "{card}");
+        assert_eq!(card["terminal"]["term_id"], term.as_str(), "{card}");
+        let (st, v) = post_start(
+            s.addr,
+            &json!({"kind": "interrupt", "to": "child-r", "text": format!("change course {round}"),
+                    "session_id": "parent-1"}),
+            false,
+        )
+        .await;
+        assert_eq!(
+            (st, v["state"].as_str()),
+            (202, Some("pending-operator")),
+            "an interrupt must resolve the bound terminal: {v}"
+        );
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_child_whose_beat_carries_no_terminal_is_bound_by_the_runners_pane_pid() {
+    let s = boot(Opts::on(), |_| {}).await;
+    let (st, v) = post_start(s.addr, &start_body("say hi"), true).await;
+    assert_eq!(st, 202, "{v}");
+    wait_launched(&s).await;
+    let term = s.fake.last_term();
+    // The hook did not carry KB_TERM_ID: no claim, only the pane pid.
+    beat(s.addr, "child-p", "start", None).await;
+    wait_pastes(&s, 1).await;
+    delivered_to(&s, "child-p").await;
+    let card = get_json(&s, "/api/sessions/child-p/card").await;
+    assert_eq!(card["terminal"]["term_id"], term.as_str(), "{card}");
+    assert_eq!(s.fake.pastes().len(), 1);
+}
+
+#[tokio::test]
+async fn a_wrong_pid_without_a_claim_is_never_bound_by_the_pane_pid() {
+    let s = boot(Opts::on(), |_| {}).await;
+    let (st, v) = post_start(s.addr, &start_body("say hi"), true).await;
+    assert_eq!(st, 202, "{v}");
+    wait_launched(&s).await;
+    beat_pid(s.addr, "child-w", "start", None, PANE_PID + 1).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(s.fake.pastes().is_empty(), "a foreign pid never binds");
+}
+
+#[tokio::test]
+async fn a_start_beat_before_the_launch_reply_with_a_throttled_list_binds_without_another_beat() {
+    let s = boot(Opts::on(), |_| {}).await;
+    s.fake
+        .reply_pid
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    // An earlier refresh makes the next one throttled (1 s minimum interval).
+    beat(s.addr, "stranger", "prompt", Some("zzzz0000")).await;
+    let (st, v) = post_start(s.addr, &start_body("say hi"), true).await;
+    assert_eq!(st, 202, "{v}");
+    until("the runner saw the launch", || s.fake.count("launch") == 1).await;
+    beat(s.addr, "child-t", "start", Some("new00000")).await;
+    wait_pastes(&s, 1).await;
+    delivered_to(&s, "child-t").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(s.fake.pastes().len(), 1, "pasted exactly once");
+}
+
+#[tokio::test]
+async fn a_burst_of_skipped_refreshes_costs_exactly_one_extra_list() {
+    let s = boot(Opts::on(), |_| {}).await;
+    s.fake
+        .list_hold_ms
+        .store(250, std::sync::atomic::Ordering::SeqCst);
+    let lists0 = s.fake.count("list");
+    for n in 0..5 {
+        beat(s.addr, &format!("stranger-{n}"), "prompt", Some("zzzz0000")).await;
+    }
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(
+        s.fake.count("list") - lists0,
+        2,
+        "one list, plus one for the skipped burst: {:?}",
+        s.fake.ops()
     );
 }

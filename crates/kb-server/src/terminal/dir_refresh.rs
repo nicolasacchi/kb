@@ -14,34 +14,123 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::state::KbHandles;
+use crate::terminal::runner_client::RunnerError;
+use crate::terminal::wire::RunnerReply;
+
+/// Why a refresh did not run its own list (debug logs only).
+enum Skip {
+    InFlight,
+    Throttled(std::time::Duration),
+}
 
 /// Refresh the terminal directory from the runner, awaiting the result.
-/// A no-op when a refresh is already in flight or the last one started less
-/// than a second ago.
+/// A call that cannot run (a refresh is in flight, or the last one started
+/// less than a second ago) is NOT lost (DISPBIND2): it sets
+/// `refresh_pending`, and exactly one more list runs once the running one
+/// ends or the interval has passed. One extra list per skipped burst, never
+/// a loop: the extra list is itself an ordinary refresh.
 pub(crate) async fn refresh_term_dir(state: &Arc<KbHandles>) {
+    match try_start(state) {
+        Ok(()) => run_started(state).await,
+        Err(Skip::InFlight) => {
+            state
+                .terminals
+                .refresh_pending
+                .store(true, Ordering::SeqCst);
+            tracing::debug!("term directory refresh skipped: one in flight, one more queued");
+            // The running list may have ended between our check and the
+            // store above, after it looked at the flag: then nobody is left
+            // to serve it. Re-check; a duplicate wake-up is harmless (the
+            // first to swap the flag runs the list, the other returns).
+            if !state.terminals.refresh_inflight.load(Ordering::SeqCst) {
+                spawn_extra(state.clone(), std::time::Duration::ZERO);
+            }
+        }
+        Err(Skip::Throttled(wait)) => {
+            if !state.terminals.refresh_pending.swap(true, Ordering::SeqCst) {
+                tracing::debug!("term directory refresh throttled: one more queued");
+                spawn_extra(state.clone(), wait);
+            }
+        }
+    }
+}
+
+/// Claim the in-flight slot and stamp the interval, or say why not.
+fn try_start(state: &Arc<KbHandles>) -> Result<(), Skip> {
     if state
         .terminals
         .refresh_inflight
         .swap(true, Ordering::SeqCst)
     {
-        return;
+        return Err(Skip::InFlight);
     }
-    if let Ok(guard) = state.terminals.refresh_min.lock() {
+    if let Ok(mut guard) = state.terminals.refresh_min.lock() {
         if let Some(last) = *guard {
-            if last.elapsed() < std::time::Duration::from_secs(1) {
+            let el = last.elapsed();
+            if el < MIN_INTERVAL {
                 drop(guard);
                 state
                     .terminals
                     .refresh_inflight
                     .store(false, Ordering::SeqCst);
-                return;
+                return Err(Skip::Throttled(MIN_INTERVAL - el));
             }
         }
-    }
-    if let Ok(mut guard) = state.terminals.refresh_min.lock() {
         *guard = Some(std::time::Instant::now());
     }
-    let mut shutdown = state.shutdown.subscribe();
+    Ok(())
+}
+
+const MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The one extra list a skipped refresh asked for, after `wait`. Whichever
+/// scheduled wake-up finds the flag first consumes it (the others return), so
+/// a burst of skips costs one list. A wake-up that is itself throttled
+/// (another refresh started meanwhile) waits once more, at most three times.
+fn spawn_extra(state: Arc<KbHandles>, mut wait: std::time::Duration) {
+    tokio::spawn(async move {
+        let mut shutdown = state.shutdown.subscribe();
+        for _ in 0..3 {
+            tokio::select! {
+                _ = tokio::time::sleep(wait + std::time::Duration::from_millis(20)) => {}
+                _ = shutdown.wait_for(|&d| d) => return,
+            }
+            if !state
+                .terminals
+                .refresh_pending
+                .swap(false, Ordering::SeqCst)
+            {
+                return;
+            }
+            match try_start(&state) {
+                Ok(()) => {
+                    run_started(&state).await;
+                    return;
+                }
+                Err(Skip::InFlight) => {
+                    // The running list ends by looking at the flag again.
+                    state
+                        .terminals
+                        .refresh_pending
+                        .store(true, Ordering::SeqCst);
+                    return;
+                }
+                Err(Skip::Throttled(w)) => {
+                    state
+                        .terminals
+                        .refresh_pending
+                        .store(true, Ordering::SeqCst);
+                    wait = w;
+                }
+            }
+        }
+    });
+}
+
+/// One list with the in-flight slot already claimed; releases it, then runs
+/// the one extra list a skip asked for (detached, so a caller awaiting this
+/// never waits for it).
+async fn run_started(state: &Arc<KbHandles>) {
     let runner = {
         let cfg = state.config.read().await;
         let terminal = &cfg.terminal;
@@ -50,40 +139,191 @@ pub(crate) async fn refresh_term_dir(state: &Arc<KbHandles>) {
             std::time::Duration::from_millis(500),
         )
     };
+    run_started_with(state, || async move {
+        runner
+            .call(&crate::terminal::wire::RunnerRequest::List {})
+            .await
+    })
+    .await;
+}
+
+/// [`run_started`] with the runner call injected. `started` is taken BEFORE
+/// `list` is invoked, so a launch seed inserted while the list is in flight
+/// is newer than it and survives its `replace_since`. Only the daemon's own
+/// refresh is protected this way: the SPA `list` route still does a plain
+/// `replace`, which can drop a launch seed until the next refresh.
+async fn run_started_with<F, Fut>(state: &Arc<KbHandles>, list: F)
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<RunnerReply, RunnerError>>,
+{
+    let started = std::time::Instant::now();
+    let mut shutdown = state.shutdown.subscribe();
     let reply = tokio::select! {
-        reply = runner.call(&crate::terminal::wire::RunnerRequest::List {}) => reply,
+        reply = list() => reply,
         _ = shutdown.wait_for(|&d| d) => {
             state.terminals.refresh_inflight.store(false, Ordering::SeqCst);
             return;
         }
     };
-    if let Ok(crate::terminal::wire::RunnerReply::Ok { data }) = reply {
-        apply_list_data(
-            &state.terminals.term_dir,
-            &state.live_registry,
-            &data,
-            chrono::Utc::now().timestamp(),
-        );
+    match reply {
+        Ok(crate::terminal::wire::RunnerReply::Ok { data }) => {
+            apply_list_data_since(
+                &state.terminals.term_dir,
+                &state.live_registry,
+                &data,
+                chrono::Utc::now().timestamp(),
+                Some(started),
+            );
+        }
+        _ => tracing::debug!("term directory list failed; directory kept"),
     }
+    // The running list is over: a caller that queued an extra list while it
+    // ran (or lost the race below) is served by exactly one more.
     state
         .terminals
         .refresh_inflight
         .store(false, Ordering::SeqCst);
+    if state.terminals.refresh_pending.load(Ordering::SeqCst) {
+        let wait = state
+            .terminals
+            .refresh_min
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .map(|l| MIN_INTERVAL.saturating_sub(l.elapsed()))
+            .unwrap_or_default();
+        spawn_extra(state.clone(), wait);
+    }
 }
 
 /// The success-only half of a refresh: a malformed `Ok` shape must never wipe
 /// the directory nor evaluate a remembered claim; only a parseable list does
 /// the `replace` and then the re-evaluation. Returns whether it applied.
+#[cfg(test)]
 pub(crate) fn apply_list_data(
     dir: &crate::terminal::binding::TermDirectory,
     registry: &crate::live_registry::LiveRegistry,
     data: &serde_json::Value,
     now: i64,
 ) -> bool {
+    apply_list_data_since(dir, registry, data, now, None)
+}
+
+/// [`apply_list_data`] for a list whose runner call started at `started`: a
+/// launch seed newer than that survives it (DISPBIND2, `replace_since`).
+pub(crate) fn apply_list_data_since(
+    dir: &crate::terminal::binding::TermDirectory,
+    registry: &crate::live_registry::LiveRegistry,
+    data: &serde_json::Value,
+    now: i64,
+    started: Option<std::time::Instant>,
+) -> bool {
     let Some(items) = crate::routes::sessions::parse_term_items(data) else {
         return false;
     };
-    dir.replace(items, now);
+    match started {
+        Some(at) => {
+            dir.replace_since(items, now, at);
+        }
+        None => dir.replace(items, now),
+    }
     registry.reevaluate_claims(dir, now);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live_registry::LiveRegistry;
+    use crate::terminal::binding::TermDirectory;
+    use serde_json::json;
+
+    #[test]
+    fn a_failed_or_malformed_list_never_replaces_and_a_newer_seed_survives_a_good_one() {
+        let dir = TermDirectory::new();
+        let reg = LiveRegistry::new();
+        let started = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        dir.insert("seed0001", 42);
+        // A malformed reply: the map is untouched.
+        assert!(!apply_list_data_since(
+            &dir,
+            &reg,
+            &json!({"nope": 1}),
+            10,
+            Some(started)
+        ));
+        assert_eq!(dir.pane_pid("seed0001"), Some(42));
+        assert_eq!(dir.last_refresh(), None);
+        // A good list that started before the seed does not carry it: kept.
+        assert!(apply_list_data_since(
+            &dir,
+            &reg,
+            &json!([{"id": "lst00002", "pane_pid": 7}]),
+            11,
+            Some(started)
+        ));
+        assert_eq!(dir.pane_pid("seed0001"), Some(42));
+        assert_eq!(dir.pane_pid("lst00002"), Some(7));
+        // The same list WITHOUT a start instant is a plain replace.
+        assert!(apply_list_data(
+            &dir,
+            &reg,
+            &json!([{"id": "lst00002", "pane_pid": 7}]),
+            12
+        ));
+        assert_eq!(dir.pane_pid("seed0001"), None);
+    }
+
+    fn test_state() -> (tempfile::TempDir, Arc<KbHandles>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "dirref"));
+        let state = Arc::new(KbHandles::new("dirref".into(), paths, chrono::Utc::now()));
+        (tmp, state)
+    }
+
+    /// The wiring of `started`: it is taken before the runner call and handed
+    /// to the replace, so a terminal seeded while the list is in flight
+    /// survives a list that cannot carry it. Fails if `run_started_with`
+    /// passes no instant or takes it after the call.
+    #[tokio::test]
+    async fn a_seed_made_while_the_list_is_in_flight_survives_it() {
+        let (_tmp, state) = test_state();
+        assert!(try_start(&state).is_ok());
+        let st = state.clone();
+        run_started_with(&state, || async move {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            st.terminals.term_dir.insert("seed0001", 42);
+            Ok(crate::terminal::wire::RunnerReply::Ok {
+                data: json!([{"id": "lst00002", "pane_pid": 7}]),
+            })
+        })
+        .await;
+        let dir = &state.terminals.term_dir;
+        assert!(dir.last_refresh().is_some(), "the list was applied");
+        assert_eq!(dir.pane_pid("lst00002"), Some(7), "the list landed");
+        assert_eq!(dir.pane_pid("seed0001"), Some(42), "the seed survived");
+        assert!(dir.knows("seed0001"));
+        assert!(
+            !state.terminals.refresh_inflight.load(Ordering::SeqCst),
+            "the slot is released"
+        );
+    }
+
+    /// A seed that predates the list's start is the list's to replace.
+    #[tokio::test]
+    async fn a_seed_older_than_the_list_is_replaced_by_it() {
+        let (_tmp, state) = test_state();
+        state.terminals.term_dir.insert("seed0001", 42);
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert!(try_start(&state).is_ok());
+        run_started_with(&state, || async {
+            Ok(crate::terminal::wire::RunnerReply::Ok {
+                data: json!([{"id": "lst00002", "pane_pid": 7}]),
+            })
+        })
+        .await;
+        assert_eq!(state.terminals.term_dir.pane_pid("seed0001"), None);
+    }
 }
