@@ -1344,3 +1344,85 @@ async fn the_registry_harness_wins_over_the_body() {
         .unwrap();
     assert_eq!(row.to.as_ref().unwrap().harness, "claude");
 }
+
+// ---------------------------------------------------------------------------
+// DISPSTALE: every ledger row a card's life writes wakes the board once
+// ---------------------------------------------------------------------------
+
+/// After an action: the ledger grew by `k` rows, exactly `k` new frames
+/// arrived (one per row, in order), and the newest frame names the act's
+/// state as the ledger derives it now (and `want`, when given).
+async fn expect_frames(
+    s: &Stack,
+    sse: &common::Sse,
+    seen: &mut (usize, usize),
+    what: &str,
+    want: Option<&str>,
+) {
+    let rows = ledger_rows(&s.paths);
+    let k = rows.len() - seen.0;
+    assert!(k > 0, "{what}: the action appended nothing");
+    let got = sse.settled(seen.1 + k).await;
+    assert_eq!(got.len() - seen.1, k, "{what}: one frame per row: {got:?}");
+    for (row, p) in rows[seen.0..].iter().zip(&got[seen.1..]) {
+        assert_eq!(p["id"], row.id.as_str(), "{what}");
+        assert_eq!(p["seq"], row.seq, "{what}");
+    }
+    let last = rows.last().unwrap();
+    let act = last.of.clone().unwrap_or_else(|| last.id.clone());
+    let derived = state_of(&s.paths, &act);
+    let frame = got.last().unwrap();
+    assert_eq!(frame["state"], derived.as_str(), "{what}: {frame}");
+    if let Some(w) = want {
+        assert_eq!(derived, w, "{what}");
+    }
+    *seen = (rows.len(), got.len());
+}
+
+#[tokio::test]
+async fn every_row_a_permission_card_ends_with_emits_one_frame_naming_the_state() {
+    let s = on().await;
+    let sse = common::Sse::start(s.addr).await;
+    let mut seen = (0usize, 0usize);
+
+    // Allow once: request, the tap, then the hook's first poll (delivered).
+    let id = request(s.addr, "claude-stale-1", "echo allow").await;
+    expect_frames(&s, &sse, &mut seen, "request", Some("pending-operator")).await;
+    assert_eq!(decide(s.addr, &id, "allow", None).await.0, 200);
+    expect_frames(&s, &sse, &mut seen, "allow", Some("queued")).await;
+    assert_eq!(poll(s.addr, &id, "claude-stale-1").await["state"], "allow");
+    expect_frames(&s, &sse, &mut seen, "delivered", Some("delivered")).await;
+
+    // Deny: the tap closes the card; the hook's poll adds nothing.
+    let id = request(s.addr, "claude-stale-2", "echo deny").await;
+    expect_frames(&s, &sse, &mut seen, "request 2", Some("pending-operator")).await;
+    assert_eq!(decide(s.addr, &id, "deny", Some("no")).await.0, 200);
+    expect_frames(&s, &sse, &mut seen, "deny", None).await;
+    assert_eq!(poll(s.addr, &id, "claude-stale-2").await["state"], "deny");
+    // A denied card is already closed (refused:denied) at the tap: the poll that hands the hook its answer writes
+    // no row and so emits no frame.
+    assert_eq!(
+        ledger_rows(&s.paths).len(),
+        seen.0,
+        "the poll appended a row"
+    );
+
+    // Answered natively in the terminal: the closing row wakes the board.
+    beat(s.addr, "claude-stale-3", "start").await;
+    beat(s.addr, "claude-stale-3", "blocked").await;
+    let id = request(s.addr, "claude-stale-3", "echo native").await;
+    expect_frames(&s, &sse, &mut seen, "request 3", Some("pending-operator")).await;
+    assert_eq!(
+        poll(s.addr, &id, "claude-stale-3").await["state"],
+        "pending"
+    );
+    beat(s.addr, "claude-stale-3", "unblocked").await;
+    assert_eq!(poll(s.addr, &id, "claude-stale-3").await["state"], "gone");
+    expect_frames(&s, &sse, &mut seen, "native answer", Some("ended")).await;
+
+    // The hook gives up: the closing row wakes the board.
+    let id = request(s.addr, "claude-stale-4", "echo leaving").await;
+    expect_frames(&s, &sse, &mut seen, "request 4", Some("pending-operator")).await;
+    assert_eq!(giveup(s.addr, &id, "claude-stale-4").await["state"], "gone");
+    expect_frames(&s, &sse, &mut seen, "hook timeout", Some("expired")).await;
+}

@@ -954,3 +954,44 @@ async fn card_control_lane_is_unavailable_when_dispatch_is_off() {
         .contains("control: unavailable (dispatch disabled)"));
     assert!(!paths.dispatch_dir().exists());
 }
+
+// ---------------------------------------------------------------------------
+// DISPSTALE: every operator write wakes the board with the closed state
+// ---------------------------------------------------------------------------
+
+/// Assert one `data:` line is the `dispatch.updated` payload of a `kind` row
+/// acting on `of`, with the act now in `state`.
+fn assert_frame(frame: &str, kind: &str, of: &str, state: &str) {
+    let raw = frame.trim_start_matches("data:").trim();
+    let v: Value = serde_json::from_str(raw).unwrap();
+    let p = v.get("payload").unwrap_or(&v);
+    assert_eq!(p["kind"], kind, "{p}");
+    assert_eq!(p["of"], of, "{p}");
+    assert_eq!(p["state"], state, "{p}");
+}
+
+#[tokio::test]
+async fn approve_deny_and_expiry_each_emit_one_frame_naming_the_new_state() {
+    let (_tmp, addr, _paths) = boot(true, true, seed_recent).await;
+    let sse = Sse::start(addr).await;
+
+    // Approve: the card's act leaves pending-operator.
+    ok_post(addr, "/api/dispatch/d-9/approve", None).await;
+    let frames = sse.frames().await;
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert_frame(&frames[0], "approve", "d-9", "queued");
+
+    // Deny: one more frame, state refused:denied.
+    ok_post(addr, "/api/dispatch/d-10/deny", None).await;
+    let frames = sse.frames().await;
+    assert_eq!(frames.len(), 2, "{frames:?}");
+    assert_frame(&frames[1], "deny", "d-10", "refused:denied");
+
+    // A tap on a pending act past its 5-minute window closes it as expired
+    // (409 to the caller) and wakes the board once with the closed state.
+    let resp = op_post(addr, "/api/dispatch/d-1/approve", None, &[], &[]).await;
+    assert_eq!(problem_code(resp, 409).await, "expired");
+    let frames = sse.frames().await;
+    assert_eq!(frames.len(), 3, "{frames:?}");
+    assert_frame(&frames[2], "outcome", "d-1", "expired");
+}

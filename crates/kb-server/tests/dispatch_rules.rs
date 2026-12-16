@@ -1307,3 +1307,43 @@ async fn a_truncated_omp_command_is_never_answered_by_a_standing_allow_rule() {
         "only the control used the rule"
     );
 }
+
+// ---------------------------------------------------------------------------
+// DISPSTALE: a rule's life wakes the board once per ledger row
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn creating_a_rule_and_a_rule_decided_request_each_emit_one_frame_per_row() {
+    let s = on().await;
+    let sse = common::Sse::start(s.addr).await;
+
+    // "Always allow": the rule row wakes the board once.
+    let rid = make_rule(
+        s.addr,
+        &bash_rule("exact", "allow", "touch /tmp/kbperm-a", None),
+    )
+    .await;
+    let got = sse.settled(1).await;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0]["id"], rid.as_str());
+    assert_eq!(got[0]["kind"], "rule");
+
+    // A request the rule decides: the permission row and the rule's approve
+    // row, two frames, the second naming the queued state.
+    let (st, v) = perm(s.addr, SID, "touch /tmp/kbperm-a").await;
+    assert_eq!(st, 202, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let got = sse.settled(3).await;
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert_eq!(got[1]["id"], id.as_str());
+    assert_eq!(got[2]["kind"], "approve");
+    assert_eq!(got[2]["of"], id.as_str());
+    assert_eq!(got[2]["state"], "queued");
+
+    // The hook's first poll delivers it: one more frame.
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "allow");
+    let got = sse.settled(4).await;
+    assert_eq!(got.len(), 4, "{got:?}");
+    assert_eq!(got[3]["kind"], "outcome");
+    assert_eq!(got[3]["state"], "delivered");
+}
