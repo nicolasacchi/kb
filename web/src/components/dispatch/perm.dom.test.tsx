@@ -225,3 +225,51 @@ describe("the permission card of a call outside the sandbox (DISPFIX3)", () => {
     expect(screen.queryByTestId("dispatch-needs-note")).toBeNull();
   });
 });
+
+describe("the Always allow button's reason and the rule hint (DISPRULEUI)", () => {
+  const props = { canAct: true, actions: actions(), onApprove: vi.fn(), onDeny: vi.fn(), now: NOW };
+
+  it("a disabled button is tied to the reason directly under it; an enabled one has no describedby", () => {
+    const cut = perm({ answers: { tool: "Bash", args_sha: "a", args_scrubbed: "echo xxxx...[truncated]" } });
+    const { unmount } = render(<NeedsYou {...props} acts={[cut]} onAlwaysAllow={vi.fn()} />);
+    const btn = screen.getByTestId("dispatch-perm-always") as HTMLButtonElement;
+    const why = screen.getByTestId("dispatch-perm-always-why");
+    expect(btn.disabled).toBe(true);
+    expect(why.id).toBe("perm-always-why-d-9");
+    expect(btn.getAttribute("aria-describedby")).toBe(why.id);
+    expect(btn.nextElementSibling).toBe(why);
+    unmount();
+    render(<NeedsYou {...props} acts={[perm()]} onAlwaysAllow={vi.fn()} />);
+    const ok = screen.getByTestId("dispatch-perm-always");
+    expect(ok.hasAttribute("aria-describedby")).toBe(false);
+    expect(screen.queryByTestId("dispatch-perm-always-why")).toBeNull();
+  });
+
+  it("a caller who cannot act gets the read-only reason, wired the same way", () => {
+    render(<NeedsYou {...props} canAct={false} acts={[perm()]} onAlwaysAllow={vi.fn()} />);
+    const btn = screen.getByTestId("dispatch-perm-always");
+    const why = screen.getByTestId("dispatch-perm-always-why");
+    expect(why.textContent).toBe("Read-only: the terminal tier is not admitted for you.");
+    expect(btn.getAttribute("aria-describedby")).toBe(why.id);
+    expect(btn.nextElementSibling).toBe(why);
+  });
+
+  it("the tap hands the board the card's act id with the form", () => {
+    const onAlways = vi.fn();
+    render(<NeedsYou {...props} acts={[perm()]} onAlwaysAllow={onAlways} />);
+    fireEvent.click(screen.getByTestId("dispatch-perm-always"));
+    expect(onAlways).toHaveBeenCalledTimes(1);
+    expect(onAlways.mock.calls[0][1]).toBe("d-9");
+  });
+
+  it("ruleMadeFor shows the future-requests hint on that card only", () => {
+    render(
+      <NeedsYou {...props} acts={[perm(), perm({ id: "d-10", root: "d-10" })]} onAlwaysAllow={vi.fn()} ruleMadeFor="d-9" />,
+    );
+    const rows = screen.getAllByTestId("dispatch-needs-row");
+    const hint = within(rows[0]).getByTestId("dispatch-perm-rule-made");
+    expect(hint.textContent).toMatch(/future matching requests/);
+    expect(hint.textContent).toMatch(/still needs Allow once or Deny/);
+    expect(within(rows[1]).queryByTestId("dispatch-perm-rule-made")).toBeNull();
+  });
+});

@@ -86,8 +86,18 @@ function perm(over: Partial<DispatchAct> = {}): DispatchAct {
 }
 
 /** The board's own wiring: the card hands over a draft, the editor shows it. */
-function Board({ acts, canAct = true }: { acts: DispatchAct[]; canAct?: boolean }) {
+function Board({
+  acts,
+  canAct = true,
+  onDone,
+}: {
+  acts: DispatchAct[];
+  canAct?: boolean;
+  onDone?: (created: boolean) => void;
+}) {
   const [draft, setDraft] = useState<RuleForm | null>(null);
+  const [from, setFrom] = useState<string | null>(null);
+  const [made, setMade] = useState<string | undefined>(undefined);
   const a = actions();
   return (
     <>
@@ -97,7 +107,12 @@ function Board({ acts, canAct = true }: { acts: DispatchAct[]; canAct?: boolean 
         actions={a}
         onApprove={vi.fn()}
         onDeny={vi.fn()}
-        onAlwaysAllow={(f) => setDraft(f)}
+        onAlwaysAllow={(f, id) => {
+          setFrom(id);
+          setMade(undefined);
+          setDraft(f);
+        }}
+        ruleMadeFor={made}
         now={NOW}
       />
       <Rules
@@ -105,7 +120,11 @@ function Board({ acts, canAct = true }: { acts: DispatchAct[]; canAct?: boolean 
         canAct={canAct}
         actions={a}
         draft={draft}
-        onDraftDone={() => setDraft(null)}
+        onDraftDone={(created) => {
+          if (created && from) setMade(from);
+          setDraft(null);
+          onDone?.(created);
+        }}
         onRevoke={vi.fn()}
         now={NOW}
       />
@@ -422,5 +441,70 @@ describe("the audit trail and the pure helpers", () => {
     expect(permFlags("npm test [sandbox off]")).toEqual({ sandboxOff: true, background: false });
     expect(permFlags("npm test [sandbox off] [background]")).toEqual({ sandboxOff: true, background: true });
     expect(permFlags("npm test [background]")).toEqual({ sandboxOff: false, background: true });
+  });
+});
+
+describe("a draft moves the user to the form (DISPRULEUI)", () => {
+  function stubScroll(reduced: boolean) {
+    const spy = vi.fn();
+    Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, writable: true, value: spy });
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: reduced && q.includes("reduce"), media: q }));
+    return spy;
+  }
+  afterEach(() => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    delete (Element.prototype as any).scrollIntoView;
+  });
+
+  it("scrolls the form into view, focuses the scope select and shows the status note; a second tap does it again", () => {
+    const spy = stubScroll(false);
+    render(<Board acts={[perm()]} />);
+    fireEvent.click(screen.getByTestId("dispatch-perm-always"));
+    const form = screen.getByTestId("dispatch-rule-form");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.instances[0]).toBe(form);
+    expect(spy).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
+    expect(document.activeElement).toBe(screen.getByTestId("dispatch-rule-scope-kind"));
+    const note = screen.getByTestId("dispatch-rule-draft-note");
+    expect(note.getAttribute("role")).toBe("status");
+    expect(note.textContent).toMatch(/Review it, then Create rule/);
+    // Same card, same unchanged draft: a fresh object each tap, so it moves the user again.
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(screen.getByTestId("dispatch-perm-always"));
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(screen.getByTestId("dispatch-rule-scope-kind"));
+  });
+
+  it("does not animate under prefers-reduced-motion", () => {
+    const spy = stubScroll(true);
+    render(<Board acts={[perm()]} />);
+    fireEvent.click(screen.getByTestId("dispatch-perm-always"));
+    expect(spy).toHaveBeenCalledWith({ block: "start", behavior: "auto" });
+  });
+
+  it("a hand-opened New rule form scrolls nothing and has no draft note", () => {
+    const spy = stubScroll(false);
+    render(<Rules rules={[]} canAct actions={actions()} draft={null} onDraftDone={() => {}} onRevoke={() => {}} now={NOW} />);
+    fireEvent.click(screen.getByTestId("dispatch-rule-new"));
+    expect(spy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("dispatch-rule-draft-note")).toBeNull();
+  });
+
+  it("Cancel hides the note and reports created=false; Create reports created=true and the card says the rule is for future requests", async () => {
+    stubScroll(false);
+    const onDone = vi.fn();
+    render(<Board acts={[perm()]} onDone={onDone} />);
+    fireEvent.click(screen.getByTestId("dispatch-perm-always"));
+    fireEvent.click(screen.getByTestId("dispatch-rule-cancel"));
+    expect(onDone).toHaveBeenLastCalledWith(false);
+    expect(screen.queryByTestId("dispatch-rule-draft-note")).toBeNull();
+    expect(screen.queryByTestId("dispatch-perm-rule-made")).toBeNull();
+    fireEvent.click(screen.getByTestId("dispatch-perm-always"));
+    fireEvent.click(screen.getByTestId("dispatch-rule-create"));
+    await waitFor(() => expect(onDone).toHaveBeenLastCalledWith(true));
+    const hint = await screen.findByTestId("dispatch-perm-rule-made");
+    expect(hint.textContent).toMatch(/future/);
+    expect(hint.textContent).toMatch(/still needs Allow once or Deny/);
+    expect((screen.getByTestId("dispatch-perm-allow") as HTMLButtonElement).disabled).toBe(false);
   });
 });

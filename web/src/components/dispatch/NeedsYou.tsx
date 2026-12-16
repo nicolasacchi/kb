@@ -33,7 +33,9 @@ export interface NeedsYouProps {
   onApprove: (id: string, text?: string) => void;
   onDeny: (id: string) => void;
   /** DISP43: "Always allow this for..." on a permission card hands the board a PRE-FILLED rule form (nothing is posted). */
-  onAlwaysAllow?: (form: RuleForm) => void;
+  onAlwaysAllow?: (form: RuleForm, actId: string) => void;
+  /** DISPRULEUI: the act whose "Always allow" draft just became a rule: its card says the rule answers FUTURE requests. */
+  ruleMadeFor?: string;
   /** DISP45: blocked permission dialogs with no hook request, offered the keys fallback (empty or absent = none). */
   keys?: KeysEntry[];
   now?: number;
@@ -48,7 +50,8 @@ interface CardProps {
   actions: DispatchActions;
   onApprove: (id: string, text?: string) => void;
   onDeny: (id: string) => void;
-  onAlwaysAllow?: (form: RuleForm) => void;
+  onAlwaysAllow?: (form: RuleForm, actId: string) => void;
+  ruleMadeFor?: string;
   now: number;
 }
 
@@ -57,7 +60,7 @@ interface CardProps {
  * Allow once and Deny go to the compare-and-set route with the tool and argument hash this card shows; a bare approve
  * does not exist for these. A deny may carry a short message the model reads.
  */
-function PermissionCard({ a, canAct, actions, onAlwaysAllow, now }: CardProps) {
+function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }: CardProps) {
   const [message, setMessage] = useState("");
   const key = `perm:${a.id}`;
   const busy = actions.busy(key);
@@ -72,6 +75,9 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, now }: CardProps) {
     void actions.run(key, () => decidePerm(a.id, decision, ans.tool, ans.args_sha, message.trim() || undefined));
   };
   const prefill = ruleFormFromPerm(a);
+  // DISPRULEUI: the reason a disabled "Always allow" gives sits directly under it, tied by aria-describedby.
+  const alwaysWhyId = `perm-always-why-${a.id}`;
+  const alwaysWhy = !prefill.ok ? prefill.why : !canAct ? "Read-only: the terminal tier is not admitted for you." : null;
   return (
     <li
       className={`kb-dispatch__need${expired ? " is-expired" : ""}`}
@@ -172,21 +178,29 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, now }: CardProps) {
           Deny
         </button>
         {onAlwaysAllow && !proposal && (
-          <button
-            type="button"
-            className="kb-dispatch__btn kb-dispatch__btn--quiet"
-            data-testid="dispatch-perm-always"
-            disabled={!canAct || !prefill.ok}
-            onClick={() => prefill.ok && onAlwaysAllow({ ...prefill.form })}
-            aria-label={`Always allow this for ${a.id}`}
-          >
-            Always allow this for...
-          </button>
+          <div className="kb-dispatch__always">
+            <button
+              type="button"
+              className="kb-dispatch__btn kb-dispatch__btn--quiet"
+              data-testid="dispatch-perm-always"
+              disabled={!canAct || !prefill.ok}
+              aria-describedby={alwaysWhy ? alwaysWhyId : undefined}
+              onClick={() => prefill.ok && onAlwaysAllow({ ...prefill.form }, a.id)}
+              aria-label={`Always allow this for ${a.id}`}
+            >
+              Always allow this for...
+            </button>
+            {alwaysWhy && (
+              <p className="kb-dispatch__hint" id={alwaysWhyId} data-testid="dispatch-perm-always-why">
+                {alwaysWhy}
+              </p>
+            )}
+          </div>
         )}
       </div>
-      {onAlwaysAllow && !proposal && !prefill.ok && (
-        <p className="kb-dispatch__hint" data-testid="dispatch-perm-always-why">
-          {prefill.why}
+      {ruleMadeFor === a.id && (
+        <p className="kb-dispatch__hint kb-dispatch__rule-made" role="status" data-testid="dispatch-perm-rule-made">
+          Rule created. It answers future matching requests. This request still needs Allow once or Deny.
         </p>
       )}
       {err && (
@@ -374,7 +388,7 @@ function GenericConsentCard({ a, canAct, actions, onApprove, onDeny, now }: Card
   );
 }
 
-export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, onAlwaysAllow, keys, now }: NeedsYouProps) {
+export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, onAlwaysAllow, ruleMadeFor, keys, now }: NeedsYouProps) {
   const tick = now ?? Date.now();
   return (
     <section className="kb-dispatch__needs" aria-labelledby="kb-dispatch-needs-h" data-testid="dispatch-needs">
@@ -396,6 +410,7 @@ export function NeedsYou({ acts, canAct, actions, onApprove, onDeny, onAlwaysAll
               onApprove={onApprove}
               onDeny={onDeny}
               onAlwaysAllow={onAlwaysAllow}
+              ruleMadeFor={ruleMadeFor}
               now={tick}
             />
           ))}

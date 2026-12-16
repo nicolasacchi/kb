@@ -4,7 +4,7 @@
 // DRAFT, and a rule lives at most 24 hours. There is no glob: exact or prefix only. Operator-only: with the terminal
 // tier not admitted the controls render disabled with the page's read-only caption.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRule, type DispatchRule, type RuleEffect, type RuleMatch, type RuleScopeKind, type RuleTool } from "../../api/dispatch";
 import type { DispatchActions } from "../../hooks/useDispatchActions";
 import {
@@ -21,8 +21,8 @@ export interface RulesProps {
   actions: DispatchActions;
   /** A form pre-filled from a permission card ("Always allow this for..."): shown open, never posted by itself. */
   draft: RuleForm | null;
-  /** The draft was created or closed. */
-  onDraftDone: () => void;
+  /** The draft form was closed: `created` is true after a successful Create rule, false for Cancel. */
+  onDraftDone: (created: boolean) => void;
   onRevoke: (rule: DispatchRule) => void;
   now?: number;
 }
@@ -36,13 +36,32 @@ function scopeText(r: DispatchRule): string {
 export function Rules({ rules, canAct, actions, draft, onDraftDone, onRevoke, now = Date.now() }: RulesProps) {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<RuleForm>(EMPTY_RULE_FORM);
+  // True while the open form was filled in from a permission card (it carries the status note).
+  const [fromDraft, setFromDraft] = useState(false);
+  // Bumped on every draft that arrives, so a second tap with an identical draft still moves the user again.
+  const [arrival, setArrival] = useState(0);
+  const formRef = useRef<HTMLFormElement>(null);
+  const scopeRef = useRef<HTMLSelectElement>(null);
   // A pre-filled draft opens the form with its values; it posts nothing.
   useEffect(() => {
     if (draft) {
       setForm(draft);
       setOpen(true);
+      setFromDraft(true);
+      setArrival((n) => n + 1);
     }
   }, [draft]);
+  // DISPRULEUI: the form opens far from the card that asked for it, so bring its top (the note and the first field; the whole form can be taller than a phone) into view, put focus on its first
+  // field and let the status note announce it. Smooth scroll unless the user asked for reduced motion.
+  useEffect(() => {
+    if (arrival === 0) return;
+    const reduced =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        : false;
+    formRef.current?.scrollIntoView?.({ block: "start", behavior: reduced ? "auto" : "smooth" });
+    scopeRef.current?.focus({ preventScroll: true });
+  }, [arrival]);
 
   const nowSecs = Math.floor(now / 1000);
   // DISPCLEAN: the state is derived from `expires_at` and the ticking clock, not read from the last fetch: a rule at
@@ -54,17 +73,18 @@ export function Rules({ rules, canAct, actions, draft, onDraftDone, onRevoke, no
   const busy = actions.busy("rule:create");
   const err = actions.error("rule:create");
   const set = <K extends keyof RuleForm>(k: K, v: RuleForm[K]) => setForm((f) => ({ ...f, [k]: v }));
-  const close = () => {
+  const close = (created: boolean) => {
     setOpen(false);
+    setFromDraft(false);
     setForm(EMPTY_RULE_FORM);
-    onDraftDone();
+    onDraftDone(created);
   };
   const submit = () => {
     if (!built.ok) return;
     const body = built.body;
     void actions.run("rule:create", async () => {
       await createRule(body);
-      close();
+      close(true);
     });
   };
 
@@ -157,6 +177,7 @@ export function Rules({ rules, canAct, actions, draft, onDraftDone, onRevoke, no
         </div>
       ) : (
         <form
+          ref={formRef}
           className="kb-dispatch__rule-form"
           data-testid="dispatch-rule-form"
           aria-label="Create a standing rule"
@@ -164,9 +185,15 @@ export function Rules({ rules, canAct, actions, draft, onDraftDone, onRevoke, no
             e.preventDefault();
           }}
         >
+          {fromDraft && (
+            <p className="kb-dispatch__hint kb-dispatch__rule-note" role="status" data-testid="dispatch-rule-draft-note">
+              Rule form filled in from the permission request. Review it, then Create rule.
+            </p>
+          )}
           <label className="kb-dispatch__hint">
             Scope
             <select
+              ref={scopeRef}
               className="kb-dispatch__rule-input"
               aria-label="Rule scope kind"
               data-testid="dispatch-rule-scope-kind"
@@ -305,7 +332,7 @@ export function Rules({ rules, canAct, actions, draft, onDraftDone, onRevoke, no
               className="kb-dispatch__btn"
               data-testid="dispatch-rule-cancel"
               disabled={busy}
-              onClick={close}
+              onClick={() => close(false)}
             >
               Cancel
             </button>
