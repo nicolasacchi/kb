@@ -1393,13 +1393,15 @@ async fn every_row_a_permission_card_ends_with_emits_one_frame_naming_the_state(
     assert_eq!(poll(s.addr, &id, "claude-stale-1").await["state"], "allow");
     expect_frames(&s, &sse, &mut seen, "delivered", Some("delivered")).await;
 
-    // Deny: the tap and the hook's poll.
+    // Deny: the tap closes the card; the hook's poll adds nothing.
     let id = request(s.addr, "claude-stale-2", "echo deny").await;
     expect_frames(&s, &sse, &mut seen, "request 2", Some("pending-operator")).await;
     assert_eq!(decide(s.addr, &id, "deny", Some("no")).await.0, 200);
     expect_frames(&s, &sse, &mut seen, "deny", None).await;
     assert_eq!(poll(s.addr, &id, "claude-stale-2").await["state"], "deny");
-    expect_frames(&s, &sse, &mut seen, "deny delivered", None).await;
+    // A denied card is already closed (refused:denied) at the tap: the poll that hands the hook its answer writes
+    // no row and so emits no frame.
+    assert_eq!(ledger_rows(&s.paths).len(), seen.0, "the poll appended a row");
 
     // Answered natively in the terminal: the closing row wakes the board.
     beat(s.addr, "claude-stale-3", "start").await;

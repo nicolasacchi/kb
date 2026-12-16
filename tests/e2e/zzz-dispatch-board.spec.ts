@@ -154,6 +154,19 @@ path = "${source}"
         body: { scrubbed: "a question nobody answered in time", sha256: zeros, len: 35 },
         consent: "operator",
       }),
+      // DISPSTALE: a send the expiry test approves with an edited text, only to make the daemon build its delivery
+      // service (the 1 s sweep that expires pending acts runs inside it; production builds it with the first ask).
+      row({
+        seq: 6,
+        id: "d-6",
+        at: nowSecs,
+        kind: "send",
+        from: { kind: "session", id: "s-demo-cc33", harness: "claude", strength: "claimed" },
+        to: { session_id: "s-demo-gg77", harness: "omp", cwd_basename: "demo" },
+        depth: 0,
+        body: { scrubbed: "starter", sha256: zeros, len: 7 },
+        consent: "operator",
+      }),
       "",
     ].join("\n"),
     "utf-8",
@@ -181,7 +194,7 @@ test.afterAll(() => {
 });
 
 // DISPSTALE - the board must follow the operator's own tap and the daemon's own expiry with no reload. These run FIRST
-// (the counting suite below expects d-4 and d-5 gone).
+// (the counting suite below expects d-4, d-5 and d-6 gone from Needs-you).
 test.describe.configure({ mode: "serial" });
 test.describe("DISPSTALE: the board follows the tap and the expiry", () => {
   test("Approve leaves Needs-you with no reload even when the event stream delivers nothing", async ({ page }) => {
@@ -201,7 +214,13 @@ test.describe("DISPSTALE: the board follows the tap and the expiry", () => {
     await page.goto(`${BASE}/dispatch`);
     const need = page.locator('[data-testid="dispatch-needs-row"][data-act-id="d-5"]');
     await expect(need).toHaveCount(1);
-    // Nobody taps: the daemon's sweep appends pending-expired and only its event can tell this page.
+    // The sweep lives in the delivery service, which the daemon builds on first use: approve the starter send.
+    const res = await page.request.post(`${BASE}/api/dispatch/d-6/approve`, {
+      headers: { Origin: BASE, "X-Kb-Intent": "terminal" },
+      data: { text: "starter text" },
+    });
+    expect(res.status(), await res.text()).toBeLessThan(300);
+    // Nobody taps d-5: the daemon's sweep appends pending-expired and only its event can tell this page.
     await expect(need).toHaveCount(0, { timeout: 60_000 });
     const act = page.locator('[data-testid="dispatch-act"][data-act-id="d-5"]');
     await expect(act.getByTestId("dispatch-state")).toHaveAttribute("data-state", "expired");
