@@ -3957,13 +3957,13 @@ async fn a_bound_child_keeps_its_terminal_when_a_stale_list_lands_and_a_later_be
     tokio::time::sleep(Duration::from_millis(1200)).await;
     beat(s.addr, "child-r", "prompt", Some(&term)).await;
     beat(s.addr, "child-r", "tool", None).await;
-    for _ in 0..2 {
+    for round in 0..2 {
         let card = get_json(&s, "/api/sessions/child-r/card").await;
         assert_eq!(card["terminal"]["available"], true, "{card}");
         assert_eq!(card["terminal"]["term_id"], term.as_str(), "{card}");
         let (st, v) = post_start(
             s.addr,
-            &json!({"kind": "interrupt", "to": "child-r", "text": "change course",
+            &json!({"kind": "interrupt", "to": "child-r", "text": format!("change course {round}"),
                     "session_id": "parent-1"}),
             false,
         )
