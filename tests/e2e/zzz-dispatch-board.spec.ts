@@ -223,3 +223,95 @@ test.describe("dispatch board", () => {
     await expect(page.getByTestId("sessions-dispatch-link")).toBeVisible();
   });
 });
+
+// DISPRULEUI - "Always allow this for..." on a phone. The ledger above cannot seed a permission row (it needs the
+// permission hook), so the list and the rules reads are fulfilled with SYNTHETIC fixtures through `page.route`; the
+// SPA, the layout and the daemon identity are real. Two cards: an ordinary Bash call (the button is enabled) and one
+// whose argument was cut (the button is disabled, with its reason right under it).
+test.describe("DISPRULEUI: always allow on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  const permAct = (id: string, args: string) => ({
+    seq: Number(id.slice(2)),
+    id,
+    at: Math.floor(Date.now() / 1000),
+    kind: "answer",
+    actor: { label: "claimed", kind: "session", id: "s-perm-1", harness: "claude", strength: "claimed" },
+    to: { session_id: "s-perm-1", harness: "claude", cwd_basename: "demo" },
+    parent: null,
+    depth: 0,
+    root: id,
+    consent: "operator",
+    state: "pending-operator",
+    unconfirmed: false,
+    text: "",
+    expires_at: Math.floor(Date.now() / 1000) + 290,
+    answers: { tool: "Bash", args_sha: "cafe01", args_scrubbed: args },
+  });
+
+  test("the enabled button looks enabled, a tap brings the form into view, and the card says the rule is for later", async ({ page }) => {
+    const posts: string[] = [];
+    await page.route(
+      (u) => u.pathname === "/api/dispatch" || u.pathname === "/api/dispatch/rules",
+      async (route) => {
+        const req = route.request();
+        const path = new URL(req.url()).pathname;
+        if (req.method() === "POST" && path === "/api/dispatch/rules") {
+          posts.push(path);
+          return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: "d-30", expires_at: 9_999_999_999 }) });
+        }
+        if (req.method() !== "GET") return route.continue();
+        const body =
+          path === "/api/dispatch"
+            ? { items: [permAct("d-21", "ls -la"), permAct("d-22", "echo xxxx...[truncated]")], next_cursor: null }
+            : { rules: [] };
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+      },
+    );
+    await page.route("**/api/dispatch/*/perm-decision*", (r) => {
+      posts.push("perm-decision");
+      return r.abort();
+    });
+    await page.goto(`${BASE}/dispatch`);
+    const ok = page.locator('[data-testid="dispatch-needs-row"][data-act-id="d-21"]');
+    const cut = page.locator('[data-testid="dispatch-needs-row"][data-act-id="d-22"]');
+    const always = ok.getByTestId("dispatch-perm-always");
+    const cutBtn = cut.getByTestId("dispatch-perm-always");
+    await expect(always).toBeEnabled();
+    await expect(cutBtn).toBeDisabled();
+    // The two never look alike: the enabled one has a solid border, the disabled one a dashed one.
+    const style = (l: typeof always) => l.evaluate((e) => ({ s: getComputedStyle(e).borderTopStyle, c: getComputedStyle(e).color }));
+    const [on, off] = [await style(always), await style(cutBtn)];
+    expect(on.s).toBe("solid");
+    expect(off.s).toBe("dashed");
+    expect(on.c).not.toBe(off.c);
+    // The reason sits right under the disabled button and is tied to it.
+    const why = cut.getByTestId("dispatch-perm-always-why");
+    await expect(cutBtn).toHaveAttribute("aria-describedby", (await why.getAttribute("id")) ?? "none");
+    expect((await why.boundingBox())!.y).toBeGreaterThanOrEqual((await cutBtn.boundingBox())!.y + (await cutBtn.boundingBox())!.height - 1);
+
+    await always.tap();
+    const form = page.getByTestId("dispatch-rule-form");
+    await expect(form).toBeVisible();
+    await expect(page.getByTestId("dispatch-rule-draft-note")).toBeVisible();
+    await expect(page.getByTestId("dispatch-rule-scope-kind")).toBeFocused();
+    const tabbar = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--tabbar-h")) || 0);
+    // The whole form can be taller than a phone: its top (the note and the first field) must be on screen, clear
+    // of the tab bar.
+    await expect(async () => {
+      const h = await page.evaluate(() => window.innerHeight);
+      for (const id of ["dispatch-rule-draft-note", "dispatch-rule-scope-kind"]) {
+        const box = (await page.getByTestId(id).boundingBox())!;
+        expect(box.y).toBeGreaterThanOrEqual(0);
+        expect(box.y + box.height).toBeLessThanOrEqual(h - tabbar + 1);
+      }
+    }).toPass({ timeout: 5_000 });
+
+    await page.getByTestId("dispatch-rule-create").tap();
+    await expect(form).toHaveCount(0);
+    await expect(ok.getByTestId("dispatch-perm-rule-made")).toContainText("future");
+    await expect(ok.getByTestId("dispatch-perm-allow")).toBeEnabled();
+    await expect(ok.getByTestId("dispatch-perm-deny")).toBeEnabled();
+    expect(posts).toEqual(["/api/dispatch/rules"]);
+  });
+});

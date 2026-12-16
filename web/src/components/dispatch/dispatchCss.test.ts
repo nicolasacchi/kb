@@ -37,4 +37,19 @@ describe("dispatch.css", () => {
     // The base chip rule also meets the token (it inherits the link's).
     expect(code).toMatch(/\.kb-dispatch-link--pending\s*\{/);
   });
+
+  it("DISPRULEUI: an enabled quiet button reads as interactive and a disabled one reads differently", () => {
+    const quiet = code.match(/\.kb-dispatch__btn--quiet\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(quiet).toMatch(/border-color:\s*var\(--accent\)/);
+    expect(quiet).toMatch(/color:\s*var\(--ink\)/);
+    expect(quiet).not.toMatch(/(^|[;\s])color:\s*var\(--ink-mute\)/);
+    const off = code.match(/\.kb-dispatch__btn--quiet:disabled[^{]*\{([^}]*)\}/)?.[1] ?? "";
+    expect(off).toMatch(/border-style:\s*dashed/);
+    expect(off).toMatch(/var\(--ink-mute\)/);
+    expect(code).toMatch(/\.kb-dispatch__btn--quiet:focus-visible\s*\{[^}]*outline/);
+  });
+
+  it("DISPRULEUI: the rule form clears the phone tab bar when scrolled into view", () => {
+    expect(code).toMatch(/\.kb-dispatch__rule-form\s*\{[^}]*scroll-margin-bottom:[^;]*var\(--tabbar-h\)/);
+  });
 });

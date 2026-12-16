@@ -78,6 +78,9 @@ export default function DispatchBoardRoute() {
   // pre-filled draft an "Always allow this for..." tap hands over. The draft posts nothing by itself.
   const rules = useDispatchRules(data.status === "ready");
   const [draft, setDraft] = useState<RuleForm | null>(null);
+  // DISPRULEUI: the card that produced the draft, and (after Create rule) the card told its rule answers FUTURE requests.
+  const [draftFrom, setDraftFrom] = useState<string | null>(null);
+  const [ruleMadeFor, setRuleMadeFor] = useState<string | null>(null);
   // DISP24: `?session=` / `?root=` narrow the Acts list only (the Needs-you list is never filtered).
   const [params, setParams] = useSearchParams();
   const filter = useMemo(() => parseBoardFilter(params.toString()), [params]);
@@ -169,7 +172,16 @@ export default function DispatchBoardRoute() {
           now={now}
           onApprove={(id, text) => void actions.run(`approve:${id}`, () => approveAct(id, text))}
           onDeny={(id) => void actions.run(`deny:${id}`, () => denyAct(id))}
-          onAlwaysAllow={rules === null ? undefined : (form) => setDraft(form)}
+          onAlwaysAllow={
+            rules === null
+              ? undefined
+              : (form, actId) => {
+                  setDraftFrom(actId);
+                  setRuleMadeFor(null);
+                  setDraft(form);
+                }
+          }
+          ruleMadeFor={ruleMadeFor !== null && needs.some((a) => a.id === ruleMadeFor) ? ruleMadeFor : undefined}
           keys={keys}
         />
         {rules !== null && (
@@ -178,7 +190,11 @@ export default function DispatchBoardRoute() {
             canAct={canAct}
             actions={actions}
             draft={draft}
-            onDraftDone={() => setDraft(null)}
+            onDraftDone={(created) => {
+              if (created && draftFrom !== null) setRuleMadeFor(draftFrom);
+              setDraft(null);
+              setDraftFrom(null);
+            }}
             onRevoke={(r) => void onRevokeRule(r)}
             now={now}
           />
