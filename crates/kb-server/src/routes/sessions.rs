@@ -9579,6 +9579,18 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     );
     if terminal_enabled && term.is_none() {
         if let Some(raw) = term_str {
+            let known = state.terminals.term_dir.pane_pid(raw);
+            let refresh = crate::terminal::binding::is_valid_term_id(raw)
+                && (known.is_none() || known != body.pid);
+            tracing::debug!(
+                session = %body.session_id,
+                event = %body.event,
+                term = %raw.chars().take(32).collect::<String>(),
+                beat_pid = ?body.pid,
+                dir_pid = ?known,
+                refresh_queued = refresh,
+                "term claim unverified at this beat"
+            );
             // DISPBIND: remember the claim for seconds so the refresh below
             // can still bind it (a fresh child's single start beat).
             if let (Some(pid), "start" | "prompt" | "tool" | "turn_end" | "blocked" | "unblocked") =
@@ -9592,10 +9604,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
                     now_unix,
                 );
             }
-            let known = state.terminals.term_dir.pane_pid(raw);
-            if crate::terminal::binding::is_valid_term_id(raw)
-                && (known.is_none() || known != body.pid)
-            {
+            if refresh {
                 maybe_refresh_term_dir(state.clone());
             }
         }
@@ -9629,10 +9638,20 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         first_prompt,
     };
 
-    let outcome =
-        state
-            .live_registry
-            .record_beat_term(row, now_unix, effect, body.event == "start");
+    let had_term_claim = term_str.is_some();
+    let outcome = state.live_registry.record_beat_claimed(
+        row,
+        now_unix,
+        effect,
+        body.event == "start",
+        term_str,
+    );
+    if had_term_claim && outcome.row.term.is_none() && terminal_enabled {
+        tracing::debug!(
+            session = %outcome.row.session_id,
+            "beat left the session without a bound terminal"
+        );
+    }
 
     if let Some(payload) = session_state_payload(&outcome) {
         state.bus.emit("session.state", payload);
