@@ -47,6 +47,7 @@ const ERR_RULE_SECRET: &str = "urn:kb:errors:rule-secret";
 const ERR_RULE_TTL: &str = "urn:kb:errors:rule-ttl";
 const ERR_RULE_INVALID: &str = "urn:kb:errors:rule-invalid";
 const ERR_RULE_LIMIT: &str = "urn:kb:errors:rule-limit";
+const ERR_RULE_DUPLICATE: &str = "urn:kb:errors:rule-duplicate";
 const ERR_RULE_UNKNOWN: &str = "urn:kb:errors:dispatch-unknown";
 
 /// Request bodies of the rule routes are tiny.
@@ -277,6 +278,17 @@ fn build_def(b: &CreateBody, now: i64) -> Result<RuleDef, Refusal> {
 // POST /api/dispatch/rules
 // ---------------------------------------------------------------------------
 
+/// Two definitions are the same rule: every field but `expires_at` and
+/// `note`.
+fn same_rule(a: &RuleDef, b: &RuleDef) -> bool {
+    a.scope == b.scope
+        && a.tool == b.tool
+        && a.arg_field == b.arg_field
+        && a.match_kind == b.match_kind
+        && a.effect == b.effect
+        && a.pattern == b.pattern
+}
+
 /// `POST /api/dispatch/rules`: the operator creates one standing rule.
 pub async fn create(
     State(state): State<Arc<KbHandles>>,
@@ -319,10 +331,23 @@ pub async fn create(
             return internal_problem();
         }
     };
-    let active = drules::records_from_rows(&rows)
+    let recs = drules::records_from_rows(&rows);
+    let active_recs: Vec<_> = recs
         .iter()
         .filter(|r| r.state(at) == RuleState::Active)
-        .count();
+        .collect();
+    // DISPINT: an identical ACTIVE rule is refused, naming it. Expiry and
+    // note are not part of the identity (a second tap carries a later
+    // expiry); a different scope, tool, field, match, effect or pattern is
+    // a different rule.
+    if let Some(twin) = active_recs.iter().find(|r| same_rule(&r.def, &def)) {
+        return problem(
+            ERR_RULE_DUPLICATE,
+            StatusCode::CONFLICT,
+            format!("an identical rule is already active: {}", twin.id),
+        );
+    }
+    let active = active_recs.len();
     if active >= drules::ACTIVE_CAP {
         return problem(
             ERR_RULE_LIMIT,

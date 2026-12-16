@@ -4,7 +4,7 @@
 // DRAFT, and a rule lives at most 24 hours. There is no glob: exact or prefix only. Operator-only: with the terminal
 // tier not admitted the controls render disabled with the page's read-only caption.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRule, type DispatchRule, type RuleEffect, type RuleMatch, type RuleScopeKind, type RuleTool } from "../../api/dispatch";
 import type { DispatchActions } from "../../hooks/useDispatchActions";
 import {
@@ -59,13 +59,20 @@ export function Rules({ rules, canAct, actions, draft, onDraftDone, onRevoke, no
     setForm(EMPTY_RULE_FORM);
     onDraftDone();
   };
+  // DISPINT: `busy` is state and lags one render; a second tap in the same tick must not post a second rule.
+  const posting = useRef(false);
   const submit = () => {
-    if (!built.ok) return;
+    if (!built.ok || posting.current) return;
+    posting.current = true;
     const body = built.body;
-    void actions.run("rule:create", async () => {
-      await createRule(body);
-      close();
-    });
+    void actions
+      .run("rule:create", async () => {
+        await createRule(body);
+        close();
+      })
+      .finally(() => {
+        posting.current = false;
+      });
   };
 
   return (

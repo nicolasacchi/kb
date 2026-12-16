@@ -548,6 +548,61 @@ async fn at_most_fifty_rules_are_active_at_once() {
 }
 
 #[tokio::test]
+async fn an_identical_active_rule_is_refused_naming_the_first() {
+    let s = on().await;
+    let first = make_rule(s.addr, &bash_rule("exact", "allow", "echo x", None)).await;
+    let rows = rule_rows(&s.paths);
+    let (st, v) = create_rule(s.addr, &bash_rule("exact", "allow", "echo x", None)).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:rule-duplicate");
+    assert!(v["detail"].as_str().unwrap().contains(&first), "{v}");
+    assert_eq!(rule_rows(&s.paths), rows, "nothing appended");
+    // A different effect, scope or pattern is a different rule.
+    let mut deny = bash_rule("exact", "deny", "echo x", None);
+    assert_eq!(create_rule(s.addr, &deny).await.0, 200);
+    deny = rule(
+        ("harness", "claude"),
+        "Bash",
+        "exact",
+        "allow",
+        "echo x",
+        3_600,
+        None,
+    );
+    assert_eq!(create_rule(s.addr, &deny).await.0, 200);
+    // Only the note and the lifetime differ: still a duplicate.
+    let mut again = bash_rule("exact", "allow", "echo x", Some("later"));
+    again["expires_in_secs"] = json!(7_200);
+    let (st, v) = create_rule(s.addr, &again).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:rule-duplicate");
+    // A revoked twin no longer blocks.
+    assert_eq!(
+        op_post(s.addr, &format!("rules/{first}/revoke"), None, true)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        create_rule(s.addr, &bash_rule("exact", "allow", "echo x", None))
+            .await
+            .0,
+        200
+    );
+}
+
+#[tokio::test]
+async fn two_concurrent_identical_creates_yield_one_rule() {
+    let s = on().await;
+    let body = bash_rule("exact", "allow", "echo race", None);
+    let (a, b) = tokio::join!(create_rule(s.addr, &body), create_rule(s.addr, &body));
+    let mut codes = [a.0, b.0];
+    codes.sort_unstable();
+    assert_eq!(codes, [200, 409], "{a:?} {b:?}");
+    assert_eq!(rule_rows(&s.paths), 1);
+}
+
+#[tokio::test]
 async fn an_allow_rule_answers_at_once_and_the_ledger_names_the_rule() {
     let s = on().await;
     let rid = make_rule(
