@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -313,5 +313,57 @@ test.describe("DISPRULEUI: always allow on a phone", () => {
     await expect(ok.getByTestId("dispatch-perm-allow")).toBeEnabled();
     await expect(ok.getByTestId("dispatch-perm-deny")).toBeEnabled();
     expect(posts).toEqual(["/api/dispatch/rules"]);
+  });
+});
+
+// DISPSTALE - the board must follow the operator's own tap and the daemon's own expiry with no reload. The extra acts
+// are appended to the ledger file at run time (after the suite above has counted its three cards); ids equal seqs.
+function appendAct(ageSecs: number, text: string): string {
+  const seq = ledgerLines().length + 1;
+  const id = `d-${seq}`;
+  appendFileSync(
+    ledgerPath,
+    row({
+      seq,
+      id,
+      at: Math.floor(Date.now() / 1000) - ageSecs,
+      kind: "ask",
+      from: { kind: "session", id: "s-demo-aa11", harness: "claude", strength: "claimed" },
+      to: { session_id: "s-demo-bb22", harness: "omp", cwd_basename: "demo" },
+      depth: 0,
+      body: { scrubbed: text, sha256: "0".repeat(64), len: text.length },
+      consent: "operator",
+    }) + "\n",
+    "utf-8",
+  );
+  return id;
+}
+
+test.describe("DISPSTALE: the board follows the tap and the expiry", () => {
+  test("Approve leaves Needs-you with no reload even when the event stream delivers nothing", async ({ page }) => {
+    const id = appendAct(0, "a question whose card must close on the tap alone");
+    // `?sse=direct` runs the stream in this tab, where the route below can cut it.
+    await page.route("**/api/events*", (r) => r.abort());
+    await page.goto(`${BASE}/dispatch?sse=direct`);
+    const need = page.locator(`[data-testid="dispatch-needs-row"][data-act-id="${id}"]`);
+    await expect(need).toHaveCount(1);
+    await need.getByRole("button", { name: new RegExp(`^Approve ${id}`) }).click();
+    await expect(need).toHaveCount(0, { timeout: 10_000 });
+    const act = page.locator(`[data-testid="dispatch-act"][data-act-id="${id}"]`);
+    await expect(act.getByTestId("dispatch-state")).toHaveAttribute("data-state", "queued");
+  });
+
+  test("a pending act the daemon expires leaves Needs-you by the event stream, with no reload", async ({ page }) => {
+    // Past the five-minute window: the daemon closes it with a pending-expired row when it is tapped.
+    const id = appendAct(400, "a question nobody answered in time");
+    await page.goto(`${BASE}/dispatch`);
+    const need = page.locator(`[data-testid="dispatch-needs-row"][data-act-id="${id}"]`);
+    await expect(need).toHaveCount(1);
+    // The tap comes from outside this page, so only the daemon's event can tell it.
+    const res = await page.request.post(`${BASE}/api/dispatch/${id}/approve`, {
+      headers: { Origin: BASE, "X-Kb-Intent": "terminal" },
+    });
+    expect(res.status()).toBe(409);
+    await expect(need).toHaveCount(0, { timeout: 10_000 });
   });
 });

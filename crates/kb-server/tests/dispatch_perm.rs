@@ -5,6 +5,7 @@
 
 mod common;
 
+use futures::StreamExt;
 use kb_core::config::{
     DaemonSection, DefaultsSection, DispatchSection, KbConfig, KbSection, TerminalSection,
     UiSection,
@@ -1343,4 +1344,132 @@ async fn the_registry_harness_wins_over_the_body() {
         .find(|r| r.id == v["id"].as_str().unwrap())
         .unwrap();
     assert_eq!(row.to.as_ref().unwrap().harness, "claude");
+}
+
+// ---------------------------------------------------------------------------
+// DISPSTALE: every ledger row a card's life writes wakes the board once
+// ---------------------------------------------------------------------------
+
+/// An SSE subscription collecting every `dispatch.updated` payload.
+struct Sse {
+    buf: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+impl Sse {
+    async fn start(addr: std::net::SocketAddr) -> Self {
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let sink = buf.clone();
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/api/events"))
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_success());
+        tokio::spawn(async move {
+            let mut stream = resp.bytes_stream();
+            while let Some(Ok(bytes)) = stream.next().await {
+                sink.lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&bytes));
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        Sse { buf }
+    }
+
+    fn payloads(&self) -> Vec<Value> {
+        let text = self.buf.lock().unwrap().replace("\r\n", "\n");
+        let mut out = Vec::new();
+        for block in text.split("\n\n") {
+            if !block.lines().any(|l| l.trim() == "event: dispatch.updated") {
+                continue;
+            }
+            for line in block.lines() {
+                if let Some(d) = line.strip_prefix("data:") {
+                    let v: Value = serde_json::from_str(d.trim()).unwrap();
+                    out.push(v.get("payload").cloned().unwrap_or(v));
+                }
+            }
+        }
+        out
+    }
+
+    /// Wait (bounded) for `n` payloads, then let a stray extra one land.
+    async fn settled(&self, n: usize) -> Vec<Value> {
+        let end = tokio::time::Instant::now() + Duration::from_secs(5);
+        while self.payloads().len() < n && tokio::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        self.payloads()
+    }
+}
+
+/// After an action: the ledger grew by `k` rows, exactly `k` new frames
+/// arrived (one per row, in order), and the newest frame names the act's
+/// state as the ledger derives it now (and `want`, when given).
+async fn expect_frames(
+    s: &Stack,
+    sse: &Sse,
+    seen: &mut (usize, usize),
+    what: &str,
+    want: Option<&str>,
+) {
+    let rows = ledger_rows(&s.paths);
+    let k = rows.len() - seen.0;
+    assert!(k > 0, "{what}: the action appended nothing");
+    let got = sse.settled(seen.1 + k).await;
+    assert_eq!(got.len() - seen.1, k, "{what}: one frame per row: {got:?}");
+    for (row, p) in rows[seen.0..].iter().zip(&got[seen.1..]) {
+        assert_eq!(p["id"], row.id.as_str(), "{what}");
+        assert_eq!(p["seq"], row.seq, "{what}");
+    }
+    let last = rows.last().unwrap();
+    let act = last.of.clone().unwrap_or_else(|| last.id.clone());
+    let derived = state_of(&s.paths, &act);
+    let frame = got.last().unwrap();
+    assert_eq!(frame["state"], derived.as_str(), "{what}: {frame}");
+    if let Some(w) = want {
+        assert_eq!(derived, w, "{what}");
+    }
+    *seen = (rows.len(), got.len());
+}
+
+#[tokio::test]
+async fn every_row_a_permission_card_ends_with_emits_one_frame_naming_the_state() {
+    let s = on().await;
+    let sse = Sse::start(s.addr).await;
+    let mut seen = (0usize, 0usize);
+
+    // Allow once: request, the tap, then the hook's first poll (delivered).
+    let id = request(s.addr, "claude-stale-1", "echo allow").await;
+    expect_frames(&s, &sse, &mut seen, "request", Some("pending-operator")).await;
+    assert_eq!(decide(s.addr, &id, "allow", None).await.0, 200);
+    expect_frames(&s, &sse, &mut seen, "allow", Some("queued")).await;
+    assert_eq!(poll(s.addr, &id, "claude-stale-1").await["state"], "allow");
+    expect_frames(&s, &sse, &mut seen, "delivered", Some("delivered")).await;
+
+    // Deny: the tap and the hook's poll.
+    let id = request(s.addr, "claude-stale-2", "echo deny").await;
+    expect_frames(&s, &sse, &mut seen, "request 2", Some("pending-operator")).await;
+    assert_eq!(decide(s.addr, &id, "deny", Some("no")).await.0, 200);
+    expect_frames(&s, &sse, &mut seen, "deny", None).await;
+    assert_eq!(poll(s.addr, &id, "claude-stale-2").await["state"], "deny");
+    expect_frames(&s, &sse, &mut seen, "deny delivered", None).await;
+
+    // Answered natively in the terminal: the closing row wakes the board.
+    beat(s.addr, "claude-stale-3", "start").await;
+    beat(s.addr, "claude-stale-3", "blocked").await;
+    let id = request(s.addr, "claude-stale-3", "echo native").await;
+    expect_frames(&s, &sse, &mut seen, "request 3", Some("pending-operator")).await;
+    assert_eq!(poll(s.addr, &id, "claude-stale-3").await["state"], "pending");
+    beat(s.addr, "claude-stale-3", "unblocked").await;
+    assert_eq!(poll(s.addr, &id, "claude-stale-3").await["state"], "gone");
+    expect_frames(&s, &sse, &mut seen, "native answer", Some("ended")).await;
+
+    // The hook gives up: the closing row wakes the board.
+    let id = request(s.addr, "claude-stale-4", "echo leaving").await;
+    expect_frames(&s, &sse, &mut seen, "request 4", Some("pending-operator")).await;
+    assert_eq!(giveup(s.addr, &id, "claude-stale-4").await["state"], "gone");
+    expect_frames(&s, &sse, &mut seen, "hook timeout", Some("expired")).await;
 }
