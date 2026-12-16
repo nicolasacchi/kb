@@ -7,8 +7,8 @@
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { DispatchAct, DispatchRule } from "../../api/dispatch";
-import type { DispatchActions } from "../../hooks/useDispatchActions";
+import { DispatchApiError, type DispatchAct, type DispatchRule } from "../../api/dispatch";
+import { useDispatchActions, type DispatchActions } from "../../hooks/useDispatchActions";
 import { permFlags, ruleBody, ruleDecisionText, ruleFormFromPerm, ruleLeftText, type RuleForm } from "../../lib/dispatchBoard";
 
 const { createRule } = vi.hoisted(() => ({
@@ -506,5 +506,43 @@ describe("a draft moves the user to the form (DISPRULEUI)", () => {
     expect(hint.textContent).toMatch(/future/);
     expect(hint.textContent).toMatch(/still needs Allow once or Deny/);
     expect((screen.getByTestId("dispatch-perm-allow") as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("DISPINT: a double tap on Create rule", () => {
+  const type = (id: string, value: string) => fireEvent.change(screen.getByTestId(id), { target: { value } });
+  function Real() {
+    const a = useDispatchActions();
+    return <Rules rules={[]} canAct actions={a} draft={null} onDraftDone={() => {}} onRevoke={() => {}} now={NOW} />;
+  }
+  function fill() {
+    fireEvent.click(screen.getByTestId("dispatch-rule-new"));
+    type("dispatch-rule-scope-value", "sess-1");
+    type("dispatch-rule-pattern-input", "npm test");
+  }
+
+  it("two synchronous clicks post one rule even when the actions layer does not dedupe", async () => {
+    render(<Rules rules={[]} canAct actions={actions()} draft={null} onDraftDone={() => {}} onRevoke={() => {}} now={NOW} />);
+    fill();
+    const create = screen.getByTestId("dispatch-rule-create");
+    fireEvent.click(create);
+    fireEvent.click(create);
+    await waitFor(() => expect(createRule).toHaveBeenCalledTimes(1));
+    expect(createRule).toHaveBeenCalledTimes(1);
+  });
+
+  it("a 409 duplicate shows its message in the form and re-enables Create rule", async () => {
+    createRule.mockRejectedValueOnce(
+      new DispatchApiError(409, "rule-duplicate", "an identical rule is already active: d-5"),
+    );
+    render(<Real />);
+    fill();
+    const create = screen.getByTestId("dispatch-rule-create") as HTMLButtonElement;
+    fireEvent.click(create);
+    await waitFor(() =>
+      expect(screen.getByTestId("dispatch-rule-error").textContent).toBe("an identical rule is already active: d-5"),
+    );
+    await waitFor(() => expect(create.disabled).toBe(false));
+    expect(screen.getByTestId("dispatch-rule-form")).toBeTruthy();
   });
 });

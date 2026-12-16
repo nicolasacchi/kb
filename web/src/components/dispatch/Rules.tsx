@@ -79,13 +79,20 @@ export function Rules({ rules, canAct, actions, draft, onDraftDone, onRevoke, no
     setForm(EMPTY_RULE_FORM);
     onDraftDone(created);
   };
+  // DISPINT: `busy` is state and lags one render; a second tap in the same tick must not post a second rule.
+  const posting = useRef(false);
   const submit = () => {
-    if (!built.ok) return;
+    if (!built.ok || posting.current) return;
+    posting.current = true;
     const body = built.body;
-    void actions.run("rule:create", async () => {
-      await createRule(body);
-      close(true);
-    });
+    void actions
+      .run("rule:create", async () => {
+        await createRule(body);
+        close(true);
+      })
+      .finally(() => {
+        posting.current = false;
+      });
   };
 
   return (

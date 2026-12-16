@@ -134,7 +134,7 @@
   color: var(--warn);
 }
 /* DISPRULEUI: a quiet button is a secondary ACTION, not a disabled one. Enabled it carries an accent border and the
-   body ink colour (an accent text colour misses 4.5:1 on several themes, an accent border only needs 3:1); disabled
+   body ink colour (the same ink as the other card text; the accent border carries the affordance); disabled
    it drops to a dashed muted border, so the two never read alike. `.is-on` (hands-off toggle) keeps its own warn
    look: its rules are more specific and the disabled arm excludes it. */
 .kb-dispatch__btn--quiet {
@@ -429,7 +429,8 @@
   border: 1px solid var(--rule);
   border-radius: var(--radius-md);
   background: var(--bg-panel);
-  /* DISPRULEUI: scrollIntoView lands the form clear of the Spine and above the phone tab bar. */
+  /* DISPRULEUI: the effect scrolls with block:start, so only scroll-margin-top applies (clear of the Spine); the bottom
+     margin is belt-and-braces for a non-start scroll and does nothing today. */
   scroll-margin-top: calc(var(--pad-3) * 4);
   scroll-margin-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--pad-3));
 }
