@@ -1401,7 +1401,11 @@ async fn every_row_a_permission_card_ends_with_emits_one_frame_naming_the_state(
     assert_eq!(poll(s.addr, &id, "claude-stale-2").await["state"], "deny");
     // A denied card is already closed (refused:denied) at the tap: the poll that hands the hook its answer writes
     // no row and so emits no frame.
-    assert_eq!(ledger_rows(&s.paths).len(), seen.0, "the poll appended a row");
+    assert_eq!(
+        ledger_rows(&s.paths).len(),
+        seen.0,
+        "the poll appended a row"
+    );
 
     // Answered natively in the terminal: the closing row wakes the board.
     beat(s.addr, "claude-stale-3", "start").await;
