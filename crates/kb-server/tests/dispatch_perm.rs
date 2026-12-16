@@ -1406,7 +1406,10 @@ async fn every_row_a_permission_card_ends_with_emits_one_frame_naming_the_state(
     beat(s.addr, "claude-stale-3", "blocked").await;
     let id = request(s.addr, "claude-stale-3", "echo native").await;
     expect_frames(&s, &sse, &mut seen, "request 3", Some("pending-operator")).await;
-    assert_eq!(poll(s.addr, &id, "claude-stale-3").await["state"], "pending");
+    assert_eq!(
+        poll(s.addr, &id, "claude-stale-3").await["state"],
+        "pending"
+    );
     beat(s.addr, "claude-stale-3", "unblocked").await;
     assert_eq!(poll(s.addr, &id, "claude-stale-3").await["state"], "gone");
     expect_frames(&s, &sse, &mut seen, "native answer", Some("ended")).await;

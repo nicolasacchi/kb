@@ -12,7 +12,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function keys(spy: ReturnType<typeof vi.spyOn>): string[] {
+function keys(spy: { mock: { calls: unknown[][] } }): string[] {
   return spy.mock.calls.map((c) => JSON.stringify((c[0] as { queryKey: unknown }).queryKey));
 }
 
