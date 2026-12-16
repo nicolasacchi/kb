@@ -9579,11 +9579,16 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     );
     if terminal_enabled && term.is_none() {
         if let Some(raw) = term_str {
+            let known = state.terminals.term_dir.pane_pid(raw);
+            let refresh = crate::terminal::binding::is_valid_term_id(raw)
+                && (known.is_none() || known != body.pid);
             tracing::debug!(
                 session = %body.session_id,
                 event = %body.event,
                 term = %raw.chars().take(32).collect::<String>(),
-                known = state.terminals.term_dir.pane_pid(raw).is_some(),
+                beat_pid = ?body.pid,
+                dir_pid = ?known,
+                refresh_queued = refresh,
                 "term claim unverified at this beat"
             );
             // DISPBIND: remember the claim for seconds so the refresh below
@@ -9599,10 +9604,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
                     now_unix,
                 );
             }
-            let known = state.terminals.term_dir.pane_pid(raw);
-            if crate::terminal::binding::is_valid_term_id(raw)
-                && (known.is_none() || known != body.pid)
-            {
+            if refresh {
                 maybe_refresh_term_dir(state.clone());
             }
         }

@@ -5105,6 +5105,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_delivered_start_opens_the_watch_that_rebinds_then_stops() {
+        let r = rig();
+        unbind(&r);
+        r.runner.set(Box::new(|q| match q {
+            RunnerRequest::Launch { .. } => {
+                Some(ok(serde_json::json!({"id": "tnew", "pane_pid": 4242})))
+            }
+            _ => None,
+        }));
+        let seq = start_act(&r);
+        assert_eq!(
+            r.svc.submit(seq, start_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert!(r.svc.bind_watch_book().is_empty(), "no watch before delivery");
+        r.set_state(Some(LiveState::Waiting), false);
+        r.clock.0.store(1_050, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty());
+        r.clock.0.store(1_053, Ordering::SeqCst);
+        assert_eq!(r.svc.tick().await, vec![(seq, SubmitOutcome::Delivered)]);
+        {
+            let b = r.svc.bind_watch_book();
+            let w = b.get("tnew").expect("delivery opened the watch");
+            assert_eq!(w.harness, "claude");
+            assert_eq!(w.pane_pid, Some(4242));
+            assert_eq!(w.session.as_deref(), Some("sess-1"));
+            assert_eq!(w.until, 1_053 + BIND_WATCH_SECS);
+        }
+        // The binding is lost after delivery: every tick retries it.
+        unbind(&r);
+        let binds = |r: &Rig| {
+            r.probe
+                .3
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|b| **b == ("tnew".into(), "claude".into(), Some(4242)))
+                .count()
+        };
+        let before = binds(&r);
+        r.clock.0.store(1_060, Ordering::SeqCst);
+        r.svc.tick().await;
+        r.clock.0.store(1_090, Ordering::SeqCst);
+        r.svc.tick().await;
+        assert_eq!(binds(&r), before + 2, "retried while unbound");
+        // Past the stated bound the watch is gone and nothing is retried.
+        r.clock.0.store(1_053 + BIND_WATCH_SECS, Ordering::SeqCst);
+        r.svc.tick().await;
+        r.svc.tick().await;
+        assert_eq!(binds(&r), before + 2, "no retry after 120 s");
+        assert!(r.svc.bind_watch_book().is_empty());
+    }
+
+    #[tokio::test]
     async fn forget_session_clears_the_bind_watch() {
         let r = rig();
         let watch = |sid: &str| BindWatch {

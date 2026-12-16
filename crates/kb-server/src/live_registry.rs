@@ -527,6 +527,14 @@ impl LiveRegistry {
             row.term_bound_unix =
                 crate::terminal::binding::bound_at(event_str, same, other_holds, now_unix);
             if row.term_bound_unix.is_none() {
+                tracing::debug!(
+                    session = %row.session_id,
+                    term = %term,
+                    event = event_str,
+                    had_binding = same.is_some(),
+                    other_holds,
+                    "verified claim not bound (a start binds, a later beat needs a held binding)"
+                );
                 row.term = None;
             }
         } else if let (Some(claimed), true) = (carry, row.holder != Holder::Ended) {
