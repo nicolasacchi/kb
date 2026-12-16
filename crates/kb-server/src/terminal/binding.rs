@@ -65,6 +65,10 @@ pub fn bound_at(
 pub struct TermDirectory {
     inner: Mutex<HashMap<String, i64>>,
     refreshed_at: Mutex<Option<i64>>,
+    /// DISPBIND2: when each `insert`ed (launch-seeded) entry was added, so a
+    /// runner list that STARTED before the seed cannot drop it
+    /// ([`TermDirectory::replace_since`]). Lock order: `inner`, then `seeded`.
+    seeded: Mutex<HashMap<String, std::time::Instant>>,
 }
 
 impl Default for TermDirectory {
@@ -72,6 +76,7 @@ impl Default for TermDirectory {
         Self {
             inner: Mutex::new(HashMap::new()),
             refreshed_at: Mutex::new(None),
+            seeded: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -122,10 +127,12 @@ impl TermDirectory {
         if pid <= 0 || !is_valid_term_id(id) {
             return;
         }
-        self.inner
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(id.to_string(), pid);
+        self.seeded
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(id.to_string(), pid);
+            .insert(id.to_string(), std::time::Instant::now());
     }
 
     /// Replace the directory with one runner `list` result. Call only on
@@ -137,7 +144,47 @@ impl TermDirectory {
         }
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         *g = map;
+        self.seeded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         *self.refreshed_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+    }
+
+    /// DISPBIND2: [`Self::replace`] for a list whose runner call STARTED at
+    /// `started`. An entry `insert`ed AFTER `started` that the list does not
+    /// carry is kept: the list was taken before the launch it would drop.
+    /// Entries the list carries are authoritative; every other absent entry
+    /// is dropped as before. Returns the ids kept this way.
+    pub fn replace_since(
+        &self,
+        items: impl IntoIterator<Item = (String, i64)>,
+        now: i64,
+        started: std::time::Instant,
+    ) -> Vec<String> {
+        let mut map = HashMap::new();
+        for (id, pid) in items {
+            map.insert(id, pid);
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seeded = self.seeded.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = Vec::new();
+        seeded.retain(|id, at| {
+            if map.contains_key(id) {
+                return false;
+            }
+            if *at > started {
+                if let Some(pid) = g.get(id) {
+                    map.insert(id.clone(), *pid);
+                    kept.push(id.clone());
+                    return true;
+                }
+            }
+            false
+        });
+        *g = map;
+        *self.refreshed_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+        kept
     }
 }
 
@@ -249,6 +296,43 @@ mod tests {
         // A later list replaces the whole map as before.
         d.replace([("cccc3333".to_string(), 7)], 2);
         assert_eq!(d.pane_pid("bbbb2222"), None);
+    }
+
+    #[test]
+    fn replace_since_keeps_a_newer_seed_and_drops_an_older_absent_entry() {
+        let d = TermDirectory::new();
+        d.insert("old00001", 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let started = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        d.insert("new00002", 20);
+        let kept = d.replace_since([("lst00003".to_string(), 30)], 7, started);
+        assert_eq!(kept, vec!["new00002".to_string()]);
+        assert_eq!(d.pane_pid("new00002"), Some(20), "the newer seed survives");
+        assert_eq!(d.pane_pid("old00001"), None, "an older absent entry goes");
+        assert_eq!(d.pane_pid("lst00003"), Some(30));
+        assert_eq!(d.last_refresh(), Some(7));
+        // A second list that started after the seed drops it (nothing newer).
+        let later = std::time::Instant::now();
+        d.replace_since([("lst00003".to_string(), 30)], 8, later);
+        assert_eq!(d.pane_pid("new00002"), None);
+    }
+
+    #[test]
+    fn replace_since_prefers_the_list_entry_and_plain_replace_drops_seeds() {
+        let d = TermDirectory::new();
+        let started = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        d.insert("same0001", 20);
+        d.replace_since([("same0001".to_string(), 99)], 1, started);
+        assert_eq!(
+            d.pane_pid("same0001"),
+            Some(99),
+            "the list is authoritative"
+        );
+        d.insert("seed0002", 5);
+        d.replace([], 2);
+        assert_eq!(d.pane_pid("seed0002"), None, "plain replace is unchanged");
     }
 
     fn cand(sid: &str, at: i64) -> HintCandidate {

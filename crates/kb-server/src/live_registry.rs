@@ -321,10 +321,42 @@ impl LiveRegistry {
     /// a `start` beat may take a terminal from a row that still holds it.
     pub fn record_beat_term(
         &self,
+        row: LiveRow,
+        now_unix: i64,
+        effect: BlockEffect,
+        is_start: bool,
+    ) -> RecordOutcome {
+        self.record_beat_inner(row, now_unix, effect, is_start, None)
+    }
+
+    /// DISPBIND2 — [`Self::record_beat_term`] for a beat that may have
+    /// CLAIMED a terminal (`claimed`, the raw `term` of the beat, verified or
+    /// not). When the claim could not be verified at this instant (the row
+    /// arrives with `term == None`) but the stored row of the same session is
+    /// bound, was beaten from the same pid, and the beat claimed no terminal
+    /// or the same one, the binding is carried forward under the same lock:
+    /// a later beat must not undo a bind the daemon already made just
+    /// because the directory was stale at that instant. A different pid, a
+    /// different claimed terminal or an `end` beat behaves as in
+    /// `record_beat_term`. Nothing is persisted.
+    pub fn record_beat_claimed(
+        &self,
+        row: LiveRow,
+        now_unix: i64,
+        effect: BlockEffect,
+        is_start: bool,
+        claimed: Option<&str>,
+    ) -> RecordOutcome {
+        self.record_beat_inner(row, now_unix, effect, is_start, Some(claimed))
+    }
+
+    fn record_beat_inner(
+        &self,
         mut row: LiveRow,
         now_unix: i64,
         effect: BlockEffect,
         is_start: bool,
+        carry: Option<Option<&str>>,
     ) -> RecordOutcome {
         let policy = LivePolicy::default();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -496,6 +528,35 @@ impl LiveRegistry {
                 crate::terminal::binding::bound_at(event_str, same, other_holds, now_unix);
             if row.term_bound_unix.is_none() {
                 row.term = None;
+            }
+        } else if let (Some(claimed), true) = (carry, row.holder != Holder::Ended) {
+            // DISPBIND2: carry an existing binding past an unverifiable beat.
+            if let Some(old) = g.get(&row.session_id) {
+                if let (Some(t), Some(bound_at), false) = (
+                    old.term.as_ref(),
+                    old.term_bound_unix,
+                    old.holder == Holder::Ended,
+                ) {
+                    let same_pid = row.pid.is_some() && row.pid == old.pid;
+                    let claim_ok = claimed.is_none_or(|c| c == t.as_str());
+                    if same_pid && claim_ok {
+                        tracing::debug!(
+                            session = %row.session_id,
+                            term = %t,
+                            "term binding carried past an unverified beat"
+                        );
+                        row.term = Some(t.clone());
+                        row.term_bound_unix = Some(bound_at);
+                    } else {
+                        tracing::debug!(
+                            session = %row.session_id,
+                            term = %t,
+                            same_pid,
+                            claim_ok,
+                            "term binding lost: beat differs in pid or claimed terminal"
+                        );
+                    }
+                }
             }
         }
 
@@ -775,6 +836,7 @@ impl LiveRegistry {
             .get(sid)
             .filter(|p| p.is_start && p.term == term && p.pid == pid)
             .map(|p| p.bind_at);
+        tracing::debug!(session = %sid, term = %term, is_start, "unverified claim remembered");
         c.insert(
             sid.to_string(),
             PendingClaim {
@@ -785,6 +847,59 @@ impl LiveRegistry {
                 bind_at: prior_start.unwrap_or(now),
             },
         );
+    }
+
+    /// DISPBIND2 — bind a terminal the DAEMON launched to its session by the
+    /// runner's own pane pid, with no further beat. Binds only when exactly
+    /// one non-ended row of `harness` carries `pid == pane_pid` and holds no
+    /// terminal, and no other row already holds `term`. More than one such
+    /// row (a subagent sharing the pane) or none binds nothing. Never reads a
+    /// claim or a cwd; nothing is persisted. Returns the session bound.
+    pub fn bind_by_pane_pid(
+        &self,
+        term: &str,
+        pane_pid: i64,
+        harness: &str,
+        now_unix: i64,
+    ) -> Option<String> {
+        if pane_pid <= 0 || !crate::terminal::binding::is_valid_term_id(term) {
+            return None;
+        }
+        let policy = LivePolicy::default();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let cands: Vec<String> = g
+            .values()
+            .filter(|r| {
+                r.holder != Holder::Ended
+                    && r.harness == harness
+                    && r.pid == Some(pane_pid)
+                    && r.term.is_none()
+            })
+            .map(|r| r.session_id.clone())
+            .collect();
+        if cands.len() != 1 {
+            tracing::debug!(
+                term = %term,
+                candidates = cands.len(),
+                "bind by pane pid: no unique unbound row"
+            );
+            return None;
+        }
+        let other_holds = g.values().any(|r| {
+            r.term.as_deref() == Some(term)
+                && r.term_bound_unix.is_some()
+                && holds_term(r, now_unix, &policy)
+        });
+        if other_holds {
+            tracing::debug!(term = %term, "bind by pane pid: terminal already held");
+            return None;
+        }
+        let sid = cands.into_iter().next()?;
+        let row = g.get_mut(&sid)?;
+        row.term = Some(term.to_string());
+        row.term_bound_unix = Some(now_unix);
+        tracing::debug!(session = %sid, term = %term, "bound by pane pid");
+        Some(sid)
     }
 
     /// DISPBIND — re-evaluate the remembered claims against a directory that
@@ -801,7 +916,13 @@ impl LiveRegistry {
     ) -> Vec<String> {
         let policy = LivePolicy::default();
         let mut c = self.claims.lock().unwrap_or_else(|e| e.into_inner());
-        c.retain(|_, v| now_unix - v.at < CLAIM_MEMORY_SECS);
+        c.retain(|sid, v| {
+            let live = now_unix - v.at < CLAIM_MEMORY_SECS;
+            if !live {
+                tracing::debug!(session = %sid, term = %v.term, "remembered claim expired unbound");
+            }
+            live
+        });
         if c.is_empty() {
             return Vec::new();
         }
@@ -822,6 +943,7 @@ impl LiveRegistry {
                 continue;
             }
             if !crate::terminal::binding::claim_verified(&claim.term, Some(claim.pid), known) {
+                tracing::debug!(session = %sid, term = %claim.term, "remembered claim dropped: pid differs from the pane's");
                 consumed.push(sid);
                 continue;
             }
@@ -2251,5 +2373,182 @@ mod tests {
             102
         ));
         assert_eq!(reg.term_for_session("s1", 102).as_deref(), Some("term0001"));
+    }
+    // ---- DISPBIND2
+
+    fn with_pid(mut r: LiveRow, pid: i64) -> LiveRow {
+        r.pid = Some(pid);
+        r
+    }
+
+    /// A session bound by a verified start beat from pid 42.
+    fn bound_session(reg: &LiveRegistry, sid: &str, now: i64) {
+        reg.record_beat_claimed(
+            with_term(with_pid(row(sid, Holder::Agent, now, now), 42), "term0001"),
+            now,
+            BlockEffect::Clear,
+            true,
+            Some("term0001"),
+        );
+        assert_eq!(reg.term_for_session(sid, now).as_deref(), Some("term0001"));
+    }
+
+    #[test]
+    fn a_later_unverifiable_beat_from_the_same_pid_keeps_the_binding() {
+        for claimed in [None, Some("term0001")] {
+            for holder in [Holder::Agent, Holder::Human] {
+                let reg = LiveRegistry::new();
+                bound_session(&reg, "s1", 100);
+                // The beat's claim could not be verified: the row arrives
+                // with no term.
+                let out = reg.record_beat_claimed(
+                    with_pid(row("s1", holder, 110, 110), 42),
+                    110,
+                    BlockEffect::Clear,
+                    false,
+                    claimed,
+                );
+                assert_eq!(out.row.term.as_deref(), Some("term0001"), "{claimed:?}");
+                assert_eq!(out.row.term_bound_unix, Some(100), "bind time kept");
+                assert_eq!(reg.term_for_session("s1", 111).as_deref(), Some("term0001"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_different_pid_a_different_term_or_an_end_beat_still_clears_the_binding() {
+        // A different pid.
+        let reg = LiveRegistry::new();
+        bound_session(&reg, "s1", 100);
+        let out = reg.record_beat_claimed(
+            with_pid(row("s1", Holder::Agent, 110, 110), 43),
+            110,
+            BlockEffect::Clear,
+            false,
+            Some("term0001"),
+        );
+        assert_eq!((out.row.term, out.row.term_bound_unix), (None, None));
+        // No pid at all.
+        let reg = LiveRegistry::new();
+        bound_session(&reg, "s1", 100);
+        let out = reg.record_beat_claimed(
+            row("s1", Holder::Agent, 110, 110),
+            110,
+            BlockEffect::Clear,
+            false,
+            None,
+        );
+        assert_eq!(out.row.term, None);
+        // A different claimed terminal.
+        let reg = LiveRegistry::new();
+        bound_session(&reg, "s1", 100);
+        let out = reg.record_beat_claimed(
+            with_pid(row("s1", Holder::Agent, 110, 110), 42),
+            110,
+            BlockEffect::Clear,
+            false,
+            Some("other002"),
+        );
+        assert_eq!(out.row.term, None);
+        // An end beat does not carry.
+        let reg = LiveRegistry::new();
+        bound_session(&reg, "s1", 100);
+        let out = reg.record_beat_claimed(
+            with_pid(row("s1", Holder::Ended, 110, 110), 42),
+            110,
+            BlockEffect::Clear,
+            false,
+            None,
+        );
+        assert_eq!(out.row.term, None);
+        assert_eq!(reg.bound_term_ignoring_silence("s1"), None);
+        // The legacy entry point never carries.
+        let reg = LiveRegistry::new();
+        bound_session(&reg, "s1", 100);
+        let out = reg.record_beat_term(
+            with_pid(row("s1", Holder::Agent, 110, 110), 42),
+            110,
+            BlockEffect::Clear,
+            false,
+        );
+        assert_eq!(out.row.term, None);
+    }
+
+    #[test]
+    fn a_row_that_was_never_bound_gets_nothing_carried() {
+        let reg = LiveRegistry::new();
+        reg.record_beat(with_pid(row("s1", Holder::Agent, 100, 100), 42), 100);
+        let out = reg.record_beat_claimed(
+            with_pid(row("s1", Holder::Agent, 110, 110), 42),
+            110,
+            BlockEffect::Clear,
+            false,
+            Some("term0001"),
+        );
+        assert_eq!(out.row.term, None, "carry-forward never creates a bind");
+    }
+
+    fn pid_row(sid: &str, harness: &str, pid: i64) -> LiveRow {
+        let mut r = with_pid(row(sid, Holder::Agent, 100, 100), pid);
+        r.harness = harness.into();
+        r
+    }
+
+    #[test]
+    fn bind_by_pane_pid_binds_exactly_one_matching_row() {
+        let reg = LiveRegistry::new();
+        reg.record_beat(pid_row("s1", "claude", 42), 100);
+        reg.record_beat(pid_row("other", "claude", 99), 100);
+        assert_eq!(
+            reg.bind_by_pane_pid("term0001", 42, "claude", 105)
+                .as_deref(),
+            Some("s1")
+        );
+        assert_eq!(reg.term_for_session("s1", 106).as_deref(), Some("term0001"));
+        assert_eq!(reg.term_for_session("other", 106), None);
+        // Already bound: a second call finds no unbound row.
+        assert_eq!(reg.bind_by_pane_pid("term0001", 42, "claude", 106), None);
+    }
+
+    #[test]
+    fn bind_by_pane_pid_refuses_none_ambiguous_ended_and_other_harness() {
+        // No row with that pid.
+        let reg = LiveRegistry::new();
+        reg.record_beat(pid_row("s1", "claude", 42), 100);
+        assert_eq!(reg.bind_by_pane_pid("term0001", 43, "claude", 101), None);
+        // Ambiguous: two live rows share the pane.
+        reg.record_beat(pid_row("s2", "claude", 42), 100);
+        assert_eq!(reg.bind_by_pane_pid("term0001", 42, "claude", 101), None);
+        assert_eq!(reg.term_for_session("s1", 101), None);
+        assert_eq!(reg.term_for_session("s2", 101), None);
+        // An ended twin leaves a unique live row.
+        let reg = LiveRegistry::new();
+        reg.record_beat(pid_row("s1", "claude", 42), 100);
+        let mut ended = pid_row("s2", "claude", 42);
+        ended.holder = Holder::Ended;
+        reg.record_beat(ended, 100);
+        assert_eq!(
+            reg.bind_by_pane_pid("term0001", 42, "claude", 101)
+                .as_deref(),
+            Some("s1")
+        );
+        // Only an ended row: nothing.
+        let reg = LiveRegistry::new();
+        let mut ended = pid_row("s1", "claude", 42);
+        ended.holder = Holder::Ended;
+        reg.record_beat(ended, 100);
+        assert_eq!(reg.bind_by_pane_pid("term0001", 42, "claude", 101), None);
+        // Another harness never binds.
+        let reg = LiveRegistry::new();
+        reg.record_beat(pid_row("s1", "omp", 42), 100);
+        assert_eq!(reg.bind_by_pane_pid("term0001", 42, "claude", 101), None);
+        // A bad pid or id never binds.
+        assert_eq!(reg.bind_by_pane_pid("term0001", 0, "omp", 101), None);
+        assert_eq!(reg.bind_by_pane_pid("BAD ID", 42, "omp", 101), None);
+        // A terminal another session already holds is not taken.
+        let reg = LiveRegistry::new();
+        bound_session(&reg, "holder", 100);
+        reg.record_beat(pid_row("late", "claude", 42), 100);
+        assert_eq!(reg.bind_by_pane_pid("term0001", 42, "claude", 101), None);
     }
 }

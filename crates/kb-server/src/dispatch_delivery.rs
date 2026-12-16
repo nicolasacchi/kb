@@ -190,6 +190,15 @@ pub trait TargetProbe: Send + Sync {
     fn refresh(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
+
+    /// DISPBIND2: bind a terminal THIS daemon launched to its session by the
+    /// runner's pane pid (the launch reply's, else the directory's), with no
+    /// further beat. Binds only when exactly one live row of `harness`
+    /// carries that pid and no terminal; never from a claim or a cwd.
+    /// True when a session was bound. Default: nothing.
+    fn bind_launched(&self, _term_id: &str, _harness: &str, _pane_pid: Option<i64>) -> bool {
+        false
+    }
 }
 
 /// The enablement seam: `[dispatch] enabled` AND `[terminal] enabled`.
@@ -348,6 +357,17 @@ impl TargetProbe for LiveProbe {
 
     fn refresh(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move { crate::terminal::dir_refresh::refresh_term_dir(&self.0).await })
+    }
+
+    fn bind_launched(&self, term_id: &str, harness: &str, pane_pid: Option<i64>) -> bool {
+        let Some(pid) = pane_pid.or_else(|| self.0.terminals.term_dir.pane_pid(term_id)) else {
+            tracing::debug!(term = %term_id, "bind launched: no pane pid known yet");
+            return false;
+        };
+        self.0
+            .live_registry
+            .bind_by_pane_pid(term_id, pid, harness, chrono::Utc::now().timestamp())
+            .is_some()
     }
 
     fn gate(&self, term_id: &str) -> TargetFacts {
@@ -595,6 +615,20 @@ struct SlashMark {
 struct Launched {
     term_id: String,
     at: i64,
+    /// The launch reply's pane pid, when it carried one (DISPBIND2).
+    pane_pid: Option<i64>,
+}
+
+/// DISPBIND2: how long after its delivery a dispatched start is watched for a
+/// lost terminal binding (seconds).
+const BIND_WATCH_SECS: i64 = 120;
+
+/// A delivered start whose terminal binding the tick keeps checking.
+struct BindWatch {
+    harness: String,
+    pane_pid: Option<i64>,
+    session: Option<String>,
+    until: i64,
 }
 
 impl fmt::Debug for Entry {
@@ -715,6 +749,10 @@ pub struct DeliveryService {
     /// ignored once older than the queue TTL. Memory only, no text, never held across an
     /// `.await`.
     slash_sent: Mutex<HashMap<String, SlashMark>>,
+    /// DISPBIND2: delivered starts whose terminal binding the tick re-checks
+    /// for [`BIND_WATCH_SECS`], by terminal id. Memory only (#11), cleared by
+    /// [`DeliveryService::forget_session`], never held across an `.await`.
+    bind_watch: Mutex<HashMap<String, BindWatch>>,
     /// Test seam: parks the NEXT ledger read after it has read, so a test
     /// can interleave a second submit between a read and what follows it.
     #[cfg(test)]
@@ -779,6 +817,7 @@ impl DeliveryService {
             keys_sent: Mutex::new(VecDeque::new()),
             after_slash: Mutex::new(HashMap::new()),
             slash_sent: Mutex::new(HashMap::new()),
+            bind_watch: Mutex::new(HashMap::new()),
             #[cfg(test)]
             read_park: Mutex::new(None),
         }
@@ -1236,6 +1275,30 @@ impl DeliveryService {
             .retain(|_, m| m.session.as_deref() != Some(session_id));
         self.slash_sent_book()
             .retain(|_, m| m.session.as_deref() != Some(session_id));
+        self.bind_watch_book()
+            .retain(|_, w| w.session.as_deref() != Some(session_id));
+    }
+
+    fn bind_watch_book(&self) -> std::sync::MutexGuard<'_, HashMap<String, BindWatch>> {
+        self.bind_watch.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// DISPBIND2: one pass of the post-delivery watch. An expired watch goes;
+    /// a watched terminal that shows no bound session gets a pane-pid bind
+    /// attempt. The probe is consulted outside the lock.
+    fn bind_watch_pass(&self, now: i64) {
+        let due: Vec<(String, String, Option<i64>)> = {
+            let mut b = self.bind_watch_book();
+            b.retain(|_, w| now < w.until);
+            b.iter()
+                .map(|(t, w)| (t.clone(), w.harness.clone(), w.pane_pid))
+                .collect()
+        };
+        for (term, harness, pid) in due {
+            if self.probe.gate(&term).bound_session.is_none() {
+                self.probe.bind_launched(&term, &harness, pid);
+            }
+        }
     }
 
     fn slash_sent_book(&self) -> std::sync::MutexGuard<'_, HashMap<String, SlashMark>> {
@@ -1373,6 +1436,7 @@ impl DeliveryService {
     /// launched. The daemon's 1 s loop calls it; nothing is spawned here.
     pub async fn tick(&self) -> Vec<(u64, SubmitOutcome)> {
         let now = self.clock.now_unix();
+        self.bind_watch_pass(now);
         let marks: HashMap<String, i64> = self
             .marks()
             .iter()
@@ -1570,6 +1634,20 @@ impl DeliveryService {
             tracing::warn!(act = %e.act_id, error = %err, "dispatch outcome append failed");
             return Step::Done(SubmitOutcome::Delivered);
         }
+        // DISPBIND2: a delivered start keeps its terminal binding under
+        // watch for a while: a later beat that could not be verified must
+        // not leave a daemon-launched session without its terminal.
+        if let (Op::Start { harness, .. }, Some(l)) = (&e.op, &e.launched) {
+            self.bind_watch_book().insert(
+                l.term_id.clone(),
+                BindWatch {
+                    harness: harness.as_str().to_string(),
+                    pane_pid: l.pane_pid,
+                    session: session_id.map(str::to_string),
+                    until: self.clock.now_unix() + BIND_WATCH_SECS,
+                },
+            );
+        }
         // Text-bearing deliveries wait for the target's next beat to be
         // marked `seen` (unconfirmed, see `on_beat`).
         if matches!(
@@ -1749,7 +1827,11 @@ impl DeliveryService {
                                         .and_then(|v| u16::try_from(v).ok())
                                         .unwrap_or(d)
                                 };
-                                self.probe.seed_term(&id, Self::launched_pid(&data)).await;
+                                let pane_pid = Self::launched_pid(&data);
+                                self.probe.seed_term(&id, pane_pid).await;
+                                // A start beat may have come first: bind it
+                                // by pane pid now, no further beat needed.
+                                self.probe.bind_launched(&id, harness.as_str(), pane_pid);
                                 self.hooks.launched(
                                     &id,
                                     harness.as_str(),
@@ -1759,6 +1841,7 @@ impl DeliveryService {
                                 e.launched = Some(Launched {
                                     term_id: id,
                                     at: now,
+                                    pane_pid,
                                 });
                                 Step::Hold(e)
                             }
@@ -1808,8 +1891,13 @@ impl DeliveryService {
                     None => {
                         e.bound = None;
                         // Held and unbound: a missed beat is not fatal, the
-                        // shared refresh (1 s guard) re-evaluates the claim.
+                        // shared refresh (1 s guard) re-evaluates the claim,
+                        // and the pane pid binds a row that already beat.
                         self.probe.refresh().await;
+                        if let (Op::Start { harness, .. }, Some(l)) = (&e.op, &e.launched) {
+                            self.probe
+                                .bind_launched(&l.term_id, harness.as_str(), l.pane_pid);
+                        }
                     }
                 }
                 if now - launched_at >= START_READY_SECS {
@@ -2261,6 +2349,8 @@ mod tests {
         Mutex<TargetFacts>,
         Mutex<Vec<(String, Option<i64>)>>,
         std::sync::atomic::AtomicUsize,
+        // DISPBIND2: every `bind_launched` call (term, harness, pane pid).
+        Mutex<Vec<(String, String, Option<i64>)>>,
     );
     impl TargetProbe for FakeProbe {
         fn gate(&self, _t: &str) -> TargetFacts {
@@ -2273,6 +2363,13 @@ mod tests {
         fn refresh(&self) -> BoxFuture<'_, ()> {
             self.2.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {})
+        }
+        fn bind_launched(&self, t: &str, h: &str, pid: Option<i64>) -> bool {
+            self.3
+                .lock()
+                .unwrap()
+                .push((t.to_string(), h.to_string(), pid));
+            false
         }
     }
 
@@ -4967,5 +5064,59 @@ mod tests {
         assert_eq!(out, vec![(seq, SubmitOutcome::Refused("expired".into()))]);
         assert_eq!(r.state(seq), "expired");
         assert_eq!(r.runner.byte_keys(), ["FQ=="]);
+    }
+    #[tokio::test]
+    async fn the_post_delivery_watch_rebinds_until_bound_and_stops_after_120_s() {
+        let r = rig();
+        let at = r.clock.0.load(Ordering::SeqCst);
+        r.svc.bind_watch_book().insert(
+            "t1".into(),
+            BindWatch {
+                harness: "claude".into(),
+                pane_pid: Some(42),
+                session: Some("s1".into()),
+                until: at + BIND_WATCH_SECS,
+            },
+        );
+        let binds = |r: &Rig| r.probe.3.lock().unwrap().len();
+        r.svc.tick().await;
+        r.clock.0.store(at + 30, Ordering::SeqCst);
+        r.svc.tick().await;
+        assert_eq!(binds(&r), 2, "an unbound terminal is retried every tick");
+        assert_eq!(
+            r.probe.3.lock().unwrap()[0],
+            ("t1".to_string(), "claude".to_string(), Some(42))
+        );
+        // Bound: no attempt is made.
+        r.probe.0.lock().unwrap().bound_session = Some("s1".into());
+        r.svc.tick().await;
+        assert_eq!(binds(&r), 2, "a bound terminal is left alone");
+        // Unbound again (a lost binding) is retried inside the window...
+        r.probe.0.lock().unwrap().bound_session = None;
+        r.clock.0.store(at + BIND_WATCH_SECS - 1, Ordering::SeqCst);
+        r.svc.tick().await;
+        assert_eq!(binds(&r), 3);
+        // ...and never once the 120 s are over; the watch is gone.
+        r.clock.0.store(at + BIND_WATCH_SECS, Ordering::SeqCst);
+        r.svc.tick().await;
+        r.svc.tick().await;
+        assert_eq!(binds(&r), 3);
+        assert!(r.svc.bind_watch_book().is_empty());
+    }
+
+    #[tokio::test]
+    async fn forget_session_clears_the_bind_watch() {
+        let r = rig();
+        let watch = |sid: &str| BindWatch {
+            harness: "claude".into(),
+            pane_pid: None,
+            session: Some(sid.into()),
+            until: i64::MAX,
+        };
+        r.svc.bind_watch_book().insert("t1".into(), watch("s1"));
+        r.svc.bind_watch_book().insert("t2".into(), watch("s2"));
+        r.svc.forget_session("s1");
+        let b = r.svc.bind_watch_book();
+        assert!(!b.contains_key("t1") && b.contains_key("t2"));
     }
 }
