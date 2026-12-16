@@ -124,6 +124,11 @@ pub const START_READY_SECS: i64 = 60;
 /// The daemon never sends `Esc` on its own initiative. Assumed, not measured.
 pub const SLASH_SETTLE_SECS: i64 = 20;
 
+/// DISPINT: an interrupt whose `Esc` went out and whose text was still not
+/// submitted this many seconds later is given up as `refused:
+/// interrupt-not-confirmed` (after one Ctrl-U cleanup), never left `queued`.
+pub const INTERRUPT_SETTLE_SECS: i64 = 60;
+
 /// Act kinds the service can find `queued` at boot.
 const ACT_KINDS: [Kind; 8] = [
     Kind::Start,
@@ -570,6 +575,13 @@ struct Entry {
     /// after a slash delivery of ours, so `tick` re-attempts it every pass
     /// (the busy hold is bounded, not left to a `turn_end`).
     busy_after_slash: bool,
+    /// DISPINT: when the `Esc` of an interrupt went out.
+    esc_at: Option<i64>,
+    /// DISPINT: a `prompt`/`turn_end` beat for this entry's session landed
+    /// while the entry was held AFTER its paste. `tick` reads it as "the
+    /// text was taken"; a `turn_end` retry clears it (that beat is the
+    /// interrupted turn ending, not our text).
+    beat_after_paste: Option<i64>,
 }
 
 /// DISPSLASH: a slash command was delivered to a terminal. Memory only; no
@@ -950,6 +962,8 @@ impl DeliveryService {
             after_slash_release: false,
             slash_held: false,
             busy_after_slash: false,
+            esc_at: None,
+            beat_after_paste: None,
         };
         Ok(self.drive(act_seq, entry, Trigger::Submit).await)
     }
@@ -1015,29 +1029,39 @@ impl DeliveryService {
             let keys: Vec<u64> = q
                 .held
                 .iter()
-                .filter(|(_, e)| {
-                    e.session.as_deref() == Some(session_id)
-                        || match &e.op {
-                            Op::PasteEnter { term_id, .. }
-                            | Op::InterruptPaste { term_id, .. }
-                            | Op::Kill { term_id } => {
-                                self.probe.gate(term_id).bound_session.as_deref()
-                                    == Some(session_id)
-                            }
-                            Op::Start { .. } => e.launched.as_ref().is_some_and(|l| {
-                                self.probe.gate(&l.term_id).bound_session.as_deref()
-                                    == Some(session_id)
-                            }),
-                            Op::Launch { .. } => false,
-                        }
-                })
+                .filter(|(_, e)| self.entry_bound_to(e, session_id))
                 .map(|(k, _)| *k)
                 .collect();
             keys.into_iter()
                 .filter_map(|k| q.held.remove(&k).map(|e| (k, e)))
                 .collect()
         };
+        // DISPINT: the turn that just ended is not our text being taken.
+        let taken = taken
+            .into_iter()
+            .map(|(k, mut e)| {
+                e.beat_after_paste = None;
+                (k, e)
+            })
+            .collect();
         self.attempt_all(taken, Trigger::TurnEnd).await
+    }
+
+    /// The entry belongs to `session_id`: its act named it, or the gate's
+    /// bound session of the entry's terminal is it.
+    fn entry_bound_to(&self, e: &Entry, session_id: &str) -> bool {
+        e.session.as_deref() == Some(session_id)
+            || match &e.op {
+                Op::PasteEnter { term_id, .. }
+                | Op::InterruptPaste { term_id, .. }
+                | Op::Kill { term_id } => {
+                    self.probe.gate(term_id).bound_session.as_deref() == Some(session_id)
+                }
+                Op::Start { .. } => e.launched.as_ref().is_some_and(|l| {
+                    self.probe.gate(&l.term_id).bound_session.as_deref() == Some(session_id)
+                }),
+                Op::Launch { .. } => false,
+            }
     }
 
     /// Drop the held text of `act_seq` NOW (a `stop` row was written for the
@@ -1270,6 +1294,28 @@ impl DeliveryService {
     /// so `seen` is never confirmed. Returns how many rows were appended.
     pub async fn on_beat(&self, session_id: &str) -> usize {
         self.clear_marks_for(session_id);
+        // DISPINT: a held interrupt whose text is already pasted may have
+        // been taken by the harness; remember the beat for `tick`.
+        {
+            let now = self.clock.now_unix();
+            let mut q = self.lock();
+            let keys: Vec<u64> = q
+                .held
+                .iter()
+                .filter(|(_, e)| {
+                    matches!(e.op, Op::InterruptPaste { .. })
+                        && e.interrupted
+                        && e.pasted
+                        && self.entry_bound_to(e, session_id)
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            for k in keys {
+                if let Some(e) = q.held.get_mut(&k) {
+                    e.beat_after_paste.get_or_insert(now);
+                }
+            }
+        }
         let ids = self
             .awaiting_seen
             .lock()
@@ -1339,6 +1385,9 @@ impl DeliveryService {
                 .iter()
                 .filter(|(_, e)| {
                     (matches!(e.op, Op::Start { .. }) && e.launched.is_some())
+                        || (matches!(e.op, Op::InterruptPaste { .. })
+                            && e.interrupted
+                            && e.beat_after_paste.is_none_or(|at| now - at >= 1))
                         || e.busy_after_slash
                         || (e.slash_held
                             && Self::entry_term(e).is_some_and(|t| {
@@ -2027,6 +2076,13 @@ impl DeliveryService {
     /// A busy answer from the runner holds the act like a send, and the
     /// retry skips the key it already sent.
     async fn interrupt_paste(&self, mut e: Entry, term: String, text: String) -> Step {
+        // DISPINT: a beat after the paste means the harness took the text;
+        // another Enter would submit an empty line.
+        if e.interrupted && e.pasted && e.beat_after_paste.is_some() {
+            return self
+                .delivered_why(&e, Some(&term), None, Some("unconfirmed"))
+                .await;
+        }
         let facts = self.probe.gate(&term);
         if facts.blocked {
             return self.refuse(&e, "target-blocked").await;
@@ -2040,6 +2096,13 @@ impl DeliveryService {
         if !matches!(e.audit.harness.as_str(), "claude" | "omp") {
             return self.refuse(&e, "interrupt-unsupported").await;
         }
+        // DISPINT: bounded wait after the Esc; one cleanup, a named end.
+        if e.esc_at
+            .is_some_and(|at| self.clock.now_unix() - at >= INTERRUPT_SETTLE_SECS)
+        {
+            self.release_pasted(&e).await;
+            return self.refuse(&e, "interrupt-not-confirmed").await;
+        }
         if !e.interrupted && !e.plain_send {
             if facts.state == Some(LiveState::Working) {
                 self.open_viewer(&term).await;
@@ -2048,6 +2111,7 @@ impl DeliveryService {
                     return self.refuse(&e, "input-dirty").await;
                 }
                 e.interrupted = true;
+                e.esc_at = Some(self.clock.now_unix());
                 let esc = RunnerRequest::Keys {
                     id: term.clone(),
                     viewer: SPA_VIEWER.to_string(),
@@ -2789,6 +2853,8 @@ mod tests {
             after_slash_release: false,
             slash_held: false,
             busy_after_slash: false,
+            esc_at: None,
+            beat_after_paste: None,
         };
         let s = format!("{op:?} {e:?}");
         assert!(!s.contains(secret), "{s}");
@@ -4745,5 +4811,161 @@ mod tests {
             r.svc.submit(b, paste_op("hello")).await.unwrap(),
             SubmitOutcome::Refused("target-blocked".into())
         );
+    }
+
+    // -- DISPINT ---------------------------------------------------------------
+
+    /// A script that answers the first `n` Enters `busy-pty`.
+    fn enter_busy_times(n: usize) -> Script {
+        let c = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        Box::new(move |q| match q {
+            RunnerRequest::Enter { .. } if c.fetch_add(1, Ordering::SeqCst) < n => {
+                Some(err("busy-pty"))
+            }
+            _ => None,
+        })
+    }
+
+    fn enter_count(r: &Rig) -> usize {
+        r.runner.enters().len()
+    }
+
+    /// The d-108 shape: the interrupted turn's `turn_end` lands while the
+    /// attempt is between the Esc and the Enter (so the entry is not held and
+    /// `on_turn_end` finds nothing), then the Enter answers busy. Only the
+    /// `tick` retry can end it.
+    #[tokio::test]
+    async fn a_turn_end_mid_attempt_then_a_busy_enter_is_retried_by_tick() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        r.runner.set(enter_busy_times(1));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *r.runner.gate.lock().unwrap() = Some(gate.clone());
+        let seq = r.interrupt("claude", "stop");
+        let first = r.svc.submit(seq, interrupt_op("stop"));
+        let driver = async {
+            r.runner.entered.notified().await;
+            // The interrupted turn ends between the Esc and the Enter.
+            assert!(r.svc.on_turn_end("sess-1").await.is_empty());
+            *r.runner.gate.lock().unwrap() = None;
+            gate.notify_one();
+        };
+        let (out, ()) = tokio::join!(first, driver);
+        assert_eq!(out.unwrap(), SubmitOutcome::Held);
+        assert_eq!(r.state(seq), "queued");
+        let out = r.svc.tick().await;
+        assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
+        assert_eq!(r.state(seq), "delivered");
+        assert_eq!(
+            r.rows().last().unwrap().reason.as_deref(),
+            Some("unconfirmed")
+        );
+        assert_eq!(r.keys_sent(), 1, "one Esc, ever");
+        assert_eq!(r.runner.pasted_texts(), ["stop"], "one paste, ever");
+        assert_eq!(enter_count(&r), 2, "only the Enter is retried");
+        // The daemon's own prompt beat marks it seen.
+        assert_eq!(r.svc.on_beat("sess-1").await, 1);
+        // Two more passes after delivery append nothing.
+        assert!(r.svc.tick().await.is_empty());
+        assert!(r.svc.on_turn_end("sess-1").await.is_empty());
+        let delivered = r
+            .rows()
+            .iter()
+            .filter(|x| x.state == Some(OutcomeState::Delivered))
+            .count();
+        assert_eq!(delivered, 1);
+    }
+
+    /// A `prompt` beat after the paste means the harness took the text:
+    /// delivered without another Enter.
+    #[tokio::test]
+    async fn a_beat_after_the_paste_finishes_a_held_interrupt_without_another_enter() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        r.runner.set(enter_busy_times(100));
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        let enters = enter_count(&r);
+        r.svc.on_beat("sess-1").await;
+        r.clock.0.store(1_001, Ordering::SeqCst);
+        let out = r.svc.tick().await;
+        assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
+        assert_eq!(enter_count(&r), enters, "no extra Enter");
+        assert_eq!(r.keys_sent(), 1);
+        assert_eq!(r.runner.pasted_texts(), ["stop"]);
+        assert_eq!(
+            r.rows().last().unwrap().reason.as_deref(),
+            Some("unconfirmed")
+        );
+    }
+
+    /// A beat that predates the paste never counts: a turn_end that is
+    /// handled (on_beat then on_turn_end) retries the Enter instead.
+    #[tokio::test]
+    async fn a_turn_end_beat_retries_the_enter_rather_than_confirming() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        r.runner.set(enter_busy_times(1));
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        r.svc.on_beat("sess-1").await;
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
+        assert_eq!(enter_count(&r), 2, "the turn_end retried the Enter");
+    }
+
+    #[tokio::test]
+    async fn a_held_interrupt_gives_up_named_after_the_settle_window_with_one_cleanup() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        r.runner.set(enter_busy_times(1000));
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        r.clock
+            .0
+            .store(1_000 + INTERRUPT_SETTLE_SECS - 1, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty());
+        assert!(r.runner.byte_keys().is_empty());
+        r.clock
+            .0
+            .store(1_000 + INTERRUPT_SETTLE_SECS, Ordering::SeqCst);
+        let out = r.svc.tick().await;
+        assert_eq!(
+            out,
+            vec![(
+                seq,
+                SubmitOutcome::Refused("interrupt-not-confirmed".into())
+            )]
+        );
+        assert_eq!(r.state(seq), "refused:interrupt-not-confirmed");
+        assert_eq!(r.runner.byte_keys(), ["FQ=="], "one Ctrl-U");
+        assert_eq!(r.keys_sent(), 2, "the Esc and the cleanup, nothing else");
+        assert_eq!(r.runner.pasted_texts(), ["stop"]);
+    }
+
+    #[tokio::test]
+    async fn a_pasted_interrupt_past_the_ttl_expires_and_clears_the_line() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        r.runner.set(enter_busy_times(1000));
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        r.clock.0.store(1_000 + QUEUE_TTL_SECS, Ordering::SeqCst);
+        let out = r.svc.sweep().await;
+        assert_eq!(out, vec![(seq, SubmitOutcome::Refused("expired".into()))]);
+        assert_eq!(r.state(seq), "expired");
+        assert_eq!(r.runner.byte_keys(), ["FQ=="]);
     }
 }
