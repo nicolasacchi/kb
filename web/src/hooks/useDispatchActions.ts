@@ -1,9 +1,12 @@
 // DISP14 — in-flight and refusal bookkeeping for the board's operator buttons.
 // A button disables while its request runs and shows the server's refusal; it
 // never marks anything done itself (the `dispatch.updated` SSE re-reads, #23).
+// DISPSTALE: it also re-reads the board once its own POST settles, so the
+// operator's tap never depends on a live stream to leave Needs-you.
 
 import { useCallback, useRef, useState } from "react";
 import { DispatchApiError } from "../api/dispatch";
+import { queryClient } from "../api/queryClient";
 
 export interface DispatchActions {
   /** True while the action `key` is in flight. */
@@ -50,6 +53,10 @@ export function useDispatchActions(): DispatchActions {
     } finally {
       inFlight.current.delete(key);
       setBusyKeys(new Set(inFlight.current));
+      // A refused POST (409 stale-block / not-pending) means the card is
+      // already stale, so a failure re-reads too.
+      void queryClient.invalidateQueries({ queryKey: ["dispatch"] });
+      void queryClient.invalidateQueries({ queryKey: ["sessions", "card"] });
     }
   }, []);
 
