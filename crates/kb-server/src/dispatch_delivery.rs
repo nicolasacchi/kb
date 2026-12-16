@@ -5119,7 +5119,10 @@ mod tests {
             r.svc.submit(seq, start_op("hello")).await.unwrap(),
             SubmitOutcome::Held
         );
-        assert!(r.svc.bind_watch_book().is_empty(), "no watch before delivery");
+        assert!(
+            r.svc.bind_watch_book().is_empty(),
+            "no watch before delivery"
+        );
         r.set_state(Some(LiveState::Waiting), false);
         r.clock.0.store(1_050, Ordering::SeqCst);
         assert!(r.svc.tick().await.is_empty());

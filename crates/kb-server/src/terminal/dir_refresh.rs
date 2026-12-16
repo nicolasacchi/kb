@@ -46,6 +46,12 @@ pub(crate) async fn refresh_term_dir(state: &Arc<KbHandles>) {
                 spawn_extra(state.clone(), std::time::Duration::ZERO);
             }
         }
+        Err(Skip::Throttled(wait)) => {
+            if !state.terminals.refresh_pending.swap(true, Ordering::SeqCst) {
+                tracing::debug!("term directory refresh throttled: one more queued");
+                spawn_extra(state.clone(), wait);
+            }
+        }
     }
 }
 
