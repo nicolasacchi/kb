@@ -5,7 +5,6 @@
 
 mod common;
 
-use futures::StreamExt;
 use kb_core::config::{
     DaemonSection, DefaultsSection, DispatchSection, KbConfig, KbSection, TerminalSection,
     UiSection,
@@ -1350,67 +1349,12 @@ async fn the_registry_harness_wins_over_the_body() {
 // DISPSTALE: every ledger row a card's life writes wakes the board once
 // ---------------------------------------------------------------------------
 
-/// An SSE subscription collecting every `dispatch.updated` payload.
-struct Sse {
-    buf: std::sync::Arc<std::sync::Mutex<String>>,
-}
-
-impl Sse {
-    async fn start(addr: std::net::SocketAddr) -> Self {
-        let buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-        let sink = buf.clone();
-        let resp = reqwest::Client::new()
-            .get(format!("http://{addr}/api/events"))
-            .send()
-            .await
-            .unwrap();
-        assert!(resp.status().is_success());
-        tokio::spawn(async move {
-            let mut stream = resp.bytes_stream();
-            while let Some(Ok(bytes)) = stream.next().await {
-                sink.lock()
-                    .unwrap()
-                    .push_str(&String::from_utf8_lossy(&bytes));
-            }
-        });
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        Sse { buf }
-    }
-
-    fn payloads(&self) -> Vec<Value> {
-        let text = self.buf.lock().unwrap().replace("\r\n", "\n");
-        let mut out = Vec::new();
-        for block in text.split("\n\n") {
-            if !block.lines().any(|l| l.trim() == "event: dispatch.updated") {
-                continue;
-            }
-            for line in block.lines() {
-                if let Some(d) = line.strip_prefix("data:") {
-                    let v: Value = serde_json::from_str(d.trim()).unwrap();
-                    out.push(v.get("payload").cloned().unwrap_or(v));
-                }
-            }
-        }
-        out
-    }
-
-    /// Wait (bounded) for `n` payloads, then let a stray extra one land.
-    async fn settled(&self, n: usize) -> Vec<Value> {
-        let end = tokio::time::Instant::now() + Duration::from_secs(5);
-        while self.payloads().len() < n && tokio::time::Instant::now() < end {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        self.payloads()
-    }
-}
-
 /// After an action: the ledger grew by `k` rows, exactly `k` new frames
 /// arrived (one per row, in order), and the newest frame names the act's
 /// state as the ledger derives it now (and `want`, when given).
 async fn expect_frames(
     s: &Stack,
-    sse: &Sse,
+    sse: &common::Sse,
     seen: &mut (usize, usize),
     what: &str,
     want: Option<&str>,
@@ -1438,7 +1382,7 @@ async fn expect_frames(
 #[tokio::test]
 async fn every_row_a_permission_card_ends_with_emits_one_frame_naming_the_state() {
     let s = on().await;
-    let sse = Sse::start(s.addr).await;
+    let sse = common::Sse::start(s.addr).await;
     let mut seen = (0usize, 0usize);
 
     // Allow once: request, the tap, then the hook's first poll (delivered).

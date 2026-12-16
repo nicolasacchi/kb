@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -128,6 +128,32 @@ path = "${source}"
         body: { scrubbed: INTERRUPT_TEXT, sha256: zeros, len: INTERRUPT_TEXT.length },
         consent: "operator",
       }),
+      // DISPSTALE: d-4 is approved by the first test below; d-5 is seeded 270 s old, so the daemon's own 1 s sweep
+      // (boot-tracked pending acts) expires it ~30 s after boot with no tap at all. Both are gone before the suite
+      // that counts three cards runs. The ledger is only written here, before the daemon opens it: the daemon owns
+      // its seq counter afterwards.
+      row({
+        seq: 4,
+        id: "d-4",
+        at: nowSecs,
+        kind: "ask",
+        from: { kind: "session", id: "s-demo-aa11", harness: "claude", strength: "claimed" },
+        to: { session_id: "s-demo-bb22", harness: "omp", cwd_basename: "demo" },
+        depth: 0,
+        body: { scrubbed: "a question whose card must close on the tap alone", sha256: zeros, len: 50 },
+        consent: "operator",
+      }),
+      row({
+        seq: 5,
+        id: "d-5",
+        at: nowSecs - 270,
+        kind: "ask",
+        from: { kind: "session", id: "s-demo-aa11", harness: "claude", strength: "claimed" },
+        to: { session_id: "s-demo-bb22", harness: "omp", cwd_basename: "demo" },
+        depth: 0,
+        body: { scrubbed: "a question nobody answered in time", sha256: zeros, len: 35 },
+        consent: "operator",
+      }),
       "",
     ].join("\n"),
     "utf-8",
@@ -152,6 +178,34 @@ path = "${source}"
 test.afterAll(() => {
   proc?.kill("SIGTERM");
   proc = null;
+});
+
+// DISPSTALE - the board must follow the operator's own tap and the daemon's own expiry with no reload. These run FIRST
+// (the counting suite below expects d-4 and d-5 gone).
+test.describe.configure({ mode: "serial" });
+test.describe("DISPSTALE: the board follows the tap and the expiry", () => {
+  test("Approve leaves Needs-you with no reload even when the event stream delivers nothing", async ({ page }) => {
+    // `?sse=direct` runs the stream in this tab, where the route below can cut it.
+    await page.route("**/api/events*", (r) => r.abort());
+    await page.goto(`${BASE}/dispatch?sse=direct`);
+    const need = page.locator('[data-testid="dispatch-needs-row"][data-act-id="d-4"]');
+    await expect(need).toHaveCount(1);
+    await need.getByRole("button", { name: /^Approve d-4/ }).click();
+    await expect(need).toHaveCount(0, { timeout: 10_000 });
+    const act = page.locator('[data-testid="dispatch-act"][data-act-id="d-4"]');
+    await expect(act.getByTestId("dispatch-state")).toHaveAttribute("data-state", "queued");
+  });
+
+  test("a pending act the daemon expires on its own leaves Needs-you by the event stream, with no reload", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.goto(`${BASE}/dispatch`);
+    const need = page.locator('[data-testid="dispatch-needs-row"][data-act-id="d-5"]');
+    await expect(need).toHaveCount(1);
+    // Nobody taps: the daemon's sweep appends pending-expired and only its event can tell this page.
+    await expect(need).toHaveCount(0, { timeout: 60_000 });
+    const act = page.locator('[data-testid="dispatch-act"][data-act-id="d-5"]');
+    await expect(act.getByTestId("dispatch-state")).toHaveAttribute("data-state", "expired");
+  });
 });
 
 test.describe("dispatch board", () => {
@@ -313,57 +367,5 @@ test.describe("DISPRULEUI: always allow on a phone", () => {
     await expect(ok.getByTestId("dispatch-perm-allow")).toBeEnabled();
     await expect(ok.getByTestId("dispatch-perm-deny")).toBeEnabled();
     expect(posts).toEqual(["/api/dispatch/rules"]);
-  });
-});
-
-// DISPSTALE - the board must follow the operator's own tap and the daemon's own expiry with no reload. The extra acts
-// are appended to the ledger file at run time (after the suite above has counted its three cards); ids equal seqs.
-function appendAct(ageSecs: number, text: string): string {
-  const seq = ledgerLines().length + 1;
-  const id = `d-${seq}`;
-  appendFileSync(
-    ledgerPath,
-    row({
-      seq,
-      id,
-      at: Math.floor(Date.now() / 1000) - ageSecs,
-      kind: "ask",
-      from: { kind: "session", id: "s-demo-aa11", harness: "claude", strength: "claimed" },
-      to: { session_id: "s-demo-bb22", harness: "omp", cwd_basename: "demo" },
-      depth: 0,
-      body: { scrubbed: text, sha256: "0".repeat(64), len: text.length },
-      consent: "operator",
-    }) + "\n",
-    "utf-8",
-  );
-  return id;
-}
-
-test.describe("DISPSTALE: the board follows the tap and the expiry", () => {
-  test("Approve leaves Needs-you with no reload even when the event stream delivers nothing", async ({ page }) => {
-    const id = appendAct(0, "a question whose card must close on the tap alone");
-    // `?sse=direct` runs the stream in this tab, where the route below can cut it.
-    await page.route("**/api/events*", (r) => r.abort());
-    await page.goto(`${BASE}/dispatch?sse=direct`);
-    const need = page.locator(`[data-testid="dispatch-needs-row"][data-act-id="${id}"]`);
-    await expect(need).toHaveCount(1);
-    await need.getByRole("button", { name: new RegExp(`^Approve ${id}`) }).click();
-    await expect(need).toHaveCount(0, { timeout: 10_000 });
-    const act = page.locator(`[data-testid="dispatch-act"][data-act-id="${id}"]`);
-    await expect(act.getByTestId("dispatch-state")).toHaveAttribute("data-state", "queued");
-  });
-
-  test("a pending act the daemon expires leaves Needs-you by the event stream, with no reload", async ({ page }) => {
-    // Past the five-minute window: the daemon closes it with a pending-expired row when it is tapped.
-    const id = appendAct(400, "a question nobody answered in time");
-    await page.goto(`${BASE}/dispatch`);
-    const need = page.locator(`[data-testid="dispatch-needs-row"][data-act-id="${id}"]`);
-    await expect(need).toHaveCount(1);
-    // The tap comes from outside this page, so only the daemon's event can tell it.
-    const res = await page.request.post(`${BASE}/api/dispatch/${id}/approve`, {
-      headers: { Origin: BASE, "X-Kb-Intent": "terminal" },
-    });
-    expect(res.status()).toBe(409);
-    await expect(need).toHaveCount(0, { timeout: 10_000 });
   });
 });

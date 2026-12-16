@@ -5,7 +5,6 @@
 
 mod common;
 
-use futures::StreamExt;
 use kb_core::config::{
     DaemonSection, DefaultsSection, DispatchSection, KbConfig, KbSection, TerminalSection,
     UiSection,
@@ -1313,45 +1312,10 @@ async fn a_truncated_omp_command_is_never_answered_by_a_standing_allow_rule() {
 // DISPSTALE: a rule's life wakes the board once per ledger row
 // ---------------------------------------------------------------------------
 
-/// Every `dispatch.updated` payload the stream carried, after a settle delay.
-async fn dispatch_payloads(buf: &std::sync::Arc<std::sync::Mutex<String>>) -> Vec<Value> {
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let text = buf.lock().unwrap().replace("\r\n", "\n");
-    let mut out = Vec::new();
-    for block in text.split("\n\n") {
-        if !block.lines().any(|l| l.trim() == "event: dispatch.updated") {
-            continue;
-        }
-        for line in block.lines() {
-            if let Some(d) = line.strip_prefix("data:") {
-                let v: Value = serde_json::from_str(d.trim()).unwrap();
-                out.push(v.get("payload").cloned().unwrap_or(v));
-            }
-        }
-    }
-    out
-}
-
 #[tokio::test]
 async fn creating_a_rule_and_a_rule_decided_request_each_emit_one_frame_per_row() {
     let s = on().await;
-    let buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    let sink = buf.clone();
-    let resp = reqwest::Client::new()
-        .get(format!("http://{}/api/events", s.addr))
-        .send()
-        .await
-        .unwrap();
-    assert!(resp.status().is_success());
-    tokio::spawn(async move {
-        let mut stream = resp.bytes_stream();
-        while let Some(Ok(bytes)) = stream.next().await {
-            sink.lock()
-                .unwrap()
-                .push_str(&String::from_utf8_lossy(&bytes));
-        }
-    });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let sse = common::Sse::start(s.addr).await;
 
     // "Always allow": the rule row wakes the board once.
     let rid = make_rule(
@@ -1359,7 +1323,7 @@ async fn creating_a_rule_and_a_rule_decided_request_each_emit_one_frame_per_row(
         &bash_rule("exact", "allow", "touch /tmp/kbperm-a", None),
     )
     .await;
-    let got = dispatch_payloads(&buf).await;
+    let got = sse.settled(1).await;
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0]["id"], rid.as_str());
     assert_eq!(got[0]["kind"], "rule");
@@ -1369,7 +1333,7 @@ async fn creating_a_rule_and_a_rule_decided_request_each_emit_one_frame_per_row(
     let (st, v) = perm(s.addr, SID, "touch /tmp/kbperm-a").await;
     assert_eq!(st, 202, "{v}");
     let id = v["id"].as_str().unwrap().to_string();
-    let got = dispatch_payloads(&buf).await;
+    let got = sse.settled(3).await;
     assert_eq!(got.len(), 3, "{got:?}");
     assert_eq!(got[1]["id"], id.as_str());
     assert_eq!(got[2]["kind"], "approve");
@@ -1378,7 +1342,7 @@ async fn creating_a_rule_and_a_rule_decided_request_each_emit_one_frame_per_row(
 
     // The hook's first poll delivers it: one more frame.
     assert_eq!(poll(s.addr, &id, SID).await["state"], "allow");
-    let got = dispatch_payloads(&buf).await;
+    let got = sse.settled(4).await;
     assert_eq!(got.len(), 4, "{got:?}");
     assert_eq!(got[3]["kind"], "outcome");
     assert_eq!(got[3]["state"], "delivered");

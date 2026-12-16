@@ -3807,6 +3807,33 @@ mod tests {
         assert_eq!(r.svc.pending_count(), 0);
     }
 
+    // DISPSTALE: the daemon's own expiry (no tap) must tell the bus: one `appended` for the one expired row.
+    #[tokio::test]
+    async fn the_expiry_sweep_fires_one_appended_hook_for_the_expired_row() {
+        let r = rig();
+        let hooks = Arc::new(CountHooks::default());
+        let svc = DeliveryService::new(
+            r.ledger.clone(),
+            r.runner.clone(),
+            r.probe.clone(),
+            r.switch.clone(),
+            r.clock.clone(),
+        )
+        .with_hooks(hooks.clone());
+        let pending = r.act(Kind::Send, Consent::Operator, Some("wait"));
+        svc.hold_pending(pending, hold("raw words"));
+        r.clock.0.store(1199, Ordering::SeqCst);
+        assert_eq!(svc.expire_pending().await, 0);
+        assert!(hooks.appended.lock().unwrap().is_empty());
+        r.clock.0.store(1200, Ordering::SeqCst);
+        assert_eq!(svc.expire_pending().await, 1);
+        let seen = hooks.appended.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1, "exactly one appended hook: {seen:?}");
+        assert_eq!(seen[0].0, r.rows().last().unwrap().seq);
+        assert_eq!(svc.expire_pending().await, 0);
+        assert_eq!(hooks.appended.lock().unwrap().len(), 1, "no second fire");
+    }
+
     #[tokio::test]
     async fn an_approved_or_denied_act_is_never_expired_and_take_returns_the_text_once() {
         let r = rig();

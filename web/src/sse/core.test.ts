@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SSE_SILENCE_MS, SseCore, memoryCursorStore, type CoreSink } from "./core";
+import { SseCore, memoryCursorStore, type CoreSink } from "./core";
 import type { DaemonSnapshot, EventEnvelope } from "./protocol";
 
 const enc = new TextEncoder();
@@ -604,72 +604,5 @@ describe("SseCore — auth-suspect detection (CT)", () => {
 
     expect(core.snapshots()[0].authSuspect).toBe(true);
     core.stop();
-  });
-});
-
-describe("SseCore — silence watchdog (DISPSTALE)", () => {
-  it("aborts a connected stream that goes silent and reconnects with the cursor", async () => {
-    vi.useFakeTimers();
-    const d = fakeDaemon();
-    const r = recorder();
-    const core = new SseCore({
-      cursors: memoryCursorStore(),
-      sink: r.sink,
-      fetchImpl: d.fetchImpl,
-      random: () => 0.5,
-    });
-    core.setDaemons([URL_A]);
-    await settle();
-    d.conns[0].push(frame(7, "metrics.tick", {}));
-    await settle();
-    expect(r.statuses[r.statuses.length - 1].connected).toBe(true);
-    await vi.advanceTimersByTimeAsync(SSE_SILENCE_MS + 10);
-    await settle();
-    expect(r.statuses[r.statuses.length - 1].connected).toBe(false);
-    await vi.advanceTimersByTimeAsync(1000);
-    await settle();
-    expect(d.conns).toHaveLength(2);
-    expect(d.conns[1].url).toContain("last_event_id=7");
-    expect(r.statuses[r.statuses.length - 1].connected).toBe(true);
-    core.stop();
-  });
-
-  it("never reconnects a stream that keeps delivering ticks", async () => {
-    vi.useFakeTimers();
-    const d = fakeDaemon();
-    const r = recorder();
-    const core = new SseCore({
-      cursors: memoryCursorStore(),
-      sink: r.sink,
-      fetchImpl: d.fetchImpl,
-      random: () => 0.5,
-    });
-    core.setDaemons([URL_A]);
-    await settle();
-    for (let i = 1; i <= 30; i++) {
-      d.conns[0].push(frame(i, "metrics.tick", {}));
-      await vi.advanceTimersByTimeAsync(1000);
-      await settle();
-    }
-    expect(d.conns).toHaveLength(1);
-    expect(r.statuses[r.statuses.length - 1].connected).toBe(true);
-    core.stop();
-  });
-
-  it("stop() after a connect leaves no timer to reconnect", async () => {
-    vi.useFakeTimers();
-    const d = fakeDaemon();
-    const r = recorder();
-    const core = new SseCore({
-      cursors: memoryCursorStore(),
-      sink: r.sink,
-      fetchImpl: d.fetchImpl,
-    });
-    core.setDaemons([URL_A]);
-    await settle();
-    core.stop();
-    await vi.advanceTimersByTimeAsync(SSE_SILENCE_MS * 5);
-    await settle();
-    expect(d.conns).toHaveLength(1);
   });
 });

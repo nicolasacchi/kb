@@ -31,13 +31,6 @@ import { readSseStream, type SseFrame } from "./stream";
 
 const BACKOFF_INITIAL_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
-/// DISPSTALE — silence watchdog. The daemon emits a `metrics.tick` frame every
-/// second, so a connected stream that delivers nothing for this long is dead
-/// (a phone radio that slept, a proxy that cut an idle connection): nothing
-/// errors on a half-open fetch, so without this the board never hears the
-/// frame of the operator's own tap. Fires -> abort -> the ordinary backoff
-/// reconnect with the saved cursor (no second stream, no polling).
-export const SSE_SILENCE_MS = 8000;
 /// ±25% jitter on the slept delay — thundering-herd insurance for a fleet
 /// of tabs/daemons that all failed at the same instant (a daemon bounce,
 /// a network blip). The random source (`SseCore`'s `random` option) is
@@ -104,10 +97,6 @@ type DaemonState = {
   openCommentsByArtifact: Map<string, number>;
   /// CT — see the module-doc note above. Cleared on a genuine connect.
   authSuspect: boolean;
-  /// DISPSTALE — the pending silence timer and whether it (not a teardown)
-  /// aborted the current attempt.
-  silenceTimer: ReturnType<typeof setTimeout> | null;
-  silenced: boolean;
 };
 
 /// See the CT module-doc note above. Only the redirect/status checks are
@@ -144,21 +133,17 @@ export class SseCore {
   /// Injectable so backoff-jitter tests can pin the spread instead of
   /// asserting on a range.
   private random: () => number;
-  private silenceMs: number;
 
   constructor(opts: {
     cursors: CursorStore;
     sink: CoreSink;
     fetchImpl?: typeof fetch;
     random?: () => number;
-    /// Test seam for the DISPSTALE watchdog (default `SSE_SILENCE_MS`).
-    silenceMs?: number;
   }) {
     this.cursors = opts.cursors;
     this.sink = opts.sink;
     this.fetchImpl = opts.fetchImpl ?? fetch.bind(globalThis);
     this.random = opts.random ?? Math.random;
-    this.silenceMs = opts.silenceMs ?? SSE_SILENCE_MS;
   }
 
   /// Bring connections in line with the URL list — open new ones, close
@@ -198,8 +183,6 @@ export class SseCore {
       openErrors: 0,
       openCommentsByArtifact: new Map(),
       authSuspect: false,
-      silenceTimer: null,
-      silenced: false,
     };
     this.daemons.set(url, state);
     this.sink.status(this.snapshot(state));
@@ -212,23 +195,6 @@ export class SseCore {
     this.daemons.delete(url);
     state.abort?.abort();
     if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
-    this.clearSilence(state);
-  }
-
-  private clearSilence(state: DaemonState) {
-    if (state.silenceTimer) clearTimeout(state.silenceTimer);
-    state.silenceTimer = null;
-  }
-
-  /// (Re)arm the silence timer for the CURRENT attempt `ac`.
-  private armSilence(state: DaemonState, ac: AbortController) {
-    this.clearSilence(state);
-    state.silenceTimer = setTimeout(() => {
-      state.silenceTimer = null;
-      if (state.abort !== ac || ac.signal.aborted) return;
-      state.silenced = true;
-      ac.abort();
-    }, this.silenceMs);
   }
 
   /// One connection attempt: fetch the stream, drain frames until the
@@ -237,7 +203,6 @@ export class SseCore {
   private async pump(state: DaemonState) {
     const ac = new AbortController();
     state.abort = ac;
-    state.silenced = false;
     const lid = this.cursors.get(state.url);
     const url =
       `${state.url}/api/events` +
@@ -272,22 +237,13 @@ export class SseCore {
       state.connected = true;
       state.backoff = BACKOFF_INITIAL_MS;
       this.sink.status(this.snapshot(state));
-      this.armSilence(state, ac);
-      await readSseStream(res.body, (frame) => {
-        this.armSilence(state, ac);
-        this.handleFrame(state, frame);
-      });
+      await readSseStream(res.body, (frame) => this.handleFrame(state, frame));
       // Stream ended cleanly — daemon shutting down (take_until closes
       // SSE on SIGTERM). Fall through to the reconnect path.
     } catch {
       // Network error, non-2xx, or abort.
     }
-    this.clearSilence(state);
-    if (
-      (ac.signal.aborted && !state.silenced) ||
-      this.stopped ||
-      !this.daemons.has(state.url)
-    ) {
+    if (ac.signal.aborted || this.stopped || !this.daemons.has(state.url)) {
       return; // intentional teardown
     }
     if (state.connected) {
