@@ -171,6 +171,7 @@ async fn run_started(state: &Arc<KbHandles>) {
 /// The success-only half of a refresh: a malformed `Ok` shape must never wipe
 /// the directory nor evaluate a remembered claim; only a parseable list does
 /// the `replace` and then the re-evaluation. Returns whether it applied.
+#[cfg(test)]
 pub(crate) fn apply_list_data(
     dir: &crate::terminal::binding::TermDirectory,
     registry: &crate::live_registry::LiveRegistry,
