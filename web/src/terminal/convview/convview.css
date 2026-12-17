@@ -529,6 +529,59 @@
   background: var(--kbcv-ansi-1);
 }
 
+/* CONVFOLD: the chevron that folds a visible tool block back to its one-line stand-in. */
+.kb-cvtool__fold,
+.kb-convview__itemfold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.4em;
+  height: 1.4em;
+  padding: 0;
+  margin: 0 0.3em 0 0;
+  vertical-align: -0.2em;
+  position: relative;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--kbcv-faint);
+  cursor: pointer;
+}
+
+/* On a non-tool block the chevron sits in the gutter, before the text. */
+.kb-convview__itemfold {
+  position: absolute;
+  left: 0;
+  top: 0;
+  margin: 0;
+}
+
+/* The chevron takes the gutter slot of the role mark (">" / dot). */
+.kb-convview__item.kb-convview__item--fold[data-kb-kind]::before {
+  content: none;
+}
+
+.kb-cvtool__fold:hover,
+.kb-convview__itemfold:hover {
+  color: var(--kbcv-fg);
+}
+
+.kb-cvtool__fold:focus-visible,
+.kb-convview__itemfold:focus-visible {
+  outline: 2px solid var(--kbcv-accent);
+  outline-offset: 1px;
+}
+
+.kb-cvtool__fold[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.kb-cvtool__fold .kb-convview__disc-chev,
+.kb-convview__itemfold .kb-convview__disc-chev {
+  transform: rotate(90deg);
+}
+
 .kb-cvtool__name {
   font-weight: 700;
   color: var(--kbcv-fg);
