@@ -5,6 +5,20 @@
 // by block so a prepend keeps every measured size. A "Load earlier" prepend keeps
 // the block the operator was reading where it was (key + offset, restored after
 // the blocks change).
+//
+// CONVFOLD - folding is per block and reversible. Each item has an optional override
+// ("open" | "folded") keyed `${turn.id}:${index}:${kind}`; the effective state is the override,
+// else the kind default (`effectiveOpen`). A fold line opens its block, a chevron on an open
+// tool block (or on a non-tool block that was opened from its fold line) folds it again.
+// Precedence, in order:
+//   1. The find's ACTIVE hit forces its own block open whatever the override says (the chevron is
+//      then aria-disabled "Held open by find"); when the hit moves on or find closes, the stored
+//      override (or the kind default) applies again. A match that is not the active hit never
+//      opens anything.
+//   2. A per-block override beats the kind default...
+//   3. ...except that flipping a kind chip clears every override of that kind, so the chip still
+//      means "all of this kind now". Overrides of other kinds survive.
+// State is browser-local and per list instance: not persisted, nothing on the server.
 
 import {
   forwardRef,
@@ -28,7 +42,18 @@ import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvMarkdown } from "./ConvMarkdown";
 import { ConvToolLine } from "./ConvToolLine";
 import { ConvHighlightContext, ConvText, copyText, keepFocus } from "./ConvText";
-import { foldLine, isOpen, kindOf, decisionKinds, type ItemKind, type KindStates, type TurnBlock } from "./convKinds";
+import {
+  decisionKinds,
+  effectiveOpen,
+  foldLine,
+  isOpen,
+  KIND_CHIPS,
+  kindOf,
+  type FoldOverride,
+  type ItemKind,
+  type KindStates,
+  type TurnBlock,
+} from "./convKinds";
 import type { LinkCtx } from "./convLinks";
 import { agentName } from "../harnessCaps";
 import { answerText, promptText } from "./convState";
@@ -130,18 +155,24 @@ interface ItemProps {
   index: number;
   kind: ItemKind;
   states: KindStates;
-  expanded: boolean;
-  onExpand(): void;
+  /** The fold key of this item face (`data-fold-key` on its toggle). */
+  itemKey: string;
+  /** Effective open state before the find's force. */
+  open: boolean;
+  override: FoldOverride | undefined;
+  /** `from` is the clicked toggle (the scroll anchor and the focus handoff read it). */
+  onToggle(next: boolean, from: HTMLElement | null): void;
   linkCtx: LinkCtx;
 }
 
-function ItemRow({ turn, item, index, kind, states, expanded, onExpand, linkCtx }: ItemProps): ReactElement | null {
+function ItemRow({ turn, item, index, kind, states, itemKey, open, override, onToggle, linkCtx }: ItemProps): ReactElement | null {
   const hl = useContext(ConvHighlightContext);
+  const phone = useContext(ConvPhoneContext);
   if (kind === "system") return null;
   const hitKey = `${turn.id}:${index}`;
   // The find's active hit shows its own line open (that hit only; the fold state is untouched).
   const forced = hl.activeKey !== null && (hl.activeKey === hitKey || hl.activeKey.startsWith(`${hitKey}:`));
-  if (!isOpen(kind, states) && !expanded && !forced) {
+  if (!open && !forced) {
     const fl = foldLine(kind, item);
     return (
       <button
@@ -149,9 +180,11 @@ function ItemRow({ turn, item, index, kind, states, expanded, onExpand, linkCtx 
         className="kb-convview__fold"
         data-kb-kind={kind}
         data-testid="convview-fold"
+        data-fold-key={itemKey}
+        aria-expanded="false"
         title="Show this line"
         onMouseDown={keepFocus}
-        onClick={onExpand}
+        onClick={(e) => onToggle(true, e.currentTarget)}
       >
         <span className="kb-convview__fold-text">{fl.text || kind}</span>
         <span className="kb-convview__fold-chars">{fl.chars} chars</span>
@@ -175,7 +208,15 @@ function ItemRow({ turn, item, index, kind, states, expanded, onExpand, linkCtx 
       body = <ConvText text={kind === "mine" ? (item.answer ?? "") : item.prompt} ctx={linkCtx} hitKey={hitKey} />;
       break;
     case "ToolCall":
-      body = <ConvToolLine item={item} ctx={linkCtx} hitKey={hitKey} ordinal={turn.ordinal} />;
+      body = (
+        <ConvToolLine
+          item={item}
+          ctx={linkCtx}
+          hitKey={hitKey}
+          ordinal={turn.ordinal}
+          fold={{ foldKey: itemKey, held: forced, onFold: (from) => onToggle(false, from) }}
+        />
+      );
       break;
     case "KbCommand":
       body = <ConvText text={`kb ${item.verb} ${item.args}`} ctx={linkCtx} hitKey={hitKey} />;
@@ -189,12 +230,31 @@ function ItemRow({ turn, item, index, kind, states, expanded, onExpand, linkCtx 
     default:
       return null;
   }
+  // A non-tool block gets a chevron only when it is open because of its own override (opened from
+  // its fold line). Default-open prose gets none, so it can never be folded by a user override: the
+  // only fold of such a block is its kind chip.
+  const itemChevron = item.item !== "ToolCall" && override === "open" && !isOpen(kind, states);
   return (
     <div
-      className={`kb-convview__item${item.item === "Prose" && kind === "claude" ? " kb-convview__item--md" : ""}${item.item === "ToolCall" ? " kb-convview__item--tool" : ""}`}
+      className={`kb-convview__item${item.item === "Prose" && kind === "claude" ? " kb-convview__item--md" : ""}${item.item === "ToolCall" ? " kb-convview__item--tool" : ""}${itemChevron ? " kb-convview__item--fold" : ""}`}
       data-kb-kind={kind}
       data-testid="convview-item"
     >
+      {itemChevron ? (
+        <button
+          type="button"
+          className="kb-convview__itemfold"
+          data-testid="convview-itemfold"
+          data-fold-key={itemKey}
+          aria-expanded="true"
+          aria-label="Fold this line"
+          title="Fold this line"
+          onMouseDown={keepFocus}
+          onClick={(e) => onToggle(false, e.currentTarget)}
+        >
+          <ConvIcon name="chevron" phone={phone} />
+        </button>
+      ) : null}
       {body}
     </div>
   );
@@ -206,6 +266,7 @@ interface RunMember {
   item: Item;
   index: number;
   kind: ItemKind;
+  override: FoldOverride | undefined;
 }
 
 const RUN_NOUN: Record<ItemKind, [string, string]> = {
@@ -229,7 +290,7 @@ interface RunProps {
   members: readonly RunMember[];
   states: KindStates;
   linkCtx: LinkCtx;
-  onExpand(key: string): void;
+  onToggle(key: string, next: boolean, from?: HTMLElement | null): void;
 }
 
 /**
@@ -237,7 +298,7 @@ interface RunProps {
  * count, a chevron) instead of a dashed row each. A tap opens every item of the run. The find's
  * active hit still shows its own line open: it splits the run around itself.
  */
-function PhoneRun({ turn, members, states, linkCtx, onExpand }: RunProps): ReactElement {
+function PhoneRun({ turn, members, states, linkCtx, onToggle }: RunProps): ReactElement {
   const hl = useContext(ConvHighlightContext);
   const segments: Array<{ forced: RunMember } | { run: RunMember[] }> = [];
   for (const m of members) {
@@ -261,8 +322,10 @@ function PhoneRun({ turn, members, states, linkCtx, onExpand }: RunProps): React
               index={m.index}
               kind={m.kind}
               states={states}
-              expanded={false}
-              onExpand={() => onExpand(m.key)}
+              itemKey={m.key}
+              open={false}
+              override={m.override}
+              onToggle={(next, from) => onToggle(m.key, next, from)}
               linkCtx={linkCtx}
             />
           );
@@ -278,11 +341,15 @@ function PhoneRun({ turn, members, states, linkCtx, onExpand }: RunProps): React
             data-kb-kind={only}
             data-testid="convview-fold"
             data-run={seg.run.length}
+            data-fold-key={seg.run[0].key}
+            data-fold-members={seg.run.map((m) => m.key).join(" ")}
+            aria-expanded="false"
             aria-label={`Show ${label}`}
             title={`Show ${label}`}
             onMouseDown={keepFocus}
-            onClick={() => {
-              for (const m of seg.run) onExpand(m.key);
+            onClick={(e) => {
+              const from = e.currentTarget;
+              seg.run.forEach((m, i) => onToggle(m.key, true, i === 0 ? from : null));
             }}
           >
             <Icon.Layers width={16} height={16} aria-hidden="true" focusable={false} />
@@ -298,20 +365,20 @@ function PhoneRun({ turn, members, states, linkCtx, onExpand }: RunProps): React
 interface RowProps {
   states: KindStates;
   linkCtx: LinkCtx;
-  expandedKeys: ReadonlySet<string>;
-  onExpand(key: string): void;
+  overrides: ReadonlyMap<string, FoldOverride>;
+  onToggle(key: string, next: boolean, from?: HTMLElement | null): void;
   harness: string;
 }
 
-/** Whether the two expanded sets agree on every key that belongs to one of these turns. */
-function sameExpandedFor(ids: readonly string[], a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+/** Whether the two override maps agree on every key that belongs to one of these turns. */
+function sameOverridesFor(ids: readonly string[], a: ReadonlyMap<string, FoldOverride>, b: ReadonlyMap<string, FoldOverride>): boolean {
   if (a === b) return true;
   const mine = (k: string): boolean => ids.some((id) => k.startsWith(`${id}:`));
   let na = 0;
-  for (const k of a) {
+  for (const [k, v] of a) {
     if (!mine(k)) continue;
     na += 1;
-    if (!b.has(k)) return false;
+    if (b.get(k) !== v) return false;
   }
   let nb = 0;
   for (const k of b) if (mine(k)) nb += 1;
@@ -329,20 +396,20 @@ const turnPropsEqual = (p: RowProps & { turn: Turn }, n: RowProps & { turn: Turn
   p.turn === n.turn &&
   p.states === n.states &&
   p.linkCtx === n.linkCtx &&
-  p.onExpand === n.onExpand &&
+  p.onToggle === n.onToggle &&
   p.harness === n.harness &&
-  sameExpandedFor([p.turn.id], p.expandedKeys, n.expandedKeys);
+  sameOverridesFor([p.turn.id], p.overrides, n.overrides);
 
 const blockPropsEqual = (p: RowProps & { block: TurnBlock }, n: RowProps & { block: TurnBlock }): boolean =>
   sameBlock(p.block, n.block) &&
   p.states === n.states &&
   p.linkCtx === n.linkCtx &&
-  p.onExpand === n.onExpand &&
+  p.onToggle === n.onToggle &&
   p.harness === n.harness &&
-  sameExpandedFor(blockTurns(n.block).map((t) => t.id), p.expandedKeys, n.expandedKeys);
+  sameOverridesFor(blockTurns(n.block).map((t) => t.id), p.overrides, n.overrides);
 
 const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): ReactElement {
-  const { turn, states, linkCtx, expandedKeys, onExpand, harness } = props;
+  const { turn, states, linkCtx, overrides, onToggle, harness } = props;
   convRenderProbe.current?.(turn.id);
   const phone = useContext(ConvPhoneContext);
   const inProgress = useContext(ConvProvisionalContext) === turn.id;
@@ -353,7 +420,7 @@ const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): React
   let run: RunMember[] = [];
   const flushRun = (): void => {
     if (run.length === 0) return;
-    rows.push(<PhoneRun key={`${run[0].key}:run`} turn={turn} members={run} states={states} linkCtx={linkCtx} onExpand={onExpand} />);
+    rows.push(<PhoneRun key={`${run[0].key}:run`} turn={turn} members={run} states={states} linkCtx={linkCtx} onToggle={onToggle} />);
     run = [];
   };
   turn.items.forEach((item, i) => {
@@ -379,9 +446,10 @@ const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): React
     }
     for (const kind of faces) {
       const key = `${turn.id}:${i}:${kind}`;
-      const expanded = expandedKeys.has(key);
-      if (phone && kind !== "system" && !isOpen(kind, states) && !expanded) {
-        run.push({ key, item, index: i, kind });
+      const override = overrides.get(key);
+      const open = effectiveOpen(kind, states, override);
+      if (phone && kind !== "system" && !open) {
+        run.push({ key, item, index: i, kind, override });
         continue;
       }
       flushRun();
@@ -393,8 +461,10 @@ const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): React
           index={i}
           kind={kind}
           states={states}
-          expanded={expanded}
-          onExpand={() => onExpand(key)}
+          itemKey={key}
+          open={open}
+          override={override}
+          onToggle={(next, from) => onToggle(key, next, from)}
           linkCtx={linkCtx}
         />,
       );
@@ -464,8 +534,46 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const harness = props.harness ?? "claude";
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const lastIntent = useRef(Number.NEGATIVE_INFINITY);
-  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const onExpand = useCallback((key: string): void => setExpandedKeys((s) => new Set(s).add(key)), []);
+  const [overrides, setOverrides] = useState<ReadonlyMap<string, FoldOverride>>(() => new Map());
+  // What a toggle must keep still across its commit: the toggle's own place in the scroller, whether the
+  // list was pinned at its end, and whether the keyboard was on the toggle.
+  const pendingFold = useRef<{ key: string; top: number; pinned: boolean; focus: boolean } | null>(null);
+  const statesRef = useRef(states);
+  statesRef.current = states;
+  const onToggle = useCallback((key: string, next: boolean, from?: HTMLElement | null): void => {
+    const el = scrollerRef.current;
+    if (from && el) {
+      pendingFold.current = {
+        key,
+        top: from.getBoundingClientRect().top - el.getBoundingClientRect().top,
+        pinned: el.scrollHeight - el.scrollTop - el.clientHeight <= AT_END_SLOP_PX,
+        focus: document.activeElement === from,
+      };
+    }
+    setOverrides((m) => {
+      // Always a new map: the commit effect below must run once per toggle, even for a no-op.
+      const n = new Map(m);
+      const kind = key.slice(key.lastIndexOf(":") + 1) as ItemKind;
+      // An override equal to the kind default carries no information.
+      if (next === isOpen(kind, statesRef.current)) n.delete(key);
+      else n.set(key, next ? "open" : "folded");
+      return n;
+    });
+  }, []);
+  // A kind chip flip means "all of this kind now": drop that kind's overrides, keep every other kind's.
+  const prevStates = useRef(states);
+  useLayoutEffect(() => {
+    const prev = prevStates.current;
+    prevStates.current = states;
+    if (prev === states) return;
+    const flipped = KIND_CHIPS.filter((k) => prev[k] !== states[k]);
+    if (flipped.length === 0) return;
+    setOverrides((m) => {
+      const n = new Map(m);
+      for (const k of m.keys()) if (flipped.some((f) => k.endsWith(`:${f}`))) n.delete(k);
+      return n.size === m.size ? m : n;
+    });
+  }, [states]);
   const windowed = blocks.length > WINDOW_BLOCKS;
   const keys = useMemo(() => blocks.map(blockKey), [blocks]);
 
@@ -691,8 +799,26 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [blocks.length, props.canLoadOlder, props.loadingOlder]);
 
+  // After a toggle commits: hold the toggle where it was (or the end, when pinned there) and hand the
+  // keyboard to the toggle that replaced the one it was on. A toggle never sets stickEnd.
+  useLayoutEffect(() => {
+    const p = pendingFold.current;
+    pendingFold.current = null;
+    const el = scrollerRef.current;
+    if (!p || !el) return;
+    const sel = (a: string): HTMLElement | null => el.querySelector<HTMLElement>(`[${a}]`);
+    const node = sel(`data-fold-key="${p.key}"`) ?? sel(`data-fold-members~="${p.key}"`);
+    if (p.pinned) scrollToEnd();
+    else if (node) {
+      const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - p.top;
+      if (delta !== 0) el.scrollTop += delta;
+    }
+    if (p.focus && node) node.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overrides]);
+
   const renderBlock = (b: TurnBlock): ReactElement => (
-    <BlockView block={b} states={states} linkCtx={linkCtx} expandedKeys={expandedKeys} onExpand={onExpand} harness={harness} />
+    <BlockView block={b} states={states} linkCtx={linkCtx} overrides={overrides} onToggle={onToggle} harness={harness} />
   );
 
   return (
