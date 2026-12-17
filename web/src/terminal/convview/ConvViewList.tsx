@@ -381,7 +381,7 @@ function sameOverridesFor(ids: readonly string[], a: ReadonlyMap<string, FoldOve
     if (b.get(k) !== v) return false;
   }
   let nb = 0;
-  for (const k of b) if (mine(k)) nb += 1;
+  for (const k of b.keys()) if (mine(k)) nb += 1;
   return na === nb;
 }
 
