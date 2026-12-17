@@ -1130,7 +1130,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           binding={props.binding}
           onRequestEnd={props.onRequestEnd}
           menuItems={props.menuItems}
-          expand={expand.offered ? { state: expand, send: sendExpand } : undefined}
+          expand={undefined /* TEMP bisect */}
           needsYou={termLive?.blocked === true}
           working={termLive?.state === "working"}
           contextPct={contextPct}
