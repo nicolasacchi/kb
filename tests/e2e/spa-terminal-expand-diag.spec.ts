@@ -87,29 +87,30 @@ async function tapCentre(page: Page, sel: string): Promise<void> {
 
 const labels = (page: Page) => page.locator(`${SHEET} [data-testid="kb-cmdp-row"] .kb-cmdp__label`);
 
-for (const harness of ["claude", "omp"]) {
-  test(`DIAG ${harness} typing into the commands search`, async ({ page }) => {
+for (const harness of ["claude"]) {
+  test(`DIAG ${harness} who prevents the key`, async ({ page }) => {
     await openPhone(page, harness);
     await openCommands(page);
     await expect(page.locator(SHEET)).toBeVisible();
     await page.evaluate(() => {
       const w = window as unknown as { __d: string[] };
       w.__d = [];
-      for (const t of ["keydown", "beforeinput", "input", "focusin", "focusout"]) {
-        window.addEventListener(
-          t,
-          (e) => {
-            const tg = e.target as HTMLElement;
-            w.__d.push(`${t}:${(e as KeyboardEvent).key ?? ""}:${tg.tagName}.${tg.className}`);
-            if (t === "keydown") setTimeout(() => w.__d.push(`  prevented=${e.defaultPrevented}`), 0);
-          },
-          true,
-        );
-      }
+      const orig = Event.prototype.preventDefault;
+      Event.prototype.preventDefault = function (this: Event) {
+        if (this.type === "keydown") w.__d.push("PREVENT " + (new Error().stack ?? "").split("\n").slice(1, 6).join(" <- "));
+        return orig.call(this);
+      };
     });
     await tapCentre(page, `${SHEET} input[type="search"]`);
-    for (const ch of "cl") await page.keyboard.press(ch);
-    console.log("DIAG", harness, JSON.stringify(await page.evaluate(() => (window as unknown as { __d: string[] }).__d)));
-    console.log("DIAG", harness, "val", await page.evaluate(() => (document.querySelector(".kb-cmdp__search") as HTMLInputElement | null)?.value));
+    await page.keyboard.press("c");
+    await page.waitForTimeout(200);
+    console.log("DIAG", JSON.stringify(await page.evaluate(() => (window as unknown as { __d: string[] }).__d)));
+    console.log(
+      "DIAG el",
+      await page.evaluate(() => {
+        const a = document.activeElement as HTMLInputElement;
+        return `ro=${a.readOnly} dis=${a.disabled} inert=${!!a.closest("[inert]")} hidden=${!!a.closest("[aria-hidden=true]")} val=${a.value}`;
+      }),
+    );
   });
 }
