@@ -850,6 +850,14 @@ describe("TERMURLCLICK plain click opens a link", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  it("unmounting removes the capture-phase press listener", async () => {
+    const { el } = await setup();
+    const removed = vi.spyOn(el, "removeEventListener");
+    act(() => root!.unmount());
+    root = null;
+    expect(removed).toHaveBeenCalledWith("mousedown", expect.any(Function), true);
+  });
+
   it("unmounting cancels a pending open", async () => {
     const { el, activate, open } = await setup();
     down(el);
