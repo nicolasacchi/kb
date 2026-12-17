@@ -452,6 +452,42 @@ test.describe("CVVIEW desktop 1280x720", () => {
     await expect(page.locator(VIEW)).toHaveCount(0);
   });
 
+  test("CONVFOLD a tool block opens from its fold line and folds again from its chevron, and the list does not move", async ({ page }) => {
+    await openTerm(page, { rich: true });
+    await openByWheel(page);
+    await page.waitForTimeout(400);
+    const fold = page.locator('[data-testid="convview-fold"][data-kb-kind="tools"]').first();
+    await fold.scrollIntoViewIfNeeded();
+    const key = (await fold.getAttribute("data-fold-key"))!;
+    expect(key).toContain(":tools");
+    const text = await fold.textContent();
+    // The first block the reader sees, and where it sits in the scroller.
+    const firstBlock = (): Promise<{ block: string | null; top: number }> =>
+      page.locator(SCROLL).evaluate((sc) => {
+        const top = sc.getBoundingClientRect().top;
+        for (const n of Array.from(sc.querySelectorAll<HTMLElement>("[data-block]"))) {
+          const r = n.getBoundingClientRect();
+          if (r.bottom > top) return { block: n.getAttribute("data-block"), top: r.top - top };
+        }
+        return { block: null, top: 0 };
+      });
+    const before = await firstBlock();
+    await fold.click();
+    const chevron = page.locator(`[data-testid="convview-toolfold"][data-fold-key="${key}"]`);
+    await expect(chevron).toBeVisible();
+    await expect(chevron).toHaveAttribute("aria-expanded", "true");
+    const opened = await firstBlock();
+    expect(opened.block).toBe(before.block);
+    expect(Math.abs(opened.top - before.top)).toBeLessThanOrEqual(2);
+    await chevron.click();
+    const back = page.locator(`[data-testid="convview-fold"][data-fold-key="${key}"]`);
+    await expect(back).toBeVisible();
+    await expect(back).toHaveText(text ?? "");
+    const closed = await firstBlock();
+    expect(closed.block).toBe(before.block);
+    expect(Math.abs(closed.top - before.top)).toBeLessThanOrEqual(2);
+  });
+
   test("DK-TERM-B the toolbar: icon chips with count badges, Raw as an icon, Back to live in words, no sideways scroll with the rail open", async ({ page }) => {
     await openTerm(page, { rich: true, shell: true });
     await expect(page.locator(".kb-termshell__rail")).toBeVisible();
