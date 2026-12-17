@@ -355,6 +355,11 @@ describe("MoreSheet Expand output (TERMEXPAND)", () => {
     const row = must("kb-term-phone-expand") as HTMLButtonElement;
     expect(row.disabled).toBe(true);
     expect(row.textContent).toContain(reason);
+    // Real gestures, not only HTMLElement.click(): pointer and mouse events dispatched at the disabled row.
+    act(() => {
+      for (const t of ["pointerdown", "pointerup", "mousedown", "mouseup", "click"]) row.dispatchEvent(new MouseEvent(t, { bubbles: true }));
+      row.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
     click("kb-term-phone-expand");
     expect(send).not.toHaveBeenCalled();
     expect(p.onClose).not.toHaveBeenCalled();
