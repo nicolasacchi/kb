@@ -87,21 +87,29 @@ async function tapCentre(page: Page, sel: string): Promise<void> {
 
 const labels = (page: Page) => page.locator(`${SHEET} [data-testid="kb-cmdp-row"] .kb-cmdp__label`);
 
-test("DIAG typing into the commands search", async ({ page }) => {
-  await openPhone(page, "claude");
-  await openCommands(page);
-  await expect(page.locator(SHEET)).toBeVisible();
-  const desc = () =>
-    page.evaluate(() => {
-      const a = document.activeElement as HTMLElement | null;
-      return `${a?.tagName}.${a?.className}|${a?.getAttribute("data-testid")}|val=${(a as HTMLInputElement | null)?.value}`;
+for (const harness of ["claude", "omp"]) {
+  test(`DIAG ${harness} typing into the commands search`, async ({ page }) => {
+    await openPhone(page, harness);
+    await openCommands(page);
+    await expect(page.locator(SHEET)).toBeVisible();
+    await page.evaluate(() => {
+      const w = window as unknown as { __d: string[] };
+      w.__d = [];
+      for (const t of ["keydown", "beforeinput", "input", "focusin", "focusout"]) {
+        window.addEventListener(
+          t,
+          (e) => {
+            const tg = e.target as HTMLElement;
+            w.__d.push(`${t}:${(e as KeyboardEvent).key ?? ""}:${tg.tagName}.${tg.className}`);
+            if (t === "keydown") setTimeout(() => w.__d.push(`  prevented=${e.defaultPrevented}`), 0);
+          },
+          true,
+        );
+      }
     });
-  console.log("DIAG0", await desc());
-  await tapCentre(page, `${SHEET} input[type="search"]`);
-  console.log("DIAG1", await desc());
-  for (const ch of "clear") {
-    await page.keyboard.press(ch);
-    console.log("DIAG key", ch, await desc(), await labels(page).count());
-  }
-  console.log("DIAG more rows", await page.locator('[data-testid="kb-term-more-sheet"]').count());
-});
+    await tapCentre(page, `${SHEET} input[type="search"]`);
+    for (const ch of "cl") await page.keyboard.press(ch);
+    console.log("DIAG", harness, JSON.stringify(await page.evaluate(() => (window as unknown as { __d: string[] }).__d)));
+    console.log("DIAG", harness, "val", await page.evaluate(() => (document.querySelector(".kb-cmdp__search") as HTMLInputElement | null)?.value));
+  });
+}
