@@ -87,30 +87,25 @@ async function tapCentre(page: Page, sel: string): Promise<void> {
 
 const labels = (page: Page) => page.locator(`${SHEET} [data-testid="kb-cmdp-row"] .kb-cmdp__label`);
 
-for (const harness of ["claude"]) {
-  test(`DIAG ${harness} who prevents the key`, async ({ page }) => {
-    await openPhone(page, harness);
-    await openCommands(page);
-    await expect(page.locator(SHEET)).toBeVisible();
+test("DIAG claude with the expand row", async ({ page }) => {
+  const frames: string[] = [];
+  page.on("websocket", (ws) => ws.on("framesent", (f) => frames.push(String(f.payload).slice(0, 80))));
+  await openPhone(page, "claude");
+  await page.locator(MORE).tap();
+  await expect(page.locator(COMMANDS_ROW)).toBeVisible();
+  console.log("DIAG rows", JSON.stringify(await page.evaluate(() => Array.from(document.querySelectorAll(".kb-term-more__list > *")).map((e) => `${e.getAttribute("data-testid")}|${(e as HTMLButtonElement).disabled}|${Math.round(e.getBoundingClientRect().top)}`))));
+  await page.locator(COMMANDS_ROW).tap();
+  await expect(page.locator(SHEET)).toBeVisible();
+  console.log("DIAG frames after commands tap", JSON.stringify(frames));
+  await tapCentre(page, `${SHEET} input[type="search"]`);
+  await page.keyboard.press("c");
+  await page.waitForTimeout(200);
+  console.log(
+    "DIAG state",
     await page.evaluate(() => {
-      const w = window as unknown as { __d: string[] };
-      w.__d = [];
-      const orig = Event.prototype.preventDefault;
-      Event.prototype.preventDefault = function (this: Event) {
-        if (this.type === "keydown") w.__d.push("PREVENT " + (new Error().stack ?? "").split("\n").slice(1, 6).join(" <- "));
-        return orig.call(this);
-      };
-    });
-    await tapCentre(page, `${SHEET} input[type="search"]`);
-    await page.keyboard.press("c");
-    await page.waitForTimeout(200);
-    console.log("DIAG", JSON.stringify(await page.evaluate(() => (window as unknown as { __d: string[] }).__d)));
-    console.log(
-      "DIAG el",
-      await page.evaluate(() => {
-        const a = document.activeElement as HTMLInputElement;
-        return `ro=${a.readOnly} dis=${a.disabled} inert=${!!a.closest("[inert]")} hidden=${!!a.closest("[aria-hidden=true]")} val=${a.value}`;
-      }),
-    );
-  });
-}
+      const a = document.activeElement as HTMLInputElement;
+      return `hasFocus=${document.hasFocus()} tag=${a.tagName} cls=${a.className} type=${a.type} val=${a.value} vis=${document.visibilityState}`;
+    }),
+  );
+  console.log("DIAG frames end", JSON.stringify(frames));
+});
