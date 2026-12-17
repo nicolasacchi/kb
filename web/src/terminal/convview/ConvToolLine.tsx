@@ -193,17 +193,28 @@ export function RawResult({
   );
 }
 
+/** CONVFOLD: the fold chevron of a visible tool block (absent in a bare render: no chevron). */
+export interface ToolFold {
+  /** The block's fold key, carried as `data-fold-key` so a focus can follow the toggle. */
+  foldKey: string;
+  /** The find holds this block open: the chevron says so and does nothing. */
+  held: boolean;
+  onFold(from: HTMLElement): void;
+}
+
 export function ConvToolLine({
   item,
   ctx,
   hitKey,
   ordinal,
+  fold,
 }: {
   item: ToolItem;
   ctx: LinkCtx;
   hitKey: string;
   /** TURNSLIM: the owning turn's ordinal, for the on-demand full read of a truncated result. */
   ordinal?: number;
+  fold?: ToolFold;
 }): ReactElement {
   const status = toolStatus(item);
   const loadFull = useContext(ConvFullContext);
@@ -214,6 +225,24 @@ export function ConvToolLine({
   return (
     <div className="kb-cvtool-unit" data-testid="convview-toolunit">
       <span className={`kb-cvtool kb-cvtool--${status}`} data-status={status} data-testid="convview-toolline">
+        {fold ? (
+          <button
+            type="button"
+            className="kb-cvtool__fold"
+            data-testid="convview-toolfold"
+            data-fold-key={fold.foldKey}
+            aria-expanded="true"
+            aria-label={`Fold ${item.name}`}
+            title={fold.held ? "Held open by find" : "Fold this block"}
+            {...(fold.held ? { "aria-disabled": true } : {})}
+            onMouseDown={keepFocus}
+            onClick={(e) => {
+              if (!fold.held) fold.onFold(e.currentTarget);
+            }}
+          >
+            <ConvIcon name="chevron" phone={phone} />
+          </button>
+        ) : null}
         {GlyphIcon ? (
           <span className="kb-cvtool__dot kb-cvtool__dot--icon" role="img" aria-label={STATUS_LABEL[status]}>
             <GlyphIcon width={14} height={14} aria-hidden="true" focusable={false} />

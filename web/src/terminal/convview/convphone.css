@@ -387,6 +387,22 @@
   color: var(--kbcv-ansi-1);
 }
 
+/* CONVFOLD: a 44 px tap area around the fold chevron without growing the line. */
+.kb-convview[data-phone] .kb-cvtool__fold::after,
+.kb-convview[data-phone] .kb-convview__itemfold::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  transform: translate(-50%, -50%);
+}
+
+.kb-convview[data-phone] .kb-convview__itemfold {
+  left: 0;
+}
+
 .kb-convview[data-phone] .kb-convview__disc {
   gap: var(--pad-2);
   min-height: var(--touch-min);
