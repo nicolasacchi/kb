@@ -12,6 +12,7 @@ import {
   decisionKinds,
   foldLine,
   groupTurns,
+  effectiveOpen,
   isOpen,
   isVisible,
   kindOf,
@@ -245,5 +246,29 @@ describe("kindLabel", () => {
     expect(kindLabel("claude", "omp")).toBe("omp");
     expect(kindLabel("claude", "codex")).toBe("The agent");
     expect(kindLabel("mine", "omp")).toBe("Mine");
+  });
+});
+
+describe("effectiveOpen (CONVFOLD)", () => {
+  const folded = DEFAULT_KIND_STATES;
+  const open = { ...DEFAULT_KIND_STATES, tools: "open", shell: "open" } as typeof DEFAULT_KIND_STATES;
+
+  it("without an override it is the kind default", () => {
+    expect(effectiveOpen("claude", folded, undefined)).toBe(true);
+    expect(effectiveOpen("tools", folded, undefined)).toBe(false);
+    expect(effectiveOpen("tools", open, undefined)).toBe(true);
+  });
+
+  it("an override beats the kind default in both directions", () => {
+    expect(effectiveOpen("tools", folded, "open")).toBe(true);
+    expect(effectiveOpen("tools", open, "folded")).toBe(false);
+    expect(effectiveOpen("claude", folded, "folded")).toBe(false);
+    expect(effectiveOpen("shell", folded, "folded")).toBe(false);
+  });
+
+  it("the system kind is never open, whatever the override", () => {
+    expect(effectiveOpen("system", open, undefined)).toBe(false);
+    expect(effectiveOpen("system", open, "open")).toBe(false);
+    expect(effectiveOpen("system", folded, "folded")).toBe(false);
   });
 });

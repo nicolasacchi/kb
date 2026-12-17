@@ -91,6 +91,18 @@ export function isOpen(kind: ItemKind, states: KindStates): boolean {
   return kind !== "system" && states[kind] === "open";
 }
 
+/** CONVFOLD: a per-block fold choice that beats the kind default until the kind chip flips. */
+export type FoldOverride = "open" | "folded";
+
+/**
+ * Is the item shown expanded? A per-block override wins over the kind default; `system` is never
+ * open (it is never rendered). The find's active hit is NOT part of this: the list ORs it in on top.
+ */
+export function effectiveOpen(kind: ItemKind, states: KindStates, override: FoldOverride | undefined): boolean {
+  if (kind === "system") return false;
+  return override === undefined ? isOpen(kind, states) : override === "open";
+}
+
 export interface TurnBlock {
   /** `null` for assistant turns that precede any human turn. */
   human: Turn | null;

@@ -314,3 +314,54 @@ describe("restoreFocusAfterMore", () => {
     expect(document.activeElement).toBe(other);
   });
 });
+
+describe("MoreSheet Expand output (TERMEXPAND)", () => {
+  it("absent when the host offers none", () => {
+    show(props());
+    expect(q("kb-term-phone-expand")).toBeNull();
+  });
+
+  it("an enabled row sends through the host's send once and closes the sheet", () => {
+    const send = vi.fn(() => true);
+    const p = show(props({ expand: { state: { offered: true, enabled: true }, send } }));
+    const row = must("kb-term-phone-expand") as HTMLButtonElement;
+    expect(row.disabled).toBe(false);
+    expect(row.textContent).toContain("Expand output");
+    expect(row.className).toContain("kb-term-more__row");
+    click("kb-term-phone-expand");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("sits above Commands, so every row below Commands keeps its place from the bottom", () => {
+    register();
+    show(props({ expand: { state: { offered: true, enabled: true }, send: vi.fn(() => true) } }));
+    const rows = [...m!.host.querySelectorAll<HTMLElement>(".kb-term-more__list > *")].map((e) => e.dataset.testid ?? "");
+    expect(rows.indexOf("kb-term-phone-expand")).toBeGreaterThan(-1);
+    expect(rows.indexOf("kb-term-phone-expand")).toBe(rows.indexOf("kb-term-more-commands") - 1);
+  });
+
+  it("a send that did not go out leaves the sheet open", () => {
+    const send = vi.fn(() => false);
+    const p = show(props({ expand: { state: { offered: true, enabled: true }, send } }));
+    click("kb-term-phone-expand");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(p.onClose).not.toHaveBeenCalled();
+  });
+
+  it.each(["Waiting on your answer", "Not attached", "Switch to Watch to use this"])("disabled with the reason %j, a tap does nothing", (reason) => {
+    const send = vi.fn(() => true);
+    const p = show(props({ expand: { state: { offered: true, enabled: false, reason }, send } }));
+    const row = must("kb-term-phone-expand") as HTMLButtonElement;
+    expect(row.disabled).toBe(true);
+    expect(row.textContent).toContain(reason);
+    // Real gestures, not only HTMLElement.click(): pointer and mouse events dispatched at the disabled row.
+    act(() => {
+      for (const t of ["pointerdown", "pointerup", "mousedown", "mouseup", "click"]) row.dispatchEvent(new MouseEvent(t, { bubbles: true }));
+      row.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    click("kb-term-phone-expand");
+    expect(send).not.toHaveBeenCalled();
+    expect(p.onClose).not.toHaveBeenCalled();
+  });
+});
