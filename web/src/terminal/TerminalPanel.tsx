@@ -78,6 +78,7 @@ import { useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
 import { statusChips, withRendererChip } from "./statusChips";
 import { CONV_FULLSCREEN_REASON } from "./harnessCaps";
+import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
 import { TermHeader } from "./TermHeader";
 import { TermStateOverlay, announceText, overlayKind } from "./TermStateOverlay";
 import { initialInputDelivered, initialInputText, markInitialInputDelivered } from "./initialInput";
@@ -235,6 +236,26 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const chips = useMemo(() => withRendererChip(statusChips(liveStatus), renderer), [liveStatus, renderer]);
   // PHUI-TERM: the phone title bar's state mark and context bar read the same beat-derived row (never bytes).
   const termLive = liveRows.find((r) => r.term === props.termId);
+  // TERMEXPAND: the Expand control's state comes from the typed beat fields and the stream phase, never from
+  // the screen's text. The refs let an activation re-check what the last render saw: a stale enabled row must
+  // not send after a blocked beat arrived.
+  const expandIn = {
+    harness: props.harness,
+    phase: state.phase,
+    blocked: termLive?.blocked,
+    request: termLive?.request,
+    mode: isMobile ? phoneMode : undefined,
+  };
+  const expand = expandState(expandIn);
+  const expandInRef = useRef(expandIn);
+  expandInRef.current = expandIn;
+  const sendExpand = (): boolean => {
+    const now = expandState(expandInRef.current);
+    if (!now.offered || !now.enabled) return false;
+    const ok = sessionRef.current?.sendInput(EXPAND_BYTES) ?? false;
+    if (ok) lastTypedRef.current = Date.now();
+    return ok;
+  };
   const ctxRaw = liveStatus?.context_pct;
   const contextPct = typeof ctxRaw === "number" && Number.isFinite(ctxRaw) && ctxRaw >= 0 && ctxRaw <= 100 ? ctxRaw : null;
   // The row's owner as the list states it (null = free). It retires the hint
@@ -1039,6 +1060,15 @@ export function TerminalPanel(props: TerminalPanelProps) {
       ? [row(byId(VERBS_GROUP, "commands"), { onSelect: openCommands, attrs: { "data-testid": "kb-term-more-commands" } })]
       : []),
     row(byId(VERBS_GROUP, "find"), { onSelect: openFind, attrs: { "data-testid": "kb-term-more-find" } }),
+    ...(expand.offered
+      ? [
+          row(byId(VERBS_GROUP, "expand"), {
+            onSelect: () => void sendExpand(),
+            ...(expand.enabled ? {} : { disabled: true, reason: expand.reason }),
+            attrs: { "data-testid": "kb-term-more-expand", title: EXPAND_TITLE },
+          }),
+        ]
+      : []),
     row(byId(VERBS_GROUP, "fullscreen"), {
       label: fs.on ? "Exit full screen" : "Full screen",
       onSelect: fs.toggle,
@@ -1100,6 +1130,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           binding={props.binding}
           onRequestEnd={props.onRequestEnd}
           menuItems={props.menuItems}
+          expand={expand.offered ? { state: expand, send: sendExpand } : undefined}
           needsYou={termLive?.blocked === true}
           working={termLive?.state === "working"}
           contextPct={contextPct}

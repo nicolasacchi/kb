@@ -1702,6 +1702,79 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(host!.querySelector(".kb-menu__reason")).toBeNull();
   });
 
+  describe("TERMEXPAND", () => {
+    const expandRow = (): HTMLButtonElement | null => q("kb-term-more-expand") as HTMLButtonElement | null;
+    const reasonOf = (): string | null => host!.querySelector(".kb-menu__reason")?.textContent ?? null;
+
+    it("claude, live, not blocked: the row follows Find, and one click sends exactly Ctrl-O once", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude", headerActions: <button data-testid="kb-term-commands-btn">Cmd</button> });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      const ids = items();
+      expect(ids.indexOf("kb-term-more-expand")).toBe(ids.indexOf("kb-term-more-find") + 1);
+      expect(expandRow()!.disabled).toBe(false);
+      expect(expandRow()!.getAttribute("title")).toBe("Sends Ctrl-O to the agent");
+      expect(text("kb-term-more-expand")).toContain("Expand output");
+      sendInputMock.mockClear();
+      act(() => expandRow()!.click());
+      expect(sendInputMock.mock.calls).toEqual([["\u000f"]]);
+    });
+
+    it("a blocked session, and one with a pending request, disable the row with the reason and send nothing", async () => {
+      for (const extra of [{ blocked: true }, { blocked: false, request: { kind: "question" } }]) {
+        liveRows = [{ session_id: "s1", term: "abcd1234", ...extra }];
+        await mountWith({ harness: "claude" });
+        act(() => lastSession!.callbacks.onState(LIVE_ST));
+        openMore();
+        expect(expandRow()!.disabled).toBe(true);
+        expect(reasonOf()).toBe("Waiting on your answer");
+        sendInputMock.mockClear();
+        act(() => expandRow()!.click());
+        expect(sendInputMock).not.toHaveBeenCalled();
+        act(() => root!.unmount());
+        host!.remove();
+        host = root = null;
+      }
+    });
+
+    it("a blocked beat arriving after the render disables the row and nothing is sent", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude" });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      expect(expandRow()!.disabled).toBe(false);
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: true }];
+      renderPanel();
+      expect(expandRow()!.disabled).toBe(true);
+      sendInputMock.mockClear();
+      act(() => expandRow()!.click());
+      expect(sendInputMock).not.toHaveBeenCalled();
+    });
+
+    it("a terminal that is not live says Not attached and sends nothing", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude" });
+      act(() => lastSession!.callbacks.onState({ ...LIVE_ST, phase: "reconnecting" }));
+      openMore();
+      expect(expandRow()!.disabled).toBe(true);
+      expect(reasonOf()).toBe("Not attached");
+      sendInputMock.mockClear();
+      act(() => expandRow()!.click());
+      expect(sendInputMock).not.toHaveBeenCalled();
+    });
+
+    it("omp (and any harness that is not claude) has no row at all", async () => {
+      await mountWith({ harness: "omp" });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      expect(expandRow()).toBeNull();
+      renderPanel({ harness: "codex" });
+      openMore();
+      expect(expandRow()).toBeNull();
+    });
+  });
+
   it("the End row: Remove for a stale or ended terminal, disabled while pending, and ONE request per press", async () => {
     const end = vi.fn();
     await mountWith({ onRequestEnd: end });

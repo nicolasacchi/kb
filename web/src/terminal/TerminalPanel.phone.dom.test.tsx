@@ -31,9 +31,14 @@ vi.mock("./session", () => ({
     start(): void {}
     dispose(): void {}
     kick(): void {}
+    sendInput(d: string): boolean {
+      live.sent.push(d);
+      return true;
+    }
   },
 }));
-vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
+const live = vi.hoisted(() => ({ rows: [] as Array<Record<string, unknown>>, sent: [] as string[] }));
+vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
 vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }) }));
 vi.mock("./phone/PhoneTerminal", () => ({
   PhoneTerminal: (p: { onClose?: () => void; renderDrive?: (api: { measure: () => null; fullscreen: boolean }) => unknown }) => {
@@ -187,5 +192,46 @@ describe("phone sheet", () => {
     }
     act(() => seam.onState!({ ...base, phase: "live" }));
     expect(last()).toBe(true);
+  });
+
+  // TERMEXPAND: the panel computes the Expand state and hands the phone sheet a state plus a send.
+  it("hands the phone view an Expand row for claude only, and its send is exactly Ctrl-O", () => {
+    const mountWithHarness = (harness: string): Record<string, unknown> => {
+      seam.phoneProps.length = 0;
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      act(() =>
+        root!.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <TerminalPanel termId="abcd1234" sid="s1" harness={harness} />
+          </QueryClientProvider>,
+        ),
+      );
+      return seam.phoneProps[seam.phoneProps.length - 1]!;
+    };
+    const base = { epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "x", exitCode: null, blockedReason: null };
+    live.rows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+    live.sent.length = 0;
+    const p = mountWithHarness("claude");
+    // Not live yet: offered, disabled.
+    expect((p.expand as { state: unknown }).state).toEqual({ offered: true, enabled: false, reason: "Not attached" });
+    act(() => seam.onState!({ ...base, phase: "live" }));
+    const live1 = seam.phoneProps[seam.phoneProps.length - 1]!.expand as { state: unknown; send: () => boolean };
+    expect(live1.state).toEqual({ offered: true, enabled: true });
+    expect(live1.send()).toBe(true);
+    expect(live.sent).toEqual(["\u000f"]);
+    // A blocked beat: disabled, and a stale send is refused at activation time.
+    live.rows = [{ session_id: "s1", term: "abcd1234", blocked: true }];
+    act(() => seam.onState!({ ...base, phase: "live", caption: "y" }));
+    const blocked = seam.phoneProps[seam.phoneProps.length - 1]!.expand as { state: unknown; send: () => boolean };
+    expect(blocked.state).toEqual({ offered: true, enabled: false, reason: "Waiting on your answer" });
+    expect(live1.send()).toBe(false);
+    expect(live.sent).toEqual(["\u000f"]);
+    act(() => root!.unmount());
+    host!.remove();
+    host = root = null;
+    live.rows = [];
+    expect(mountWithHarness("omp").expand).toBeUndefined();
   });
 });

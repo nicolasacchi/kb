@@ -25,6 +25,7 @@ import { kbdPlatform } from "./inputProxy";
 import { useMoreActionsState, type MoreActionsStore } from "./moreActions";
 import { usePhoneDirectPref, usePhoneSuggestOff } from "./phoneDirectPref";
 import type { MoreItem } from "./moreItem";
+import { EXPAND_LABEL, EXPAND_TITLE, type ExpandState } from "../expandKey";
 
 export interface MoreSheetProps {
   onClose: () => void;
@@ -35,6 +36,8 @@ export interface MoreSheetProps {
   fullscreen: { available: boolean; on: boolean; toggle: () => void };
   onRequestEnd?: (() => void) | undefined;
   menuItems?: readonly MoreItem[] | undefined;
+  /** TERMEXPAND: Ctrl-O to the agent. `send` returns whether the byte went out; the sheet closes only then. */
+  expand?: { state: ExpandState; send: () => boolean } | undefined;
 }
 
 /** The pointer rules every row shares: never take focus from the proxy or the composer. */
@@ -53,10 +56,11 @@ interface RowProps {
   /** A switch row: `role="switch"` with this state (the sheet stays open when it is flipped). */
   checked?: boolean | undefined;
   disabled?: boolean | undefined;
+  title?: string | undefined;
   onSelect: () => void;
 }
 
-function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, onSelect }: RowProps) {
+function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, title, onSelect }: RowProps) {
   return (
     <button
       type="button"
@@ -64,6 +68,7 @@ function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, onSel
       data-testid={testId}
       {...(checked !== undefined ? { role: "switch" as const, "aria-checked": checked } : { "aria-pressed": pressed })}
       disabled={disabled}
+      title={title}
       {...keep}
       onClick={onSelect}
     >
@@ -79,7 +84,7 @@ function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, onSel
 }
 
 export function MoreSheet(props: MoreSheetProps) {
-  const { onClose, store, grid, cropped, font, fullscreen, onRequestEnd, menuItems } = props;
+  const { onClose, store, grid, cropped, font, fullscreen, onRequestEnd, menuItems, expand } = props;
   const state = useMoreActionsState(store);
   // Keyboard suggestions only matter while direct typing is on, and only act on Android (KBDSUGG).
   const [directOn] = usePhoneDirectPref();
@@ -200,6 +205,19 @@ export function MoreSheet(props: MoreSheetProps) {
             ) : null}
             {state.commands ? (
               <Row testId="kb-term-more-commands" icon={<Icon.Cmd />} label="Commands" onSelect={finish(state.commands)} />
+            ) : null}
+            {expand?.state.offered ? (
+              <Row
+                testId="kb-term-phone-expand"
+                icon={<Icon.Chevron />}
+                label={EXPAND_LABEL}
+                sub={expand.state.enabled ? undefined : expand.state.reason}
+                title={EXPAND_TITLE}
+                disabled={!expand.state.enabled}
+                onSelect={() => {
+                  if (expand.send()) onClose();
+                }}
+              />
             ) : null}
             {suggestShown ? (
               <Row

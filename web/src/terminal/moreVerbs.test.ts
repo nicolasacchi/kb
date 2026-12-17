@@ -20,7 +20,7 @@ const PHONE_LABELS: Partial<Record<MoreVerbId, string>> = {
 };
 
 describe("moreVerbs", () => {
-  it("the desktop order: Conversation, Raw terminal, Fit, Release, Commands, Find, Full screen, then View, then End alone", () => {
+  it("the desktop order: Conversation, Raw terminal, Fit, Release, Commands, Find, Expand output, Full screen, then View, then End alone", () => {
     expect(MORE_VERB_IDS).toEqual([
       "conversation",
       "raw",
@@ -28,13 +28,14 @@ describe("moreVerbs", () => {
       "release",
       "commands",
       "find",
+      "expand",
       "fullscreen",
       "screenReader",
       "readouts",
       "guide",
       "end",
     ]);
-    expect(VERBS_GROUP.map((v) => v.id)).toEqual(["conversation", "raw", "fit", "release", "commands", "find", "fullscreen"]);
+    expect(VERBS_GROUP.map((v) => v.id)).toEqual(["conversation", "raw", "fit", "release", "commands", "find", "expand", "fullscreen"]);
     expect(VIEW_GROUP.map((v) => v.id)).toEqual(["screenReader", "readouts", "guide"]);
   });
 
