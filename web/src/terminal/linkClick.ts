@@ -3,6 +3,8 @@ import type { MouseMode } from "./altState";
 
 /** A press that moved further than this (px) between mousedown and the click is a drag. */
 export const CLICK_SLOP_PX = 4;
+/** A plain click opens this long after the release, unless a second press (a double-click) cancels it. */
+export const LINK_DEFER_MS = 300;
 
 export interface ClickFacts {
   ctrlKey: boolean;

@@ -73,7 +73,7 @@ import { useFullscreen } from "./useFullscreen";
 import { useTerminalPaste } from "./useTerminalPaste";
 import { clipboardAction, inputLabel, scrolledUp } from "./input";
 import { linksAtRow, openExternal, isMacLike, linkHint } from "./links";
-import { shouldOpenLink } from "./linkClick";
+import { LINK_DEFER_MS, shouldOpenLink } from "./linkClick";
 import { useTerms } from "./useTerms";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
@@ -414,7 +414,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
       if (text !== null) void writeClipboardText(text);
     };
 
+    // TERMURLCLICK: the link press listener and a pending deferred open, released with the terminal.
+    let unbindLinks: (() => void) | null = null;
     const disposeGfx = (): void => {
+      unbindLinks?.();
+      unbindLinks = null;
       gfxRef.current?.dispose();
       gfxRef.current = null;
       setGfx(null);
@@ -592,16 +596,26 @@ export function TerminalPanel(props: TerminalPanelProps) {
       // Where the button went down and whether a selection existed then: read in the capture
       // phase, before xterm's own handler clears the selection on a plain click.
       const down = { x: 0, y: 0, selection: false };
-      term.element?.addEventListener(
-        "mousedown",
-        (e) => {
-          if (e.button !== 0) return;
-          down.x = e.clientX;
-          down.y = e.clientY;
-          down.selection = term.hasSelection();
-        },
-        true,
-      );
+      // A plain click opens after one double-click interval, so the first click of a double-click
+      // (a word selection) never leaks a tab: the second press cancels it.
+      let pendingOpen: number | null = null;
+      const cancelPending = (): void => {
+        if (pendingOpen !== null) window.clearTimeout(pendingOpen);
+        pendingOpen = null;
+      };
+      const onDown = (e: MouseEvent): void => {
+        if (e.button !== 0) return;
+        cancelPending();
+        down.x = e.clientX;
+        down.y = e.clientY;
+        down.selection = term.hasSelection();
+      };
+      const downEl = term.element;
+      downEl?.addEventListener("mousedown", onDown, true);
+      unbindLinks = () => {
+        cancelPending();
+        downEl?.removeEventListener("mousedown", onDown, true);
+      };
       term.registerLinkProvider({
         provideLinks: (y, cb) => {
           const buf = term.buffer.active;
@@ -634,7 +648,20 @@ export function TerminalPanel(props: TerminalPanelProps) {
                       movedPx: Math.hypot(e.clientX - down.x, e.clientY - down.y),
                       mouse: altStateOf(term).mouse,
                     });
-                    if (open) openExternal(text, window);
+                    if (!open) return;
+                    if (e.ctrlKey || e.metaKey) {
+                      cancelPending();
+                      openExternal(text, window);
+                      return;
+                    }
+                    // The phone opens by tap in its own scroller (which confirms a wrapped URL);
+                    // a synthesized plain click must not open a second time.
+                    if (phone) return;
+                    cancelPending();
+                    pendingOpen = window.setTimeout(() => {
+                      pendingOpen = null;
+                      if (!dead) openExternal(text, window);
+                    }, LINK_DEFER_MS);
                   },
                   // Say how a link opens (native tooltip; the phone opens a link by tap in its
                   // own scroller instead). A plain click opens unless the application has the mouse.
@@ -818,6 +845,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
     return () => {
       dead = true;
       unbindKicks();
+      unbindLinks?.();
+      unbindLinks = null;
       if (transientTimer !== null) window.clearTimeout(transientTimer);
       session.dispose();
       sessionRef.current = null;

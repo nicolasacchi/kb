@@ -260,6 +260,7 @@ vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { TerminalPanel } from "./TerminalPanel";
 import { resetInitialInput } from "./initialInput";
+import { LINK_DEFER_MS } from "./linkClick";
 import { rigFetch, settle, type FetchRig } from "./phone/driveTestkit";
 
 // ---------------------------------------------------------------- harness
@@ -735,8 +736,12 @@ describe("TERMURLCLICK plain click opens a link", () => {
   }
   const click = { ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, detail: 1, clientX: 10, clientY: 10 };
   const down = (el: HTMLElement, x = 10, y = 10, button = 0): void => {
-    el.dispatchEvent(new MouseEvent("mousedown", { clientX: x, clientY: y, button, bubbles: true }));
+    // On a child, so the listener must be a capture one to run before a bubble handler below it.
+    const target = el.querySelector(".xterm-screen") ?? el;
+    target.dispatchEvent(new MouseEvent("mousedown", { clientX: x, clientY: y, button, bubbles: true }));
   };
+  /** Wait out the deferred plain-click open (LINK_DEFER_MS). */
+  const wait = (): Promise<void> => new Promise((r) => setTimeout(r, LINK_DEFER_MS + 40));
   afterEach(() => {
     mouseMode.v = "none";
     openSpy?.mockRestore();
@@ -747,6 +752,8 @@ describe("TERMURLCLICK plain click opens a link", () => {
     const { el, activate, open } = await setup();
     down(el);
     activate(click, "https://a.dev/x");
+    expect(open).not.toHaveBeenCalled();
+    await wait();
     expect(open).toHaveBeenCalledWith("https://a.dev/x", "_blank", "noopener,noreferrer");
   });
 
@@ -768,6 +775,7 @@ describe("TERMURLCLICK plain click opens a link", () => {
     // the next click, with nothing selected, opens
     down(el);
     activate(click, "https://a.dev/x");
+    await wait();
     expect(open).toHaveBeenCalledTimes(1);
   });
 
@@ -785,6 +793,7 @@ describe("TERMURLCLICK plain click opens a link", () => {
     activate({ ...click, detail: 2 }, "https://a.dev/x");
     activate({ ...click, shiftKey: true }, "https://a.dev/x");
     activate({ ...click, altKey: true }, "https://a.dev/x");
+    await wait();
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -793,6 +802,7 @@ describe("TERMURLCLICK plain click opens a link", () => {
     mouseMode.v = "vt200";
     down(el);
     activate(click, "https://a.dev/x");
+    await wait();
     expect(open).not.toHaveBeenCalled();
     activate({ ...click, ctrlKey: true }, "https://a.dev/x");
     activate({ ...click, metaKey: true }, "https://a.dev/x");
@@ -804,6 +814,7 @@ describe("TERMURLCLICK plain click opens a link", () => {
     down(el);
     activate(click, "javascript:alert(1)");
     activate({ ...click, ctrlKey: true }, "ftp://x.dev/a");
+    await wait();
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -812,7 +823,40 @@ describe("TERMURLCLICK plain click opens a link", () => {
     down(el, 10, 10);
     down(el, 200, 200, 2);
     activate(click, "https://a.dev/x");
+    await wait();
     expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("a real double-click sequence opens nothing: the second press cancels the deferred open", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate(click, "https://a.dev/x");
+    down(el);
+    activate({ ...click, detail: 2 }, "https://a.dev/x");
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("the press is read in the capture phase: a bubble handler below that clears the selection runs too late", async () => {
+    const { term, el, activate, open } = await setup();
+    el.querySelector(".xterm-screen")!.addEventListener("mousedown", () => {
+      term.selection = "";
+    });
+    term.selection = "picked";
+    down(el);
+    activate(click, "https://a.dev/x");
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("unmounting cancels a pending open", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate(click, "https://a.dev/x");
+    act(() => root!.unmount());
+    root = null;
+    await wait();
+    expect(open).not.toHaveBeenCalled();
   });
 });
 
