@@ -8,27 +8,37 @@ import { PHONE_CONV_BLOCKED_TEXT, phoneBlockedText } from "./phone/usePhoneConvV
 
 describe("harnessCaps", () => {
   it("claude: auto-open and the background guard", () => {
-    expect(harnessCaps("claude")).toEqual({ convAutoOpen: true, backgroundGuard: true });
+    expect(harnessCaps("claude")).toEqual({ convAutoOpen: true, backgroundGuard: true, expandKey: true });
   });
   it("omp: auto-open, no background guard", () => {
-    expect(harnessCaps("omp")).toEqual({ convAutoOpen: true, backgroundGuard: false });
+    expect(harnessCaps("omp")).toEqual({ convAutoOpen: true, backgroundGuard: false, expandKey: false });
   });
   it.each(["codex", "grok", "opencode", "unknown", "", "constructor", "toString"])("%j has no capability", (h) => {
-    expect(harnessCaps(h)).toEqual({ convAutoOpen: false, backgroundGuard: false });
+    expect(harnessCaps(h)).toEqual({ convAutoOpen: false, backgroundGuard: false, expandKey: false });
   });
 });
 
 describe("harnessCaps renderer (FSR2)", () => {
   it("a fullscreen Claude never auto-opens the Conversation view; the guard stays", () => {
-    expect(harnessCaps("claude", "fullscreen")).toEqual({ convAutoOpen: false, backgroundGuard: true });
+    expect(harnessCaps("claude", "fullscreen")).toEqual({ convAutoOpen: false, backgroundGuard: true, expandKey: true });
   });
   it("classic and absent are the unchanged row", () => {
     expect(harnessCaps("claude", "classic")).toEqual(harnessCaps("claude"));
-    expect(harnessCaps("claude", undefined)).toEqual({ convAutoOpen: true, backgroundGuard: true });
+    expect(harnessCaps("claude", undefined)).toEqual({ convAutoOpen: true, backgroundGuard: true, expandKey: true });
   });
   it("another harness gains no capability from a renderer", () => {
-    expect(harnessCaps("omp", "fullscreen")).toEqual({ convAutoOpen: false, backgroundGuard: false });
-    expect(harnessCaps("codex", "fullscreen")).toEqual({ convAutoOpen: false, backgroundGuard: false });
+    expect(harnessCaps("omp", "fullscreen")).toEqual({ convAutoOpen: false, backgroundGuard: false, expandKey: false });
+    expect(harnessCaps("codex", "fullscreen")).toEqual({ convAutoOpen: false, backgroundGuard: false, expandKey: false });
+  });
+});
+
+describe("harnessCaps expandKey (TERMEXPAND)", () => {
+  it("claude offers Expand in either renderer; omp and every other harness do not", () => {
+    expect(harnessCaps("claude").expandKey).toBe(true);
+    expect(harnessCaps("claude", "fullscreen").expandKey).toBe(true);
+    expect(harnessCaps("omp").expandKey).toBe(false);
+    expect(harnessCaps("omp", "fullscreen").expandKey).toBe(false);
+    for (const h of ["codex", "", "constructor"]) expect(harnessCaps(h).expandKey, h).toBe(false);
   });
 });
 

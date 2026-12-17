@@ -11,6 +11,7 @@ export type MoreVerbId =
   | "release"
   | "commands"
   | "find"
+  | "expand"
   | "fullscreen"
   | "screenReader"
   | "readouts"
@@ -32,6 +33,7 @@ export const VERBS_GROUP: readonly MoreVerb[] = [
   { id: "release", label: "Release grid", icon: "Swap" },
   { id: "commands", label: "Commands", icon: "Cmd" },
   { id: "find", label: "Find", icon: "Search" },
+  { id: "expand", label: "Expand output", icon: "Chevron" },
   { id: "fullscreen", label: "Full screen", icon: "Expand" },
 ];
 
