@@ -203,9 +203,6 @@ export function MoreSheet(props: MoreSheetProps) {
             {state.replies ? (
               <Row testId="kb-term-more-replies" icon={<Icon.Pen />} label="Edit quick replies" onSelect={finish(state.replies)} />
             ) : null}
-            {state.commands ? (
-              <Row testId="kb-term-more-commands" icon={<Icon.Cmd />} label="Commands" onSelect={finish(state.commands)} />
-            ) : null}
             {expand?.state.offered ? (
               <Row
                 testId="kb-term-phone-expand"
@@ -218,6 +215,9 @@ export function MoreSheet(props: MoreSheetProps) {
                   if (expand.send()) onClose();
                 }}
               />
+            ) : null}
+            {state.commands ? (
+              <Row testId="kb-term-more-commands" icon={<Icon.Cmd />} label="Commands" onSelect={finish(state.commands)} />
             ) : null}
             {suggestShown ? (
               <Row
