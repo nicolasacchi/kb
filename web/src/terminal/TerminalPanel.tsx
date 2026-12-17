@@ -73,6 +73,7 @@ import { useFullscreen } from "./useFullscreen";
 import { useTerminalPaste } from "./useTerminalPaste";
 import { clipboardAction, inputLabel, scrolledUp } from "./input";
 import { linksAtRow, openExternal, isMacLike, linkHint } from "./links";
+import { shouldOpenLink } from "./linkClick";
 import { useTerms } from "./useTerms";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
@@ -588,6 +589,19 @@ export function TerminalPanel(props: TerminalPanelProps) {
         if (action === "paste") return false;
         return true;
       });
+      // Where the button went down and whether a selection existed then: read in the capture
+      // phase, before xterm's own handler clears the selection on a plain click.
+      const down = { x: 0, y: 0, selection: false };
+      term.element?.addEventListener(
+        "mousedown",
+        (e) => {
+          if (e.button !== 0) return;
+          down.x = e.clientX;
+          down.y = e.clientY;
+          down.selection = term.hasSelection();
+        },
+        true,
+      );
       term.registerLinkProvider({
         provideLinks: (y, cb) => {
           const buf = term.buffer.active;
@@ -609,12 +623,25 @@ export function TerminalPanel(props: TerminalPanelProps) {
                   range: { start: l.start, end: l.end },
                   text: l.url,
                   activate: (e: MouseEvent, text: string) => {
-                    if (e.ctrlKey || e.metaKey) openExternal(text, window);
+                    const open = shouldOpenLink({
+                      ctrlKey: e.ctrlKey,
+                      metaKey: e.metaKey,
+                      shiftKey: e.shiftKey,
+                      altKey: e.altKey,
+                      detail: e.detail,
+                      selectionAtDown: down.selection,
+                      selectionNow: term.hasSelection(),
+                      movedPx: Math.hypot(e.clientX - down.x, e.clientY - down.y),
+                      mouse: altStateOf(term).mouse,
+                    });
+                    if (open) openExternal(text, window);
                   },
-                  // A plain click only selects: say how a link opens (native tooltip; the
-                  // phone opens a link by tap in its own scroller instead).
+                  // Say how a link opens (native tooltip; the phone opens a link by tap in its
+                  // own scroller instead). A plain click opens unless the application has the mouse.
                   hover: () => {
-                    if (term.element) term.element.title = linkHint(isMacLike(navigator));
+                    if (term.element) {
+                      term.element.title = linkHint(isMacLike(navigator), altStateOf(term).mouse === "none");
+                    }
                   },
                   leave: () => {
                     if (term.element) term.element.title = "";

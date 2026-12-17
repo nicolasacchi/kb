@@ -133,9 +133,13 @@ export function linkSpansRows(l: LinkRange): boolean {
   return l.start.y !== l.end.y;
 }
 
-/** The desktop hover hint: how a link is opened (a plain click selects). */
-export function linkHint(mac: boolean): string {
-  return mac ? "Cmd+click to open" : "Ctrl+click to open";
+/**
+ * The desktop hover hint: how a link is opened. `plain` says a plain click opens too (no
+ * application mouse reporting); omitted, the modifier-only text.
+ */
+export function linkHint(mac: boolean, plain = false): string {
+  const mod = mac ? "Cmd" : "Ctrl";
+  return plain ? `Click to open (${mod}+click also works)` : `${mod}+click to open`;
 }
 
 /** Apple platforms open with Cmd. */
