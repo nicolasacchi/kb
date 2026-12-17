@@ -684,6 +684,7 @@ describe("copy, paste and links", () => {
     const link = got[0]![0] as { text: string; activate(e: Partial<MouseEvent>, t: string): void };
     expect(link.text).toBe("https://example.com/p");
     link.activate({ ctrlKey: false, metaKey: false, detail: 1, clientX: 0, clientY: 0 }, link.text);
+    await new Promise((r) => setTimeout(r, LINK_DEFER_MS + 40));
     expect(open).toHaveBeenCalledWith("https://example.com/p", "_blank", "noopener,noreferrer");
     open.mockClear();
     link.activate({ ctrlKey: true }, link.text);
