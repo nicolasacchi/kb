@@ -237,8 +237,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
   // PHUI-TERM: the phone title bar's state mark and context bar read the same beat-derived row (never bytes).
   const termLive = liveRows.find((r) => r.term === props.termId);
   // TERMEXPAND: the Expand control's state comes from the typed beat fields and the stream phase, never from
-  // the screen's text. The refs let an activation re-check what the last render saw: a stale enabled row must
-  // not send after a blocked beat arrived.
+  // the screen's text. The ref lets an activation re-check the LATEST RENDER's state (a beat that has not yet
+  // reached useLiveSessions is not seen): a stale enabled row must not send once a render has seen a blocked beat.
   const expandIn = {
     harness: props.harness,
     phase: state.phase,

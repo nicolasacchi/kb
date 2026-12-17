@@ -234,4 +234,38 @@ describe("phone sheet", () => {
     live.rows = [];
     expect(mountWithHarness("omp").expand).toBeUndefined();
   });
+
+  // TERMEXPAND: Read mode disables the row through the panel's own wiring (phoneMode), and Watch re-enables it.
+  it("Read mode disables the Expand row with its reason, sends nothing, and Watch re-enables it", () => {
+    seam.phoneProps.length = 0;
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    live.rows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+    live.sent.length = 0;
+    act(() =>
+      root!.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TerminalPanel termId="abcd1234" sid="s1" harness="claude" />
+        </QueryClientProvider>,
+      ),
+    );
+    const base = { epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "x", exitCode: null, blockedReason: null };
+    act(() => seam.onState!({ ...base, phase: "live" }));
+    const lastProps = (): Record<string, unknown> => seam.phoneProps[seam.phoneProps.length - 1]!;
+    const exp = (): { state: unknown; send: () => boolean } => lastProps().expand as { state: unknown; send: () => boolean };
+    expect(exp().state).toEqual({ offered: true, enabled: true });
+    act(() => (lastProps().onMode as (m: string) => void)("read"));
+    expect(exp().state).toEqual({ offered: true, enabled: false, reason: "Switch to Watch to use this" });
+    expect(exp().send()).toBe(false);
+    expect(live.sent).toEqual([]);
+    act(() => (lastProps().onMode as (m: string) => void)("watch"));
+    expect(exp().state).toEqual({ offered: true, enabled: true });
+    expect(exp().send()).toBe(true);
+    expect(live.sent).toEqual(["\u000f"]);
+    act(() => root!.unmount());
+    host!.remove();
+    host = root = null;
+    live.rows = [];
+  });
 });

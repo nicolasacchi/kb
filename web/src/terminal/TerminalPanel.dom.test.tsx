@@ -1752,6 +1752,24 @@ describe("DK-TERM-A: the desktop title bar", () => {
       expect(sendInputMock).not.toHaveBeenCalled();
     });
 
+    it("Enter and click on the disabled row after the flip send nothing", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude" });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      const btn = expandRow()!;
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: true }];
+      renderPanel();
+      sendInputMock.mockClear();
+      // Keyboard activation of the now-disabled row (and any stale handler) must not send.
+      act(() => {
+        expandRow()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        expandRow()!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      expect(sendInputMock).not.toHaveBeenCalled();
+    });
+
     it("a terminal that is not live says Not attached and sends nothing", async () => {
       liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
       await mountWith({ harness: "claude" });
