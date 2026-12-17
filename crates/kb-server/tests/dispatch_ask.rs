@@ -122,7 +122,7 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
                         rows.lock().unwrap().push(row(&id, "claude"));
                         json!({"status": "ok", "data": {"id": id}})
                     }
-                    "viewer_open" | "viewer_close" | "paste" | "enter" => {
+                    "viewer_open" | "viewer_close" | "paste" | "enter" | "keys" => {
                         json!({"status": "ok", "data": {}})
                     }
                     _ => json!({"status": "err", "code": "not-found", "message": "no script"}),
