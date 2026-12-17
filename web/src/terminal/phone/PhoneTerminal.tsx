@@ -38,6 +38,7 @@ import { usePhoneDirectPref } from "./phoneDirectPref";
 import { useCursorFollow } from "./useCursorFollow";
 import { TermHeader } from "../TermHeader";
 import { MoreSheet, restoreFocusAfterMore } from "./MoreSheet";
+import type { ExpandState } from "../expandKey";
 import { MoreActionsContext, createMoreActions } from "./moreActions";
 import type { MoreItem } from "./moreItem";
 import type { StatusChip } from "../statusChips";
@@ -123,6 +124,8 @@ export interface PhoneTerminalProps {
   onRequestEnd?: () => void;
   /** PHUI-TERM: rows the host adds to the More sheet. */
   menuItems?: MoreItem[];
+  /** TERMEXPAND: the More sheet's Expand output row (absent when the harness does not offer it). */
+  expand?: { state: ExpandState; send: () => boolean };
   /** PHUI-TERM: the bound session is blocked on the operator (the panel reads the live-status beat). */
   needsYou?: boolean;
   /** PHUI-TERM: the live row says the agent is working. */
@@ -198,7 +201,7 @@ function withConvClose(node: ReactNode, close: (why: PhoneConvCloseWhy) => void,
 }
 
 export function PhoneTerminal(props: PhoneTerminalProps) {
-  const { term, profile, hostRef, mode, onMode, stream, caption, onClose, renderDrive, harness, switcher, binding, onRequestEnd, menuItems, needsYou, working, contextPct, project, chips, sendInput, onReconnect, overlayFirstConnect, announce } = props;
+  const { term, profile, hostRef, mode, onMode, stream, caption, onClose, renderDrive, harness, switcher, binding, onRequestEnd, menuItems, expand, needsYou, working, contextPct, project, chips, sendInput, onReconnect, overlayFirstConnect, announce } = props;
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const [font, setFont] = useState<number>(() => readFont());
@@ -643,6 +646,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           fullscreen={{ available: canFullscreen, on: fs.on, toggle: toggleFullscreen }}
           onRequestEnd={onRequestEnd}
           menuItems={menuItems}
+          expand={expand}
         />
       ) : null}
     </div>
