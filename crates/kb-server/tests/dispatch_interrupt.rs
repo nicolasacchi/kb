@@ -90,7 +90,7 @@ impl Fake {
             .lock()
             .unwrap()
             .iter()
-            .filter(|r| r["op"] == "keys")
+            .filter(|r| r["op"] == "keys" && r["input"]["named"].is_array())
             .map(|r| {
                 r["input"]["named"]
                     .as_array()
@@ -102,6 +102,15 @@ impl Fake {
                     .unwrap_or_default()
             })
             .collect()
+    }
+    /// How many raw-byte `keys` requests (the DISPDRAFT Ctrl-U) were sent.
+    fn ctrl_u_count(&self) -> usize {
+        self.reqs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["op"] == "keys" && r["input"]["bytes_b64"].as_str() == Some("FQ=="))
+            .count()
     }
     /// How many requests the runner has seen so far.
     fn mark(&self) -> usize {
@@ -955,8 +964,8 @@ async fn approving_a_working_claude_target_sends_one_esc_strictly_before_the_pas
     assert_eq!(v["state"], "delivered", "{v}");
     assert_eq!(
         s.fake.ops_since(mark),
-        vec!["viewer_open", "keys", "paste", "enter"],
-        "Esc strictly before the paste"
+        vec!["viewer_open", "keys", "keys", "paste", "enter"],
+        "Esc, then the Ctrl-U, strictly before the paste"
     );
     assert_eq!(
         s.fake.keys(),
@@ -978,7 +987,8 @@ async fn approving_a_working_claude_target_sends_one_esc_strictly_before_the_pas
     // A second tap sends nothing more.
     let (st, _) = approve(s.addr, &id, None).await;
     assert_eq!(st, 409);
-    assert_eq!(s.fake.count("keys"), 1);
+    assert_eq!(s.fake.count("keys"), 2, "the Esc and the Ctrl-U, once each");
+    assert_eq!(s.fake.ctrl_u_count(), 1);
 }
 
 #[tokio::test]
@@ -998,9 +1008,10 @@ async fn an_omp_target_in_kb_term_gets_the_same_order() {
     assert_eq!((st, v["state"].as_str()), (200, Some("delivered")), "{v}");
     assert_eq!(
         s.fake.ops_since(mark),
-        vec!["viewer_open", "keys", "paste", "enter"]
+        vec!["viewer_open", "keys", "keys", "paste", "enter"]
     );
     assert_eq!(s.fake.keys(), vec![vec!["Esc".to_string()]]);
+    assert_eq!(s.fake.ctrl_u_count(), 1);
 }
 
 #[tokio::test]
@@ -1023,6 +1034,11 @@ async fn a_busy_retry_never_sends_a_second_esc() {
     .await;
     assert_eq!(s.fake.keys().len(), 1, "a retry never sends a second Esc");
     assert_eq!(s.fake.count("paste"), 2, "busy once, then landed");
+    assert_eq!(
+        s.fake.ctrl_u_count(),
+        2,
+        "the busy paste landed nothing, so the retry clears the line again"
+    );
 }
 
 #[tokio::test]
