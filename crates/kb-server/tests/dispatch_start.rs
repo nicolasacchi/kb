@@ -2016,8 +2016,8 @@ async fn slash_and_at_texts_are_submitted_through_the_real_runner_gate() {
     );
     assert_eq!(
         s.fake.count("keys"),
-        0,
-        "nothing was refused, nothing cleared"
+        3,
+        "nothing was refused, nothing cleaned up: one pre-paste Ctrl-U per delivery"
     );
 }
 

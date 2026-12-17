@@ -24,6 +24,12 @@
 //!   `RunnerRequest` into any `tracing` call or error string, and the
 //!   hand-written `Debug` of [`Op`] and the queue entry prints lengths and
 //!   ids only.
+//! - DISPDRAFT: ONE Ctrl-U (`0x15`) goes out on the hidden viewer before
+//!   EVERY paste of dispatch text, in the same attempt, so an operator's
+//!   unsent draft in that terminal is discarded rather than submitted glued
+//!   in front of the text. A failed Ctrl-U pastes nothing (the terminal is
+//!   marked dirty, the act ends `refused:input-dirty`); an Enter-only retry
+//!   and an answer key send none.
 //! - A blocked target is refused (409 class), never typed into a dialog. A
 //!   busy target is HELD and retried at the target's `turn_end` beat for at
 //!   most [`QUEUE_TTL_SECS`], then expired. A retry never trusts the
@@ -100,8 +106,10 @@ use crate::terminal::wire::{Harness, KeyInput, RunnerReply, RunnerRequest};
 /// The hidden-client viewer the relay uses for every input call.
 const SPA_VIEWER: &str = "spa";
 
-/// Base64 of Ctrl-U (`0x15`): the cleanup key that clears the input line a
-/// refused delivery left filled (DISPFIX3).
+/// Base64 of Ctrl-U (`0x15`): clears the input line. Sent once before EVERY
+/// paste of dispatch text (DISPDRAFT: an operator's unsent draft is
+/// discarded) and as the cleanup after a refused delivery left the line
+/// filled (DISPFIX3).
 const CTRL_U_B64: &str = "FQ==";
 
 /// Seconds the child's binding must have been seen (not blocked, not
@@ -727,8 +735,8 @@ pub struct DeliveryService {
     pending: Mutex<PendingBook>,
     /// DISPFIX3: terminals where the daemon pasted text, was refused the
     /// Enter and could not clear the line again. A later delivery to one of
-    /// them is refused `input-dirty` (after one more cleanup attempt) rather
-    /// than appended onto the leftover text. Memory only, never held across
+    /// them is refused `input-dirty` (its pre-paste Ctrl-U is the cleanup
+    /// attempt, DISPDRAFT) rather than appended onto the leftover text. Memory only, never held across
     /// an `.await`.
     dirty: Mutex<HashSet<String>>,
     /// DISP45: the `(session, blocked_since_unix)` pairs a keys-fallback
@@ -1118,7 +1126,7 @@ impl DeliveryService {
         drop(q);
         // DISPCLEAN: a held Enter leaves the daemon's pasted text in the
         // input line. This is sync, so it marks the terminal dirty and
-        // `input_clean` runs the Ctrl-U before the next delivery. The mark
+        // the pre-paste Ctrl-U (DISPDRAFT) runs before the next delivery. The mark
         // is memory only: a daemon restart forgets it.
         if let Some(e) = held {
             if e.pasted {
@@ -1938,9 +1946,6 @@ impl DeliveryService {
             e.slash_held = false;
         }
         self.open_viewer(&term).await;
-        if !e.pasted && !self.input_clean(&term).await {
-            return self.refuse(&e, "input-dirty").await;
-        }
         self.paste_after_open(e, term, text, session).await
     }
 
@@ -1949,9 +1954,10 @@ impl DeliveryService {
     }
 
     /// The terminal's input line holds nothing the daemon left behind.
-    /// A terminal marked dirty gets one more cleanup (Ctrl-U); the mark
-    /// stays when that fails too, and goes when the runner says the
-    /// terminal is gone.
+    /// Used only to gate an interrupt's Esc: a terminal marked dirty gets
+    /// one more cleanup (Ctrl-U); the mark stays when that fails too, and
+    /// goes when the runner says the terminal is gone. Pastes do not use it:
+    /// `paste_after_open` clears the line itself before every paste.
     async fn input_clean(&self, term: &str) -> bool {
         if !self.dirty_set().contains(term) {
             return true;
@@ -2068,6 +2074,8 @@ impl DeliveryService {
     }
 
     /// [`paste_enter`](Self::paste_enter) with the viewer already open.
+    /// DISPDRAFT: one Ctrl-U (same viewer, same attempt) before the paste;
+    /// an Enter-only retry sends none.
     async fn paste_after_open(
         &self,
         mut e: Entry,
@@ -2076,6 +2084,15 @@ impl DeliveryService {
         session: Option<String>,
     ) -> Step {
         if !e.pasted {
+            // DISPDRAFT: ONE Ctrl-U before EVERY paste of dispatch text, on
+            // the same hidden viewer and in the same attempt, so an
+            // operator's unsent draft is discarded instead of being
+            // submitted glued in front of the text. A failed Ctrl-U pastes
+            // nothing (the terminal is marked dirty). An Enter-only retry
+            // (`e.pasted`) never reaches here: it would erase our own paste.
+            if !self.clear_input(&term).await {
+                return self.refuse(&e, "input-dirty").await;
+            }
             let req = RunnerRequest::Paste {
                 id: term.clone(),
                 viewer: SPA_VIEWER.to_string(),
@@ -2494,7 +2511,7 @@ mod tests {
         let seq = r.send("hello");
         let out = r.svc.submit(seq, paste_op("hello")).await.unwrap();
         assert_eq!(out, SubmitOutcome::Delivered);
-        assert_eq!(r.runner.ops(), ["viewer_open", "paste", "enter"]);
+        assert_eq!(r.runner.ops(), ["viewer_open", "keys", "paste", "enter"]);
         assert_eq!(r.runner.pasted_texts(), ["hello"]);
         assert_eq!(
             r.tail(0).iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(),
@@ -2663,6 +2680,7 @@ mod tests {
         r.runner.queued.lock().unwrap().extend([
             ok(serde_json::json!({})),
             ok(serde_json::json!({})),
+            ok(serde_json::json!({})),
             err("busy"),
         ]);
         let seq = r.send("once");
@@ -2670,14 +2688,21 @@ mod tests {
             r.svc.submit(seq, paste_op("once")).await.unwrap(),
             SubmitOutcome::Held
         );
-        assert_eq!(r.runner.ops(), ["viewer_open", "paste", "enter"]);
+        assert_eq!(r.runner.ops(), ["viewer_open", "keys", "paste", "enter"]);
         let out = r.svc.on_turn_end("sess-1").await;
         assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
         assert_eq!(r.runner.pasted_texts(), ["once"], "never pasted twice");
         assert_eq!(
             r.runner.ops(),
-            ["viewer_open", "paste", "enter", "viewer_open", "enter"],
-            "the retry re-opens the hidden viewer before Enter"
+            [
+                "viewer_open",
+                "keys",
+                "paste",
+                "enter",
+                "viewer_open",
+                "enter"
+            ],
+            "the retry re-opens the hidden viewer before Enter and sends no Ctrl-U"
         );
     }
 
@@ -2997,6 +3022,21 @@ mod tests {
             self.ledger.append(ap).unwrap();
             act.seq
         }
+        fn esc_sent(&self) -> usize {
+            self.runner
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| {
+                    matches!(
+                        c,
+                        RunnerRequest::Keys { input: KeyInput::Named { named }, .. }
+                            if named == &vec!["Esc".to_string()]
+                    )
+                })
+                .count()
+        }
         fn keys_sent(&self) -> usize {
             self.runner
                 .calls
@@ -3036,17 +3076,21 @@ mod tests {
         );
         assert_eq!(
             r.runner.ops(),
-            vec!["viewer_open", "keys", "paste", "enter"]
+            vec!["viewer_open", "keys", "keys", "paste", "enter"]
         );
         let calls = r.runner.calls.lock().unwrap().clone();
         let keys: Vec<&RunnerRequest> = calls
             .iter()
             .filter(|c| matches!(c, RunnerRequest::Keys { .. }))
             .collect();
-        assert_eq!(keys.len(), 1);
+        assert_eq!(keys.len(), 2, "the Esc, then the DISPDRAFT Ctrl-U");
         assert!(matches!(
             keys[0],
             RunnerRequest::Keys { input: KeyInput::Named { named }, .. } if named == &vec!["Esc".to_string()]
+        ));
+        assert!(matches!(
+            keys[1],
+            RunnerRequest::Keys { input: KeyInput::Bytes { bytes_b64 }, .. } if bytes_b64 == CTRL_U_B64
         ));
         let last = r.rows().last().cloned().unwrap();
         assert_eq!(last.state, Some(OutcomeState::Delivered));
@@ -3062,8 +3106,12 @@ mod tests {
             r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
             SubmitOutcome::Delivered
         );
-        assert_eq!(r.keys_sent(), 0);
-        assert_eq!(r.runner.ops(), vec!["viewer_open", "paste", "enter"]);
+        assert_eq!(r.keys_sent(), 1, "only the DISPDRAFT Ctrl-U, no Esc");
+        assert_eq!(r.runner.byte_keys(), ["FQ=="]);
+        assert_eq!(
+            r.runner.ops(),
+            vec!["viewer_open", "keys", "paste", "enter"]
+        );
         let last = r.rows().last().cloned().unwrap();
         assert_eq!(last.reason.as_deref(), Some("not-working-plain-send"));
     }
@@ -3081,11 +3129,16 @@ mod tests {
             r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
             SubmitOutcome::Held
         );
-        assert_eq!(r.keys_sent(), 1);
+        assert_eq!(r.keys_sent(), 2, "the Esc and the first Ctrl-U");
         r.runner.set(Box::new(|_| None));
         let out = r.svc.on_turn_end("sess-1").await;
         assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
-        assert_eq!(r.keys_sent(), 1, "a retry sent a second Esc");
+        assert_eq!(r.esc_sent(), 1, "a retry sent a second Esc");
+        assert_eq!(
+            r.runner.byte_keys().len(),
+            2,
+            "a retry whose paste never landed clears the line again"
+        );
     }
 
     #[tokio::test]
@@ -3471,8 +3524,16 @@ mod tests {
         r.clock.0.store(1_053, Ordering::SeqCst);
         let out = r.svc.tick().await;
         assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
-        assert_eq!(r.runner.ops(), ["launch", "viewer_open", "paste", "enter"]);
+        assert_eq!(
+            r.runner.ops(),
+            ["launch", "viewer_open", "keys", "paste", "enter"]
+        );
         assert_eq!(r.runner.pasted_texts(), ["[m]\nhello"]);
+        assert_eq!(
+            r.runner.byte_keys(),
+            ["FQ=="],
+            "DISPDRAFT: the first prompt is cleared once before the paste"
+        );
         assert_eq!(
             r.tail(0).iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(),
             vec![
@@ -4124,7 +4185,9 @@ mod tests {
         let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         Box::new(move |q| match q {
             RunnerRequest::Enter { .. } if n.fetch_add(1, Ordering::SeqCst) == 0 => Some(err(code)),
-            RunnerRequest::Keys { .. } => keys.map(err),
+            // Only the cleanup AFTER the refused Enter fails: the
+            // DISPDRAFT pre-paste Ctrl-U of the first act goes through.
+            RunnerRequest::Keys { .. } if n.load(Ordering::SeqCst) > 0 => keys.map(err),
             _ => None,
         })
     }
@@ -4139,9 +4202,13 @@ mod tests {
             SubmitOutcome::Refused("grid-owned".into())
         );
         assert_eq!(r.state(a), "refused:grid-owned");
-        // One cleanup, Ctrl-U, on the same viewer, right after the Enter.
-        assert_eq!(r.runner.ops(), ["viewer_open", "paste", "enter", "keys"]);
-        assert_eq!(r.runner.byte_keys(), ["FQ=="]);
+        // One pre-paste Ctrl-U (DISPDRAFT), then one cleanup Ctrl-U on the
+        // same viewer, right after the refused Enter.
+        assert_eq!(
+            r.runner.ops(),
+            ["viewer_open", "keys", "paste", "enter", "keys"]
+        );
+        assert_eq!(r.runner.byte_keys(), ["FQ==", "FQ=="]);
         let b = r.send("second");
         assert_eq!(
             r.svc.submit(b, paste_op("second")).await.unwrap(),
@@ -4151,10 +4218,12 @@ mod tests {
             r.runner.ops(),
             [
                 "viewer_open",
+                "keys",
                 "paste",
                 "enter",
                 "keys",
                 "viewer_open",
+                "keys",
                 "paste",
                 "enter"
             ],
@@ -4186,7 +4255,11 @@ mod tests {
             ["first"],
             "nothing is pasted onto a dirty line"
         );
-        assert_eq!(r.runner.byte_keys().len(), 2, "one more cleanup attempt");
+        assert_eq!(
+            r.runner.byte_keys().len(),
+            3,
+            "pre-paste + cleanup of the first act, one more attempt for the second"
+        );
         // The runner takes the cleanup now: the next delivery goes through.
         r.runner.set(Box::new(|_| None));
         let c = r.send("third");
@@ -4209,11 +4282,15 @@ mod tests {
             r.svc.submit(a, paste_op("held")).await.unwrap(),
             SubmitOutcome::Held
         );
-        assert_eq!(r.keys_sent(), 0, "the paste is kept, nothing is cleared");
+        assert_eq!(
+            r.keys_sent(),
+            1,
+            "only the pre-paste Ctrl-U; the paste is kept, nothing is cleared"
+        );
         let out = r.svc.on_turn_end("sess-1").await;
         assert_eq!(out, vec![(a, SubmitOutcome::Delivered)]);
         assert_eq!(r.runner.pasted_texts(), ["held"]);
-        assert_eq!(r.keys_sent(), 0);
+        assert_eq!(r.keys_sent(), 1, "the Enter-only retry sends no Ctrl-U");
     }
 
     // -- DISPCLEAN: a pasted, held act that ends undelivered clears the line --
@@ -4227,7 +4304,11 @@ mod tests {
             r.svc.submit(a, paste_op(text)).await.unwrap(),
             SubmitOutcome::Held
         );
-        assert_eq!(r.keys_sent(), 0, "the busy hold itself sends nothing");
+        assert_eq!(
+            r.keys_sent(),
+            1,
+            "the busy hold itself sends nothing beyond the pre-paste Ctrl-U"
+        );
         (r, a)
     }
 
@@ -4241,7 +4322,11 @@ mod tests {
         r.ledger.append(stop).unwrap();
         let out = r.svc.on_turn_end("sess-1").await;
         assert_eq!(out, vec![(a, SubmitOutcome::Refused("cancelled".into()))]);
-        assert_eq!(r.runner.byte_keys(), ["FQ=="], "one Ctrl-U");
+        assert_eq!(
+            r.runner.byte_keys(),
+            ["FQ==", "FQ=="],
+            "pre-paste + cleanup"
+        );
     }
 
     #[tokio::test]
@@ -4250,7 +4335,7 @@ mod tests {
         r.clock.0.store(1_000 + QUEUE_TTL_SECS, Ordering::SeqCst);
         let out = r.svc.sweep().await;
         assert_eq!(out.len(), 1);
-        assert_eq!(r.runner.byte_keys(), ["FQ=="]);
+        assert_eq!(r.runner.byte_keys(), ["FQ==", "FQ=="]);
     }
 
     #[tokio::test]
@@ -4263,7 +4348,7 @@ mod tests {
             out,
             vec![(a, SubmitOutcome::Refused("dispatch-paused".into()))]
         );
-        assert_eq!(r.runner.byte_keys(), ["FQ=="], "paused");
+        assert_eq!(r.runner.byte_keys(), ["FQ==", "FQ=="], "paused");
         // disabled
         let (r, a) = held_after_paste("held").await;
         r.switch.0.store(false, Ordering::SeqCst);
@@ -4272,13 +4357,13 @@ mod tests {
             out,
             vec![(a, SubmitOutcome::Refused("dispatch-disabled".into()))]
         );
-        assert_eq!(r.runner.byte_keys(), ["FQ=="], "disabled");
+        assert_eq!(r.runner.byte_keys(), ["FQ==", "FQ=="], "disabled");
         // hands-off
         let (r, a) = held_after_paste("held").await;
         r.policy("hands-off", Some("sess-1"));
         let out = r.svc.on_turn_end("sess-1").await;
         assert_eq!(out, vec![(a, SubmitOutcome::Refused("hands-off".into()))]);
-        assert_eq!(r.runner.byte_keys(), ["FQ=="], "hands-off");
+        assert_eq!(r.runner.byte_keys(), ["FQ==", "FQ=="], "hands-off");
     }
 
     #[tokio::test]
@@ -4290,7 +4375,11 @@ mod tests {
         stop.consent = Consent::Free;
         r.ledger.append(stop).unwrap();
         assert!(r.svc.cancel(a));
-        assert_eq!(r.keys_sent(), 0, "the sync cancel sends nothing itself");
+        assert_eq!(
+            r.keys_sent(),
+            1,
+            "the sync cancel sends nothing itself (only the pre-paste Ctrl-U)"
+        );
         r.runner.set(Box::new(|_| None));
         let b = r.send("second");
         assert_eq!(
@@ -4311,7 +4400,7 @@ mod tests {
             r.svc.submit(a, paste_op("first")).await.unwrap(),
             SubmitOutcome::Refused("target-gone".into())
         );
-        assert_eq!(r.keys_sent(), 0);
+        assert_eq!(r.keys_sent(), 1, "the pre-paste Ctrl-U only, no cleanup");
         let b = r.send("second");
         assert_eq!(
             r.svc.submit(b, paste_op("second")).await.unwrap(),
@@ -4327,7 +4416,9 @@ mod tests {
             RunnerRequest::Enter { .. } if n.fetch_add(1, Ordering::SeqCst) == 0 => {
                 Some(Err(CallError::Unavailable))
             }
-            RunnerRequest::Keys { .. } => Some(Err(CallError::Unavailable)),
+            RunnerRequest::Keys { .. } if n.load(Ordering::SeqCst) > 0 => {
+                Some(Err(CallError::Unavailable))
+            }
             _ => None,
         }));
         let a = r.send("first");
@@ -4368,6 +4459,163 @@ mod tests {
         );
         assert_eq!(r.runner.pasted_texts(), ["first"]);
     }
+    // -- DISPDRAFT: one Ctrl-U before EVERY paste ----------------------------
+
+    #[tokio::test]
+    async fn a_plain_send_clears_the_line_then_pastes_then_enters() {
+        let r = rig();
+        assert!(r.svc.dirty_set().is_empty(), "the terminal is not dirty");
+        let a = r.send("hello");
+        assert_eq!(
+            r.svc.submit(a, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(r.runner.ops(), ["viewer_open", "keys", "paste", "enter"]);
+        assert_eq!(r.runner.byte_keys(), ["FQ=="]);
+        assert!(r.svc.dirty_set().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_pre_paste_ctrl_u_pastes_nothing_and_marks_dirty() {
+        let r = rig();
+        r.runner.set(Box::new(|q| match q {
+            RunnerRequest::Keys { .. } => Some(err("grid-owned")),
+            _ => None,
+        }));
+        let a = r.send("first");
+        assert_eq!(
+            r.svc.submit(a, paste_op("first")).await.unwrap(),
+            SubmitOutcome::Refused("input-dirty".into())
+        );
+        assert_eq!(r.state(a), "refused:input-dirty");
+        assert!(!r.runner.ops().contains(&"paste".to_string()));
+        assert!(!r.runner.ops().contains(&"enter".to_string()));
+        assert!(r.svc.dirty_set().contains("t1"));
+        // The runner takes the key now: the next delivery clears the mark.
+        r.runner.set(Box::new(|_| None));
+        let b = r.send("second");
+        assert_eq!(
+            r.svc.submit(b, paste_op("second")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(r.runner.pasted_texts(), ["second"]);
+        assert!(
+            r.svc.dirty_set().is_empty(),
+            "a good Ctrl-U clears the mark"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blocked_target_gets_neither_ctrl_u_nor_paste() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), true);
+        let a = r.send("hello");
+        assert_eq!(
+            r.svc.submit(a, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Refused("target-blocked".into())
+        );
+        assert_eq!(r.keys_sent(), 0, "no Ctrl-U into a dialog");
+        assert!(!r.runner.ops().contains(&"paste".to_string()));
+        assert!(r.runner.ops().is_empty(), "{:?}", r.runner.ops());
+    }
+
+    #[tokio::test]
+    async fn a_slash_command_gets_one_ctrl_u_first() {
+        let r = slash_rig();
+        deliver_slash(&r).await;
+        assert_eq!(r.runner.ops(), ["viewer_open", "keys", "paste", "enter"]);
+        assert_eq!(r.runner.byte_keys(), ["FQ=="]);
+        assert_eq!(r.runner.pasted_texts(), ["/compact"]);
+    }
+
+    #[tokio::test]
+    async fn a_busy_paste_retry_clears_again_but_an_enter_only_retry_does_not() {
+        // The paste is busy once: nothing landed, so the retry clears again.
+        let r = rig();
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        r.runner.set(Box::new(move |q| match q {
+            RunnerRequest::Paste { .. } if n.fetch_add(1, Ordering::SeqCst) == 0 => {
+                Some(err("busy"))
+            }
+            _ => None,
+        }));
+        let a = r.send("hello");
+        assert_eq!(
+            r.svc.submit(a, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert_eq!(r.runner.byte_keys().len(), 1);
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(out, vec![(a, SubmitOutcome::Delivered)]);
+        assert_eq!(
+            r.runner.byte_keys().len(),
+            2,
+            "one Ctrl-U per paste attempt"
+        );
+        // The paste lands, the Enter is busy once: the retry is Enter-only.
+        let r = rig();
+        r.runner.set(first_enter_refused("busy", None));
+        let b = r.send("held");
+        assert_eq!(
+            r.svc.submit(b, paste_op("held")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert_eq!(r.runner.byte_keys().len(), 1);
+        let out = r.svc.on_turn_end("sess-1").await;
+        assert_eq!(out, vec![(b, SubmitOutcome::Delivered)]);
+        assert_eq!(
+            r.runner.byte_keys().len(),
+            1,
+            "a Ctrl-U on the Enter retry would erase our own paste"
+        );
+        assert_eq!(
+            r.runner.ops().iter().filter(|o| *o == "paste").count(),
+            1,
+            "never pasted twice"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_sends_esc_then_ctrl_u_then_text() {
+        let r = rig();
+        r.set_state(Some(LiveState::Working), false);
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(
+            r.runner.ops(),
+            ["viewer_open", "keys", "keys", "paste", "enter"]
+        );
+        assert_eq!(
+            keys_calls(&r),
+            [
+                named("Esc"),
+                KeyInput::Bytes {
+                    bytes_b64: CTRL_U_B64.to_string()
+                }
+            ]
+        );
+        assert_eq!(r.runner.pasted_texts(), ["stop"]);
+    }
+
+    #[tokio::test]
+    async fn ctrl_u_not_found_is_clean_and_proceeds() {
+        let r = rig();
+        r.runner.set(Box::new(|q| match q {
+            RunnerRequest::Keys { .. } => Some(err("not-found")),
+            _ => None,
+        }));
+        let a = r.send("hello");
+        assert_eq!(
+            r.svc.submit(a, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(r.runner.pasted_texts(), ["hello"]);
+        assert!(r.svc.dirty_set().is_empty());
+    }
+
     // ---- DISP45: the keys-fallback answer key -------------------------
 
     fn named(k: &str) -> KeyInput {
@@ -4610,7 +4858,7 @@ mod tests {
             r.svc.submit(seq, interrupt_op("hello")).await.unwrap(),
             SubmitOutcome::Held
         );
-        assert_eq!(r.keys_sent(), 0, "a target that is not working gets no key");
+        assert_eq!(r.esc_sent(), 0, "a target that is not working gets no Esc");
         r.clock.0.store(1_000 + SLASH_SETTLE_SECS, Ordering::SeqCst);
         assert_eq!(r.svc.tick().await, vec![(seq, SubmitOutcome::Delivered)]);
         assert_eq!(
@@ -4618,7 +4866,7 @@ mod tests {
             Some("unconfirmed-after-slash")
         );
         assert_eq!(
-            r.keys_sent(),
+            r.esc_sent(),
             0,
             "never an Esc on the daemon's own initiative"
         );
@@ -4654,7 +4902,7 @@ mod tests {
             r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
             SubmitOutcome::Delivered
         );
-        assert_eq!(r.keys_sent(), 1, "the one Esc");
+        assert_eq!(r.esc_sent(), 1, "the one Esc");
     }
 
     #[tokio::test]
@@ -4984,7 +5232,8 @@ mod tests {
             r.rows().last().unwrap().reason.as_deref(),
             Some("unconfirmed")
         );
-        assert_eq!(r.keys_sent(), 1, "one Esc, ever");
+        assert_eq!(r.esc_sent(), 1, "one Esc, ever");
+        assert_eq!(r.runner.byte_keys().len(), 1, "one pre-paste Ctrl-U, ever");
         assert_eq!(r.runner.pasted_texts(), ["stop"], "one paste, ever");
         assert_eq!(enter_count(&r), 2, "only the Enter is retried");
         // The daemon's own prompt beat marks it seen.
@@ -5018,7 +5267,8 @@ mod tests {
         let out = r.svc.tick().await;
         assert_eq!(out, vec![(seq, SubmitOutcome::Delivered)]);
         assert_eq!(enter_count(&r), enters, "no extra Enter");
-        assert_eq!(r.keys_sent(), 1);
+        assert_eq!(r.esc_sent(), 1);
+        assert_eq!(r.runner.byte_keys().len(), 1);
         assert_eq!(r.runner.pasted_texts(), ["stop"]);
         assert_eq!(
             r.rows().last().unwrap().reason.as_deref(),
@@ -5058,7 +5308,11 @@ mod tests {
             .0
             .store(1_000 + INTERRUPT_SETTLE_SECS - 1, Ordering::SeqCst);
         assert!(r.svc.tick().await.is_empty());
-        assert!(r.runner.byte_keys().is_empty());
+        assert_eq!(
+            r.runner.byte_keys().len(),
+            1,
+            "only the pre-paste Ctrl-U inside the window"
+        );
         r.clock
             .0
             .store(1_000 + INTERRUPT_SETTLE_SECS, Ordering::SeqCst);
@@ -5071,8 +5325,16 @@ mod tests {
             )]
         );
         assert_eq!(r.state(seq), "refused:interrupt-not-confirmed");
-        assert_eq!(r.runner.byte_keys(), ["FQ=="], "one Ctrl-U");
-        assert_eq!(r.keys_sent(), 2, "the Esc and the cleanup, nothing else");
+        assert_eq!(
+            r.runner.byte_keys(),
+            ["FQ==", "FQ=="],
+            "pre-paste + cleanup"
+        );
+        assert_eq!(
+            r.keys_sent(),
+            3,
+            "the Esc, the pre-paste Ctrl-U and the cleanup, nothing else"
+        );
         assert_eq!(r.runner.pasted_texts(), ["stop"]);
     }
 
@@ -5090,7 +5352,7 @@ mod tests {
         let out = r.svc.sweep().await;
         assert_eq!(out, vec![(seq, SubmitOutcome::Refused("expired".into()))]);
         assert_eq!(r.state(seq), "expired");
-        assert_eq!(r.runner.byte_keys(), ["FQ=="]);
+        assert_eq!(r.runner.byte_keys(), ["FQ==", "FQ=="]);
     }
     #[tokio::test]
     async fn the_post_delivery_watch_rebinds_until_bound_and_stops_after_120_s() {
