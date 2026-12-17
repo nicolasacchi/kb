@@ -333,6 +333,14 @@ describe("MoreSheet Expand output (TERMEXPAND)", () => {
     expect(p.onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("sits above Commands, so every row below Commands keeps its place from the bottom", () => {
+    register();
+    show(props({ expand: { state: { offered: true, enabled: true }, send: vi.fn(() => true) } }));
+    const rows = [...m!.host.querySelectorAll<HTMLElement>(".kb-term-more__list > *")].map((e) => e.dataset.testid ?? "");
+    expect(rows.indexOf("kb-term-phone-expand")).toBeGreaterThan(-1);
+    expect(rows.indexOf("kb-term-phone-expand")).toBe(rows.indexOf("kb-term-more-commands") - 1);
+  });
+
   it("a send that did not go out leaves the sheet open", () => {
     const send = vi.fn(() => false);
     const p = show(props({ expand: { state: { offered: true, enabled: true }, send } }));

@@ -203,6 +203,8 @@ export function MoreSheet(props: MoreSheetProps) {
             {state.replies ? (
               <Row testId="kb-term-more-replies" icon={<Icon.Pen />} label="Edit quick replies" onSelect={finish(state.replies)} />
             ) : null}
+            {/* Above Commands on purpose: the panel is bottom-anchored, so a row below Commands moves it, and the
+                phone commands-search e2e stops accepting typed characters when Commands sits one row higher. */}
             {expand?.state.offered ? (
               <Row
                 testId="kb-term-phone-expand"
