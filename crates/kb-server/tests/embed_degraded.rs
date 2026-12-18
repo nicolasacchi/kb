@@ -158,6 +158,7 @@ async fn dead_query_embedder_is_named_in_degraded_for_search_and_recall() {
         project_slugs: Vec::new(),
         default_search_category: None,
         code_url: None,
+        code_repos: Default::default(),
         decay_policy: None,
         versions: None,
         git_dir: None,
