@@ -48,6 +48,7 @@ vi.mock("../../hooks/useConvTurns", () => {
     }),
   };
 });
+vi.mock("../../hooks/useDispatch", () => ({ useDispatchEnabled: () => false }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: fake.row ? [fake.row] : [], loading: false }) }));
 vi.mock("../../hooks/useSessionRefs", () => ({ useSessionFiles: () => ({ data: [] }), useSessionCommits: () => ({ data: [] }) }));
 vi.mock("../../hooks/useConvFind", async (orig) => ({

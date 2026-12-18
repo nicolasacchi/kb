@@ -28,6 +28,7 @@ vi.mock("../../hooks/useConvTurns", () => ({
     loadOlder: vi.fn(async () => undefined),
   }),
 }));
+vi.mock("../../hooks/useDispatch", () => ({ useDispatchEnabled: () => false }));
 vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({ rows: fake.row ? [fake.row] : [], loading: false }),
 }));

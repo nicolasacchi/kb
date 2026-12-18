@@ -187,9 +187,10 @@ async function mockView(page: Page, st: State): Promise<void> {
 
 async function openTerm(
   page: Page,
-  opts: { turns?: number; missing?: boolean; rich?: boolean; shell?: boolean } = {},
+  opts: { turns?: number; missing?: boolean; rich?: boolean; shell?: boolean; uuid?: string } = {},
 ): Promise<{ stats: Stats; st: State }> {
   const turns = opts.rich ? makeRichTurns() : makeTurns(opts.turns ?? 24);
+  if (opts.uuid) turns.push(richTurn(turns.length, "assistant", [{ item: "Prose", text: `Compare with session ${opts.uuid} before you continue.` }]));
   const st: State = { turns, gen: freshGen(turns.length), missing: opts.missing ?? false, turns40Bytes: null };
   const stats = (await installFakeTerminal(page, {
     total: 300,
@@ -486,6 +487,21 @@ test.describe("CVVIEW desktop 1280x720", () => {
     const closed = await firstBlock();
     expect(closed.block).toBe(before.block);
     expect(Math.abs(closed.top - before.top)).toBeLessThanOrEqual(2);
+  });
+
+  test("CONVLINKS a session id in the text is a link: a click goes to /sessions/:sid and Back returns to the terminal", async ({ page }) => {
+    const other = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    await openTerm(page, { rich: true, uuid: other });
+    await openByWheel(page);
+    const link = page.locator(`${VIEW} a[data-kind="session"]`).first();
+    await link.scrollIntoViewIfNeeded();
+    await expect(link).toHaveText(other);
+    await expect(link).toHaveAttribute("href", `/sessions/${other}`);
+    await link.click();
+    await expect(page).toHaveURL(new RegExp(`/sessions/${other}$`));
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/terminals?/${TERM_ID}`));
+    await expect(page.locator(HOST)).toBeVisible();
   });
 
   test("DK-TERM-B the toolbar: icon chips with count badges, Raw as an icon, Back to live in words, no sideways scroll with the rail open", async ({ page }) => {
