@@ -69,13 +69,16 @@ export interface LinkRange {
   end: { x: number; y: number };
 }
 
-/**
- * Links that touch buffer line `y0` (0-based): the logical line (the row and
- * every wrapped continuation around it) is joined, scanned, and each match
- * mapped back to rows.
- */
-export function linksAtRow(src: RowSource, y0: number, cols: number): LinkRange[] {
-  if (y0 < 0 || y0 >= src.length) return [];
+/** A logical line (a row plus every soft-wrapped neighbour) joined, and where its offsets land. */
+export interface LogicalLine {
+  joined: string;
+  /** Maps an offset into `joined` to a 1-based cell. */
+  at: (off: number) => { x: number; y: number };
+}
+
+/** The soft-wrapped logical line around buffer line `y0` (0-based), or null off the buffer. */
+export function logicalLine(src: RowSource, y0: number, cols: number): LogicalLine | null {
+  if (y0 < 0 || y0 >= src.length) return null;
   let first = y0;
   while (first > 0 && src.row(first)?.wrapped) first -= 1;
   const rows: string[] = [];
@@ -91,10 +94,21 @@ export function linksAtRow(src: RowSource, y0: number, cols: number): LinkRange[
   // Every row but the last is a full row of `cols` cells.
   const joined = rows.map((t, i) => (i < rows.length - 1 ? t.padEnd(cols, " ").slice(0, cols) : t)).join("");
   const at = (off: number): { x: number; y: number } => ({ x: (off % cols) + 1, y: first + Math.floor(off / cols) + 1 });
+  return { joined, at };
+}
+
+/**
+ * Links that touch buffer line `y0` (0-based): the logical line (the row and
+ * every wrapped continuation around it) is joined, scanned, and each match
+ * mapped back to rows.
+ */
+export function linksAtRow(src: RowSource, y0: number, cols: number): LinkRange[] {
+  const ll = logicalLine(src, y0, cols);
+  if (!ll) return [];
   const out: LinkRange[] = [];
-  for (const m of findUrls(joined)) {
-    const s = at(m.start);
-    const e = at(m.end - 1);
+  for (const m of findUrls(ll.joined)) {
+    const s = ll.at(m.start);
+    const e = ll.at(m.end - 1);
     const line = y0 + 1;
     if (line < s.y || line > e.y) continue;
     out.push({ url: m.url, start: s, end: e });
@@ -108,8 +122,17 @@ export function openExternal(url: string, win: { open: (u: string, target: strin
   win.open(url, "_blank", "noopener,noreferrer");
 }
 
+/**
+ * TERMLINKS — open an in-app path (a session page, the dispatch board) in a NEW tab: a router push
+ * would abandon the live terminal stream on an accidental click. Site-relative paths only.
+ */
+export function openInApp(go: string, win: { open: (u: string, target: string, features: string) => unknown }): void {
+  if (!/^\/(?!\/)/.test(go)) return;
+  win.open(go, "_blank", "noopener,noreferrer");
+}
+
 /** Is the 1-based cell (x, y1) inside the range (reading order, end inclusive)? */
-function inRange(l: LinkRange, x: number, y1: number): boolean {
+export function inRange(l: Pick<LinkRange, "start" | "end">, x: number, y1: number): boolean {
   if (y1 < l.start.y || y1 > l.end.y) return false;
   if (y1 === l.start.y && x < l.start.x) return false;
   if (y1 === l.end.y && x > l.end.x) return false;
@@ -129,7 +152,7 @@ export function linkAtCell(src: RowSource, cols: number, x: number, y0: number):
 }
 
 /** A URL that continues on another row is confirmed before it opens on a phone. */
-export function linkSpansRows(l: LinkRange): boolean {
+export function linkSpansRows(l: Pick<LinkRange, "start" | "end">): boolean {
   return l.start.y !== l.end.y;
 }
 

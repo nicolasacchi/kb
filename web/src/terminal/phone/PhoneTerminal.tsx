@@ -45,6 +45,7 @@ import type { StatusChip } from "../statusChips";
 import { TermStateOverlay } from "../TermStateOverlay";
 import { useTouchGuard } from "../useScrollPin";
 import { useTermRail } from "../rail/context";
+import { useIdLinkDispatch } from "../useIdLinkGate";
 import { usePhoneConvView, type PhoneConvCloseWhy, type PhoneConvTerm } from "./usePhoneConvView";
 import { altStateOf } from "../altState";
 import "./phone.css";
@@ -442,11 +443,13 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     return () => window.clearTimeout(id);
   }, [profile?.cols, profile?.rows, refresh]);
 
+  const dispatchOn = useIdLinkDispatch();
   usePhoneScroller({
     term: mode === "watch" ? term : null,
     wrap,
     viewport,
     onLongPress: () => requestMode("read"),
+    idLinks: () => ({ dispatchEnabled: dispatchOn, boundSid: rail.presumed ? undefined : rail.sid || undefined }),
     ...(sendInput ? { onAltInput: sendAlt, altState: readAltState } : {}),
     onActivity: refresh,
     onFont: setFont,

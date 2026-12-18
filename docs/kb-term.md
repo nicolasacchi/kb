@@ -1602,6 +1602,15 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   whole in an inline Open / Cancel row first. A browser-cancelled touch is never a
   tap. OSC 8 labelled links are not tappable on the phone (the scroller owns the
   gesture); use the Read view for those.
+- **Dispatch and session ids.** A dispatch act id (`d-<digits>`) and a full session UUID
+  in the live terminal are links too, over the same wrapped-row join and the same
+  click rules as URLs (a URL always wins over a token inside it). `d-12` opens the
+  dispatch board filtered by the terminal's verified session, and only when dispatch
+  is enabled and the terminal has a verified binding (a presumed one does not count);
+  a UUID opens `/sessions/<uuid>` (never the terminal's own session). They open in a
+  NEW tab, not in place, so an accidental click never leaves the live stream. On a
+  phone the same two kinds open on a still tap, with the Open / Cancel row when a
+  token wraps. File paths are not linked.
 - **Scrollback.** Scrolling up on a Claude or omp session opens the [Conversation view](#the-conversation-view). "Jump to latest" appears while the view is scrolled up. Find
   restarts from the top when the query changes, Enter steps through the hits, and
   closing Find returns the keyboard to the terminal.
