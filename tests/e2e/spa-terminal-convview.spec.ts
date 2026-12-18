@@ -500,7 +500,7 @@ test.describe("CVVIEW desktop 1280x720", () => {
     await link.click();
     await expect(page).toHaveURL(new RegExp(`/sessions/${other}$`));
     await page.goBack();
-    await expect(page).toHaveURL(new RegExp(`/term/${TERM_ID}`));
+    await expect(page).toHaveURL(new RegExp(`/terminals?/${TERM_ID}`));
     await expect(page.locator(HOST)).toBeVisible();
   });
 
