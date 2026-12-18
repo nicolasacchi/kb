@@ -39,6 +39,7 @@ import { ConvViewList, type ConvListHandle, type ConvPlace } from "./ConvViewLis
 import { countByKind, groupTurns, KIND_CHIPS, kindLabel, type ChipKind } from "./convKinds";
 import { useDispatchEnabled } from "../../hooks/useDispatch";
 import { EMPTY_CTX, type LinkCtx } from "./convLinks";
+import { useConvCodeReader } from "./useConvCodeReader";
 import { STALLED_LABEL, STALLED_TITLE } from "../../lib/liveSessionLanes";
 import {
   blockedFooter,
@@ -213,11 +214,13 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   const counts = useMemo(() => countByKind(grouped.blocks), [grouped.blocks]);
 
   const dispatchOn = useDispatchEnabled();
+  // CONVREADER: the declared repo map + code_url of this session's corpus; no kb-code request.
+  const { reader: codeReader, reason: noReaderReason } = useConvCodeReader(sid, commits.data);
   const linkCtx = useMemo<LinkCtx>(() => {
     const f = files.data;
     const c = commits.data;
     // The id kinds (dispatch act, session UUID) need no file or commit list.
-    const ids = { sid, dispatch: { enabled: dispatchOn } };
+    const ids = { sid, dispatch: { enabled: dispatchOn }, codeReader, noReaderReason };
     if (!f?.length && !c?.length) return { ...EMPTY_CTX, ...ids };
     const fileMap: LinkCtx["files"] = new Map();
     for (const x of f ?? []) fileMap.set(x.path, x);
@@ -230,7 +233,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
       if (x.subject) subjects.set(sha, x.subject);
     }
     return { files: fileMap, commits: shas, commitSubjects: subjects, ...ids };
-  }, [files.data, commits.data, sid, dispatchOn]);
+  }, [files.data, commits.data, sid, dispatchOn, codeReader, noReaderReason]);
 
   const feedWheel = useCallback(
     (dy: number): void => {

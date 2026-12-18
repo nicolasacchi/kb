@@ -1,10 +1,14 @@
-// Conversation view: turn plain text into segments (text / url / file /
-// commit / artifact). Pure and total: never throws, segments concatenate back
-// to the input byte for byte. Only what the session itself touched can link:
-// files from the session's file list, commits from its commit list. There is
-// no artifact id or title scanning, and shell arguments are never scanned
-// except through the same three rules.
+// Conversation view: turn plain text into segments (text / url / file / commit / artifact /
+// dispatch / session). Pure and total: never throws, segments concatenate back to the input byte
+// for byte. Rules, in order: http(s) URLs, files the session itself touched (its file list),
+// dispatch act ids and session UUIDs, commits the session itself made (its commit list). There is
+// no artifact id or title scanning, and shell arguments are never scanned except through the same
+// rules. A file or commit chip OPENS the kb-code reader only through the injected
+// `CodeReaderResolver` (built from the operator-declared `[kb.*] code_repos` map, see
+// codeReaderRoots.ts); a repo is never guessed from a path, a cwd or a basename, and a miss stays
+// a copy chip that says why.
 import type { SessionFileOut } from "../../api/generated/SessionFileOut";
+import { commitHref } from "../../api/sessionCard";
 import { artifactHref } from "../../lib/artifactHref";
 import { codeReaderUrl } from "../../lib/codeLensUrl";
 import { boardHref } from "../../lib/dispatchBoard";
@@ -18,6 +22,8 @@ export interface Segment {
   text: string;
   href?: string;
   hint?: string;
+  /** Why a file or commit chip is copy-only (shown in its title). */
+  why?: string;
   /** An in-app path (router navigation), for the dispatch and session kinds. */
   go?: string;
 }
@@ -29,13 +35,17 @@ export function safeHref(href: string | undefined): string | null {
 }
 
 /**
- * An OPTIONAL injected resolver from a session file path to a kb-code repo and a repo-relative
- * path. Nothing supplies one in production (the SPA has no source for a repo name and one is never
- * guessed); the URL building and the gesture are exercised with a fake.
+ * An OPTIONAL injected resolver from a session file path or commit to a kb-code repo. Production
+ * builds it from the declared `code_repos` map (codeReaderRoots.ts); absent, every chip is a copy
+ * chip. It never guesses.
  */
 export interface CodeReaderResolver {
   codeUrl: string;
   repoFor(path: string): { repo: string; rel: string } | null;
+  /** The kb-code repo of a commit (by its full sha), or null; absent = commit chips only copy. */
+  commitRepo?(fullSha: string): string | null;
+  /** Why `repoFor(path)` missed, for the copy chip's title. */
+  missReason?(path: string): string | undefined;
 }
 
 export interface LinkCtx {
@@ -44,8 +54,10 @@ export interface LinkCtx {
   /** Known commit shas (7 to 40 hex chars; prefix matching covers both). */
   commits: Set<string>;
   commitSubjects: Map<string, string>;
-  /** Absent in production: file chips then stay copy chips. */
+  /** Absent when no declared repo map applies: file and commit chips then stay copy chips. */
   codeReader?: CodeReaderResolver;
+  /** Why there is no `codeReader` (shown instead of the default sentence in a copy chip's title). */
+  noReaderReason?: string;
   /** The dispatch board is linked to only when it is enabled. */
   dispatch?: { enabled: boolean };
   /** This conversation's own session id (its own UUID stays plain text; the board filter uses it). */
@@ -133,6 +145,8 @@ function lineOf(tok: string): number | undefined {
   return n > 0 ? n : undefined;
 }
 
+export const MISS_NO_COMMIT_REPO = "This commit's repo root is not declared in code_repos";
+
 export const NO_CODE_READER = "No code reader is known for this file";
 
 function fileSegment(text: string, f: SessionFileOut, ctx?: LinkCtx): Segment {
@@ -143,11 +157,17 @@ function fileSegment(text: string, f: SessionFileOut, ctx?: LinkCtx): Segment {
     return seg;
   }
   const seg: Segment = { t: "file", text, hint: f.path };
-  const hit = ctx?.codeReader?.repoFor(f.path);
-  if (ctx?.codeReader && hit) {
-    const href = safeHref(codeReaderUrl(ctx.codeReader.codeUrl, hit.repo, hit.rel, lineOf(text)));
-    if (href) seg.href = href;
+  const reader = ctx?.codeReader;
+  const hit = reader?.repoFor(f.path);
+  if (reader && hit) {
+    const href = safeHref(codeReaderUrl(reader.codeUrl, hit.repo, hit.rel, lineOf(text)));
+    if (href) {
+      seg.href = href;
+      return seg;
+    }
   }
+  const why = (reader && !hit ? reader.missReason?.(f.path) : undefined) ?? ctx?.noReaderReason;
+  if (why) seg.why = why;
   return seg;
 }
 
@@ -269,6 +289,12 @@ function commitSpans(masked: string, ctx: LinkCtx): Span[] {
     if (!hits.every((h) => longest.startsWith(h))) continue;
     const start = m.index! + m[1]!.length;
     const seg: Segment = { t: "commit", text: tok };
+    const reader = ctx.codeReader;
+    const repo = reader?.commitRepo?.(longest) ?? null;
+    const href = reader && repo ? safeHref(commitHref(reader.codeUrl, repo, longest)) : null;
+    if (href) seg.href = href;
+    else if (reader?.commitRepo) seg.why = MISS_NO_COMMIT_REPO;
+    else if (ctx.noReaderReason) seg.why = ctx.noReaderReason;
     const subject = hits.map((h) => subjectFor(ctx, h)).find((x) => x);
     if (subject) seg.hint = subject;
     out.push({ start, end: start + tok.length, seg });

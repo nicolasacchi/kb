@@ -7,6 +7,7 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -34,6 +35,13 @@ pub struct KbSummary {
     /// resolving them. kb itself never opens an HTTP client to this URL
     /// (invariant #2/#4 — one live call direction, kb-code→kb).
     pub code_url: Option<String>,
+    /// CONVREADER — `[kb.foo] code_repos`: operator-declared absolute repo
+    /// root -> kb-code repo name. OMITTED when empty (the response is
+    /// byte-identical for a config without the key). Host absolute paths,
+    /// exposed to the same callers and with the same trust as `path` above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub code_repos: Option<BTreeMap<String, String>>,
     /// OL-P2 — the embedding model this kb's embedder runs (`None` when the kb
     /// has no embedder, i.e. no `embedding_model` resolved). Lets the search
     /// page disable hybrid/semantic up front instead of learning it from a
@@ -51,6 +59,9 @@ pub struct KbConfigSummary {
     pub memory_scope: Option<String>,
     pub default_search_category: Option<String>,
     pub code_url: Option<String>,
+    /// CONVREADER — see [`KbSummary::code_repos`]; omitted when empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_repos: Option<BTreeMap<String, String>>,
     /// OL-P2 — the embedding model this kb's embedder runs (`None` when the kb
     /// has no embedder, i.e. no `embedding_model` resolved). Lets the search
     /// page disable hybrid/semantic up front instead of learning it from a
@@ -67,6 +78,12 @@ pub struct ListParams {
     pub counts: Option<String>,
 }
 
+/// `Some` only when the kb declares at least one `code_repos` entry, so an
+/// unconfigured kb serialises without the key.
+fn declared_repos(ctx: &crate::state::KbContext) -> Option<BTreeMap<String, String>> {
+    (!ctx.code_repos.is_empty()).then(|| ctx.code_repos.clone())
+}
+
 /// Pure projection of `[kb.*]` config. Synchronous on purpose: with no
 /// `.await` in scope it cannot reach a storage actor, which is the property
 /// the per-prompt hot path depends on.
@@ -80,6 +97,7 @@ pub(crate) fn config_summaries(state: &KbHandles) -> Vec<KbConfigSummary> {
             memory_scope: ctx.memory_scope.clone(),
             default_search_category: ctx.default_search_category.clone(),
             code_url: ctx.code_url.clone(),
+            code_repos: declared_repos(ctx),
             embedding_model: ctx
                 .embedder
                 .as_ref()
@@ -120,6 +138,7 @@ async fn list_with_counts(state: &Arc<KbHandles>) -> Vec<KbSummary> {
                 memory_scope: ctx.memory_scope.clone(),
                 default_search_category: ctx.default_search_category.clone(),
                 code_url: ctx.code_url.clone(),
+                code_repos: declared_repos(ctx),
                 embedding_model: ctx
                     .embedder
                     .as_ref()

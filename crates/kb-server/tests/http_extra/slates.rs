@@ -57,6 +57,7 @@ pub(crate) async fn boot() -> (tempfile::TempDir, std::net::SocketAddr, KbPaths)
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,

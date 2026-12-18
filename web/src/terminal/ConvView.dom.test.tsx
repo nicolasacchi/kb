@@ -31,6 +31,8 @@ interface Fake {
 }
 const terms: Fake[] = [];
 
+// CONVREADER: the link context needs no code reader here (it would otherwise need a query client).
+vi.mock("./convview/useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols: number;

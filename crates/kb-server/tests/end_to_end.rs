@@ -69,6 +69,7 @@ fn fixture_corpus_with(
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -870,6 +871,53 @@ async fn kbs_route_counts_false_returns_config_fields_only() {
             .await
             .unwrap();
         assert!(full[0].get("doc_count").is_some(), "{q} lost doc_count");
+        // CONVREADER — a config without `code_repos` omits the key entirely
+        // (byte-identical response for existing configs).
+        assert!(
+            full[0].get("code_repos").is_none(),
+            "{q} carries code_repos without config"
+        );
+    }
+    let cfg_only: Vec<serde_json::Value> = client
+        .get(url(addr, "/api/kbs?counts=false"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(cfg_only[0].get("code_repos").is_none());
+}
+
+/// CONVREADER — `[kb.*] code_repos` rides `GET /api/kbs` (full and
+/// `?counts=false`) as an inert declared map; the key exists only when set.
+#[tokio::test]
+async fn kbs_route_exposes_code_repos_when_configured() {
+    let (_tmp, mut cfg, paths) = fixture_corpus();
+    cfg.kb
+        .get_mut(&KbName::new("smoke").unwrap())
+        .unwrap()
+        .code_repos
+        .insert("/work/example".into(), "example".into());
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
+        .await
+        .expect("serve");
+    common::wait_docs_listed(addr, "smoke", 4).await;
+    let client = reqwest::Client::new();
+    for q in ["/api/kbs", "/api/kbs?counts=false"] {
+        let body: Vec<serde_json::Value> = client
+            .get(url(addr, q))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            body[0]["code_repos"],
+            serde_json::json!({ "/work/example": "example" }),
+            "{q}"
+        );
     }
 }
 
@@ -4753,6 +4801,7 @@ async fn folders_route_returns_tree_with_counts() {
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -5202,6 +5251,7 @@ async fn boot_with_cross_link_corpus() -> (tempfile::TempDir, std::net::SocketAd
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -5445,6 +5495,7 @@ async fn boot_with_same_folder_cohabiting_corpus(
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -7305,6 +7356,7 @@ async fn boot_with_nested_fixture() -> (tempfile::TempDir, std::net::SocketAddr)
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -7501,6 +7553,7 @@ async fn boot_with_deep_nested_fixture() -> (tempfile::TempDir, std::net::Socket
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -7746,6 +7799,7 @@ async fn boot_with_walk_up_shadowing_fixture() -> (tempfile::TempDir, std::net::
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -7868,6 +7922,7 @@ async fn boot_with_walk_up_root_only_assets_fixture() -> (tempfile::TempDir, std
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -8030,6 +8085,7 @@ async fn boot_with_walk_up_cohabit_fixture() -> (tempfile::TempDir, std::net::So
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -8193,6 +8249,7 @@ async fn boot_with_walk_up_two_kb_fixture() -> (tempfile::TempDir, std::net::Soc
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -8224,6 +8281,7 @@ async fn boot_with_walk_up_two_kb_fixture() -> (tempfile::TempDir, std::net::Soc
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -8632,6 +8690,7 @@ async fn boot_with_two_kbs_files(
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -8663,6 +8722,7 @@ async fn boot_with_two_kbs_files(
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -10035,6 +10095,7 @@ async fn lookup_reports_ambiguity_with_candidates() {
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -10318,6 +10379,7 @@ async fn daemon_brings_up_two_kbs_with_different_disk_dims() {
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -10349,6 +10411,7 @@ async fn daemon_brings_up_two_kbs_with_different_disk_dims() {
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -10457,6 +10520,7 @@ async fn daemon_startup_fails_when_kb_dim_mismatches_configured_model() {
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -10558,6 +10622,7 @@ async fn daemon_resolves_defaults_embedding_model_for_dim_check() {
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -10654,6 +10719,7 @@ async fn daemon_per_kb_embedding_model_wins_over_defaults() {
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -10902,6 +10968,7 @@ async fn boot_with_multifolder_fixture() -> (tempfile::TempDir, std::net::Socket
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -11259,6 +11326,7 @@ async fn boot_memory_corpora_with_code_url(
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: code_url.map(str::to_string),
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -11290,6 +11358,7 @@ async fn boot_memory_corpora_with_code_url(
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -11777,6 +11846,7 @@ async fn atlas_points_omits_memory_fields_for_non_memory_scoped_kb() {
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -13800,6 +13870,7 @@ async fn boot_with_tagged_fixture() -> (tempfile::TempDir, std::net::SocketAddr)
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -14732,6 +14803,7 @@ async fn boot_kb_with_default_search_category(
             project_slugs: Vec::new(),
             default_search_category: default_search_category.map(str::to_string),
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -14944,6 +15016,7 @@ async fn default_search_category_does_not_leak_into_scope_all() {
             // of this test is proving it never reaches scope=all.
             default_search_category: Some("memory-session".into()),
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -18443,6 +18516,7 @@ async fn boot_links_fixture() -> (tempfile::TempDir, std::net::SocketAddr) {
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -18475,6 +18549,7 @@ async fn boot_links_fixture() -> (tempfile::TempDir, std::net::SocketAddr) {
                 project_slugs: Vec::new(),
                 default_search_category: None,
                 code_url: None,
+                code_repos: Default::default(),
                 decay_policy: None,
                 versions: None,
                 git_dir: None,
@@ -19685,6 +19760,7 @@ async fn boot_git_corpus() -> (tempfile::TempDir, std::net::SocketAddr, String) 
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: Some("git".into()),
             git_dir: None,
@@ -19869,6 +19945,7 @@ async fn boot_git_corpus_nested() -> (tempfile::TempDir, std::net::SocketAddr, S
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: Some("git".into()),
             git_dir: None,
@@ -22411,6 +22488,7 @@ fn fixture_inbox_kbs() -> (tempfile::TempDir, KbConfig, KbPaths) {
                 project_slugs: Vec::new(),
                 default_search_category: None,
                 code_url: None,
+                code_repos: Default::default(),
                 decay_policy: None,
                 versions: None,
                 git_dir: None,
@@ -23187,6 +23265,7 @@ async fn relocate_folder_rename_remaps_nested_docs() {
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -23773,6 +23852,7 @@ async fn boot_memory_corpus_scoring_v2(
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -24374,6 +24454,7 @@ async fn tombstone_era_route_returns_the_persisted_marker() {
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,

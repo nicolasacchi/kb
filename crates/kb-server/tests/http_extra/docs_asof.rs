@@ -73,6 +73,7 @@ pub(crate) async fn boot_with(
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: versions.map(str::to_string),
             git_dir: None,

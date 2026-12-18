@@ -12,6 +12,8 @@ import { resetPrefsSnapshotForTests } from "./convViewPrefs";
 import { useConvViewPanel, type ConvCloseWhy, type PanelTerm } from "./useConvViewPanel";
 
 const conv = vi.hoisted(() => ({ sids: [] as Array<string | undefined> }));
+// CONVREADER: the link context needs no code reader here (it would otherwise need a query client).
+vi.mock("./useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
 vi.mock("../../hooks/useConversation", () => ({
   useConversation: (sid: string | undefined) => {
     conv.sids.push(sid);

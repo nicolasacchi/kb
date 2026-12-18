@@ -26,6 +26,13 @@ default_search_category: string | null,
  */
 code_url: string | null, 
 /**
+ * CONVREADER — `[kb.foo] code_repos`: operator-declared absolute repo
+ * root -> kb-code repo name. OMITTED when empty (the response is
+ * byte-identical for a config without the key). Host absolute paths,
+ * exposed to the same callers and with the same trust as `path` above.
+ */
+code_repos?: { [key in string]: string }, 
+/**
  * OL-P2 — the embedding model this kb's embedder runs (`None` when the kb
  * has no embedder, i.e. no `embedding_model` resolved). Lets the search
  * page disable hybrid/semantic up front instead of learning it from a

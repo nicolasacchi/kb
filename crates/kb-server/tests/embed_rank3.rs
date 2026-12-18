@@ -94,6 +94,7 @@ async fn hybrid_scope_all_weights_by_score_despite_empty_keyword_corpus() {
         project_slugs: Vec::new(),
         default_search_category: None,
         code_url: None,
+        code_repos: Default::default(),
         decay_policy: None,
         versions: None,
         git_dir: None,

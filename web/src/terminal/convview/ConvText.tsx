@@ -93,7 +93,8 @@ function highlight(
 
 function copyChip(seg: Segment, key: string): ReactElement {
   const label = seg.t === "commit" ? "Copy commit" : "Copy path";
-  const why = seg.t === "file" ? `. ${NO_CODE_READER}` : "";
+  const reason = seg.why ?? (seg.t === "file" ? NO_CODE_READER : "");
+  const why = reason ? `. ${reason}` : "";
   return (
     <button
       key={key}
@@ -149,6 +150,9 @@ function useChipGesture(text: string): {
       onPointerDown: (e) => {
         cancel();
         fired.current = false;
+        // Touch and pen always arm the long press; a mouse only on the primary button, so a
+        // right or middle press (a context menu, an autoscroll) never copies.
+        if (e.pointerType !== "touch" && e.pointerType !== "pen" && e.button !== 0) return;
         origin.current = { x: e.clientX, y: e.clientY };
         timer.current = setTimeout(() => {
           timer.current = null;
@@ -185,7 +189,7 @@ function useChipGesture(text: string): {
 
 const plainClick = (e: MouseEvent): boolean => e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
 
-/** A file chip with a code reader destination: a new-tab anchor. */
+/** A file or commit chip with a code reader destination: a new-tab anchor. */
 function OpenChip({ seg, href, children }: { seg: Segment; href: string; children: ReactNode }): ReactElement {
   const g = useChipGesture(seg.text);
   return (
@@ -195,7 +199,7 @@ function OpenChip({ seg, href, children }: { seg: Segment; href: string; childre
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      title={`${seg.hint ? `${seg.hint} - ` : ""}Open in the code reader. ${COPY_HINT}`}
+      title={`${seg.hint ? `${seg.hint} - ` : ""}${seg.t === "commit" ? "Open commit in the code reader" : "Open in the code reader"}. ${COPY_HINT}`}
       onMouseDown={keepFocus}
       onClick={(e) => {
         g.copyIfGesture(e);
@@ -281,7 +285,16 @@ export function ConvText({
             copyChip(seg, key)
           );
         }
-        if (seg.t === "commit") return copyChip(seg, key);
+        if (seg.t === "commit") {
+          const commitHref = safeHref(seg.href);
+          return commitHref ? (
+            <OpenChip key={key} seg={seg} href={commitHref}>
+              {label()}
+            </OpenChip>
+          ) : (
+            copyChip(seg, key)
+          );
+        }
         if ((seg.t === "dispatch" || seg.t === "session") && seg.go) {
           return (
             <GoChip key={key} seg={seg} go={seg.go}>
