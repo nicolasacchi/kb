@@ -1587,9 +1587,15 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   composer takes a pasted picture the same way.
 - **Links.** `http://` and `https://` text is a link: wrapped rows are joined,
   trailing punctuation and an unbalanced closing bracket are trimmed, and
-  Ctrl/Cmd-click opens it in a new tab with `noopener,noreferrer`. A double-width
+  a click opens it in a new tab with `noopener,noreferrer`. A double-width
   character before a link on the same row shifts its highlighted range. Hovering
-  a link shows "Ctrl+click to open" ("Cmd+click" on Apple platforms) as a tooltip.
+  a link shows "Click to open (Ctrl+click also works)" as a tooltip ("Cmd" on
+  Apple platforms). A plain click opens it only when there is no selection, no
+  drag and the application has not turned on mouse reporting, and it opens about
+  0.3 s after the release so the first click of a double-click (a word
+  selection) opens nothing; Ctrl/Cmd+click always opens at once (the tooltip then
+  reads "Ctrl+click to open"). A phone's synthesized plain click never opens:
+  the tap path above owns it.
   On a phone a still tap (under 10 px and under 550 ms, not a pan, a pinch or a
   long press, and not the touch that stops a coasting fling) on a URL in Watch
   opens it and is never sent to the terminal. A URL wrapped across rows is shown

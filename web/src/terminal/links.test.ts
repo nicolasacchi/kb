@@ -112,4 +112,9 @@ describe("FUPHONELINKS linkHint", () => {
     expect(linkHint(false)).toBe("Ctrl+click to open");
     expect(linkHint(true)).toBe("Cmd+click to open");
   });
+
+  it("with plain click on, says a click opens and the modifier also works", () => {
+    expect(linkHint(false, true)).toBe("Click to open (Ctrl+click also works)");
+    expect(linkHint(true, true)).toBe("Click to open (Cmd+click also works)");
+  });
 });

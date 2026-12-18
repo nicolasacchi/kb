@@ -159,6 +159,17 @@ vi.mock("@xterm/xterm", () => ({
     dispose(): void {}
   },
 }));
+const mouseMode = vi.hoisted(() => ({ v: "none" as string }));
+vi.mock("./altState", async (orig) => {
+  const real = await orig<typeof import("./altState")>();
+  return {
+    ...real,
+    altStateOf: (t: object | null | undefined) => {
+      const s = real.altStateOf(t);
+      return mouseMode.v === "none" ? s : { ...s, mouse: mouseMode.v };
+    },
+  };
+});
 vi.mock("@xterm/addon-image", () => ({ ImageAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss(): void {} } }));
 vi.mock("@xterm/addon-unicode-graphemes", () => ({ UnicodeGraphemesAddon: class {} }));
@@ -249,6 +260,7 @@ vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { TerminalPanel } from "./TerminalPanel";
 import { resetInitialInput } from "./initialInput";
+import { LINK_DEFER_MS } from "./linkClick";
 import { rigFetch, settle, type FetchRig } from "./phone/driveTestkit";
 
 // ---------------------------------------------------------------- harness
@@ -671,8 +683,10 @@ describe("copy, paste and links", () => {
     expect(got[0]).toBeDefined();
     const link = got[0]![0] as { text: string; activate(e: Partial<MouseEvent>, t: string): void };
     expect(link.text).toBe("https://example.com/p");
-    link.activate({ ctrlKey: false, metaKey: false }, link.text);
-    expect(open).not.toHaveBeenCalled();
+    link.activate({ ctrlKey: false, metaKey: false, detail: 1, clientX: 0, clientY: 0 }, link.text);
+    await new Promise((r) => setTimeout(r, LINK_DEFER_MS + 40));
+    expect(open).toHaveBeenCalledWith("https://example.com/p", "_blank", "noopener,noreferrer");
+    open.mockClear();
     link.activate({ ctrlKey: true }, link.text);
     expect(open).toHaveBeenCalledWith("https://example.com/p", "_blank", "noopener,noreferrer");
     const none: Array<unknown> = [];
@@ -694,9 +708,164 @@ describe("FUPHONELINKS desktop link hint", () => {
     const el = (term as unknown as { element: HTMLElement }).element;
     expect(el.title).toBe("");
     link.hover({}, link.text);
-    expect(el.title).toBe("Ctrl+click to open");
+    expect(el.title).toBe("Click to open (Ctrl+click also works)");
     link.leave({}, link.text);
     expect(el.title).toBe("");
+    mouseMode.v = "any";
+    try {
+      link.hover({}, link.text);
+      expect(el.title).toBe("Ctrl+click to open");
+    } finally {
+      mouseMode.v = "none";
+    }
+  });
+});
+
+describe("TERMURLCLICK plain click opens a link", () => {
+  type Act = (e: Partial<MouseEvent>, t: string) => void;
+  let openSpy: { mockRestore(): void } | null = null;
+  async function setup(): Promise<{ term: FakeTermInst; el: HTMLElement; activate: Act; open: ReturnType<typeof vi.fn> }> {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    openSpy = open;
+    await mountPanel();
+    const term = await profile();
+    term.buf.lines = [{ text: "go https://a.dev/x now", wrapped: false }];
+    const got: Array<Array<Record<string, unknown>> | undefined> = [];
+    term.linkProvider!.provideLinks(1, (l) => got.push(l));
+    const link = got[0]![0] as { activate: Act };
+    return { term, el: (term as unknown as { element: HTMLElement }).element, activate: link.activate, open: open as unknown as ReturnType<typeof vi.fn> };
+  }
+  const click = { ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, detail: 1, clientX: 10, clientY: 10 };
+  const down = (el: HTMLElement, x = 10, y = 10, button = 0): void => {
+    // On a child, so the listener must be a capture one to run before a bubble handler below it.
+    const target = el.querySelector(".xterm-screen") ?? el;
+    target.dispatchEvent(new MouseEvent("mousedown", { clientX: x, clientY: y, button, bubbles: true }));
+  };
+  /** Wait out the deferred plain-click open (LINK_DEFER_MS). */
+  const wait = (): Promise<void> => new Promise((r) => setTimeout(r, LINK_DEFER_MS + 40));
+  afterEach(() => {
+    mouseMode.v = "none";
+    openSpy?.mockRestore();
+    openSpy = null;
+  });
+
+  it("a still click opens with noopener,noreferrer", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate(click, "https://a.dev/x");
+    expect(open).not.toHaveBeenCalled();
+    await wait();
+    expect(open).toHaveBeenCalledWith("https://a.dev/x", "_blank", "noopener,noreferrer");
+  });
+
+  it("a drag (press at 10,10, release at 30,10) does not open", async () => {
+    const { el, activate, open } = await setup();
+    down(el, 10, 10);
+    el.dispatchEvent(new MouseEvent("mouseup", { clientX: 30, clientY: 10, bubbles: true }));
+    activate({ ...click, clientX: 30 }, "https://a.dev/x");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("a click while a selection existed at press does not open, even if xterm cleared it since", async () => {
+    const { term, el, activate, open } = await setup();
+    term.selection = "picked";
+    down(el);
+    term.selection = "";
+    activate(click, "https://a.dev/x");
+    expect(open).not.toHaveBeenCalled();
+    // the next click, with nothing selected, opens
+    down(el);
+    activate(click, "https://a.dev/x");
+    await wait();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("a selection present at activate time does not open", async () => {
+    const { term, el, activate, open } = await setup();
+    down(el);
+    term.selection = "now";
+    activate(click, "https://a.dev/x");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("double click, shift and alt do not open", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate({ ...click, detail: 2 }, "https://a.dev/x");
+    activate({ ...click, shiftKey: true }, "https://a.dev/x");
+    activate({ ...click, altKey: true }, "https://a.dev/x");
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("with the application's mouse reporting on, a plain click does not open but Ctrl and Cmd do", async () => {
+    const { el, activate, open } = await setup();
+    mouseMode.v = "vt200";
+    down(el);
+    activate(click, "https://a.dev/x");
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+    activate({ ...click, ctrlKey: true }, "https://a.dev/x");
+    activate({ ...click, metaKey: true }, "https://a.dev/x");
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it("a non-http scheme never opens", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate(click, "javascript:alert(1)");
+    activate({ ...click, ctrlKey: true }, "ftp://x.dev/a");
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("a right-button press does not move the recorded press point", async () => {
+    const { el, activate, open } = await setup();
+    down(el, 10, 10);
+    down(el, 200, 200, 2);
+    activate(click, "https://a.dev/x");
+    await wait();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("a real double-click sequence opens nothing: the second press cancels the deferred open", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate(click, "https://a.dev/x");
+    down(el);
+    activate({ ...click, detail: 2 }, "https://a.dev/x");
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("the press is read in the capture phase: a bubble handler below that clears the selection runs too late", async () => {
+    const { term, el, activate, open } = await setup();
+    el.querySelector(".xterm-screen")!.addEventListener("mousedown", () => {
+      term.selection = "";
+    });
+    term.selection = "picked";
+    down(el);
+    activate(click, "https://a.dev/x");
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("unmounting removes the capture-phase press listener", async () => {
+    const { el } = await setup();
+    const removed = vi.spyOn(el, "removeEventListener");
+    act(() => root!.unmount());
+    root = null;
+    expect(removed).toHaveBeenCalledWith("mousedown", expect.any(Function), true);
+  });
+
+  it("unmounting cancels a pending open", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate(click, "https://a.dev/x");
+    act(() => root!.unmount());
+    root = null;
+    await wait();
+    expect(open).not.toHaveBeenCalled();
   });
 });
 
