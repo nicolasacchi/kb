@@ -3018,7 +3018,7 @@ fn hostname_never_matches(entry: &str) -> Option<&'static str> {
 /// CONVREADER — one `[kb.*] code_repos` entry. The root must be an absolute,
 /// already-normalised path (the SPA matches it byte-for-byte on `/`
 /// boundaries) and the repo name a safe single `/r/<repo>` path segment.
-fn validate_code_repo_entry(root: &str, repo: &str) -> Result<(), String> {
+fn validate_code_repo_entry(root: &str, repo: &str) -> std::result::Result<(), String> {
     if !root.starts_with('/') {
         return Err(format!("code_repos root `{root}` is not an absolute path"));
     }
