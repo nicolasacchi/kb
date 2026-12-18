@@ -31,7 +31,7 @@ const LINES: Array<[string, boolean]> = [
   ["", false],
   ["id 3f2a9c1e-5b7d-4e21-9a40-1c2d3e4f5a6b ok", false], // line 7 = screen row 5 (UUID at cols 4-39)
   ["run d-12 now", false], // line 8 = screen row 6 (d-12 at cols 5-8)
-  ["z".repeat(27) + "3f2a9c1e-5b7d", false], // line 9 = screen row 7, a UUID wrapped over two rows
+  ["z".repeat(26) + " 3f2a9c1e-5b7d", false], // line 9 = screen row 7, a UUID wrapped over two rows
   ["-4e21-9a40-1c2d3e4f5a6b tail", true], // line 10 = screen row 8
 ];
 
@@ -485,12 +485,12 @@ describe("PHIN1 onManual", () => {
 
 describe("TERMLINKS tap on an id token", () => {
   const UUID = "3f2a9c1e-5b7d-4e21-9a40-1c2d3e4f5a6b";
-  const gates = (dispatchEnabled: boolean, boundSid: string | undefined = "11111111-2222-4333-8444-555555555555") => {
-    idLinksArg = () => ({ dispatchEnabled, boundSid });
+  const gates = (dispatchEnabled: boolean, boundSid: string = "11111111-2222-4333-8444-555555555555") => {
+    idLinksArg = () => ({ dispatchEnabled, boundSid: boundSid || undefined });
   };
 
   it("a still tap on a UUID opens its session page in a new tab", () => {
-    gates(false, undefined);
+    gates(false, "");
     const f = fakeTerm();
     mount(f.term);
     tap(10, 5);
@@ -518,7 +518,7 @@ describe("TERMLINKS tap on an id token", () => {
     expect(open).not.toHaveBeenCalled();
     act(() => root?.unmount());
     host?.remove();
-    gates(true, undefined);
+    gates(true, "");
     mount(fakeTerm().term);
     tap(6, 6);
     expect(open).not.toHaveBeenCalled();
@@ -532,7 +532,7 @@ describe("TERMLINKS tap on an id token", () => {
   });
 
   it("a UUID wrapped over two rows asks first; Open opens it, Cancel does not", () => {
-    gates(false, undefined);
+    gates(false, "");
     mount(fakeTerm().term);
     tap(35, 7);
     expect(open).not.toHaveBeenCalled();
@@ -544,7 +544,7 @@ describe("TERMLINKS tap on an id token", () => {
   });
 
   it("a drag over a token never opens", () => {
-    gates(false, undefined);
+    gates(false, "");
     mount(fakeTerm().term);
     ptr("pointerdown", 1, px(10), py(5));
     ptr("pointermove", 1, px(10), py(5) + 14);
