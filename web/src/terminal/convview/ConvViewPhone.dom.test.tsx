@@ -22,6 +22,8 @@ const ctl = {
   scrollToEnd: vi.fn(),
 };
 
+// CONVREADER: the link context needs no code reader here (it would otherwise need a query client).
+vi.mock("./useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
 vi.mock("./ConvViewList", () => ({
   ConvViewList: forwardRef(function ConvViewListStub(
     props: { onAtEnd(a: boolean): void; onPlace(p: { turnId: string; offset: number }): void },

@@ -15,6 +15,7 @@ vi.mock("../clipboard", () => ({
 }));
 
 import { ConvHighlightContext, ConvText } from "./ConvText";
+import { buildCodeReader } from "./codeReaderRoots";
 import { EMPTY_CTX, type LinkCtx } from "./convLinks";
 
 const SID = "11111111-2222-3333-4444-555555555555";
@@ -208,5 +209,95 @@ describe("text identity and find", () => {
       </ConvHighlightContext.Provider>,
     );
     expect(u.container.querySelector("a[data-kind=session] mark")?.textContent).toBe("4e5f");
+  });
+});
+
+describe("declared repo map chips (CONVREADER)", () => {
+  const FULL = "abcdef1234567890abcdef1234567890abcdef12";
+  const REAL: SessionFileOut = { path: "/work/example/src/a.rs", basename: "a.rs", action: "edit", in_corpus: false, via_subagent: false };
+  const real: LinkCtx = {
+    files: new Map([[REAL.path, REAL]]),
+    commits: new Set([FULL]),
+    commitSubjects: new Map([[FULL, "a subject"]]),
+    codeReader: buildCodeReader({
+      codeUrl: "https://code.example",
+      codeRepos: { "/work/example": "example" },
+      commits: [{ sha_full: FULL, repo_root: "/work/example" }],
+    }),
+  };
+
+  it("a real click on a file chip is a new-tab anchor at the line and writes nothing to the clipboard", () => {
+    const { container } = render(<ConvText text="src/a.rs:42" ctx={real} />);
+    const a = container.querySelector("a[data-kind=file]") as HTMLAnchorElement;
+    expect(a.getAttribute("href")).toBe("https://code.example/r/example/src/a.rs?line=42");
+    expect(a.getAttribute("target")).toBe("_blank");
+    expect(a.getAttribute("rel")).toBe("noopener noreferrer");
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fireEvent(a, ev);
+    expect(ev.defaultPrevented).toBe(false);
+    expect(copied.calls).toEqual([]);
+  });
+
+  it("a real click on a commit chip is a new-tab anchor at the commit page with the full sha", () => {
+    const { container } = render(<ConvText text={`at ${FULL.slice(0, 7)} done`} ctx={real} />);
+    const a = container.querySelector("a[data-kind=commit]") as HTMLAnchorElement;
+    expect(a.getAttribute("href")).toBe(`https://code.example/r/example/~commit/${FULL}`);
+    expect(a.getAttribute("target")).toBe("_blank");
+    expect(a.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(a.title).toContain("Open commit in the code reader. Alt+click or long press to copy");
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fireEvent(a, ev);
+    expect(ev.defaultPrevented).toBe(false);
+    expect(copied.calls).toEqual([]);
+  });
+
+  it("a long press and Alt+click still copy a commit chip", async () => {
+    const { container } = render(<ConvText text={FULL.slice(0, 7)} ctx={real} />);
+    const a = container.querySelector("a[data-kind=commit]") as HTMLAnchorElement;
+    fireEvent.pointerDown(a, { clientX: 5, clientY: 5, pointerType: "touch" });
+    await act(async () => {
+      vi.advanceTimersByTime(520);
+    });
+    expect(copied.calls).toEqual([FULL.slice(0, 7)]);
+    const swallowed = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fireEvent(a, swallowed);
+    expect(swallowed.defaultPrevented).toBe(true);
+    const alt = new MouseEvent("click", { bubbles: true, cancelable: true, altKey: true });
+    await act(async () => {
+      fireEvent(a, alt);
+    });
+    expect(alt.defaultPrevented).toBe(true);
+    expect(copied.calls).toEqual([FULL.slice(0, 7), FULL.slice(0, 7)]);
+  });
+
+  it("a right-button press never arms the long press; a primary mouse press still does", async () => {
+    const { container } = render(<ConvText text="src/a.rs" ctx={real} />);
+    const a = container.querySelector("a[data-kind=file]") as HTMLAnchorElement;
+    fireEvent.pointerDown(a, { clientX: 5, clientY: 5, pointerType: "mouse", button: 2 });
+    await act(async () => {
+      vi.advanceTimersByTime(700);
+    });
+    expect(copied.calls).toEqual([]);
+    fireEvent.pointerDown(a, { clientX: 5, clientY: 5, pointerType: "mouse", button: 1 });
+    await act(async () => {
+      vi.advanceTimersByTime(700);
+    });
+    expect(copied.calls).toEqual([]);
+    fireEvent.pointerDown(a, { clientX: 5, clientY: 5, pointerType: "mouse", button: 0 });
+    await act(async () => {
+      vi.advanceTimersByTime(700);
+    });
+    expect(copied.calls).toEqual(["src/a.rs"]);
+  });
+
+  it("without a declared root the chips are copy buttons and the title carries the override reason", () => {
+    const none: LinkCtx = { ...real, codeReader: undefined, noReaderReason: "No code_repos map is declared for this corpus" };
+    const { container } = render(<ConvText text={`src/a.rs ${FULL.slice(0, 7)}`} ctx={none} />);
+    const f = container.querySelector("button[data-kind=file]") as HTMLButtonElement;
+    expect(f.title.endsWith("No code_repos map is declared for this corpus")).toBe(true);
+    const c = container.querySelector("button[data-kind=commit]") as HTMLButtonElement;
+    expect(c.title.endsWith("No code_repos map is declared for this corpus")).toBe(true);
+    fireEvent.click(f);
+    expect(copied.calls).toEqual(["src/a.rs"]);
   });
 });
