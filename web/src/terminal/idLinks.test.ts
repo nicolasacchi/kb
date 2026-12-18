@@ -90,8 +90,9 @@ describe("idLinksAtRow", () => {
   });
 
   it("defines no token grammar of its own", async () => {
-    const fs = (globalThis as unknown as { process: { getBuiltinModule(n: string): typeof import("node:fs") } }).process.getBuiltinModule("node:fs");
-    const text = fs.readFileSync(new URL("./idLinks.ts", import.meta.url), "utf8");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const fs = (globalThis as any).process.getBuiltinModule("node:fs") as { readFileSync(p: string, enc: "utf8"): string };
+    const text = fs.readFileSync(decodeURIComponent(new URL("./idLinks.ts", import.meta.url).pathname), "utf8");
     expect(text).not.toMatch(/d-\\?d|\[0-9a-f\]|\{8\}/i);
     expect(text).toContain("DISPATCH_TOKEN");
   });
