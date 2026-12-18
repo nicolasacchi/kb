@@ -234,6 +234,17 @@ describe("ConvMarkdown links", () => {
   });
 });
 
+describe("ConvMarkdown reference kinds", () => {
+  it("a session id and a dispatch id in prose are links", () => {
+    const id = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const ctx: LinkCtx = { ...EMPTY_CTX, sid: "11111111-2222-3333-4444-555555555555", dispatch: { enabled: true } };
+    const { container } = render(md(`see ${id} and d-5 now.`, undefined, ctx));
+    expect(container.querySelector(`a[data-kind="session"]`)?.textContent).toBe(id);
+    expect(container.querySelector(`a[data-kind="dispatch"]`)?.textContent).toBe("d-5");
+    expect(container.querySelectorAll("a[data-kind]").length).toBe(2);
+  });
+});
+
 describe("ConvMarkdown find marks", () => {
   const hl: ConvHighlight = { query: "quokka", activeKey: KEY };
 

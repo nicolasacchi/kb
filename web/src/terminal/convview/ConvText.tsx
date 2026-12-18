@@ -2,10 +2,14 @@
 // `<mark>` highlights from the find context. React text nodes only: there is no
 // raw-HTML prop anywhere in the view.
 
-import { createContext, useContext, type ReactElement, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode } from "react";
+import { useInRouterContext, useNavigate } from "react-router-dom";
+import { LONG_PRESS_MS, LONG_PRESS_SLOP } from "@kb/ui/useLongPressLabel";
 import { tryWriteClipboardText } from "../clipboard";
 import { toast } from "../../lib/toast";
-import { linkify, type LinkCtx, type Segment } from "./convLinks";
+import { linkify, NO_CODE_READER, safeHref, type LinkCtx, type Segment } from "./convLinks";
+
+export { safeHref };
 
 /** What CVFIND highlights: the query, and the key of the one active hit. */
 export interface ConvHighlight {
@@ -20,12 +24,6 @@ export const LINK_TOOLTIP = "Links resolve for files this session read or edited
 
 /** Controls never take focus from the terminal: the mousedown default is what moves it. */
 export const keepFocus = (e: { preventDefault(): void }): void => e.preventDefault();
-
-/** Only these hrefs are ever rendered as a link. */
-export function safeHref(href: string | undefined): string | null {
-  if (!href) return null;
-  return /^https?:\/\//i.test(href) || /^\/(?!\/)/.test(href) ? href : null;
-}
 
 /** The host of an absolute http(s) href, else null (a site-relative link has no host to show). */
 export function hrefHost(href: string): string | null {
@@ -93,14 +91,16 @@ function highlight(
   return out;
 }
 
-function copyChip(seg: Segment, label: string, key: string): ReactElement {
+function copyChip(seg: Segment, key: string): ReactElement {
+  const label = seg.t === "commit" ? "Copy commit" : "Copy path";
+  const why = seg.t === "file" ? `. ${NO_CODE_READER}` : "";
   return (
     <button
       key={key}
       type="button"
       className="kb-convview__chip"
       data-kind={seg.t}
-      title={`${seg.hint ? `${seg.hint} - ` : ""}${label}`}
+      title={`${seg.hint ? `${seg.hint} - ` : ""}${label}${why}`}
       onMouseDown={keepFocus}
       onClick={() => {
         void tryWriteClipboardText(seg.text).then((ok) => {
@@ -111,6 +111,143 @@ function copyChip(seg: Segment, label: string, key: string): ReactElement {
       {seg.text}
     </button>
   );
+}
+
+const COPY_HINT = "Alt+click or long press to copy";
+
+/**
+ * The open/copy gesture of a chip that has a destination: click or tap opens, a long press (touch)
+ * or Alt+click (desktop) copies the source text and swallows the click that follows it.
+ */
+function useChipGesture(text: string): {
+  handlers: {
+    onPointerDown(e: PointerEvent): void;
+    onPointerMove(e: PointerEvent): void;
+    onPointerUp(): void;
+    onPointerCancel(): void;
+    onContextMenu(e: MouseEvent): void;
+  };
+  /** True when the click was a copy gesture (default prevented); false when it should open. */
+  copyIfGesture(e: MouseEvent): boolean;
+} {
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const origin = useRef<{ x: number; y: number } | null>(null);
+  const fired = useRef(false);
+  const cancel = useCallback((): void => {
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = null;
+    origin.current = null;
+  }, []);
+  useEffect(() => cancel, [cancel]);
+  const copy = useCallback((): void => {
+    void copyTextOk(text).then((ok) => {
+      if (ok) toast.ok("Copied");
+    });
+  }, [text]);
+  return {
+    handlers: {
+      onPointerDown: (e) => {
+        cancel();
+        fired.current = false;
+        origin.current = { x: e.clientX, y: e.clientY };
+        timer.current = setTimeout(() => {
+          timer.current = null;
+          fired.current = true;
+          copy();
+        }, LONG_PRESS_MS);
+      },
+      onPointerMove: (e) => {
+        const o = origin.current;
+        if (o && Math.hypot(e.clientX - o.x, e.clientY - o.y) > LONG_PRESS_SLOP) cancel();
+      },
+      onPointerUp: cancel,
+      onPointerCancel: cancel,
+      onContextMenu: (e) => {
+        if (fired.current) e.preventDefault();
+      },
+    },
+    copyIfGesture: (e) => {
+      if (fired.current) {
+        fired.current = false;
+        e.preventDefault();
+        e.stopPropagation();
+        return true;
+      }
+      if (e.altKey) {
+        e.preventDefault();
+        copy();
+        return true;
+      }
+      return false;
+    },
+  };
+}
+
+const plainClick = (e: MouseEvent): boolean => e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+
+/** A file chip with a code reader destination: a new-tab anchor. */
+function OpenChip({ seg, href, children }: { seg: Segment; href: string; children: ReactNode }): ReactElement {
+  const g = useChipGesture(seg.text);
+  return (
+    <a
+      className="kb-convview__chip kb-convview__chip--go"
+      data-kind={seg.t}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`${seg.hint ? `${seg.hint} - ` : ""}Open in the code reader. ${COPY_HINT}`}
+      onMouseDown={keepFocus}
+      onClick={(e) => {
+        g.copyIfGesture(e);
+      }}
+      {...g.handlers}
+    >
+      {children}
+    </a>
+  );
+}
+
+function GoAnchor({
+  seg,
+  go,
+  children,
+  onOpen,
+}: {
+  seg: Segment;
+  go: string;
+  children: ReactNode;
+  onOpen?: (go: string) => void;
+}): ReactElement {
+  const g = useChipGesture(seg.text);
+  return (
+    <a
+      className="kb-convview__chip kb-convview__chip--go"
+      data-kind={seg.t}
+      href={go}
+      title={`${seg.hint ? `${seg.hint} - ` : ""}${COPY_HINT}`}
+      onMouseDown={keepFocus}
+      onClick={(e) => {
+        if (g.copyIfGesture(e)) return;
+        if (onOpen && plainClick(e)) {
+          e.preventDefault();
+          onOpen(go);
+        }
+      }}
+      {...g.handlers}
+    >
+      {children}
+    </a>
+  );
+}
+
+function RoutedGoAnchor(props: { seg: Segment; go: string; children: ReactNode }): ReactElement {
+  const navigate = useNavigate();
+  return <GoAnchor {...props} onOpen={(go) => navigate(go)} />;
+}
+
+/** An in-app destination: a router push (Back returns) inside a router, else a plain anchor. */
+function GoChip(props: { seg: Segment; go: string; children: ReactNode }): ReactElement {
+  return useInRouterContext() ? <RoutedGoAnchor {...props} /> : <GoAnchor {...props} />;
 }
 
 /** One run of text with its links and highlights. `hitKey` names the run for the find context. */
@@ -133,8 +270,25 @@ export function ConvText({
       {segs.map((seg, i) => {
         const key = `${hitKey ?? "t"}-${i}`;
         if (seg.t === "text") return <span key={key}>{highlight(seg.text, hl, hitKey, key, activeLead)}</span>;
-        if (seg.t === "file") return copyChip(seg, "Copy path", key);
-        if (seg.t === "commit") return copyChip(seg, "Copy commit", key);
+        const label = (): ReactNode => highlight(seg.text, hl, hitKey, key, activeLead);
+        if (seg.t === "file") {
+          const fileHref = safeHref(seg.href);
+          return fileHref ? (
+            <OpenChip key={key} seg={seg} href={fileHref}>
+              {label()}
+            </OpenChip>
+          ) : (
+            copyChip(seg, key)
+          );
+        }
+        if (seg.t === "commit") return copyChip(seg, key);
+        if ((seg.t === "dispatch" || seg.t === "session") && seg.go) {
+          return (
+            <GoChip key={key} seg={seg} go={seg.go}>
+              {label()}
+            </GoChip>
+          );
+        }
         const href = safeHref(seg.href);
         if (!href) return <span key={key}>{highlight(seg.text, hl, hitKey, key, activeLead)}</span>;
         return (

@@ -29,6 +29,7 @@ vi.mock("../../hooks/useConvTurns", () => ({
     loadOlder: vi.fn(async () => undefined),
   }),
 }));
+vi.mock("../../hooks/useDispatch", () => ({ useDispatchEnabled: () => false }));
 vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({
     rows: fake.blocked ? [{ session_id: "sid-1", holder: "human", state: "waiting", blocked: true, since_unix: 1_700_000_100 }] : [],

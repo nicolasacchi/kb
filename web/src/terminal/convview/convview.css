@@ -765,6 +765,13 @@
   min-height: 0;
 }
 
+/* CONVLINKS: a chip with a destination is an anchor; long press copies, so no native callout. */
+.kb-convview__chip--go {
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-touch-callout: none;
+}
+
 .kb-convview__mark {
   background: var(--kbcv-accent);
   color: var(--kbcv-bg);

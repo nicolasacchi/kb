@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionFileOut } from "../../api/generated/SessionFileOut";
-import { EMPTY_CTX, linkPath, linkify, type LinkCtx, type Segment } from "./convLinks";
+import { codeReaderUrl } from "../../lib/codeLensUrl";
+import { EMPTY_CTX, linkPath, linkify, resolveDispatch, resolveSessionId, type LinkCtx, type Segment } from "./convLinks";
 
 function file(path: string, over: Partial<SessionFileOut> = {}): SessionFileOut {
   return {
@@ -205,5 +206,157 @@ describe("totality", () => {
       expect(join(segs)).toBe(s);
       for (let i = 1; i < segs.length; i++) expect(segs[i]!.t === "text" && segs[i - 1]!.t === "text").toBe(false);
     }
+  });
+});
+
+// CONVLINKS: dispatch act ids, session UUIDs, the injected code reader.
+const SID = "11111111-2222-3333-4444-555555555555";
+const OTHER = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+const idCtx = (over: Partial<LinkCtx> = {}): LinkCtx => ({ ...EMPTY_CTX, sid: SID, dispatch: { enabled: true }, ...over });
+
+describe("dispatch act ids", () => {
+  it("links d-<digits> as the board filtered by this session, word-boundary anchored", () => {
+    const c = idCtx();
+    for (const s of ["d-12", "see d-3.", "(d-7)", "d-1, d-2"]) {
+      const segs = linkify(s, c);
+      const d = segs.filter((x) => x.t === "dispatch");
+      expect(d.length, s).toBeGreaterThan(0);
+      for (const x of d) expect(x.go).toBe(`/dispatch?session=${SID}`);
+      expect(join(segs)).toBe(s);
+    }
+    expect(linkify("see d-3.", c).map((x) => x.text)).toEqual(["see ", "d-3", "."]);
+  });
+
+  it("never links a lookalike", () => {
+    for (const s of ["d-", "d-x", "ad-5", "d-5-x", "d-5a", "x_d-5", "d-5_", "D-5"]) {
+      expect(kinds(linkify(s, idCtx())), s).toEqual(["text"]);
+    }
+  });
+
+  it("is plain text when dispatch is disabled, absent, or the session is unknown", () => {
+    expect(kinds(linkify("d-3", idCtx({ dispatch: { enabled: false } })))).toEqual(["text"]);
+    expect(kinds(linkify("d-3", { ...EMPTY_CTX, sid: SID }))).toEqual(["text"]);
+    expect(kinds(linkify("d-3", { ...EMPTY_CTX, dispatch: { enabled: true } }))).toEqual(["text"]);
+  });
+
+  it("resolveDispatch answers only a whole token", () => {
+    expect(resolveDispatch("d-4", idCtx())?.t).toBe("dispatch");
+    expect(resolveDispatch("see d-4", idCtx())).toBeNull();
+    expect(resolveDispatch("d-4", EMPTY_CTX)).toBeNull();
+  });
+});
+
+describe("session ids", () => {
+  it("links a canonical UUID of any case to /sessions/:sid", () => {
+    for (const u of [OTHER, OTHER.toUpperCase()]) {
+      const segs = linkify(`resume ${u} now`, idCtx());
+      expect(kinds(segs)).toEqual(["text", "session", "text"]);
+      expect(segs[1]!.go).toBe(`/sessions/${u}`);
+    }
+  });
+
+  it("never links a prefix, a near miss, or a dashed continuation", () => {
+    for (const s of [OTHER.slice(0, 35), OTHER + "3", `${OTHER}-extra`, `${OTHER}extra`, OTHER.slice(0, 18), "0a1b2c3d-4e5f-4a6b-8c7d"]) {
+      expect(kinds(linkify(s, idCtx())), s).toEqual(["text"]);
+    }
+    expect(kinds(linkify("uuid-extra", idCtx()))).toEqual(["text"]);
+  });
+
+  it("leaves this conversation's own id plain, and works with no files or commits", () => {
+    expect(kinds(linkify(SID, idCtx()))).toEqual(["text"]);
+    expect(kinds(linkify(SID.toUpperCase(), idCtx()))).toEqual(["text"]);
+    expect(kinds(linkify(OTHER, { ...EMPTY_CTX }))).toEqual(["session"]);
+    expect(resolveSessionId(OTHER, EMPTY_CTX)?.t).toBe("session");
+    expect(resolveSessionId(`x ${OTHER}`, EMPTY_CTX)).toBeNull();
+  });
+
+  it("is not split by the commit rule", () => {
+    const c: LinkCtx = { ...idCtx(), commits: new Set(["0a1b2c3d" + "0".repeat(32)]), commitSubjects: new Map() };
+    expect(kinds(linkify(OTHER, c))).toEqual(["session"]);
+  });
+});
+
+describe("scan order and masking", () => {
+  it("a url holding a UUID or d-1 stays one url span", () => {
+    const u = `https://e.com/s/${OTHER}/d-1?x=d-2`;
+    const segs = linkify(`go ${u} then d-9`, idCtx());
+    expect(kinds(segs)).toEqual(["text", "url", "text", "dispatch"]);
+    expect(segs[1]!.text).toBe(u);
+  });
+
+  it("a file path holding an id stays one file chip", () => {
+    const f = file(`/r/out/${OTHER}.json`);
+    const segs = linkify(`read /r/out/${OTHER}.json`, { ...ctxOf([f]), sid: SID });
+    expect(kinds(segs)).toEqual(["text", "file"]);
+  });
+
+  it("text identity holds with and without a resolver", () => {
+    const f = file("/r/src/a.ts");
+    const reader = { codeUrl: "https://code.example", repoFor: () => ({ repo: "r", rel: "src/a.ts" }) };
+    const plain = { ...ctxOf([f], [["abcdef1"]]), sid: SID, dispatch: { enabled: true } };
+    const withReader = { ...plain, codeReader: reader };
+    const inputs = [
+      `d-1 ${OTHER} src/a.ts:42 abcdef1 https://e.com/${OTHER}`,
+      "",
+      "d-1d-2",
+      `${OTHER}${OTHER}`,
+      `(d-3) [${OTHER}] "src/a.ts:1-9",`,
+      "line\nd-4\n" + OTHER + "\n",
+      "😀 d-5 😀",
+      "src/a.ts:12.",
+      "d-",
+      "a\u0000d-6",
+      `${SID} d-7 ${SID.toUpperCase()}`,
+      "uuid-extra d-8-x",
+    ];
+    for (const c of [plain, withReader, EMPTY_CTX]) for (const s of inputs) expect(join(linkify(s, c)), s).toBe(s);
+  });
+});
+
+describe("code reader (injected resolver)", () => {
+  const f = file("/r/src/a.ts");
+  const reader = (codeUrl = "https://code.example"): LinkCtx["codeReader"] => ({
+    codeUrl,
+    repoFor: (p) => (p === "/r/src/a.ts" ? { repo: "my repo", rel: "src/a.ts" } : null),
+  });
+
+  it("builds exactly codeReaderUrl, with the start line of a suffix", () => {
+    const c = { ...ctxOf([f]), codeReader: reader() };
+    expect(linkify("src/a.ts:42", c)[0]!.href).toBe(codeReaderUrl("https://code.example", "my repo", "src/a.ts", 42));
+    expect(linkify("src/a.ts:42", c)[0]!.href).toContain("?line=42");
+    expect(linkify("src/a.ts:42-50", c)[0]!.href).toBe(codeReaderUrl("https://code.example", "my repo", "src/a.ts", 42));
+    expect(linkify("src/a.ts", c)[0]!.href).toBe(codeReaderUrl("https://code.example", "my repo", "src/a.ts"));
+    expect(linkify("src/a.ts", c)[0]!.href).not.toContain("line=");
+  });
+
+  it("an unsafe codeUrl yields no href", () => {
+    const c = { ...ctxOf([f]), codeReader: reader("javascript:alert(1)//") };
+    expect(linkify("src/a.ts", c)[0]).toEqual({ t: "file", text: "src/a.ts", hint: "/r/src/a.ts" });
+  });
+
+  it("no resolver, or a resolver that does not know the path: a copy chip with no href", () => {
+    expect(linkify("src/a.ts", ctxOf([f]))[0]!.href).toBeUndefined();
+    const c = { ...ctxOf([file("/r/other.ts")]), codeReader: reader() };
+    expect(linkify("/r/other.ts", c)[0]!.href).toBeUndefined();
+  });
+
+  it("an in-corpus file keeps its artifact permalink and never asks the resolver", () => {
+    const art = file("/k/notes/a.html", { in_corpus: true, kb: "k", source_relative: "notes/a.html" });
+    const c = { ...ctxOf([art]), codeReader: { codeUrl: "https://code.example", repoFor: () => ({ repo: "x", rel: "y" }) } };
+    expect(linkify("/k/notes/a.html", c)[0]!.t).toBe("artifact");
+  });
+
+  it("a commit chip never gets an href", () => {
+    expect(linkify("abcdef1", { ...commitsCtx([["abcdef1"]]), codeReader: reader() })[0]).toEqual({ t: "commit", text: "abcdef1" });
+  });
+});
+
+describe("pure module", () => {
+  it("convLinks.ts imports no React", () => {
+    const fs = (globalThis as unknown as { process: { getBuiltinModule(n: string): { readFileSync(p: string, e: "utf8"): string } } }).process.getBuiltinModule("node:fs");
+    const dir = decodeURIComponent(new URL("./", import.meta.url).pathname);
+    const src = fs.readFileSync(dir + "convLinks.ts", "utf8");
+    expect(/from\s+["'](react|react-dom|react-router-dom|@kb\/ui)[^"']*["']/.test(src)).toBe(false);
+    expect(/from\s+["'][^"']*\.tsx["']/.test(src)).toBe(false);
   });
 });
