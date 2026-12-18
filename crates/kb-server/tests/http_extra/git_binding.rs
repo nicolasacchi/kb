@@ -117,6 +117,7 @@ async fn boot(
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: Some("git".into()),
             git_dir,

@@ -13,6 +13,8 @@ import { makeServer, mkTurn, stubView, type FakeServer } from "./convTurnsFixtur
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+// CONVREADER: the link context needs no code reader here (it would otherwise need a query client).
+vi.mock("./useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
 
 import { ConvView } from "./ConvView";

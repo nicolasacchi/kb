@@ -1593,12 +1593,25 @@ pub struct KbSection {
     ///
     /// Field shape copied from `ProjectSection::code_url`.
     /// `ProjectSection::code_repo` is DELIBERATELY NOT carried over here: a
-    /// singular repo name fights the multi-checkout design and reintroduces
-    /// exactly the config-file repo mapping Decision 1 forbids — the repo
-    /// LIST comes from kb-code's own scorecard, picked per read-time by a
-    /// human, never pinned in config.
+    /// singular repo name fights the multi-checkout design — the repo LIST
+    /// comes from kb-code's own scorecard, picked at read time by a human.
+    /// The ONE sanctioned pin is [`KbSection::code_repos`] below: an
+    /// operator-DECLARED table, a claim and never a trust class.
     #[serde(default)]
     pub code_url: Option<String>,
+
+    /// CONVREADER — operator-declared map from an ABSOLUTE repo root as it
+    /// appears in captured session paths to the kb-code repo name, e.g.
+    /// `code_repos = { "/work/example" = "example" }`. Used only by the
+    /// SPA's Conversation view to open a file or commit chip in the kb-code
+    /// reader (`code_url` + `/r/<repo>/<path>`). INERT like `code_url`: kb
+    /// makes no call to kb-code, persists nothing and mints no trust class
+    /// (invariant #2) — the reader validates the path itself on open. Keys
+    /// are normalised absolute paths (no trailing slash, no `//`, no `.`/`..`
+    /// segment); names match `[A-Za-z0-9][A-Za-z0-9._-]*`. `validate`
+    /// HARD-rejects a bad entry. Empty = omitted on the wire and on save.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub code_repos: BTreeMap<String, String>,
 
     /// v0.13 — per-kb decay-policy override. Accepts `"strict"` /
     /// `"balanced"` / `"loose"`; anything else logs a warn and falls
@@ -2644,6 +2657,11 @@ impl KbConfig {
                     ));
                 }
             }
+            for (root, repo) in &kb.code_repos {
+                if let Err(e) = validate_code_repo_entry(root, repo) {
+                    issues.push(ValidationIssue::hard(format!("/kb/{name}/code_repos"), e));
+                }
+            }
             if let Some(prefix) = kb.git_prefix.as_deref() {
                 if let Err(e) = crate::vcs::normalize_git_prefix(prefix) {
                     issues.push(ValidationIssue::hard(format!("/kb/{name}/git_prefix"), e));
@@ -2995,6 +3013,42 @@ fn hostname_never_matches(entry: &str) -> Option<&'static str> {
         return Some("no host name left after stripping the port and trailing dot");
     }
     None
+}
+
+/// CONVREADER — one `[kb.*] code_repos` entry. The root must be an absolute,
+/// already-normalised path (the SPA matches it byte-for-byte on `/`
+/// boundaries) and the repo name a safe single `/r/<repo>` path segment.
+fn validate_code_repo_entry(root: &str, repo: &str) -> std::result::Result<(), String> {
+    if !root.starts_with('/') {
+        return Err(format!("code_repos root `{root}` is not an absolute path"));
+    }
+    if root == "/" {
+        return Err("code_repos root `/` would claim every path".to_string());
+    }
+    if root.chars().any(char::is_control) {
+        return Err("code_repos root contains a control character".to_string());
+    }
+    if root.ends_with('/') {
+        return Err(format!("code_repos root `{root}` has a trailing slash"));
+    }
+    if root
+        .split('/')
+        .skip(1)
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!(
+            "code_repos root `{root}` has an empty, `.` or `..` segment (use a normalised path)"
+        ));
+    }
+    let mut chars = repo.chars();
+    let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
+    let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !first_ok || !rest_ok {
+        return Err(format!(
+            "code_repos name `{repo}` for `{root}` must match [A-Za-z0-9][A-Za-z0-9._-]*"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3536,6 +3590,7 @@ mod tests {
                 project_slugs: Vec::new(),
                 default_search_category: Some("memory-session".into()),
                 code_url: None,
+                code_repos: Default::default(),
                 decay_policy: None,
                 versions: None,
                 git_dir: None,
@@ -3868,6 +3923,7 @@ mod tests {
                 project_slugs: Vec::new(),
                 default_search_category: None,
                 code_url: Some("https://kbc.example.com".into()),
+                code_repos: Default::default(),
                 decay_policy: None,
                 versions: None,
                 git_dir: None,
@@ -4213,6 +4269,7 @@ mod tests {
             project_slugs: Vec::new(),
             default_search_category: None,
             code_url: None,
+            code_repos: Default::default(),
             decay_policy: None,
             versions: None,
             git_dir: None,
@@ -4500,6 +4557,75 @@ mod tests {
         assert!(!issue(Some("/g"), Some("docs/research")));
         assert!(!issue(Some("/g"), None));
         assert!(!issue(None, None));
+    }
+
+    #[test]
+    fn code_repos_parse_and_default_empty() {
+        let c = KbConfig::from_toml_str(
+            r#"
+            [kb.sess]
+            path = "/tmp/sess"
+            code_repos = { "/work/example" = "example", "/work/example-two" = "two" }
+            [kb.plain]
+            path = "/tmp/plain"
+        "#,
+        )
+        .unwrap();
+        let sess = c.kb.get(&KbName::new("sess").unwrap()).unwrap();
+        assert_eq!(sess.code_repos.len(), 2);
+        assert_eq!(sess.code_repos["/work/example"], "example");
+        let plain = c.kb.get(&KbName::new("plain").unwrap()).unwrap();
+        assert!(plain.code_repos.is_empty());
+        assert!(c.validate().iter().all(|i| !i.is_hard()));
+    }
+
+    #[test]
+    fn code_repos_empty_serialises_byte_identically() {
+        let mut c = KbConfig::default();
+        c.kb.insert(KbName::new("canon").unwrap(), kb_section_with_model(None));
+        let out = toml::to_string(&c).unwrap();
+        assert!(!out.contains("code_repos"), "{out}");
+        let mut c2 = c.clone();
+        c2.kb
+            .get_mut(&KbName::new("canon").unwrap())
+            .unwrap()
+            .code_repos
+            .insert("/work/example".into(), "example".into());
+        let out2 = toml::to_string(&c2).unwrap();
+        assert!(out2.contains("code_repos"), "{out2}");
+        let back = KbConfig::from_toml_str(&out2).unwrap();
+        assert_eq!(
+            back.kb.values().next().unwrap().code_repos["/work/example"],
+            "example"
+        );
+    }
+
+    #[test]
+    fn validate_code_repos_entries() {
+        let issue = |root: &str, repo: &str| {
+            let mut c = KbConfig::default();
+            let mut kb = kb_section_with_model(None);
+            kb.code_repos.insert(root.to_string(), repo.to_string());
+            c.kb.insert(KbName::new("canon").unwrap(), kb);
+            c.validate()
+                .iter()
+                .any(|i| i.pointer == "/kb/canon/code_repos" && i.is_hard())
+        };
+        assert!(!issue("/work/example", "example"));
+        assert!(!issue("/a/b.c/d", "Repo_1.x-y"));
+        assert!(issue("work/example", "example"), "relative");
+        assert!(issue("./work", "example"), "dot-relative");
+        assert!(issue("/work/example/", "example"), "trailing slash");
+        assert!(issue("/work//example", "example"), "double slash");
+        assert!(issue("/work/../example", "example"), "dotdot");
+        assert!(issue("/work/./example", "example"), "dot segment");
+        assert!(issue("/", "example"), "root");
+        assert!(issue("/work/ex\u{7}ample", "example"), "control char");
+        assert!(issue("/work/example", ""), "empty name");
+        assert!(issue("/work/example", "a/b"), "slash in name");
+        assert!(issue("/work/example", ".."), "dotdot name");
+        assert!(issue("/work/example", "-lead"), "leading dash");
+        assert!(issue("/work/example", "sp ace"), "space");
     }
 
     #[test]
@@ -5740,6 +5866,15 @@ mod docs_coverage_tests {
                 "docs/configuration.md lacks `{k}`"
             );
         }
+    }
+
+    #[test]
+    fn the_code_repos_key_is_documented() {
+        let doc = include_str!("../../../docs/configuration.md");
+        assert!(
+            doc.contains("`code_repos`"),
+            "docs/configuration.md lacks `code_repos`"
+        );
     }
 
     #[test]

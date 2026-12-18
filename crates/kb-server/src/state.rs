@@ -340,6 +340,10 @@ pub struct KbContext {
     /// opens an HTTP client to this URL (invariant #2/#4). `None` → this
     /// corpus isn't linked to a kb-code daemon.
     pub code_url: Option<String>,
+    /// CONVREADER — `[kb.foo] code_repos`, the operator-declared repo-root to
+    /// kb-code repo-name map. INERT: surfaced on `GET /api/kbs`, never used
+    /// by any daemon-side logic (invariant #2: a declared claim, no class).
+    pub code_repos: std::collections::BTreeMap<String, String>,
     /// v0.13 — per-kb decay-policy override resolved at boot from
     /// kb.toml `[kb.foo] decay_policy = "strict|balanced|loose"`. Only
     /// applies when this corpus is a memory corpus; the recall route

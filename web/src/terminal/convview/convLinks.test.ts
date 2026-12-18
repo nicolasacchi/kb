@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { SessionFileOut } from "../../api/generated/SessionFileOut";
+import { commitHref } from "../../api/sessionCard";
 import { codeReaderUrl } from "../../lib/codeLensUrl";
-import { EMPTY_CTX, linkPath, linkify, resolveDispatch, resolveSessionId, type LinkCtx, type Segment } from "./convLinks";
+import { buildCodeReader } from "./codeReaderRoots";
+import { EMPTY_CTX, MISS_NO_COMMIT_REPO, NO_CODE_READER, linkPath, linkify, resolveDispatch, resolveSessionId, type LinkCtx, type Segment } from "./convLinks";
 
 function file(path: string, over: Partial<SessionFileOut> = {}): SessionFileOut {
   return {
@@ -348,6 +350,69 @@ describe("code reader (injected resolver)", () => {
 
   it("a commit chip never gets an href", () => {
     expect(linkify("abcdef1", { ...commitsCtx([["abcdef1"]]), codeReader: reader() })[0]).toEqual({ t: "commit", text: "abcdef1" });
+  });
+});
+
+describe("declared repo map (CONVREADER)", () => {
+  const FULL = "abcdef1234567890abcdef1234567890abcdef12";
+  const f = file("/work/example/src/a.rs");
+  const reader = (codeUrl = "https://code.example") =>
+    buildCodeReader({
+      codeUrl,
+      codeRepos: { "/work/example": "example" },
+      commits: [{ sha: FULL.slice(0, 7), sha_full: FULL, repo_root: "/work/example" }],
+    })!;
+  const withReader = (over: Partial<LinkCtx> = {}): LinkCtx => ({
+    ...ctxOf([f], [[FULL, "subject"]]),
+    codeReader: reader(),
+    ...over,
+  });
+
+  it("a file chip href equals codeReaderUrl, with :42 and :10-20 start lines", () => {
+    const base = codeReaderUrl("https://code.example", "example", "src/a.rs");
+    expect(linkify("src/a.rs", withReader())[0]!.href).toBe(base);
+    expect(linkify("src/a.rs:42", withReader())[0]!.href).toBe(codeReaderUrl("https://code.example", "example", "src/a.rs", 42));
+    expect(linkify("/work/example/src/a.rs:10-20", withReader())[0]!.href).toBe(
+      codeReaderUrl("https://code.example", "example", "src/a.rs", 10),
+    );
+  });
+
+  it("a commit chip opens commitHref with the FULL sha, even for an abbreviated token", () => {
+    const want = commitHref("https://code.example", "example", FULL);
+    expect(linkify(FULL.slice(0, 7), withReader())[0]!.href).toBe(want);
+    expect(linkify(FULL, withReader())[0]!.href).toBe(want);
+    expect(want).toContain(`/~commit/${FULL}`);
+  });
+
+  it("a commit whose repo root is not declared stays a copy chip that says why", () => {
+    const r = buildCodeReader({
+      codeUrl: "https://code.example",
+      codeRepos: { "/work/example": "example" },
+      commits: [{ sha_full: FULL, repo_root: "/work/example-worktree" }],
+    })!;
+    const seg = linkify(FULL.slice(0, 7), withReader({ codeReader: r }))[0]!;
+    expect(seg.href).toBeUndefined();
+    expect(seg.why).toBe(MISS_NO_COMMIT_REPO);
+  });
+
+  it("an unsafe codeUrl yields no href on either kind", () => {
+    const c = withReader({ codeReader: reader("javascript:alert(1)//") });
+    expect(linkify("src/a.rs", c)[0]!.href).toBeUndefined();
+    expect(linkify(FULL.slice(0, 7), c)[0]!.href).toBeUndefined();
+  });
+
+  it("noReaderReason is carried on a copy chip; with no override the default sentence stays in the UI", () => {
+    const c: LinkCtx = { ...ctxOf([f], [[FULL]]), noReaderReason: "No code_repos map is declared" };
+    expect(linkify("src/a.rs", c)[0]!.why).toBe("No code_repos map is declared");
+    expect(linkify(FULL.slice(0, 7), c)[0]!.why).toBe("No code_repos map is declared");
+    expect(linkify("src/a.rs", ctxOf([f]))[0]!.why).toBeUndefined();
+    expect(NO_CODE_READER).toContain("No code reader");
+  });
+
+  it("a path outside every root is a miss that carries the resolver's reason", () => {
+    const seg = linkify("/work/other/b.rs", withReader({ ...ctxOf([file("/work/other/b.rs")]) , codeReader: reader() }))[0]!;
+    expect(seg.href).toBeUndefined();
+    expect(seg.why).toContain("code_repos");
   });
 });
 
