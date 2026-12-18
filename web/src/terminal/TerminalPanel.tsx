@@ -72,7 +72,9 @@ import { countHits, findNext, FIND_START, type FindHit } from "./find";
 import { useFullscreen } from "./useFullscreen";
 import { useTerminalPaste } from "./useTerminalPaste";
 import { clipboardAction, inputLabel, scrolledUp } from "./input";
-import { linksAtRow, openExternal, isMacLike, linkHint } from "./links";
+import { linksAtRow, openExternal, openInApp, isMacLike, linkHint } from "./links";
+import { idLinksAtRow, type IdLinkCtx } from "./idLinks";
+import { useIdLinkDispatch } from "./useIdLinkGate";
 import { LINK_DEFER_MS, shouldOpenLink } from "./linkClick";
 import { useTerms } from "./useTerms";
 import { useLiveSessions } from "../hooks/useLiveSessions";
@@ -237,6 +239,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const chips = useMemo(() => withRendererChip(statusChips(liveStatus), renderer), [liveStatus, renderer]);
   // PHUI-TERM: the phone title bar's state mark and context bar read the same beat-derived row (never bytes).
   const termLive = liveRows.find((r) => r.term === props.termId);
+  // TERMLINKS: id links read the VERIFIED binding only (the live row's session_id), never props.sid
+  // (which may be the server's cwd guess); the link provider is registered once, so refs carry them.
+  const dispatchOn = useIdLinkDispatch();
+  const idCtxRef = useRef<IdLinkCtx>({ dispatchEnabled: false, boundSid: undefined });
+  idCtxRef.current = { dispatchEnabled: dispatchOn, boundSid: termLive?.session_id || undefined };
   // TERMEXPAND: the Expand control's state comes from the typed beat fields and the stream phase, never from
   // the screen's text. The ref lets an activation re-check the LATEST RENDER's state (a beat that has not yet
   // reached useLiveSessions is not seen): a stale enabled row must not send once a render has seen a blocked beat.
@@ -637,65 +644,69 @@ export function TerminalPanel(props: TerminalPanelProps) {
         cancelPending();
         downEl?.removeEventListener("mousedown", onDown, true);
       };
+      // One activation rule for every kind of link: the TERMURLCLICK facts, then `open`.
+      const activateWith = (e: MouseEvent, open: () => void): void => {
+        const ok = shouldOpenLink({
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          shiftKey: e.shiftKey,
+          altKey: e.altKey,
+          detail: e.detail,
+          selectionAtDown: down.selection,
+          selectionNow: term.hasSelection(),
+          movedPx: Math.hypot(e.clientX - down.x, e.clientY - down.y),
+          mouse: altStateOf(term).mouse,
+        });
+        if (!ok) return;
+        if (e.ctrlKey || e.metaKey) {
+          cancelPending();
+          open();
+          return;
+        }
+        // The phone opens by tap in its own scroller (which confirms a wrapped URL);
+        // a synthesized plain click must not open a second time.
+        if (phone) return;
+        cancelPending();
+        pendingOpen = window.setTimeout(() => {
+          pendingOpen = null;
+          if (!dead) open();
+        }, LINK_DEFER_MS);
+      };
+      const setTitle = (t: string): void => {
+        if (term.element) term.element.title = t;
+      };
       term.registerLinkProvider({
         provideLinks: (y, cb) => {
           const buf = term.buffer.active;
-          const found = linksAtRow(
-            {
-              length: buf.length,
-              row: (i) => {
-                const l = buf.getLine(i);
-                return l ? { text: l.translateToString(true), wrapped: l.isWrapped } : null;
-              },
+          const src = {
+            length: buf.length,
+            row: (i: number) => {
+              const l = buf.getLine(i);
+              return l ? { text: l.translateToString(true), wrapped: l.isWrapped } : null;
             },
-            y - 1,
-            term.cols,
-          );
-          cb(
-            found.length === 0
-              ? undefined
-              : found.map((l) => ({
-                  range: { start: l.start, end: l.end },
-                  text: l.url,
-                  activate: (e: MouseEvent, text: string) => {
-                    const open = shouldOpenLink({
-                      ctrlKey: e.ctrlKey,
-                      metaKey: e.metaKey,
-                      shiftKey: e.shiftKey,
-                      altKey: e.altKey,
-                      detail: e.detail,
-                      selectionAtDown: down.selection,
-                      selectionNow: term.hasSelection(),
-                      movedPx: Math.hypot(e.clientX - down.x, e.clientY - down.y),
-                      mouse: altStateOf(term).mouse,
-                    });
-                    if (!open) return;
-                    if (e.ctrlKey || e.metaKey) {
-                      cancelPending();
-                      openExternal(text, window);
-                      return;
-                    }
-                    // The phone opens by tap in its own scroller (which confirms a wrapped URL);
-                    // a synthesized plain click must not open a second time.
-                    if (phone) return;
-                    cancelPending();
-                    pendingOpen = window.setTimeout(() => {
-                      pendingOpen = null;
-                      if (!dead) openExternal(text, window);
-                    }, LINK_DEFER_MS);
-                  },
-                  // Say how a link opens (native tooltip; the phone opens a link by tap in its
-                  // own scroller instead). A plain click opens unless the application has the mouse.
-                  hover: () => {
-                    if (term.element) {
-                      term.element.title = linkHint(isMacLike(navigator), altStateOf(term).mouse === "none");
-                    }
-                  },
-                  leave: () => {
-                    if (term.element) term.element.title = "";
-                  },
-                })),
-          );
+          };
+          const found = linksAtRow(src, y - 1, term.cols);
+          // A URL always wins over an id token inside it (idLinksAtRow drops those matches).
+          const ids = idLinksAtRow(src, y - 1, term.cols, idCtxRef.current);
+          const all = [
+            ...found.map((l) => ({
+              range: { start: l.start, end: l.end },
+              text: l.url,
+              activate: (e: MouseEvent, text: string) => activateWith(e, () => openExternal(text, window)),
+              // Say how a link opens (native tooltip; the phone opens a link by tap in its
+              // own scroller instead). A plain click opens unless the application has the mouse.
+              hover: () => setTitle(linkHint(isMacLike(navigator), altStateOf(term).mouse === "none")),
+              leave: () => setTitle(""),
+            })),
+            ...ids.map((l) => ({
+              range: { start: l.start, end: l.end },
+              text: l.target.text,
+              activate: (e: MouseEvent) => activateWith(e, () => openInApp(l.target.go, window)),
+              hover: () => setTitle(l.target.hint),
+              leave: () => setTitle(""),
+            })),
+          ];
+          cb(all.length === 0 ? undefined : all);
         },
       });
       const syncBehind = (): void => setBehind(scrolledUp(term.buffer.active));

@@ -8,6 +8,7 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePhoneScroller, type ScrollTerm } from "./usePhoneScroller";
+import type { IdLinkCtx } from "../idLinks";
 import { takePressedLine } from "./pressedLine";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -28,6 +29,10 @@ const LINES: Array<[string, boolean]> = [
   ["z".repeat(30) + "https://ex", false], // line 4 = screen row 2
   ["ample.com/q rest", true], // line 5 = screen row 3, a wrapped continuation
   ["", false],
+  ["id 3f2a9c1e-5b7d-4e21-9a40-1c2d3e4f5a6b ok", false], // line 7 = screen row 5 (UUID at cols 4-39)
+  ["run d-12 now", false], // line 8 = screen row 6 (d-12 at cols 5-8)
+  ["z".repeat(27) + "3f2a9c1e-5b7d", false], // line 9 = screen row 7, a UUID wrapped over two rows
+  ["-4e21-9a40-1c2d3e4f5a6b tail", true], // line 10 = screen row 8
 ];
 
 function fakeTerm(opts: { alt?: boolean } = {}) {
@@ -57,10 +62,12 @@ function fakeTerm(opts: { alt?: boolean } = {}) {
   return { term: term as unknown as ScrollTerm, scrollLines };
 }
 
+let idLinksArg: (() => IdLinkCtx) | undefined;
+
 function Harness(p: { term: ScrollTerm; onLongPress: () => void }) {
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [vp, setVp] = useState<HTMLDivElement | null>(null);
-  usePhoneScroller({ term: p.term, wrap, viewport: vp, onLongPress: p.onLongPress });
+  usePhoneScroller({ term: p.term, wrap, viewport: vp, onLongPress: p.onLongPress, ...(idLinksArg ? { idLinks: idLinksArg } : {}) });
   return createElement(
     "div",
     { className: "watch" },
@@ -104,6 +111,7 @@ let open: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   clock = 1000;
+  idLinksArg = undefined;
   vi.spyOn(performance, "now").mockImplementation(() => clock);
   open = vi.spyOn(window, "open").mockImplementation(() => null);
   takePressedLine();
@@ -472,5 +480,76 @@ describe("PHIN1 onManual", () => {
     ptr("pointermove", 2, px(30), py(0));
     ptr("pointerup", 2, px(30), py(0));
     ptr("pointerup", 1, px(7), py(0));
+  });
+});
+
+describe("TERMLINKS tap on an id token", () => {
+  const UUID = "3f2a9c1e-5b7d-4e21-9a40-1c2d3e4f5a6b";
+  const gates = (dispatchEnabled: boolean, boundSid: string | undefined = "11111111-2222-4333-8444-555555555555") => {
+    idLinksArg = () => ({ dispatchEnabled, boundSid });
+  };
+
+  it("a still tap on a UUID opens its session page in a new tab", () => {
+    gates(false, undefined);
+    const f = fakeTerm();
+    mount(f.term);
+    tap(10, 5);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith(`/sessions/${UUID}`, "_blank", "noopener,noreferrer");
+    expect(f.scrollLines).not.toHaveBeenCalled();
+  });
+
+  it("a still tap on d-N opens the board filtered by the verified session when the gates are on", () => {
+    gates(true);
+    mount(fakeTerm().term);
+    tap(6, 6);
+    expect(open).toHaveBeenCalledTimes(1);
+    const [go, target, features] = open.mock.calls[0] as string[];
+    expect(go).toMatch(/^\/dispatch/);
+    expect(go).toContain("11111111-2222-4333-8444-555555555555");
+    expect([target, features]).toEqual(["_blank", "noopener,noreferrer"]);
+  });
+
+  it("with dispatch off, or no verified binding, d-N is not a link (the tap falls through to focus)", () => {
+    const focus = vi.fn();
+    gates(false);
+    mount(fakeTerm().term);
+    tap(6, 6);
+    expect(open).not.toHaveBeenCalled();
+    act(() => root?.unmount());
+    host?.remove();
+    gates(true, undefined);
+    mount(fakeTerm().term);
+    tap(6, 6);
+    expect(open).not.toHaveBeenCalled();
+    expect(focus).not.toHaveBeenCalled();
+  });
+
+  it("without the idLinks arg a UUID is inert (URLs only, as before)", () => {
+    mount(fakeTerm().term);
+    tap(10, 5);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("a UUID wrapped over two rows asks first; Open opens it, Cancel does not", () => {
+    gates(false, undefined);
+    mount(fakeTerm().term);
+    tap(35, 7);
+    expect(open).not.toHaveBeenCalled();
+    const row = q('[data-testid="kb-term-link-confirm"]');
+    expect(row?.textContent).toContain(UUID);
+    act(() => q('[data-testid="kb-term-link-open"]')!.click());
+    expect(open).toHaveBeenCalledWith(`/sessions/${UUID}`, "_blank", "noopener,noreferrer");
+    expect(q('[data-testid="kb-term-link-confirm"]')).toBeNull();
+  });
+
+  it("a drag over a token never opens", () => {
+    gates(false, undefined);
+    mount(fakeTerm().term);
+    ptr("pointerdown", 1, px(10), py(5));
+    ptr("pointermove", 1, px(10), py(5) + 14);
+    clock += 80;
+    ptr("pointerup", 1, px(10), py(5) + 14);
+    expect(open).not.toHaveBeenCalled();
   });
 });
