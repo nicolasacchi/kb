@@ -358,3 +358,36 @@ describe("HUBPROMPT: initialInput never carries an Enter-acting newline", () => 
     expect(sendInputMock).not.toHaveBeenCalled();
   });
 });
+
+describe("TERMURLCLICK: the phone path is not the desktop path", () => {
+  async function links(): Promise<(e: Partial<MouseEvent>) => void> {
+    const term = await mountLive("");
+    term.buf.lines = [{ text: "go https://a.dev/x now", wrapped: false }];
+    const got: Array<Array<Record<string, unknown>> | undefined> = [];
+    term.linkProvider!.provideLinks(1, (l) => got.push(l));
+    const link = got[0]![0] as { activate: (e: Partial<MouseEvent>, t: string) => void };
+    return (e) => link.activate({ ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, detail: 1, clientX: 0, clientY: 0, ...e }, "https://a.dev/x");
+  }
+
+  it("phone: a synthesized plain click opens nothing (the scroller's tap owns it); Ctrl/Cmd keeps working", async () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    phoneOn = true;
+    const activate = await links();
+    activate({});
+    await new Promise((r) => setTimeout(r, 360));
+    expect(open).not.toHaveBeenCalled();
+    activate({ ctrlKey: true });
+    expect(open).toHaveBeenCalledTimes(1);
+    open.mockRestore();
+  });
+
+  it("desktop: a plain click does open, once", async () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    phoneOn = false;
+    const activate = await links();
+    activate({});
+    await new Promise((r) => setTimeout(r, 360));
+    expect(open).toHaveBeenCalledTimes(1);
+    open.mockRestore();
+  });
+});
