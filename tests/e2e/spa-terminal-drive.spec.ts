@@ -115,7 +115,8 @@ test.describe("T18 phone Drive: choice bar", () => {
   test("shows only while the session is blocked; y sends the key; it goes away when the block clears", async ({ page }) => {
     // The live-status poll is 10 s: flipping the fake's row is picked up on the next poll.
     test.setTimeout(90_000);
-    const stats = (await installFakeTerminal(page, { total: 200, seedLines: 200, drive: true, viewer: VIEWER })) as Stats;
+    // OMPKEYS: y/n and the digits are the Claude bar's keys (omp's prompts do not take them).
+    const stats = (await installFakeTerminal(page, { total: 200, seedLines: 200, drive: true, viewer: VIEWER, harness: "claude" })) as Stats;
     stats.setBlocked(true, "Bash");
     await page.goto(`${BASE}/sessions/${SID}`);
     await page.locator('[data-testid="session-sec-terminal"] > summary').click();
@@ -172,6 +173,33 @@ test.describe("T18 phone Drive: Claude guards", () => {
     await page.locator(".confirm__go").click();
     await expect.poll(() => ops(stats)).toEqual(["keys"]);
     expect(stats.drive[0].json).toEqual({ keys: ["Left"], viewer: VIEWER });
+  });
+});
+
+test.describe("TERMLEFT: Left asks only when needed", () => {
+  test("text pasted without Enter lets Left through with no dialog", async ({ page }) => {
+    const stats = await openDrive(page, { harness: "claude", bracketPaste: true });
+    // A leading / pastes only: the line may now hold text.
+    await typeAndSend(page, "/help");
+    await expect.poll(() => ops(stats)).toEqual(["paste"]);
+    await page.locator(id("kb-drive-key-Left")).click();
+    await expect.poll(() => ops(stats)).toEqual(["paste", "keys"]);
+    expect(stats.drive[1].json).toEqual({ keys: ["Left"], viewer: VIEWER });
+    await expect(page.locator(".confirm__go")).toBeHidden();
+  });
+
+  test("a fresh page asks with the do-not-ask box; ticking it stops the asking", async ({ page }) => {
+    const stats = await openDrive(page, { harness: "claude", bracketPaste: true });
+    await page.locator(id("kb-drive-key-Left")).click();
+    await expect(page.locator(".confirm__go")).toBeVisible();
+    await expect(page.locator(id("kb-drive-left-noask"))).toBeVisible();
+    await page.locator(id("kb-drive-left-noask")).check();
+    await page.locator(".confirm__go").click();
+    await expect.poll(() => ops(stats)).toEqual(["keys"]);
+
+    await page.locator(id("kb-drive-key-Left")).click();
+    await expect.poll(() => ops(stats)).toEqual(["keys", "keys"]);
+    await expect(page.locator(".confirm__go")).toBeHidden();
   });
 });
 

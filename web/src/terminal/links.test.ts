@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { findUrls, linkAtCell, linkHint, linkSpansRows, linksAtRow, openExternal, trimUrl, type RowSource } from "./links";
+import { findUrls, linkAtCell, linkHint, linkSpansRows, linksAtRow, openExternal, openInApp, trimUrl, type RowSource } from "./links";
 
 describe("findUrls and trimUrl", () => {
   it("finds http and https, not other schemes or a bare scheme", () => {
@@ -111,5 +111,26 @@ describe("FUPHONELINKS linkHint", () => {
   it("names the modifier of the platform", () => {
     expect(linkHint(false)).toBe("Ctrl+click to open");
     expect(linkHint(true)).toBe("Cmd+click to open");
+  });
+
+  it("with plain click on, says a click opens and the modifier also works", () => {
+    expect(linkHint(false, true)).toBe("Click to open (Ctrl+click also works)");
+    expect(linkHint(true, true)).toBe("Click to open (Cmd+click also works)");
+  });
+});
+
+describe("TERMLINKS openInApp", () => {
+  it("opens a site-relative path in a new tab with noopener,noreferrer", () => {
+    const win = { open: vi.fn() };
+    openInApp("/sessions/x", win);
+    openInApp("/dispatch?session=x", win);
+    expect(win.open).toHaveBeenCalledTimes(2);
+    expect(win.open).toHaveBeenCalledWith("/sessions/x", "_blank", "noopener,noreferrer");
+  });
+
+  it("refuses anything else", () => {
+    const win = { open: vi.fn() };
+    for (const u of ["//evil", "https://x", "javascript:alert(1)", "sessions/x", ""]) openInApp(u, win);
+    expect(win.open).not.toHaveBeenCalled();
   });
 });

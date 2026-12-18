@@ -72,12 +72,16 @@ import { countHits, findNext, FIND_START, type FindHit } from "./find";
 import { useFullscreen } from "./useFullscreen";
 import { useTerminalPaste } from "./useTerminalPaste";
 import { clipboardAction, inputLabel, scrolledUp } from "./input";
-import { linksAtRow, openExternal, isMacLike, linkHint } from "./links";
+import { linksAtRow, openExternal, openInApp, isMacLike, linkHint } from "./links";
+import { idLinksAtRow, type IdLinkCtx } from "./idLinks";
+import { useIdLinkDispatch } from "./useIdLinkGate";
+import { LINK_DEFER_MS, shouldOpenLink } from "./linkClick";
 import { useTerms } from "./useTerms";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
 import { statusChips, withRendererChip } from "./statusChips";
 import { CONV_FULLSCREEN_REASON } from "./harnessCaps";
+import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
 import { TermHeader } from "./TermHeader";
 import { TermStateOverlay, announceText, overlayKind } from "./TermStateOverlay";
 import { initialInputDelivered, initialInputText, markInitialInputDelivered } from "./initialInput";
@@ -235,6 +239,31 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const chips = useMemo(() => withRendererChip(statusChips(liveStatus), renderer), [liveStatus, renderer]);
   // PHUI-TERM: the phone title bar's state mark and context bar read the same beat-derived row (never bytes).
   const termLive = liveRows.find((r) => r.term === props.termId);
+  // TERMLINKS: id links read the VERIFIED binding only (the live row's session_id), never props.sid
+  // (which may be the server's cwd guess); the link provider is registered once, so refs carry them.
+  const dispatchOn = useIdLinkDispatch();
+  const idCtxRef = useRef<IdLinkCtx>({ dispatchEnabled: false, boundSid: undefined });
+  idCtxRef.current = { dispatchEnabled: dispatchOn, boundSid: termLive?.session_id || undefined };
+  // TERMEXPAND: the Expand control's state comes from the typed beat fields and the stream phase, never from
+  // the screen's text. The ref lets an activation re-check the LATEST RENDER's state (a beat that has not yet
+  // reached useLiveSessions is not seen): a stale enabled row must not send once a render has seen a blocked beat.
+  const expandIn = {
+    harness: props.harness,
+    phase: state.phase,
+    blocked: termLive?.blocked,
+    request: termLive?.request,
+    mode: isMobile ? phoneMode : undefined,
+  };
+  const expand = expandState(expandIn);
+  const expandInRef = useRef(expandIn);
+  expandInRef.current = expandIn;
+  const sendExpand = (): boolean => {
+    const now = expandState(expandInRef.current);
+    if (!now.offered || !now.enabled) return false;
+    const ok = sessionRef.current?.sendInput(EXPAND_BYTES) ?? false;
+    if (ok) lastTypedRef.current = Date.now();
+    return ok;
+  };
   const ctxRaw = liveStatus?.context_pct;
   const contextPct = typeof ctxRaw === "number" && Number.isFinite(ctxRaw) && ctxRaw >= 0 && ctxRaw <= 100 ? ctxRaw : null;
   // The row's owner as the list states it (null = free). It retires the hint
@@ -413,7 +442,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
       if (text !== null) void writeClipboardText(text);
     };
 
+    // TERMURLCLICK: the link press listener and a pending deferred open, released with the terminal.
+    let unbindLinks: (() => void) | null = null;
     const disposeGfx = (): void => {
+      unbindLinks?.();
+      unbindLinks = null;
       gfxRef.current?.dispose();
       gfxRef.current = null;
       setGfx(null);
@@ -588,39 +621,92 @@ export function TerminalPanel(props: TerminalPanelProps) {
         if (action === "paste") return false;
         return true;
       });
+      // Where the button went down and whether a selection existed then: read in the capture
+      // phase, before xterm's own handler clears the selection on a plain click.
+      const down = { x: 0, y: 0, selection: false };
+      // A plain click opens after one double-click interval, so the first click of a double-click
+      // (a word selection) never leaks a tab: the second press cancels it.
+      let pendingOpen: number | null = null;
+      const cancelPending = (): void => {
+        if (pendingOpen !== null) window.clearTimeout(pendingOpen);
+        pendingOpen = null;
+      };
+      const onDown = (e: MouseEvent): void => {
+        if (e.button !== 0) return;
+        cancelPending();
+        down.x = e.clientX;
+        down.y = e.clientY;
+        down.selection = term.hasSelection();
+      };
+      const downEl = term.element;
+      downEl?.addEventListener("mousedown", onDown, true);
+      unbindLinks = () => {
+        cancelPending();
+        downEl?.removeEventListener("mousedown", onDown, true);
+      };
+      // One activation rule for every kind of link: the TERMURLCLICK facts, then `open`.
+      const activateWith = (e: MouseEvent, open: () => void): void => {
+        const ok = shouldOpenLink({
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          shiftKey: e.shiftKey,
+          altKey: e.altKey,
+          detail: e.detail,
+          selectionAtDown: down.selection,
+          selectionNow: term.hasSelection(),
+          movedPx: Math.hypot(e.clientX - down.x, e.clientY - down.y),
+          mouse: altStateOf(term).mouse,
+        });
+        if (!ok) return;
+        if (e.ctrlKey || e.metaKey) {
+          cancelPending();
+          open();
+          return;
+        }
+        // The phone opens by tap in its own scroller (which confirms a wrapped URL);
+        // a synthesized plain click must not open a second time.
+        if (phone) return;
+        cancelPending();
+        pendingOpen = window.setTimeout(() => {
+          pendingOpen = null;
+          if (!dead) open();
+        }, LINK_DEFER_MS);
+      };
+      const setTitle = (t: string): void => {
+        if (term.element) term.element.title = t;
+      };
       term.registerLinkProvider({
         provideLinks: (y, cb) => {
           const buf = term.buffer.active;
-          const found = linksAtRow(
-            {
-              length: buf.length,
-              row: (i) => {
-                const l = buf.getLine(i);
-                return l ? { text: l.translateToString(true), wrapped: l.isWrapped } : null;
-              },
+          const src = {
+            length: buf.length,
+            row: (i: number) => {
+              const l = buf.getLine(i);
+              return l ? { text: l.translateToString(true), wrapped: l.isWrapped } : null;
             },
-            y - 1,
-            term.cols,
-          );
-          cb(
-            found.length === 0
-              ? undefined
-              : found.map((l) => ({
-                  range: { start: l.start, end: l.end },
-                  text: l.url,
-                  activate: (e: MouseEvent, text: string) => {
-                    if (e.ctrlKey || e.metaKey) openExternal(text, window);
-                  },
-                  // A plain click only selects: say how a link opens (native tooltip; the
-                  // phone opens a link by tap in its own scroller instead).
-                  hover: () => {
-                    if (term.element) term.element.title = linkHint(isMacLike(navigator));
-                  },
-                  leave: () => {
-                    if (term.element) term.element.title = "";
-                  },
-                })),
-          );
+          };
+          const found = linksAtRow(src, y - 1, term.cols);
+          // A URL always wins over an id token inside it (idLinksAtRow drops those matches).
+          const ids = idLinksAtRow(src, y - 1, term.cols, idCtxRef.current);
+          const all = [
+            ...found.map((l) => ({
+              range: { start: l.start, end: l.end },
+              text: l.url,
+              activate: (e: MouseEvent, text: string) => activateWith(e, () => openExternal(text, window)),
+              // Say how a link opens (native tooltip; the phone opens a link by tap in its
+              // own scroller instead). A plain click opens unless the application has the mouse.
+              hover: () => setTitle(linkHint(isMacLike(navigator), altStateOf(term).mouse === "none")),
+              leave: () => setTitle(""),
+            })),
+            ...ids.map((l) => ({
+              range: { start: l.start, end: l.end },
+              text: l.target.text,
+              activate: (e: MouseEvent) => activateWith(e, () => openInApp(l.target.go, window)),
+              hover: () => setTitle(l.target.hint),
+              leave: () => setTitle(""),
+            })),
+          ];
+          cb(all.length === 0 ? undefined : all);
         },
       });
       const syncBehind = (): void => setBehind(scrolledUp(term.buffer.active));
@@ -791,6 +877,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
     return () => {
       dead = true;
       unbindKicks();
+      unbindLinks?.();
+      unbindLinks = null;
       if (transientTimer !== null) window.clearTimeout(transientTimer);
       session.dispose();
       sessionRef.current = null;
@@ -1039,6 +1127,15 @@ export function TerminalPanel(props: TerminalPanelProps) {
       ? [row(byId(VERBS_GROUP, "commands"), { onSelect: openCommands, attrs: { "data-testid": "kb-term-more-commands" } })]
       : []),
     row(byId(VERBS_GROUP, "find"), { onSelect: openFind, attrs: { "data-testid": "kb-term-more-find" } }),
+    ...(expand.offered
+      ? [
+          row(byId(VERBS_GROUP, "expand"), {
+            onSelect: () => void sendExpand(),
+            ...(expand.enabled ? {} : { disabled: true, reason: expand.reason }),
+            attrs: { "data-testid": "kb-term-more-expand", title: EXPAND_TITLE },
+          }),
+        ]
+      : []),
     row(byId(VERBS_GROUP, "fullscreen"), {
       label: fs.on ? "Exit full screen" : "Full screen",
       onSelect: fs.toggle,
@@ -1100,6 +1197,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           binding={props.binding}
           onRequestEnd={props.onRequestEnd}
           menuItems={props.menuItems}
+          expand={expand.offered ? { state: expand, send: sendExpand } : undefined}
           needsYou={termLive?.blocked === true}
           working={termLive?.state === "working"}
           contextPct={contextPct}

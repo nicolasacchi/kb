@@ -65,6 +65,10 @@ pub fn bound_at(
 pub struct TermDirectory {
     inner: Mutex<HashMap<String, i64>>,
     refreshed_at: Mutex<Option<i64>>,
+    /// DISPBIND2: when each `insert`ed (launch-seeded) entry was added, so a
+    /// runner list that STARTED before the seed cannot drop it
+    /// ([`TermDirectory::replace_since`]). Lock order: `inner`, then `seeded`.
+    seeded: Mutex<HashMap<String, std::time::Instant>>,
 }
 
 impl Default for TermDirectory {
@@ -72,6 +76,7 @@ impl Default for TermDirectory {
         Self {
             inner: Mutex::new(HashMap::new()),
             refreshed_at: Mutex::new(None),
+            seeded: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -96,9 +101,38 @@ impl TermDirectory {
             .get(id)
             .copied()
     }
+    /// DISPCLEAN: the last applied runner list holds `id` WITH a pane pid.
+    /// The directory only stores listed terminals that carry a pane pid
+    /// (`parse_term_items` drops an entry without one), so a listed terminal
+    /// with no pane pid reads as gone here: that is intended, since a binding
+    /// is verified through the pane pid and nothing can be bound to such a
+    /// terminal. Unknown ONLY when a list was ever applied (`last_refresh` is
+    /// set) and `id` is absent from it; a directory that was never refreshed
+    /// fails closed (every id counts as known, so a binding is never
+    /// dismissed on a guess).
+    pub fn knows(&self, id: &str) -> bool {
+        self.last_refresh().is_none() || self.pane_pid(id).is_some()
+    }
+
     /// The `now` of the last successful `replace`, if any.
     pub fn last_refresh(&self) -> Option<i64> {
         *self.refreshed_at.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Add (or update) ONE entry without touching the others. The dispatch
+    /// launch path seeds the new terminal from the runner's launch reply so
+    /// the child's first beat can verify before any list ran. A non-positive
+    /// pid is ignored (nothing binds on a guess).
+    pub fn insert(&self, id: &str, pid: i64) {
+        if pid <= 0 || !is_valid_term_id(id) {
+            return;
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(id.to_string(), pid);
+        self.seeded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string(), std::time::Instant::now());
     }
 
     /// Replace the directory with one runner `list` result. Call only on
@@ -110,7 +144,47 @@ impl TermDirectory {
         }
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         *g = map;
+        self.seeded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         *self.refreshed_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+    }
+
+    /// DISPBIND2: [`Self::replace`] for a list whose runner call STARTED at
+    /// `started`. An entry `insert`ed AFTER `started` that the list does not
+    /// carry is kept: the list was taken before the launch it would drop.
+    /// Entries the list carries are authoritative; every other absent entry
+    /// is dropped as before. Returns the ids kept this way.
+    pub fn replace_since(
+        &self,
+        items: impl IntoIterator<Item = (String, i64)>,
+        now: i64,
+        started: std::time::Instant,
+    ) -> Vec<String> {
+        let mut map = HashMap::new();
+        for (id, pid) in items {
+            map.insert(id, pid);
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seeded = self.seeded.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = Vec::new();
+        seeded.retain(|id, at| {
+            if map.contains_key(id) {
+                return false;
+            }
+            if *at > started {
+                if let Some(pid) = g.get(id) {
+                    map.insert(id.clone(), *pid);
+                    kept.push(id.clone());
+                    return true;
+                }
+            }
+            false
+        });
+        *g = map;
+        *self.refreshed_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+        kept
     }
 }
 
@@ -182,6 +256,84 @@ pub fn pick_session_hint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_is_false_only_for_an_absent_id_of_a_refreshed_directory() {
+        let d = TermDirectory::new();
+        // Never refreshed: fail closed, every id counts as known.
+        assert!(d.knows("aaaa1111"));
+        d.replace([("aaaa1111".to_string(), 10)], 1);
+        assert!(d.knows("aaaa1111"));
+        assert!(!d.knows("bbbb2222"));
+        d.insert("bbbb2222", 20);
+        assert!(d.knows("bbbb2222"));
+    }
+
+    #[test]
+    fn a_listed_terminal_without_a_pane_pid_reads_as_gone() {
+        let d = TermDirectory::new();
+        let data = serde_json::json!([
+            {"id": "aaaa1111", "pane_pid": 10},
+            {"id": "bbbb2222"},
+        ]);
+        let items = crate::routes::sessions::parse_term_items(&data).unwrap();
+        d.replace(items, 1);
+        assert!(d.knows("aaaa1111"));
+        assert!(!d.knows("bbbb2222"), "no pane pid: nothing can be bound");
+    }
+
+    #[test]
+    fn insert_keeps_the_other_entries_and_ignores_a_bad_pid() {
+        let d = TermDirectory::new();
+        d.replace([("aaaa1111".to_string(), 10)], 1);
+        d.insert("bbbb2222", 20);
+        assert_eq!(d.pane_pid("aaaa1111"), Some(10));
+        assert_eq!(d.pane_pid("bbbb2222"), Some(20));
+        d.insert("cccc3333", 0);
+        d.insert("BAD ID", 5);
+        assert_eq!(d.pane_pid("cccc3333"), None);
+        assert_eq!(d.pane_pid("BAD ID"), None);
+        // A later list replaces the whole map as before.
+        d.replace([("cccc3333".to_string(), 7)], 2);
+        assert_eq!(d.pane_pid("bbbb2222"), None);
+    }
+
+    #[test]
+    fn replace_since_keeps_a_newer_seed_and_drops_an_older_absent_entry() {
+        let d = TermDirectory::new();
+        d.insert("old00001", 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let started = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        d.insert("new00002", 20);
+        let kept = d.replace_since([("lst00003".to_string(), 30)], 7, started);
+        assert_eq!(kept, vec!["new00002".to_string()]);
+        assert_eq!(d.pane_pid("new00002"), Some(20), "the newer seed survives");
+        assert_eq!(d.pane_pid("old00001"), None, "an older absent entry goes");
+        assert_eq!(d.pane_pid("lst00003"), Some(30));
+        assert_eq!(d.last_refresh(), Some(7));
+        // A second list that started after the seed drops it (nothing newer).
+        let later = std::time::Instant::now();
+        d.replace_since([("lst00003".to_string(), 30)], 8, later);
+        assert_eq!(d.pane_pid("new00002"), None);
+    }
+
+    #[test]
+    fn replace_since_prefers_the_list_entry_and_plain_replace_drops_seeds() {
+        let d = TermDirectory::new();
+        let started = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        d.insert("same0001", 20);
+        d.replace_since([("same0001".to_string(), 99)], 1, started);
+        assert_eq!(
+            d.pane_pid("same0001"),
+            Some(99),
+            "the list is authoritative"
+        );
+        d.insert("seed0002", 5);
+        d.replace([], 2);
+        assert_eq!(d.pane_pid("seed0002"), None, "plain replace is unchanged");
+    }
 
     fn cand(sid: &str, at: i64) -> HintCandidate {
         HintCandidate {

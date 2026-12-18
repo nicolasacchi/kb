@@ -609,9 +609,82 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
             post(routes::dispatch_ops::approve),
         )
         .route("/dispatch/{id}/deny", post(routes::dispatch_ops::deny))
+        // kbt2 DISP35 (sessctl U3.4) -- the omp extension's claim/report
+        // seam. Loopback or the daemon token (the claim answer carries raw text), claimed
+        // agents only, never operator-labelled; same `auth_bearer`, same
+        // empty 404 when `[dispatch]` is off.
+        .route("/dispatch/{id}/claim", post(routes::dispatch_claim::claim))
+        .route(
+            "/dispatch/{id}/report",
+            post(routes::dispatch_claim::report),
+        )
+        // kbt2 DISP36 (sessctl U3.5) -- the daemon half of a side question
+        // by linked fork: hand the asking CLI the resume id and cwd once the
+        // ask is released, and record the fork's answer. Loopback or the daemon token,
+        // claimed agents only; the daemon spawns nothing.
+        .route("/dispatch/{id}/fork", post(routes::dispatch_ask::fork))
+        .route(
+            "/dispatch/{id}/fork-report",
+            post(routes::dispatch_ask::fork_report),
+        )
+        // kbt2 DISP42 (sessctl U4.2) -- the Claude permission hook. The two
+        // hook routes admit loopback or the daemon token (DISPHOST) and claimed agents only, and a
+        // bodiless 404 unless `[dispatch] permission_hook` is on; the
+        // decision sits behind the terminal-tier gate; `permit` is an agent
+        // PROPOSAL that always waits for the operator.
+        .route("/dispatch/perm", post(routes::dispatch_perm::post))
+        .route(
+            "/dispatch/perm/{id}",
+            get(routes::dispatch_perm::poll_route),
+        )
+        .route(
+            "/dispatch/perm/{id}/giveup",
+            post(routes::dispatch_perm::giveup),
+        )
+        .route(
+            "/dispatch/{id}/perm-decision",
+            post(routes::dispatch_perm::decision),
+        )
+        .route("/dispatch/{id}/permit", post(routes::dispatch_perm::permit))
+        // kbt2 DISP45 (sessctl U4.5) -- the keys fallback for a blocked
+        // permission dialog with no hook request: the offer the card draws
+        // and the operator's tap. Both are a bodiless 404 unless
+        // `[dispatch] keys_fallback` is on, and sit behind the terminal-tier
+        // gate (no token caller, no loopback bypass, no CLI verb).
+        .route("/dispatch/keys-offer", get(routes::dispatch_keys::offer))
+        .route("/dispatch/keys-answer", post(routes::dispatch_keys::answer))
+        // kbt2 DISP43 (sessctl U4.3) -- the operator's standing permission
+        // rules: create and revoke behind the terminal-tier gate (no token
+        // caller, no agent), the list readable by the plain bearer so the
+        // CLI can show it. A bodiless 404 unless `[dispatch] permission_hook`
+        // is on. The static `rules` segment wins over `/dispatch/{id}`.
+        .route(
+            "/dispatch/rules",
+            get(routes::dispatch_rules::list).post(routes::dispatch_rules::create),
+        )
+        .route(
+            "/dispatch/rules/{id}/revoke",
+            post(routes::dispatch_rules::revoke),
+        )
         .route(
             "/dispatch/{root}/stop-chain",
             post(routes::dispatch_ops::stop_chain),
+        )
+        // kbt2 DISP41 (sessctl U4.1) -- answer a Claude AskUserQuestion from
+        // outside the terminal: the hook records the question, polls for the
+        // answer and gives up. Loopback-only; a bodiless 404 unless
+        // `[dispatch] enabled` and `[dispatch] ask_hook` are both on.
+        .route(
+            "/dispatch/question",
+            post(routes::dispatch_question::record),
+        )
+        .route(
+            "/dispatch/question/{id}",
+            get(routes::dispatch_question::poll),
+        )
+        .route(
+            "/dispatch/question/{id}/giveup",
+            post(routes::dispatch_question::giveup),
         )
         // W3.A/P4 — the projects facet (registry-merged rollup cards).
         // Static, before `/{session_id}`.

@@ -3,16 +3,33 @@
 // client-side before it is fetched.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { lineFact } from "./lineFact";
 import {
   DriveError,
   paste,
   pressEnter,
   releaseSize,
   sendKey,
+  sendKeys,
   sendText,
   takeSize,
   type Drive,
 } from "./driveApi";
+
+const mem = new Map<string, string>();
+Object.defineProperty(globalThis, "localStorage", {
+  configurable: true,
+  value: {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => void mem.set(k, v),
+    removeItem: (k: string) => void mem.delete(k),
+    clear: () => mem.clear(),
+    key: (i: number) => [...mem.keys()][i] ?? null,
+    get length() {
+      return mem.size;
+    },
+  },
+});
 
 interface Call {
   url: string;
@@ -27,6 +44,8 @@ function json(status: number, body: unknown): Response {
 }
 
 beforeEach(() => {
+  localStorage.clear();
+  lineFact.clear("abcd1234");
   calls = [];
   replies = [];
   vi.stubGlobal(
@@ -195,5 +214,72 @@ describe("sendText with enter is ONE round trip (FUPHONESEND)", () => {
     replies.push(json(422, { type: "urn:kb:errors:terminal-refused", detail: "multi-line paste refused" }));
     await expect(sendText(mkDrive(), "a\nb", { enter: true })).rejects.toBeInstanceOf(DriveError);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("sendKeys: several keys in one request", () => {
+  it("posts one request carrying every key in order, with the viewer and intent header", async () => {
+    const r = await sendKeys(mkDrive(), ["Down", "Enter"]);
+    expect(r).toEqual({ kind: "sent" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("/api/terms/abcd1234/keys");
+    expect(body(calls[0])).toEqual({ keys: ["Down", "Enter"], viewer: "ws-abc1234567" });
+    expect(headers(calls[0])["X-Kb-Intent"]).toBe("terminal");
+  });
+
+  it("applies the claude guard to each key; declining sends nothing", async () => {
+    const confirm = vi.fn(async () => false);
+    const r = await sendKeys(mkDrive({ harness: "claude", confirm }), ["Enter", "Left"]);
+    expect(r).toEqual({ kind: "declined" });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("TERMLEFT: Left asks only when the line may be empty", () => {
+  it("a text sent without Enter lets Left through; a submit makes it ask again", async () => {
+    const confirm = vi.fn(async () => true);
+    const d = mkDrive({ harness: "claude", confirm });
+    await sendText(d, "abc", { enter: false });
+    await sendKey(d, "Left");
+    expect(confirm).not.toHaveBeenCalled();
+    await sendText(d, "abc", { enter: true });
+    await sendKey(d, "Left");
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("a fresh terminal asks once, and Ctrl-C / Esc / Enter clear the fact", async () => {
+    const confirm = vi.fn(async () => true);
+    const d = mkDrive({ harness: "claude", confirm });
+    await sendKey(d, "Left");
+    expect(confirm).toHaveBeenCalledTimes(1);
+    confirm.mockClear();
+    for (const key of ["C-c", "Esc", "Enter", "C-u"] as const) {
+      await paste(d, "x");
+      await sendKey(d, "Left");
+      expect(confirm, `Left after text, before ${key}`).not.toHaveBeenCalled();
+      await sendKey(d, key);
+      await sendKey(d, "Left");
+      expect(confirm, `Left after ${key}`).toHaveBeenCalledTimes(1);
+      confirm.mockClear();
+    }
+  });
+
+  it("sendKeys skips the ask on a non-empty line", async () => {
+    const confirm = vi.fn(async () => true);
+    const d = mkDrive({ harness: "claude", confirm });
+    await paste(d, "x");
+    await sendKeys(d, ["Left"]);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("the suppression flag skips the ask, and a typed /bg still asks", async () => {
+    const confirm = vi.fn(async () => true);
+    const d = mkDrive({ harness: "claude", confirm });
+    localStorage.setItem("kb.term.leftok.abcd1234", "1");
+    await sendKey(d, "Left");
+    expect(confirm).not.toHaveBeenCalled();
+    await sendText(d, "/bg", { enter: true });
+    expect(confirm).toHaveBeenCalledTimes(1);
   });
 });

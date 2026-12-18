@@ -30,6 +30,7 @@ import { TerminalSlot, shouldRenderTerminal } from "../components/TerminalSlot";
 import { CodeLaneSection } from "../components/sessions/CodeLaneSection";
 import { ChecksSection, CommitsSection, ResumeCommand } from "./sessions";
 import { HandoffPanel } from "../components/HandoffPanel";
+import { ControlBanner } from "../components/dispatch/ControlBanner";
 import { ResumeInTerminal } from "../components/ResumeInTerminal";
 import { sessionDisplayName } from "../lib/sessionDisplayName";
 import {
@@ -330,6 +331,9 @@ function LiveOnlyPage({
         </p>
       </header>
 
+      {/* DISP24: acts addressed to this session; no node while dispatch is off. */}
+      <ControlBanner sid={sid} phone={phone} />
+
       {shouldRenderTerminal(card.terminal) && (
         <details
           id="sec-terminal"
@@ -596,6 +600,9 @@ export default function SessionPage() {
         )}
         {isMobile && headBits}
       </header>
+
+      {/* DISP24: acts addressed to this session; no node while dispatch is off. */}
+      <ControlBanner sid={sid} phone={isMobile} />
 
       {shouldRenderTerminal(card.terminal) && (
         <details

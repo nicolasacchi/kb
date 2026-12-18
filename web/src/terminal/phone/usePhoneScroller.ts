@@ -21,7 +21,8 @@ import {
   type VelocitySample,
 } from "./scrollerCore";
 import { writeFont } from "./fontSteps";
-import { linkAtCell, linkSpansRows, openExternal, type LinkRange, type RowSource } from "../links";
+import { linkAtCell, linkSpansRows, openExternal, openInApp, type LinkRange, type RowSource } from "../links";
+import { idLinkAtCell, type IdLinkCtx } from "../idLinks";
 import { setPressedLine } from "./pressedLine";
 import { PGDN, PGUP, sgrClick, sgrWheel, wantsWheelReports, type AltState } from "../altState";
 
@@ -48,6 +49,11 @@ export interface PhoneScrollerArgs {
   wrap: HTMLElement | null;
   viewport: HTMLElement | null;
   onLongPress: () => void;
+  /**
+   * TERMLINKS - the gates for dispatch act ids and session ids, read at tap time (verified binding
+   * only). Absent = URLs only, byte for byte.
+   */
+  idLinks?: () => IdLinkCtx;
   /** Called after any scroll, pan or font change (attribute refresh). */
   onActivity?: () => void;
   /** Called with the new size when a pinch changes the font step. */
@@ -128,7 +134,7 @@ interface Drag {
  * through the rendered `.xterm-screen`, the cell to a buffer line, and the line
  * (with its soft-wrapped neighbours) to a URL. Null off any URL.
  */
-export function linkAtPoint(term: ScrollTerm, x: number, y: number): LinkRange | null {
+function pointSource(term: ScrollTerm, x: number, y: number): { src: RowSource; cols: number; cx: number; y0: number } | null {
   const cols = term.cols ?? 0;
   const buf = term.buffer.active;
   const screen = term.element?.querySelector(".xterm-screen");
@@ -143,7 +149,19 @@ export function linkAtPoint(term: ScrollTerm, x: number, y: number): LinkRange |
       return l ? { text: l.translateToString(true), wrapped: l.isWrapped } : null;
     },
   };
-  return linkAtCell(src, cols, cell.x, buf.viewportY + cell.row);
+  return { src, cols, cx: cell.x, y0: buf.viewportY + cell.row };
+}
+
+export function linkAtPoint(term: ScrollTerm, x: number, y: number): LinkRange | null {
+  const p = pointSource(term, x, y);
+  return p ? linkAtCell(p.src, p.cols, p.cx, p.y0) : null;
+}
+
+/** TERMLINKS: the dispatch/session id token under a point as a site-relative path, or null. */
+export function idLinkAtPoint(term: ScrollTerm, x: number, y: number, ctx: IdLinkCtx): (LinkRange & { go: string; label: string }) | null {
+  const p = pointSource(term, x, y);
+  const l = p ? idLinkAtCell(p.src, p.cols, p.cx, p.y0, ctx) : null;
+  return l ? { url: l.target.go, go: l.target.go, label: l.target.text, start: l.start, end: l.end } : null;
 }
 
 /** The inline confirm row for a URL that spans rows: the whole address, Open and Cancel (not window.confirm). */
@@ -191,6 +209,8 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
   const activityRef = useRef(args.onActivity);
   const fontRef = useRef(args.onFont);
   fontRef.current = args.onFont;
+  const idLinksRef = useRef(args.idLinks);
+  idLinksRef.current = args.idLinks;
   const tapFocusRef = useRef(args.onTapFocus);
   tapFocusRef.current = args.onTapFocus;
   const manualRef = useRef(args.onManual);
@@ -436,14 +456,18 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
 
     /** A still tap: open the URL under it (a wrapped one is confirmed whole first). Never sent to the pty. */
     const tapAt = (x: number, y: number): boolean => {
-      const link = linkAtPoint(term, x, y);
+      // A URL first; else (TERMLINKS) an id token, opened in a new tab.
+      const url = linkAtPoint(term, x, y);
+      const idCtx = idLinksRef.current?.();
+      const id = url || !idCtx ? null : idLinkAtPoint(term, x, y, idCtx);
+      const link = url ?? id;
       if (!link) return false;
-      const go = (): void => openExternal(link.url, window);
+      const go = (): void => (id ? openInApp(id.go, window) : openExternal(link.url, window));
       if (!linkSpansRows(link)) {
         go();
         return true;
       }
-      closeConfirm = showLinkConfirm(wrap.parentElement ?? wrap, link.url, go);
+      closeConfirm = showLinkConfirm(wrap.parentElement ?? wrap, id ? id.label : link.url, go);
       return true;
     };
 

@@ -16,6 +16,8 @@ import {
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+// CONVREADER: the link context needs no code reader here (it would otherwise need a query client).
+vi.mock("./useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
 vi.mock("./ConvViewList", () => ({
   ConvViewList: forwardRef(function ConvViewListStub(_props: { onAtEnd(a: boolean): void }, ref): ReactElement {
     useImperativeHandle(ref, () => ({
@@ -37,6 +39,7 @@ vi.mock("../../hooks/useConvTurns", () => ({
     loadOlder: vi.fn(async () => undefined),
   }),
 }));
+vi.mock("../../hooks/useDispatch", () => ({ useDispatchEnabled: () => false }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
 vi.mock("../../hooks/useSessionRefs", () => ({
   useSessionFiles: () => ({ data: [] }),

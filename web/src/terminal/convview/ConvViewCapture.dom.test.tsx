@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({ row: null as Record<string, unknown> | null }));
 
+// CONVREADER: the link context needs no code reader here (it would otherwise need a query client).
+vi.mock("./useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
 vi.mock("../../hooks/useConvTurns", () => ({
   useConvTurns: () => ({
     value: {
@@ -28,6 +30,7 @@ vi.mock("../../hooks/useConvTurns", () => ({
     loadOlder: vi.fn(async () => undefined),
   }),
 }));
+vi.mock("../../hooks/useDispatch", () => ({ useDispatchEnabled: () => false }));
 vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({ rows: fake.row ? [fake.row] : [], loading: false }),
 }));

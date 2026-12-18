@@ -159,6 +159,17 @@ vi.mock("@xterm/xterm", () => ({
     dispose(): void {}
   },
 }));
+const mouseMode = vi.hoisted(() => ({ v: "none" as string }));
+vi.mock("./altState", async (orig) => {
+  const real = await orig<typeof import("./altState")>();
+  return {
+    ...real,
+    altStateOf: (t: object | null | undefined) => {
+      const s = real.altStateOf(t);
+      return mouseMode.v === "none" ? s : { ...s, mouse: mouseMode.v };
+    },
+  };
+});
 vi.mock("@xterm/addon-image", () => ({ ImageAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss(): void {} } }));
 vi.mock("@xterm/addon-unicode-graphemes", () => ({ UnicodeGraphemesAddon: class {} }));
@@ -230,6 +241,9 @@ vi.mock("./session", () => ({
 let liveRows: Array<Record<string, unknown>> = [];
 vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveRows, loading: false }) }));
 
+const dispatchFlag = vi.hoisted(() => ({ v: false }));
+vi.mock("./useIdLinkGate", () => ({ useIdLinkDispatch: () => dispatchFlag.v }));
+
 let rows: Partial<TermRow>[] = [];
 vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: rows, isLoading: false }) }));
 
@@ -249,6 +263,7 @@ vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { TerminalPanel } from "./TerminalPanel";
 import { resetInitialInput } from "./initialInput";
+import { LINK_DEFER_MS } from "./linkClick";
 import { rigFetch, settle, type FetchRig } from "./phone/driveTestkit";
 
 // ---------------------------------------------------------------- harness
@@ -671,8 +686,10 @@ describe("copy, paste and links", () => {
     expect(got[0]).toBeDefined();
     const link = got[0]![0] as { text: string; activate(e: Partial<MouseEvent>, t: string): void };
     expect(link.text).toBe("https://example.com/p");
-    link.activate({ ctrlKey: false, metaKey: false }, link.text);
-    expect(open).not.toHaveBeenCalled();
+    link.activate({ ctrlKey: false, metaKey: false, detail: 1, clientX: 0, clientY: 0 }, link.text);
+    await new Promise((r) => setTimeout(r, LINK_DEFER_MS + 40));
+    expect(open).toHaveBeenCalledWith("https://example.com/p", "_blank", "noopener,noreferrer");
+    open.mockClear();
     link.activate({ ctrlKey: true }, link.text);
     expect(open).toHaveBeenCalledWith("https://example.com/p", "_blank", "noopener,noreferrer");
     const none: Array<unknown> = [];
@@ -694,9 +711,164 @@ describe("FUPHONELINKS desktop link hint", () => {
     const el = (term as unknown as { element: HTMLElement }).element;
     expect(el.title).toBe("");
     link.hover({}, link.text);
-    expect(el.title).toBe("Ctrl+click to open");
+    expect(el.title).toBe("Click to open (Ctrl+click also works)");
     link.leave({}, link.text);
     expect(el.title).toBe("");
+    mouseMode.v = "any";
+    try {
+      link.hover({}, link.text);
+      expect(el.title).toBe("Ctrl+click to open");
+    } finally {
+      mouseMode.v = "none";
+    }
+  });
+});
+
+describe("TERMURLCLICK plain click opens a link", () => {
+  type Act = (e: Partial<MouseEvent>, t: string) => void;
+  let openSpy: { mockRestore(): void } | null = null;
+  async function setup(): Promise<{ term: FakeTermInst; el: HTMLElement; activate: Act; open: ReturnType<typeof vi.fn> }> {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    openSpy = open;
+    await mountPanel();
+    const term = await profile();
+    term.buf.lines = [{ text: "go https://a.dev/x now", wrapped: false }];
+    const got: Array<Array<Record<string, unknown>> | undefined> = [];
+    term.linkProvider!.provideLinks(1, (l) => got.push(l));
+    const link = got[0]![0] as { activate: Act };
+    return { term, el: (term as unknown as { element: HTMLElement }).element, activate: link.activate, open: open as unknown as ReturnType<typeof vi.fn> };
+  }
+  const click = { ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, detail: 1, clientX: 10, clientY: 10 };
+  const down = (el: HTMLElement, x = 10, y = 10, button = 0): void => {
+    // On a child, so the listener must be a capture one to run before a bubble handler below it.
+    const target = el.querySelector(".xterm-screen") ?? el;
+    target.dispatchEvent(new MouseEvent("mousedown", { clientX: x, clientY: y, button, bubbles: true }));
+  };
+  /** Wait out the deferred plain-click open (LINK_DEFER_MS). */
+  const wait = (): Promise<void> => new Promise((r) => setTimeout(r, LINK_DEFER_MS + 40));
+  afterEach(() => {
+    mouseMode.v = "none";
+    openSpy?.mockRestore();
+    openSpy = null;
+  });
+
+  it("a still click opens with noopener,noreferrer", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate(click, "https://a.dev/x");
+    expect(open).not.toHaveBeenCalled();
+    await wait();
+    expect(open).toHaveBeenCalledWith("https://a.dev/x", "_blank", "noopener,noreferrer");
+  });
+
+  it("a drag (press at 10,10, release at 30,10) does not open", async () => {
+    const { el, activate, open } = await setup();
+    down(el, 10, 10);
+    el.dispatchEvent(new MouseEvent("mouseup", { clientX: 30, clientY: 10, bubbles: true }));
+    activate({ ...click, clientX: 30 }, "https://a.dev/x");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("a click while a selection existed at press does not open, even if xterm cleared it since", async () => {
+    const { term, el, activate, open } = await setup();
+    term.selection = "picked";
+    down(el);
+    term.selection = "";
+    activate(click, "https://a.dev/x");
+    expect(open).not.toHaveBeenCalled();
+    // the next click, with nothing selected, opens
+    down(el);
+    activate(click, "https://a.dev/x");
+    await wait();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("a selection present at activate time does not open", async () => {
+    const { term, el, activate, open } = await setup();
+    down(el);
+    term.selection = "now";
+    activate(click, "https://a.dev/x");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("double click, shift and alt do not open", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate({ ...click, detail: 2 }, "https://a.dev/x");
+    activate({ ...click, shiftKey: true }, "https://a.dev/x");
+    activate({ ...click, altKey: true }, "https://a.dev/x");
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("with the application's mouse reporting on, a plain click does not open but Ctrl and Cmd do", async () => {
+    const { el, activate, open } = await setup();
+    mouseMode.v = "vt200";
+    down(el);
+    activate(click, "https://a.dev/x");
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+    activate({ ...click, ctrlKey: true }, "https://a.dev/x");
+    activate({ ...click, metaKey: true }, "https://a.dev/x");
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it("a non-http scheme never opens", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate(click, "javascript:alert(1)");
+    activate({ ...click, ctrlKey: true }, "ftp://x.dev/a");
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("a right-button press does not move the recorded press point", async () => {
+    const { el, activate, open } = await setup();
+    down(el, 10, 10);
+    down(el, 200, 200, 2);
+    activate(click, "https://a.dev/x");
+    await wait();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("a real double-click sequence opens nothing: the second press cancels the deferred open", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate(click, "https://a.dev/x");
+    down(el);
+    activate({ ...click, detail: 2 }, "https://a.dev/x");
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("the press is read in the capture phase: a bubble handler below that clears the selection runs too late", async () => {
+    const { term, el, activate, open } = await setup();
+    el.querySelector(".xterm-screen")!.addEventListener("mousedown", () => {
+      term.selection = "";
+    });
+    term.selection = "picked";
+    down(el);
+    activate(click, "https://a.dev/x");
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("unmounting removes the capture-phase press listener", async () => {
+    const { el } = await setup();
+    const removed = vi.spyOn(el, "removeEventListener");
+    act(() => root!.unmount());
+    root = null;
+    expect(removed).toHaveBeenCalledWith("mousedown", expect.any(Function), true);
+  });
+
+  it("unmounting cancels a pending open", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate(click, "https://a.dev/x");
+    act(() => root!.unmount());
+    root = null;
+    await wait();
+    expect(open).not.toHaveBeenCalled();
   });
 });
 
@@ -1702,6 +1874,97 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(host!.querySelector(".kb-menu__reason")).toBeNull();
   });
 
+  describe("TERMEXPAND", () => {
+    const expandRow = (): HTMLButtonElement | null => q("kb-term-more-expand") as HTMLButtonElement | null;
+    const reasonOf = (): string | null => host!.querySelector(".kb-menu__reason")?.textContent ?? null;
+
+    it("claude, live, not blocked: the row follows Find, and one click sends exactly Ctrl-O once", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude", headerActions: <button data-testid="kb-term-commands-btn">Cmd</button> });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      const ids = items();
+      expect(ids.indexOf("kb-term-more-expand")).toBe(ids.indexOf("kb-term-more-find") + 1);
+      expect(expandRow()!.disabled).toBe(false);
+      expect(expandRow()!.getAttribute("title")).toBe("Sends Ctrl-O to the agent");
+      expect(text("kb-term-more-expand")).toContain("Expand output");
+      sendInputMock.mockClear();
+      act(() => expandRow()!.click());
+      expect(sendInputMock.mock.calls).toEqual([["\u000f"]]);
+    });
+
+    it("a blocked session, and one with a pending request, disable the row with the reason and send nothing", async () => {
+      for (const extra of [{ blocked: true }, { blocked: false, request: { kind: "question" } }]) {
+        liveRows = [{ session_id: "s1", term: "abcd1234", ...extra }];
+        await mountWith({ harness: "claude" });
+        act(() => lastSession!.callbacks.onState(LIVE_ST));
+        openMore();
+        expect(expandRow()!.disabled).toBe(true);
+        expect(reasonOf()).toBe("Waiting on your answer");
+        sendInputMock.mockClear();
+        act(() => expandRow()!.click());
+        expect(sendInputMock).not.toHaveBeenCalled();
+        act(() => root!.unmount());
+        host!.remove();
+        host = root = null;
+      }
+    });
+
+    it("a blocked beat arriving after the render disables the row and nothing is sent", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude" });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      expect(expandRow()!.disabled).toBe(false);
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: true }];
+      renderPanel();
+      expect(expandRow()!.disabled).toBe(true);
+      sendInputMock.mockClear();
+      act(() => expandRow()!.click());
+      expect(sendInputMock).not.toHaveBeenCalled();
+    });
+
+    it("Enter and click on the disabled row after the flip send nothing", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude" });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      const btn = expandRow()!;
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: true }];
+      renderPanel();
+      sendInputMock.mockClear();
+      // Keyboard activation of the now-disabled row (and any stale handler) must not send.
+      act(() => {
+        expandRow()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        expandRow()!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      expect(sendInputMock).not.toHaveBeenCalled();
+    });
+
+    it("a terminal that is not live says Not attached and sends nothing", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude" });
+      act(() => lastSession!.callbacks.onState({ ...LIVE_ST, phase: "reconnecting" }));
+      openMore();
+      expect(expandRow()!.disabled).toBe(true);
+      expect(reasonOf()).toBe("Not attached");
+      sendInputMock.mockClear();
+      act(() => expandRow()!.click());
+      expect(sendInputMock).not.toHaveBeenCalled();
+    });
+
+    it("omp (and any harness that is not claude) has no row at all", async () => {
+      await mountWith({ harness: "omp" });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      expect(expandRow()).toBeNull();
+      renderPanel({ harness: "codex" });
+      openMore();
+      expect(expandRow()).toBeNull();
+    });
+  });
+
   it("the End row: Remove for a stale or ended terminal, disabled while pending, and ONE request per press", async () => {
     const end = vi.fn();
     await mountWith({ onRequestEnd: end });
@@ -1816,5 +2079,115 @@ describe("DK-TERM-A: the desktop title bar", () => {
     act(() => q("kb-term-raw")!.click());
     openMore();
     expect(q("kb-term-raw")!.getAttribute("aria-checked")).toBe("false");
+  });
+});
+
+describe("TERMLINKS dispatch and session ids are followable", () => {
+  type Act = (e: Partial<MouseEvent>, t: string) => void;
+  type Link = { text: string; range: { start: { x: number; y: number }; end: { x: number; y: number } }; activate: Act; hover(): void; leave(): void };
+  const VERIFIED = "11111111-2222-4333-8444-555555555555";
+  const OTHER = "3f2a9c1e-5b7d-4e21-9a40-1c2d3e4f5a6b";
+  const click = { ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, detail: 1, clientX: 10, clientY: 10 };
+  let openSpy: ReturnType<typeof vi.spyOn> | null = null;
+  const wait = (): Promise<void> => new Promise((r) => setTimeout(r, LINK_DEFER_MS + 40));
+  const down = (el: HTMLElement, x = 10, y = 10): void => {
+    (el.querySelector(".xterm-screen") ?? el).dispatchEvent(new MouseEvent("mousedown", { clientX: x, clientY: y, button: 0, bubbles: true }));
+  };
+
+  async function setup(line: string, o: { dispatch?: boolean; live?: boolean } = {}) {
+    dispatchFlag.v = o.dispatch ?? false;
+    liveRows = o.live === false ? [] : [{ term: "abcd1234", session_id: VERIFIED }];
+    openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    await mountPanel();
+    const term = await profile();
+    term.buf.lines = [{ text: line, wrapped: false }];
+    const got: Array<Link[] | undefined> = [];
+    term.linkProvider!.provideLinks(1, (l) => got.push(l as unknown as Link[]));
+    return { term, el: (term as unknown as { element: HTMLElement }).element, links: got[0] ?? [], open: openSpy };
+  }
+  afterEach(() => {
+    mouseMode.v = "none";
+    dispatchFlag.v = false;
+    openSpy?.mockRestore();
+    openSpy = null;
+  });
+
+  it("a plain click on a session UUID opens its page in a NEW tab after the deferral", async () => {
+    const { el, links, open } = await setup(`see ${OTHER} ok`);
+    expect(links.map((l) => l.text)).toEqual([OTHER]);
+    down(el);
+    links[0].activate(click, OTHER);
+    expect(open).not.toHaveBeenCalled();
+    await wait();
+    expect(open).toHaveBeenCalledWith(`/sessions/${OTHER}`, "_blank", "noopener,noreferrer");
+  });
+
+  it("a second press inside the window cancels it", async () => {
+    const { el, links, open } = await setup(`see ${OTHER} ok`);
+    down(el);
+    links[0].activate(click, OTHER);
+    down(el);
+    links[0].activate({ ...click, detail: 2 }, OTHER);
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("a selection, a drag, a double-click, Shift and mouse tracking do not open; Ctrl and Cmd open at once", async () => {
+    const { term, el, links, open } = await setup(`see ${OTHER} ok`);
+    term.selection = "picked";
+    down(el);
+    links[0].activate(click, OTHER);
+    term.selection = "";
+    down(el);
+    links[0].activate({ ...click, clientX: 30 }, OTHER);
+    down(el);
+    links[0].activate({ ...click, detail: 2 }, OTHER);
+    links[0].activate({ ...click, shiftKey: true }, OTHER);
+    mouseMode.v = "any";
+    down(el);
+    links[0].activate(click, OTHER);
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+    links[0].activate({ ...click, ctrlKey: true }, OTHER);
+    expect(open).toHaveBeenCalledTimes(1);
+    links[0].activate({ ...click, metaKey: true }, OTHER);
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenLastCalledWith(`/sessions/${OTHER}`, "_blank", "noopener,noreferrer");
+  });
+
+  it("d-N links to the board of the VERIFIED session only with dispatch on", async () => {
+    const on = await setup("act d-12 done", { dispatch: true });
+    expect(on.links.map((l) => l.text)).toEqual(["d-12"]);
+    on.links[0].activate({ ...click, ctrlKey: true }, "d-12");
+    const [go, target, features] = on.open.mock.calls[0] as string[];
+    expect(go).toMatch(/^\/dispatch/);
+    expect(go).toContain(VERIFIED);
+    expect([target, features]).toEqual(["_blank", "noopener,noreferrer"]);
+  });
+
+  it("d-N is not a link with dispatch off", async () => {
+    expect((await setup("act d-12 done", { dispatch: false })).links).toEqual([]);
+  });
+
+  it("d-N is not a link without a verified live row (the presumed props.sid does not count)", async () => {
+    expect((await setup("act d-12 done", { dispatch: true, live: false })).links).toEqual([]);
+  });
+
+  it("the terminal's own session id is not linked", async () => {
+    expect((await setup(`me ${VERIFIED}`)).links).toEqual([]);
+  });
+
+  it("a URL beats a token inside it; lookalikes are not links", async () => {
+    const { links } = await setup(`https://a.dev/s/${OTHER} d-12a abc1234`, { dispatch: true });
+    expect(links.map((l) => l.text)).toEqual([`https://a.dev/s/${OTHER}`]);
+  });
+
+  it("hover names the new tab, leave clears it", async () => {
+    const { term, links } = await setup(`see ${OTHER}`);
+    const el = (term as unknown as { element: HTMLElement }).element;
+    links[0].hover();
+    expect(el.title).toBe("Open this session in a new tab");
+    links[0].leave();
+    expect(el.title).toBe("");
   });
 });

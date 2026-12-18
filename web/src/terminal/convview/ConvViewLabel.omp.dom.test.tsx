@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({ blocked: false }));
 
+// CONVREADER: the link context needs no code reader here (it would otherwise need a query client).
+vi.mock("./useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
 vi.mock("../../hooks/useConvTurns", () => ({
   useConvTurns: () => ({
     value: {
@@ -29,6 +31,7 @@ vi.mock("../../hooks/useConvTurns", () => ({
     loadOlder: vi.fn(async () => undefined),
   }),
 }));
+vi.mock("../../hooks/useDispatch", () => ({ useDispatchEnabled: () => false }));
 vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({
     rows: fake.blocked ? [{ session_id: "sid-1", holder: "human", state: "waiting", blocked: true, since_unix: 1_700_000_100 }] : [],

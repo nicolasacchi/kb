@@ -21,6 +21,7 @@ export type DispatchKind =
   | "stop"
   | "resume"
   | "reply"
+  | "interrupt"
   | "rule"
   | "policy";
 
@@ -75,6 +76,49 @@ export interface DispatchAct {
   unconfirmed: boolean;
   /** The daemon-rendered one line. */
   text: string;
+  /**
+   * DISP31: only on a `pending-operator` act, the unix second its 5-minute
+   * consent window closes. The derived state turns `expired` only when the
+   * daemon's expiry loop writes the row, so the client treats
+   * `now >= expires_at` as expired locally.
+   */
+  expires_at?: number;
+  /** DISP31: set when the operator edited the text before approving it. */
+  edited?: { at: number; body: DispatchBody };
+  /**
+   * DISP32: only on a `pending-operator` `resume` act, what loading that session costs: the transcript size when
+   * the daemon knows it (absent otherwise) and the number of segments. Surfaced, never scored; no dollar figure.
+   */
+  resume_cost?: DispatchResumeCost;
+  /**
+   * DISPFIX2: only on a `pending-operator` act, one plain paragraph about what approving does beyond the text
+   * (lifts a stop, starts a second copy, runs a fork that costs tokens). Derived at read time, never stored.
+   */
+  consent_note?: string;
+  /**
+   * DISP41: set on a question row (an `ask` recorded by the Claude ask hook): the recorded questions and their
+   * option labels. The operator answers by tapping one label per question.
+   */
+  question?: DispatchQuestion;
+  /** DISP43: set when a standing rule, not a live tap, decided this act: which rule and what it decided. */
+  decided_by_rule?: { rule_id: string; decision: "allow" | "deny" };
+}
+
+/** DISP41: one recorded question of a Claude `AskUserQuestion`. */
+export interface DispatchQuestionShape {
+  header: string;
+  question: string;
+  options: string[];
+}
+
+/** DISP41: the `question` field of an `ask` act the ask hook recorded. */
+export interface DispatchQuestion {
+  questions: DispatchQuestionShape[];
+}
+
+export interface DispatchResumeCost {
+  bytes?: number;
+  segments: number;
 }
 
 export interface DispatchList {
@@ -118,11 +162,13 @@ async function readJson<T>(path: string, signal?: AbortSignal): Promise<Dispatch
 
 /** `GET /api/dispatch` newest first. `state` is the server's csv filter. */
 export function fetchDispatchList(
-  opts: { state?: string; limit?: number } = {},
+  opts: { state?: string; limit?: number; session?: string; root?: string } = {},
   signal?: AbortSignal,
 ): Promise<DispatchRead<DispatchList>> {
   const q = new URLSearchParams();
   if (opts.state) q.set("state", opts.state);
+  if (opts.session) q.set("session", opts.session);
+  if (opts.root) q.set("root", opts.root);
   q.set("limit", String(opts.limit ?? 200));
   return readJson<DispatchList>(`/api/dispatch?${q.toString()}`, signal);
 }
@@ -152,7 +198,7 @@ export interface DispatchOpResult {
   state?: string;
 }
 
-async function operatorPost(path: string, body?: unknown): Promise<DispatchOpResult> {
+async function operatorPost<T = DispatchOpResult>(path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {
     Accept: "application/json",
     [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
@@ -164,15 +210,138 @@ async function operatorPost(path: string, body?: unknown): Promise<DispatchOpRes
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!res.ok) throw await opError(res);
-  return (await res.json()) as DispatchOpResult;
+  return (await res.json()) as T;
 }
 
 const act = (id: string, verb: string) => `/api/dispatch/${encodeURIComponent(id)}/${verb}`;
 
-export const approveAct = (id: string) => operatorPost(act(id, "approve"));
+/**
+ * Approve releases the act (DISP31). With `text` the operator edits it first:
+ * that text is what is delivered, and the row records the edit. A pending act
+ * whose raw text is gone (a daemon restart) answers 409 `text-lost`.
+ */
+export const approveAct = (id: string, text?: string) =>
+  operatorPost(act(id, "approve"), text === undefined ? undefined : { text });
 export const denyAct = (id: string) => operatorPost(act(id, "deny"));
+/**
+ * DISP42: decide a Claude permission request (or an agent's proposal on it). Compare-and-set on the tool and the
+ * argument hash the card showed: a request that changed or was answered natively is 409 `stale-block`. `message` goes
+ * with a deny only and reaches the model.
+ */
+export const decidePerm = (id: string, decision: "allow" | "deny", tool: string, argsSha: string, message?: string) =>
+  operatorPost(act(id, "perm-decision"), {
+    decision,
+    tool,
+    args_sha: argsSha,
+    ...(decision === "deny" && message ? { message } : {}),
+  });
 export const stopChain = (root: string) => operatorPost(act(root, "stop-chain"));
 export const setPaused = (paused: boolean) =>
   operatorPost(paused ? "/api/dispatch/pause" : "/api/dispatch/resume");
 export const setHandsOff = (sessionId: string, on: boolean) =>
   operatorPost("/api/dispatch/hands-off", { session_id: sessionId, on });
+
+/**
+ * DISP41: the operator's tap on an option (one label per question, in order). The tap is the operator
+ * answering their own session, so it is free; the daemon refuses a stale question (409 `stale-block`) and a
+ * label that was not offered (400 `option-not-offered`).
+ */
+export const answerQuestion = (of: string, options: string[]) =>
+  operatorPost("/api/dispatch", { kind: "answer", of, options });
+
+/** DISP43: which session, harness or project a standing rule covers (a permission request's sender and target are one session). */
+export type RuleScopeKind = "session" | "harness" | "project";
+export type RuleTool = "Bash" | "Write" | "Edit" | "Read" | "MultiEdit" | "NotebookEdit";
+export type RuleMatch = "exact" | "prefix";
+export type RuleEffect = "allow" | "deny";
+
+/** DISP43: the body of `POST /api/dispatch/rules`. A rule lives at most 24 hours; there is no glob. */
+export interface RuleDraftBody {
+  scope: { kind: RuleScopeKind; value: string };
+  tool: RuleTool;
+  arg_field: "command" | "file_path";
+  match: RuleMatch;
+  effect: RuleEffect;
+  pattern: string;
+  expires_in_secs: number;
+  note?: string;
+}
+
+/** DISP43: one rule of `GET /api/dispatch/rules`. */
+export interface DispatchRule {
+  id: string;
+  scope: { kind: RuleScopeKind; value: string };
+  tool: RuleTool;
+  arg_field: "command" | "file_path";
+  match: RuleMatch;
+  effect: RuleEffect;
+  pattern: string;
+  note: string;
+  created_at: number;
+  created_by: string;
+  expires_at: number;
+  remaining_secs: number;
+  state: "active" | "expired" | "revoked";
+  use_count: number;
+}
+
+/** `GET /api/dispatch/rules`: a bodiless 404 is a VALUE (`off`): dispatch or the permission hook is off. */
+export function fetchDispatchRules(signal?: AbortSignal): Promise<DispatchRead<{ rules: DispatchRule[] }>> {
+  return readJson<{ rules: DispatchRule[] }>("/api/dispatch/rules", signal);
+}
+
+/** DISP43: the operator creates one standing rule (terminal-tier gate; an agent can never). */
+export const createRule = (body: RuleDraftBody) =>
+  operatorPost<{ id: string; expires_at: number }>("/api/dispatch/rules", body);
+
+/** DISP43: the operator revokes a rule; effective on the very next permission request. */
+export const revokeRule = (id: string) => operatorPost(`/api/dispatch/rules/${encodeURIComponent(id)}/revoke`);
+
+/**
+ * DISP45: what the board may offer for a session blocked on a permission dialog that has no hook request. The daemon
+ * computes `args_sha` and `blocked_since_unix`; the card sends this object back verbatim and never derives either.
+ * `allow_label`/`deny_label` are present exactly when a key may be sent, `why` exactly when none may.
+ */
+export interface KeysOffer {
+  session_id: string;
+  tool: string;
+  args_sha: string;
+  blocked_since_unix: number;
+  allow_label?: string;
+  deny_label?: string;
+  deny_note?: string;
+  why?: string;
+}
+
+/**
+ * `GET /api/dispatch/keys-offer?session_id=`. Needs the terminal-tier intent header (it is an operator read); a
+ * bodiless 404 is a VALUE (`off`: dispatch or `[dispatch] keys_fallback` is off), and `data.keys_offer` is null when
+ * there is nothing to offer.
+ */
+export async function fetchKeysOffer(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<DispatchRead<{ keys_offer: KeysOffer | null }>> {
+  const res = await fetch(
+    `${currentDaemonBase()}/api/dispatch/keys-offer?session_id=${encodeURIComponent(sessionId)}`,
+    { headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE }, signal },
+  );
+  if (res.status === 404) return { kind: "off" };
+  if (res.status === 401 || res.status === 403) return { kind: "denied", status: res.status };
+  if (!res.ok) throw await opError(res);
+  return { kind: "ok", data: (await res.json()) as { keys_offer: KeysOffer | null } };
+}
+
+/**
+ * DISP45: the operator's tap on Allow once or Deny for a keys offer. The body is the offer's own tool, hash and block
+ * instant: a dialog that changed since the card was drawn is 409 `stale-dialog`, a second tap on one block is 409
+ * `already-answered`, and no key is sent for either.
+ */
+export const answerKeys = (decision: "allow" | "deny", offer: KeysOffer) =>
+  operatorPost<{ state: string; decision: string }>("/api/dispatch/keys-answer", {
+    session_id: offer.session_id,
+    decision,
+    tool: offer.tool,
+    args_sha: offer.args_sha,
+    blocked_since_unix: offer.blocked_since_unix,
+  });

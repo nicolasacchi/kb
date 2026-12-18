@@ -387,6 +387,22 @@
   color: var(--kbcv-ansi-1);
 }
 
+/* CONVFOLD: a 44 px tap area around the fold chevron without growing the line. */
+.kb-convview[data-phone] .kb-cvtool__fold::after,
+.kb-convview[data-phone] .kb-convview__itemfold::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  transform: translate(-50%, -50%);
+}
+
+.kb-convview[data-phone] .kb-convview__itemfold {
+  left: 0;
+}
+
 .kb-convview[data-phone] .kb-convview__disc {
   gap: var(--pad-2);
   min-height: var(--touch-min);
@@ -497,4 +513,23 @@
 /* PHUIPOL1: the wrapper only scopes the label's overrides; it takes no part in the column layout. */
 .kb-convview[data-phone] .kb-convview__footlabel {
   display: contents;
+}
+
+/* CONVLINKS: an in-text reference chip keeps its line height; a pseudo-element grows the hit box to
+   the touch minimum. */
+.kb-convview[data-phone] .kb-convview__item .kb-convview__chip--go,
+.kb-convview[data-phone] .kb-convview__item button.kb-convview__chip {
+  position: relative;
+}
+
+.kb-convview[data-phone] .kb-convview__item .kb-convview__chip--go::after,
+.kb-convview[data-phone] .kb-convview__item button.kb-convview__chip::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: var(--touch-min);
+  min-height: var(--touch-min);
+  transform: translateY(-50%);
 }

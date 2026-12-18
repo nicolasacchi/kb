@@ -7,15 +7,21 @@
 // server (`enter` refuses 409 while blocked); here Enter is a KEY, because
 // answering a blocked dialog IS pressing Enter.
 //
+// OMPKEYS: what a button sends comes from the pure per-harness map (`choiceKeys.ts`); a harness/kind pair that
+// was never observed renders the options as read-only text. A press first re-reads the live row and sends only
+// if the request this bar was rendered from is still the current one.
+//
 // PHUI-TERM: ONE 52 px row (a 2 px warn rule, a one-line caption that ellipsizes, the 44 px keys). A truncated
 // caption stays whole in the DOM and is the group's accessible description, so nothing is lost to the ellipsis.
 
-import { useId, useState } from "react";
+import { useContext, useId, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
-import { useLiveSessions } from "../../hooks/useLiveSessions";
+import { fetchLiveStatus } from "../../api/sessions";
+import { LIVE_SESSIONS_KEY, useLiveSessions } from "../../hooks/useLiveSessions";
 import { toast } from "../../lib/toast";
-import { DriveError, sendKey, type Drive } from "./driveApi";
-import { CHOICE_ACTIONS, CHOICE_DIGITS_MORE, CHOICE_DIGITS_PRIMARY, type KeyName } from "./keys";
+import { choiceKeysFor, requestKey, type ChoiceButton } from "./choiceKeys";
+import { DriveError, sendKeys, type Drive } from "./driveApi";
 
 export interface ChoiceBarProps {
   drive: Drive;
@@ -23,50 +29,81 @@ export interface ChoiceBarProps {
   onTyped?: (submit?: boolean) => void;
 }
 
+export const STALE_PROMPT_COPY = "The prompt changed. Check it and answer again.";
+
 export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
   const { rows } = useLiveSessions();
+  const qc = useContext(QueryClientContext);
   const [more, setMore] = useState(false);
   const captionId = useId();
   const row = rows.find((r) => r.term === drive.termId);
   if (!row || !row.blocked) return null;
 
-  const send = (key: KeyName): void => {
-    sendKey(drive, key).then(
-      (r) => {
-        if (r.kind === "sent") onTyped?.(true);
-      },
-      (e: unknown) => toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal"),
-    );
+  const plan = choiceKeysFor(drive.harness, row.request);
+  const renderedFrom = requestKey(row);
+
+  const send = async (b: ChoiceButton): Promise<void> => {
+    try {
+      const fresh = await fetchLiveStatus();
+      const cur = fresh.find((r) => r.term === drive.termId);
+      if (!cur || !cur.blocked || requestKey(cur) !== renderedFrom) {
+        void qc?.invalidateQueries({ queryKey: LIVE_SESSIONS_KEY });
+        toast.err(STALE_PROMPT_COPY);
+        return;
+      }
+    } catch {
+      toast.err("Could not check the prompt. Nothing was sent.");
+      return;
+    }
+    try {
+      const r = await sendKeys(drive, b.seq);
+      if (r.kind === "sent") onTyped?.(true);
+    } catch (e: unknown) {
+      toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
+    }
   };
 
   const icons = { ArrowUp: Icon.ArrowUp, ArrowDown: Icon.ArrowDown, Enter: Icon.Enter } as const;
-  const btn = (key: KeyName, label: string, aria: string, icon?: keyof typeof icons) => {
-    const G = icon ? icons[icon] : null;
+  const btn = (b: ChoiceButton) => {
+    const G = b.icon === "ArrowUp" || b.icon === "ArrowDown" || b.icon === "Enter" ? icons[b.icon] : null;
     return (
       <button
-        key={key}
+        key={b.id}
         type="button"
         tabIndex={-1}
         className="kb-drive__key kb-drive__key--choice"
-        data-testid={`kb-drive-choice-${key}`}
-        aria-label={aria}
-        title={aria}
+        data-testid={`kb-drive-choice-${b.id}`}
+        aria-label={b.aria}
+        title={b.aria}
         onPointerDown={(e) => {
           e.preventDefault();
-          send(key);
+          void send(b);
         }}
         onMouseDown={(e) => e.preventDefault()}
       >
-        {G ? <G aria-hidden="true" /> : label}
+        {G ? <G aria-hidden="true" /> : b.label}
       </button>
     );
   };
 
   const waitingOn = row.blocked_tool ?? row.detail_reason ?? "a prompt";
+  const optionList = (options: string[]) =>
+    options.length === 0 ? null : (
+      <ol className="kb-drive__choice-options" data-testid="kb-drive-choice-options" aria-label="Options">
+        {options.map((o, i) => (
+          <li key={`${i}-${o}`}>{o}</li>
+        ))}
+      </ol>
+    );
+
+  // The digits (and 5-9 behind the disclosure) lead; the rest follow, the same order the bar always had.
+  const lead = plan.mode === "keys" ? plan.buttons.filter((b) => /^[1-4]$/.test(b.id)) : [];
+  const rest = plan.mode === "keys" ? plan.buttons.filter((b) => !/^[1-4]$/.test(b.id)) : [];
   return (
     <div
       className="kb-drive__choice"
       data-testid="kb-drive-choicebar"
+      data-mode={plan.mode}
       role="group"
       aria-label="Answer the prompt"
       aria-describedby={captionId}
@@ -74,27 +111,41 @@ export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
       <div id={captionId} className="kb-drive__choice-caption" data-testid="kb-drive-choice-caption" role="status">
         {`Waiting on you: ${waitingOn}`}
       </div>
-      <div className="kb-drive__keys">
-        {CHOICE_DIGITS_PRIMARY.map((k) => btn(k, k, `Choose ${k}`))}
-        {more ? CHOICE_DIGITS_MORE.map((k) => btn(k, k, `Choose ${k}`)) : null}
-        <button
-          type="button"
-          tabIndex={-1}
-          className="kb-drive__key"
-          data-testid="kb-drive-choice-more"
-          aria-expanded={more}
-          aria-label={more ? "Fewer choices" : "More choices"}
-          title={more ? "Fewer choices" : "More choices"}
-          onPointerDown={(e) => {
-            e.preventDefault();
-            setMore((v) => !v);
-          }}
-          onMouseDown={(e) => e.preventDefault()}
-        >
-          {more ? <Icon.Minus aria-hidden="true" /> : "5-9"}
-        </button>
-        {CHOICE_ACTIONS.map((k) => btn(k.name, k.label, k.aria, k.icon === "ArrowUp" || k.icon === "ArrowDown" || k.icon === "Enter" ? k.icon : undefined))}
-      </div>
+      {plan.mode === "keys" ? (
+        <>
+          <div className="kb-drive__keys">
+            {lead.map(btn)}
+            {more ? plan.more.map(btn) : null}
+            {plan.more.length > 0 ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                className="kb-drive__key"
+                data-testid="kb-drive-choice-more"
+                aria-expanded={more}
+                aria-label={more ? "Fewer choices" : "More choices"}
+                title={more ? "Fewer choices" : "More choices"}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setMore((v) => !v);
+                }}
+                onMouseDown={(e) => e.preventDefault()}
+              >
+                {more ? <Icon.Minus aria-hidden="true" /> : "5-9"}
+              </button>
+            ) : null}
+            {rest.map(btn)}
+          </div>
+          {optionList(plan.options)}
+        </>
+      ) : (
+        <div className="kb-drive__choice-readonly" data-testid="kb-drive-choice-readonly">
+          {optionList(plan.options)}
+          <p className="kb-drive__choice-hint" data-testid="kb-drive-choice-hint">
+            {plan.hint}
+          </p>
+        </div>
+      )}
     </div>
   );
 }

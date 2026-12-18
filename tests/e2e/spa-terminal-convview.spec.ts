@@ -187,9 +187,10 @@ async function mockView(page: Page, st: State): Promise<void> {
 
 async function openTerm(
   page: Page,
-  opts: { turns?: number; missing?: boolean; rich?: boolean; shell?: boolean } = {},
+  opts: { turns?: number; missing?: boolean; rich?: boolean; shell?: boolean; uuid?: string } = {},
 ): Promise<{ stats: Stats; st: State }> {
   const turns = opts.rich ? makeRichTurns() : makeTurns(opts.turns ?? 24);
+  if (opts.uuid) turns.push(richTurn(turns.length, "assistant", [{ item: "Prose", text: `Compare with session ${opts.uuid} before you continue.` }]));
   const st: State = { turns, gen: freshGen(turns.length), missing: opts.missing ?? false, turns40Bytes: null };
   const stats = (await installFakeTerminal(page, {
     total: 300,
@@ -450,6 +451,57 @@ test.describe("CVVIEW desktop 1280x720", () => {
     await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
     await page.locator('[data-testid="convview-raw-scrollback"]').click();
     await expect(page.locator(VIEW)).toHaveCount(0);
+  });
+
+  test("CONVFOLD a tool block opens from its fold line and folds again from its chevron, and the list does not move", async ({ page }) => {
+    await openTerm(page, { rich: true });
+    await openByWheel(page);
+    await page.waitForTimeout(400);
+    const fold = page.locator('[data-testid="convview-fold"][data-kb-kind="tools"]').first();
+    await fold.scrollIntoViewIfNeeded();
+    const key = (await fold.getAttribute("data-fold-key"))!;
+    expect(key).toContain(":tools");
+    const text = await fold.textContent();
+    // The first block the reader sees, and where it sits in the scroller.
+    const firstBlock = (): Promise<{ block: string | null; top: number }> =>
+      page.locator(SCROLL).evaluate((sc) => {
+        const top = sc.getBoundingClientRect().top;
+        for (const n of Array.from(sc.querySelectorAll<HTMLElement>("[data-block]"))) {
+          const r = n.getBoundingClientRect();
+          if (r.bottom > top) return { block: n.getAttribute("data-block"), top: r.top - top };
+        }
+        return { block: null, top: 0 };
+      });
+    const before = await firstBlock();
+    await fold.click();
+    const chevron = page.locator(`[data-testid="convview-toolfold"][data-fold-key="${key}"]`);
+    await expect(chevron).toBeVisible();
+    await expect(chevron).toHaveAttribute("aria-expanded", "true");
+    const opened = await firstBlock();
+    expect(opened.block).toBe(before.block);
+    expect(Math.abs(opened.top - before.top)).toBeLessThanOrEqual(2);
+    await chevron.click();
+    const back = page.locator(`[data-testid="convview-fold"][data-fold-key="${key}"]`);
+    await expect(back).toBeVisible();
+    await expect(back).toHaveText(text ?? "");
+    const closed = await firstBlock();
+    expect(closed.block).toBe(before.block);
+    expect(Math.abs(closed.top - before.top)).toBeLessThanOrEqual(2);
+  });
+
+  test("CONVLINKS a session id in the text is a link: a click goes to /sessions/:sid and Back returns to the terminal", async ({ page }) => {
+    const other = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    await openTerm(page, { rich: true, uuid: other });
+    await openByWheel(page);
+    const link = page.locator(`${VIEW} a[data-kind="session"]`).first();
+    await link.scrollIntoViewIfNeeded();
+    await expect(link).toHaveText(other);
+    await expect(link).toHaveAttribute("href", `/sessions/${other}`);
+    await link.click();
+    await expect(page).toHaveURL(new RegExp(`/sessions/${other}$`));
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/terminals?/${TERM_ID}`));
+    await expect(page.locator(HOST)).toBeVisible();
   });
 
   test("DK-TERM-B the toolbar: icon chips with count badges, Raw as an icon, Back to live in words, no sideways scroll with the rail open", async ({ page }) => {
@@ -775,5 +827,85 @@ test.describe("CVLOOK phone 390x844", () => {
       maxDiffPixelRatio: 0.02,
       mask: [page.locator('[data-testid="convview-footer"]'), page.locator('[data-testid="convview-banner"]')],
     });
+  });
+});
+
+// CONVREADER - a file or commit chip opens the kb-code reader only through the operator-declared
+// `[kb.*] code_repos` map of the session's corpus; without it the chip stays a copy button.
+test.describe("CONVREADER the declared repo map", () => {
+  test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
+
+  const FULL_SHA = "abcdef1234567890abcdef1234567890abcdef12";
+
+  async function mockRefs(page: Page, codeRepos: Record<string, string> | null): Promise<void> {
+    // The real kbs list plus the session's corpus row ("mem", as the mocked /view names it).
+    await page.route(/\/api\/kbs(\?.*)?$/, async (route) => {
+      const real = await route.fetch();
+      const list = ((await real.json()) as Record<string, unknown>[]).filter((k) => k.name !== "mem");
+      list.push({
+        name: "mem",
+        path: "/srv/mem",
+        doc_count: 1,
+        last_index_at: null,
+        memory_scope: null,
+        default_search_category: null,
+        code_url: "https://code.example",
+        embedding_model: null,
+        ...(codeRepos ? { code_repos: codeRepos } : {}),
+      });
+      await route.fulfill({ response: real, json: list });
+    });
+    await page.route(new RegExp(`/api/sessions/${SID}/card(\\?.*)?$`), (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ schema: "kb-session-card/1", session_id: SID, kb: "mem", summary: { project_slug: "proj" } }) }),
+    );
+    await page.route(`**/api/sessions/${SID}/files`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ files: [{ path: "/work/example/src/a.rs", basename: "a.rs", action: "edit", in_corpus: false, via_subagent: false }] }),
+      }),
+    );
+    await page.route(`**/api/sessions/${SID}/commits`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ commits: [{ kind: "commit", sha: FULL_SHA.slice(0, 7), sha_full: FULL_SHA, repo_root: "/work/example", resolved: true, trailers: [], subject: "synthetic" }] }),
+      }),
+    );
+    await page.context().route("https://code.example/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<title>reader</title>" }));
+  }
+
+  async function openWithChips(page: Page): Promise<void> {
+    const { st } = await openTerm(page, { rich: true });
+    st.turns.push(richTurn(st.turns.length, "assistant", [{ item: "Prose", text: `Edited src/a.rs:42 in ${FULL_SHA.slice(0, 7)} today.` }]));
+    await openByWheel(page);
+  }
+
+  test("a file chip opens the reader at the line and a commit chip its commit page, in a new tab with no opener", async ({ page }) => {
+    await mockRefs(page, { "/work/example": "example" });
+    await openWithChips(page);
+    const file = page.locator(`${VIEW} a[data-kind="file"]`).last();
+    await file.scrollIntoViewIfNeeded();
+    await expect(file).toHaveAttribute("href", "https://code.example/r/example/src/a.rs?line=42");
+    await expect(file).toHaveAttribute("rel", "noopener noreferrer");
+    const [popup] = await Promise.all([page.waitForEvent("popup"), file.click()]);
+    await popup.waitForURL("https://code.example/r/example/src/a.rs?line=42");
+    expect(await popup.evaluate(() => window.opener)).toBeNull();
+    await popup.close();
+    const commit = page.locator(`${VIEW} a[data-kind="commit"]`).last();
+    await expect(commit).toHaveAttribute("href", `https://code.example/r/example/~commit/${FULL_SHA}`);
+    const [popup2] = await Promise.all([page.waitForEvent("popup"), commit.click()]);
+    await popup2.waitForURL(`https://code.example/r/example/~commit/${FULL_SHA}`);
+    await popup2.close();
+  });
+
+  test("without the declared map the chips are copy buttons that say why", async ({ page }) => {
+    await mockRefs(page, null);
+    await openWithChips(page);
+    const file = page.locator(`${VIEW} button[data-kind="file"]`).last();
+    await file.scrollIntoViewIfNeeded();
+    await expect(file).toHaveAttribute("title", /code_repos/);
+    await expect(page.locator(`${VIEW} a[data-kind="file"]`)).toHaveCount(0);
+    await expect(page.locator(`${VIEW} a[data-kind="commit"]`)).toHaveCount(0);
   });
 });

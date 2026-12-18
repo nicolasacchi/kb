@@ -1309,7 +1309,8 @@ after the defaults of their group; a default can be hidden but not reordered).
   An entry with arguments shows an inline form first. **Paste** entries go in as
   ONE flattened line without Enter; **run** entries are one paste request carrying
   Enter, which the server may still refuse (while the bound session is blocked).
-  The `/bg` and Left guards (the `backgroundGuard` capability, claude only) still confirm first. The shortcut is a closed set of
+  The `/bg` and Left guards (the `backgroundGuard` capability, claude only) still confirm first, except that Left goes at once when
+  this browser knows the line may hold text (see the phone guard bullet). The shortcut is a closed set of
   Alt chords that avoid the terminal switcher's Alt+Arrow/Alt+N, Alt+Enter, Alt+digits
   and the readline word keys, plus **Off**; the dialog footer and the button's
   tooltip show the current one, and the harness no longer receives that Meta-key.
@@ -1586,15 +1587,30 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   composer takes a pasted picture the same way.
 - **Links.** `http://` and `https://` text is a link: wrapped rows are joined,
   trailing punctuation and an unbalanced closing bracket are trimmed, and
-  Ctrl/Cmd-click opens it in a new tab with `noopener,noreferrer`. A double-width
+  a click opens it in a new tab with `noopener,noreferrer`. A double-width
   character before a link on the same row shifts its highlighted range. Hovering
-  a link shows "Ctrl+click to open" ("Cmd+click" on Apple platforms) as a tooltip.
+  a link shows "Click to open (Ctrl+click also works)" as a tooltip ("Cmd" on
+  Apple platforms). A plain click opens it only when there is no selection, no
+  drag and the application has not turned on mouse reporting, and it opens about
+  0.3 s after the release so the first click of a double-click (a word
+  selection) opens nothing; Ctrl/Cmd+click always opens at once (the tooltip then
+  reads "Ctrl+click to open"). A phone's synthesized plain click never opens:
+  the tap path above owns it.
   On a phone a still tap (under 10 px and under 550 ms, not a pan, a pinch or a
   long press, and not the touch that stops a coasting fling) on a URL in Watch
   opens it and is never sent to the terminal. A URL wrapped across rows is shown
   whole in an inline Open / Cancel row first. A browser-cancelled touch is never a
   tap. OSC 8 labelled links are not tappable on the phone (the scroller owns the
   gesture); use the Read view for those.
+- **Dispatch and session ids.** A dispatch act id (`d-<digits>`) and a full session UUID
+  in the live terminal are links too, over the same wrapped-row join and the same
+  click rules as URLs (a URL always wins over a token inside it). `d-12` opens the
+  dispatch board filtered by the terminal's verified session, and only when dispatch
+  is enabled and the terminal has a verified binding (a presumed one does not count);
+  a UUID opens `/sessions/<uuid>` (never the terminal's own session). They open in a
+  NEW tab, not in place, so an accidental click never leaves the live stream. On a
+  phone the same two kinds open on a still tap, with the Open / Cancel row when a
+  token wraps. File paths are not linked.
 - **Scrollback.** Scrolling up on a Claude or omp session opens the [Conversation view](#the-conversation-view). "Jump to latest" appears while the view is scrolled up. Find
   restarts from the top when the query changes, Enter steps through the hits, and
   closing Find returns the keyboard to the terminal.
@@ -1717,8 +1733,15 @@ composer stay and Fit to phone floats over the pane.
     ones are swept whenever a composer mounts.
   - The choice bar appears only while a bound session is blocked on the operator,
     which is known from beats alone.
-  - Guards for the claude harness (the `backgroundGuard` capability; omp has none): every `Left` and every message that is exactly `/bg` asks
-    for confirmation first. This is a misfire guard, not a security boundary.
+  - Guards for the claude harness (the `backgroundGuard` capability; omp has none): every message that is exactly `/bg` asks for
+    confirmation first, and so does `Left`, but only when the line may be empty. The browser keeps, per terminal and in memory, a
+    "line may be non-empty" fact from what this client sent since the last submit (text, paste, composer send without Enter, an
+    upload path, direct typing set it; Enter, Ctrl-C, Ctrl-U and Esc clear it; Backspace leaves it). While it is set, `Left` is sent
+    at once. When it is not (a fresh terminal, after a submit, after a reload) the confirm carries a "Do not ask again for this
+    terminal" checkbox; confirming with it ticked stores a browser-local flag for that terminal, dropped when the Terminals page
+    next loads its list and the terminal is no longer in it. The same decision covers the phone key bar, the direct key bar and the palette; the hardware
+    keyboard's Left is not guarded. The SPA cannot see the prompt: text typed from another client, or removed with Backspace, is not
+    known. This is a misfire guard, not a security boundary.
   - The keyboard opening or closing never resizes the pty. Back closes the panel: through the platform close request where the browser has
     one, and where it has none (Safari on iOS) the open sheet owns one history
     entry, so Back pops that entry and closes the sheet while the page stays. This

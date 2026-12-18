@@ -85,6 +85,7 @@ pub(crate) const ERR_DEPTH_CAP: &str = "urn:kb:errors:depth-cap";
 pub(crate) const ERR_CHILDREN_CAP: &str = "urn:kb:errors:children-cap";
 pub(crate) const ERR_RATE_CAP: &str = "urn:kb:errors:rate-cap";
 pub(crate) const ERR_TARGET_BLOCKED: &str = "urn:kb:errors:target-blocked";
+pub(crate) const ERR_INPUT_DIRTY: &str = "urn:kb:errors:input-dirty";
 pub(crate) const ERR_REFUSED: &str = "urn:kb:errors:dispatch-refused";
 pub(crate) const ERR_RUNNER: &str = "urn:kb:errors:dispatch-runner";
 pub(crate) const ERR_INTERNAL: &str = "urn:kb:errors:dispatch-failed";
@@ -100,10 +101,16 @@ pub(crate) const ERR_INTERNAL: &str = "urn:kb:errors:dispatch-failed";
 pub struct StartState {
     pub(crate) lock: tokio::sync::Mutex<()>,
     svc: std::sync::Mutex<Option<Arc<DeliveryService>>>,
+    /// kbt2 DISP35 — the raw texts held for a session's own omp extension
+    /// (`routes::dispatch_claim`), in memory only.
+    pub(crate) claims: crate::routes::dispatch_claim::ClaimStore,
+    /// kbt2 DISP42 — the permission hook's memory-only half
+    /// (`routes::dispatch_perm`): decisions, deny messages, blocked marks.
+    pub(crate) perms: crate::routes::dispatch_perm::PermStore,
 }
 
 impl StartState {
-    fn current(&self) -> Option<Arc<DeliveryService>> {
+    pub(crate) fn current(&self) -> Option<Arc<DeliveryService>> {
         self.svc.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
@@ -116,7 +123,7 @@ impl StartState {
 /// previous process, then starts the 1 s readiness loop (a daemon-owned
 /// task; no process is spawned). Called with the start lock held, so two
 /// first requests cannot both build one.
-async fn ensure_service(
+pub(crate) async fn ensure_service(
     state: &Arc<KbHandles>,
     ledger: &Arc<DispatchLedger>,
 ) -> Arc<DeliveryService> {
@@ -138,6 +145,7 @@ async fn ensure_service(
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {
                     sv.tick().await;
                     sv.sweep().await;
+                    sv.expire_pending().await;
                 }
             }
         }
@@ -164,6 +172,13 @@ struct StartBody {
     parent_session: Option<String>,
 }
 
+/// Just the `kind` of a body (every other field is ignored here).
+#[derive(Debug, Deserialize)]
+struct KindPeek {
+    #[serde(default)]
+    kind: String,
+}
+
 /// `202` body: the act, its derived state and the daemon-composed text.
 #[derive(Debug, Serialize)]
 pub struct StartReply {
@@ -172,13 +187,17 @@ pub struct StartReply {
     pub text: String,
 }
 
-fn bodiless_404() -> Response<Body> {
+pub(crate) fn bodiless_404() -> Response<Body> {
     let mut resp = Response::new(Body::empty());
     *resp.status_mut() = StatusCode::NOT_FOUND;
     resp
 }
 
-fn problem(urn: &'static str, status: StatusCode, detail: impl Into<String>) -> Response<Body> {
+pub(crate) fn problem(
+    urn: &'static str,
+    status: StatusCode,
+    detail: impl Into<String>,
+) -> Response<Body> {
     Problem::response(
         urn,
         status,
@@ -187,11 +206,11 @@ fn problem(urn: &'static str, status: StatusCode, detail: impl Into<String>) -> 
     )
 }
 
-fn bad_request(detail: impl Into<String>) -> Response<Body> {
+pub(crate) fn bad_request(detail: impl Into<String>) -> Response<Body> {
     problem(ERR_BAD_REQUEST, StatusCode::BAD_REQUEST, detail)
 }
 
-fn no_store_json<T: Serialize>(status: StatusCode, body: &T) -> Response<Body> {
+pub(crate) fn no_store_json<T: Serialize>(status: StatusCode, body: &T) -> Response<Body> {
     let mut resp = (status, axum::Json(body)).into_response();
     resp.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
@@ -215,8 +234,10 @@ pub(crate) fn parse_harness(name: &str) -> Option<Harness> {
 
 /// A prompt the route accepts: 1..=[`PROMPT_MAX_BYTES`] bytes, no control
 /// character but tab and newline (the runner refuses the rest), not
-/// blank, and its first non-space character is not `/` or `@` (a command or
-/// a mention, never a message).
+/// blank, and its first non-space character is not `@` (a mention, never a
+/// message). A text whose very first character is `/` is a slash command
+/// (operator ruling 2026-12-13): it must be a single line, and
+/// [`compose_paste`] delivers it without the marker line.
 pub(crate) fn prompt_problem(prompt: &str) -> Option<&'static str> {
     if prompt.len() > PROMPT_MAX_BYTES {
         return Some("prompt is over the size cap");
@@ -227,11 +248,58 @@ pub(crate) fn prompt_problem(prompt: &str) -> Option<&'static str> {
     {
         return Some("prompt contains a control character (only tab and newline are allowed)");
     }
+    if is_slash_command(prompt) && prompt.contains('\n') {
+        return Some("a prompt starting with `/` must be a single line");
+    }
+    // A leading `@` is allowed (operator ruling 2026-12-14), as `/` is: the
+    // text is passed through verbatim after the marker line.
     match prompt.trim_start().chars().next() {
         None => Some("prompt is empty"),
-        Some('/') | Some('@') => Some("prompt must not start with `/` or `@`"),
         Some(_) => None,
     }
+}
+
+/// True when the text's very first character is `/`: the harness only
+/// treats it as a slash command when it is the first thing in the input.
+pub(crate) fn is_slash_command(text: &str) -> bool {
+    text.starts_with('/')
+}
+
+/// The text a delivery pastes. Normally the marker line, a newline and the
+/// text. A slash command (see [`is_slash_command`]) is pasted ALONE, with no
+/// marker line, because a marker on line 1 would stop the harness reading
+/// it as a command; the attribution stays in the ledger row and on the board.
+pub(crate) fn compose_paste(act_id: &str, from: &Actor, harness: &str, text: &str) -> String {
+    if is_slash_command(text) {
+        text.to_string()
+    } else {
+        format!("{}\n{}", marker(act_id, from, harness), text)
+    }
+}
+
+/// The text an OPERATOR-EDITED pending act pastes (DISP31): the marker line
+/// still names the ORIGINAL sender and adds `edited by operator`, so the
+/// target can tell the words are not (all) the sender's. A slash command is
+/// pasted alone, as in [`compose_paste`]; the ledger row and the board carry
+/// the edit.
+pub(crate) fn compose_paste_edited(
+    act_id: &str,
+    from: &Actor,
+    harness: &str,
+    text: &str,
+) -> String {
+    if is_slash_command(text) {
+        text.to_string()
+    } else {
+        format!("{}\n{}", marker_edited(act_id, from, harness), text)
+    }
+}
+
+/// [`marker`] with `, edited by operator` before the closing bracket. The
+/// plain [`marker`] is unchanged (the omp extension mirrors its grammar).
+pub(crate) fn marker_edited(act_id: &str, from: &Actor, harness: &str) -> String {
+    let m = marker(act_id, from, harness);
+    format!("{}, edited by operator]", m.trim_end_matches(']'))
 }
 
 /// An id that may appear in the marker line: a plain token (no control or
@@ -260,14 +328,14 @@ pub(crate) fn marker(act_id: &str, from: &Actor, harness: &str) -> String {
     }
 }
 
-fn cwd_basename(cwd: &str) -> String {
+pub(crate) fn cwd_basename(cwd: &str) -> String {
     std::path::Path::new(cwd)
         .file_name()
         .map(|n| n.to_string_lossy().chars().take(64).collect())
         .unwrap_or_default()
 }
 
-fn is_act_kind(k: Kind) -> bool {
+pub(crate) fn is_act_kind(k: Kind) -> bool {
     matches!(
         k,
         Kind::Start
@@ -277,6 +345,7 @@ fn is_act_kind(k: Kind) -> bool {
             | Kind::Stop
             | Kind::Resume
             | Kind::Reply
+            | Kind::Interrupt
     )
 }
 
@@ -323,12 +392,24 @@ pub(crate) fn lineage(rows: &[Row], lineage_sid: Option<&str>, operator: bool) -
 /// Acts by `sender` within the last [`RATE_WINDOW_SECS`] (refused ones
 /// included).
 pub(crate) fn recent_acts(rows: &[Row], sender: &Actor, now: i64) -> usize {
+    recent_acts_where(rows, sender, now, |_| true)
+}
+
+/// [`recent_acts`] over the rows `keep` admits (DISPCLEAN: a permission
+/// request is counted by its own attempt counter, not by its answer row too).
+pub(crate) fn recent_acts_where(
+    rows: &[Row],
+    sender: &Actor,
+    now: i64,
+    keep: impl Fn(&Row) -> bool,
+) -> usize {
     rows.iter()
         .filter(|r| {
             is_act_kind(r.kind)
                 && r.from.kind == sender.kind
                 && r.from.id == sender.id
                 && now - r.at < RATE_WINDOW_SECS
+                && keep(r)
         })
         .count()
 }
@@ -352,7 +433,9 @@ pub(crate) fn open_own_starts(rows: &[Row], sender: &Actor, live: &HashSet<Strin
 
 fn open_starts(rows: &[Row], pick: impl Fn(&Row) -> bool, live: &HashSet<String>) -> usize {
     rows.iter()
-        .filter(|r| r.kind == Kind::Start && pick(r))
+        // DISP32: a `resume` launches a terminal exactly like a start, so it
+        // holds a children slot the same way.
+        .filter(|r| matches!(r.kind, Kind::Start | Kind::Resume) && pick(r))
         .filter(|r| match derive_state(r.seq, rows) {
             Some(DerivedState::Queued) => true,
             Some(DerivedState::Delivered | DerivedState::Seen | DerivedState::Replied) => rows
@@ -414,15 +497,38 @@ pub(crate) fn pre_refusal(
     None
 }
 
+/// DISPFIX3: the likely cause of a start that never became ready. Fixed text
+/// chosen by the reason alone; no terminal byte is read to pick it.
+pub(crate) const NOT_READY_HINT: &str =
+    "the harness may be waiting at its folder-trust prompt for \
+a directory it has not trusted; open the terminal, answer it, then start again";
+
 /// HTTP answer for a refusal reason (a service reason or one of ours).
-fn refusal_response(act_id: &str, reason: &str) -> Response<Body> {
-    let detail = format!("{act_id} refused: {reason}");
+pub(crate) fn refusal_response(act_id: &str, reason: &str) -> Response<Body> {
+    let mut detail = format!("{act_id} refused: {reason}");
+    if reason == "not-ready" {
+        detail.push_str("; ");
+        detail.push_str(NOT_READY_HINT);
+    }
     match reason {
         "dispatch-paused" => problem(ERR_DISPATCH_PAUSED, StatusCode::SERVICE_UNAVAILABLE, detail),
         "depth-cap" => problem(ERR_DEPTH_CAP, StatusCode::TOO_MANY_REQUESTS, detail),
         "children-cap" => problem(ERR_CHILDREN_CAP, StatusCode::TOO_MANY_REQUESTS, detail),
         "rate-cap" => problem(ERR_RATE_CAP, StatusCode::TOO_MANY_REQUESTS, detail),
         "target-blocked" => problem(ERR_TARGET_BLOCKED, StatusCode::CONFLICT, detail),
+        "slash-panel" => problem(
+            crate::routes::dispatch_send::ERR_SLASH_PANEL,
+            StatusCode::CONFLICT,
+            detail,
+        ),
+        "input-dirty" => problem(
+            ERR_INPUT_DIRTY,
+            StatusCode::CONFLICT,
+            format!(
+                "{detail}; an earlier delivery left text in that terminal's input line and \
+                 the daemon could not clear it: clear it in the terminal, then try again"
+            ),
+        ),
         r if r.starts_with("runner-") => problem(ERR_RUNNER, StatusCode::BAD_GATEWAY, detail),
         _ => problem(ERR_REFUSED, StatusCode::CONFLICT, detail),
     }
@@ -442,7 +548,7 @@ fn daemon_actor() -> Actor {
 }
 
 /// Run a blocking ledger write and tell the bus about the row (once).
-async fn append_blocking<F>(
+pub(crate) async fn append_blocking<F>(
     state: &Arc<KbHandles>,
     ledger: &Arc<DispatchLedger>,
     f: F,
@@ -461,7 +567,7 @@ where
     .map_err(|e| e.to_string())?
 }
 
-async fn read_rows(ledger: &Arc<DispatchLedger>) -> Result<Vec<Row>, String> {
+pub(crate) async fn read_rows(ledger: &Arc<DispatchLedger>) -> Result<Vec<Row>, String> {
     let l = ledger.clone();
     tokio::task::spawn_blocking(move || l.read_rows().map_err(|e| e.to_string()))
         .await
@@ -471,7 +577,7 @@ async fn read_rows(ledger: &Arc<DispatchLedger>) -> Result<Vec<Row>, String> {
 /// Append `outcome{refused, reason}` for `act` and audit the end of the act.
 /// A failed append is a logged warning (the refusal response still goes
 /// out; nothing was launched).
-async fn refuse_row(
+pub(crate) async fn refuse_row(
     state: &Arc<KbHandles>,
     ledger: &Arc<DispatchLedger>,
     act: &Row,
@@ -495,7 +601,7 @@ async fn refuse_row(
 }
 
 /// The act's derived state and daemon-composed text, with the wait hint.
-async fn compose(
+pub(crate) async fn compose(
     ledger: &Arc<DispatchLedger>,
     id: &str,
     loopback: bool,
@@ -546,6 +652,16 @@ pub async fn start(
             StatusCode::PAYLOAD_TOO_LARGE,
             "request body over 128 KiB",
         );
+    }
+    // kbt2 DISP23: `send`, `stop` and `reply` live in their own module; a
+    // body that names any other kind (or none) takes the start path below.
+    if let Ok(peek) = serde_json::from_slice::<KindPeek>(&body) {
+        if let Some(verb) = crate::routes::dispatch_send::Verb::parse(&peek.kind) {
+            return crate::routes::dispatch_send::handle(
+                &state, peer, &identity, &headers, verb, &body,
+            )
+            .await;
+        }
     }
     let parsed: StartBody = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -622,6 +738,20 @@ pub async fn start(
             Consent::Operator
         }
     };
+    // DISPSLASH: a slash first prompt is sorted like any delegated slash
+    // text. An Unknown one always waits for the operator (never for the
+    // operator's own gesture); a Panel one is refused after the act row.
+    let class = if parsed.prompt.starts_with('/') {
+        let cat = crate::dispatch_slash::SlashCatalogue::load(state.paths.clone()).await;
+        crate::dispatch_slash::classify(harness.as_str(), &parsed.prompt, &cat)
+    } else {
+        crate::dispatch_slash::SlashClass::NotSlash
+    };
+    let consent = if class == crate::dispatch_slash::SlashClass::Unknown && !operator {
+        Consent::Operator
+    } else {
+        consent
+    };
     let loopback = is_loopback_origin(
         Some(peer.ip()),
         &headers,
@@ -697,13 +827,36 @@ pub async fn start(
         refuse_row(&state, &ledger, &act, v.reason(), now).await;
         return refusal_response(&act.id, v.reason());
     }
+    if class == crate::dispatch_slash::SlashClass::Panel {
+        refuse_row(&state, &ledger, &act, "slash-panel", now).await;
+        return problem(
+            crate::routes::dispatch_send::ERR_SLASH_PANEL,
+            StatusCode::CONFLICT,
+            crate::dispatch_slash::panel_detail(&act.id, &parsed.prompt),
+        );
+    }
     if consent != Consent::Free {
+        // DISP31: the raw prompt and cwd wait in memory for the operator's
+        // tap (the ledger holds the scrubbed copy only).
+        svc.hold_pending(
+            act.seq,
+            crate::dispatch_delivery::PendingHold {
+                raw_text: parsed.prompt.clone(),
+                cwd: Some(parsed.cwd.clone()),
+                held_at: act.at,
+            },
+        );
         AuditCtx::from_row(&act).emit("pending-operator");
         let reply = compose(
             &ledger,
             &act.id,
             loopback,
-            Some("waiting for the operator to approve this start"),
+            Some(if class == crate::dispatch_slash::SlashClass::Unknown {
+                "waiting for the operator to approve this start: its first prompt is a slash \
+                 command not known to kb that may open a panel that only Esc closes"
+            } else {
+                "waiting for the operator to approve this start"
+            }),
         )
         .await;
         return match reply {
@@ -718,63 +871,131 @@ pub async fn start(
 
     // 5. The launch lock: list -> count -> launch, shared with POST
     //    /api/terms. The service launches inside it.
-    let text = format!(
-        "{}\n{}",
-        marker(&act.id, &actor, &actor.harness),
-        parsed.prompt
-    );
-    let submitted = {
-        let _launch_guard = state.terminals.launch_lock.lock().await;
-        if max_terms == 0 {
-            refuse_row(&state, &ledger, &act, "terminal-cap", now).await;
-            return cap_refusal(0, 0);
-        }
-        let runner = runner_for(&state).await;
-        let items = match runner.call(&RunnerRequest::List {}).await {
-            Ok(RunnerReply::Ok { data }) => parse_term_items(&data),
-            _ => None,
+    let text = compose_paste(&act.id, &actor, &actor.harness, &parsed.prompt);
+    let submitted = match launch_start(
+        &state,
+        &ledger,
+        &svc,
+        &LaunchCx {
+            act: &act,
+            rows: &rows,
+            harness,
+            cwd: &parsed.cwd,
+            text,
+            max_terms,
+            now,
+            resume_sid: None,
+        },
+    )
+    .await
+    {
+        Launch::Refused(resp) => return resp,
+        Launch::Submitted(r) => r,
+    };
+    start_reply(&state, &ledger, &act, submitted, loopback, now).await
+}
+
+/// What [`launch_start`] needs. `rows` is the ledger WITHOUT the act itself
+/// (before it was appended, or before its approve row), so the act is not
+/// counted as its own sibling.
+pub(crate) struct LaunchCx<'a> {
+    pub act: &'a Row,
+    pub rows: &'a [Row],
+    pub harness: Harness,
+    pub cwd: &'a str,
+    pub text: String,
+    pub max_terms: u64,
+    pub now: i64,
+    /// DISP32: the raw harness session id a `resume` launches with; `None`
+    /// for a start.
+    pub resume_sid: Option<String>,
+}
+
+/// How [`launch_start`] ended.
+pub(crate) enum Launch {
+    /// A cap or the runner refused: the refusal row is written and this is
+    /// the answer.
+    Refused(Response<Body>),
+    /// The service took the act (or refused it itself).
+    Submitted(Result<SubmitOutcome, SubmitError>),
+}
+
+/// The launch block of a start, shared by `kind=start` and the operator's
+/// approve of a pending start: list -> count -> launch under the launch
+/// lock, with the terminal cap and (for a non-operator sender) the
+/// children cap re-checked at this moment.
+pub(crate) async fn launch_start(
+    state: &Arc<KbHandles>,
+    ledger: &Arc<DispatchLedger>,
+    svc: &Arc<DeliveryService>,
+    cx: &LaunchCx<'_>,
+) -> Launch {
+    let (act, rows, now) = (cx.act, cx.rows, cx.now);
+    let operator = act.from.kind == FromKind::Operator;
+    let _launch_guard = state.terminals.launch_lock.lock().await;
+    if cx.max_terms == 0 {
+        refuse_row(state, ledger, act, "terminal-cap", now).await;
+        return Launch::Refused(cap_refusal(0, 0));
+    }
+    let runner = runner_for(state).await;
+    let items = match runner.call(&RunnerRequest::List {}).await {
+        Ok(RunnerReply::Ok { data }) => parse_term_items(&data),
+        _ => None,
+    };
+    let Some(items) = items else {
+        refuse_row(state, ledger, act, "runner-unavailable", now).await;
+        return Launch::Refused(refusal_response(&act.id, "runner-unavailable"));
+    };
+    if !operator {
+        let live: HashSet<String> = items
+            .iter()
+            .filter(|i| i.extra.get("pane_dead") != Some(&serde_json::Value::Bool(true)))
+            .map(|i| i.id.clone())
+            .collect();
+        // A dispatched child counts its chain's root; any other agent counts
+        // its own open starts, so first-level fan-out is bounded too.
+        let open = match &act.root {
+            Some(root) => open_children(rows, root, &live),
+            None => open_own_starts(rows, &act.from, &live),
         };
-        let Some(items) = items else {
-            refuse_row(&state, &ledger, &act, "runner-unavailable", now).await;
-            return refusal_response(&act.id, "runner-unavailable");
-        };
-        if !operator {
-            let live: HashSet<String> = items
-                .iter()
-                .filter(|i| i.extra.get("pane_dead") != Some(&serde_json::Value::Bool(true)))
-                .map(|i| i.id.clone())
-                .collect();
-            // `rows` was read before this act was appended, so the act is
-            // not counted as its own sibling. A dispatched child counts its
-            // chain's root; any other agent counts its own open starts, so
-            // first-level fan-out is bounded too.
-            let open = match &act.root {
-                Some(root) => open_children(&rows, root, &live),
-                None => open_own_starts(&rows, &actor, &live),
-            };
-            if open >= MAX_CHILDREN_PER_ROOT {
-                refuse_row(&state, &ledger, &act, "children-cap", now).await;
-                return refusal_response(&act.id, "children-cap");
-            }
+        if open >= MAX_CHILDREN_PER_ROOT {
+            refuse_row(state, ledger, act, "children-cap", now).await;
+            return Launch::Refused(refusal_response(&act.id, "children-cap"));
         }
-        let live = count_live(&items);
-        if at_cap(live, max_terms) {
-            refuse_row(&state, &ledger, &act, "terminal-cap", now).await;
-            return cap_refusal(live, max_terms);
-        }
+    }
+    let live = count_live(&items);
+    if at_cap(live, cx.max_terms) {
+        refuse_row(state, ledger, act, "terminal-cap", now).await;
+        return Launch::Refused(cap_refusal(live, cx.max_terms));
+    }
+    Launch::Submitted(
         svc.submit(
             act.seq,
             Op::Start {
-                harness,
-                cwd: parsed.cwd.clone(),
-                text,
+                harness: cx.harness,
+                cwd: cx.cwd.to_string(),
+                text: cx.text.clone(),
+                resume_sid: cx.resume_sid.clone(),
             },
         )
-        .await
-    };
+        .await,
+    )
+}
+
+/// The 202/refusal answer for a submitted start. An error from the service
+/// closes the act row with a named outcome so it never sits `queued`
+/// holding a child slot.
+pub(crate) async fn start_reply(
+    state: &Arc<KbHandles>,
+    ledger: &Arc<DispatchLedger>,
+    act: &Row,
+    submitted: Result<SubmitOutcome, SubmitError>,
+    loopback: bool,
+    now: i64,
+) -> Response<Body> {
     match submitted {
         Ok(SubmitOutcome::Held | SubmitOutcome::Delivered) => {
-            match compose(&ledger, &act.id, loopback, None).await {
+            match compose(ledger, &act.id, loopback, None).await {
                 Some(r) => no_store_json(StatusCode::ACCEPTED, &r),
                 None => problem(
                     ERR_INTERNAL,
@@ -784,14 +1005,12 @@ pub async fn start(
             }
         }
         Ok(SubmitOutcome::Refused(reason)) => refusal_response(&act.id, &reason),
-        // The act row is already in the ledger: close it with a named
-        // outcome so it never sits `queued` holding a child slot.
         Err(SubmitError::Invalid(why)) => {
-            refuse_row(&state, &ledger, &act, "invalid-request", now).await;
+            refuse_row(state, ledger, act, "invalid-request", now).await;
             bad_request(why)
         }
         Err(SubmitError::NotApproved | SubmitError::NotQueued) => {
-            refuse_row(&state, &ledger, &act, "not-launchable", now).await;
+            refuse_row(state, ledger, act, "not-launchable", now).await;
             problem(
                 ERR_INTERNAL,
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -800,14 +1019,14 @@ pub async fn start(
         }
         Err(SubmitError::Ledger(e)) => {
             tracing::warn!(act = %act.id, error = %e, "dispatch ledger failed during launch");
-            refuse_row(&state, &ledger, &act, "ledger-error", now).await;
+            refuse_row(state, ledger, act, "ledger-error", now).await;
             internal_problem()
         }
     }
 }
 
 /// A 500 whose detail never carries an internal error string (paths).
-fn internal_problem() -> Response<Body> {
+pub(crate) fn internal_problem() -> Response<Body> {
     problem(
         ERR_INTERNAL,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -816,7 +1035,7 @@ fn internal_problem() -> Response<Body> {
 }
 
 /// The sender's harness label from the live registry, or empty.
-fn sender_harness(state: &KbHandles, sid: &str) -> String {
+pub(crate) fn sender_harness(state: &KbHandles, sid: &str) -> String {
     state
         .live_registry
         .snapshot(chrono::Utc::now().timestamp())
@@ -959,13 +1178,32 @@ mod tests {
     }
 
     #[test]
+    fn compose_paste_omits_the_marker_only_for_a_slash_command() {
+        let a = operator();
+        assert_eq!(compose_paste("d-1", &a, "", "/clear"), "/clear");
+        assert_eq!(
+            compose_paste("d-1", &a, "", "hi"),
+            "[kb-dispatch d-1 from operator]\nhi"
+        );
+        assert_eq!(
+            compose_paste("d-1", &a, "", " /clear"),
+            "[kb-dispatch d-1 from operator]\n /clear"
+        );
+    }
+
+    #[test]
     fn prompt_rules() {
         assert_eq!(prompt_problem("hello"), None);
         assert_eq!(prompt_problem("multi\nline"), None);
         assert!(prompt_problem("").is_some());
         assert!(prompt_problem("   \n").is_some());
-        assert!(prompt_problem("/clear").is_some());
-        assert!(prompt_problem("  \n@file").is_some());
+        assert_eq!(prompt_problem("/clear"), None);
+        assert_eq!(prompt_problem("/compact keep the plan"), None);
+        assert!(prompt_problem("/clear\nmore").is_some());
+        assert_eq!(prompt_problem(" /x\nmore"), None);
+        assert_eq!(prompt_problem("@file"), None);
+        assert_eq!(prompt_problem("  \n@file"), None);
+        assert!(prompt_problem("@file\u{1}").is_some());
         assert!(prompt_problem("a\0b").is_some());
         assert_eq!(prompt_problem("tab\there"), None);
         for bad in ["a\r\nb", "a\x1b[31mb", "a\x7fb", "a\x08b"] {
@@ -1149,7 +1387,51 @@ mod tests {
             assert_eq!(status(r), StatusCode::TOO_MANY_REQUESTS, "{r}");
         }
         assert_eq!(status("target-blocked"), StatusCode::CONFLICT);
+        assert_eq!(status("input-dirty"), StatusCode::CONFLICT);
         assert_eq!(status("runner-unavailable"), StatusCode::BAD_GATEWAY);
         assert_eq!(status("terminal-disabled"), StatusCode::CONFLICT);
+    }
+
+    /// DISPBIND: a start that never bound a session answers `not-ready`; it
+    /// has no URN of its own, so it is the generic 409 refusal (and not the
+    /// target-blocked problem, because nothing was blocked).
+    #[tokio::test]
+    async fn not_ready_is_the_generic_conflict_refusal() {
+        let resp = refusal_response("d-7", "not-ready");
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["type"], ERR_REFUSED, "{v}");
+        assert_ne!(v["type"], ERR_TARGET_BLOCKED, "{v}");
+        assert!(v["detail"].as_str().unwrap().contains("not-ready"), "{v}");
+        assert!(
+            v["detail"]
+                .as_str()
+                .unwrap()
+                .contains("folder-trust prompt"),
+            "the likely cause is named: {v}"
+        );
+    }
+
+    /// Only `not-ready` carries the folder-trust hint, and the type of an
+    /// input-dirty refusal is its own.
+    #[tokio::test]
+    async fn only_not_ready_names_the_trust_prompt_and_input_dirty_has_its_type() {
+        let body = |r: &'static str| async move {
+            let resp = refusal_response("d-7", r);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let other = body("target-blocked").await;
+        assert!(
+            !other["detail"].as_str().unwrap().contains("trust"),
+            "{other}"
+        );
+        let dirty = body("input-dirty").await;
+        assert_eq!(dirty["type"], ERR_INPUT_DIRTY, "{dirty}");
     }
 }

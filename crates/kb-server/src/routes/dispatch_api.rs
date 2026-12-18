@@ -49,7 +49,7 @@ use axum::{
 };
 use kb_core::dispatch::{
     derive_state, seen_is_unconfirmed, Actor, Answers, Body as RowBody, Consent, FromKind, Kind,
-    OutcomeState, Row, Strength, Target,
+    OutcomeState, Row, Strength, Target, PENDING_EXPIRY_SECS,
 };
 use kb_core::events::EventBus;
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
@@ -67,7 +67,7 @@ pub const LIST_MAX: usize = 200;
 const CHAIN_BOUND: usize = 16;
 
 /// The kinds that are list items, with their wire words.
-const ACT_KINDS: [(&str, Kind); 9] = [
+const ACT_KINDS: [(&str, Kind); 10] = [
     ("start", Kind::Start),
     ("send", Kind::Send),
     ("answer", Kind::Answer),
@@ -75,6 +75,7 @@ const ACT_KINDS: [(&str, Kind); 9] = [
     ("stop", Kind::Stop),
     ("resume", Kind::Resume),
     ("reply", Kind::Reply),
+    ("interrupt", Kind::Interrupt),
     ("rule", Kind::Rule),
     ("policy", Kind::Policy),
 ];
@@ -180,6 +181,78 @@ pub struct ActFields {
     pub state: String,
     /// True when `seen` rests on an outcome flagged `unconfirmed`.
     pub unconfirmed: bool,
+    /// DISP31: only for a `pending-operator` act, the unix second its
+    /// consent window closes (`at` + 5 minutes). The derived state itself
+    /// turns `expired` only when the daemon's expiry loop writes the row, so
+    /// a client treats `now >= expires_at` as expired locally.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// DISP31: set when the operator edited the text before approving it:
+    /// when, and the scrubbed edited text (what was actually delivered).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edited: Option<EditedWire>,
+    /// DISP36: set on an `ask` act and on the `reply` that carries its
+    /// fork's answer. A display label only: the fork session itself is an
+    /// ordinary, unhidden session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side_question: Option<SideQuestionWire>,
+    /// DISP32: only for a `pending-operator` `resume` act, what resuming that
+    /// session costs to load. Filled at read time from the chain, never
+    /// stored, never scored; no dollar figure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_cost: Option<ResumeCost>,
+    /// DISPFIX2: only for a `pending-operator` act, one plain paragraph the
+    /// consent card shows: what approving does beyond the text (lifts a
+    /// stop, starts a second copy, runs a fork that costs tokens). Derived
+    /// at read time, never stored, never scored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consent_note: Option<String>,
+    /// DISP41: set on a question row (an `ask` the Claude ask hook recorded):
+    /// the recorded questions and their option labels, so the board can offer
+    /// one button per option. Display only; the answer goes through
+    /// `POST /api/dispatch` `kind=answer`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<crate::routes::dispatch_question::QuestionWire>,
+    /// DISP43: set when a standing rule, not a live tap, decided this act:
+    /// which rule and what it decided. The board reads "allowed by rule d-N".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided_by_rule: Option<RuleDecisionWire>,
+}
+
+/// DISP43: the standing rule that decided an act.
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleDecisionWire {
+    pub rule_id: String,
+    /// `allow` or `deny`.
+    pub decision: &'static str,
+}
+
+/// What resuming a finished session loads: the transcript size when the
+/// live registry knows it (absent otherwise) and the number of segments.
+#[derive(Debug, Clone, Serialize)]
+pub struct ResumeCost {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    pub segments: u32,
+}
+
+/// DISP36: which session a side question was asked of, and the fork that
+/// answered it (known once the answer is recorded).
+#[derive(Debug, Clone, Serialize)]
+pub struct SideQuestionWire {
+    pub of_session: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork_session_id: Option<String>,
+}
+
+/// The reason a fork's answer row carries (and the report seam checks).
+pub const FORK_ANSWER_REASON: &str = "fork-answer";
+
+/// The operator's edit of a pending act, from its approve row.
+#[derive(Debug, Clone, Serialize)]
+pub struct EditedWire {
+    pub at: i64,
+    pub body: RowBody,
 }
 
 /// One list item: an act plus its one-line, daemon-rendered text.
@@ -203,6 +276,9 @@ pub struct ThreadRowWire {
     pub state: Option<OutcomeState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// DISP43: the standing rule that made this approve or deny.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
     pub text: String,
 }
 
@@ -285,7 +361,28 @@ struct Index<'a> {
     acting: HashMap<&'a str, Vec<&'a Row>>,
     /// parent id -> child ACTS, in seq order.
     children: HashMap<&'a str, Vec<&'a Row>>,
+    /// DISPFIX2: the sessions a free stop closed and no operator lift
+    /// reopened ([`kb_core::dispatch::stopped_sessions`]).
+    stopped: std::collections::HashSet<String>,
+    /// DISPSLASH: the catalogue snapshot the slash note is derived from.
+    /// `None` (a caller that has none) derives no slash note.
+    cat: Option<&'a crate::dispatch_slash::SlashCatalogue>,
 }
+
+/// DISPFIX2: the card paragraph of a pending resume of a stopped session.
+pub(crate) const NOTE_STOPPED: &str =
+    "This session was stopped. Approving lifts the stop for it and its sub-sessions.";
+/// DISPFIX2: the card paragraph of a pending resume kb cannot place.
+pub(crate) const NOTE_UNSEEN: &str = "kb cannot see whether the old window is still open; \
+approving starts a second copy on the same transcript if it is.";
+/// DISPFIX2: the card paragraph of a pending side question.
+pub(crate) const NOTE_FORK_COST: &str =
+    "Approving runs a fork that costs tokens on the operator's account.";
+
+/// DISPFIX3: the card paragraph of a permission request that asks to run
+/// OUTSIDE the sandbox. Fixed text, selected by the flag suffix alone.
+pub(crate) const NOTE_SANDBOX_OFF: &str = "This call asks to run OUTSIDE the sandbox; \
+standing allow rules do not cover it.";
 
 impl<'a> Index<'a> {
     fn new(rows: &'a [Row]) -> Self {
@@ -309,6 +406,66 @@ impl<'a> Index<'a> {
             by_id,
             acting,
             children,
+            stopped: kb_core::dispatch::stopped_sessions(rows),
+            cat: None,
+        }
+    }
+
+    fn with_catalogue(mut self, cat: &'a crate::dispatch_slash::SlashCatalogue) -> Self {
+        self.cat = Some(cat);
+        self
+    }
+
+    /// DISPSLASH: the card paragraph of a pending text act whose slash
+    /// command kb does not know.
+    fn slash_note(&self, r: &Row) -> Option<String> {
+        let cat = self.cat?;
+        if !matches!(
+            r.kind,
+            Kind::Send | Kind::Reply | Kind::Interrupt | Kind::Start | Kind::Resume
+        ) {
+            return None;
+        }
+        let text = r.body.as_ref()?.scrubbed.as_str();
+        let harness = r.to.as_ref().map(|t| t.harness.as_str()).unwrap_or("");
+        (crate::dispatch_slash::classify(harness, text, cat)
+            == crate::dispatch_slash::SlashClass::Unknown)
+            .then(|| crate::dispatch_slash::NOTE_SLASH_UNKNOWN.to_string())
+    }
+
+    /// DISPFIX2: the pure part of the consent note (the registry part is
+    /// added by [`fill_resume_cost`]).
+    fn consent_note_of(&self, r: &Row, state: &str) -> Option<String> {
+        if state != "pending-operator" {
+            return None;
+        }
+        match r.kind {
+            Kind::Resume => {
+                let stopped =
+                    r.to.as_ref()
+                        .and_then(|t| t.session_id.as_deref())
+                        .filter(|sid| self.stopped.contains(*sid))
+                        .map(|_| NOTE_STOPPED.to_string());
+                match (stopped, self.slash_note(r)) {
+                    (Some(a), Some(b)) => Some(format!("{a} {b}")),
+                    (a, b) => a.or(b),
+                }
+            }
+            Kind::Send | Kind::Reply | Kind::Interrupt | Kind::Start => self.slash_note(r),
+            Kind::Ask if !crate::routes::dispatch_question::is_question(r) => {
+                Some(NOTE_FORK_COST.to_string())
+            }
+            Kind::Answer
+                if crate::routes::dispatch_perm::is_perm(r)
+                    && r.answers.as_ref().is_some_and(|a| {
+                        a.tool == "Bash"
+                            && crate::routes::dispatch_perm::perm_flags(&a.args_scrubbed)
+                                .sandbox_off
+                    }) =>
+            {
+                Some(NOTE_SANDBOX_OFF.to_string())
+            }
+            _ => None,
         }
     }
 
@@ -334,11 +491,91 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// DISP43: the standing rule that decided `r`: the newest approve or deny
+    /// row on it that carries a `rule_id` and `reason: "rule"`.
+    fn rule_decision_of(&self, r: &Row) -> Option<RuleDecisionWire> {
+        self.acting
+            .get(r.id.as_str())?
+            .iter()
+            .rev()
+            .find(|a| {
+                matches!(a.kind, Kind::Approve | Kind::Deny)
+                    && a.from.kind != FromKind::Unknown
+                    && a.reason.as_deref() == Some(crate::dispatch_rules::DECISION_REASON)
+                    && a.rule_id.is_some()
+            })
+            .and_then(|a| {
+                Some(RuleDecisionWire {
+                    rule_id: a.rule_id.clone()?,
+                    decision: if a.kind == Kind::Approve {
+                        "allow"
+                    } else {
+                        "deny"
+                    },
+                })
+            })
+    }
+
+    /// The operator's edit of `r`: the newest approve row that carries a
+    /// body (`reason: "edited"`).
+    fn edited_of(&self, r: &Row) -> Option<EditedWire> {
+        self.acting
+            .get(r.id.as_str())?
+            .iter()
+            .rev()
+            .find(|a| {
+                a.kind == Kind::Approve
+                    && a.from.kind != FromKind::Unknown
+                    && a.reason.as_deref() == Some("edited")
+            })
+            .and_then(|a| a.body.clone().map(|body| EditedWire { at: a.at, body }))
+    }
+
+    /// DISP36: the side-question label of an `ask` act, or of a `reply`
+    /// whose `of` is an ask and whose reason is [`FORK_ANSWER_REASON`].
+    fn side_question_of(&self, r: &Row) -> Option<SideQuestionWire> {
+        // DISP41: a question row is addressed to its own asker, not a side
+        // question of anyone.
+        if crate::routes::dispatch_question::is_question(r) {
+            return None;
+        }
+        let ask = match r.kind {
+            Kind::Ask => r,
+            Kind::Reply if r.reason.as_deref() == Some(FORK_ANSWER_REASON) => {
+                let a = *self.by_id.get(r.of.as_deref()?)?;
+                (a.kind == Kind::Ask).then_some(a)?
+            }
+            _ => return None,
+        };
+        let of_session = ask.to.as_ref()?.session_id.clone()?;
+        let fork_session_id = self
+            .acting
+            .get(ask.id.as_str())
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|a| a.kind == Kind::Reply && a.reason.as_deref() == Some(FORK_ANSWER_REASON))
+            .filter(|a| a.from.kind == FromKind::Session && a.from.id != ask.from.id)
+            .map(|a| a.from.id.clone());
+        Some(SideQuestionWire {
+            of_session,
+            fork_session_id,
+        })
+    }
+
     /// `(derived state wire string, unconfirmed)` of an act.
     fn state_of(&self, r: &Row) -> (String, bool) {
         let mut sub = vec![Self::lean(r)];
         if let Some(acts) = self.acting.get(r.id.as_str()) {
             sub.extend(acts.iter().map(|a| Self::lean(a)));
+            // A reply to the act counts only while the reply is itself live
+            // (kb_core::dispatch::derive_state), so the rows acting on each
+            // reply ride along too.
+            for reply in acts.iter().filter(|a| a.kind == Kind::Reply) {
+                if let Some(inner) = self.acting.get(reply.id.as_str()) {
+                    sub.extend(inner.iter().map(|x| Self::lean(x)));
+                }
+            }
         }
         let state = derive_state(r.seq, &sub)
             .map(|s| s.as_wire())
@@ -448,6 +685,18 @@ fn act_text(f: &ActFields) -> String {
     if f.unconfirmed {
         s.push_str(" (unconfirmed)");
     }
+    if let Some(q) = f.question.as_ref().and_then(|q| q.questions.first()) {
+        s.push_str(&format!(
+            "  asks the operator: {}",
+            crate::routes::dispatch_question::one_line(&q.question)
+        ));
+    }
+    if let Some(q) = &f.side_question {
+        s.push_str(&format!("  side-question of {}", q.of_session));
+        if let Some(fork) = &q.fork_session_id {
+            s.push_str(&format!(" fork {fork}"));
+        }
+    }
     if let Some(p) = &f.parent {
         s.push_str(&format!("  parent {p}"));
         if &f.root != p {
@@ -458,6 +707,28 @@ fn act_text(f: &ActFields) -> String {
 }
 
 fn thread_text(t: &ThreadRowWire) -> String {
+    // DISP43: a decision a standing rule made names the rule, not a person.
+    if let Some(rule) = &t.rule_id {
+        let verb = match t.kind {
+            Kind::Approve => Some("allowed"),
+            Kind::Deny => Some("denied"),
+            _ => None,
+        };
+        if let Some(verb) = verb {
+            return format!("{} {verb} by rule {rule}", t.id);
+        }
+    }
+    // DISPFIX2: the operator's lift of a stop, named for the board.
+    if t.kind == Kind::Policy && t.reason.as_deref() == Some(kb_core::dispatch::STOP_LIFTED) {
+        let by = match t.actor.kind {
+            FromKind::Operator => "operator".to_string(),
+            _ => who(&t.actor),
+        };
+        return format!("{} stop lifted by {by}", t.id);
+    }
+    if t.kind == Kind::Policy && t.reason.as_deref() == Some(kb_core::dispatch::STOP_LIFT_UNDONE) {
+        return format!("{} stop lift undone: the resume was not accepted", t.id);
+    }
     let mut s = format!("{} {} {}", t.id, who(&t.actor), kind_word(t.kind));
     if let Some(st) = t.state {
         s.push(' ');
@@ -513,6 +784,13 @@ impl ActFields {
             answers: r.answers.clone(),
             rule_id: r.rule_id.clone(),
             consent: r.consent,
+            expires_at: (state == "pending-operator").then_some(r.at + PENDING_EXPIRY_SECS),
+            edited: ix.edited_of(r),
+            side_question: ix.side_question_of(r),
+            resume_cost: None,
+            consent_note: ix.consent_note_of(r, &state),
+            question: crate::routes::dispatch_question::question_wire(r),
+            decided_by_rule: ix.rule_decision_of(r),
             state,
             unconfirmed,
         }
@@ -527,8 +805,29 @@ impl ActFields {
         if let Some(r) = &mut self.rule_id {
             scrub_text(r);
         }
+        if let Some(d) = &mut self.decided_by_rule {
+            scrub_text(&mut d.rule_id);
+        }
         if let Some(b) = &mut self.body {
             scrub_text(&mut b.scrubbed);
+        }
+        if let Some(e) = &mut self.edited {
+            scrub_text(&mut e.body.scrubbed);
+        }
+        if let Some(q) = &mut self.side_question {
+            scrub_text(&mut q.of_session);
+            if let Some(f) = &mut q.fork_session_id {
+                scrub_text(f);
+            }
+        }
+        if let Some(q) = &mut self.question {
+            for s in &mut q.questions {
+                scrub_text(&mut s.header);
+                scrub_text(&mut s.question);
+                for o in &mut s.options {
+                    scrub_text(o);
+                }
+            }
         }
         if let Some(a) = &mut self.answers {
             scrub_text(&mut a.args_scrubbed);
@@ -559,11 +858,15 @@ fn thread_wire(r: &Row, loopback: bool) -> ThreadRowWire {
         actor: actor_wire(&r.from),
         state: r.state,
         reason: r.reason.clone(),
+        rule_id: r.rule_id.clone(),
         text: String::new(),
     };
     t.text = thread_text(&t);
     if !loopback {
         t.actor.rescrub();
+        if let Some(rule) = &mut t.rule_id {
+            scrub_text(rule);
+        }
         if let Some(reason) = &mut t.reason {
             scrub_text(reason);
         }
@@ -664,7 +967,20 @@ fn state_matches(state: &str, wanted: &[String]) -> bool {
 
 /// Build one page of the list. PURE over `rows`.
 pub fn build_list(rows: &[Row], f: &Filters, loopback: bool) -> ListWire {
-    let ix = Index::new(rows);
+    build_list_with(Index::new(rows), rows, f, loopback)
+}
+
+/// [`build_list`] that also derives the slash-command note from `cat`.
+pub fn build_list_cat(
+    rows: &[Row],
+    f: &Filters,
+    loopback: bool,
+    cat: &crate::dispatch_slash::SlashCatalogue,
+) -> ListWire {
+    build_list_with(Index::new(rows).with_catalogue(cat), rows, f, loopback)
+}
+
+fn build_list_with(ix: Index<'_>, rows: &[Row], f: &Filters, loopback: bool) -> ListWire {
     let mut acts: Vec<&Row> = rows.iter().filter(|r| is_act(r.kind)).collect();
     acts.sort_by_key(|r| std::cmp::Reverse(r.seq));
     let mut items = Vec::new();
@@ -706,7 +1022,20 @@ pub fn build_list(rows: &[Row], f: &Filters, loopback: bool) -> ListWire {
 /// Build the show response for `id`, or `None` for an unknown id or a row
 /// that is not an act.
 pub fn build_show(rows: &[Row], id: &str, loopback: bool) -> Option<ShowWire> {
-    let ix = Index::new(rows);
+    build_show_with(Index::new(rows), id, loopback)
+}
+
+/// [`build_show`] that also derives the slash-command note from `cat`.
+pub fn build_show_cat(
+    rows: &[Row],
+    id: &str,
+    loopback: bool,
+    cat: &crate::dispatch_slash::SlashCatalogue,
+) -> Option<ShowWire> {
+    build_show_with(Index::new(rows).with_catalogue(cat), id, loopback)
+}
+
+fn build_show_with(ix: Index<'_>, id: &str, loopback: bool) -> Option<ShowWire> {
     let r = *ix.by_id.get(id)?;
     if !is_act(r.kind) {
         return None;
@@ -788,6 +1117,57 @@ fn loopback_of(state: &KbHandles, peer: SocketAddr, headers: &HeaderMap) -> bool
     )
 }
 
+/// DISP32: a pending `resume` carries what loading that session costs,
+/// computed now from the chain (never stored, never scored).
+///
+/// `stopped` is `stopped_sessions` of the ledger the act was built from.
+/// DISPCLEAN: the row's own `to.session_id` is the raw id of the chain, while
+/// a stop names the bound CHILD id, which can be any other member of a
+/// segmented chain; the stopped note therefore also fires when any chain
+/// member is stopped.
+async fn fill_resume_cost(
+    state: &Arc<KbHandles>,
+    act: &mut ActFields,
+    stopped: &std::collections::HashSet<String>,
+) {
+    if act.kind != Kind::Resume || act.state != "pending-operator" {
+        return;
+    }
+    if let Some(sid) = act.to.as_ref().and_then(|t| t.session_id.clone()) {
+        act.resume_cost = Some(crate::routes::dispatch_resume::resume_cost(state, &sid).await);
+        if !stopped.is_empty()
+            && !act
+                .consent_note
+                .as_deref()
+                .is_some_and(|n| n.contains(NOTE_STOPPED))
+        {
+            let mut ids = vec![sid.clone()];
+            ids.extend(
+                crate::routes::sessions::session_chain_parts(state, &sid)
+                    .await
+                    .into_iter()
+                    .map(|p| p.session_id),
+            );
+            if ids.iter().any(|i| stopped.contains(i)) {
+                // A slash-unknown note may already be there: keep both, the
+                // stopped paragraph first (the order `consent_note_of` uses).
+                act.consent_note = Some(match act.consent_note.take() {
+                    Some(n) => format!("{NOTE_STOPPED} {n}"),
+                    None => NOTE_STOPPED.to_string(),
+                });
+            }
+        }
+        // Outside kb-term there is nothing to consult: say so on the card.
+        if !crate::routes::dispatch_resume::bound_anywhere(state, &sid).await {
+            let note = match act.consent_note.take() {
+                Some(n) => format!("{n} {NOTE_UNSEEN}"),
+                None => NOTE_UNSEEN.to_string(),
+            };
+            act.consent_note = Some(note);
+        }
+    }
+}
+
 /// `GET /api/dispatch` — acts, newest first, paginated and filtered.
 pub async fn list(
     State(state): State<Arc<KbHandles>>,
@@ -807,9 +1187,20 @@ pub async fn list(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let built = tokio::task::spawn_blocking(move || build_list(&rows, &filters, loopback)).await;
+    let paths = state.paths.clone();
+    let built = tokio::task::spawn_blocking(move || {
+        let cat = crate::dispatch_slash::SlashCatalogue::load_blocking(&paths);
+        let stopped = kb_core::dispatch::stopped_sessions(&rows);
+        (build_list_cat(&rows, &filters, loopback, &cat), stopped)
+    })
+    .await;
     match join_or_500(built) {
-        Ok(page) => no_store_json(page),
+        Ok((mut page, stopped)) => {
+            for item in &mut page.items {
+                fill_resume_cost(&state, &mut item.act, &stopped).await;
+            }
+            no_store_json(page)
+        }
         Err(resp) => resp,
     }
 }
@@ -840,10 +1231,19 @@ pub async fn show(
         Err(resp) => return resp,
     };
     let want = id.clone();
-    let built = tokio::task::spawn_blocking(move || build_show(&rows, &want, loopback)).await;
+    let paths = state.paths.clone();
+    let built = tokio::task::spawn_blocking(move || {
+        let cat = crate::dispatch_slash::SlashCatalogue::load_blocking(&paths);
+        let stopped = kb_core::dispatch::stopped_sessions(&rows);
+        (build_show_cat(&rows, &want, loopback, &cat), stopped)
+    })
+    .await;
     match join_or_500(built) {
-        Ok(Some(w)) => no_store_json(w),
-        Ok(None) => unknown(),
+        Ok((Some(mut w), stopped)) => {
+            fill_resume_cost(&state, &mut w.act, &stopped).await;
+            no_store_json(w)
+        }
+        Ok((None, _)) => unknown(),
         Err(resp) => resp,
     }
 }

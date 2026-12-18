@@ -38,12 +38,14 @@ import { usePhoneDirectPref } from "./phoneDirectPref";
 import { useCursorFollow } from "./useCursorFollow";
 import { TermHeader } from "../TermHeader";
 import { MoreSheet, restoreFocusAfterMore } from "./MoreSheet";
+import type { ExpandState } from "../expandKey";
 import { MoreActionsContext, createMoreActions } from "./moreActions";
 import type { MoreItem } from "./moreItem";
 import type { StatusChip } from "../statusChips";
 import { TermStateOverlay } from "../TermStateOverlay";
 import { useTouchGuard } from "../useScrollPin";
 import { useTermRail } from "../rail/context";
+import { useIdLinkDispatch } from "../useIdLinkGate";
 import { usePhoneConvView, type PhoneConvCloseWhy, type PhoneConvTerm } from "./usePhoneConvView";
 import { altStateOf } from "../altState";
 import "./phone.css";
@@ -123,6 +125,8 @@ export interface PhoneTerminalProps {
   onRequestEnd?: () => void;
   /** PHUI-TERM: rows the host adds to the More sheet. */
   menuItems?: MoreItem[];
+  /** TERMEXPAND: the More sheet's Expand output row (absent when the harness does not offer it). */
+  expand?: { state: ExpandState; send: () => boolean };
   /** PHUI-TERM: the bound session is blocked on the operator (the panel reads the live-status beat). */
   needsYou?: boolean;
   /** PHUI-TERM: the live row says the agent is working. */
@@ -198,7 +202,7 @@ function withConvClose(node: ReactNode, close: (why: PhoneConvCloseWhy) => void,
 }
 
 export function PhoneTerminal(props: PhoneTerminalProps) {
-  const { term, profile, hostRef, mode, onMode, stream, caption, onClose, renderDrive, harness, switcher, binding, onRequestEnd, menuItems, needsYou, working, contextPct, project, chips, sendInput, onReconnect, overlayFirstConnect, announce } = props;
+  const { term, profile, hostRef, mode, onMode, stream, caption, onClose, renderDrive, harness, switcher, binding, onRequestEnd, menuItems, expand, needsYou, working, contextPct, project, chips, sendInput, onReconnect, overlayFirstConnect, announce } = props;
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const [font, setFont] = useState<number>(() => readFont());
@@ -239,7 +243,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   const confirm = useConfirmOptional();
   const [mods] = useState(() => createStickyMods());
   const [line] = useState(() => createDirectLine());
-  line.configure(harness || "", confirm);
+  const rail = useTermRail();
+  line.configure(harness || "", confirm, rail.termId || undefined);
   const sendRef = useRef(sendInput);
   sendRef.current = sendInput;
   // CVPHONE: a SEND (an Enter outside a paste, see convSend.ts) brings the live terminal back; CVTYPE: typed
@@ -311,7 +316,6 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // SCROLLPIN: a drag that starts on the chrome never scrolls or rubber-bands the page.
   useTouchGuard(root);
   // CVPHONE: the Conversation view (sid, harness and terminal id come from the shell's rail context).
-  const rail = useTermRail();
   const conv = usePhoneConvView({
     term: term as unknown as PhoneConvTerm | null,
     watch,
@@ -439,11 +443,13 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     return () => window.clearTimeout(id);
   }, [profile?.cols, profile?.rows, refresh]);
 
+  const dispatchOn = useIdLinkDispatch();
   usePhoneScroller({
     term: mode === "watch" ? term : null,
     wrap,
     viewport,
     onLongPress: () => requestMode("read"),
+    idLinks: () => ({ dispatchEnabled: dispatchOn, boundSid: rail.presumed ? undefined : rail.sid || undefined }),
     ...(sendInput ? { onAltInput: sendAlt, altState: readAltState } : {}),
     onActivity: refresh,
     onFont: setFont,
@@ -643,6 +649,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           fullscreen={{ available: canFullscreen, on: fs.on, toggle: toggleFullscreen }}
           onRequestEnd={onRequestEnd}
           menuItems={menuItems}
+          expand={expand}
         />
       ) : null}
     </div>

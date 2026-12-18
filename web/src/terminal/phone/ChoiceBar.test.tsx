@@ -10,6 +10,9 @@ import { byId, maybeById, mkDrive, mount, press, rigFetch, settle, type FetchRig
 
 let rows: Array<Partial<LiveStatusRow>> = [];
 
+// OMPKEYS: a press re-reads the live row first; here it reads the same `rows` the bar rendered from.
+vi.mock("../../api/sessions", () => ({ fetchLiveStatus: async () => rows }));
+
 vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({ rows, loading: false }),
 }));
@@ -28,8 +31,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// OMPKEYS: these are the Claude bar's tests (the digits and y/n are Claude's keys); omp is in ChoiceBar.omp.test.tsx.
 const show = (over: Partial<ReturnType<typeof mkDrive>> = {}): Mounted => {
-  m = mount(<ChoiceBar drive={mkDrive(over)} />);
+  m = mount(<ChoiceBar drive={mkDrive({ harness: "claude", ...over })} />);
   return m;
 };
 
@@ -78,7 +82,7 @@ describe("ChoiceBar", () => {
     press(byId(m!.host, "kb-drive-choice-more"));
     const names = ["1", "2", "3", "4", "5", "9", "y", "n", "Enter", "Esc", "Up", "Down"];
     for (const k of names) press(byId(m!.host, `kb-drive-choice-${k}`));
-    await settle();
+    await settle(12);
     expect(rig.urls().every((u) => u === "/api/terms/abcd1234/keys")).toBe(true);
     expect(rig.calls.map((c) => c.json?.keys)).toEqual(names.map((k) => [k]));
     for (const c of rig.calls) expect(c.json?.viewer).toBe("ws-abc1234567");
@@ -97,7 +101,7 @@ describe("ChoiceBar", () => {
     show();
     expect(maybeById(m!.host, "kb-drive-choicebar")).not.toBeNull();
     rows = [{ term: "abcd1234", blocked: false }];
-    act(() => m!.root.render(<ChoiceBar drive={mkDrive()} />));
+    act(() => m!.root.render(<ChoiceBar drive={mkDrive({ harness: "claude" })} />));
     expect(m!.host.innerHTML).toBe("");
   });
 

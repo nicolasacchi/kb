@@ -67,7 +67,7 @@
 // symlink's realpath first, so import.meta.dir below IS this hooks
 // directory and the sibling scripts resolve regardless of repo location.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -797,6 +797,523 @@ export function slatePushPlan(state: SlatePushState, nowMs: number): SlatePushPl
     }
   }
   return { action: "deliver", waitMs: 0 };
+}
+
+// ======================================================================
+// DISP34 — the dispatch extension channel (pure parts)
+//
+// A session addressed by a dispatch act can be reached two ways: the kb-term
+// runner paste (the daemon's delivery service, primary for every omp session
+// inside kb-term) and this extension channel (omp OUTSIDE kb-term only).
+// Everything below is pure or injected; the process wiring lives in its own
+// marked region inside the default export. The act text never comes from the
+// watch stream (ids only): it is fetched with `kb dispatch show <id> --json`
+// at delivery time and is never written to disk or to any log.
+// ======================================================================
+
+/**
+ * Act kinds this channel may ever deliver. NOT `start` (its first prompt rides the runner), NOT `stop`.
+ * `interrupt` (DISP33) is only ever `queued` after the operator's approve row; the daemon's claim
+ * answer then carries `interrupt: true`.
+ */
+export const DISPATCH_DELIVER_KINDS = [
+  "send",
+  "resume",
+  "ask",
+  "reply",
+  "answer",
+  "interrupt",
+] as const;
+
+/** Re-probe `GET /api/dispatch` at most this often after a negative answer. */
+export const DISPATCH_REPROBE_MS = 300_000;
+
+/** `kb dispatch show` output above this is refused, not truncated. */
+export const DISPATCH_SHOW_CAP_BYTES = 65_536;
+
+/** argv of the ONE watch child (the global `--json` makes it a one-item-per-line stream). */
+export function dispatchWatchArgs(sid: string): string[] {
+  return ["dispatch", "watch", "--json", "--session", sid];
+}
+
+/** The channel is off in this process (env only; the daemon probe is separate). */
+export function dispatchEnvAllows(env: Record<string, string | undefined>): boolean {
+  if (env.KB_DISPATCH === "0") return false;
+  // A kb-term launch sets KB_TERM_ID: the runner paste is primary there, and
+  // the extension must never double-deliver.
+  if (env.KB_TERM_ID) return false;
+  return true;
+}
+
+/** Same grammar as the daemon's `plain_token`: no space, control or shell metacharacter, at most 128 bytes. */
+export function dispatchPlainToken(s: unknown): s is string {
+  return typeof s === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(s);
+}
+
+export type DispatchFrom = { kind?: string; id?: string; harness?: string };
+
+/**
+ * The marker line, line 1 of a delivered act: the daemon's own grammar
+ * (`routes/dispatch_start.rs::marker`). A bad act id yields null (refuse).
+ */
+export function dispatchMarker(id: string, from: DispatchFrom | null | undefined): string | null {
+  if (!dispatchPlainToken(id)) return null;
+  if (from?.kind === "operator") return `[kb-dispatch ${id} from operator]`;
+  if (from?.kind === "session" && dispatchPlainToken(from.id)) {
+    const h = dispatchPlainToken(from.harness) ? from.harness : "unknown";
+    return `[kb-dispatch ${id} from ${h} session ${from.id} (claimed)]`;
+  }
+  return `[kb-dispatch ${id} from unknown (claimed)]`;
+}
+
+/** One `kb dispatch watch --json` line: `{id, kind}` only for an act this session must consider. */
+export function dispatchWatchLine(
+  line: string,
+  ownSid: string,
+): { id: string; kind: string } | null {
+  if (!ownSid) return null;
+  let v: any;
+  try {
+    v = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object") return null;
+  if (typeof v.id !== "string" || typeof v.kind !== "string") return null;
+  if (!(DISPATCH_DELIVER_KINDS as readonly string[]).includes(v.kind)) return null;
+  if (v.state !== "queued") return null;
+  if (v.to?.session_id !== ownSid) return null;
+  // No self-direction.
+  if (v.actor?.id === ownSid) return null;
+  return { id: v.id, kind: v.kind };
+}
+
+export type DispatchAct = {
+  id: string;
+  kind: string;
+  body: string;
+  from: DispatchFrom;
+};
+
+/**
+ * `kb dispatch show <id> --json` stdout -> a deliverable act, or null. Not
+ * queued, not addressed to this session, an unknown kind, an oversized
+ * output or a bad id all answer null (the daemon owns every refusal).
+ */
+export function dispatchActFromShow(
+  stdout: string,
+  ownSid: string,
+  expectId?: string,
+): DispatchAct | null {
+  if (!ownSid || stdout.length > DISPATCH_SHOW_CAP_BYTES) return null;
+  let v: any;
+  try {
+    v = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object") return null;
+  if (!dispatchPlainToken(v.id) || (expectId !== undefined && v.id !== expectId)) return null;
+  if (v.state !== "queued") return null;
+  if (v.to?.session_id !== ownSid) return null;
+  if (typeof v.kind !== "string" || !(DISPATCH_DELIVER_KINDS as readonly string[]).includes(v.kind)) {
+    return null;
+  }
+  if (v.actor?.id === ownSid) return null;
+  const body = v.body?.scrubbed;
+  if (typeof body !== "string" || !body.trim()) return null;
+  return {
+    id: v.id,
+    kind: v.kind,
+    body,
+    from: { kind: v.actor?.kind, id: v.actor?.id, harness: v.actor?.harness },
+  };
+}
+
+export type DispatchPlan =
+  | { method: "sendMessage"; triggerTurn: true }
+  | { method: "sendMessage"; triggerTurn: false; deliverAs: "followUp" };
+
+/**
+ * Idle -> start a turn. Busy -> queue after the turn (observed on omp 19.4.11:
+ * followUp lands at the next turn boundary). NEVER steer/aside/nextTurn: steer
+ * lands mid-run and backgrounds a foreground bash; aside/nextTurn were not
+ * observed.
+ */
+export function dispatchDeliveryPlan(state: { idle: boolean; kind?: string }): DispatchPlan {
+  return state.idle
+    ? { method: "sendMessage", triggerTurn: true }
+    : { method: "sendMessage", triggerTurn: false, deliverAs: "followUp" };
+}
+
+/**
+ * The daemon's claim/report seam (DISP35). `claim` takes the act's text from
+ * the daemon ONCE (the daemon composes it: marker line plus raw text, a slash
+ * command alone) or answers null when the act cannot be claimed (not queued,
+ * not ours, claimed already, paused, bound to kb-term, ...). `report` says
+ * what happened to it: `delivered`, or `failed` with a reason from the
+ * daemon's closed set.
+ */
+export type DispatchClaim = string | { text: string; interrupt?: boolean };
+
+export type DispatchSeam = {
+  /** The text (a bare string is a plain act), or `{text, interrupt: true}` for an approved interrupt. */
+  claim(id: string): Promise<DispatchClaim | null> | DispatchClaim | null;
+  report(id: string, outcome: "delivered" | "failed", reason?: string): Promise<void> | void;
+};
+
+/** Reasons the daemon accepts for a failed delivery. */
+export type DispatchFailReason =
+  | "extension-failed"
+  | "not-idle"
+  | "send-error"
+  | "unsupported"
+  | "interrupt-unsupported";
+
+/** `claim` answers above this are refused, not truncated. */
+export const DISPATCH_CLAIM_CAP_BYTES = 262_144;
+
+export type DispatchExec = (args: string[]) => Promise<{ code: number; stdout: string }>;
+
+/** argv of `kb dispatch claim` (the global `--json` makes the answer one JSON document). */
+export function dispatchClaimArgs(id: string, sid: string): string[] {
+  return ["dispatch", "claim", id, "--session", sid, "--json"];
+}
+
+/** argv of `kb dispatch report`. */
+export function dispatchReportArgs(
+  id: string,
+  sid: string,
+  outcome: "delivered" | "failed",
+  reason?: string,
+): string[] {
+  const a = ["dispatch", "report", id, "--session", sid, "--outcome", outcome];
+  if (outcome === "failed") a.push("--reason", reason ?? "extension-failed");
+  a.push("--json");
+  return a;
+}
+
+/**
+ * `kb dispatch claim --json` stdout -> the text to inject, or null. Any
+ * other shape, a different act id, an empty or oversized text is null: the
+ * daemon owns every refusal and we never guess.
+ */
+export function dispatchClaimText(stdout: string, expectId: string): string | null {
+  return dispatchClaimAnswer(stdout, expectId)?.text ?? null;
+}
+
+/**
+ * [`dispatchClaimText`] plus the interrupt flag: `interrupt` is true ONLY for a
+ * literal JSON `true` (anything else is a plain act).
+ */
+export function dispatchClaimAnswer(
+  stdout: string,
+  expectId: string,
+): { text: string; interrupt: boolean } | null {
+  if (stdout.length > DISPATCH_CLAIM_CAP_BYTES) return null;
+  let v: any;
+  try {
+    v = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object" || v.id !== expectId) return null;
+  if (typeof v.text !== "string" || !v.text.trim()) return null;
+  return { text: v.text, interrupt: v.interrupt === true };
+}
+
+/**
+ * The real seam: two `kb` verbs through `exec` (the CLI speaks HTTP, the
+ * extension never does). Nothing here writes the text anywhere.
+ */
+export function makeDispatchSeam(sid: string, exec: DispatchExec): DispatchSeam {
+  return {
+    async claim(id) {
+      if (!dispatchPlainToken(id) || !dispatchPlainToken(sid)) return null;
+      const r = await exec(dispatchClaimArgs(id, sid)).catch(() => null);
+      if (!r || r.code !== 0) return null;
+      const a = dispatchClaimAnswer(r.stdout, id);
+      if (!a) return null;
+      // A bare string stays the answer for a plain act.
+      return a.interrupt ? { text: a.text, interrupt: true } : a.text;
+    },
+    async report(id, outcome, reason) {
+      if (!dispatchPlainToken(id) || !dispatchPlainToken(sid)) return;
+      await exec(dispatchReportArgs(id, sid, outcome, reason)).catch(() => null);
+    },
+  };
+}
+
+export type DispatchIo = {
+  idle(): boolean;
+  send(message: any, options: any): Promise<void> | void;
+  debug(line: string): void;
+  /**
+   * DISP33: abort the current agent operation (`ctx.abort()`, observed on
+   * omp 19.4.11). Absent or throwing `kbDispatchReason: "interrupt-unsupported"`
+   * means this omp cannot interrupt: the act is reported failed, nothing sent.
+   */
+  abort?(): Promise<void> | void;
+  /** Sleep between idle polls; tests inject a fast one. */
+  sleep?(ms: number): Promise<void>;
+};
+
+/** After an abort, poll `idle()` this often ... */
+export const DISPATCH_IDLE_POLL_MS = 100;
+/** ... for at most this long before reporting `not-idle`. */
+export const DISPATCH_IDLE_WAIT_MS = 3_000;
+
+export type DispatchResult = "no-seam" | "not-claimed" | "refused" | "sent" | "send-failed";
+
+/** The failure reason a throwing `send` reports: `unsupported` when it says so, else `send-error`. */
+function dispatchSendFailure(e: unknown): DispatchFailReason {
+  const r = (e as any)?.kbDispatchReason;
+  if (r === "unsupported" || r === "interrupt-unsupported") return r;
+  return "send-error";
+}
+
+/**
+ * The ONLY delivery path: claim first (the daemon hands over the text once),
+ * send once, then report. No seam, no send; a refused claim sends nothing; a
+ * throwing send reports `failed` and sends nothing more.
+ */
+export async function dispatchDeliver(
+  act: DispatchAct,
+  seam: DispatchSeam | null,
+  io: DispatchIo,
+): Promise<DispatchResult> {
+  if (!seam) {
+    io.debug(`[kb-dispatch] ${act.id}: no delivery seam on this daemon, nothing sent`);
+    return "no-seam";
+  }
+  if (!dispatchMarker(act.id, act.from)) return "refused";
+  let text: string | null = null;
+  let interrupt = false;
+  try {
+    const claimed = (await seam.claim(act.id)) ?? null;
+    if (typeof claimed === "string") text = claimed;
+    else if (claimed && typeof claimed === "object" && typeof claimed.text === "string") {
+      text = claimed.text;
+      interrupt = claimed.interrupt === true;
+    }
+  } catch {}
+  if (typeof text !== "string" || !text) return "not-claimed";
+  // DISP33: an approved interrupt. Idle at claim time = nothing to stop, a
+  // plain send. Busy: abort FIRST (never send before the abort), wait for
+  // idle, then send as a new turn (never steer). No abort API or a session
+  // that never goes idle sends NOTHING.
+  if (interrupt && !io.idle()) {
+    try {
+      if (typeof io.abort !== "function") {
+        const e: any = new Error("abort is not available");
+        e.kbDispatchReason = "interrupt-unsupported";
+        throw e;
+      }
+      await io.abort();
+    } catch (e) {
+      try {
+        await seam.report(act.id, "failed", dispatchSendFailure(e));
+      } catch {}
+      return "send-failed";
+    }
+    const sleep = io.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    let idle = io.idle();
+    for (let waited = 0; !idle && waited < DISPATCH_IDLE_WAIT_MS; waited += DISPATCH_IDLE_POLL_MS) {
+      await sleep(DISPATCH_IDLE_POLL_MS);
+      idle = io.idle();
+    }
+    if (!idle) {
+      try {
+        await seam.report(act.id, "failed", "not-idle");
+      } catch {}
+      return "send-failed";
+    }
+  }
+  const plan = dispatchDeliveryPlan({ idle: io.idle(), kind: act.kind });
+  const options: Record<string, unknown> = { triggerTurn: plan.triggerTurn };
+  if (!plan.triggerTurn) options.deliverAs = plan.deliverAs;
+  try {
+    await io.send(
+      {
+        customType: "kb-dispatch",
+        content: capText(text),
+        display: true,
+        attribution: "agent",
+      },
+      options,
+    );
+  } catch (e) {
+    try {
+      await seam.report(act.id, "failed", dispatchSendFailure(e));
+    } catch {}
+    return "send-failed";
+  }
+  try {
+    await seam.report(act.id, "delivered");
+  } catch {}
+  return "sent";
+}
+
+/**
+ * The watch child's first restart delay: 5 s, or `KB_DISPATCH_BACKOFF_MS`
+ * (a positive integer, at most 60 s) so a test need not wait five seconds.
+ * The doubling and the 60 s cap are unchanged.
+ */
+export function dispatchBackoffStartMs(env: Record<string, string | undefined>): number {
+  const n = Number(env.KB_DISPATCH_BACKOFF_MS);
+  return Number.isInteger(n) && n > 0 && n <= 60_000 ? n : 5_000;
+}
+
+/** Longest unterminated stdout line the watch child may buffer. */
+export const DISPATCH_LINE_CAP = 262_144;
+
+/**
+ * Feed one stdout chunk into the line buffer. Complete lines are returned; a
+ * partial line that outgrows [`DISPATCH_LINE_CAP`] is DROPPED together with
+ * everything up to the next newline (never kept as a torn tail), so the
+ * buffer is bounded and a torn fragment is never parsed as a line.
+ */
+export function dispatchFeed(
+  st: { buf: string; skipping: boolean },
+  chunk: string,
+): string[] {
+  const out: string[] = [];
+  let rest = chunk;
+  if (st.skipping) {
+    const nl = rest.indexOf("\n");
+    if (nl < 0) return out;
+    rest = rest.slice(nl + 1);
+    st.skipping = false;
+  }
+  st.buf += rest;
+  const parts = st.buf.split("\n");
+  st.buf = parts.pop() ?? "";
+  for (const l of parts) if (l.length <= DISPATCH_LINE_CAP) out.push(l);
+  if (st.buf.length > DISPATCH_LINE_CAP) {
+    st.buf = "";
+    st.skipping = true;
+  }
+  return out;
+}
+
+// ============================================================ DISP44 (pure)
+// omp permission capture: the pure parts. The wire is the daemon's
+// `POST /api/dispatch/perm` seam (the one kb-perm.sh uses for Claude); the body
+// is JSON only, so no argument ever reaches a command line.
+
+/** Env gates for the omp permission capture: `KB_PERM=0` (shared with kb-perm.sh) or `KB_PERM_OMP=0` switch it off. */
+export function permEnvAllows(env: Record<string, string | undefined>): boolean {
+  return env.KB_PERM !== "0" && env.KB_PERM_OMP !== "0";
+}
+
+/** `KB_PERM_WAIT_SECS`: default 120, clamped to 5..300, anything unparseable is the default. */
+export function permWaitSecs(env: Record<string, string | undefined>): number {
+  const raw = env.KB_PERM_WAIT_SECS;
+  let n = typeof raw === "string" && /^[0-9]{1,6}$/.test(raw) ? Number(raw) : 120;
+  if (n < 5) n = 5;
+  if (n > 300) n = 300;
+  return n;
+}
+
+/** `KB_PERM_POLL_SECS`: default 1, clamped to 1..5. */
+export function permPollSecs(env: Record<string, string | undefined>): number {
+  const raw = env.KB_PERM_POLL_SECS;
+  let n = typeof raw === "string" && /^[0-9]{1,3}$/.test(raw) ? Number(raw) : 1;
+  if (n < 1) n = 1;
+  if (n > 5) n = 5;
+  return n;
+}
+
+const PERM_VALUE_CAP = 2000;
+const PERM_BODY_CAP = 16 * 1024;
+
+/** Set whenever the cap pass cut or dropped anything. The daemon must know. */
+type PermCut = { cut: boolean };
+
+function permCapValue(v: unknown, depth: number, st: PermCut): unknown {
+  if (typeof v === "string") {
+    if (v.length > PERM_VALUE_CAP) {
+      st.cut = true;
+      return v.slice(0, PERM_VALUE_CAP);
+    }
+    return v;
+  }
+  if (depth >= 3) {
+    if (typeof v === "number" || typeof v === "boolean") return v;
+    if (v !== null && v !== undefined) st.cut = true;
+    return null;
+  }
+  if (Array.isArray(v)) {
+    if (v.length > 50) st.cut = true;
+    return v.slice(0, 50).map((x) => permCapValue(x, depth + 1, st));
+  }
+  if (v && typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    const entries = Object.entries(v as Record<string, unknown>);
+    if (entries.length > 50) st.cut = true;
+    for (const [k, x] of entries.slice(0, 50)) {
+      if (k.length > 64) st.cut = true;
+      out[k.slice(0, 64)] = permCapValue(x, depth + 1, st);
+    }
+    return out;
+  }
+  if (typeof v === "number" || typeof v === "boolean" || v === null) return v;
+  st.cut = true;
+  return null;
+}
+
+/**
+ * The JSON body of the permission POST, or null when `session_id`/`tool_name`
+ * are unusable. The arguments are the event's `input` when it is a plain object
+ * (each string capped at 2000 chars), else the short `prompt.compact` line when
+ * the event carries one (a string value: the daemon summarizes and caps it),
+ * else `{}`. `prompt.full` is never read. The whole body is held under 16 KiB.
+ * Whenever ANY value, array, key or the whole input was cut, the body carries
+ * `truncated: true` so the daemon never treats the argument as complete.
+ */
+export function permRequestBody(
+  sid: string,
+  event: any,
+  waitSecs: number,
+): { text: string } | null {
+  const tool = event?.toolName;
+  if (!dispatchPlainToken(sid) || typeof tool !== "string" || !tool || tool.length > 128) return null;
+  const st: PermCut = { cut: false };
+  let input: unknown = {};
+  const raw = event?.input;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    input = permCapValue(raw, 0, st);
+  } else {
+    const compact = event?.prompt?.compact;
+    if (typeof compact === "string" && compact) {
+      if (compact.length > PERM_VALUE_CAP) st.cut = true;
+      input = compact.slice(0, PERM_VALUE_CAP);
+    }
+  }
+  const mk = (i: unknown) =>
+    JSON.stringify({
+      session_id: sid,
+      tool_name: tool,
+      tool_input: i,
+      harness: "omp",
+      wait_secs: waitSecs,
+      ...(st.cut ? { truncated: true } : {}),
+    });
+  let text = mk(input);
+  if (Buffer.byteLength(text) > PERM_BODY_CAP) {
+    // Too wide: keep only short top-level string values, then nothing.
+    st.cut = true;
+    const slim: Record<string, string> = {};
+    if (input && typeof input === "object") {
+      for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+        if (typeof v === "string") slim[k.slice(0, 32)] = v.slice(0, 300);
+      }
+    }
+    text = mk(slim);
+    if (Buffer.byteLength(text) > PERM_BODY_CAP) text = mk({});
+  }
+  if (Buffer.byteLength(text) > PERM_BODY_CAP) return null;
+  return { text };
 }
 
 export default function kbMemoryOmp(pi: {
@@ -2260,6 +2777,216 @@ export default function kbMemoryOmp(pi: {
     });
   }
 
+  // ============================================================ DISP34 region
+  // The dispatch watch child: ONE `kb dispatch watch --json --session <sid>`
+  // per process, separate from (and never touching) the slate pusher above.
+  // A strict no-op unless the channel is allowed (env), a session id is known
+  // and one probe of the daemon's dispatch list answers 200.
+  type DispatchWatch = {
+    sid: string;
+    child: ReturnType<typeof spawn> | null;
+    buf: string;
+    /** Dropping the rest of an over-long line up to its newline. */
+    skipping: boolean;
+    stopped: boolean;
+    restarting: boolean;
+    backoffMs: number;
+    timer: ReturnType<typeof setTimeout> | null;
+    note: string;
+    /** Act ids already attempted: one delivery attempt per id for the process lifetime of this watch. */
+    seen: Set<string>;
+    /** Acts are handled one at a time, in watch order. */
+    chain: Promise<unknown>;
+  };
+  let dispatchWatch: DispatchWatch | null = null;
+  let dispatchProbing = false;
+  let dispatchNegativeAt = 0;
+
+  const dispatchDebug = (line: string) => {
+    if (process.env.KB_DISPATCH_DEBUG !== "1") return;
+    try {
+      process.stderr.write(`${line}\n`);
+    } catch {}
+  };
+
+  /** Fetch the act once; null unless it is still deliverable to THIS session. */
+  const fetchDispatchAct = async (w: DispatchWatch, id: string): Promise<DispatchAct | null> => {
+    const r = await run(KB, ["dispatch", "show", id, "--json"], { timeoutMs: 5_000 }).catch(
+      () => null,
+    );
+    if (!r || r.code !== 0) return null;
+    return dispatchActFromShow(r.stdout, w.sid, id);
+  };
+
+  /** `kb` through the shared runner; stdout is only ever parsed, never logged. */
+  const dispatchExec: DispatchExec = async (args) => {
+    const r = await run(KB, args, { timeoutMs: 10_000 }).catch(() => null);
+    return r ? { code: r.code, stdout: r.stdout } : { code: 1, stdout: "" };
+  };
+
+  const onDispatchLine = (w: DispatchWatch, line: string) => {
+    const hit = dispatchWatchLine(line, w.sid);
+    if (!hit || w.seen.has(hit.id)) return;
+    w.seen.add(hit.id);
+    const turn = w.chain.then(async () => {
+      if (w.stopped) return;
+      const act = await fetchDispatchAct(w, hit.id);
+      if (!act || w.stopped) return;
+      await dispatchDeliver(act, makeDispatchSeam(w.sid, dispatchExec), {
+        idle: () => {
+          try {
+            return latestCtx?.isIdle?.() === true;
+          } catch {
+            return false;
+          }
+        },
+        send: (message, options) => {
+          if (typeof pi.sendMessage !== "function") {
+            const e: any = new Error("sendMessage is not available");
+            e.kbDispatchReason = "unsupported";
+            throw e;
+          }
+          return pi.sendMessage(message, options);
+        },
+        debug: dispatchDebug,
+        abort: () => {
+          // `ctx.abort()` was observed on omp 19.4.11 (DISP33); without it
+          // the interrupt is refused, never degraded to a plain send.
+          const abort = latestCtx?.abort;
+          if (typeof abort !== "function") {
+            const e: any = new Error("abort is not available");
+            e.kbDispatchReason = "interrupt-unsupported";
+            throw e;
+          }
+          return abort.call(latestCtx);
+        },
+      });
+    });
+    w.chain = turn.catch(() => undefined);
+  };
+
+  const spawnDispatchWatch = (w: DispatchWatch) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(KB, dispatchWatchArgs(w.sid), { stdio: ["ignore", "pipe", "pipe"] });
+    } catch {
+      w.note = "kb could not be started";
+      return;
+    }
+    w.child = child;
+    w.buf = "";
+    w.skipping = false;
+    const startedAt = Date.now();
+    child.stdout?.on("data", (d: any) => {
+      for (const l of dispatchFeed(w, String(d))) onDispatchLine(w, l);
+    });
+    child.stderr?.on("data", (d: any) => {
+      const s = String(d).trim();
+      if (s) w.note = s.split("\n").pop()!.slice(0, 200);
+    });
+    const gone = () => {
+      if (w.child !== child) return;
+      w.child = null;
+      if (w.stopped) return;
+      w.restarting = true;
+      const lived = Date.now() - startedAt;
+      const first = dispatchBackoffStartMs(process.env);
+      const delay = lived > 60_000 ? first : w.backoffMs;
+      w.backoffMs = lived > 60_000 ? first : Math.min(w.backoffMs * 2, 60_000);
+      const t = setTimeout(() => {
+        w.restarting = false;
+        w.timer = null;
+        // Re-probe before every respawn: a daemon that switched dispatch off
+        // ends the child's life without a restart loop.
+        if (!w.stopped) void probeAndSpawnDispatch(w);
+      }, delay);
+      (t as any)?.unref?.();
+      w.timer = t;
+    };
+    child.on("close", gone);
+    child.on("error", gone);
+    try {
+      child.unref();
+      (child.stdout as any)?.unref?.();
+      (child.stderr as any)?.unref?.();
+    } catch {}
+  };
+
+  const probeAndSpawnDispatch = async (w: DispatchWatch) => {
+    if (dispatchProbing) return;
+    dispatchProbing = true;
+    let on = false;
+    try {
+      const r = await run(KB, ["dispatch", "ls", "--json", "--limit", "1"], {
+        timeoutMs: 8_000,
+      }).catch(() => null);
+      on = !!r && r.code === 0;
+    } finally {
+      dispatchProbing = false;
+    }
+    if (w.stopped || dispatchWatch !== w) return;
+    if (!on) {
+      // Dispatch off, daemon down or no `kb`: nothing started, nothing said.
+      dispatchNegativeAt = Date.now();
+      return;
+    }
+    dispatchNegativeAt = 0;
+    if (!w.child) spawnDispatchWatch(w);
+  };
+
+  const startDispatch = (info: { sid: string; isSub?: boolean }) => {
+    try {
+      if (kbOff() || !info.sid || info.isSub) return;
+      if (!dispatchEnvAllows(process.env)) return;
+      if (dispatchWatch && dispatchWatch.sid !== info.sid) stopDispatch();
+      if (dispatchWatch) {
+        // Already running or restarting; after a negative probe, retry no
+        // more often than every DISPATCH_REPROBE_MS.
+        if (dispatchWatch.child || dispatchWatch.restarting || dispatchProbing) return;
+        if (dispatchNegativeAt && Date.now() - dispatchNegativeAt < DISPATCH_REPROBE_MS) return;
+        void probeAndSpawnDispatch(dispatchWatch);
+        return;
+      }
+      const w: DispatchWatch = {
+        sid: info.sid,
+        child: null,
+        buf: "",
+        skipping: false,
+        stopped: false,
+        restarting: false,
+        backoffMs: dispatchBackoffStartMs(process.env),
+        timer: null,
+        note: "",
+        seen: new Set(),
+        chain: Promise.resolve(),
+      };
+      dispatchWatch = w;
+      void probeAndSpawnDispatch(w);
+    } catch {}
+  };
+
+  const stopDispatch = () => {
+    try {
+      const w = dispatchWatch;
+      if (!w) return;
+      dispatchWatch = null;
+      w.stopped = true;
+      if (w.timer) {
+        try {
+          clearTimeout(w.timer);
+        } catch {}
+        w.timer = null;
+      }
+      const c = w.child;
+      w.child = null;
+      try {
+        c?.kill("SIGTERM");
+      } catch {}
+      w.seen.clear();
+    } catch {}
+  };
+  // ========================================================== end DISP34 region
+
   // =================================================================== handlers
   pi.on("session_start", async (_event, ctx) => {
     try {
@@ -2282,6 +3009,7 @@ export default function kbMemoryOmp(pi: {
       // the `before_agent_start` call below is a harmless second attempt for
       // a harness that gives us no usable session id until the first prompt.
       startPush(info);
+      startDispatch(info);
     } catch {}
   });
 
@@ -2295,6 +3023,7 @@ export default function kbMemoryOmp(pi: {
       const info = await sessionInfo(ctx);
       for (const sid of [...pushers.keys()]) if (sid !== info.sid) stopPush(sid);
       startPush(info);
+      startDispatch(info);
     } catch {}
   };
   pi.on("session_switch", onSessionSwapped);
@@ -2308,6 +3037,7 @@ export default function kbMemoryOmp(pi: {
 
     beat("prompt", info);
     startPush(info);
+    startDispatch(info);
 
     // Wake and recall run CONCURRENTLY, not in sequence. omp aborts an
     // extension handler at EXTENSION_HANDLER_TIMEOUT_MS (30 s) and DISCARDS
@@ -2428,6 +3158,156 @@ export default function kbMemoryOmp(pi: {
     } catch {}
   });
 
+  // ============================================================ DISP44 region
+  // omp permission capture. omp fires `tool_approval_requested` only when a
+  // native approval prompt really exists (never in the default `yolo` mode), so
+  // the capture rides it and NEVER waits inside `tool_call` (a waiting
+  // `tool_call` would stall every tool in yolo mode and omp fails it closed
+  // after 30 s). The request goes to the daemon's permission seam; the
+  // operator's Allow once / Deny is applied to omp's own prompt with
+  // `ctx.resolveToolApproval(id, "once"|"deny")` (one call, never "session").
+  // The human at the terminal can answer first: `tool_approval_resolved` for the
+  // same id stops the watch. EVERY other path (feature off, daemon unreachable,
+  // pause, hands-off, timeout, any error) does nothing and omp keeps its own
+  // prompt. The deny message is not deliverable through resolveToolApproval.
+  type PermWatch = { done: boolean; wake: (() => void) | null };
+  const permWatches = new Map<string, PermWatch>();
+
+  const permToken = (): string => {
+    try {
+      const dir = process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), ".config");
+      return (readFileSync(join(dir, "kb", "token"), "utf8").split("\n")[0] || "").trim();
+    } catch {
+      return "";
+    }
+  };
+
+  /** The human answered at the terminal: stop the watch for that approval. */
+  const permHumanAnswered = (event: any) => {
+    try {
+      const w = permWatches.get(String(event?.approvalId ?? ""));
+      if (!w) return;
+      w.done = true;
+      w.wake?.();
+    } catch {}
+  };
+
+  const permCapture = (event: any, ctx: any, info: { sid: string; isSub: boolean }) => {
+    try {
+      if (kbOff() || info.isSub || !info.sid) return;
+      if (!permEnvAllows(process.env)) return;
+      if (event?.answerable !== true) return;
+      const approvalId = event?.approvalId;
+      if (!dispatchPlainToken(approvalId) || permWatches.has(approvalId) || permWatches.size >= 8) return;
+      if (typeof ctx?.resolveToolApproval !== "function") return;
+      const wait = permWaitSecs(process.env);
+      const req = permRequestBody(info.sid, event, wait);
+      if (!req) return;
+      const w: PermWatch = { done: false, wake: null };
+      permWatches.set(approvalId, w);
+      void permWatch(approvalId, info.sid, req.text, wait, w, ctx)
+        .catch(() => {})
+        .finally(() => permWatches.delete(approvalId));
+    } catch {}
+  };
+
+  const permWatch = async (
+    approvalId: string,
+    sid: string,
+    body: string,
+    wait: number,
+    w: PermWatch,
+    ctx: any,
+  ): Promise<void> => {
+    const base = (process.env.KB_DAEMON_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
+    const token = permToken();
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const call = async (method: string, url: string, payload?: string) => {
+      const r = await fetch(url, {
+        method,
+        headers,
+        ...(payload === undefined ? {} : { body: payload }),
+        signal: AbortSignal.timeout(3_000),
+      });
+      return r;
+    };
+    const stateOf = async (r: Response): Promise<{ state: string }> => {
+      const j: any = await r.json().catch(() => null);
+      return { state: typeof j?.state === "string" ? j.state : "" };
+    };
+    let applied = false;
+    const apply = async (state: string) => {
+      if (applied || w.done || (state !== "allow" && state !== "deny")) return;
+      applied = true;
+      try {
+        // Exactly one call; the result (false = the human got there first) is ignored.
+        await ctx.resolveToolApproval(approvalId, state === "allow" ? "once" : "deny");
+      } catch {}
+    };
+    const posted = await call("POST", `${base}/api/dispatch/perm`, body);
+    if (posted.status !== 202) return;
+    const pj: any = await posted.json().catch(() => null);
+    const rid = pj?.id;
+    if (typeof rid !== "string" || !/^d-[0-9]{1,18}$/.test(rid)) return;
+    const deadline = Date.now() + wait * 1000;
+    const pollMs = permPollSecs(process.env) * 1000;
+    let left: "native" | "deadline" | "error" | "gone" = "deadline";
+    for (;;) {
+      if (w.done) {
+        left = "native";
+        break;
+      }
+      if (Date.now() >= deadline) break;
+      let st = "";
+      try {
+        const r = await call("GET", `${base}/api/dispatch/perm/${rid}?session_id=${encodeURIComponent(sid)}`);
+        if (r.status !== 200) {
+          left = "error";
+          break;
+        }
+        st = (await stateOf(r)).state;
+      } catch {
+        left = "error";
+        break;
+      }
+      if (st === "allow" || st === "deny") {
+        await apply(st);
+        return;
+      }
+      if (st === "gone") {
+        left = "gone";
+        break;
+      }
+      if (st !== "pending") {
+        left = "error";
+        break;
+      }
+      if (w.done) continue;
+      await new Promise<void>((res) => {
+        const t = setTimeout(res, pollMs);
+        (t as any).unref?.();
+        w.wake = () => {
+          clearTimeout(t);
+          res();
+        };
+      });
+      w.wake = null;
+    }
+    // Leaving without an answer: close the request so the card leaves Needs
+    // you. At the deadline (or a poll error) its reply is a last poll, so a tap
+    // in the final second is still applied; never after the human answered.
+    try {
+      const g = await call(
+        "POST",
+        `${base}/api/dispatch/perm/${rid}/giveup`,
+        JSON.stringify({ session_id: sid }),
+      );
+      if (g.status === 200 && (left === "deadline" || left === "error")) await apply((await stateOf(g)).state);
+    } catch {}
+  };
+  // ========================================================== end DISP44 region
+
   // Blocked / unblocked — the holder axis of the live-sessions cockpit: an
   // approval prompt hands the turn to the human, its resolution hands it
   // back. kb-beat.sh reads `.message` for the blocked reason.
@@ -2448,10 +3328,13 @@ export default function kbMemoryOmp(pi: {
       });
       openBlock(info, "approval:" + String(event?.toolCallId ?? "?"));
       liveCapture(info, true);
+      // DISP44: after the blocked beat; fire-and-forget, never awaited.
+      permCapture(event, ctx, info);
     } catch {}
   });
 
   pi.on("tool_approval_resolved", async (event, ctx) => {
+    permHumanAnswered(event); // DISP44: the human answered first; stop any capture watch
     try {
       if (!HOOKS || kbOff()) return;
       const info = await sessionInfo(ctx);
@@ -2658,6 +3541,8 @@ export default function kbMemoryOmp(pi: {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    // DISP34: the dispatch watch child dies first, before any await.
+    stopDispatch();
     try {
       if (kbOff()) return;
       const info = await sessionInfo(ctx);

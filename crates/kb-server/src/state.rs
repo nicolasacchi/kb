@@ -340,6 +340,10 @@ pub struct KbContext {
     /// opens an HTTP client to this URL (invariant #2/#4). `None` → this
     /// corpus isn't linked to a kb-code daemon.
     pub code_url: Option<String>,
+    /// CONVREADER — `[kb.foo] code_repos`, the operator-declared repo-root to
+    /// kb-code repo-name map. INERT: surfaced on `GET /api/kbs`, never used
+    /// by any daemon-side logic (invariant #2: a declared claim, no class).
+    pub code_repos: std::collections::BTreeMap<String, String>,
     /// v0.13 — per-kb decay-policy override resolved at boot from
     /// kb.toml `[kb.foo] decay_policy = "strict|balanced|loose"`. Only
     /// applies when this corpus is a memory corpus; the recall route
@@ -1007,6 +1011,9 @@ pub struct KbHandles {
     /// Backs the SPA atlas-overlay's "show sessions" toggle which
     /// re-fetches the same top-N transcripts on each render.
     pub touches_cache: Arc<crate::touches_cache::TouchesCache>,
+    /// TOUCHFIX — the detached single-flight scans feeding `touches_cache`
+    /// (memory-only; see `crate::touches_scan`).
+    pub touches_flights: Arc<crate::touches_scan::TouchesFlights>,
     /// W3.R-b — small LRU memoising the per-session replay timeline
     /// (`GET /api/sessions/{sid}/replay`). Keyed on `(kb, artifact_id,
     /// mtime_unix, scrub-posture)`; a re-indexed capture invalidates on
@@ -1415,6 +1422,7 @@ impl KbHandles {
             state_instance,
             embed_cache: Arc::new(embed_cache),
             touches_cache: Arc::new(crate::touches_cache::TouchesCache::default()),
+            touches_flights: Arc::new(crate::touches_scan::TouchesFlights::from_env()),
             replay_cache: Arc::new(crate::replay_cache::ReplayCache::default()),
             view_cache: Arc::new(crate::replay_cache::ReplayCache::default()),
             live_tail_cache: Arc::new(crate::live_tail_cache::LiveTailCache::default()),

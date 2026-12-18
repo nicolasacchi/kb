@@ -757,13 +757,13 @@ fi
 
 # --- 40. hooks.json wiring ---------------------------------------------------
 if jq -e '
-     (.hooks.PreToolUse | length) == 1
+     (.hooks.PreToolUse | length) >= 1
      and (.hooks.PreToolUse[0] | has("matcher") | not)
      and (.hooks.PreToolUse[0].hooks | length) == 1
      and (.hooks.PreToolUse[0].hooks[0].command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/kb-beat-pretool.sh\" claude")
      and (.hooks.PreToolUse[0].hooks[0].timeout == 5)
    ' "$HOOKS_JSON" >/dev/null 2>&1; then
-  ok "hooks.json: a matcher-less PreToolUse group runs kb-beat-pretool.sh claude (timeout 5)"
+  ok "hooks.json: the first (matcher-less) PreToolUse group runs kb-beat-pretool.sh claude (timeout 5)"
 else
   bad "hooks.json PreToolUse group shape"
 fi
@@ -1534,10 +1534,12 @@ nostdout_row "KB_BEAT_DRYRUN=1 without a log" x "$r"
 if jq -e '
      (.hooks.PermissionRequest | length) == 1
      and (.hooks.PermissionRequest[0] | has("matcher") | not)
-     and (.hooks.PermissionRequest[0].hooks | length) == 1
+     and (.hooks.PermissionRequest[0].hooks | length) == 2
      and (.hooks.PermissionRequest[0].hooks[0].command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/kb-beat-permission.sh\"")
      and (.hooks.PermissionRequest[0].hooks[0].timeout == 5)
-     and (.hooks.PreToolUse | length) == 1 and (.hooks.PreToolUse[0].hooks | length) == 1
+     and (.hooks.PermissionRequest[0].hooks[1].command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/kb-perm.sh\"")
+     and (.hooks.PermissionRequest[0].hooks[1].timeout == 130)
+     and (.hooks.PreToolUse | length) >= 1 and (.hooks.PreToolUse[0].hooks | length) == 1
    ' "$HOOKS_JSON" >/dev/null 2>&1; then
   ok "hooks.json: a matcher-less PermissionRequest group, PreToolUse still one group with one command"
 else
@@ -1566,6 +1568,64 @@ o="$(beat_dryrun claude turn_end '{"session_id":"g2-f2","cwd":"/w","prompt":"not
 o="$(beat_dryrun omp prompt '{"session_id":"g2-f3","cwd":"/w","prompt":"omp prompt"}')"
 [ "$(jget "$o" 'has("first_prompt")')" = "false" ] && ok "first_prompt: claude only" || bad "first_prompt on omp (got: $o)"
 
+# --- GLANCE5: the first_prompt marker is written only after a successful send ----
+G5CACHE="$(mktemp -d)"
+G5BIN="$(mktemp -d)"
+g5_stub() { printf '#!/bin/sh\nexit %s\n' "$1" >"$G5BIN/curl"; chmod +x "$G5BIN/curl"; }
+g5_real() { # real (non-dry-run) beat; waits for the detached subshell (bounded)
+  printf '%s' "$(jq -nc --arg sid "$1" --arg p "$2" '{session_id:$sid,cwd:"/w",prompt:$p}')" \
+    | env XDG_CACHE_HOME="$G5CACHE" PATH="$G5BIN:$PATH" KB_DAEMON_URL=http://127.0.0.1:9 "$BEAT" claude prompt >/dev/null 2>&1
+  local i
+  for i in $(seq 1 50); do
+    ls "$G5CACHE"/kb/first-prompt-* >/dev/null 2>&1 && return 0
+    sleep 0.1
+  done
+  return 0
+}
+g5_marker_count() { ls "$G5CACHE"/kb/first-prompt-* 2>/dev/null | wc -l | tr -d ' '; }
+g5_dry() { # $1 sid, $2 prompt
+  printf '%s' "$(jq -nc --arg sid "$1" --arg p "$2" '{session_id:$sid,cwd:"/w",prompt:$p}')" \
+    | env XDG_CACHE_HOME="$G5CACHE" KB_BEAT_DRYRUN=1 "$BEAT" claude prompt 2>/dev/null
+}
+g5_start() { # $1 sid, $2 source ("" = none), $3 event
+  jq -nc --arg sid "$1" --arg s "$2" '{session_id:$sid,cwd:"/w"} + (if $s != "" then {source:$s} else {} end)' \
+    | env XDG_CACHE_HOME="$G5CACHE" KB_BEAT_DRYRUN=1 "$BEAT" claude "${3:-start}" >/dev/null 2>&1
+}
+g5_stub 22
+g5_real g5-f1 "first words"
+sleep 0.5
+if [ "$(g5_marker_count)" = 0 ] && [ "$(jget "$(g5_dry g5-f1 "again")" '.first_prompt')" = "again" ]; then
+  ok "first_prompt: a failed send leaves no marker, the next prompt still carries first_prompt"
+else
+  bad "failed send consumed the first prompt (markers=$(g5_marker_count))"
+fi
+rm -rf "$G5CACHE"; G5CACHE="$(mktemp -d)"
+g5_stub 0
+g5_real g5-f2 "first words"
+if [ "$(g5_marker_count)" = 1 ] && [ "$(jget "$(g5_dry g5-f2 "second")" 'has("first_prompt")')" = "false" ]; then
+  ok "first_prompt: a successful send writes the marker, the second prompt carries none"
+else
+  bad "successful send marker (markers=$(g5_marker_count))"
+fi
+# resume / compact keep the first prompt of the SAME session id; every other start and end clear it
+for src in resume compact; do
+  rm -rf "$G5CACHE"; G5CACHE="$(mktemp -d)"
+  g5_dry g5-r1 "first" >/dev/null
+  g5_start g5-r1 "$src"
+  [ "$(jget "$(g5_dry g5-r1 "later")" 'has("first_prompt")')" = "false" ] && ok "first_prompt: kept across a $src start" || bad "$src start cleared the marker"
+done
+for src in startup clear ""; do
+  rm -rf "$G5CACHE"; G5CACHE="$(mktemp -d)"
+  g5_dry g5-r2 "first" >/dev/null
+  g5_start g5-r2 "$src"
+  [ "$(jget "$(g5_dry g5-r2 "later")" '.first_prompt')" = "later" ] && ok "first_prompt: cleared by a start with source '${src:-none}'" || bad "start '$src' kept the marker"
+done
+rm -rf "$G5CACHE"; G5CACHE="$(mktemp -d)"
+g5_dry g5-r3 "first" >/dev/null
+g5_start g5-r3 resume end
+[ "$(jget "$(g5_dry g5-r3 "later")" '.first_prompt')" = "later" ] && ok "first_prompt: end clears it even with a source" || bad "end kept the marker"
+rm -rf "$G5CACHE" "$G5BIN"
+
 # --- KB_BEAT_CONTENT=0: no free text at all ------------------------------------------
 NC="KB_BEAT_CONTENT=0"
 oq="$(g2_pre "$(g2_ask g2-c1 "a question?" 3)" $NC)"
@@ -1590,6 +1650,88 @@ else
 fi
 o="$(printf '%s' '{"session_id":"g2-c4","title":"a title"}' | env KB_BEAT_DRYRUN=1 "$BEAT" claude status 2>/dev/null)"
 [ "$(jget "$o" '.title')" = "a title" ] && ok "a title-only status beat sends the title (content on)" || bad "title-only status (got: $o)"
+
+# --- DISPSLASH2: local built-ins post no prompt; manual compaction returns the ball ---
+ds_prompt() { # <sid> <prompt text> -> dry-run body (empty when nothing is posted)
+  jq -cn --arg s "$1" --arg p "$2" '{session_id: $s, cwd: "/tmp/ds2", prompt: $p}' \
+    | env KB_BEAT_DRYRUN=1 "$BEAT" claude prompt 2>/dev/null
+}
+ds_cache="$XDG_CACHE_HOME/kb"
+ds_skip=1
+for t in "/compact" "/clear" "/cost" "/compact focus on the diff" "/COMPACT" "/status
+more"; do
+  [ -z "$(ds_prompt ds2-skip "$t")" ] || { ds_skip=0; bad "DISPSLASH2 built-in '$t' posted a prompt"; }
+done
+[ "$ds_skip" = 1 ] && ok "DISPSLASH2: /compact /clear /cost (with args, any case) post no prompt beat"
+ds_iso="$TMPROOT/ds2-iso"
+mkdir -p "$ds_iso"
+o="$(jq -cn '{session_id:"ds2-iso",prompt:"/compact now"}' | env XDG_CACHE_HOME="$ds_iso" KB_BEAT_DRYRUN=1 "$BEAT" claude prompt 2>/dev/null)"
+if [ -z "$o" ] && ! ls "$ds_iso"/kb/first-prompt-* >/dev/null 2>&1; then
+  ok "DISPSLASH2: a skipped built-in does not consume the first-prompt marker"
+else bad "DISPSLASH2: skipped built-in marker (got: $o)"; fi
+ds_post=1
+for t in "/review" "/my-skill x" "hello" "/compactx" "/init"; do
+  o="$(ds_prompt "ds2-post-$ds_post" "$t")"
+  [ "$(jget "$o" '.event')" = "prompt" ] || bad "DISPSLASH2 '$t' did not post prompt (got: $o)"
+  ds_post=$((ds_post + 1))
+done
+ok "DISPSLASH2: skills, custom commands, similar names and plain text still post prompt"
+o="$(printf '%s' '{"session_id":"ds2-np","cwd":"/tmp/x"}' | env KB_BEAT_DRYRUN=1 "$BEAT" claude prompt 2>/dev/null)"
+[ "$(jget "$o" '.event')" = "prompt" ] && ok "DISPSLASH2: a prompt without text posts as before" || bad "no-text prompt (got: $o)"
+o="$(printf '%s' '{"session_id":"ds2-np2","prompt":42}' | env KB_BEAT_DRYRUN=1 "$BEAT" claude prompt 2>/dev/null)"
+[ "$(jget "$o" '.event')" = "prompt" ] && ok "DISPSLASH2: a non-string prompt posts as before" || bad "non-string prompt (got: $o)"
+
+ds_start() { # <sid> <source> -> dry-run body
+  jq -cn --arg s "$1" --arg src "$2" '{session_id: $s, cwd: "/tmp/ds2", source: $src}' \
+    | env KB_BEAT_DRYRUN=1 "$BEAT" claude start 2>/dev/null
+}
+ds_pre() { # <sid> <trigger> -> prints stdout, returns rc
+  local out rc
+  out="$(jq -cn --arg s "$1" --arg t "$2" '{session_id: $s, trigger: $t}' | env KB_BEAT_DRYRUN=1 "$BEAT" claude precompact 2>/dev/null)"
+  rc=$?
+  printf '%s' "$out"
+  return "$rc"
+}
+out="$(ds_pre ds2-c1 manual)"; rc=$?
+[ "$rc" -eq 0 ] && [ -z "$out" ] && ok "DISPSLASH2: precompact posts nothing and exits 0" || bad "precompact (rc=$rc out=$out)"
+o="$(ds_start ds2-c1 compact)"
+if [ "$(jget "$o" '.event')" = "turn_end" ] && [ "$(jget "$o" '.last_line // "none"')" = "none" ] \
+   && [ "$(jget "$o" '.detail // "none"')" = "none" ]; then
+  ok "DISPSLASH2: manual precompact then SessionStart compact posts turn_end (no last_line, no detail)"
+else bad "manual compact start (got: $o)"; fi
+o="$(ds_start ds2-c1 compact)"
+[ "$(jget "$o" '.event')" = "start" ] && ok "DISPSLASH2: the marker is consumed, a second compact start posts start" || bad "second compact start (got: $o)"
+ds_pre ds2-c2 auto >/dev/null
+o="$(ds_start ds2-c2 compact)"
+[ "$(jget "$o" '.event')" = "start" ] && ok "DISPSLASH2: auto precompact leaves no marker, compact start posts start" || bad "auto compact start (got: $o)"
+ds_pre ds2-c3 manual >/dev/null
+ds_mk="$(ls -t "$ds_cache"/compact-manual-* 2>/dev/null | head -1)"
+[ -n "$ds_mk" ] && printf '%s\n' "$(( $(date +%s) - 660 ))" >"$ds_mk"
+o="$(ds_start ds2-c3 compact)"
+[ -n "$ds_mk" ] && [ "$(jget "$o" '.event')" = "start" ] && ok "DISPSLASH2: an 11-minute-old marker is ignored (start)" || bad "stale marker (marker=$ds_mk got: $o)"
+for src in clear resume startup; do
+  ds_pre "ds2-s-$src" manual >/dev/null
+  o="$(ds_start "ds2-s-$src" "$src")"
+  [ "$(jget "$o" '.event')" = "start" ] || bad "DISPSLASH2: source=$src start changed (got: $o)"
+done
+ok "DISPSLASH2: clear/resume/startup starts are unchanged (start)"
+# the synthetic turn_end carries NO companion status even with permission_mode
+ds_clog="$TMPROOT/ds2-companion.log"
+: >"$ds_clog"
+ds_cr="$TMPROOT/ds2-crepo"
+git init -q -b feat/c "$ds_cr" 2>/dev/null
+ds_pre ds2-pm manual >/dev/null
+o="$(jq -cn --arg c "$ds_cr" '{session_id:"ds2-pm",cwd:$c,source:"compact",permission_mode:"plan"}' | env KB_BEAT_DRYRUN=1 KB_BEAT_COMPANION_LOG="$ds_clog" "$BEAT" claude start 2>/dev/null)"
+sleep 1
+[ "$(jget "$o" '.event')" = "turn_end" ] && [ ! -s "$ds_clog" ] \
+  && ok "DISPSLASH2: the synthetic turn_end sends no companion status" || bad "synthetic turn_end companion (o=$o log=$(cat "$ds_clog"))"
+# control: a real turn_end with the same input does send one
+ds_pre ds2-pm2 manual >/dev/null
+jq -cn --arg c "$ds_cr" '{session_id:"ds2-pm2",cwd:$c,permission_mode:"plan"}' | env KB_BEAT_DRYRUN=1 KB_BEAT_COMPANION_LOG="$ds_clog" "$BEAT" claude turn_end >/dev/null 2>&1
+for _ in $(seq 1 30); do [ -s "$ds_clog" ] && break; sleep 0.1; done
+[ -s "$ds_clog" ] && ok "DISPSLASH2: a real turn_end still sends its companion status" || bad "control companion missing"
+o="$(jq -cn '{session_id:"ds2-kill",prompt:"/compact"}' | env KB_BEAT=0 KB_BEAT_DRYRUN=1 "$BEAT" claude prompt 2>/dev/null)"
+[ -z "$o" ] && ok "DISPSLASH2: KB_BEAT=0 stays silent" || bad "KB_BEAT=0 (got: $o)"
 
 echo
 echo "passed=$PASS failed=$FAIL"

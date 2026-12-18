@@ -1,0 +1,43 @@
+// CONVREADER: the Conversation view's code reader, from data kb already serves. The kb is the
+// session card's own corpus; its `code_url` and declared `code_repos` come off the shared `["kbs"]`
+// query (no request of its own, none to kb-code), the commits' repo roots from the commit list the
+// view already loads. Memoised so the link context changes only when an input does.
+
+import { useMemo } from "react";
+import type { CommitOut } from "../../api/generated/CommitOut";
+import { useKbs } from "../../hooks/useKbs";
+import { useSessionCard } from "../../hooks/useSessionCard";
+import { validCodeUrl } from "../../lib/linkifyCitations";
+import { buildCodeReader } from "./codeReaderRoots";
+import type { CodeReaderResolver } from "./convLinks";
+
+export const REASON_NO_CODE_URL = "This corpus has no code reader (code_url is not set)";
+export const REASON_NO_CODE_REPOS = "No code_repos map is declared for this corpus, so no repo is known";
+export const REASON_KBS_ERROR = "The code reader settings could not be loaded";
+export const REASON_NO_CORPUS = "This session has no captured corpus yet, so no code reader is known";
+
+export interface ConvCodeReader {
+  reader: CodeReaderResolver | undefined;
+  /** Why there is no reader; undefined while it is still loading or when there is one. */
+  reason: string | undefined;
+}
+
+export function useConvCodeReader(sid: string, commits: readonly CommitOut[] | undefined): ConvCodeReader {
+  const { card } = useSessionCard(sid);
+  const kbs = useKbs();
+  const kb = card?.kb ?? "";
+  const kbRow = kb ? kbs.data?.find((k) => k.name === kb) : undefined;
+  const codeUrl = validCodeUrl(kbRow?.code_url);
+  const codeRepos = kbRow?.code_repos;
+  const kbsError = kbs.isError && kbs.data === undefined;
+  const cardLoaded = card !== null;
+  const kbsLoaded = kbs.data !== undefined;
+  return useMemo<ConvCodeReader>(() => {
+    if (kbsError) return { reader: undefined, reason: REASON_KBS_ERROR };
+    if (!cardLoaded || !kbsLoaded) return { reader: undefined, reason: undefined };
+    if (!kb) return { reader: undefined, reason: REASON_NO_CORPUS };
+    if (!codeUrl) return { reader: undefined, reason: REASON_NO_CODE_URL };
+    const reader = buildCodeReader({ codeUrl, codeRepos, commits });
+    return reader ? { reader, reason: undefined } : { reader: undefined, reason: REASON_NO_CODE_REPOS };
+  }, [kbsError, cardLoaded, kbsLoaded, kb, codeUrl, codeRepos, commits]);
+}

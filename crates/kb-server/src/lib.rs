@@ -8,6 +8,9 @@
 //! both call `serve_loop`; `serve(config)` is a single-shot convenience.
 
 pub mod dispatch_delivery;
+pub mod dispatch_keys;
+pub mod dispatch_rules;
+pub mod dispatch_slash;
 pub mod embed_cache;
 pub mod live_registry;
 pub mod live_tail_cache;
@@ -21,6 +24,7 @@ pub mod slate_registry;
 pub mod state;
 pub mod terminal;
 pub mod touches_cache;
+pub mod touches_scan;
 
 use anyhow::{Context, Result};
 use kb_core::{
@@ -526,6 +530,10 @@ pub async fn serve_with_paths(
         handles.clone(),
         config.server.log_retention_days,
     ));
+    // DISP42 — a restart ends every permission request still waiting for the
+    // operator (the hook that asked died with the old process), eagerly, so
+    // no card outlives it. One-shot; inert unless `[dispatch] enabled`.
+    tasks.push(routes::dispatch_perm::spawn_boot_expiry(handles.clone()));
     // One-shot startup auto-compact for kbs whose lance dataset has
     // shredded into many small fragments / many manifest versions. The
     // helper inspects each kb's dataset shape via `dataset_stats()`
@@ -1819,6 +1827,9 @@ pub async fn serve_on_random_port_with_paths_and_spa(
         handles.clone(),
         config.server.log_retention_days,
     ));
+    // DISP42 — the boot expiry of waiting permission requests, here too, so
+    // an integration test can pin it. Detached like the tasks above.
+    drop(routes::dispatch_perm::spawn_boot_expiry(handles.clone()));
     let app = build_router(handles);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -2687,6 +2698,7 @@ async fn bring_up_kb(
             slo_targets: kb_section.slo.unwrap_or_default().targets(),
             slo_recall_window_days: kb_section.slo.unwrap_or_default().recall_window_days(),
             code_url: kb_section.code_url.clone(),
+            code_repos: kb_section.code_repos.clone(),
             memory_decay_policy: kb_section.decay_policy.as_deref().and_then(|s| {
                 let parsed = kb_core::memory::DecayPolicy::parse(s);
                 if parsed.is_none() {

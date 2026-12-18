@@ -522,9 +522,8 @@
     padding: var(--pad-2) var(--pad-3) var(--pad-3);
     border-bottom: 1px solid var(--rule);
     min-width: 0;
-    /* The page below is a fixed-height column with its own scroller: the band is bounded and scrolls inside. */
-    max-height: 45vh;
-    overflow-y: auto;
+    /* GLANCE5: on a phone the page itself scrolls (mobile.css), so the band takes its content height
+       and scrolls with the page; it is never a nested scroller. */
   }
   :root:root .kb-nowf > * {
     flex: none;
@@ -583,6 +582,12 @@
   :root:root .kb-nowf__group-toggle .kb-nowf__group-name {
     flex: 1 1 auto;
   }
+  :root:root .kb-nowf__group-needyou {
+    flex: none;
+    color: var(--danger);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+  }
   :root:root .kb-nowf__group-chev {
     flex: none;
     transform: rotate(0deg);
@@ -597,9 +602,8 @@
     min-width: 0;
   }
   :root:root .kb-nowf__top {
-    position: sticky;
-    top: 0;
-    z-index: var(--z-bar);
+    /* GLANCE5: no band scroller to stick to; static so it never overlaps the Spine. */
+    position: static;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -855,5 +859,27 @@
   :root:root .kb-nowf__seg-btn {
     min-height: var(--touch-min);
     min-width: var(--touch-min);
+  }
+
+  /* ── DISP24: the control banner and the controlled chip ─────────────────────────────────────────────
+     The banner sits in normal flow above the terminal stage (never fixed or sticky), so it cannot cover
+     the input bar or the choice bar; every control in it is a 44 px target. */
+  :root:root .kb-ctlbanner {
+    position: static;
+    padding: var(--pad-2);
+  }
+  :root:root .kb-ctlbanner .kb-dispatch__btn,
+  :root:root .kb-ctlbanner .kb-ctlbanner__more {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-ctlbanner .kb-dispatch__btn {
+    width: auto;
+  }
+  :root:root .kb-dispatch-controlled {
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2);
   }
 }

@@ -11,6 +11,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 let reportAtEnd: (atEnd: boolean) => void = () => undefined;
 const scrollToEnd = vi.fn();
 
+// CONVREADER: the link context needs no code reader here (it would otherwise need a query client).
+vi.mock("./useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
 vi.mock("./ConvViewList", () => ({
   ConvViewList: forwardRef(function ConvViewListStub(props: { onAtEnd(a: boolean): void }, ref): ReactElement {
     reportAtEnd = props.onAtEnd;
@@ -33,6 +35,7 @@ vi.mock("../../hooks/useConvTurns", () => ({
     loadOlder: vi.fn(async () => undefined),
   }),
 }));
+vi.mock("../../hooks/useDispatch", () => ({ useDispatchEnabled: () => false }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
 vi.mock("../../hooks/useSessionRefs", () => ({
   useSessionFiles: () => ({ data: [] }),

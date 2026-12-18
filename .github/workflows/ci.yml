@@ -1624,12 +1624,21 @@ jobs:
         run: |
           bun --version
           bash plugins/kb-memory/hooks/tests/test-omp-slate.sh
+          # DISP34 - the dispatch extension channel (watch child, gates, delivery seam).
+          bash plugins/kb-memory/hooks/tests/test-omp-dispatch.sh
+          # DISP44 - omp permission capture (fake daemon, recording resolveToolApproval).
+          bash plugins/kb-memory/hooks/tests/test-omp-perm.sh
           # v0.45 OC - the capture spawn path: owned (own process group),
           # terminated on timeout/abort, omp's group never signalled.
           bash plugins/kb-memory/hooks/tests/test-omp-capture-lifecycle.sh
           # OL PRES1 - the write-tool beat path matrix, KB_BEAT_PATHS=0 and
           # repo-identity caching (git + jq are preinstalled on the runner).
           bash plugins/kb-memory/hooks/tests/test-beat.sh
+          # DISP41 - kb-ask.sh against a fake daemon (python3 stdlib): the exact
+          # updatedInput golden, and every other path prints nothing.
+          bash plugins/kb-memory/hooks/tests/test-ask.sh
+          # DISP42 - the Claude permission hook (fake curl, nothing prints on any fall-through path).
+          bash plugins/kb-memory/hooks/tests/test-perm.sh
           # OL PRES4 - kb-omp.ts's tool_call path hand-off and blocked/unblocked beats.
           bash plugins/kb-memory/hooks/tests/test-omp-beats.sh
           bash plugins/kb-memory/hooks/tests/test-status-tee.sh

@@ -24,5 +24,6 @@ mod search_json;
 mod search_scope;
 mod session_brief;
 mod session_card;
+mod session_touches;
 mod share;
 mod slate;

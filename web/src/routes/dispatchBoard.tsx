@@ -1,19 +1,52 @@
-import { useMemo, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { useMemo, useState, type ReactNode } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { PageHeader } from "@kb/ui/PageHeader";
 import { StateCard } from "@kb/ui/StateCard";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
-import { useDispatch } from "../hooks/useDispatch";
+import { useDispatch, useDispatchRules } from "../hooks/useDispatch";
 import { useDispatchActions } from "../hooks/useDispatchActions";
+import { useKeysOffers } from "../hooks/useKeysOffers";
+import { useLiveSessions } from "../hooks/useLiveSessions";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useNowTick } from "../hooks/useNowTick";
 import { useConfirm } from "../components/ConfirmProvider";
-import { approveAct, denyAct, setHandsOff, setPaused, stopChain } from "../api/dispatch";
-import { needsYou, sessionToggles, threadRows } from "../lib/dispatchBoard";
+import {
+  answerQuestion,
+  approveAct,
+  denyAct,
+  revokeRule,
+  setHandsOff,
+  setPaused,
+  stopChain,
+  type DispatchRule,
+} from "../api/dispatch";
+import {
+  chainSummaries,
+  filterActs,
+  isPermission,
+  needsYou,
+  parseBoardFilter,
+  READ_ONLY_TEXT,
+  sessionToggles,
+  stopChainConfirmBody,
+  threadRows,
+  type RuleForm,
+} from "../lib/dispatchBoard";
+import { AskQuestions } from "../components/dispatch/AskQuestions";
 import { NeedsYou } from "../components/dispatch/NeedsYou";
 import { ActList } from "../components/dispatch/ActList";
 import { PolicyBar } from "../components/dispatch/PolicyBar";
+import { Rules } from "../components/dispatch/Rules";
 import "../styles/dispatch.css";
+
+/** The chip of the active Acts filter: session and/or chain, or just "Waiting for you". */
+function filterLabel(f: { session?: string; root?: string; pending?: boolean }): string {
+  const parts: string[] = [];
+  if (f.pending === true) parts.push("Waiting for you");
+  if (f.session !== undefined) parts.push(`Session ${f.session}`);
+  if (f.root !== undefined) parts.push(f.session !== undefined ? `chain ${f.root}` : `Chain ${f.root}`);
+  return parts.join(" / ");
+}
 
 // DISP14 — the Dispatch board: WHO did WHAT to WHOM, at a glance, and the
 // operator's own controls (approve/deny, pause, hands-off, stop a chain).
@@ -26,24 +59,66 @@ export default function DispatchBoardRoute() {
   const identity = useIdentity();
   const actions = useDispatchActions();
   const confirm = useConfirm();
-  const now = useNowTick();
+  // A finer tick than the age labels need: the consent cards count their five minutes down.
+  const now = useNowTick(10_000);
   // The operator routes ride the terminal-tier gate: with that tier not
   // admitted for this caller the board is read-only, and says so.
   const canAct = identity?.terminal_admitted === true;
 
   const needs = useMemo(() => needsYou(data.acts), [data.acts]);
-  const rows = useMemo(() => threadRows(data.acts), [data.acts]);
+  // DISP45: a session blocked on a permission dialog with NO hook request is offered the keys fallback. A session
+  // that already has a permission card is skipped here (the hook path wins; the daemon answers null for it too).
+  const live = useLiveSessions();
+  const permSessions = useMemo(
+    () => new Set(needs.filter(isPermission).flatMap((a) => (a.to?.session_id ? [a.to.session_id] : []))),
+    [needs],
+  );
+  const keys = useKeysOffers(live.rows, permSessions, canAct && data.status === "ready");
+  // DISP43: the standing rules (null while loading or when the permission hook is off: no editor then) and the
+  // pre-filled draft an "Always allow this for..." tap hands over. The draft posts nothing by itself.
+  const rules = useDispatchRules(data.status === "ready");
+  const [draft, setDraft] = useState<RuleForm | null>(null);
+  // DISPRULEUI: the card that produced the draft, and (after Create rule) the card told its rule answers FUTURE requests.
+  const [draftFrom, setDraftFrom] = useState<string | null>(null);
+  const [ruleMadeFor, setRuleMadeFor] = useState<string | null>(null);
+  // DISP24: `?session=` / `?root=` narrow the Acts list only (the Needs-you list is never filtered).
+  const [params, setParams] = useSearchParams();
+  const filter = useMemo(() => parseBoardFilter(params.toString()), [params]);
+  const filtered = filter.session !== undefined || filter.root !== undefined || filter.pending === true;
+  const view = useMemo(() => filterActs(data.acts, filter), [data.acts, filter]);
+  const rows = useMemo(() => threadRows(view), [view]);
   const toggles = useMemo(() => sessionToggles(data.acts, data.policy), [data.acts, data.policy]);
 
+  const clearFilter = () => {
+    const next = new URLSearchParams(params);
+    next.delete("session");
+    next.delete("root");
+    next.delete("pending");
+    setParams(next);
+  };
+
+  // No optimistic state: after the confirm the rows change only when the `dispatch.updated` re-read lands.
   const onStopChain = async (root: string) => {
+    const undelivered = chainSummaries(data.acts).find((c) => c.root === root)?.undelivered ?? 0;
     const ok = await confirm({
       title: `Stop chain ${root}?`,
-      body: "This cancels every act in the chain that has not been delivered yet. Acts already delivered are not recalled and no terminal is closed.",
+      body: stopChainConfirmBody(undelivered, root),
       confirmLabel: "Stop chain",
       danger: true,
     });
     if (!ok) return;
     await actions.run(`stop:${root}`, () => stopChain(root));
+  };
+
+  const onRevokeRule = async (rule: DispatchRule) => {
+    const ok = await confirm({
+      title: `Revoke rule ${rule.id}?`,
+      body: `Requests it covered will ask you again from the next one.`,
+      confirmLabel: "Revoke",
+      danger: true,
+    });
+    if (!ok) return;
+    await actions.run(`rule:revoke:${rule.id}`, () => revokeRule(rule.id));
   };
 
   let body: ReactNode;
@@ -72,7 +147,7 @@ export default function DispatchBoardRoute() {
       <>
         {!canAct && (
           <p className="kb-dispatch__readonly" role="note" data-testid="dispatch-readonly">
-            Read-only: approving, denying, pausing and stopping need the terminal tier ([terminal] enabled) for this caller.
+            {READ_ONLY_TEXT}
           </p>
         )}
         <PolicyBar
@@ -83,24 +158,69 @@ export default function DispatchBoardRoute() {
           onPause={(p) => void actions.run("pause", () => setPaused(p))}
           onHandsOff={(sid, on) => void actions.run(`hands:${sid}`, () => setHandsOff(sid, on))}
         />
+        <AskQuestions
+          acts={data.acts}
+          canAct={canAct}
+          actions={actions}
+          now={now}
+          onAnswer={(id, options) => void actions.run(`answer:${id}`, () => answerQuestion(id, options))}
+        />
         <NeedsYou
           acts={needs}
           canAct={canAct}
           actions={actions}
           now={now}
-          onApprove={(id) => void actions.run(`approve:${id}`, () => approveAct(id))}
+          onApprove={(id, text) => void actions.run(`approve:${id}`, () => approveAct(id, text))}
           onDeny={(id) => void actions.run(`deny:${id}`, () => denyAct(id))}
+          onAlwaysAllow={
+            rules === null
+              ? undefined
+              : (form, actId) => {
+                  setDraftFrom(actId);
+                  setRuleMadeFor(null);
+                  setDraft(form);
+                }
+          }
+          ruleMadeFor={ruleMadeFor !== null && needs.some((a) => a.id === ruleMadeFor) ? ruleMadeFor : undefined}
+          keys={keys}
         />
+        {rules !== null && (
+          <Rules
+            rules={rules}
+            canAct={canAct}
+            actions={actions}
+            draft={draft}
+            onDraftDone={(created) => {
+              if (created && draftFrom !== null) setRuleMadeFor(draftFrom);
+              setDraft(null);
+              setDraftFrom(null);
+            }}
+            onRevoke={(r) => void onRevokeRule(r)}
+            now={now}
+          />
+        )}
         <section className="kb-dispatch__all" aria-labelledby="kb-dispatch-all-h">
           <h2 id="kb-dispatch-all-h" className="kb-dispatch__h2">
             Acts <span className="kb-dispatch__count">{rows.length}</span>
           </h2>
+          {filtered && (
+            <p className="kb-dispatch__filter" data-testid="dispatch-filter">
+              <span className="kb-dispatch__chip">
+                {filterLabel(filter)}
+              </span>
+              <button type="button" className="kb-dispatch__btn kb-dispatch__btn--quiet" aria-label="Clear filter" onClick={clearFilter}>
+                Clear
+              </button>
+            </p>
+          )}
           {rows.length === 0 ? (
             <p className="kb-dispatch__quiet" data-testid="dispatch-empty">
-              No dispatch acts yet. When an agent or you tell a session to do something, it is listed here.
+              {filtered
+                ? "No dispatch acts match this filter."
+                : "No dispatch acts yet. When an agent or you tell a session to do something, it is listed here."}
             </p>
           ) : (
-            <ActList rows={rows} acts={data.acts} canAct={canAct} actions={actions} onStopChain={(r) => void onStopChain(r)} now={now} />
+            <ActList rows={rows} acts={view} canAct={canAct} actions={actions} onStopChain={(r) => void onStopChain(r)} now={now} />
           )}
           {data.truncated && <p className="kb-dispatch__quiet">Older acts are not shown: this lists the newest 200.</p>}
         </section>

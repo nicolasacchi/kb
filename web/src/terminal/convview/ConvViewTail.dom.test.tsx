@@ -15,6 +15,8 @@ const fake = vi.hoisted(() => ({
 }));
 const toastErr = vi.hoisted(() => vi.fn());
 
+// CONVREADER: the link context needs no code reader here (it would otherwise need a query client).
+vi.mock("./useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
 vi.mock("../../lib/toast", () => ({ toast: { err: toastErr, ok: vi.fn(), info: vi.fn() } }));
 vi.mock("../../hooks/useConvTail", () => ({ useConvTail: () => fake.tail }));
 vi.mock("../../hooks/useConvTurns", () => {
@@ -48,6 +50,7 @@ vi.mock("../../hooks/useConvTurns", () => {
     }),
   };
 });
+vi.mock("../../hooks/useDispatch", () => ({ useDispatchEnabled: () => false }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: fake.row ? [fake.row] : [], loading: false }) }));
 vi.mock("../../hooks/useSessionRefs", () => ({ useSessionFiles: () => ({ data: [] }), useSessionCommits: () => ({ data: [] }) }));
 vi.mock("../../hooks/useConvFind", async (orig) => ({
