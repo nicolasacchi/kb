@@ -24,6 +24,7 @@ function kb(name: string, memory_scope: string | null): KbSummary {
     default_search_category: null,
     code_url: null,
     embedding_model: null,
+    project_slugs: [],
   };
 }
 

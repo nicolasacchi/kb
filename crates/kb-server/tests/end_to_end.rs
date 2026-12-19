@@ -921,6 +921,48 @@ async fn kbs_route_exposes_code_repos_when_configured() {
     }
 }
 
+/// ux-01 — `[kb.*] project_slugs` rides `GET /api/kbs` (full and
+/// `?counts=false`) as an array that is always present, empty when unset.
+#[tokio::test]
+async fn kbs_route_exposes_project_slugs_always_as_an_array() {
+    let (_tmp, mut cfg, paths) = fixture_corpus();
+    let client = reqwest::Client::new();
+    let fetch = |addr| {
+        let client = client.clone();
+        async move {
+            let mut out = Vec::new();
+            for q in ["/api/kbs", "/api/kbs?counts=false"] {
+                let body: Vec<serde_json::Value> = client
+                    .get(url(addr, q))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                out.push(body[0]["project_slugs"].clone());
+            }
+            out
+        }
+    };
+    cfg.kb
+        .get_mut(&KbName::new("smoke").unwrap())
+        .unwrap()
+        .project_slugs = vec!["example-repo".into()];
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
+        .await
+        .expect("serve");
+    common::wait_docs_listed(addr, "smoke", 4).await;
+    for v in fetch(addr).await {
+        assert_eq!(v, serde_json::json!(["example-repo"]));
+    }
+    // Unset: present and empty, never absent.
+    let (_tmp2, addr2) = boot().await;
+    for v in fetch(addr2).await {
+        assert_eq!(v, serde_json::json!([]));
+    }
+}
+
 #[tokio::test]
 async fn search_route_returns_bm25_hits() {
     let (_tmp, addr) = boot().await;

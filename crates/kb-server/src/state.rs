@@ -344,6 +344,11 @@ pub struct KbContext {
     /// kb-code repo-name map. INERT: surfaced on `GET /api/kbs`, never used
     /// by any daemon-side logic (invariant #2: a declared claim, no class).
     pub code_repos: std::collections::BTreeMap<String, String>,
+    /// ux-01 — `[kb.foo] project_slugs`, git main-checkout basenames that
+    /// resolve to this corpus. INERT on the daemon (the CLI resolves the
+    /// alias); surfaced on `GET /api/kbs` so a client with no local
+    /// `kb.toml` sees the same aliases the daemon was started with.
+    pub project_slugs: Vec<String>,
     /// v0.13 — per-kb decay-policy override resolved at boot from
     /// kb.toml `[kb.foo] decay_policy = "strict|balanced|loose"`. Only
     /// applies when this corpus is a memory corpus; the recall route

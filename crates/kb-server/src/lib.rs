@@ -2699,6 +2699,7 @@ async fn bring_up_kb(
             slo_recall_window_days: kb_section.slo.unwrap_or_default().recall_window_days(),
             code_url: kb_section.code_url.clone(),
             code_repos: kb_section.code_repos.clone(),
+            project_slugs: kb_section.project_slugs.clone(),
             memory_decay_policy: kb_section.decay_policy.as_deref().and_then(|s| {
                 let parsed = kb_core::memory::DecayPolicy::parse(s);
                 if parsed.is_none() {
