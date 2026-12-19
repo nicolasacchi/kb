@@ -607,6 +607,7 @@ async fn run_doctor_once(endpoint: Option<&str>, bearer: Option<&str>) -> Result
     let client = crate::http::client_with_timeout_and_bearer(5, bearer)?;
 
     // 1) identity reachability
+    let mut share_body = serde_json::Value::Null;
     let identity_url = format!("{base}/api/identity");
     let started = Instant::now();
     match client.get(&identity_url).send().await {
@@ -620,6 +621,7 @@ async fn run_doctor_once(endpoint: Option<&str>, bearer: Option<&str>) -> Result
                 "identity",
                 format!("{name} v{version} @ {host} ({elapsed}ms)"),
             ));
+            share_body = body;
         }
         Ok(r) => report.push(Check::fail(
             "identity",
@@ -630,6 +632,11 @@ async fn run_doctor_once(endpoint: Option<&str>, bearer: Option<&str>) -> Result
 
     // 2) kbs configured
     if report.last_status_is_ok() {
+        // Share token: only when sharing is configured; never a FAIL.
+        if let Some(c) = share_token_check(&share_body) {
+            report.push(c);
+        }
+
         // Names only (the loops below read `name`): config-only listing.
         let kbs_url = format!("{base}/api/kbs?counts=false");
         let kbs: Vec<serde_json::Value> = match client.get(&kbs_url).send().await {
@@ -1013,6 +1020,32 @@ fn decode_skips_check(stats_body: &serde_json::Value) -> Check {
     }
 }
 
+/// `share-token` check from the `share` block of `GET /api/identity`
+/// (`{configured, token_present}`, flags only). `None` when sharing is not
+/// configured or the daemon predates the block (nothing to say); OK when a
+/// token is present; WARN (never FAIL) when sharing is configured but the
+/// daemon process has no token — share create/update/revoke would fail.
+fn share_token_check(identity: &serde_json::Value) -> Option<Check> {
+    let share = identity.get("share")?;
+    if !share.get("configured").and_then(|v| v.as_bool())? {
+        return None;
+    }
+    if share.get("token_present").and_then(|v| v.as_bool())? {
+        return Some(Check::ok(
+            "share-token",
+            "sharing configured, token present in the daemon environment".into(),
+        ));
+    }
+    Some(Check::warn(
+        "share-token",
+        "[share] is configured but the daemon has no API token in its environment, so \
+         `kb share` create/update/revoke will fail — export the variable named by \
+         `api_token_env` / `token_env` in kb.toml (default KB_CF_API_TOKEN / KB_GH_TOKEN) \
+         to the daemon process and restart it"
+            .into(),
+    ))
+}
+
 /// Subscribe to /api/events briefly and report whether any frame
 /// (any kind, not just metrics.tick) arrived within 3s. Returns a
 /// Check labeled "event-bus".
@@ -1064,6 +1097,33 @@ async fn poke_event_bus(base: &str, bearer: Option<&str>) -> Check {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn share_token_check_not_configured_or_old_daemon_is_absent() {
+        let off = serde_json::json!({"share": {"configured": false, "token_present": false}});
+        assert!(share_token_check(&off).is_none());
+        assert!(share_token_check(&serde_json::json!({"name": "kb"})).is_none());
+        assert!(share_token_check(&serde_json::Value::Null).is_none());
+    }
+
+    #[test]
+    fn share_token_check_configured_with_token_is_ok() {
+        let v = serde_json::json!({"share": {"configured": true, "token_present": true}});
+        let c = share_token_check(&v).unwrap();
+        assert_eq!(c.status, Status::Ok);
+        assert_eq!(c.name, "share-token");
+    }
+
+    #[test]
+    fn share_token_check_configured_without_token_warns_never_fails() {
+        let v = serde_json::json!({"share": {"configured": true, "token_present": false}});
+        let c = share_token_check(&v).unwrap();
+        assert_eq!(c.status, Status::Warn);
+        assert!(c.detail.contains("api_token_env"), "{}", c.detail);
+        let mut r = DoctorReport::new("http://127.0.0.1:4000".into());
+        r.push(c);
+        assert_eq!(r.verdict(), Verdict::Degraded);
+    }
 
     /// v044-X3 / A3.f10 — doctor names edge writes that survived the
     /// indexer's retry; a failed delete (same kind, NULL hash) and a hashed

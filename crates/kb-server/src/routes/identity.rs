@@ -88,6 +88,38 @@ pub struct IdentityResponse {
     /// before this field omits it entirely; `kb doctor --hooks` reads it instead of calling any
     /// terminal route.
     pub terminal: TerminalIdentity,
+    /// Whether `[share]` publishing is configured and whether the daemon process
+    /// holds a token for it: two booleans, never a token, a length or an env var
+    /// name. Computed per request. A daemon from before this field omits it
+    /// entirely; `kb daemon doctor` reads it to warn about a missing token.
+    pub share: ShareIdentity,
+}
+
+/// `[share]` as `GET /api/identity` reports it: flags only.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct ShareIdentity {
+    /// At least one of `[share.cloudflare]` / `[share.github]` is configured.
+    pub configured: bool,
+    /// At least one configured host has a non-empty token in the daemon's
+    /// environment. `false` whenever `configured` is `false`.
+    pub token_present: bool,
+}
+
+/// Build the identity `share` block. `env` looks a variable up by name (the
+/// process environment in production); a blank value counts as absent, the
+/// same predicate `config::read_secret_env` applies. Pure given `env`.
+pub(crate) fn share_identity(
+    s: &kb_core::config::ShareSection,
+    env: impl Fn(&str) -> Option<String>,
+) -> ShareIdentity {
+    let has = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
+    let cf = s.cloudflare.as_ref().map(|c| has(&c.api_token_env));
+    let gh = s.github.as_ref().map(|g| has(&g.token_env));
+    ShareIdentity {
+        configured: cf.is_some() || gh.is_some(),
+        token_present: cf == Some(true) || gh == Some(true),
+    }
 }
 
 /// TERMDOC — `[terminal]` as `GET /api/identity` reports it.
@@ -149,12 +181,13 @@ pub async fn get(
     // from the extension, fail closed when missing). The probe shares the
     // gate's caller-class step, so it equals what the gate would admit
     // (Origin/intent aside).
-    let (enabled, refuse, terminal) = {
+    let (enabled, refuse, terminal, share) = {
         let cfg = state.config.read().await;
         (
             cfg.terminal.enabled(),
             cfg.terminal.refuse_token_callers(),
             terminal_identity(&cfg.terminal),
+            share_identity(&cfg.share, |k| std::env::var(k).ok()),
         )
     };
     let peer_ip = peer.as_ref().map(|Extension(ConnectInfo(addr))| addr.ip());
@@ -177,6 +210,7 @@ pub async fn get(
         terminal_admitted,
         state_instance: state.state_instance.clone(),
         terminal,
+        share,
     });
     // `no-store`: the SPA cross-checks this against window.location to
     // detect a mis-wired proxy — a cached response from a different
@@ -220,6 +254,68 @@ mod tests {
             no_files,
             serde_json::json!({"enabled": true, "files": null})
         );
+    }
+
+    fn share_cfg(cf: bool, gh: bool) -> kb_core::config::ShareSection {
+        let mut v = serde_json::json!({});
+        if cf {
+            v["cloudflare"] = serde_json::json!({
+                "account_id": "1234567890",
+                "team_domain": "t.example.com",
+                "api_token_env": "TEST_CF"
+            });
+        }
+        if gh {
+            v["github"] = serde_json::json!({"owner": "example", "token_env": "TEST_GH"});
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn share_identity_not_configured() {
+        let env = |_: &str| Some("set".to_string());
+        let got = share_identity(&share_cfg(false, false), env);
+        assert_eq!(
+            got,
+            ShareIdentity {
+                configured: false,
+                token_present: false
+            }
+        );
+    }
+
+    #[test]
+    fn share_identity_configured_with_token() {
+        let env = |k: &str| (k == "TEST_CF").then(|| "secret-value".to_string());
+        let got = share_identity(&share_cfg(true, false), env);
+        assert_eq!(
+            got,
+            ShareIdentity {
+                configured: true,
+                token_present: true
+            }
+        );
+        // Flags only: the value and the variable name never ride the body.
+        let body = serde_json::to_string(&got).unwrap();
+        assert!(
+            !body.contains("secret") && !body.contains("TEST_CF"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn share_identity_configured_without_token() {
+        let blank = |k: &str| (k == "TEST_CF").then(|| "  ".to_string());
+        let got = share_identity(&share_cfg(true, true), blank);
+        assert_eq!(
+            got,
+            ShareIdentity {
+                configured: true,
+                token_present: false
+            }
+        );
+        let none = share_identity(&share_cfg(false, true), |_: &str| None);
+        assert!(none.configured && !none.token_present);
     }
 
     #[test]

@@ -59,6 +59,14 @@ GET  /api/identity                          daemon name + version + kbs, plus
                                             `[terminal.files]` names and flags
                                             only, never a path or a count;
                                             `kb doctor --hooks` reads it.
+                                            `share` is `{configured, token_present}`
+                                            (two booleans): `[share.cloudflare]`
+                                            or `[share.github]` is configured,
+                                            and at least one configured host has
+                                            a non-empty token in the daemon's
+                                            environment. Never a token, a length
+                                            or a variable name; `kb daemon
+                                            doctor` warns on `true`/`false`.
 GET  /api/users                             v0.34 — configured ∪ observed users
                                             {name,display,configured,observed}
 GET  /api/kbs[?counts=false]                list configured kbs. Default: with
