@@ -1253,8 +1253,13 @@ kb turn <prompt> [--cwd PATH] [--session SID] [--deadline-ms N]
                                     scent, composed by the daemon under a
                                     shared deadline, default 9000 ms). The
                                     repo slug (git main-checkout basename +
-                                    local `project_slugs` aliases) is derived
-                                    locally with NO network call and sent as
+                                    `project_slugs` aliases: local config, else
+                                    the daemon's config-only GET /api/kbs
+                                    ?counts=false, capped at 2 s, skipped when
+                                    the local config already has the alias; so a repo
+                                    with no local alias costs one extra local
+                                    request per prompt) is
+                                    derived and sent as
                                     project=/visible_to=: BOTH candidates
                                     (the alias, then memory-<slug>) go on the
                                     wire and the daemon takes the first it

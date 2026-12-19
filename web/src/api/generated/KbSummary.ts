@@ -38,4 +38,11 @@ code_repos?: { [key in string]: string },
  * page disable hybrid/semantic up front instead of learning it from a
  * refused request.
  */
-embedding_model: string | null, };
+embedding_model: string | null, 
+/**
+ * ux-01 — `[kb.foo] project_slugs`: repo basenames aliased onto this
+ * corpus. Always an array, empty when unset (unlike `code_repos`, which
+ * is omitted), so a client can tell "daemon knows no alias" from "daemon
+ * predates the field".
+ */
+project_slugs: Array<string>, };

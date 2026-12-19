@@ -3,7 +3,8 @@
 //! The daemon already composes recall + the turn-1 scent under a shared
 //! deadline (`GET /api/turn`); this verb is the thin client. It works out the
 //! repo slug locally (git main-checkout basename + the local `project_slugs`
-//! aliases — no network, no `GET /api/kbs`), passes `project=` (every
+//! aliases; when the local config has none for this repo, one bounded
+//! config-only `GET /api/kbs?counts=false` supplies the daemon's), passes `project=` (every
 //! candidate corpus name, the daemon takes the first it has) /
 //! `visible_to=` so the daemon can narrow recall exactly as `kb recall`'s
 //! auto scope does, and names every degraded lane in one short line so a
@@ -15,6 +16,7 @@
 
 use crate::commands::memory::{
     current_repo_slug, current_repo_slug_in, local_project_slug_aliases,
+    served_project_slug_aliases,
 };
 use crate::http;
 use anyhow::{anyhow, Result};
@@ -23,6 +25,8 @@ use std::collections::HashMap;
 /// Per-prompt budget the hook gives the daemon, ms. Sits under the 13 s
 /// shared hook budget so the CLI's own HTTP margin still fits.
 pub const DEFAULT_DEADLINE_MS: u64 = 9000;
+/// Cap on the daemon alias lookup, seconds; it must not eat the turn budget.
+const ALIAS_LOOKUP_SECS: u64 = 2;
 /// HTTP slack on top of the server deadline (connect, serialisation).
 const HTTP_MARGIN_SECS: u64 = 2;
 
@@ -122,7 +126,22 @@ pub async fn turn(
         Some(c) => current_repo_slug_in(&std::path::PathBuf::from(c)),
         None => current_repo_slug(),
     };
-    let (project, visible_to) = turn_scope(&slug, &local_project_slug_aliases());
+    let mut aliases = local_project_slug_aliases();
+    // No local alias for this repo: ask the daemon (config-only listing, no
+    // storage reads) so a machine with no local kb.toml still resolves the
+    // aliases the daemon was started with. Bounded and best effort: an
+    // older daemon, a slow one or an unreachable one leaves `aliases` as is.
+    if !slug.is_empty() && !aliases.contains_key(slug.trim()) {
+        if let Ok(Ok(kbs)) = tokio::time::timeout(
+            std::time::Duration::from_secs(ALIAS_LOOKUP_SECS),
+            crate::commands::memory::fetch_kbs(&base, bearer),
+        )
+        .await
+        {
+            aliases.extend(served_project_slug_aliases(&kbs));
+        }
+    }
+    let (project, visible_to) = turn_scope(&slug, &aliases);
     let secs = deadline.div_ceil(1000) + HTTP_MARGIN_SECS;
     let client = http::client_for_daemon(secs, bearer, &base)?;
     let deadline_str = deadline.to_string();

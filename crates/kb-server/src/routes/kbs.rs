@@ -47,6 +47,11 @@ pub struct KbSummary {
     /// page disable hybrid/semantic up front instead of learning it from a
     /// refused request.
     pub embedding_model: Option<String>,
+    /// ux-01 — `[kb.foo] project_slugs`: repo basenames aliased onto this
+    /// corpus. Always an array, empty when unset (unlike `code_repos`, which
+    /// is omitted), so a client can tell "daemon knows no alias" from "daemon
+    /// predates the field".
+    pub project_slugs: Vec<String>,
 }
 
 /// `GET /api/kbs?counts=false` — config fields only. Same field names as
@@ -67,6 +72,11 @@ pub struct KbConfigSummary {
     /// page disable hybrid/semantic up front instead of learning it from a
     /// refused request.
     pub embedding_model: Option<String>,
+    /// ux-01 — `[kb.foo] project_slugs`: repo basenames aliased onto this
+    /// corpus. Always an array, empty when unset (unlike `code_repos`, which
+    /// is omitted), so a client can tell "daemon knows no alias" from "daemon
+    /// predates the field".
+    pub project_slugs: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -102,6 +112,7 @@ pub(crate) fn config_summaries(state: &KbHandles) -> Vec<KbConfigSummary> {
                 .embedder
                 .as_ref()
                 .map(|e| crate::embed_cache::embedder_model_name(e).to_string()),
+            project_slugs: ctx.project_slugs.clone(),
         })
         .collect()
 }
@@ -143,6 +154,7 @@ async fn list_with_counts(state: &Arc<KbHandles>) -> Vec<KbSummary> {
                     .embedder
                     .as_ref()
                     .map(|e| crate::embed_cache::embedder_model_name(e).to_string()),
+                project_slugs: ctx.project_slugs.clone(),
             }
         }));
     }

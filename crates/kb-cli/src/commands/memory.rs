@@ -669,8 +669,10 @@ pub(crate) fn project_slug_aliases(cfg: &kb_core::config::KbConfig) -> HashMap<S
 }
 
 /// Corpus a `project_slugs` entry maps `slug` onto. A `project_slugs` array
-/// on the `GET /api/kbs` JSON wins when the daemon already speaks the field
-/// (it doesn't today); the local map fills what the wire omits.
+/// on the `GET /api/kbs` JSON wins (the daemon serves the aliases it was
+/// started with, which is the only source on a machine with no local
+/// `kb.toml`); the local map fills what the wire omits (an older daemon, or
+/// a local config the daemon was not started from).
 pub(crate) fn aliased_corpus_name<'a>(
     slug: &str,
     kbs: &'a serde_json::Value,
@@ -693,6 +695,26 @@ pub(crate) fn aliased_corpus_name<'a>(
         }
     }
     local.get(slug).map(String::as_str)
+}
+
+/// slug -> corpus name from the `project_slugs` arrays on a `GET /api/kbs`
+/// answer. Same first-wins rule as [`project_slug_aliases`] (the daemon lists
+/// kbs in name order).
+pub(crate) fn served_project_slug_aliases(kbs: &serde_json::Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for k in kbs.as_array().into_iter().flatten() {
+        let Some(name) = k["name"].as_str() else {
+            continue;
+        };
+        for slug in k["project_slugs"].as_array().into_iter().flatten() {
+            let Some(slug) = slug.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            out.entry(slug.to_string())
+                .or_insert_with(|| name.to_string());
+        }
+    }
+    out
 }
 
 pub(crate) fn corpus_names(kbs: &serde_json::Value) -> Vec<&str> {
@@ -2737,6 +2759,19 @@ mod tests {
         let mut q = "http://127.0.0.1:4000/api/memory/recall?q=hi&scope=all&limit=5".to_string();
         append_recall_session(&mut q, Some(" sid/1 "));
         assert!(q.ends_with("&session=sid%2F1"), "{q}");
+    }
+
+    #[test]
+    fn served_aliases_are_read_from_the_kbs_json() {
+        let kbs = serde_json::json!([
+            {"name": "a", "project_slugs": ["x", " y "]},
+            {"name": "b", "project_slugs": ["x"]},
+            {"name": "c"}
+        ]);
+        let m = served_project_slug_aliases(&kbs);
+        assert_eq!(m.get("x").map(String::as_str), Some("a"));
+        assert_eq!(m.get("y").map(String::as_str), Some("a"));
+        assert_eq!(m.len(), 2);
     }
 
     /// ux-01 — a foreign repo basename listed in `project_slugs` maps onto

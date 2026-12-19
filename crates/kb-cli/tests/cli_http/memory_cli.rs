@@ -14,6 +14,11 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 async fn boot_memory() -> (tempfile::TempDir, SocketAddr) {
+    boot_memory_with_aliases(Vec::new()).await
+}
+
+/// `boot_memory`, with `project_slugs` set on the project corpus.
+async fn boot_memory_with_aliases(aliases: Vec<String>) -> (tempfile::TempDir, SocketAddr) {
     let tmp = tempfile::tempdir().unwrap();
     let gdir = tmp.path().join("gmem");
     let pdir = tmp.path().join("pmem");
@@ -71,7 +76,7 @@ async fn boot_memory() -> (tempfile::TempDir, SocketAddr) {
             atlas: None,
             templates: std::collections::BTreeMap::new(),
             memory_scope: Some("project".into()),
-            project_slugs: Vec::new(),
+            project_slugs: aliases,
             default_search_category: None,
             code_url: None,
             code_repos: Default::default(),
@@ -343,4 +348,126 @@ async fn recall_json_error_emits_envelope_on_stdout() {
         .unwrap_or_else(|e| panic!("--json error must be JSON; got: {stdout:?} ({e})"));
     assert!(v["error"].as_str().is_some(), "envelope needs error: {v}");
     assert!(v["source"].as_str().is_some(), "envelope needs source: {v}");
+}
+
+/// ux-01 — a `project_slugs` alias served by `GET /api/kbs` routes a bare
+/// `kb remember` to the aliased corpus on a machine with NO local kb.toml
+/// (`KB_HOME` points at an empty dir, so the CLI's local alias map is empty).
+/// Without the field on the wire the write fell through to the global corpus.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remember_resolves_an_alias_served_by_the_daemon_without_a_local_config() {
+    let (tmp, addr) = boot_memory_with_aliases(vec!["aliased-repo".into()]).await;
+    let url = format!("http://{addr}");
+    let home = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("aliased-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let _ = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["init", "-q"])
+        .status();
+
+    let kbs: serde_json::Value = reqwest::get(format!("{url}/api/kbs?counts=false"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pmem = kbs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["name"] == "pmem")
+        .unwrap();
+    assert_eq!(pmem["project_slugs"], serde_json::json!(["aliased-repo"]));
+
+    let out = Command::cargo_bin("kb")
+        .unwrap()
+        .current_dir(&repo)
+        .env("KB_HOME", home.path())
+        .args([
+            "remember",
+            "aliased write quokka",
+            "--daemon",
+            &url,
+            "--json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let created: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    // The write lands in the aliased corpus's directory, not the global one.
+    let rel = created["path"].as_str().expect("path");
+    assert!(tmp.path().join("pmem").join(rel).exists(), "{created}");
+    assert!(!tmp.path().join("gmem").join(rel).exists(), "{created}");
+}
+
+/// `kb turn` with no local config asks the daemon for aliases and sends the
+/// aliased corpus first in `project=`. A stub daemon serves `/api/kbs` and
+/// records the `/api/turn` request line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turn_resolves_an_alias_served_by_the_daemon_without_a_local_config() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let line = head.lines().next().unwrap_or_default().to_string();
+                let body = if line.contains("/api/kbs") {
+                    r#"[{"name":"pmem","project_slugs":["aliased-repo"]}]"#
+                } else {
+                    r#"{"text":""}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = tx.send(line);
+            });
+        }
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("aliased-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let _ = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["init", "-q"])
+        .status();
+
+    Command::cargo_bin("kb")
+        .unwrap()
+        .current_dir(&repo)
+        .env("KB_HOME", home.path())
+        .args(["turn", "hello", "--daemon", &format!("http://{addr}")])
+        .assert()
+        .success();
+
+    let mut turn_line = None;
+    while let Ok(Some(l)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+        if l.contains("/api/turn") {
+            turn_line = Some(l);
+            break;
+        }
+    }
+    let line = turn_line.expect("kb turn never called /api/turn");
+    assert!(
+        line.contains("project=pmem%2Cmemory-aliased-repo"),
+        "{line}"
+    );
 }

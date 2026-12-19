@@ -15,7 +15,7 @@ import {
 } from "./knowledgeWrite";
 
 const kb = (name: string, memory_scope: string | null = null): KbSummary =>
-  ({ name, path: `/x/${name}`, doc_count: 0, last_index_at: null, memory_scope, default_search_category: null, code_url: null, embedding_model: null }) as KbSummary;
+  ({ name, path: `/x/${name}`, doc_count: 0, last_index_at: null, memory_scope, default_search_category: null, code_url: null, embedding_model: null, project_slugs: [] }) as KbSummary;
 
 afterEach(() => vi.unstubAllGlobals());
 

@@ -622,6 +622,9 @@ struct KbLite {
     /// isn't linked to kb-code. Doclens is the consumer; kb never calls it.
     #[serde(default)]
     code_url: Option<String>,
+    /// `[kb.*] project_slugs`. Absent on an older daemon.
+    #[serde(default)]
+    project_slugs: Vec<String>,
 }
 
 async fn fetch_kbs(client: &reqwest::Client, base: &str) -> Result<Vec<KbLite>> {
@@ -679,6 +682,13 @@ fn decide_daemon_sessions_kb(kbs: &[KbLite]) -> HookCheck {
         ),
     )
     .with_fix("add `default_search_category = \"memory-session\"` to the [kb.<name>] stanza capturing transcripts")
+}
+
+/// Corpus the daemon's `GET /api/kbs` aliases `slug` onto, if any.
+fn served_alias<'a>(kbs: &'a [KbLite], slug: &str) -> Option<&'a str> {
+    kbs.iter()
+        .find(|k| k.project_slugs.iter().any(|s| s.trim() == slug))
+        .map(|k| k.name.as_str())
 }
 
 /// ux-01 — name a derived `memory-<slug>` that is not a corpus and has no
@@ -2706,10 +2716,13 @@ pub async fn hooks(
             let slug = crate::commands::memory::current_repo_slug_in(&repo_path);
             let aliases = crate::commands::memory::local_project_slug_aliases();
             let names: Vec<&str> = list.iter().map(|k| k.name.as_str()).collect();
+            // The daemon's own aliases win; the local config fills what an
+            // older daemon omits.
+            let served = served_alias(list, &slug);
             checks.push(decide_memory_project_corpus(
                 &slug,
                 &names,
-                aliases.get(&slug).map(String::as_str),
+                served.or_else(|| aliases.get(&slug).map(String::as_str)),
             ));
         }
         Err(_) => checks.push(HookCheck::skip(
@@ -3307,6 +3320,16 @@ mod tests {
         assert!(check.detail.contains("doesn't look like"));
     }
 
+    #[test]
+    fn served_alias_reads_the_daemon_project_slugs() {
+        let kbs: Vec<KbLite> = serde_json::from_str(
+            r#"[{"name":"memory-core","project_slugs":["acme-iac"]},{"name":"notes"}]"#,
+        )
+        .unwrap();
+        assert_eq!(served_alias(&kbs, "acme-iac"), Some("memory-core"));
+        assert_eq!(served_alias(&kbs, "other"), None);
+    }
+
     // --- decide_daemon_sessions_kb -----------------------------------------
 
     #[test]
@@ -3316,6 +3339,7 @@ mod tests {
             memory_scope: None,
             default_search_category: Some("memory-session".into()),
             code_url: None,
+            project_slugs: Vec::new(),
         }];
         let c = decide_daemon_sessions_kb(&kbs);
         assert_eq!(c.status, CheckStatus::Pass);
@@ -3329,6 +3353,7 @@ mod tests {
             memory_scope: None,
             default_search_category: None,
             code_url: None,
+            project_slugs: Vec::new(),
         }];
         let c = decide_daemon_sessions_kb(&kbs);
         assert_eq!(c.status, CheckStatus::Pass);
@@ -3342,6 +3367,7 @@ mod tests {
             memory_scope: None,
             default_search_category: None,
             code_url: None,
+            project_slugs: Vec::new(),
         }];
         let c = decide_daemon_sessions_kb(&kbs);
         assert_eq!(c.status, CheckStatus::Warn);
