@@ -76,7 +76,9 @@ GET  /api/kbs[?counts=false]                list configured kbs. Default: with
                                             (name, path, memory_scope,
                                             default_search_category,
                                             code_url, code_repos [omitted when
-                                            empty], embedding_model) — never touches the
+                                            empty], embedding_model,
+                                            project_slugs [always an array,
+                                            empty when unset]) — never touches the
                                             storage actor; the per-prompt
                                             pre-flight (remember / recall
                                             auto scope / context / doctor).
