@@ -108,7 +108,8 @@ pub struct ShareIdentity {
 
 /// Build the identity `share` block. `env` looks a variable up by name (the
 /// process environment in production); a blank value counts as absent, the
-/// same predicate `config::read_secret_env` applies. Pure given `env`.
+/// same predicate `config::read_secret_env` applies (also mirrored by
+/// `routes::config::env_presence`; keep the three in step). Pure given `env`.
 pub(crate) fn share_identity(
     s: &kb_core::config::ShareSection,
     env: impl Fn(&str) -> Option<String>,
@@ -316,6 +317,13 @@ mod tests {
         );
         let none = share_identity(&share_cfg(false, true), |_: &str| None);
         assert!(none.configured && !none.token_present);
+    }
+
+    #[test]
+    fn share_identity_one_host_with_token_one_without_counts_as_present() {
+        let env = |k: &str| (k == "TEST_GH").then(|| "secret-value".to_string());
+        let got = share_identity(&share_cfg(true, true), env);
+        assert!(got.configured && got.token_present);
     }
 
     #[test]
