@@ -35,6 +35,7 @@ pub mod ids;
 pub mod iframe;
 pub mod indexer;
 pub mod links;
+pub mod lint;
 pub mod lists;
 pub mod markdown;
 pub mod memory;

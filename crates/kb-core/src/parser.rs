@@ -284,6 +284,8 @@ struct ParserSet {
     draggable: Selector,
     animate_svg: Selector,
     anchors: Selector,
+    refs: Selector,
+    ids: Selector,
 }
 
 impl ParserSet {
@@ -328,6 +330,8 @@ impl ParserSet {
             draggable: Selector::parse(r#"[draggable="true"]"#).unwrap(),
             animate_svg: Selector::parse("animate, animateTransform, animateMotion").unwrap(),
             anchors: Selector::parse("a[href]").unwrap(),
+            refs: Selector::parse("[href], [src], [srcset], [poster]").unwrap(),
+            ids: Selector::parse("[id]").unwrap(),
         })
     }
 }
@@ -883,6 +887,57 @@ pub fn extract_links_and_hrefs(
         hrefs.push(trimmed.to_string());
     }
     (links, hrefs)
+}
+
+/// What `kb lint` needs from one HTML document, gathered in a single parse:
+/// every `href` / `src` attribute value and every element `id`, both in
+/// document order, duplicates kept, raw (not trimmed or decoded). Elements
+/// inside a `<template>` are skipped: that is where the `kb-prompt` bundle
+/// lives, and its example links and ids are not part of the artifact.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LintFacts {
+    /// `(attribute name, value)` for each `href`, `src`, `poster` and each
+    /// `srcset` candidate URL.
+    pub refs: Vec<(&'static str, String)>,
+    pub ids: Vec<String>,
+}
+
+pub fn extract_lint_facts(html: &str) -> LintFacts {
+    let doc = Html::parse_document(html);
+    let p = ParserSet::instance();
+    let in_template = |el: &scraper::ElementRef<'_>| {
+        el.ancestors()
+            .filter_map(scraper::ElementRef::wrap)
+            .any(|a| a.value().name() == "template")
+    };
+    let mut out = LintFacts::default();
+    for el in doc.select(&p.refs) {
+        if in_template(&el) {
+            continue;
+        }
+        for attr in ["href", "src", "poster"] {
+            if let Some(v) = el.value().attr(attr) {
+                out.refs.push((attr, v.to_string()));
+            }
+        }
+        if let Some(v) = el.value().attr("srcset") {
+            // `url [descriptor], url [descriptor], ...`
+            for cand in v.split(',') {
+                if let Some(url) = cand.split_whitespace().next() {
+                    out.refs.push(("srcset", url.to_string()));
+                }
+            }
+        }
+    }
+    for el in doc.select(&p.ids) {
+        if in_template(&el) {
+            continue;
+        }
+        if let Some(id) = el.value().attr("id") {
+            out.ids.push(id.to_string());
+        }
+    }
+    out
 }
 
 /// Map an `<a href>` value to an artifact id, or `None` if the link

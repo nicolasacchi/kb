@@ -1422,6 +1422,39 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Check a kb's source folder for broken structure: dead relative links,
+    /// links to files the kb does not index, HTML artifacts missing
+    /// `kb-category` / `kb-tags`, duplicate element ids. Deterministic and
+    /// offline: reads kb.toml and the files, never the daemon (per-file
+    /// `kb exclude` state is daemon-held and not seen). Exit 0 clean, 1 findings
+    /// above `--max-findings`, 2 usage; `--advisory` never exits 1.
+    Lint {
+        /// kb to lint (optional when exactly one kb is configured).
+        #[arg(long)]
+        kb: Option<String>,
+        /// Only this folder, relative to the kb's source root.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Only these classes: dead-link, not-indexed, missing-meta,
+        /// duplicate-id (comma-separated or repeated). Default: all.
+        #[arg(long = "class", value_delimiter = ',')]
+        classes: Vec<String>,
+        /// Every finding as JSON on stdout.
+        #[arg(long)]
+        json: bool,
+        /// Findings shown per class in the human summary.
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        /// Exit 0 while the total is at most N (a ceiling for CI ratchets).
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        max_findings: usize,
+        /// Report only: exit 0 whatever is found.
+        #[arg(long)]
+        advisory: bool,
+        /// Also lint files the kb skips (`skip_patterns`).
+        #[arg(long)]
+        include_skipped: bool,
+    },
     /// Force the daemon to re-walk a kb's source folder and
     /// re-emit `watch.modify` for every HTML file (bypasses the
     /// content-hash dedup gate via `force=true`). Stored embeddings are
@@ -8004,6 +8037,26 @@ async fn main() -> Result<()> {
             .await
         }
         Cmd::Tools { core } => commands::tools::run(core),
+        Cmd::Lint {
+            kb,
+            path,
+            classes,
+            json,
+            limit,
+            max_findings,
+            advisory,
+            include_skipped,
+        } => commands::lint::run(commands::lint::Args {
+            config: cli.config.as_ref(),
+            kb: kb.as_deref(),
+            path: path.as_deref(),
+            classes: &classes,
+            json,
+            limit,
+            max_findings,
+            advisory,
+            include_skipped,
+        }),
         Cmd::Validate {
             file,
             schema,
