@@ -173,6 +173,11 @@ fn synopsis(cmd: &clap::Command, qualified: &str) -> String {
 fn example_for(name: &str) -> Option<&'static str> {
     match name {
         "search" => Some("kb search 'borrow checker' --kb canon --json"),
+        "lint" => Some(
+            "kb lint --kb canon                     # summary by class, exit 1 on findings\n\
+             kb lint --kb canon --class dead-link --json\n\
+             kb lint --kb canon --path notes --advisory",
+        ),
         "get" => Some("kb get abc123def456 --kb canon --format json"),
         "reading" => Some("kb reading kb-feature-roadmap.html --kb canon --json   # what the user read / skimmed / stopped at"),
         "related" => Some("kb related abc123def456 --kb canon --depth 2"),
