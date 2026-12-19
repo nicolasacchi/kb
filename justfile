@@ -92,6 +92,7 @@ ci-selfcheck:
     scripts/ci/ort-isolated-selftest.sh
     scripts/ci/run-canaries.sh --check-anchors
     scripts/check-doc-anchors.sh --self-test
+    scripts/redeploy-units-selftest.sh
     scripts/check-pinned-by.sh --self-test
     scripts/check-kt-amendments.sh --self-test
     plugins/kb-research/skills/kb-claims/claims.sh --self-test
@@ -471,23 +472,11 @@ redeploy CONFIG:
     # stale deps when a pull only bumps package-lock.json without
     # touching node_modules' mtime.
     ( cd web && npm ci && npm run build )
-    KB="$(pwd)/target/release/kb"
-    echo ">>> stopping daemon for {{CONFIG}}"
-    "$KB" --config "{{CONFIG}}" daemon stop || true
-    # Graceful drain can wedge on inflight requests (SIGTERM ignored); force
-    # any survivor on this exact config, then WAIT for it to actually leave
-    # the process table — starting before it's gone makes the new daemon see
-    # a live pid in the pidfile and refuse to boot. (The daemon's own
-    # stale-pid detection then clears the leftover pidfile on start.)
-    pkill -9 -f -- "--config {{CONFIG}} daemon\$" 2>/dev/null || true
-    for _ in $(seq 1 20); do
-      pgrep -f -- "--config {{CONFIG}} daemon\$" >/dev/null 2>&1 || break
-      sleep 0.3
-    done
-    echo ">>> starting fresh daemon for {{CONFIG}}"
-    log="/tmp/kb-daemon-$(basename "{{CONFIG}}").log"
-    nohup "$KB" --config "{{CONFIG}}" daemon >"$log" 2>&1 &
-    echo "    started (pid $!); tail -f $log"
+    # Restart-or-start, clean env, stop-by-port and verification live in
+    # scripts/redeploy-units.sh (self-tested with stubs): a systemd user unit
+    # running this config is restarted; otherwise a fresh daemon starts under
+    # `env -i` + an allow-list. See docs/self-host.md "Redeploying".
+    scripts/redeploy-units.sh kb "{{CONFIG}}" "$(pwd)/target/release/kb"
 
 # Same idea as `redeploy`, for the sibling kb-code-server daemon: rebuild
 # the release binary + web-code SPA bundle from the CURRENT tree, then
@@ -517,48 +506,9 @@ redeploy-code:
     # is already satisfied (still a full node_modules teardown+reinstall,
     # just a quick one on a warm cache — not literally free).
     ( cd web-code && npm ci && npm run build )
-    KBC="$(pwd)/target/release/kb-code-server"
-    SPA_DIST="$(pwd)/web-code/dist"
-    echo ">>> stopping kb-code-server"
-    # `-x` (exact cmdline match, not `redeploy`'s trailing-\$-anchor-only
-    # substring match) so a future second instance started with `--config`
-    # for isolation — the recipe comment above admits nothing today uses
-    # this, but the flag exists — is never caught by this pattern too.
-    pkill -TERM -f -x -- "$KBC" 2>/dev/null || true
-    # Give the graceful TERM a window, ESCALATE to -9 only if it's still
-    # alive after that, then wait AGAIN and confirm departure before
-    # starting a replacement. kb-code-server has no pidfile/stale-pid
-    # fallback (unlike `redeploy`'s daemon), so this is the only thing
-    # standing between a clean handoff and two processes fighting over
-    # :4747 — unlike a naive "kill -9 unconditionally right after TERM",
-    # this still gives an in-flight request a chance to drain first.
-    for _ in $(seq 1 20); do
-      pgrep -f -x -- "$KBC" >/dev/null 2>&1 || break
-      sleep 0.3
-    done
-    if pgrep -f -x -- "$KBC" >/dev/null 2>&1; then
-      pkill -9 -f -x -- "$KBC" 2>/dev/null || true
-      for _ in $(seq 1 20); do
-        pgrep -f -x -- "$KBC" >/dev/null 2>&1 || break
-        sleep 0.3
-      done
-    fi
-    echo ">>> starting fresh kb-code-server"
-    log="/tmp/kb-code-server.log"
-    KB_CODE_SPA_DIST="$SPA_DIST" nohup "$KBC" >"$log" 2>&1 &
-    pid=$!
-    disown
-    # Confirm it's actually still alive before declaring success — there's
-    # no pidfile/stale-pid net here, so a dead-on-arrival bind failure
-    # (e.g. the kill/wait above didn't actually free :4747 in time) would
-    # otherwise print "started" for an already-exited pid.
-    sleep 0.5
-    if kill -0 "$pid" 2>/dev/null; then
-      echo "    started (pid $pid); tail -f $log"
-    else
-      echo "!!! kb-code-server exited immediately after start — check $log" >&2
-      exit 1
-    fi
+    # Unit detection, stop-by-port (read from kb-code.toml), clean-env start
+    # and verification: scripts/redeploy-units.sh (self-tested with stubs).
+    scripts/redeploy-units.sh code "$(pwd)/target/release/kb-code-server" "$(pwd)/web-code/dist"
 
 # Sync the canon corpus from ~/project/research/kb-research (idempotent)
 corpus-canon-sync:

@@ -626,6 +626,42 @@ sudo -u kb kb token generate    # writes /var/lib/kb/config/kb/token
 systemctl enable --now kb-daemon
 ```
 
+### Redeploying from a source checkout
+
+`just redeploy CONFIG` (kb daemon) and `just redeploy-code` (kb-code-server)
+rebuild the release binary and SPA bundle from the current tree, then hand
+the swap to `scripts/redeploy-units.sh`:
+
+- **A systemd user unit that runs the process is restarted**, never shadowed
+  by a second copy. The unit is found by its `ExecStart`, not by name: for
+  the daemon, the `kb` binary with `daemon` and the same `--config`; for the
+  code server, `kb-code-server` (and the same `--config` when the unit has
+  one). Pin it explicitly with `KB_REDEPLOY_UNIT` / `KB_REDEPLOY_CODE_UNIT`
+  (a unit name, or `none` to force a plain spawn). Two matching units abort
+  with a request for the override; masked units, and disabled units that are
+  not running, are ignored. The unit's `ExecStart` must point at the binary
+  the build produced (`target/release/...`): if it runs another binary the
+  recipe stops before restarting (`KB_REDEPLOY_ALLOW_STALE_BIN=1` restarts
+  with a warning). The recipe restarts the unit but does not install the
+  binary.
+- **With no unit, the process starts under `env -i`** plus an allow-list:
+  `HOME`, `PATH`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `XDG_*`, `RUST_LOG`,
+  `CLAUDE_CONFIG_DIR` and every `KB_*` variable (`KB_HOME`, `KB_*_DIR`, `KB_SPA_DIST`,
+  `KB_ALLOW_NO_AUTH`, the share-token names ...). Nothing else from the
+  calling shell reaches a long-running daemon. Logs go to
+  `<state-dir>/kb/redeploy/` (`KB_REDEPLOY_LOG_DIR` overrides).
+- **The old process is stopped by the port it holds** (`[server] addr` of the
+  config; kb-code: `kb-code.toml`, found through `KB_CONFIG_DIR`, `KB_HOME` or
+  `XDG_CONFIG_HOME`, default `127.0.0.1:4747`): TERM, then KILL, whatever
+  its command line was. It refuses (and kills nothing) when the holder is not
+  a `kb` or `kb-code-server` process, unless `KB_REDEPLOY_FORCE=1`. Needs `ss`.
+- **It then verifies**: the pid is alive, it is the process holding the
+  port, and `GET /healthz` answers (`KB_REDEPLOY_WAIT` seconds, default 20).
+  Otherwise the recipe exits non-zero and points at the log.
+
+`scripts/redeploy-units-selftest.sh` exercises all of this against stub
+`systemctl`, `ss` and `curl`; it runs in `just ci-selfcheck`.
+
 ## Sharing artifacts (`kb share`)
 
 `kb share` publishes an artifact/folder to Cloudflare Pages + Access
