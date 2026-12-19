@@ -33,6 +33,7 @@ pub mod import;
 pub mod import_memory;
 pub mod index_page;
 pub mod links;
+pub mod lint;
 pub mod list;
 pub mod memory;
 pub mod metrics;

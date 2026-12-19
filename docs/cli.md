@@ -643,6 +643,41 @@ kb validate <file> [--schema ID]    Check a file against the versioned
                                     edits. Exit 0 conforms, 1 does not (JSON
                                     pointers listed), 2 unknown schema or
                                     unreadable file. See protocols.md.
+kb lint [--kb NAME] [--path DIR] [--class C[,C]] [--json] [--limit N]
+   [--max-findings N] [--advisory] [--include-skipped]
+                                    deterministic structural check of one kb's
+                                    source folder; offline (kb.toml + files,
+                                    no daemon, no index, no LLM). Classes:
+                                    dead-link (relative href/src/poster and
+                                    srcset candidates in HTML, link and image
+                                    targets in Markdown that do not
+                                    exist; schemes, //, /abs, #frag, ?query
+                                    and template placeholders ignored,
+                                    #frag/?query stripped), not-indexed (the
+                                    target exists but skip_patterns exclude
+                                    it, or it is an indexable file outside the
+                                    source root), missing-meta (HTML without
+                                    kb-category or kb-tags), duplicate-id
+                                    (one finding per extra use in one HTML
+                                    file). Lints only files the kb indexes
+                                    unless --include-skipped. Human summary =
+                                    count per class + first --limit (10)
+                                    findings; --json lists every finding
+                                    (class, file, line, target). HTML lines
+                                    are best effort, Markdown exact. Not
+                                    checked: `data`, `action`, CSS url(), and
+                                    cells beyond a table's header width
+                                    (GFM drops them). CI recipe: `--class
+                                    dead-link,duplicate-id`, since not-indexed
+                                    also counts intentional links into
+                                    skipped folders. Per-file
+                                    `kb exclude` state lives in the daemon's
+                                    sqlite and is not seen. Exit 0 clean or
+                                    total <= --max-findings (default 0) or
+                                    --advisory, 1 findings over the ceiling,
+                                    2 usage or run error (unknown kb/class,
+                                    bad --path, unreadable config, missing
+                                    source folder).
 kb status [--json] [--watch SECS]   sqlite-backed observability snapshot
                                     Q7: --watch loops with ANSI clear
                                     (mutually exclusive with --json).
