@@ -679,6 +679,13 @@ owner = "<github-user-or-org>"
 # token_env defaults to KB_GH_TOKEN
 ```
 
+**Troubleshooting.** A daemon started without the token variable runs
+normally and only fails when you run `kb share` create/update/revoke.
+`kb daemon doctor` reports this up front: its `share-token` line is a yellow
+warning when `[share]` is configured but the daemon process has no token
+(export the variable named by `api_token_env` / `token_env` to the daemon and
+restart it). The check sees only two flags, never the token.
+
 The Cloudflare token is one custom token with **Pages:Edit**, **Access:
 Apps and Policies:Edit**, and **Access: Organizations, Identity
 Providers, and Groups:Edit**; the GitHub token needs repo create/delete

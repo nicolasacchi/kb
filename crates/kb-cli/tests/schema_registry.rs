@@ -546,6 +546,10 @@ fn sibling_hello_from_kb_identity_validates() {
             enabled: false,
             files: None,
         },
+        share: kb_server::routes::identity::ShareIdentity {
+            configured: false,
+            token_present: false,
+        },
     };
     let v = serde_json::to_value(&body).unwrap();
     let dir = tempfile::tempdir().unwrap();

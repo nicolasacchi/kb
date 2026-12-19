@@ -20,7 +20,10 @@ kb daemon stop                      SIGTERM the daemon holding the state-dir
                                     lock; waits up to 10s for it to exit
 kb daemon doctor [--endpoint URL]   green/yellow/red health report
    [--json] [--watch SECS]          (identity, kbs, errors, stats,
-                                    embedder/semantic probe, bus)
+                                    embedder/semantic probe, bus, and
+                                    share-token: a yellow warning when `[share]`
+                                    is configured but the daemon has no API
+                                    token in its environment)
 kb daemon log-level [FILTER]        read (no arg) or set the daemon's FILE
    [--endpoint URL] [--json]        log filter (the ndjson layer) live —
                                     no restart, stderr/RUST_LOG untouched.
