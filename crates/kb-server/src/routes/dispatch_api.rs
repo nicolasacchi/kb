@@ -1524,8 +1524,14 @@ mod tests {
         // nothing and does not reset it.
         let del = outcome(3, "d-1", OutcomeState::Delivered);
         let dup = outcome(4, "d-1", OutcomeState::Delivered);
-        assert_eq!(at_of(&[pend.clone(), approve.clone(), del.clone()], "d-1"), 1_003);
-        assert_eq!(at_of(&[pend.clone(), approve.clone(), del, dup], "d-1"), 1_003);
+        assert_eq!(
+            at_of(&[pend.clone(), approve.clone(), del.clone()], "d-1"),
+            1_003
+        );
+        assert_eq!(
+            at_of(&[pend.clone(), approve.clone(), del, dup], "d-1"),
+            1_003
+        );
         // Expired: the expiry outcome row's `at`.
         let exp = outcome(2, "d-1", OutcomeState::Expired);
         assert_eq!(at_of(&[pend, exp], "d-1"), 1_002);
