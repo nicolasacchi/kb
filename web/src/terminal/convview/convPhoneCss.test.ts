@@ -99,4 +99,19 @@ describe("convphone.css", () => {
     expect(base).toMatch(/--kbcv-side:\s*var\(--pad-3\)/);
     expect(base).toMatch(/\.kb-convview__scroll\s*\{[^}]*padding:\s*var\(--pad-2\) var\(--kbcv-side\)/);
   });
+
+  it("an in-text chip's hit box grows horizontally only, so it never overlaps a chip on the next line", () => {
+    const hit = block(".kb-convview[data-phone] .kb-convview__item button.kb-convview__chip::after");
+    // One rule serves both chip kinds (a selector list ending in the button form).
+    expect(css).toContain(".kb-convview__item .kb-convview__chip--go::after,");
+    for (const b of [hit]) {
+      expect(b).toContain("top: 0");
+      expect(b).toContain("bottom: 0");
+      expect(b).toContain("left: -8px");
+      expect(b).toContain("right: -8px");
+      expect(b).not.toContain("height: var(--touch-min)");
+      expect(b).not.toContain("min-height");
+      expect(b).not.toContain("translateY(-50%)");
+    }
+  });
 });

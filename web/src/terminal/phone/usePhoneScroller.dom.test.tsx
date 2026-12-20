@@ -63,11 +63,12 @@ function fakeTerm(opts: { alt?: boolean } = {}) {
 }
 
 let idLinksArg: (() => IdLinkCtx) | undefined;
+let tapFocusArg: (() => void) | undefined;
 
 function Harness(p: { term: ScrollTerm; onLongPress: () => void }) {
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [vp, setVp] = useState<HTMLDivElement | null>(null);
-  usePhoneScroller({ term: p.term, wrap, viewport: vp, onLongPress: p.onLongPress, ...(idLinksArg ? { idLinks: idLinksArg } : {}) });
+  usePhoneScroller({ term: p.term, wrap, viewport: vp, onLongPress: p.onLongPress, ...(idLinksArg ? { idLinks: idLinksArg } : {}), ...(tapFocusArg ? { onTapFocus: tapFocusArg } : {}) });
   return createElement(
     "div",
     { className: "watch" },
@@ -112,6 +113,7 @@ let open: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   clock = 1000;
   idLinksArg = undefined;
+  tapFocusArg = undefined;
   vi.spyOn(performance, "now").mockImplementation(() => clock);
   open = vi.spyOn(window, "open").mockImplementation(() => null);
   takePressedLine();
@@ -512,16 +514,37 @@ describe("TERMLINKS tap on an id token", () => {
 
   it("with dispatch off, or no verified binding, d-N is not a link (the tap falls through to focus)", () => {
     const focus = vi.fn();
+    tapFocusArg = focus;
+    const click = () =>
+      act(() => {
+        q("[data-kb-term-viewport]")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      });
     gates(false);
     mount(fakeTerm().term);
     tap(6, 6);
+    click();
     expect(open).not.toHaveBeenCalled();
+    expect(focus).toHaveBeenCalledTimes(1);
     act(() => root?.unmount());
     host?.remove();
     gates(true, "");
     mount(fakeTerm().term);
     tap(6, 6);
+    click();
     expect(open).not.toHaveBeenCalled();
+    expect(focus).toHaveBeenCalledTimes(2);
+  });
+
+  it("a tap on a d-N link that opens does not also focus", () => {
+    const focus = vi.fn();
+    tapFocusArg = focus;
+    gates(true);
+    mount(fakeTerm().term);
+    tap(6, 6);
+    act(() => {
+      q("[data-kb-term-viewport]")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    expect(open).toHaveBeenCalledTimes(1);
     expect(focus).not.toHaveBeenCalled();
   });
 
@@ -541,6 +564,18 @@ describe("TERMLINKS tap on an id token", () => {
     act(() => q('[data-testid="kb-term-link-open"]')!.click());
     expect(open).toHaveBeenCalledWith(`/sessions/${UUID}`, "_blank", "noopener,noreferrer");
     expect(q('[data-testid="kb-term-link-confirm"]')).toBeNull();
+  });
+
+  it("Cancel on the wrapped UUID closes the prompt and opens nothing; the next tap asks again", () => {
+    gates(false, "");
+    mount(fakeTerm().term);
+    tap(35, 7);
+    act(() => q('[data-testid="kb-term-link-cancel"]')!.click());
+    expect(q('[data-testid="kb-term-link-confirm"]')).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    tap(35, 7);
+    expect(q('[data-testid="kb-term-link-confirm"]')?.textContent).toContain(UUID);
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("a drag over a token never opens", () => {

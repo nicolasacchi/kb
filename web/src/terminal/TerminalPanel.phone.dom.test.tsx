@@ -38,7 +38,10 @@ vi.mock("./session", () => ({
   },
 }));
 const live = vi.hoisted(() => ({ rows: [] as Array<Record<string, unknown>>, sent: [] as string[] }));
-vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
+vi.mock("../hooks/useLiveSessions", async (orig) => ({
+  ...(await orig<typeof import("../hooks/useLiveSessions")>()),
+  useLiveSessions: () => ({ rows: live.rows, loading: false }),
+}));
 vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }) }));
 vi.mock("./phone/PhoneTerminal", () => ({
   PhoneTerminal: (p: { onClose?: () => void; renderDrive?: (api: { measure: () => null; fullscreen: boolean }) => unknown }) => {
