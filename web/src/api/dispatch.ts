@@ -62,6 +62,8 @@ export interface DispatchAct {
   seq: number;
   id: string;
   at: number;
+  /** BOARDCOLS: unix second the derived `state` was reached (the daemon's own derivation); absent on an older daemon. */
+  state_at?: number;
   kind: DispatchKind;
   actor: DispatchActor;
   to?: DispatchTarget;

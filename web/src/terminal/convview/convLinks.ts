@@ -247,8 +247,8 @@ export function resolveDispatch(text: string, ctx: LinkCtx): Segment | null {
   return {
     t: "dispatch",
     text,
-    go: boardHref({ session: ctx.sid }),
-    hint: `Dispatch board for this session (${text} is listed there)`,
+    go: boardHref({ session: ctx.sid, act: text }),
+    hint: `Open ${text} on this session's dispatch board`,
   };
 }
 

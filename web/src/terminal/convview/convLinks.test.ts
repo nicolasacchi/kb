@@ -217,13 +217,13 @@ const OTHER = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const idCtx = (over: Partial<LinkCtx> = {}): LinkCtx => ({ ...EMPTY_CTX, sid: SID, dispatch: { enabled: true }, ...over });
 
 describe("dispatch act ids", () => {
-  it("links d-<digits> as the board filtered by this session, word-boundary anchored", () => {
+  it("links d-<digits> as the board filtered by this session and addressed to that act, word-boundary anchored", () => {
     const c = idCtx();
     for (const s of ["d-12", "see d-3.", "(d-7)", "d-1, d-2"]) {
       const segs = linkify(s, c);
       const d = segs.filter((x) => x.t === "dispatch");
       expect(d.length, s).toBeGreaterThan(0);
-      for (const x of d) expect(x.go).toBe(`/dispatch?session=${SID}`);
+      for (const x of d) expect(x.go).toBe(`/dispatch?session=${SID}&act=${x.text}`);
       expect(join(segs)).toBe(s);
     }
     expect(linkify("see d-3.", c).map((x) => x.text)).toEqual(["see ", "d-3", "."]);
@@ -243,6 +243,8 @@ describe("dispatch act ids", () => {
 
   it("resolveDispatch answers only a whole token", () => {
     expect(resolveDispatch("d-4", idCtx())?.t).toBe("dispatch");
+    expect(resolveDispatch("d-4", idCtx())?.go).toBe(`/dispatch?session=${SID}&act=d-4`);
+    expect(resolveDispatch("d-4", idCtx())?.hint).toContain("d-4");
     expect(resolveDispatch("see d-4", idCtx())).toBeNull();
     expect(resolveDispatch("d-4", EMPTY_CTX)).toBeNull();
   });
