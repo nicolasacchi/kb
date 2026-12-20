@@ -144,13 +144,13 @@ describe("in-app chips", () => {
     expect(where()).toBe("/term");
   });
 
-  it("a dispatch id click opens the board filtered by this session", () => {
+  it("a dispatch id click opens the board filtered by this session at that act", () => {
     const { container } = routed("act d-12 done");
     const a = container.querySelector("a[data-kind=dispatch]") as HTMLAnchorElement;
-    expect(a.title).toContain("d-12 is listed there");
+    expect(a.title).toContain("Open d-12");
     expect(a.title).toContain("Alt+click or long press to copy");
     fireEvent.click(a);
-    expect(where()).toBe(`/dispatch?session=${SID}`);
+    expect(where()).toBe(`/dispatch?session=${SID}&act=d-12`);
   });
 
   it("a modified click is left to the browser; Alt+click copies", async () => {

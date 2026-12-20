@@ -12,12 +12,12 @@ function src(rows: Array<[string, boolean]>): RowSource {
 const one = (t: string, ctx: IdLinkCtx = ON) => idLinksAtRow(src([[t, false]]), 0, 80, ctx).map((r) => r.target.text);
 
 describe("idTargetFor", () => {
-  it("a d-N token targets the board filtered by the bound session", () => {
+  it("a d-N token targets the board filtered by the bound session and addressed to that act", () => {
     const t = idTargetFor("d-12", ON)!;
     expect(t.kind).toBe("dispatch");
     expect(t.go).toMatch(/^\/dispatch/);
     expect(t.go).toContain(SID);
-    expect(t.go).not.toContain("d-12");
+    expect(t.go).toBe(`/dispatch?session=${SID}&act=d-12`);
   });
 
   it("a UUID targets its session page, in any case, with no gates", () => {

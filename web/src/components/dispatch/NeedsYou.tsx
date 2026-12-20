@@ -44,7 +44,7 @@ export interface NeedsYouProps {
 /** The kinds whose text the operator may rewrite before approving. */
 const EDITABLE = new Set(["send", "reply", "start", "resume", "interrupt"]);
 
-interface CardProps {
+export interface CardProps {
   a: DispatchAct;
   canAct: boolean;
   actions: DispatchActions;
@@ -212,7 +212,7 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }:
   );
 }
 
-function ConsentCard(props: CardProps) {
+export function ConsentCard(props: CardProps) {
   return isPermission(props.a) ? <PermissionCard {...props} /> : <GenericConsentCard {...props} />;
 }
 

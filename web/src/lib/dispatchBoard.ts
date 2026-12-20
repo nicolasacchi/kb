@@ -227,6 +227,10 @@ export interface BoardFilter {
   root?: string;
   /** DISP31 `?pending=1`: only the acts waiting for the operator's tap. */
   pending?: boolean;
+  /** BOARDCOLS `?view=columns`: the Columns layout. Absent = List (and the href stays byte-identical). */
+  view?: "columns";
+  /** BOARDCOLS `?act=d-N`: scroll to and highlight one act. Never narrows the list. */
+  act?: string;
 }
 
 const FILTER_TOKEN = /^[A-Za-z0-9._-]{1,128}$/;
@@ -240,6 +244,9 @@ export function parseBoardFilter(search: string): BoardFilter {
   const root = q.get("root");
   if (root !== null && FILTER_TOKEN.test(root)) out.root = root;
   if (q.get("pending") === "1") out.pending = true;
+  if (q.get("view") === "columns") out.view = "columns";
+  const act = q.get("act");
+  if (act !== null && FILTER_TOKEN.test(act)) out.act = act;
   return out;
 }
 
@@ -249,6 +256,8 @@ export function buildBoardFilter(f: BoardFilter): string {
   if (f.session !== undefined && FILTER_TOKEN.test(f.session)) q.set("session", f.session);
   if (f.root !== undefined && FILTER_TOKEN.test(f.root)) q.set("root", f.root);
   if (f.pending === true) q.set("pending", "1");
+  if (f.view === "columns") q.set("view", "columns");
+  if (f.act !== undefined && FILTER_TOKEN.test(f.act)) q.set("act", f.act);
   return q.toString();
 }
 
@@ -279,6 +288,90 @@ export function filterActs(acts: readonly DispatchAct[], f: BoardFilter): Dispat
     out = out.filter((a) => roots.has(a.root));
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// BOARDCOLS - the Columns layout: derived act states grouped into five
+// columns, one per question the operator asks of an act. Pure and total.
+// ---------------------------------------------------------------------------
+
+export type ColumnId = "waiting" | "queued" | "delivered" | "done" | "closed";
+
+/** Left to right: needs me, not yet delivered, delivered and awaiting its reply, finished, did not happen. */
+export const COLUMNS: readonly { id: ColumnId; label: string }[] = [
+  { id: "waiting", label: "Waiting for you" },
+  { id: "queued", label: "Queued" },
+  { id: "delivered", label: "Delivered" },
+  { id: "done", label: "Done" },
+  { id: "closed", label: "Closed" },
+];
+
+/**
+ * The column of a derived state. Total: `pending-operator` waits, `queued` queues, `delivered` and `seen`
+ * (confirmed or not) are delivered, `replied` is done, and everything else (`refused:*`, `expired`, `cancelled`,
+ * `ended`, `unknown`, a state a newer daemon invents) is closed, so no act is ever dropped from the board.
+ */
+export function columnOf(state: string): ColumnId {
+  switch (state) {
+    case "pending-operator":
+      return "waiting";
+    case "queued":
+      return "queued";
+    case "delivered":
+    case "seen":
+      return "delivered";
+    case "replied":
+      return "done";
+    default:
+      return "closed";
+  }
+}
+
+/** "for 3 min": how long the act has been in its current state, from the daemon's own `state_at`. */
+export function stateAgeText(a: Pick<DispatchAct, "at"> & { state_at?: number }, nowMs: number): string {
+  const diff = Math.floor(nowMs / 1000) - (a.state_at ?? a.at);
+  if (diff < 60) return "just now"; // also the clamp for a clock that is behind the daemon's
+  if (diff < 3600) return `for ${Math.floor(diff / 60)} min`;
+  if (diff < 86400) return `for ${Math.floor(diff / 3600)} h`;
+  return `for ${Math.floor(diff / 86400)} d`;
+}
+
+export const BOARD_VIEW_KEY = "kb.dispatch.view";
+
+/** The browser-local layout choice; storage failures degrade to the List default. */
+export function getBoardView(store: { getItem(k: string): string | null } | null = defaultStore()): "columns" | undefined {
+  if (store === null) return undefined;
+  try {
+    return store.getItem(BOARD_VIEW_KEY) === "columns" ? "columns" : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function setBoardView(
+  view: "columns" | undefined,
+  store: { setItem(k: string, v: string): void; removeItem(k: string): void } | null = defaultStore(),
+): void {
+  if (store === null) return;
+  try {
+    if (view === "columns") store.setItem(BOARD_VIEW_KEY, "columns");
+    else store.removeItem(BOARD_VIEW_KEY);
+  } catch {
+    // private mode / quota: a convenience, never an error.
+  }
+}
+
+function defaultStore(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The layout in force: the URL wins, then the stored choice, then List (undefined). */
+export function effectiveView(urlView: "columns" | undefined, stored: "columns" | undefined): "columns" | undefined {
+  return urlView ?? stored;
 }
 
 export interface ChainSummary {
