@@ -4,6 +4,7 @@
 
 import { useMemo } from "react";
 import { Menu, type MenuItem } from "@kb/ui/Menu";
+import type { MoreRow } from "@kb/ui/MoreSheet";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { useSnoozedRows } from "../hooks/useSnoozedRows";
 import { rowName } from "../lib/liveRowWire";
@@ -77,4 +78,36 @@ export function SessionSnooze({ sid }: { sid: string }) {
   const { rows } = useLiveSessions();
   const row = rows.find((r) => r.session_id === sid);
   return row ? <SnoozeControl row={row} /> : null;
+}
+
+/**
+ * The phone session page's More-sheet rows for the same control: the page's phone header is a capped 44 px title
+ * bar, so the choices live in the sheet (closed, no page height) instead of an inline row. Empty when the session
+ * has no live row or is not waiting on the operator.
+ */
+export function useSnoozeMoreRows(sid: string): MoreRow[] {
+  const { rows } = useLiveSessions();
+  const row = rows.find((r) => r.session_id === sid);
+  const one = useMemo(() => (row ? [row] : []), [row]);
+  const { snoozed } = useSnoozedRows(one);
+  const entry = snoozed.get(sid);
+  return useMemo(() => {
+    if (!row) return [];
+    if (entry) {
+      return [
+        {
+          label: "Unsnooze",
+          caption: snoozeLabel(entry, Date.now()),
+          testId: "session-unsnooze",
+          onSelect: () => removeSnooze(sid),
+        },
+      ];
+    }
+    if (!canSnooze(row)) return [];
+    return SNOOZE_PRESETS.map((p) => ({
+      label: p.id === "change" ? "Snooze until it changes" : `Snooze ${p.label.charAt(0).toLowerCase()}${p.label.slice(1)}`,
+      testId: `session-snooze-${p.id}`,
+      onSelect: () => addSnooze(makeSnooze(row, p.id, Date.now())),
+    }));
+  }, [row, entry, sid]);
 }

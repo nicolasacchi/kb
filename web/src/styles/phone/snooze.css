@@ -3,7 +3,10 @@
    Convention (the cascade trap): every selector here is `:root:root .x` (specificity 0,3,0), never `:root .x`.
    Every tap target is `--touch-min` (44 px), the menu items included. Every `var()` resolves (`lint:css-vars`). */
 @media (max-width: 860px) {
+  /* Positioned and later in the DOM than the stretched "Open session" link, so it stacks over it (see the
+     Phone: stacked cards note in sessions.css) and the card tap never swallows Snooze or Unsnooze. */
   :root:root .kb-nowf__snoozebox {
+    position: relative;
     display: inline-flex;
     align-items: center;
     flex-wrap: wrap;
