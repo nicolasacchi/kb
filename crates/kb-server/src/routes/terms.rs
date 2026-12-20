@@ -396,6 +396,15 @@ async fn notify_typed(state: &Arc<KbHandles>, id: &str, viewer: Option<&str>, re
     }
 }
 
+/// DRAFTQ: the human composer's paste, Enter and keys are operator input
+/// (the daemon's own dispatch never goes through these routes).
+fn stamp_operator_input(state: &Arc<KbHandles>, id: &str) {
+    state
+        .terminals
+        .operator_input
+        .stamp(id, chrono::Utc::now().timestamp());
+}
+
 /// Does `data` (a `RunnerReply::Ok.data` for `list`) contain `id`?
 fn list_contains(data: &serde_json::Value, id: &str) -> bool {
     if let Some(items) = data.as_array() {
@@ -1019,6 +1028,7 @@ pub async fn paste(
     match call(&state, &req).await {
         Err(e) => e,
         Ok(reply) => {
+            stamp_operator_input(&state, &id);
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
             match reply {
                 RunnerReply::Ok { data } if parsed.enter => {
@@ -1145,6 +1155,7 @@ pub async fn enter(
     match call(&state, &req).await {
         Err(e) => e,
         Ok(reply) => {
+            stamp_operator_input(&state, &id);
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
             let mut resp = relay(reply);
             if unbound {
@@ -1218,6 +1229,7 @@ pub async fn keys(
     match call(&state, &req).await {
         Err(e) => e,
         Ok(reply) => {
+            stamp_operator_input(&state, &id);
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
             relay(reply)
         }
@@ -1506,6 +1518,17 @@ mod tests {
             "started_unix": 1234567890,
             "pane_pid": 4242,
         })
+    }
+
+    /// DRAFTQ: the human composer routes stamp the operator-input book.
+    #[test]
+    fn the_composer_stamp_helper_marks_the_terminal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "tmin"));
+        let state = Arc::new(KbHandles::new("tmin".into(), paths, chrono::Utc::now()));
+        assert_eq!(state.terminals.operator_input.last("abc123"), None);
+        stamp_operator_input(&state, "abc123");
+        assert!(state.terminals.operator_input.last("abc123").is_some());
     }
 
     #[test]
