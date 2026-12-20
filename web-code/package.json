@@ -26,11 +26,11 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.3",
     "@tanstack/react-query": "^5.108.7",
-    "@tanstack/react-virtual": "^3.15.0",
+    "@tanstack/react-virtual": "^3.15.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-resizable-panels": "^4.27.4",
-    "react-router": "^7.18.7"
+    "react-resizable-panels": "^4.27.5",
+    "react-router": "^7.18.8"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
