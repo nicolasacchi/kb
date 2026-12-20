@@ -64,6 +64,7 @@ async fn boot() -> (tempfile::TempDir, String) {
         },
     );
     let cfg = KbConfig {
+        reader: Default::default(),
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },

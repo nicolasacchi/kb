@@ -1344,7 +1344,10 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
                     tracing::debug_span!(
                         "request",
                         http.method = %request.method(),
-                        http.uri = request.uri().path(),
+                        // A reader link carries its token in the path
+                        // (`/r/<token>/...`); `redact_path` swaps it out so
+                        // the token never lands in a span.
+                        http.uri = %routes::reader::redact_path(request.uri().path()),
                     )
                 })
                 .on_request(()),

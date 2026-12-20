@@ -434,8 +434,11 @@ agent layer, e.g. `/kb-reflect`) · **no CRDT/multiplayer** (comments + `.review
 are the collaboration surface) · **one trust tier — identity is attribution,
 not authorization** (v0.34 re-ruling: named users exist and per-user
 read-state/comment authorship/API attribution are first-class, but kb never
-authenticates — no passwords/sessions/roles/read-only tokens/ACLs; every
-identity is a full co-operator, memory + sessions stay shared;
+authenticates — no passwords/sessions/roles/ACLs inside the operator tier;
+every identity is a full co-operator, memory + sessions stay shared; ONE
+knowing carve-out, the opt-in `[reader]` SECOND trust boundary (a dedicated
+Host, read-only link tokens naming an explicit corpus allowlist, never `/api`,
+never memory/sessions; amendment to #4);
 `author: you|claude` is still the human↔agent role split, `user` is the
 identity) · **no
 in-daemon visibility/ACLs/public mode** (the corpus mount is the ACL; a live

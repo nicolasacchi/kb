@@ -388,3 +388,111 @@ test.describe("DISPRULEUI: always allow on a phone", () => {
     expect(posts).toEqual(["/api/dispatch/rules"]);
   });
 });
+
+// BOARDCOLS - the Columns layout and the `?act=` address. Self-contained: the list read is fulfilled with SYNTHETIC
+// acts through `page.route` (the SPA, the layout and the daemon identity are real), so these do not depend on what
+// the serial suites above left in the ledger. An approve POST flips the synthetic act to queued, the way the daemon
+// would, and the SPA's own re-read moves the card.
+test.describe("BOARDCOLS: columns and act address", () => {
+  const nowSecs = () => Math.floor(Date.now() / 1000);
+  const mk = (seq: number, state: string, over: Record<string, unknown> = {}) => ({
+    seq,
+    id: `d-${seq}`,
+    at: nowSecs() - 600,
+    state_at: nowSecs() - 180,
+    kind: "send",
+    actor: { label: "claimed", kind: "session", id: `s-col-${seq}`, harness: "claude", strength: "claimed" },
+    to: { session_id: "s-col-target", harness: "omp", cwd_basename: "demo" },
+    parent: null,
+    depth: 0,
+    root: `d-${seq}`,
+    consent: "operator",
+    state,
+    unconfirmed: false,
+    text: "",
+    body: { scrubbed: `synthetic text ${seq}`, sha256: "0".repeat(64), len: 16 },
+    ...(state === "pending-operator" ? { expires_at: nowSecs() + 280 } : {}),
+    ...over,
+  });
+
+  async function seed(page: import("@playwright/test").Page) {
+    const acts = [mk(41, "pending-operator"), mk(42, "delivered"), mk(43, "replied"), mk(44, "expired")];
+    await page.route(
+      (u) => u.pathname === "/api/dispatch" || u.pathname === "/api/dispatch/rules",
+      (route) => {
+        const req = route.request();
+        const path = new URL(req.url()).pathname;
+        const body = path === "/api/dispatch" ? { items: acts, next_cursor: null } : { rules: [] };
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+      },
+    );
+    await page.route("**/api/dispatch/d-41/approve", (route) => {
+      acts[0] = mk(41, "queued", { state_at: nowSecs() });
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: "d-41", state: "queued" }) });
+    });
+  }
+
+  test("toggle to Columns keeps the choice across a reload; Approve moves the card out of Waiting", async ({ page }) => {
+    await seed(page);
+    await page.goto(`${BASE}/dispatch`);
+    await expect(page.getByTestId("dispatch-needs")).toBeVisible();
+    await page.getByTestId("dispatch-view-toggle").getByRole("button", { name: "Columns" }).click();
+    await expect(page).toHaveURL(/[?&]view=columns/);
+    await page.reload();
+    await expect(page.getByTestId("dispatch-columns")).toBeVisible();
+    const waiting = page.getByTestId("dispatch-col-waiting");
+    const need = waiting.locator('[data-testid="dispatch-needs-row"][data-act-id="d-41"]');
+    await expect(need).toHaveCount(1);
+    await expect(need.getByTestId("dispatch-needs-left")).toContainText("expires in");
+    await expect(page.getByTestId("dispatch-col-delivered").getByTestId("dispatch-card-age")).toContainText("for 3 min");
+    await expect(page.getByTestId("dispatch-col-closed").getByTestId("dispatch-card")).toHaveCount(1);
+    await need.getByRole("button", { name: /^Approve d-41/ }).click();
+    await expect(need).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.getByTestId("dispatch-col-queued").locator('[data-act-id="d-41"]')).toHaveCount(1);
+    // Back to List forgets the choice.
+    await page.getByTestId("dispatch-view-toggle").getByRole("button", { name: "List" }).click();
+    await expect(page.getByTestId("dispatch-columns")).toHaveCount(0);
+    await page.goto(`${BASE}/dispatch`);
+    await expect(page.getByTestId("dispatch-columns")).toHaveCount(0);
+  });
+
+  test("?act=d-N highlights the act in the list and in the columns", async ({ page }) => {
+    await seed(page);
+    await page.goto(`${BASE}/dispatch?act=d-42`);
+    await expect(page.locator('[data-testid="dispatch-act"][data-act-id="d-42"]')).toHaveAttribute("data-highlight", "true");
+    await expect(page.locator('[data-testid="dispatch-act"][data-act-id="d-43"]')).not.toHaveAttribute("data-highlight", "true");
+    await page.getByTestId("dispatch-view-toggle").getByRole("button", { name: "Columns" }).click();
+    await expect(page).toHaveURL(/act=d-42/);
+    await expect(page.locator('[data-testid="dispatch-card"][data-act-id="d-42"]')).toHaveAttribute("data-highlight", "true");
+    await page.goto(`${BASE}/dispatch?act=d-999`);
+    await expect(page.getByTestId("dispatch-act-missing")).toContainText("d-999");
+  });
+
+  test.describe("on a phone", () => {
+    test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    test("one column behind a segmented switcher with 44 px targets", async ({ page }) => {
+      await seed(page);
+      await page.goto(`${BASE}/dispatch?view=columns`);
+      const tabs = page.getByRole("tablist", { name: "Act state" });
+      await expect(tabs).toBeVisible();
+      for (const t of await tabs.getByRole("tab").all()) {
+        expect((await t.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+      }
+      await expect(page.getByTestId("dispatch-col-waiting")).toBeVisible();
+      await expect(page.getByTestId("dispatch-col-closed")).toBeHidden();
+      await page.getByTestId("dispatch-tab-closed").tap();
+      await expect(page.getByTestId("dispatch-col-closed")).toBeVisible();
+      await expect(page.getByTestId("dispatch-col-waiting")).toBeHidden();
+    });
+
+    test("?act=d-N opens the column holding the act and highlights it", async ({ page }) => {
+      await seed(page);
+      await page.goto(`${BASE}/dispatch?view=columns&act=d-44`);
+      await expect(page.getByTestId("dispatch-col-closed")).toBeVisible();
+      await expect(page.getByTestId("dispatch-col-waiting")).toBeHidden();
+      const card = page.getByTestId("dispatch-col-closed").locator('[data-act-id="d-44"]');
+      await expect(card).toBeVisible();
+      await expect(card).toHaveAttribute("data-highlight", "true");
+    });
+  });
+});

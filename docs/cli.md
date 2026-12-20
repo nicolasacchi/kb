@@ -646,6 +646,13 @@ kb validate <file> [--schema ID]    Check a file against the versioned
                                     edits. Exit 0 conforms, 1 does not (JSON
                                     pointers listed), 2 unknown schema or
                                     unreadable file. See protocols.md.
+kb reader issue --label L --kb a,b [--expires 90d|12w] [--tokens-dir DIR] [--json]
+                                    mint a reader link (offline, edits the token
+                                    directory); prints https://<host>/r/<token>/
+                                    ONCE - only its SHA-256 is stored
+kb reader list [--json]             id, label, state, expiry, corpora; never a secret
+kb reader revoke ID                 revoke by id or unique prefix (idempotent);
+                                    the daemon notices within ~5 seconds
 kb lint [--kb NAME] [--path DIR] [--class C[,C]] [--json] [--limit N]
    [--max-findings N] [--advisory] [--include-skipped]
                                     deterministic structural check of one kb's

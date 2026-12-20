@@ -34,6 +34,7 @@ import {
   type NeedsKind,
 } from "../terminal/needs/needsYou";
 import type { ConversationResult, LiveStatusRow } from "../api/sessions";
+import SnoozeControl from "./SnoozeControl";
 import "../styles/dispatch.css";
 
 export type RequestSource = "hook" | "transcript" | "reason" | "none";
@@ -331,6 +332,7 @@ export default function LiveSessionRow({
             Open terminal
           </Link>
         )}
+        <SnoozeControl row={row} />
       </div>
     </li>
   );
