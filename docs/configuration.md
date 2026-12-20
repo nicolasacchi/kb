@@ -515,11 +515,23 @@ the intent header.
 
 The agent-control dispatch tier: a daemon-wide, append-only ledger
 (`kb-dispatch/1`, at `<state>/dispatch/ledger.jsonl`) that records every act
-one session or the operator directs at another session. This release ships
-only the ledger and its state derivation: no route, CLI verb or delivery
-service reads it yet, so setting the key changes nothing you can observe.
-Once routes exist the whole tier answers a bodiless 404 while it is off, the
-way `[terminal]` does.
+one session or the operator directs at another session, plus what acts on it:
+
+- the `/api/dispatch` routes (board, send, resume, stop, reply, interrupt,
+  start, standing rules) and the delivery service that pastes into a session's
+  kb-term terminal;
+- the `kb dispatch` CLI: `ls`, `show`, `rules`, `wait`, `send`, `resume`,
+  `stop`, `reply`, `ask`, `interrupt`, `permit`, `answer`, `claim`, `report`,
+  `new` and `watch`;
+- the consent flow: an act an agent directs stays `pending-operator` until the
+  operator approves it (an interrupt always does, whoever asks);
+- the `kb-ask.sh` and `kb-perm.sh` hooks (the kb-memory plugin) behind
+  `ask_hook` and `permission_hook`;
+- the omp claim and report seam, through which an omp session outside kb-term
+  takes its own acts and reports their end.
+
+The whole tier answers a bodiless 404 while `enabled` is off, the way
+`[terminal]` does.
 
 | key | type | default | meaning |
 |---|---|---|---|
@@ -533,6 +545,8 @@ way `[terminal]` does.
 ```toml
 [dispatch]
 enabled = false
+ask_hook = false
+ask_wait_secs = 20
 permission_hook = false
 keys_fallback = false
 draft_guard = "clear"
@@ -544,6 +558,132 @@ queues), and `kb reset` leaves it alone. Text in a row is stored
 secrets-scrubbed and capped at 32 KiB; every other caller-supplied free
 string (ids, harness names, reasons, tool names) is scrubbed the same way and
 capped at 256 bytes, refused rather than truncated; raw text is never written.
+
+## `[reader]`
+
+Reader links: a **second trust boundary** beside the operator tier, for a
+browser that cannot run the SPA (an e-ink reader) and for sharing a read-only
+view without handing out the operator bearer. **Off by default**; with no
+`[reader]` section, or `enabled = false`, nothing is mounted and the reader
+Host is just an unknown Host.
+
+When enabled, ONE dedicated Host serves hand-rendered, sanitised, read-only
+pages (a home page, a corpus list with paging, a single-corpus keyword
+search, a reading view) to anyone holding an unguessable link token in the
+URL path, `https://reader.example.com/r/<token>/`. A token names corpora and
+nothing else: it grants no identity, never reaches `/api`, and no header
+(`Authorization`, `X-Kb-Token`, `Remote-User`) is read on that Host. The
+reader Host is refused on `/api`, `/capture` and `/metrics`, and is never the
+SPA shell. This is a deliberate, narrow amendment to the one-trust-tier rule
+(README Non-goals, invariant #4), not an ACL inside the operator tier.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Master switch. |
+| `hostname` | string | `""` | The Host the reader answers on, a bare label such as `reader.example.com` (no scheme, port or path). Required when enabled. It must not appear in `[server] hostnames`, equal the `parent_origin` host, sit under `artifact_host_suffix`, or be a loopback name: the operator surface and the reader surface never share a Host. |
+| `corpora` | list of kb names | `[]` | The CEILING: the only corpora any token can ever read. An explicit allowlist, never a deny list; empty = nothing. Each token's own list is intersected with it. |
+| `tokens_dir` | path | `""` | Directory holding one small JSON record per token (`<id>.json`: id, label, SHA-256 of the token, corpora, created, expires, revoked). Empty = `<state>/reader-tokens/`. `kb reader` writes it (tmp + fsync + atomic rename); the daemon re-lists it at most every 5 seconds and re-reads on a changed inode/mtime/size, so a revocation takes effect within about 5 seconds. A missing directory is an empty store; an unreadable directory, or ANY record that cannot be read or parsed, makes the daemon DENY EVERY TOKEN until it is repaired (fail closed). Records are world-readable on purpose (a hash of a 256-bit value plus a label) so a daemon running as another uid, in a container, can read them. When the CLI and the daemon are on different hosts or containers, share a DIRECTORY by bind mount: a single bind-mounted file keeps pointing at the old inode after a rename and a revocation would silently not apply. |
+| `page_size` | int | `30` | Titles per page on the corpus list (1..=200). |
+| `max_doc_bytes` | int | `400000` | A document larger than this (checked on the raw file, before parsing) shows a "too large for this reader" stub instead of being rendered (1..=5000000). |
+| `rate_per_minute` | int | `60` | Requests per minute per token before 429. |
+| `fail_per_minute` | int | `10` | Failed token presentations (a well-shaped token that is wrong, expired or revoked) per minute per client address before another failed one is answered 429. Stray requests on the Host (`/favicon.ico`, scanners, wrong methods) cost nothing, and a token that validates is never refused by this budget. The client address is the TCP peer, or the real client from `X-Forwarded-For` only when the peer is a `[server] trusted_proxies` entry; loopback gets no bypass. |
+| `default_expiry_days` | int | `90` | Lifetime `kb reader issue` applies without `--expires`. |
+| `max_expiry_days` | int | `365` | Longest lifetime `kb reader issue` accepts. Hard maximum 365 whatever is configured. |
+| `unsafe_allow_personal_corpora` | bool | `false` | Waive the NAME, default-category, terminal-files and `/capture` refusals below. It does NOT waive the floor: a corpus with `memory_scope` set, and any row in a `memory*` category, is never served, whatever this says. Leave it off. |
+| `acknowledge_capture_corpora` | list of kb names | `[]` | Corpora that are the `/capture` destination (`[server.capture] default_kb`, or the first configured kb when unset) AND that you knowingly expose. A capture target receives whatever a phone shares, so it is refused unless named here. |
+
+```toml
+[reader]
+enabled = true
+hostname = "reader.example.com"
+corpora = ["docs", "notes"]
+# tokens_dir = "/var/lib/kb/reader-tokens"
+```
+
+**Invalid configuration leaves the reader unmounted.** Besides config
+validation (which gates a reload), the daemon re-runs the `[reader]` checks at
+boot: any hard problem other than a single refused corpus (a bad or shared
+hostname, an out-of-range number, an empty `corpora`) means the reader is not
+mounted and the Host behaves as an unknown one; a refused corpus is just left
+out of the ceiling. Both are logged at WARN.
+
+**Corpora that are always refused** (at config validation AND again when the
+daemon boots and on every request): a corpus with `memory_scope` set, a name
+starting `memory` or `sessions`, a `default_search_category` starting with
+`memory`, the `[terminal.files] kb` upload corpus, and the `/capture`
+destination unless acknowledged above. A row in a `memory*` category is also
+never listed, searched or shown inside an otherwise allowed corpus.
+
+**Tokens.** `kb reader issue --label ereader --kb docs,notes [--expires 90d]`
+prints the link once (`kbr_` + 32 random bytes, base64url); only its hash is
+stored. `kb reader list` shows id, label, state, expiry and corpora and never
+a secret; `kb reader revoke <id>` ends one. There is no HTTP endpoint that
+mints or revokes a token. Use one token per device, with a short expiry: a
+lost device holds a working bookmark until it expires or is revoked.
+The daemon records each token's last use (at most one write a minute) in
+`reader-last-used.json` in ITS state directory, never in `tokens_dir`, and `kb
+reader list` shows it as LAST USED. It also logs one INFO line per authorised
+request carrying the token id (never the token), route, kb, client and status,
+and one INFO line, with the id and `revoked` or `expired`, when a token that
+was once issued is presented after it died. A record whose `expires` is more
+than 365 days after its `created` is refused by the daemon (and denies the
+whole directory, like any corrupt record), not only by the CLI.
+
+**What the reader serves.** `GET /r/<token>/` (allowed corpora with counts and
+the 20 most recent documents), `/r/<token>/k/<kb>/?page=N`,
+`/r/<token>/k/<kb>/search?q=` (keyword mode, one corpus, 20 hits, `q` capped at
+200 characters) and `/r/<token>/k/<kb>/d/<id>` (the reading view). Every page
+is also served without its trailing slash, and every link on a page is
+relative and computed from the depth it was served at, so one bookmark keeps
+working. GET and HEAD only. Every refusal (bad, expired or revoked token,
+wrong method, unknown path, a corpus outside the grant, a missing document, a
+token that grants nothing right now, `/healthz` on this Host) is ONE
+byte-identical empty 404; the only other statuses are 429 and a bare 500 when
+a corpus listing fails. A slash-less `/r/<token>` page links relatively and so
+carries the token in its own link targets; that is by design and the token
+never appears in a response header.
+
+Search is keyword search over the corpus's raw indexed text, while redaction is
+applied to what is shown: a guessed string that a redaction rule would hide can
+still return its document as a hit. Do not treat a hit list as confidential
+against someone who already holds a token; a query that the corpus's own
+redaction rules would change returns no hits.
+
+**Rendering.** Documents go through a fixed pipeline, not through their own
+CSS or scripts: the `kb-prompt` template is removed unconditionally (not
+gated on `[outbound] strip_kb_prompt`, and a rewriter error shows a stub, never
+the document), the corpus's `[outbound]` redaction rules are applied to the
+source and again to the sanitised output, which is then sanitised once more
+(a rule that spans a quote or `>` cannot leave live markup behind), links are rewritten (relative links that
+resolve inside the same corpus become reader links, unresolved ones plain
+text, external ones non-clickable text with the URL printed, `#fragment` kept
+under an `r-` prefix), `data:` images are capped at 256 KiB and limited to
+png/jpeg/gif, inline SVG and MathML become a "[figure omitted]" marker, and an
+allowlist (headings, paragraphs, lists, tables, `pre`/`code`, `blockquote`,
+`figure`, links, images) removes everything else, whole subtrees for
+`template`, `script`, `style`, `title`, `noscript`, `svg`, `math`, `iframe`
+and `object`. Pages are one inline black-on-white stylesheet.
+
+**Response headers on every reader response:** `Content-Security-Policy:
+default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action
+'self'; base-uri 'none'; frame-ancestors 'none'` (no `sandbox`: on an old
+WebKit it can block the search form, and the server-side sanitiser, not the
+header, is the control), `X-Content-Type-Options: nosniff`, `Referrer-Policy:
+no-referrer`, `X-Frame-Options: DENY`, `X-Robots-Tag: noindex, nofollow`,
+`Cache-Control: private, no-store`.
+
+**Deployment notes (the daemon cannot do these for you).** Give the reader
+Host its own router at the edge that does NOT attach SSO and does NOT inject
+the operator bearer, strips `Authorization`/`X-Kb-Token`/`Remote-User`, sets a
+tight rate limit and in-flight cap keyed on the client address, and sends
+`Referrer-Policy: no-referrer`. The token is in the URL path, so: serve it
+over https only (a request typed without `https://` sends the token in
+cleartext before any redirect, and a plain-http hit on the reader Host is
+written to the proxy's access log); turn the proxy's access log off for that
+router, or redact the path, because the daemon's own span log redacts the
+token (`/r/_/...`) but the proxy's log is outside its reach; and treat the
+token like a password in a bookmark. The link reaches the device inside a
+document you control: there is no pairing-code route.
 
 ## `[webhooks]`
 

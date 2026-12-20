@@ -160,6 +160,10 @@ pub struct ActFields {
     pub seq: u64,
     pub id: String,
     pub at: i64,
+    /// BOARDCOLS: the unix second the derived `state` was reached: the `at`
+    /// of the row whose arrival last changed it, else the act's own `at`.
+    /// Derived at read time, never stored; an integer, so `rescrub` skips it.
+    pub state_at: i64,
     pub kind: Kind,
     pub actor: ActorWire,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -607,6 +611,36 @@ impl<'a> Index<'a> {
         (state, seen_is_unconfirmed(r.seq, &sub))
     }
 
+    /// BOARDCOLS: when the act reached its derived state. The rows that can
+    /// move it (those acting on it, plus those acting on its replies) are
+    /// replayed in seq order through `derive_state`; the `at` of the last row
+    /// whose arrival changed the state wins, so a row that changed nothing
+    /// (a duplicate outcome, a refused reply) never resets the clock.
+    fn state_at_of(&self, r: &Row) -> i64 {
+        let Some(acts) = self.acting.get(r.id.as_str()) else {
+            return r.at;
+        };
+        let mut later: Vec<&Row> = acts.clone();
+        for reply in acts.iter().filter(|a| a.kind == Kind::Reply) {
+            if let Some(inner) = self.acting.get(reply.id.as_str()) {
+                later.extend(inner.iter().copied());
+            }
+        }
+        later.sort_by_key(|x| x.seq);
+        let mut sub = vec![Self::lean(r)];
+        let mut last = derive_state(r.seq, &sub);
+        let mut at = r.at;
+        for x in later {
+            sub.push(Self::lean(x));
+            let now = derive_state(r.seq, &sub);
+            if now != last {
+                at = x.at;
+                last = now;
+            }
+        }
+        at
+    }
+
     fn root_of(&self, r: &Row) -> String {
         if let Some(root) = &r.root {
             return root.clone();
@@ -801,6 +835,7 @@ impl ActFields {
             seq: r.seq,
             id: r.id.clone(),
             at: r.at,
+            state_at: ix.state_at_of(r),
             kind: r.kind,
             actor: actor_wire(&r.from),
             to: r.to.clone(),
@@ -1528,6 +1563,56 @@ mod tests {
         assert_eq!(dispatch.len(), 1, "exactly one frame per call");
         assert_eq!(dispatch[0].payload["id"], "d-1");
         assert_eq!(dispatch[0].payload["state"], "queued");
+    }
+
+    #[test]
+    fn state_at_is_when_the_derived_state_was_reached() {
+        let at_of = |rows: &[Row], id: &str| {
+            let l = build_list(rows, &parse_filters(&HashMap::new()).unwrap(), true);
+            let it = l.items.iter().find(|i| i.act.id == id).unwrap();
+            it.act.state_at
+        };
+        // A pending act has no state row yet: its own `at`.
+        let mut pend = row(1, Kind::Send);
+        pend.consent = Consent::Operator;
+        assert_eq!(at_of(&[pend.clone()], "d-1"), 1_001);
+        // Approved then queued: the approve row's `at`, not the act's.
+        let mut approve = row(2, Kind::Approve);
+        approve.of = Some("d-1".into());
+        approve.from = actor(FromKind::Operator, "operator", "", Strength::Operator);
+        assert_eq!(at_of(&[pend.clone(), approve.clone()], "d-1"), 1_002);
+        // Delivered: the outcome row's `at`; a later duplicate outcome changes
+        // nothing and does not reset it.
+        let del = outcome(3, "d-1", OutcomeState::Delivered);
+        let dup = outcome(4, "d-1", OutcomeState::Delivered);
+        assert_eq!(
+            at_of(&[pend.clone(), approve.clone(), del.clone()], "d-1"),
+            1_003
+        );
+        assert_eq!(
+            at_of(&[pend.clone(), approve.clone(), del, dup], "d-1"),
+            1_003
+        );
+        // Expired: the expiry outcome row's `at`.
+        let exp = outcome(2, "d-1", OutcomeState::Expired);
+        assert_eq!(at_of(&[pend.clone(), exp], "d-1"), 1_002);
+        // A live reply moves a delivered act to replied: the reply row's `at`.
+        let mut free = row(1, Kind::Send);
+        free.consent = Consent::Free;
+        let fdel = outcome(2, "d-1", OutcomeState::Delivered);
+        let mut live_reply = row(3, Kind::Reply);
+        live_reply.of = Some("d-1".into());
+        live_reply.consent = Consent::Free;
+        assert_eq!(
+            at_of(&[free.clone(), fdel.clone(), live_reply], "d-1"),
+            1_003
+        );
+        // A reply still waiting for the operator never flips the act, so the
+        // clock stays at the delivery.
+        let mut waiting_reply = row(3, Kind::Reply);
+        waiting_reply.of = Some("d-1".into());
+        waiting_reply.consent = Consent::Operator;
+        assert_eq!(at_of(&[free, fdel, waiting_reply], "d-1"), 1_002);
     }
 
     #[test]

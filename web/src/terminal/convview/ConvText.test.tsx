@@ -74,7 +74,7 @@ describe("ConvText reference kinds (static)", () => {
   it("renders the dispatch and session kinds as anchors carrying the in-app path, no target", () => {
     const ctx = { ...EMPTY_CTX, sid: "11111111-2222-3333-4444-555555555555", dispatch: { enabled: true } };
     const html = renderToString(<ConvText text="d-4 0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" ctx={ctx} />);
-    expect(html).toContain('href="/dispatch?session=11111111-2222-3333-4444-555555555555"');
+    expect(html).toContain('href="/dispatch?session=11111111-2222-3333-4444-555555555555&amp;act=d-4"');
     expect(html).toContain('href="/sessions/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"');
     expect(html).not.toContain("target=");
   });

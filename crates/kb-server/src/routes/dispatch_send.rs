@@ -637,6 +637,11 @@ pub(crate) async fn handle(
             return internal_problem();
         }
     };
+    if matches!(verb, Verb::Send | Verb::Interrupt | Verb::Ask) {
+        // DISPREBIND: a restart erased the binding of an idle child; the
+        // runner's attestation re-derives it before the target resolves.
+        crate::terminal::rebind::rebind_for_token(state, &req.subject).await;
+    }
     let _start_guard = state.dispatch_start.lock.lock().await;
     let svc = ensure_service(state, &ledger).await;
     let rows = match read_rows(&ledger).await {

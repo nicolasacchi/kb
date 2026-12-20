@@ -1,4 +1,4 @@
-import { useContext, useMemo } from "react";
+import { useCallback, useContext, useMemo, useSyncExternalStore } from "react";
 import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
 import { useIdentity } from "./useArtifactHost";
 import {
@@ -9,12 +9,23 @@ import {
 } from "../lib/navItems";
 import type { TermRow } from "../api/terms";
 import { termsQueryOptions } from "../terminal/useTerms";
+import type { LiveStatusRow } from "../api/sessions";
+import { LIVE_SESSIONS_KEY } from "./useLiveSessions";
+import { useSnoozedRows } from "./useSnoozedRows";
+
+const NO_LIVE: LiveStatusRow[] = [];
 
 /// Terminals that need the operator: blocked rows that are still alive.
-export function blockedTermCount(rows: readonly TermRow[] | undefined): number {
+/// SNOOZE: a terminal whose bound session is snoozed does not count until it wakes.
+export function blockedTermCount(
+  rows: readonly TermRow[] | undefined,
+  snoozedSids?: ReadonlyMap<string, unknown>,
+): number {
   if (!rows) return 0;
   let n = 0;
-  for (const r of rows) if (r.blocked === true && !r.pane_dead) n += 1;
+  for (const r of rows) {
+    if (r.blocked === true && !r.pane_dead && !(r.session_id && snoozedSids?.has(r.session_id))) n += 1;
+  }
   return n;
 }
 
@@ -30,13 +41,24 @@ const FALLBACK_CLIENT = new QueryClient();
 export function useNavState(): NavState {
   const terminalAdmitted = useIdentity()?.terminal_admitted === true;
   const provided = useContext(QueryClientContext);
+  // SNOOZE: a read-only view of the shared live-status cache (no observer, so it can never fetch or touch the
+  // query's options; the header chip's `useLiveSessions` owns the poll), so the Terminals door honours the
+  // same snoozes as every other badge.
+  const client = provided ?? FALLBACK_CLIENT;
+  const subscribeLive = useCallback((cb: () => void) => client.getQueryCache().subscribe(cb), [client]);
+  const liveRows = useSyncExternalStore(
+    subscribeLive,
+    () => client.getQueryData<LiveStatusRow[]>(LIVE_SESSIONS_KEY),
+    () => undefined,
+  );
+  const { snoozed } = useSnoozedRows(liveRows ?? NO_LIVE);
   const q = useQuery(
     {
       ...termsQueryOptions,
       enabled: terminalAdmitted && provided !== undefined,
-      select: blockedTermCount,
+      select: (rows) => blockedTermCount(rows, snoozed),
     },
-    provided ?? FALLBACK_CLIENT,
+    client,
   );
   const blockedTerms = terminalAdmitted ? (q.data ?? 0) : 0;
   return useMemo(

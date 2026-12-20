@@ -8,8 +8,8 @@ use kb_term::wire::{
     decode_binary, decode_text_frame, encode_binary, encode_envelope, is_valid_sha256_hex,
     is_valid_term_id, parse_s2c_body, s2c_body, ClientFrame, ControlMessage, EnvelopeDecoder,
     FileData, FsDiffData, FsGetData, FsLsData, FsRecentData, FsTailData, Harness, Profile, Request,
-    Response, ResumeInfo, ServerFrame, SessionInfo, TextFrame, UploadData, WireError,
-    MAX_ENVELOPE_LEN,
+    Response, ResumeInfo, ServerFrame, SessionInfo, TermSessionEntry, TextFrame, UploadData,
+    WireError, MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -88,6 +88,7 @@ fn request_goldens() -> Vec<&'static str> {
         "req_fs_get.json",
         "req_fs_diff.json",
         "req_fs_recent.json",
+        "req_term_sessions.json",
         "req_fs_tail.json",
         "req_fs_tail_window.json",
         "req_fs_ls_browse.json",
@@ -430,6 +431,7 @@ fn golden_files_are_complete() {
             "fs_get_data.json",
             "fs_diff_data.json",
             "fs_recent_data.json",
+            "term_sessions_data.json",
             "fs_tail_data.json",
         ])
         .map(str::to_string)
@@ -731,6 +733,26 @@ fn fs_tail_request_shape_is_closed() {
         r#"{"op":"fs_tail","harness":"nope","session_id":"s1","cwd":"/w"}"#,
         r#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w","from":-1}"#,
         r#"{"op":"fs_tail"}"#,
+    ] {
+        let r: Result<Request, _> = serde_json::from_str(bad);
+        assert!(r.is_err(), "must be rejected: {bad}");
+    }
+}
+
+#[test]
+fn term_sessions_data_matches_golden() {
+    let bytes = read_golden("term_sessions_data.json");
+    let data: Vec<TermSessionEntry> =
+        serde_json::from_slice(&bytes).expect("deserialize term_sessions_data.json");
+    let out = serde_json::to_vec(&data).expect("serialize term_sessions_data.json");
+    assert_eq!(out, bytes, "term_sessions_data golden");
+}
+
+#[test]
+fn term_sessions_request_rejects_unknown_fields() {
+    for bad in [
+        r#"{"op":"term_sessions","id":"abcd1234"}"#,
+        r#"{"op":"term_sessions","extra":1}"#,
     ] {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "must be rejected: {bad}");

@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
+import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { useNotifyTerms } from "./useNotifyTerms";
 import { toast } from "../../lib/toast";
 import { joinHub, parseHubUrl } from "../hub/termHub";
@@ -27,6 +28,7 @@ export default function NotifyHost(): null {
   const admitted = useIdentity()?.terminal_admitted === true;
   const { terms, isLoading, isError } = useNotifyTerms(admitted);
   const { rows: live, loading: liveLoading } = useLiveSessions();
+  const { snoozed } = useSnoozedRows(live);
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [vis, setVis] = useState(0);
@@ -63,7 +65,10 @@ export default function NotifyHost(): null {
       termId: h.term.id,
       sid: h.term.session_id ?? null,
       state: h.live?.state ?? h.term.state ?? null,
-      blocked: h.term.blocked === true || h.live?.blocked === true,
+      // SNOOZE: a snoozed session asks nobody: no toast, no OS notification, no `asks` mark until it wakes.
+      blocked:
+        !snoozed.has(h.term.session_id ?? h.live?.session_id ?? "") &&
+        (h.term.blocked === true || h.live?.blocked === true),
       ended: h.term.pane_dead,
       title: h.title,
       project: h.project,
@@ -99,7 +104,7 @@ export default function NotifyHost(): null {
       toast.info(text, { label: eventLabel(e), onClick: () => navRef.current(url) });
       if (wantOs) osNotify(e, text, () => navRef.current(url));
     }
-  }, [admitted, settled, terms, live, viewed, vis]);
+  }, [admitted, settled, terms, live, viewed, vis, snoozed]);
 
   return null;
 }

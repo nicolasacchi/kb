@@ -1059,6 +1059,11 @@ pub struct KbHandles {
     /// wide, NOT per-kb: a slate keys on a PROJECT, and a project maps to
     /// several kbs (or none). See `crate::slate_registry`.
     pub slates: Arc<crate::slate_registry::SlateRegistry>,
+    /// The reader surface's runtime (token store, limiters, render cache),
+    /// present only when `[reader] enabled` and the section is usable. Set
+    /// by [`KbHandles::with_config`]; `None` means the reader Host is just
+    /// an unknown Host. See `crate::routes::reader`.
+    pub reader: Option<Arc<crate::routes::reader::ReaderRuntime>>,
 }
 
 /// v0.6 — resolved origin config (artifact subdomain suffix + parent
@@ -1091,6 +1096,12 @@ pub struct OriginConfig {
     /// deliberately NOT admitted, since a wildcard name is not a
     /// hostname anyone can be reached on.
     pub addr_host: Option<String>,
+    /// The `[reader] hostname` (normalised like `hostnames`), when the reader
+    /// surface is enabled. The Host guard refuses this name on `/api`,
+    /// `/capture` and `/metrics` whatever the gate says, exactly as it
+    /// refuses an artifact-origin name, and the top-level fallback hands it
+    /// to the reader instead of the SPA.
+    pub reader_host: Option<String>,
 }
 
 impl Default for OriginConfig {
@@ -1104,11 +1115,23 @@ impl Default for OriginConfig {
             // default posture (a wildcard bind has no host to match).
             hostnames: Arc::new(Vec::new()),
             addr_host: None,
+            reader_host: None,
         }
     }
 }
 
 impl OriginConfig {
+    /// Record the reader Host from `[reader]` (only when it is enabled and
+    /// names a parseable host).
+    pub fn with_reader(mut self, reader: &kb_core::config::ReaderSection) -> Self {
+        self.reader_host = if reader.enabled {
+            crate::middleware::normalize_host_label(&reader.hostname)
+        } else {
+            None
+        };
+        self
+    }
+
     /// Resolve the whole `[server]` origin surface at boot, so the two
     /// `serve_*` entry points and any future one cannot disagree about
     /// normalisation. `hostnames` is lower-cased, port-stripped and
@@ -1139,6 +1162,7 @@ impl OriginConfig {
             trusted_proxies,
             hostnames: Arc::new(hostnames),
             addr_host: crate::middleware::addr_host_literal(&server.addr),
+            reader_host: None,
         }
     }
 }
@@ -1413,6 +1437,7 @@ impl KbHandles {
             // real `[server] fanout_cap` (if any) is loaded.
             fanout_cap: crate::routes::FANOUT_CAP,
             origin: Arc::new(OriginConfig::default()),
+            reader: None,
             terminals: Arc::new(crate::terminal::TerminalState::default()),
             share: Arc::new(ShareSection::default()),
             // G6 — sized from KB_EVENT_BUS_CAPACITY (escape hatch for large
@@ -1492,6 +1517,8 @@ impl KbHandles {
         // (`ServerSection::default_fanout_cap`, = 8) by serde, so this is
         // never a partially-configured read.
         self.fanout_cap = config.server.fanout_cap;
+        self.reader = crate::routes::reader::ReaderRuntime::from_config(&config, &self.paths.state)
+            .map(Arc::new);
         self.config = Arc::new(tokio::sync::RwLock::new(config));
         self.config_path = config_path;
         self

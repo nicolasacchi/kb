@@ -271,6 +271,34 @@ pub struct LiveRegistry {
     claims: Mutex<HashMap<String, PendingClaim>>,
 }
 
+/// DISPREBIND — why [`LiveRegistry::bind_attested`] bound nothing. Typed so a
+/// caller logs ids and the reason word only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebindRefusal {
+    /// A bad terminal id, pid or session id.
+    Invalid,
+    /// The row has ended.
+    Ended,
+    /// The row's harness differs from the attested one.
+    Harness,
+    /// The row has another pid than the pane's.
+    Pid,
+    /// The terminal (or this row) is already bound elsewhere.
+    Held,
+}
+
+impl RebindRefusal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RebindRefusal::Invalid => "invalid",
+            RebindRefusal::Ended => "ended",
+            RebindRefusal::Harness => "harness",
+            RebindRefusal::Pid => "pid",
+            RebindRefusal::Held => "held",
+        }
+    }
+}
+
 /// Most remembered claims at once.
 pub const CLAIM_MEMORY_CAP: usize = 64;
 /// Seconds a remembered claim stays re-evaluable.
@@ -908,6 +936,113 @@ impl LiveRegistry {
         row.term_bound_unix = Some(now_unix);
         tracing::debug!(session = %sid, term = %term, "bound by pane pid");
         Some(sid)
+    }
+
+    /// DISPREBIND — bind a terminal to the session the RUNNER attested for
+    /// it (see `kb-term`'s `term_sessions`: the harness's own per-process
+    /// record matched to the pane pid, cwd and start time), with no beat.
+    /// This is the lazy re-derivation of a binding a daemon restart erased.
+    ///
+    /// It never overrides a binding. No row for `sid` inserts one (an idle,
+    /// human-held row stamped `now`, which the session's next real beat
+    /// replaces); a row that holds no terminal takes `term` and `pane_pid`
+    /// only when its harness matches and its pid is unknown or equal to
+    /// `pane_pid`. Refused: another live row already holds `term`, the row
+    /// has ended, holds another terminal, has another harness or another
+    /// pid. A row that already holds exactly `term` is a no-op `Ok`. Memory
+    /// only (LF-7).
+    pub fn bind_attested(
+        &self,
+        term: &str,
+        pane_pid: i64,
+        sid: &str,
+        harness: &str,
+        cwd: Option<&str>,
+        now_unix: i64,
+    ) -> Result<(), RebindRefusal> {
+        if pane_pid <= 0 || sid.is_empty() || !crate::terminal::binding::is_valid_term_id(term) {
+            return Err(RebindRefusal::Invalid);
+        }
+        let policy = LivePolicy::default();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(row) = g.get(sid) {
+            if row.holder == Holder::Ended {
+                return Err(RebindRefusal::Ended);
+            }
+            if row.harness != harness {
+                return Err(RebindRefusal::Harness);
+            }
+            if let Some(t) = row.term.as_deref() {
+                // A binding stays: the same terminal is already done, any
+                // other is never replaced.
+                return if t == term {
+                    Ok(())
+                } else {
+                    Err(RebindRefusal::Held)
+                };
+            }
+            if row.pid.is_some_and(|p| p != pane_pid) {
+                return Err(RebindRefusal::Pid);
+            }
+        }
+        let other_holds = g.values().any(|r| {
+            r.session_id != sid
+                && r.term.as_deref() == Some(term)
+                && r.term_bound_unix.is_some()
+                && holds_term(r, now_unix, &policy)
+        });
+        if other_holds {
+            return Err(RebindRefusal::Held);
+        }
+        match g.get_mut(sid) {
+            Some(row) => {
+                row.pid = Some(pane_pid);
+                row.term = Some(term.to_string());
+                row.term_bound_unix = Some(now_unix);
+            }
+            None => {
+                if g.len() >= REGISTRY_CAP {
+                    if let Some(oldest) = g
+                        .iter()
+                        .min_by_key(|(_, r)| r.touched_unix)
+                        .map(|(k, _)| k.clone())
+                    {
+                        g.remove(&oldest);
+                    }
+                }
+                g.insert(
+                    sid.to_string(),
+                    LiveRow {
+                        session_id: sid.to_string(),
+                        harness: harness.to_string(),
+                        holder: Holder::Human,
+                        last_activity_unix: now_unix,
+                        lease_secs: 900,
+                        host: None,
+                        pid: Some(pane_pid),
+                        cwd: cwd.map(str::to_string),
+                        model: None,
+                        title: None,
+                        last_line: None,
+                        blocked: false,
+                        detail_reason: None,
+                        blocked_tool: None,
+                        blocked_since_unix: None,
+                        touched_unix: now_unix,
+                        touches: VecDeque::new(),
+                        tool_update: ToolUpdate::Keep,
+                        last_tool: None,
+                        background: None,
+                        term: Some(term.to_string()),
+                        term_bound_unix: Some(now_unix),
+                        status: None,
+                        request: None,
+                        first_prompt: None,
+                    },
+                );
+            }
+        }
+        Ok(())
     }
 
     /// DISPBIND — re-evaluate the remembered claims against a directory that
@@ -2558,5 +2693,121 @@ mod tests {
         bound_session(&reg, "holder", 100);
         reg.record_beat(pid_row("late", "claude", 42), 100);
         assert_eq!(reg.bind_by_pane_pid("term0001", 42, "claude", 101), None);
+    }
+    // ---- DISPREBIND: bind_attested ----
+
+    #[test]
+    fn bind_attested_with_no_row_inserts_a_held_idle_row_that_a_beat_replaces() {
+        let reg = LiveRegistry::new();
+        assert_eq!(
+            reg.bind_attested("term0001", 42, "s1", "claude", Some("/w/p"), 100),
+            Ok(())
+        );
+        assert!(reg.known_session_ids().contains("s1"));
+        assert_eq!(reg.term_for_session("s1", 101).as_deref(), Some("term0001"));
+        let (r, state, _) = reg.session_for_term("term0001", 101).unwrap();
+        assert_eq!(
+            (r.pid, r.harness.as_str(), r.cwd.as_deref()),
+            (Some(42), "claude", Some("/w/p"))
+        );
+        assert_eq!(state, LiveState::Waiting, "an idle session, not working");
+        // Idempotent for the same terminal.
+        assert_eq!(
+            reg.bind_attested("term0001", 42, "s1", "claude", None, 105),
+            Ok(())
+        );
+        // A real beat carrying the same claim keeps the binding.
+        reg.record_beat_claimed(
+            with_term(with_pid(row("s1", Holder::Agent, 110, 110), 42), "term0001"),
+            110,
+            BlockEffect::Clear,
+            false,
+            Some("term0001"),
+        );
+        assert_eq!(reg.term_for_session("s1", 111).as_deref(), Some("term0001"));
+    }
+
+    #[test]
+    fn bind_attested_binds_a_row_that_has_no_terminal_yet() {
+        let reg = LiveRegistry::new();
+        // Pid unknown.
+        reg.record_beat(row("s1", Holder::Human, 100, 100), 100);
+        assert_eq!(
+            reg.bind_attested("term0001", 42, "s1", "claude", None, 101),
+            Ok(())
+        );
+        assert_eq!(reg.term_for_session("s1", 102).as_deref(), Some("term0001"));
+        // Same pid.
+        reg.record_beat(pid_row("s2", "claude", 43), 100);
+        assert_eq!(
+            reg.bind_attested("term0002", 43, "s2", "claude", None, 101),
+            Ok(())
+        );
+        assert_eq!(reg.term_for_session("s2", 102).as_deref(), Some("term0002"));
+    }
+
+    #[test]
+    fn bind_attested_refuses_a_different_pid_harness_ended_and_held() {
+        let reg = LiveRegistry::new();
+        reg.record_beat(pid_row("s1", "claude", 99), 100);
+        assert_eq!(
+            reg.bind_attested("term0001", 42, "s1", "claude", None, 101),
+            Err(RebindRefusal::Pid)
+        );
+        reg.record_beat(pid_row("s2", "omp", 42), 100);
+        assert_eq!(
+            reg.bind_attested("term0002", 42, "s2", "claude", None, 101),
+            Err(RebindRefusal::Harness)
+        );
+        let mut ended = pid_row("s3", "claude", 42);
+        ended.holder = Holder::Ended;
+        reg.record_beat(ended, 100);
+        assert_eq!(
+            reg.bind_attested("term0003", 42, "s3", "claude", None, 101),
+            Err(RebindRefusal::Ended)
+        );
+        for (term, pid, sid) in [
+            ("BAD ID", 42, "s9"),
+            ("term0009", 0, "s9"),
+            ("term0009", 42, ""),
+        ] {
+            assert_eq!(
+                reg.bind_attested(term, pid, sid, "claude", None, 101),
+                Err(RebindRefusal::Invalid)
+            );
+        }
+        for sid in ["s1", "s2", "s3", "s9"] {
+            assert_eq!(reg.term_for_session(sid, 102), None, "{sid} stays unbound");
+        }
+        // A terminal another live session holds is never taken, with or
+        // without a row for the attested session.
+        let reg = LiveRegistry::new();
+        bound_session(&reg, "holder", 100);
+        assert_eq!(
+            reg.bind_attested("term0001", 42, "late", "claude", None, 101),
+            Err(RebindRefusal::Held)
+        );
+        assert!(!reg.known_session_ids().contains("late"), "no row inserted");
+        reg.record_beat(pid_row("late2", "claude", 42), 100);
+        assert_eq!(
+            reg.bind_attested("term0001", 42, "late2", "claude", None, 101),
+            Err(RebindRefusal::Held)
+        );
+        assert_eq!(
+            reg.term_for_session("holder", 102).as_deref(),
+            Some("term0001")
+        );
+    }
+
+    #[test]
+    fn bind_attested_never_overrides_an_existing_binding() {
+        let reg = LiveRegistry::new();
+        bound_session(&reg, "s1", 100);
+        assert_eq!(
+            reg.bind_attested("term0002", 42, "s1", "claude", None, 101),
+            Err(RebindRefusal::Held),
+            "a row bound to another terminal keeps it"
+        );
+        assert_eq!(reg.term_for_session("s1", 102).as_deref(), Some("term0001"));
     }
 }
