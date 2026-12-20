@@ -28,6 +28,7 @@ use crate::runner::launch;
 use crate::runner::recent;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tail;
+use crate::runner::term_sessions;
 use crate::runner::upload;
 use crate::runner::{Runner, RunnerError};
 use crate::wire::{
@@ -514,6 +515,22 @@ async fn dispatch_inner<S: Supervisor>(
             let data = blocking(move || recent::fs_recent(&root_dir, since)).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        // DISPREBIND: which harness session each terminal hosts, attested by
+        // the harness's own per-process record. Read-only; the file reads run
+        // off the async workers.
+        Request::TermSessions {} => {
+            let entries = discovery::list_sessions(runner).await;
+            let dir = term_sessions::sessions_dir();
+            let out = blocking(move || {
+                Ok(term_sessions::attest_all(
+                    &entries,
+                    dir.as_deref(),
+                    std::path::Path::new("/proc"),
+                ))
+            })
+            .await?;
+            Ok(serde_json::to_value(&out).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
         // TAILCORE: the Conversation tail's host-side read. Claude only; the
         // path is derived from the session id and cwd and opened beneath the
         // projects folder, never taken from the client. The read is
@@ -687,6 +704,7 @@ mod parse_tests {
         // And this runner knows the op it ships.
         assert!(parse_request(br#"{"op":"fs_diff","id":"abcd1234","path":"a"}"#).is_ok());
         assert!(parse_request(br#"{"op":"fs_recent","id":"abcd1234"}"#).is_ok());
+        assert!(parse_request(br#"{"op":"term_sessions"}"#).is_ok());
         assert!(parse_request(
             br#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w"}"#
         )
