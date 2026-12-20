@@ -61,6 +61,7 @@ import { useConfirmOptional } from "../components/ConfirmProvider";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import type { MenuItem } from "@kb/ui/Menu";
+import type { LiveStatusRow } from "../api/sessions";
 import { BAR_GUIDE, END_VERB, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
 import { chipText, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
@@ -77,7 +78,7 @@ import { idLinksAtRow, type IdLinkCtx } from "./idLinks";
 import { useIdLinkDispatch } from "./useIdLinkGate";
 import { LINK_DEFER_MS, shouldOpenLink } from "./linkClick";
 import { useTerms } from "./useTerms";
-import { useLiveSessions } from "../hooks/useLiveSessions";
+import { LIVE_SESSIONS_KEY, useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
 import { statusChips, withRendererChip } from "./statusChips";
 import { CONV_FULLSCREEN_REASON } from "./harnessCaps";
@@ -245,8 +246,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const idCtxRef = useRef<IdLinkCtx>({ dispatchEnabled: false, boundSid: undefined });
   idCtxRef.current = { dispatchEnabled: dispatchOn, boundSid: termLive?.session_id || undefined };
   // TERMEXPAND: the Expand control's state comes from the typed beat fields and the stream phase, never from
-  // the screen's text. The ref lets an activation re-check the LATEST RENDER's state (a beat that has not yet
-  // reached useLiveSessions is not seen): a stale enabled row must not send once a render has seen a blocked beat.
+  // the screen's text. An activation must not trust the last RENDER (a beat can land between the render and the
+  // click), so it re-reads the live row from the shared query cache and the phase from a ref the session's own
+  // state callback updates: a stale enabled row never sends once a blocked beat or a detach has been seen.
   const expandIn = {
     harness: props.harness,
     phase: state.phase,
@@ -257,8 +259,15 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const expand = expandState(expandIn);
   const expandInRef = useRef(expandIn);
   expandInRef.current = expandIn;
+  const livePhaseRef = useRef<string>(state.phase);
   const sendExpand = (): boolean => {
-    const now = expandState(expandInRef.current);
+    const row = queryClient.getQueryData<LiveStatusRow[]>(LIVE_SESSIONS_KEY)?.find((r) => r.term === props.termId);
+    const seen = expandInRef.current;
+    const now = expandState({
+      ...seen,
+      phase: livePhaseRef.current,
+      ...(row ? { blocked: row.blocked, request: row.request } : {}),
+    });
     if (!now.offered || !now.enabled) return false;
     const ok = sessionRef.current?.sendInput(EXPAND_BYTES) ?? false;
     if (ok) lastTypedRef.current = Date.now();
@@ -799,7 +808,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
       },
       callbacks: {
         onState: (s) => {
-          if (!dead) setState(s);
+          if (!dead) {
+            livePhaseRef.current = s.phase;
+            setState(s);
+          }
           if (s.phase === "live") gfxRef.current?.markLive();
         },
         onTransient: (message) => {

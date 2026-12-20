@@ -239,7 +239,10 @@ vi.mock("./session", () => ({
 }));
 
 let liveRows: Array<Record<string, unknown>> = [];
-vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveRows, loading: false }) }));
+vi.mock("../hooks/useLiveSessions", async (orig) => ({
+  ...(await orig<typeof import("../hooks/useLiveSessions")>()),
+  useLiveSessions: () => ({ rows: liveRows, loading: false }),
+}));
 
 const dispatchFlag = vi.hoisted(() => ({ v: false }));
 vi.mock("./useIdLinkGate", () => ({ useIdLinkDispatch: () => dispatchFlag.v }));
@@ -262,6 +265,7 @@ vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn
 
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { TerminalPanel } from "./TerminalPanel";
+import { LIVE_SESSIONS_KEY } from "../hooks/useLiveSessions";
 import { resetInitialInput } from "./initialInput";
 import { LINK_DEFER_MS } from "./linkClick";
 import { DISPATCH_HINT } from "./idLinks";
@@ -1985,6 +1989,70 @@ describe("DK-TERM-A: the desktop title bar", () => {
       expect(reasonOf()).toBe("Not attached");
       sendInputMock.mockClear();
       act(() => expandRow()!.click());
+      expect(sendInputMock).not.toHaveBeenCalled();
+    });
+
+    // The activation reads the live row from the query cache and the phase from a ref the session callback
+    // updates, not the last render: both changes below are made inside one act with the click, so no render
+    // runs between them and the click (the row is still enabled in the DOM).
+    const rerenderWith = (qc: QueryClient): void =>
+      act(() =>
+        root!.render(
+          <QueryClientProvider client={qc}>
+            <TerminalPanel termId="abcd1234" sid="s1" harness="claude" />
+          </QueryClientProvider>,
+        ),
+      );
+
+    it("a blocked beat that reached the cache but not yet a render sends nothing", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude" });
+      const qc = new QueryClient();
+      qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", term: "abcd1234", blocked: false }]);
+      rerenderWith(qc);
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      expect(expandRow()!.disabled).toBe(false);
+      sendInputMock.mockClear();
+      act(() => {
+        qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", term: "abcd1234", blocked: true }]);
+        expandRow()!.click();
+      });
+      expect(sendInputMock).not.toHaveBeenCalled();
+    });
+
+    it("a pending request in the cache blocks the send too, and an unblocked cache row still sends", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude" });
+      const qc = new QueryClient();
+      rerenderWith(qc);
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      sendInputMock.mockClear();
+      act(() => {
+        qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", term: "abcd1234", blocked: false, request: { kind: "question" } }]);
+        expandRow()!.click();
+      });
+      expect(sendInputMock).not.toHaveBeenCalled();
+      openMore();
+      act(() => {
+        qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", term: "abcd1234", blocked: false }]);
+        expandRow()!.click();
+      });
+      expect(sendInputMock.mock.calls).toEqual([["\u000f"]]);
+    });
+
+    it("a session that left the attached phase before any render sends nothing", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude" });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      expect(expandRow()!.disabled).toBe(false);
+      sendInputMock.mockClear();
+      act(() => {
+        lastSession!.callbacks.onState({ ...LIVE_ST, phase: "reconnecting" });
+        expandRow()!.click();
+      });
       expect(sendInputMock).not.toHaveBeenCalled();
     });
 
