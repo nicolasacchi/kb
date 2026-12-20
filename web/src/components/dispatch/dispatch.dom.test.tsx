@@ -147,6 +147,14 @@ describe("ActList", () => {
     expect(within(rows[1]).getByTestId("dispatch-state").getAttribute("data-state")).toBe("delivered");
   });
 
+  it("captions a held queued act with its hold reason (DRAFTQ)", () => {
+    const held = [act(1, { kind: "send", state: "queued", hold_reason: "held:operator-typing" })];
+    render(<ActList rows={threadRows(held)} acts={held} canAct actions={actions()} onStopChain={() => {}} />);
+    const chip = screen.getByTestId("dispatch-state");
+    expect(chip.getAttribute("data-state")).toBe("queued");
+    expect(chip.textContent).toContain("(held:operator-typing)");
+  });
+
   it("offers Stop chain on the root only, and only while something is undelivered", () => {
     const onStop = vi.fn();
     render(<ActList rows={threadRows(chain)} acts={chain} canAct actions={actions()} onStopChain={onStop} />);
