@@ -512,8 +512,7 @@ scrub CAN strip it on non-loopback (opt-in per kb via
   `delivered`, `seen`, `replied`, `refused:<reason>`, `expired`, `cancelled`,
   `ended`) is derived at read time from the rows that point at it, never stored
   and never read from a clock (expiry exists only as an `outcome` row). It is
-  to be mutated only through routes and CLI that are still to come: this
-  release ships the ledger alone, so nothing yet sends a byte to any session.
+  mutated only through the `/api/dispatch` routes and `kb dispatch`.
   It is never indexed and is registered in `KbPaths::state_members`
   (daemon-wide, persistent), so backup and restore carry it; `kb reset` removes
   per-kb targets only and leaves it alone. Text is stored scrubbed with the
