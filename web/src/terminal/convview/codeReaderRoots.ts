@@ -12,6 +12,7 @@ export type CommitRoot = Pick<CommitOut, "sha" | "sha_full" | "repo_root">;
 
 export const MISS_NOT_ABSOLUTE = "This path is not absolute, so no code_repos root can claim it";
 export const MISS_NOT_NORMAL = "This path has an empty, . or .. segment, so no code_repos root claims it";
+export const MISS_COMMIT_NO_ROOT = "This commit has no recorded repo root, so no code_repos root can claim it";
 export const MISS_NO_ROOT = "No code_repos root contains this path (a worktree root must be declared too)";
 
 /** A declared root is usable only when it is an absolute, normalised, non-root path. */
@@ -47,9 +48,13 @@ export function buildCodeReader({ codeUrl, codeRepos, commits }: BuildCodeReader
   if (roots.length === 0) return undefined;
   const byRoot = new Map(roots);
   const rootOf = new Map<string, string>();
+  const noRoot = new Set<string>();
   for (const c of commits ?? []) {
-    const sha = (c.sha_full ?? c.sha)?.toLowerCase();
-    if (sha && c.repo_root) rootOf.set(sha, trimSlashes(c.repo_root));
+    // An empty sha_full is as good as absent: fall back to the abbreviated sha.
+    const sha = (c.sha_full || c.sha)?.toLowerCase();
+    if (!sha) continue;
+    if (c.repo_root) rootOf.set(sha, trimSlashes(c.repo_root));
+    else noRoot.add(sha);
   }
   return {
     codeUrl,
@@ -69,6 +74,10 @@ export function buildCodeReader({ codeUrl, codeRepos, commits }: BuildCodeReader
     commitRepo(fullSha) {
       const root = rootOf.get(fullSha.toLowerCase());
       return root !== undefined ? (byRoot.get(root) ?? null) : null;
+    },
+    commitMissReason(fullSha) {
+      const sha = fullSha.toLowerCase();
+      return rootOf.has(sha) ? undefined : noRoot.has(sha) ? MISS_COMMIT_NO_ROOT : undefined;
     },
   };
 }

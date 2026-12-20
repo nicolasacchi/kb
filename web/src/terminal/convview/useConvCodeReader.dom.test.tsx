@@ -87,6 +87,23 @@ describe("useConvCodeReader", () => {
     expect(result.current.reader).toBeUndefined();
   });
 
+  it("enabled=false issues no card and no kbs request; flipping it on issues exactly one each", async () => {
+    const fetchFn = stubFetch({ kb: "sess", kbs: [kbRow({ code_url: "https://code.example", code_repos: { "/work/example": "example" } })] });
+    const count = (needle: string) => fetchFn.mock.calls.filter((c) => String(c[0]).includes(needle)).length;
+    const { result, rerender } = renderHook(({ on }: { on: boolean }) => useConvCodeReader(SID, COMMITS, on), {
+      wrapper: wrapper(),
+      initialProps: { on: false },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(count("/card")).toBe(0);
+    expect(count("/api/kbs")).toBe(0);
+    expect(result.current).toEqual({ reader: undefined, reason: undefined });
+    rerender({ on: true });
+    await waitFor(() => expect(result.current.reader).toBeDefined());
+    expect(count("/card")).toBe(1);
+    expect(count("/api/kbs")).toBe(1);
+  });
+
   it("the result keeps its identity across rerenders with the same inputs", async () => {
     stubFetch({ kb: "sess", kbs: [kbRow({ code_url: "https://code.example", code_repos: { "/work/example": "example" } })] });
     const { result, rerender } = renderHook(() => useConvCodeReader(SID, COMMITS), { wrapper: wrapper() });

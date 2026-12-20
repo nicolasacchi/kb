@@ -22,9 +22,13 @@ export interface ConvCodeReader {
   reason: string | undefined;
 }
 
-export function useConvCodeReader(sid: string, commits: readonly CommitOut[] | undefined): ConvCodeReader {
-  const { card } = useSessionCard(sid);
-  const kbs = useKbs();
+/**
+ * `enabled` gates BOTH requests (the card and the kbs list): ConvView passes `refsOn` so neither
+ * starts before the first turns window is in hand, the same rule the file and commit lists follow.
+ */
+export function useConvCodeReader(sid: string, commits: readonly CommitOut[] | undefined, enabled = true): ConvCodeReader {
+  const { card } = useSessionCard(sid, { enabled });
+  const kbs = useKbs({ enabled });
   const kb = card?.kb ?? "";
   const kbRow = kb ? kbs.data?.find((k) => k.name === kb) : undefined;
   const codeUrl = validCodeUrl(kbRow?.code_url);

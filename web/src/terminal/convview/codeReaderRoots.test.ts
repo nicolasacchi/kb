@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCodeReader } from "./codeReaderRoots";
+import { MISS_COMMIT_NO_ROOT, buildCodeReader } from "./codeReaderRoots";
 
 const CODE = "https://code.example";
 const build = (codeRepos: Record<string, string>, commits: Parameters<typeof buildCodeReader>[0]["commits"] = []) =>
@@ -62,5 +62,22 @@ describe("commitRepo", () => {
     expect(r.commitRepo!("1".repeat(40))).toBeNull();
     expect(r.commitRepo!("2".repeat(40))).toBeNull();
     expect(r.commitRepo!("3".repeat(40))).toBeNull();
+  });
+
+  it("an empty sha_full falls back to the abbreviated sha", () => {
+    const r = build({ "/work/example": "example" }, [{ sha: FULL, sha_full: "", repo_root: "/work/example" }]);
+    expect(r.commitRepo!(FULL)).toBe("example");
+  });
+
+  it("a commit row with no repo_root gets its own miss reason; an undeclared root has none", () => {
+    const r = build({ "/work/example": "example" }, [
+      { sha_full: "2".repeat(40) },
+      { sha_full: "1".repeat(40), repo_root: "/elsewhere" },
+      { sha_full: FULL, repo_root: "/work/example" },
+    ]);
+    expect(r.commitMissReason!("2".repeat(40))).toBe(MISS_COMMIT_NO_ROOT);
+    expect(r.commitMissReason!("1".repeat(40))).toBeUndefined();
+    expect(r.commitMissReason!(FULL)).toBeUndefined();
+    expect(r.commitMissReason!("3".repeat(40))).toBeUndefined();
   });
 });

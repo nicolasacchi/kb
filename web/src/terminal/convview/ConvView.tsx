@@ -215,7 +215,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
 
   const dispatchOn = useDispatchEnabled();
   // CONVREADER: the declared repo map + code_url of this session's corpus; no kb-code request.
-  const { reader: codeReader, reason: noReaderReason } = useConvCodeReader(sid, commits.data);
+  const { reader: codeReader, reason: noReaderReason } = useConvCodeReader(sid, commits.data, refsOn);
   const linkCtx = useMemo<LinkCtx>(() => {
     const f = files.data;
     const c = commits.data;

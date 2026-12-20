@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SessionFileOut } from "../../api/generated/SessionFileOut";
 import { commitHref } from "../../api/sessionCard";
 import { codeReaderUrl } from "../../lib/codeLensUrl";
-import { buildCodeReader } from "./codeReaderRoots";
+import { MISS_COMMIT_NO_ROOT, buildCodeReader } from "./codeReaderRoots";
 import { EMPTY_CTX, MISS_NO_COMMIT_REPO, NO_CODE_READER, linkPath, linkify, resolveDispatch, resolveSessionId, type LinkCtx, type Segment } from "./convLinks";
 
 function file(path: string, over: Partial<SessionFileOut> = {}): SessionFileOut {
@@ -393,6 +393,13 @@ describe("declared repo map (CONVREADER)", () => {
     const seg = linkify(FULL.slice(0, 7), withReader({ codeReader: r }))[0]!;
     expect(seg.href).toBeUndefined();
     expect(seg.why).toBe(MISS_NO_COMMIT_REPO);
+  });
+
+  it("a commit row with no recorded repo root says so instead of the undeclared-root sentence", () => {
+    const r = buildCodeReader({ codeUrl: "https://code.example", codeRepos: { "/work/example": "example" }, commits: [{ sha_full: FULL }] })!;
+    const seg = linkify(FULL.slice(0, 7), withReader({ codeReader: r }))[0]!;
+    expect(seg.href).toBeUndefined();
+    expect(seg.why).toBe(MISS_COMMIT_NO_ROOT);
   });
 
   it("an unsafe codeUrl yields no href on either kind", () => {

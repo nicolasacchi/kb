@@ -515,8 +515,10 @@
   display: contents;
 }
 
-/* CONVLINKS: an in-text reference chip keeps its line height; a pseudo-element grows the hit box to
-   the touch minimum. */
+/* CONVLINKS: an in-text reference chip keeps its line height; a pseudo-element widens the hit box
+   HORIZONTALLY only (8 px each side) and never past the chip's own line box. A 44 px-high box would
+   spill over the chips on the neighbouring lines of a wrapped paragraph and steal their taps, so the
+   44 px vertical guarantee is waived for in-text chips (a standalone control still gets it). */
 .kb-convview[data-phone] .kb-convview__item .kb-convview__chip--go,
 .kb-convview[data-phone] .kb-convview__item button.kb-convview__chip {
   position: relative;
@@ -526,10 +528,8 @@
 .kb-convview[data-phone] .kb-convview__item button.kb-convview__chip::after {
   content: "";
   position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: var(--touch-min);
-  min-height: var(--touch-min);
-  transform: translateY(-50%);
+  left: -8px;
+  right: -8px;
+  top: 0;
+  bottom: 0;
 }

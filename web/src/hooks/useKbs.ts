@@ -9,9 +9,10 @@ import { fetchKbs } from "../api/client";
 // edit + restart, invariant #13), so the staleTime: Infinity default in
 // api/queryClient.ts is exactly right and no SSE-bridge invalidation is
 // needed. The ["kbs"] key matches the one routes/lists.tsx already uses.
-export function useKbs() {
+export function useKbs(opts?: { enabled?: boolean }) {
   return useQuery({
     queryKey: ["kbs"] as const,
     queryFn: ({ signal }) => fetchKbs(signal),
+    enabled: opts?.enabled ?? true,
   });
 }

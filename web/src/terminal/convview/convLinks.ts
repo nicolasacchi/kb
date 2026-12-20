@@ -46,6 +46,8 @@ export interface CodeReaderResolver {
   commitRepo?(fullSha: string): string | null;
   /** Why `repoFor(path)` missed, for the copy chip's title. */
   missReason?(path: string): string | undefined;
+  /** Why `commitRepo(fullSha)` missed when something more specific than "not declared" is known. */
+  commitMissReason?(fullSha: string): string | undefined;
 }
 
 export interface LinkCtx {
@@ -293,7 +295,7 @@ function commitSpans(masked: string, ctx: LinkCtx): Span[] {
     const repo = reader?.commitRepo?.(longest) ?? null;
     const href = reader && repo ? safeHref(commitHref(reader.codeUrl, repo, longest)) : null;
     if (href) seg.href = href;
-    else if (reader?.commitRepo) seg.why = MISS_NO_COMMIT_REPO;
+    else if (reader?.commitRepo) seg.why = reader.commitMissReason?.(longest) ?? MISS_NO_COMMIT_REPO;
     else if (ctx.noReaderReason) seg.why = ctx.noReaderReason;
     const subject = hits.map((h) => subjectFor(ctx, h)).find((x) => x);
     if (subject) seg.hint = subject;
