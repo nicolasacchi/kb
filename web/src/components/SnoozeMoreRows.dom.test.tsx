@@ -9,6 +9,9 @@ vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liv
 import { useSnoozeMoreRows } from "./SnoozeControl";
 import { __resetSnoozes, peekSnoozes } from "../lib/snoozeStore";
 
+type Row = { label: string; caption?: string; testId?: string; onSelect: () => void };
+const rowsOf = (r: unknown): Row[] => r as Row[];
+
 const waiting = { session_id: "s1", state: "waiting", blocked: false, holder: "human" };
 
 beforeEach(() => {
@@ -23,21 +26,22 @@ describe("useSnoozeMoreRows", () => {
   it("offers four snooze rows for a waiting session, then a single Unsnooze row once snoozed", () => {
     live.rows = [waiting];
     const { result } = renderHook(() => useSnoozeMoreRows("s1"));
-    expect(result.current.map((r) => r.testId)).toEqual([
+    const cur = () => rowsOf(result.current);
+    expect(cur().map((r) => r.testId)).toEqual([
       "session-snooze-15m",
       "session-snooze-1h",
       "session-snooze-tomorrow",
       "session-snooze-change",
     ]);
-    expect(result.current[3].label).toBe("Snooze until it changes");
-    act(() => (result.current[0] as { onSelect: () => void }).onSelect());
+    expect(cur()[3].label).toBe("Snooze until it changes");
+    act(() => cur()[0].onSelect());
     expect(peekSnoozes().map((e) => e.sid)).toEqual(["s1"]);
-    expect(result.current).toHaveLength(1);
-    expect(result.current[0].label).toBe("Unsnooze");
-    expect(result.current[0].caption).toMatch(/^snoozed until (tomorrow )?\d{2}:\d{2}$/);
-    act(() => (result.current[0] as { onSelect: () => void }).onSelect());
+    expect(cur()).toHaveLength(1);
+    expect(cur()[0].label).toBe("Unsnooze");
+    expect(cur()[0].caption).toMatch(/^snoozed until (tomorrow )?\d{2}:\d{2}$/);
+    act(() => cur()[0].onSelect());
     expect(peekSnoozes()).toEqual([]);
-    expect(result.current).toHaveLength(4);
+    expect(cur()).toHaveLength(4);
   });
 
   it("offers nothing for a working session or a session with no live row", () => {
