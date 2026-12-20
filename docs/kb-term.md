@@ -790,6 +790,26 @@ Board address the terminal's own folder (the working directory's last segment)
 before any session is captured, and the tabs that truly need a capture say
 "Appears after the first capture". The first verified beat replaces the hint.
 
+**Restart: the runner re-attests an idle child.** The live registry and the
+binding are memory-only, so a daemon restart erases the binding of a dispatched
+child that is idle at its prompt (an idle session never beats). The next
+`send`, `interrupt`, `ask` (or an operator approve of one of them), or a read
+of the session's card, re-derives it lazily from the runner's own attestation,
+never from the ledger or the cwd hint, and nothing is persisted. The read-only
+runner op `term_sessions` answers, per terminal, the session id the runner can
+vouch for: only for a `claude` terminal, when the harness's own per-process
+record for the pane pid names that pid, an interactive kind and a plain session
+id, the pane process is alive and started when the record says it did, and the
+record's working directory is the terminal's launch directory. The daemon binds
+a session only when the attested id equals the session it was asked about, the
+terminal is listed by the runner and no other live session holds it; the row
+it creates is idle (waiting) until the session's next beat replaces it. A
+terminal that is gone, attests no session or a different one, a runner that
+predates the op (`bad-request`), or any other harness leaves the target
+`unknown-target` and the card's terminal lane "not running in kb-term", exactly
+as before. A row that already holds a terminal makes no runner call; concurrent
+callers share one call and its answer for one second.
+
 **Conversation paging, search, bookmarks and notes.** Until a session is paged the tab
 shows the newest 100 turns. **Load earlier** pages backwards and a
 `N of M turns loaded` caption says how much is held, with First / Latest jumps.

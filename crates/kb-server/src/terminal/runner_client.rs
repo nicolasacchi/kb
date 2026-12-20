@@ -115,6 +115,8 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         RunnerRequest::FsDiff { .. } | RunnerRequest::FsRecent { .. } => Duration::from_secs(30),
         // TAILCORE — up to a 16 MiB window read from a spinning disk.
         RunnerRequest::FsTail { .. } => Duration::from_secs(30),
+        // DISPREBIND — one `list` walk plus a small file read per terminal.
+        RunnerRequest::TermSessions {} => Duration::from_secs(30),
         RunnerRequest::List {} => Duration::from_secs(30),
         _ => base,
     };
@@ -954,6 +956,10 @@ mod tests {
             max_bytes: None,
         };
         assert_eq!(op_budget(&tail, base), Duration::from_secs(30));
+        assert_eq!(
+            op_budget(&RunnerRequest::TermSessions {}, base),
+            Duration::from_secs(30)
+        );
         // A longer configured base is never shortened.
         assert_eq!(
             op_budget(&get, Duration::from_secs(90)),
