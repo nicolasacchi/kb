@@ -111,10 +111,13 @@ export default function DispatchBoardRoute() {
   // BOARDCOLS `?act=d-N`: scroll to and highlight that act wherever it is drawn (a list row, a consent card, a card).
   const focusAct = filter.act;
   const focusKnown = focusAct === undefined || data.acts.some((a) => a.id === focusAct);
+  // Known to the read but not drawn: the session/root/pending filter hides it (a pending act is always drawn).
+  const focusHidden =
+    focusAct !== undefined && focusKnown && !view.some((a) => a.id === focusAct) && !needs.some((a) => a.id === focusAct);
   const scrolledFor = useRef<string | null>(null);
   useEffect(() => {
     if (focusAct === undefined || data.status !== "ready") return;
-    const hits = Array.from(document.querySelectorAll<HTMLElement>(`[data-act-id="${focusAct}"]`));
+    const hits = Array.from(document.querySelectorAll<HTMLElement>(`.kb-dispatch [data-act-id="${focusAct}"]`));
     for (const el of hits) el.setAttribute("data-highlight", "true");
     if (hits.length > 0 && scrolledFor.current !== focusAct) {
       scrolledFor.current = focusAct;
@@ -266,6 +269,14 @@ export default function DispatchBoardRoute() {
               act {focusAct} is not in the newest 200
             </p>
           )}
+          {focusHidden && (
+            <p className="kb-dispatch__quiet" data-testid="dispatch-act-hidden">
+              {focusAct} is hidden by this filter{" "}
+              <button type="button" className="kb-dispatch__btn kb-dispatch__btn--quiet" onClick={clearFilter}>
+                Show all
+              </button>
+            </p>
+          )}
           {filtered && (
             <p className="kb-dispatch__filter" data-testid="dispatch-filter">
               <span className="kb-dispatch__chip">
@@ -296,6 +307,7 @@ export default function DispatchBoardRoute() {
               }
               ruleMadeFor={ruleMadeFor !== null && needs.some((a) => a.id === ruleMadeFor) ? ruleMadeFor : undefined}
               keys={keys}
+              focusAct={focusAct}
             />
           ) : rows.length === 0 ? (
             <p className="kb-dispatch__quiet" data-testid="dispatch-empty">

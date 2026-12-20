@@ -1534,7 +1534,24 @@ mod tests {
         );
         // Expired: the expiry outcome row's `at`.
         let exp = outcome(2, "d-1", OutcomeState::Expired);
-        assert_eq!(at_of(&[pend, exp], "d-1"), 1_002);
+        assert_eq!(at_of(&[pend.clone(), exp], "d-1"), 1_002);
+        // A live reply moves a delivered act to replied: the reply row's `at`.
+        let mut free = row(1, Kind::Send);
+        free.consent = Consent::Free;
+        let fdel = outcome(2, "d-1", OutcomeState::Delivered);
+        let mut live_reply = row(3, Kind::Reply);
+        live_reply.of = Some("d-1".into());
+        live_reply.consent = Consent::Free;
+        assert_eq!(
+            at_of(&[free.clone(), fdel.clone(), live_reply], "d-1"),
+            1_003
+        );
+        // A reply still waiting for the operator never flips the act, so the
+        // clock stays at the delivery.
+        let mut waiting_reply = row(3, Kind::Reply);
+        waiting_reply.of = Some("d-1".into());
+        waiting_reply.consent = Consent::Operator;
+        assert_eq!(at_of(&[free, fdel, waiting_reply], "d-1"), 1_002);
     }
 
     #[test]

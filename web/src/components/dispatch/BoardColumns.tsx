@@ -36,6 +36,8 @@ export interface BoardColumnsProps {
   onAlwaysAllow?: (form: RuleForm, actId: string) => void;
   ruleMadeFor?: string;
   keys?: KeysEntry[];
+  /** `?act=d-N`: on a phone (one visible column) the column holding this act opens first. */
+  focusAct?: string;
 }
 
 function Card({ a, now }: { a: DispatchAct; now: number }) {
@@ -78,6 +80,7 @@ export function BoardColumns({
   onAlwaysAllow,
   ruleMadeFor,
   keys,
+  focusAct,
 }: BoardColumnsProps) {
   const [picked, setPicked] = useState<ColumnId | null>(null);
   const byColumn = new Map<ColumnId, DispatchAct[]>(COLUMNS.map((c) => [c.id, []]));
@@ -91,7 +94,17 @@ export function BoardColumns({
   const count = (id: ColumnId) =>
     (byColumn.get(id)?.length ?? 0) + (id === "waiting" ? needs.length + keyCount : 0);
   const fallback = COLUMNS.find((c) => count(c.id) > 0)?.id ?? "waiting";
-  const active = picked ?? fallback;
+  // The column holding the focused act: Waiting for a pending act (its consent card), else the act's state column.
+  const focused: ColumnId | undefined =
+    focusAct === undefined
+      ? undefined
+      : needs.some((a) => a.id === focusAct)
+        ? "waiting"
+        : (() => {
+            const hit = acts.find((a) => a.id === focusAct && isBoardRow(a));
+            return hit === undefined ? undefined : columnOf(hit.state);
+          })();
+  const active = picked ?? focused ?? fallback;
 
   return (
     <div className="kb-dispatch__columns" data-testid="dispatch-columns" data-active={active}>
@@ -102,7 +115,9 @@ export function BoardColumns({
             type="button"
             role="tab"
             className="kb-dispatch__col-tab"
+            id={`dispatch-tab-btn-${c.id}`}
             aria-selected={active === c.id}
+            aria-controls={`dispatch-col-${c.id}`}
             data-testid={`dispatch-tab-${c.id}`}
             onClick={() => setPicked(c.id)}
           >
@@ -114,6 +129,9 @@ export function BoardColumns({
         <section
           key={c.id}
           className="kb-dispatch__col"
+          id={`dispatch-col-${c.id}`}
+          role="tabpanel"
+          aria-labelledby={`dispatch-tab-btn-${c.id}`}
           data-testid={`dispatch-col-${c.id}`}
           data-active={active === c.id ? "true" : "false"}
           aria-label={c.label}

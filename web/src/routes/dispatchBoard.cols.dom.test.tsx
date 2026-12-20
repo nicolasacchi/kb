@@ -145,6 +145,36 @@ describe("Columns layout", () => {
     expect(screen.getByTestId("dispatch-col-waiting").getAttribute("data-active")).toBe("false");
     expect(screen.getByTestId("dispatch-tab-closed").textContent).toContain("1");
   });
+
+  it("opens the column holding ?act= first, so a phone shows the act", () => {
+    mount("/dispatch?view=columns&act=d-5");
+    expect(screen.getByTestId("dispatch-col-closed").getAttribute("data-active")).toBe("true");
+    expect(screen.getByTestId("dispatch-col-waiting").getAttribute("data-active")).toBe("false");
+    cleanup();
+    mount("/dispatch?view=columns&act=d-2");
+    expect(screen.getByTestId("dispatch-col-delivered").getAttribute("data-active")).toBe("true");
+    cleanup();
+    mount("/dispatch?view=columns&act=d-1");
+    expect(screen.getByTestId("dispatch-col-waiting").getAttribute("data-active")).toBe("true");
+  });
+
+  it("the approved card leaves Waiting when the re-read brings the queued state, without a reload", () => {
+    const { rerender } = mount("/dispatch?view=columns");
+    const waiting = screen.getByTestId("dispatch-col-waiting");
+    fireEvent.click(within(waiting).getByRole("button", { name: "Approve d-1" }));
+    expect(runs).toEqual(["approve:d-1"]);
+    acts = acts.map((a) => (a.id === "d-1" ? { ...a, state: "queued", state_at: NOW } : a));
+    rerender(
+      <MemoryRouter initialEntries={["/dispatch?view=columns"]}>
+        <DispatchBoardRoute />
+        <Where />
+      </MemoryRouter>,
+    );
+    expect(within(screen.getByTestId("dispatch-col-waiting")).queryAllByTestId("dispatch-needs-row")).toHaveLength(0);
+    expect(
+      within(screen.getByTestId("dispatch-col-queued")).getAllByTestId("dispatch-card").map((c) => c.getAttribute("data-act-id")),
+    ).toContain("d-1");
+  });
 });
 
 describe("?act= address", () => {
@@ -162,6 +192,14 @@ describe("?act= address", () => {
     const card = within(screen.getByTestId("dispatch-col-done")).getByTestId("dispatch-card");
     expect(card.getAttribute("data-highlight")).toBe("true");
     expect(screen.getAllByTestId("dispatch-card").length).toBe(4);
+  });
+
+  it("says the filter hides an act that is in the read but outside the session filter", () => {
+    mount("/dispatch?session=s-2&act=d-3");
+    expect(screen.getByTestId("dispatch-act-hidden").textContent).toContain("d-3 is hidden by this filter");
+    expect(screen.queryByTestId("dispatch-act-missing")).toBeNull();
+    fireEvent.click(within(screen.getByTestId("dispatch-act-hidden")).getByRole("button", { name: "Show all" }));
+    expect(screen.queryByTestId("dispatch-act-hidden")).toBeNull();
   });
 
   it("says so, quietly, when the act is not in the newest 200", () => {

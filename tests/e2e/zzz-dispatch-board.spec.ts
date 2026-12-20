@@ -484,5 +484,15 @@ test.describe("BOARDCOLS: columns and act address", () => {
       await expect(page.getByTestId("dispatch-col-closed")).toBeVisible();
       await expect(page.getByTestId("dispatch-col-waiting")).toBeHidden();
     });
+
+    test("?act=d-N opens the column holding the act and highlights it", async ({ page }) => {
+      await seed(page);
+      await page.goto(`${BASE}/dispatch?view=columns&act=d-44`);
+      await expect(page.getByTestId("dispatch-col-closed")).toBeVisible();
+      await expect(page.getByTestId("dispatch-col-waiting")).toBeHidden();
+      const card = page.getByTestId("dispatch-col-closed").locator('[data-act-id="d-44"]');
+      await expect(card).toBeVisible();
+      await expect(card).toHaveAttribute("data-highlight", "true");
+    });
   });
 });
