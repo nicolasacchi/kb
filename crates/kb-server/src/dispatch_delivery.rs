@@ -1946,23 +1946,11 @@ impl DeliveryService {
             e.slash_held = false;
         }
         self.open_viewer(&term).await;
-        self.paste_after_open(e, term, text, session, false).await
+        self.paste_after_open(e, term, text, session).await
     }
 
     fn dirty_set(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
         self.dirty.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// The terminal's input line holds nothing the daemon left behind.
-    /// Used only to gate an interrupt's Esc: a terminal marked dirty gets
-    /// one more cleanup (Ctrl-U); the mark stays when that fails too, and
-    /// goes when the runner says the terminal is gone. Pastes do not use it:
-    /// `paste_after_open` clears the line itself before every paste.
-    async fn input_clean(&self, term: &str) -> bool {
-        if !self.dirty_set().contains(term) {
-            return true;
-        }
-        self.clear_input(term).await
     }
 
     /// One best-effort Ctrl-U (`0x15`) on the hidden viewer. `true` when the
@@ -2076,16 +2064,14 @@ impl DeliveryService {
     /// [`paste_enter`](Self::paste_enter) with the viewer already open.
     /// DISPDRAFT: one Ctrl-U (same viewer, same attempt) before the paste;
     /// an Enter-only retry sends none.
-    ///
-    /// `precleared`: the caller already sent this attempt's one Ctrl-U (an
-    /// interrupt's dirty-target cleanup), so none is sent again.
+    /// An interrupt reaches here after its Esc, so the one Ctrl-U also
+    /// clears whatever the harness restored into the input line on Esc.
     async fn paste_after_open(
         &self,
         mut e: Entry,
         term: String,
         text: String,
         session: Option<String>,
-        precleared: bool,
     ) -> Step {
         if !e.pasted {
             // DISPDRAFT: ONE Ctrl-U before EVERY paste of dispatch text, on
@@ -2094,7 +2080,7 @@ impl DeliveryService {
             // submitted glued in front of the text. A failed Ctrl-U pastes
             // nothing (the terminal is marked dirty). An Enter-only retry
             // (`e.pasted`) never reaches here: it would erase our own paste.
-            if !precleared && !self.clear_input(&term).await {
+            if !self.clear_input(&term).await {
                 return self.refuse(&e, "input-dirty").await;
             }
             let req = RunnerRequest::Paste {
@@ -2179,7 +2165,10 @@ impl DeliveryService {
     /// - finished (`finished`/`presumed_ended`): refused `target-finished`;
     /// - a harness other than claude and omp: `interrupt-unsupported`;
     /// - WORKING: viewer open, `Esc` once (the flag is set BEFORE the key),
-    ///   then `paste_enter`; a failed `Esc` refuses and nothing is pasted;
+    ///   then ONE Ctrl-U AFTER the Esc (Claude Code can restore text into
+    ///   the input line on Esc), then the paste and Enter, for a clean and a
+    ///   dirty target alike; a failed `Esc` refuses and nothing is pasted, a
+    ///   failed Ctrl-U refuses `input-dirty` and nothing is pasted;
     /// - any other state (waiting, cold, stalled): the plain paste, no Esc
     ///   (its one Ctrl-U comes from the paste, like every paste).
     ///
@@ -2216,13 +2205,6 @@ impl DeliveryService {
         if !e.interrupted && !e.plain_send {
             if facts.state == Some(LiveState::Working) {
                 self.open_viewer(&term).await;
-                // Decided BEFORE the key: a dirty terminal gets no Esc. A
-                // dirty one is cleaned here (one Ctrl-U), so the paste below
-                // must not send a second.
-                let was_dirty = self.dirty_set().contains(&term);
-                if !self.input_clean(&term).await {
-                    return self.refuse(&e, "input-dirty").await;
-                }
                 e.interrupted = true;
                 e.esc_at = Some(self.clock.now_unix());
                 let esc = RunnerRequest::Keys {
@@ -2240,7 +2222,7 @@ impl DeliveryService {
                     Ok(RunnerReply::Ok { .. }) => {
                         // The viewer is already open: no second open
                         // between the key and the paste.
-                        return self.paste_after_open(e, term, text, None, was_dirty).await;
+                        return self.paste_after_open(e, term, text, None).await;
                     }
                 }
             } else {
@@ -4441,34 +4423,19 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_dirty_terminal_gets_no_interrupt_key() {
-        let r = rig();
-        r.runner
-            .set(first_enter_refused("grid-owned", Some("grid-owned")));
-        let a = r.send("first");
-        let _ = r.svc.submit(a, paste_op("first")).await.unwrap();
-        r.set_state(Some(LiveState::Working), false);
-        let seq = r.interrupt("claude", "stop");
-        assert_eq!(
-            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
-            SubmitOutcome::Refused("input-dirty".into())
-        );
-        let calls = r.runner.calls.lock().unwrap().clone();
-        assert!(
-            !calls.iter().any(|c| matches!(
-                c,
-                RunnerRequest::Keys {
-                    input: KeyInput::Named { .. },
-                    ..
-                }
-            )),
-            "no Esc reaches a terminal whose input line is dirty"
-        );
-        assert_eq!(r.runner.pasted_texts(), ["first"]);
+    /// Only byte keys (the Ctrl-U) fail; the named Esc goes through.
+    fn ctrl_u_fails() -> Script {
+        Box::new(|q| match q {
+            RunnerRequest::Keys {
+                input: KeyInput::Bytes { .. },
+                ..
+            } => Some(err("grid-owned")),
+            _ => None,
+        })
     }
+
     #[tokio::test]
-    async fn a_dirty_interrupted_target_gets_one_ctrl_u() {
+    async fn a_dirty_interrupted_target_gets_esc_then_one_ctrl_u_then_paste() {
         let r = rig();
         r.svc.dirty_set().insert("t1".to_string());
         r.set_state(Some(LiveState::Working), false);
@@ -4477,11 +4444,18 @@ mod tests {
             r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
             SubmitOutcome::Delivered
         );
+        // Claude Code can restore text into the input line on Esc, so the
+        // one Ctrl-U must come AFTER the Esc.
         assert_eq!(
-            r.runner.byte_keys(),
-            ["FQ=="],
-            "the dirty cleanup is the one Ctrl-U; the paste sends no second"
+            keys_calls(&r),
+            [
+                named("Esc"),
+                KeyInput::Bytes {
+                    bytes_b64: CTRL_U_B64.to_string()
+                }
+            ]
         );
+        assert_eq!(r.runner.byte_keys(), ["FQ=="], "exactly one Ctrl-U");
         assert_eq!(
             r.runner.ops(),
             vec!["viewer_open", "keys", "keys", "paste", "enter"]
@@ -4493,27 +4467,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_dirty_interrupt_whose_cleanup_fails_sends_no_esc_and_no_paste() {
+    async fn a_dirty_interrupt_whose_ctrl_u_fails_pastes_nothing_and_stays_dirty() {
         let r = rig();
         r.svc.dirty_set().insert("t1".to_string());
         r.set_state(Some(LiveState::Working), false);
-        r.runner.set(Box::new(|q| match q {
-            RunnerRequest::Keys { .. } => Some(err("grid-owned")),
-            _ => None,
-        }));
+        r.runner.set(ctrl_u_fails());
         let seq = r.interrupt("claude", "stop");
         assert_eq!(
             r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
             SubmitOutcome::Refused("input-dirty".into())
         );
-        let calls = r.runner.calls.lock().unwrap().clone();
-        assert!(!calls.iter().any(|c| matches!(
-            c,
-            RunnerRequest::Keys {
-                input: KeyInput::Named { .. },
-                ..
-            }
-        )));
+        assert_eq!(keys_calls(&r).first(), Some(&named("Esc")));
+        assert_eq!(r.runner.byte_keys(), ["FQ=="], "one Ctrl-U attempt");
         assert!(r.runner.pasted_texts().is_empty());
         assert!(r.svc.dirty_set().contains("t1"));
     }
