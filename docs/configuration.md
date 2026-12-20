@@ -515,11 +515,23 @@ the intent header.
 
 The agent-control dispatch tier: a daemon-wide, append-only ledger
 (`kb-dispatch/1`, at `<state>/dispatch/ledger.jsonl`) that records every act
-one session or the operator directs at another session. This release ships
-only the ledger and its state derivation: no route, CLI verb or delivery
-service reads it yet, so setting the key changes nothing you can observe.
-Once routes exist the whole tier answers a bodiless 404 while it is off, the
-way `[terminal]` does.
+one session or the operator directs at another session, plus what acts on it:
+
+- the `/api/dispatch` routes (board, send, resume, stop, reply, interrupt,
+  start, standing rules) and the delivery service that pastes into a session's
+  kb-term terminal;
+- the `kb dispatch` CLI: `ls`, `show`, `rules`, `wait`, `send`, `resume`,
+  `stop`, `reply`, `ask`, `interrupt`, `permit`, `answer`, `claim`, `report`,
+  `new` and `watch`;
+- the consent flow: an act an agent directs stays `pending-operator` until the
+  operator approves it (an interrupt always does, whoever asks);
+- the `kb-ask.sh` and `kb-perm.sh` hooks (the kb-memory plugin) behind
+  `ask_hook` and `permission_hook`;
+- the omp claim and report seam, through which an omp session outside kb-term
+  takes its own acts and reports their end.
+
+The whole tier answers a bodiless 404 while `enabled` is off, the way
+`[terminal]` does.
 
 | key | type | default | meaning |
 |---|---|---|---|
@@ -532,6 +544,8 @@ way `[terminal]` does.
 ```toml
 [dispatch]
 enabled = false
+ask_hook = false
+ask_wait_secs = 20
 permission_hook = false
 keys_fallback = false
 ```

@@ -41,10 +41,12 @@
 //! late Approve finds a refused act, not a deliverable one. A daemon task per
 //! question expires it `ask_wait_secs + 10 s` after it was recorded.
 //!
-//! Posture: both hook routes are LOOPBACK-ONLY (the same `preflight` as the
-//! claim seam) and answer a bodiless 404 unless `[dispatch] enabled` AND
-//! `[dispatch] ask_hook` are on. A global pause refuses the record (503) and
-//! every answer; a hands-off session refuses both. Question text is
+//! Posture: the three hook-side routes (record, poll, giveup) are
+//! LOOPBACK-ONLY (the same `preflight` as the claim seam) and answer a
+//! bodiless 404 unless `[dispatch] enabled` AND `[dispatch] ask_hook` are on.
+//! The answer itself is `POST /api/dispatch kind=answer`, not a hook route. A
+//! global pause refuses the record (503) and every answer; a hands-off
+//! session refuses both. Question text is
 //! scrubbed with the ledger's secrets floor and capped (2 KiB a question,
 //! 4 questions, 8 options, 128 bytes a label). No LLM, no scoring: the rows
 //! are surfaced, never ranked.
