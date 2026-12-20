@@ -11,31 +11,31 @@
 # raising it is a one-line PR.
 #
 [e2e]
-executed = 1106 # kbt2 PH2LIB: witness 1111 executed, floor 5 under (was 1076 at DKTERMB)
+executed = 1259 # kbt2 MINORSRV: witness 1265 executed, floor 6 under (was 1106)
 
 [code-e2e]
-executed = 425 # kbt2 PH2CFIND: witness 432 executed, floor 7 under (was 387)
+executed = 558 # kbt2 MINORSRV: witness 564 executed, floor 6 under (was 425)
 
 [nextest]
-executed = 6553 # kbt2 CARRY3: witness 6559 executed, floor 6 under (was 6254)
+executed = 7152 # kbt2 MINORSRV: witness 7158 executed, floor 6 under (was 6553)
 
 [web-vitest]
-executed = 6705 # kbt2 TAILSPA: witness 6712 executed, floor 7 under (was 6263 at PH2LIB)
+executed = 7197 # kbt2 MINORSRV: witness 7203 executed, floor 6 under (was 6705)
 
 [web-code-vitest]
-executed = 3830 # kbt2 PH2CFIND: witness 3839 executed, floor 9 under (was 3629)
+executed = 3947 # kbt2 MINORSRV: witness 3953 executed, floor 6 under (was 3830)
 
 # kb-code-server + kb-code-cli + kb-lip under nextest (the code-test lane).
 # Seeded from PR #228's first run: 3918 executed (3920 run, 2 then-missing
 # goldens failing), floor a few percent under. Raised to the witness-suggested
 # value of main run 44324512951 (4172 executed).
 [code-nextest]
-executed = 4166 # kbt2 FLOORS4: witness 4172 executed, floor 6 under (was 4165)
+executed = 4168 # kbt2 MINORSRV: witness 4174 executed, floor 6 under (was 4166)
 
 # kb-term (T2): bun placeholder tests and the tmux 3.7c smoke cases. Later
 # units raise these in the PR that adds tests; never lower without a reason.
 [term-tap]
-executed = 347 # kbt2 FLOORS4: witness 353 executed, floor 6 under (was 340)
+executed = 369 # kbt2 MINORSRV: witness 375 executed, floor 6 under (was 347)
 
 # The term-int floor is witnessed only from the term-int lane, where
 # KB_REQUIRE_TMUX=1 makes the tmux-absent early-return impossible (it panics
@@ -44,10 +44,10 @@ executed = 347 # kbt2 FLOORS4: witness 353 executed, floor 6 under (was 340)
 # <skipped/> handling needs witness.py (T2-owned) and is an orchestrator
 # follow-up, not required for lane correctness.
 [term-int]
-executed = 41 # kbt2 FLOORS5: witness 47 executed, floor 6 under (was 40)
+executed = 43 # kbt2 MINORSRV: witness 49 executed, floor 6 under (was 41)
 
 
 # T25 - the real-stack terminal end-to-end lane (tests/e2e/spa-terminal-stack.spec.ts,
 # the `term-e2e` job, KB_E2E_TERMINAL=1). FILESE2E witness: 66 executed, floor 60.
 [term-e2e]
-executed = 69 # ALTSCREEN1: witness 75 executed, floor 6 under (was 60)
+executed = 70 # kbt2 MINORSRV: witness 76 executed, floor 6 under (was 69)
