@@ -74,6 +74,7 @@ pub fn kb_section(path: PathBuf) -> KbSection {
 /// Minimal `KbConfig` for an in-process `serve_on_random_port` boot.
 pub fn base_config(daemon_name: &str, kb: BTreeMap<KbName, KbSection>) -> KbConfig {
     KbConfig {
+        reader: Default::default(),
         daemon: DaemonSection {
             name: Some(daemon_name.to_string()),
         },

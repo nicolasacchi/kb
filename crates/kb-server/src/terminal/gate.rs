@@ -438,6 +438,7 @@ mod tests {
             trusted_proxies: crate::state::TrustedProxies::default(),
             hostnames: std::sync::Arc::new(Vec::new()),
             addr_host: None,
+            reader_host: None,
         }
     }
 

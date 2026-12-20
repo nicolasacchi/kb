@@ -95,6 +95,7 @@ async fn boot_memory_with_aliases(aliases: Vec<String>) -> (tempfile::TempDir, S
         },
     );
     let cfg = KbConfig {
+        reader: Default::default(),
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },

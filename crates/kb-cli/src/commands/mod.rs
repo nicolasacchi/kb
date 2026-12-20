@@ -47,6 +47,7 @@ pub mod pull;
 pub mod push;
 pub mod queries;
 pub mod read;
+pub mod reader;
 pub mod reading;
 pub mod recall_bench;
 pub mod recall_ctx;

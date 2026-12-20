@@ -125,6 +125,7 @@ async fn boot_git_kb_with_future_era() -> (tempfile::TempDir, SocketAddr, String
         },
     );
     let cfg = KbConfig {
+        reader: Default::default(),
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
