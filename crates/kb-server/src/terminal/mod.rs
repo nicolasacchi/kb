@@ -24,6 +24,7 @@ pub mod gate;
 pub mod keys_allow;
 pub mod launch_guard;
 pub mod media;
+pub mod operator_input;
 pub mod prompts;
 pub mod rebind;
 pub mod runner_client;
@@ -74,4 +75,8 @@ pub struct TerminalState {
     /// (`conv_tail_cache`): scrubbed interpretation + the last composed
     /// answer, a 16-slot LRU. In memory only (LF-7); NOT the `/live` cache.
     pub(crate) conv_tail: conv_tail_cache::ConvTailCache,
+    /// DRAFTQ — last operator input per terminal, stamped by the WebSocket
+    /// relay and the composer routes. In memory only (LF-7); see
+    /// [`operator_input`].
+    pub(crate) operator_input: operator_input::OperatorInputBook,
 }

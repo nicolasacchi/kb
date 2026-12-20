@@ -187,8 +187,16 @@ impl Default for RelayTimers {
 /// unit tests count them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RelayEvent {
-    Exit { code: Option<i32> },
-    SizeChanged { cols: u16, rows: u16 },
+    Exit {
+        code: Option<i32>,
+    },
+    SizeChanged {
+        cols: u16,
+        rows: u16,
+    },
+    /// DRAFTQ: the browser sent an `input` frame (frame type only; the
+    /// frame is forwarded untouched and its bytes are never kept).
+    OperatorInput,
 }
 
 /// The upstream stream trait the relay core speaks (so unit tests drive
@@ -410,10 +418,17 @@ pub(crate) async fn upgrade(
 pub(crate) fn on_relay_event(state: &KbHandles, id: &str, event: RelayEvent) {
     match event {
         RelayEvent::Exit { code } => {
+            state.terminals.operator_input.forget(id);
             events::emit_ended(state, id, code);
         }
         RelayEvent::SizeChanged { cols, rows } => {
             events::emit_state(state, id, true, Some(cols), Some(rows), None);
+        }
+        RelayEvent::OperatorInput => {
+            state
+                .terminals
+                .operator_input
+                .stamp(id, chrono::Utc::now().timestamp());
         }
     }
 }
@@ -866,15 +881,20 @@ pub(crate) async fn run_relay<S, U, F>(
                     }
                     Some(Ok(Message::Text(text))) => {
                         last_seen = Instant::now();
-                        if text.len() <= 64 * 1024
-                            && tokio::time::timeout(
+                        if text.len() <= 64 * 1024 {
+                            let is_input = is_input_frame(&text);
+                            if tokio::time::timeout(
                                 timers.slow_consumer_after,
                                 browser_tx.send(StreamItem::Text(text.to_string())),
                             )
                             .await
                             .is_err()
-                        {
-                            break;
+                            {
+                                break;
+                            }
+                            if is_input {
+                                (on_event)(RelayEvent::OperatorInput);
+                            }
                         }
                     }
                     Some(Ok(Message::Pong(_))) | Some(Ok(Message::Ping(_))) => {
@@ -973,6 +993,20 @@ where
 
 // -- exit / sizechanged sniffing (a COPY is parsed; the original is
 // -- always forwarded untouched) ------------------------------------
+
+/// DRAFTQ: a browser text frame whose `t` is `input` (the keystroke frame).
+/// Only the type is read; the `data` is never looked at or kept.
+fn is_input_frame(text: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Kind<'a> {
+        #[serde(borrow)]
+        t: Option<std::borrow::Cow<'a, str>>,
+    }
+    serde_json::from_str::<Kind<'_>>(text)
+        .ok()
+        .and_then(|k| k.t)
+        .is_some_and(|t| t == "input")
+}
 
 fn parse_exit(text: &str) -> Option<Option<i32>> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
@@ -1691,6 +1725,100 @@ mod relay_tests {
             }
             other => panic!("shutdown must close 1012, got {other:?}"),
         }
+        let _ = tokio::time::timeout(Duration::from_secs(5), relay).await;
+    }
+
+    /// DRAFTQ: the production callback stamps the book on an input event
+    /// and drops the entry when the terminal exits.
+    #[test]
+    fn the_relay_callback_stamps_and_forgets_the_operator_input_book() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = std::sync::Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "wsin"));
+        let state = KbHandles::new("wsin".into(), paths, chrono::Utc::now());
+        assert_eq!(state.terminals.operator_input.last("abc123"), None);
+        on_relay_event(&state, "abc123", RelayEvent::OperatorInput);
+        assert!(state.terminals.operator_input.last("abc123").is_some());
+        on_relay_event(
+            &state,
+            "other1",
+            RelayEvent::SizeChanged { cols: 80, rows: 24 },
+        );
+        assert_eq!(
+            state.terminals.operator_input.last("other1"),
+            None,
+            "a resize is not operator input"
+        );
+        on_relay_event(&state, "abc123", RelayEvent::Exit { code: Some(0) });
+        assert_eq!(state.terminals.operator_input.last("abc123"), None);
+    }
+
+    #[test]
+    fn only_an_input_frame_is_operator_input() {
+        assert!(super::is_input_frame(r#"{"t":"input","data":"a"}"#));
+        assert!(super::is_input_frame(r#"{"data":"a\u001b[A","t":"input"}"#));
+        assert!(!super::is_input_frame(
+            r#"{"t":"resize","cols":80,"rows":24}"#
+        ));
+        assert!(!super::is_input_frame(r#"{"t":"ping"}"#));
+        assert!(!super::is_input_frame("not json"));
+        assert!(!super::is_input_frame(r#"{"data":"input"}"#));
+    }
+
+    /// DRAFTQ: a browser `input` frame raises exactly one OperatorInput
+    /// event (and is still forwarded verbatim); resize, ping and an
+    /// oversize frame raise none.
+    #[tokio::test]
+    async fn an_input_frame_raises_one_operator_input_event() {
+        let (to_test, out_rx) = mpsc::channel::<Message>(1024);
+        let (to_relay, from_relay) = mpsc::channel::<Result<Message, axum::Error>>(64);
+        let mut out = out_rx;
+        let sink = MemSinkStream::new(to_test, from_relay, false);
+        let upstream = MemUpstream::new(std::collections::VecDeque::new(), true);
+        let sent = upstream.sent.clone();
+        let (tx, shutdown) = watch::channel(false);
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events2 = events.clone();
+        let relay = tokio::spawn(async move {
+            run_relay(sink, upstream, shutdown, RelayTimers::default(), move |e| {
+                events2.lock().unwrap().push(e);
+            })
+            .await;
+        });
+        let big = format!(r#"{{"t":"input","data":"{}"}}"#, "x".repeat(64 * 1024));
+        for frame in [
+            r#"{"t":"resize","cols":80,"rows":24}"#.to_string(),
+            r#"{"t":"ping"}"#.to_string(),
+            big,
+            r#"{"t":"input","data":"a"}"#.to_string(),
+        ] {
+            to_relay
+                .send(Ok(Message::Text(frame.into())))
+                .await
+                .unwrap();
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if sent.lock().unwrap().len() >= 3 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "three frames reach the upstream"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            sent.lock().unwrap().last(),
+            Some(&StreamItem::Text(r#"{"t":"input","data":"a"}"#.to_string())),
+            "the input frame is forwarded untouched"
+        );
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![RelayEvent::OperatorInput],
+            "one event for one input frame"
+        );
+        let _ = tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(5), out.recv()).await;
         let _ = tokio::time::timeout(Duration::from_secs(5), relay).await;
     }
 

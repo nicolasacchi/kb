@@ -326,6 +326,24 @@ pub struct DispatchSection {
     /// key buttons.
     #[serde(default)]
     pub keys_fallback: Option<bool>,
+    /// DRAFTQ — what delivery does about an operator's unsent draft in the
+    /// target terminal: `"clear"` (the default) is the DISPDRAFT behaviour,
+    /// one Ctrl-U before every paste; `"hold"` sends nothing while the
+    /// daemon's own relay saw operator input on that terminal in the last
+    /// 20 seconds, so the act stays queued (`held:operator-typing`). An
+    /// unknown value means `clear` (one warning per process).
+    #[serde(default)]
+    pub draft_guard: Option<String>,
+}
+
+/// DRAFTQ — the closed `[dispatch] draft_guard` vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DraftGuard {
+    /// One Ctrl-U before every paste (DISPDRAFT). The default.
+    #[default]
+    Clear,
+    /// Do not touch a terminal the operator is typing in.
+    Hold,
 }
 
 impl DispatchSection {
@@ -352,6 +370,25 @@ impl DispatchSection {
     /// `keys_fallback`, with `None` meaning off.
     pub fn keys_fallback(&self) -> bool {
         self.keys_fallback.unwrap_or(false)
+    }
+
+    /// `draft_guard`: `None` and any unknown value mean [`DraftGuard::Clear`]
+    /// (an unknown value logs one warning per process).
+    pub fn draft_guard(&self) -> DraftGuard {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        match self.draft_guard.as_deref() {
+            None | Some("clear") => DraftGuard::Clear,
+            Some("hold") => DraftGuard::Hold,
+            Some(other) => {
+                WARNED.call_once(|| {
+                    tracing::warn!(
+                        value = %other.chars().take(16).collect::<String>(),
+                        "[dispatch] draft_guard is not `clear` or `hold`; using `clear`"
+                    );
+                });
+                DraftGuard::Clear
+            }
+        }
     }
 }
 
@@ -6343,6 +6380,19 @@ mod docs_coverage_tests {
         let keys: crate::config::KbConfig =
             toml::from_str("[dispatch]\nenabled = true\nkeys_fallback = true\n").unwrap();
         assert!(keys.dispatch.keys_fallback());
+        assert_eq!(
+            crate::config::DispatchSection::default().draft_guard(),
+            crate::config::DraftGuard::Clear
+        );
+        for (v, want) in [
+            ("hold", crate::config::DraftGuard::Hold),
+            ("clear", crate::config::DraftGuard::Clear),
+            ("sometimes", crate::config::DraftGuard::Clear),
+        ] {
+            let c: crate::config::KbConfig =
+                toml::from_str(&format!("[dispatch]\ndraft_guard = \"{v}\"\n")).unwrap();
+            assert_eq!(c.dispatch.draft_guard(), want, "{v}");
+        }
         let hook: crate::config::KbConfig =
             toml::from_str("[dispatch]\nenabled = true\npermission_hook = true\n").unwrap();
         assert!(hook.dispatch.permission_hook());

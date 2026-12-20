@@ -103,6 +103,7 @@ export function ActList({ rows, acts, canAct, actions, onStopChain, now }: ActLi
               >
                 {act.state}
                 {act.unconfirmed ? " (unconfirmed)" : ""}
+                {act.hold_reason ? ` (${act.hold_reason})` : ""}
               </span>
             )}
             {ruleDecisionText(act) && (

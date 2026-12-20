@@ -104,6 +104,8 @@ export interface DispatchAct {
   question?: DispatchQuestion;
   /** DISP43: set when a standing rule, not a live tap, decided this act: which rule and what it decided. */
   decided_by_rule?: { rule_id: string; decision: "allow" | "deny" };
+  /** DRAFTQ: only on a queued act the daemon is holding back: `held:operator-typing`. */
+  hold_reason?: string;
 }
 
 /** DISP41: one recorded question of a Claude `AskUserQuestion`. */
