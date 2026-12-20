@@ -1557,9 +1557,7 @@ mod tests {
                 RunnerRequest::Keys {
                     id: id.into(),
                     viewer: SPA_VIEWER.into(),
-                    input: crate::terminal::wire::KeyInput::Named {
-                        named: Vec::new(),
-                    },
+                    input: crate::terminal::wire::KeyInput::Named { named: Vec::new() },
                 },
             ]
         };
@@ -1627,7 +1625,9 @@ mod tests {
         let body = |name: &str| -> String {
             let start = src.find(&format!("pub async fn {name}(")).unwrap();
             let rest = &src[start..];
-            let end = rest[10..].find("\npub async fn ").map_or(rest.len(), |e| e + 10);
+            let end = rest[10..]
+                .find("\npub async fn ")
+                .map_or(rest.len(), |e| e + 10);
             rest[..end].to_string()
         };
         for h in ["paste", "enter", "keys"] {
