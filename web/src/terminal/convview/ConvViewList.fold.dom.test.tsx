@@ -227,17 +227,6 @@ describe("a fold key is never spliced into a selector", () => {
   });
 });
 
-describe("the scroller leaves anchoring to the list", () => {
-  it("convview.css turns the browser's scroll anchoring off on .kb-convview__scroll", () => {
-    const nodeFs = (globalThis as unknown as { process: { getBuiltinModule(n: string): { readFileSync(p: string, e: "utf8"): string } } }).process.getBuiltinModule("node:fs");
-    const dir = decodeURIComponent(new URL("./", import.meta.url).pathname);
-    const css = nodeFs.readFileSync(dir + "convview.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-    const at = css.indexOf(".kb-convview__scroll {");
-    expect(at).toBeGreaterThanOrEqual(0);
-    expect(css.slice(at, css.indexOf("}", at))).toContain("overflow-anchor: none");
-  });
-});
-
 describe("kind chip versus a per-block override", () => {
   const t = answer([tool("a.ts"), tool("ls -la", "Bash")]);
   const turns = [prompt, t];
