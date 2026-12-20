@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import NavList, { statusSummary } from "./NavList";
 import type { AggregatedStatus } from "../../api/sse";
+import type { LiveStatusRow } from "../../api/sessions";
+import { makeSnooze } from "../../lib/snooze";
+import { __resetSnoozes, addSnooze, removeSnooze } from "../../lib/snoozeStore";
 import {
   NAV_ITEMS,
   resolveNavItems,
@@ -229,5 +232,27 @@ describe("NavList (mobile sheet)", () => {
     expect(screen.queryByTestId("navlist-badge-hubdoor")).toBeNull();
     expect(screen.getByText("hubdoor")).toBeTruthy();
     navState.extra = null;
+  });
+});
+
+// SNOOZE - the Waiting row follows the operator's snoozes.
+describe("NavList Waiting row and snooze", () => {
+  it("a snoozed waiting session leaves the row and the count; waking brings it back", () => {
+    localStorage.clear();
+    __resetSnoozes();
+    const a = { session_id: "a", state: "waiting", blocked: false } as unknown as LiveStatusRow;
+    ph.rows = [a, { session_id: "b", state: "cold", blocked: false }];
+    render(
+      <MemoryRouter>
+        <NavList onNavigate={() => {}} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("navlist-waiting").textContent).toContain("2");
+    act(() => addSnooze(makeSnooze(a, "1h", Date.now())));
+    expect(screen.getByTestId("navlist-waiting").textContent).toContain("1");
+    expect(screen.getByTestId("navlist-waiting").textContent).not.toContain("2");
+    act(() => removeSnooze("a"));
+    expect(screen.getByTestId("navlist-waiting").textContent).toContain("2");
+    __resetSnoozes();
   });
 });

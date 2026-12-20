@@ -1,0 +1,29 @@
+/* SNOOZE phone stylesheet: the Snooze action, the "snoozed until" chip and Unsnooze on a Now band row and the
+   session page.
+   Convention (the cascade trap): every selector here is `:root:root .x` (specificity 0,3,0), never `:root .x`.
+   Every tap target is `--touch-min` (44 px), the menu items included. Every `var()` resolves (`lint:css-vars`). */
+@media (max-width: 860px) {
+  :root:root .kb-nowf__snoozebox {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--pad-2);
+  }
+  :root:root .kb-nowf__snooze {
+    box-sizing: border-box;
+    min-height: var(--touch-min);
+    min-width: var(--touch-min);
+    padding: 0 var(--pad-2);
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-size: var(--fs-xs);
+  }
+  :root:root .kb-nowf__chip--snoozed {
+    color: var(--ink-mute);
+  }
+  :root:root .kb-nowf__snoozebox .kb-menu__item {
+    min-height: var(--touch-min);
+  }
+}

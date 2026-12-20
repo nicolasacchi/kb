@@ -31,6 +31,7 @@ import { CodeLaneSection } from "../components/sessions/CodeLaneSection";
 import { ChecksSection, CommitsSection, ResumeCommand } from "./sessions";
 import { HandoffPanel } from "../components/HandoffPanel";
 import { ControlBanner } from "../components/dispatch/ControlBanner";
+import { SessionSnooze } from "../components/SnoozeControl";
 import { ResumeInTerminal } from "../components/ResumeInTerminal";
 import { sessionDisplayName } from "../lib/sessionDisplayName";
 import {
@@ -333,6 +334,7 @@ function LiveOnlyPage({
 
       {/* DISP24: acts addressed to this session; no node while dispatch is off. */}
       <ControlBanner sid={sid} phone={phone} />
+      <SessionSnooze sid={sid} />
 
       {shouldRenderTerminal(card.terminal) && (
         <details
@@ -603,6 +605,7 @@ export default function SessionPage() {
 
       {/* DISP24: acts addressed to this session; no node while dispatch is off. */}
       <ControlBanner sid={sid} phone={isMobile} />
+      <SessionSnooze sid={sid} />
 
       {shouldRenderTerminal(card.terminal) && (
         <details
