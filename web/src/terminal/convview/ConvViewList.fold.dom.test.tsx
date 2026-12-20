@@ -171,6 +171,62 @@ describe("find versus a per-block fold", () => {
   });
 });
 
+describe("find versus a folded non-tool item", () => {
+  const prose = answer([{ item: "Prose", text: "all green" }]);
+  const turns = [prompt, prose];
+  const claudeFolded = { ...DEFAULT_KIND_STATES, claude: "folded" } as KindStates;
+
+  it("the active hit re-opens a folded item with a held chevron; moving on folds it again", () => {
+    const r = render(list(turns, { states: claudeFolded }));
+    expect(all(r.container, "convview-fold")).toHaveLength(1);
+    expect(q(r.container, "convview-itemfold")).toBeNull();
+
+    r.rerender(list(turns, { states: claudeFolded, hl: { query: "green", activeKey: `${prose.id}:0` } }));
+    expect(all(r.container, "convview-fold")).toHaveLength(0);
+    const chev = q(r.container, "convview-itemfold")!;
+    expect(chev.getAttribute("aria-disabled")).toBe("true");
+    expect(chev.getAttribute("title")).toBe("Held open by find");
+    fireEvent.click(chev);
+    expect(q(r.container, "convview-itemfold")).not.toBeNull();
+    expect(all(r.container, "convview-fold")).toHaveLength(0);
+
+    r.rerender(list(turns, { states: claudeFolded, hl: { query: "green", activeKey: null } }));
+    expect(q(r.container, "convview-itemfold")).toBeNull();
+    expect(all(r.container, "convview-fold")).toHaveLength(1);
+  });
+
+  it("an item opened by the user and then held by find keeps its chevron disabled; released, it folds", () => {
+    const r = render(list(turns, { states: claudeFolded }));
+    fireEvent.click(all(r.container, "convview-fold")[0]);
+    r.rerender(list(turns, { states: claudeFolded, hl: { query: "green", activeKey: `${prose.id}:0` } }));
+    const chev = q(r.container, "convview-itemfold")!;
+    expect(chev.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(chev);
+    expect(q(r.container, "convview-itemfold")).not.toBeNull();
+    r.rerender(list(turns, { states: claudeFolded }));
+    const free = q(r.container, "convview-itemfold")!;
+    expect(free.getAttribute("aria-disabled")).toBeNull();
+    expect(free.getAttribute("title")).toBe("Fold this line");
+    fireEvent.click(free);
+    expect(q(r.container, "convview-itemfold")).toBeNull();
+  });
+});
+
+describe("a fold key is never spliced into a selector", () => {
+  it("a key with a quote and a bracket toggles and keeps the focus on the replacing toggle", () => {
+    const odd = mkTurn(1, { id: 't-a"]b\\c', role: "assistant", items: [tool("a.ts")] });
+    const { container } = render(list([prompt, odd]));
+    const fold = q(container, "convview-fold")!;
+    fold.focus();
+    expect(fold.getAttribute("data-fold-key")).toContain('"]');
+    expect(() => fireEvent.click(fold)).not.toThrow();
+    const chev = q(container, "convview-toolfold")!;
+    expect(document.activeElement).toBe(chev);
+    expect(() => fireEvent.click(chev)).not.toThrow();
+    expect(document.activeElement).toBe(q(container, "convview-fold"));
+  });
+});
+
 describe("kind chip versus a per-block override", () => {
   const t = answer([tool("a.ts"), tool("ls -la", "Bash")]);
   const turns = [prompt, t];
