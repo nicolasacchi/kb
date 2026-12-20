@@ -221,6 +221,12 @@ pub struct ActFields {
     /// which rule and what it decided. The board reads "allowed by rule d-N".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decided_by_rule: Option<RuleDecisionWire>,
+    /// DRAFTQ: only on a `queued` act the daemon is holding back, why:
+    /// `held:operator-typing` (`[dispatch] draft_guard = "hold"` and the
+    /// operator typed in the target terminal lately). A display label read
+    /// from the act's own `queued` outcome row, never an input to its state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold_reason: Option<&'static str>,
 }
 
 /// DISP43: the standing rule that decided an act.
@@ -495,6 +501,24 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// DRAFTQ: `held:operator-typing` while a `queued` act carries the
+    /// delivery service's hold row.
+    fn hold_reason_of(&self, r: &Row, state: &str) -> Option<&'static str> {
+        use crate::dispatch_delivery::HELD_OPERATOR_TYPING;
+        if state != "queued" {
+            return None;
+        }
+        self.acting
+            .get(r.id.as_str())?
+            .iter()
+            .any(|a| {
+                a.kind == Kind::Outcome
+                    && a.state == Some(kb_core::dispatch::OutcomeState::Queued)
+                    && a.reason.as_deref() == Some(HELD_OPERATOR_TYPING)
+            })
+            .then_some(HELD_OPERATOR_TYPING)
+    }
+
     /// DISP43: the standing rule that decided `r`: the newest approve or deny
     /// row on it that carries a `rule_id` and `reason: "rule"`.
     fn rule_decision_of(&self, r: &Row) -> Option<RuleDecisionWire> {
@@ -719,6 +743,9 @@ fn act_text(f: &ActFields) -> String {
     if f.unconfirmed {
         s.push_str(" (unconfirmed)");
     }
+    if let Some(h) = f.hold_reason {
+        s.push_str(&format!(" ({h})"));
+    }
     if let Some(q) = f.question.as_ref().and_then(|q| q.questions.first()) {
         s.push_str(&format!(
             "  asks the operator: {}",
@@ -826,6 +853,7 @@ impl ActFields {
             consent_note: ix.consent_note_of(r, &state),
             question: crate::routes::dispatch_question::question_wire(r),
             decided_by_rule: ix.rule_decision_of(r),
+            hold_reason: ix.hold_reason_of(r, &state),
             state,
             unconfirmed,
         }
@@ -1449,6 +1477,39 @@ mod tests {
         assert_eq!(v["from_session"], "s-aa11");
         assert!(v.get("of").is_none());
         assert!(!v.to_string().contains("PLANTED"));
+    }
+
+    /// DRAFTQ: a queued act with the delivery service's hold row says why;
+    /// the state stays `queued`, and a delivered act carries no reason.
+    #[test]
+    fn a_held_queued_act_names_the_hold_reason_and_nothing_else_changes() {
+        let send = row(1, Kind::Send);
+        let mut hold = outcome(2, "d-1", OutcomeState::Queued);
+        hold.reason = Some(crate::dispatch_delivery::HELD_OPERATOR_TYPING.into());
+        let rows = vec![send.clone(), hold];
+        let ix = Index::new(&rows);
+        let act = ActFields::build(&ix, &send);
+        assert_eq!(act.state, "queued");
+        assert_eq!(act.hold_reason, Some("held:operator-typing"));
+        assert!(act_text(&act).contains("(held:operator-typing)"));
+        // Any other queued reason is not surfaced as a hold.
+        let mut other = outcome(2, "d-1", OutcomeState::Queued);
+        other.reason = Some("something-else".into());
+        let rows = vec![send.clone(), other];
+        let ix = Index::new(&rows);
+        assert_eq!(ActFields::build(&ix, &send).hold_reason, None);
+        // Once delivered the label is gone.
+        let mut hold = outcome(2, "d-1", OutcomeState::Queued);
+        hold.reason = Some(crate::dispatch_delivery::HELD_OPERATOR_TYPING.into());
+        let rows = vec![
+            send.clone(),
+            hold,
+            outcome(3, "d-1", OutcomeState::Delivered),
+        ];
+        let ix = Index::new(&rows);
+        let act = ActFields::build(&ix, &send);
+        assert_eq!(act.state, "delivered");
+        assert_eq!(act.hold_reason, None);
     }
 
     #[test]

@@ -57,6 +57,13 @@ const INVENTORY: &[(&str, Class)] = &[
     ("WatchMode", Reviewed("watcher: notify vs poll")),
     ("AtlasLayoutChoice", Reviewed("atlas layout selector")),
     (
+        "DraftGuard",
+        Reviewed(
+            "dispatch delivery selector: whether to clear or hold off a terminal the \
+             operator is typing in; touches no visibility, write or reach axis",
+        ),
+    ),
+    (
         "ToolUpdate",
         Reviewed(
             "live registry: what a beat does to the display-only last-tool label; \

@@ -396,6 +396,28 @@ async fn notify_typed(state: &Arc<KbHandles>, id: &str, viewer: Option<&str>, re
     }
 }
 
+/// DRAFTQ: the human composer's paste, Enter and keys are operator input
+/// (the daemon's own dispatch never goes through these routes).
+fn stamp_operator_input(state: &Arc<KbHandles>, id: &str) {
+    state
+        .terminals
+        .operator_input
+        .stamp(id, chrono::Utc::now().timestamp());
+}
+
+/// DRAFTQ: the ONE call for the composer's paste, Enter and keys: the
+/// runner call, then the operator-input stamp on success. The three
+/// handlers share it so none can drop the stamp on its own.
+async fn call_operator_input(
+    state: &Arc<KbHandles>,
+    id: &str,
+    req: &RunnerRequest,
+) -> Result<RunnerReply, Response<Body>> {
+    let reply = call(state, req).await?;
+    stamp_operator_input(state, id);
+    Ok(reply)
+}
+
 /// Does `data` (a `RunnerReply::Ok.data` for `list`) contain `id`?
 fn list_contains(data: &serde_json::Value, id: &str) -> bool {
     if let Some(items) = data.as_array() {
@@ -1016,7 +1038,7 @@ pub async fn paste(
         viewer: SPA_VIEWER.to_string(),
         text: parsed.text,
     };
-    match call(&state, &req).await {
+    match call_operator_input(&state, &id, &req).await {
         Err(e) => e,
         Ok(reply) => {
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
@@ -1142,7 +1164,7 @@ pub async fn enter(
         blocked: false,
         from_composer: true,
     };
-    match call(&state, &req).await {
+    match call_operator_input(&state, &id, &req).await {
         Err(e) => e,
         Ok(reply) => {
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
@@ -1215,7 +1237,7 @@ pub async fn keys(
         viewer: SPA_VIEWER.to_string(),
         input: crate::terminal::wire::KeyInput::Named { named: parsed.keys },
     };
-    match call(&state, &req).await {
+    match call_operator_input(&state, &id, &req).await {
         Err(e) => e,
         Ok(reply) => {
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
@@ -1506,6 +1528,115 @@ mod tests {
             "started_unix": 1234567890,
             "pane_pid": 4242,
         })
+    }
+
+    /// DRAFTQ: the composer's paste, Enter and keys all stamp the
+    /// operator-input book through the one wrapper, and a failed runner
+    /// call (runner down) stamps nothing.
+    #[tokio::test]
+    async fn composer_runner_calls_stamp_the_terminal_and_a_failure_does_not() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "tmin"));
+        let state = Arc::new(KbHandles::new("tmin".into(), paths, chrono::Utc::now()));
+        let sock = tmp.path().join("r.sock");
+        state.config.write().await.terminal.runner_socket = Some(sock.clone());
+        let reqs = |id: &str| {
+            vec![
+                RunnerRequest::Paste {
+                    id: id.into(),
+                    viewer: SPA_VIEWER.into(),
+                    text: "x".into(),
+                },
+                RunnerRequest::Enter {
+                    id: id.into(),
+                    viewer: SPA_VIEWER.into(),
+                    blocked: false,
+                    from_composer: true,
+                },
+                RunnerRequest::Keys {
+                    id: id.into(),
+                    viewer: SPA_VIEWER.into(),
+                    input: crate::terminal::wire::KeyInput::Named { named: Vec::new() },
+                },
+            ]
+        };
+        // Runner down: nothing is stamped.
+        for r in reqs("down01") {
+            assert!(call_operator_input(&state, "down01", &r).await.is_err());
+        }
+        assert_eq!(state.terminals.operator_input.last("down01"), None);
+        // Runner up: each of the three stamps.
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut reader = tokio::io::BufReader::new(stream);
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line).await;
+                    let mut s = reader.into_inner();
+                    let _ = s.write_all(b"{\"status\":\"ok\",\"data\":{}}\n").await;
+                });
+            }
+        });
+        for (i, r) in reqs("up0001").into_iter().enumerate() {
+            let id = format!("up000{i}");
+            let r = match r {
+                RunnerRequest::Paste { viewer, text, .. } => RunnerRequest::Paste {
+                    id: id.clone(),
+                    viewer,
+                    text,
+                },
+                RunnerRequest::Enter {
+                    viewer,
+                    blocked,
+                    from_composer,
+                    ..
+                } => RunnerRequest::Enter {
+                    id: id.clone(),
+                    viewer,
+                    blocked,
+                    from_composer,
+                },
+                RunnerRequest::Keys { viewer, input, .. } => RunnerRequest::Keys {
+                    id: id.clone(),
+                    viewer,
+                    input,
+                },
+                other => other,
+            };
+            assert!(call_operator_input(&state, &id, &r).await.is_ok());
+            assert!(
+                state.terminals.operator_input.last(&id).is_some(),
+                "request {i} must stamp"
+            );
+        }
+    }
+
+    /// DRAFTQ: the paste, enter and keys handlers reach the runner only
+    /// through `call_operator_input` (deleting the stamp wrapper from a
+    /// handler fails here).
+    #[test]
+    fn the_three_composer_handlers_use_the_stamping_wrapper() {
+        let src = include_str!("terms.rs");
+        let body = |name: &str| -> String {
+            let start = src.find(&format!("pub async fn {name}(")).unwrap();
+            let rest = &src[start..];
+            let end = rest[10..]
+                .find("\npub async fn ")
+                .map_or(rest.len(), |e| e + 10);
+            rest[..end].to_string()
+        };
+        for h in ["paste", "enter", "keys"] {
+            let b = body(h);
+            assert!(
+                b.contains("call_operator_input(&state, &id, &req)"),
+                "{h} must stamp through call_operator_input"
+            );
+        }
     }
 
     #[test]

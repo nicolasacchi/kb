@@ -1539,6 +1539,12 @@ kb dispatch send <SESSION|d-N> <TEXT...|->
                                     is held up to 20 s until the target
                                     beats, then delivered
                                     `unconfirmed-after-slash`.
+                                    With `[dispatch] draft_guard = "hold"`
+                                    a send to a terminal the operator typed
+                                    in within 20 s stays `queued` with the
+                                    reason `held:operator-typing` (shown by
+                                    `show`) until the terminal is quiet or
+                                    the queue TTL expires it.
                                     Exit 0 accepted (delivered, queued or
                                     pending-operator) · 1 error.
 kb dispatch resume <SESSION> <TEXT...|->

@@ -1717,6 +1717,27 @@ mod tests {
         assert_eq!(derive_state(999, &rows), None);
     }
 
+    /// DRAFTQ: a `queued` outcome row carrying a hold reason is still
+    /// `queued`; the reason never changes the derived state.
+    #[test]
+    fn a_queued_row_with_a_reason_still_derives_queued() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DispatchLedger::open(&paths(tmp.path())).unwrap();
+        let mut act = send(1, "do it");
+        act.consent = Consent::Operator;
+        let act = l.append(act).unwrap();
+        let mut ap = NewRow::new(2, Kind::Approve, operator());
+        ap.of = Some(act.id.clone());
+        l.append(ap).unwrap();
+        let mut q = NewRow::new(3, Kind::Outcome, operator());
+        q.of = Some(act.id.clone());
+        q.state = Some(OutcomeState::Queued);
+        q.reason = Some("held:operator-typing".to_string());
+        l.append(q).unwrap();
+        let rows = l.read_rows().unwrap();
+        assert_eq!(derive_state(act.seq, &rows), Some(DerivedState::Queued));
+    }
+
     #[test]
     fn seen_unconfirmed_is_a_label_not_a_state() {
         let mk = |seq: u64,

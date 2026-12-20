@@ -30,6 +30,16 @@
 //!   in front of the text. A failed Ctrl-U pastes nothing (the terminal is
 //!   marked dirty, the act ends `refused:input-dirty`); an Enter-only retry
 //!   and an answer key send none.
+//! - DRAFTQ: with `[dispatch] draft_guard = "hold"` the daemon does NOT
+//!   clear or paste into a terminal whose operator typed within
+//!   [`OPERATOR_QUIET_SECS`] (the daemon's own relay of browser input
+//!   frames, never pane text): no Esc, no Ctrl-U, no paste. The act stays
+//!   `queued`, one `queued` outcome row with reason `held:operator-typing`
+//!   is appended the first time, and the entry is retried every
+//!   [`DeliveryService::tick`] and at the target's `turn_end` until the
+//!   terminal is quiet or the queue TTL expires it. `clear` (the default)
+//!   never consults the signal. An Enter-only retry, an answer key, `Kill`
+//!   and `Launch` are never held.
 //! - A blocked target is refused (409 class), never typed into a dialog. A
 //!   busy target is HELD and retried at the target's `turn_end` beat for at
 //!   most [`QUEUE_TTL_SECS`], then expired. A retry never trusts the
@@ -92,6 +102,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
+use kb_core::config::DraftGuard;
 use kb_core::dispatch::{
     derive_state, Actor, Consent, DerivedState, DispatchLedger, FromKind, Kind, NewRow,
     OutcomeState, Row, Strength, Target, BODY_MAX_BYTES, PENDING_EXPIRY_SECS, QUEUE_TTL_SECS,
@@ -131,6 +142,16 @@ pub const START_READY_SECS: i64 = 60;
 /// reason `unconfirmed-after-slash` so the board says it may not have landed.
 /// The daemon never sends `Esc` on its own initiative. Assumed, not measured.
 pub const SLASH_SETTLE_SECS: i64 = 20;
+
+/// DRAFTQ: with `draft_guard = "hold"`, how many seconds after the
+/// operator's last input on a terminal delivery stays hands off. A chosen
+/// value, not a measured one.
+pub const OPERATOR_QUIET_SECS: i64 = 20;
+
+/// DRAFTQ: the ledger reason of the one `queued` row a held act gets. It is
+/// part of the reason vocabulary documented in docs/http-api.md and
+/// docs/cli.md; keep the three copies in lock-step.
+pub const HELD_OPERATOR_TYPING: &str = "held:operator-typing";
 
 /// DISPINT: an interrupt whose `Esc` went out and whose text was still not
 /// submitted this many seconds later is given up as `refused:
@@ -179,6 +200,9 @@ pub struct TargetFacts {
     pub state: Option<LiveState>,
     /// Unix seconds of the bound session's last beat.
     pub last_activity_unix: Option<i64>,
+    /// DRAFTQ: unix seconds of the operator's last input on this terminal
+    /// (the daemon's own relay; `None` = never seen).
+    pub last_operator_input_unix: Option<i64>,
 }
 
 /// The target probe seam (the live registry's `term_gate`).
@@ -213,6 +237,11 @@ pub trait TargetProbe: Send + Sync {
 pub trait DispatchSwitch: Send + Sync {
     /// Whether delivery is switched on.
     fn enabled(&self) -> BoxFuture<'_, bool>;
+
+    /// DRAFTQ: `[dispatch] draft_guard`. Default: `clear`.
+    fn draft_guard(&self) -> BoxFuture<'_, DraftGuard> {
+        Box::pin(async { DraftGuard::Clear })
+    }
 }
 
 /// The clock seam.
@@ -391,6 +420,7 @@ impl TargetProbe for LiveProbe {
             blocked: g.blocked,
             state: g.state,
             last_activity_unix,
+            last_operator_input_unix: self.0.terminals.operator_input.last(term_id),
         }
     }
 }
@@ -404,6 +434,10 @@ impl DispatchSwitch for ConfigSwitch {
             let cfg = self.0.config.read().await;
             cfg.dispatch.enabled() && cfg.terminal.enabled()
         })
+    }
+
+    fn draft_guard(&self) -> BoxFuture<'_, DraftGuard> {
+        Box::pin(async move { self.0.config.read().await.dispatch.draft_guard() })
     }
 }
 
@@ -610,6 +644,13 @@ struct Entry {
     /// text was taken"; a `turn_end` retry clears it (that beat is the
     /// interrupted turn ending, not our text).
     beat_after_paste: Option<i64>,
+    /// DRAFTQ: this entry is held only because the operator typed in its
+    /// terminal within [`OPERATOR_QUIET_SECS`], so `tick` re-attempts it
+    /// every pass.
+    typing_held: bool,
+    /// DRAFTQ: the one `held:operator-typing` ledger row of this entry was
+    /// already appended (not one per tick).
+    typing_noted: bool,
 }
 
 /// DISPSLASH: a slash command was delivered to a terminal. Memory only; no
@@ -1011,6 +1052,8 @@ impl DeliveryService {
             busy_after_slash: false,
             esc_at: None,
             beat_after_paste: None,
+            typing_held: false,
+            typing_noted: false,
         };
         Ok(self.drive(act_seq, entry, Trigger::Submit).await)
     }
@@ -1461,6 +1504,7 @@ impl DeliveryService {
                             && e.interrupted
                             && e.beat_after_paste.is_none_or(|at| now - at >= 1))
                         || e.busy_after_slash
+                        || e.typing_held
                         || (e.slash_held
                             && Self::entry_term(e).is_some_and(|t| {
                                 marks.get(t).is_none_or(|at| now - at >= SLASH_SETTLE_SECS)
@@ -1945,8 +1989,47 @@ impl DeliveryService {
             }
             e.slash_held = false;
         }
+        // DRAFTQ: before the viewer opens, so a held act sends nothing.
+        if !e.pasted && !e.interrupted && self.operator_typing(&mut e, &term).await {
+            return Step::Hold(e);
+        }
         self.open_viewer(&term).await;
         self.paste_after_open(e, term, text, session).await
+    }
+
+    /// DRAFTQ: `true` when `draft_guard = hold` and the operator typed in
+    /// `term` within [`OPERATOR_QUIET_SECS`]. Sets `typing_held` (and
+    /// appends the ONE `held:operator-typing` row on the first hold); clears
+    /// it when the attempt gets past the guard. `clear` never reads the
+    /// signal.
+    async fn operator_typing(&self, e: &mut Entry, term: &str) -> bool {
+        if self.switch.draft_guard().await != DraftGuard::Hold {
+            e.typing_held = false;
+            return false;
+        }
+        let now = self.clock.now_unix();
+        let typing = self
+            .probe
+            .gate(term)
+            .last_operator_input_unix
+            .is_some_and(|at| now - at < OPERATOR_QUIET_SECS);
+        e.typing_held = typing;
+        if typing && !e.typing_noted {
+            e.typing_noted = true;
+            if let Err(err) = self
+                .append_outcome(
+                    &e.act_id,
+                    OutcomeState::Queued,
+                    Some(HELD_OPERATOR_TYPING),
+                    None,
+                    None,
+                )
+                .await
+            {
+                tracing::warn!(act = %e.act_id, error = %err, "dispatch hold row not appended");
+            }
+        }
+        typing
     }
 
     fn dirty_set(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
@@ -2203,6 +2286,11 @@ impl DeliveryService {
             return self.refuse(&e, "interrupt-not-confirmed").await;
         }
         if !e.interrupted && !e.plain_send {
+            // DRAFTQ: no Esc, no Ctrl-U, no paste into a terminal the
+            // operator is typing in.
+            if self.operator_typing(&mut e, &term).await {
+                return Step::Hold(e);
+            }
             if facts.state == Some(LiveState::Working) {
                 self.open_viewer(&term).await;
                 e.interrupted = true;
@@ -2380,11 +2468,22 @@ mod tests {
         }
     }
 
-    struct FakeSwitch(AtomicBool);
+    /// (enabled, draft_guard = hold).
+    struct FakeSwitch(AtomicBool, AtomicBool);
     impl DispatchSwitch for FakeSwitch {
         fn enabled(&self) -> BoxFuture<'_, bool> {
             let v = self.0.load(Ordering::SeqCst);
             Box::pin(async move { v })
+        }
+        fn draft_guard(&self) -> BoxFuture<'_, DraftGuard> {
+            let hold = self.1.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if hold {
+                    DraftGuard::Hold
+                } else {
+                    DraftGuard::Clear
+                }
+            })
         }
     }
 
@@ -2411,7 +2510,7 @@ mod tests {
         let ledger = Arc::new(DispatchLedger::open(&paths).unwrap());
         let runner = FakeRunner::new();
         let probe = Arc::new(FakeProbe::default());
-        let switch = Arc::new(FakeSwitch(AtomicBool::new(true)));
+        let switch = Arc::new(FakeSwitch(AtomicBool::new(true), AtomicBool::new(false)));
         let clock = Arc::new(FakeClock(AtomicI64::new(1_000)));
         let svc = DeliveryService::new(
             ledger.clone(),
@@ -2967,6 +3066,8 @@ mod tests {
             busy_after_slash: false,
             esc_at: None,
             beat_after_paste: None,
+            typing_held: false,
+            typing_noted: false,
         };
         let s = format!("{op:?} {e:?}");
         assert!(!s.contains(secret), "{s}");
@@ -5488,5 +5589,230 @@ mod tests {
         r.svc.forget_session("s1");
         let b = r.svc.bind_watch_book();
         assert!(!b.contains_key("t1") && b.contains_key("t2"));
+    }
+
+    // -- DRAFTQ ----------------------------------------------------------------
+
+    fn hold_rig() -> Rig {
+        let r = rig();
+        r.switch.1.store(true, Ordering::SeqCst);
+        r
+    }
+
+    /// The operator last typed in `t1` at `at`.
+    fn typed_at(r: &Rig, at: i64) {
+        r.probe.0.lock().unwrap().last_operator_input_unix = Some(at);
+    }
+
+    fn held_rows(r: &Rig) -> usize {
+        r.rows()
+            .iter()
+            .filter(|x| x.reason.as_deref() == Some(HELD_OPERATOR_TYPING))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn hold_guard_with_recent_operator_input_sends_nothing_and_stays_queued() {
+        let r = hold_rig();
+        typed_at(&r, 995);
+        let a = r.send("hello");
+        assert_eq!(
+            r.svc.submit(a, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert!(r.runner.ops().is_empty(), "{:?}", r.runner.ops());
+        assert_eq!(r.state(a), "queued");
+        assert_eq!(
+            r.tail(0),
+            vec![
+                (Kind::Send, None, None),
+                (Kind::Outcome, Some(OutcomeState::Queued), None),
+                (
+                    Kind::Outcome,
+                    Some(OutcomeState::Queued),
+                    Some(HELD_OPERATOR_TYPING.to_string())
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn hold_guard_releases_after_the_quiet_window_on_tick() {
+        let r = hold_rig();
+        typed_at(&r, 995);
+        let a = r.send("hello");
+        r.svc.submit(a, paste_op("hello")).await.unwrap();
+        r.clock
+            .0
+            .store(995 + OPERATOR_QUIET_SECS - 1, Ordering::SeqCst);
+        assert!(r.svc.tick().await.is_empty());
+        assert!(r.runner.ops().is_empty(), "still inside the window");
+        r.clock.0.store(995 + OPERATOR_QUIET_SECS, Ordering::SeqCst);
+        assert_eq!(r.svc.tick().await, vec![(a, SubmitOutcome::Delivered)]);
+        assert_eq!(r.runner.ops(), ["viewer_open", "keys", "paste", "enter"]);
+        assert_eq!(r.runner.byte_keys(), ["FQ=="], "exactly one Ctrl-U");
+        assert_eq!(r.state(a), "delivered");
+    }
+
+    #[tokio::test]
+    async fn hold_guard_releases_at_turn_end_when_input_is_quiet() {
+        let r = hold_rig();
+        typed_at(&r, 995);
+        let a = r.send("hello");
+        r.svc.submit(a, paste_op("hello")).await.unwrap();
+        // Fresh input: a turn end changes nothing.
+        r.clock.0.store(1_005, Ordering::SeqCst);
+        assert_eq!(
+            r.svc.on_turn_end("sess-1").await,
+            vec![(a, SubmitOutcome::Held)]
+        );
+        assert!(r.runner.ops().is_empty());
+        assert_eq!(r.state(a), "queued");
+        // Quiet input: the turn end delivers.
+        r.clock.0.store(1_020, Ordering::SeqCst);
+        assert_eq!(
+            r.svc.on_turn_end("sess-1").await,
+            vec![(a, SubmitOutcome::Delivered)]
+        );
+        assert_eq!(r.runner.pasted_texts(), ["hello"]);
+    }
+
+    #[tokio::test]
+    async fn hold_guard_does_not_append_a_row_per_tick() {
+        let r = hold_rig();
+        typed_at(&r, 995);
+        let a = r.send("hello");
+        r.svc.submit(a, paste_op("hello")).await.unwrap();
+        for t in 1_001..1_010 {
+            r.clock.0.store(t, Ordering::SeqCst);
+            r.svc.tick().await;
+            r.svc.on_turn_end("sess-1").await;
+        }
+        assert_eq!(held_rows(&r), 1, "one hold row, not one per pass");
+        assert_eq!(r.state(a), "queued");
+    }
+
+    #[tokio::test]
+    async fn hold_guard_expires_by_ttl_and_drops_the_text() {
+        let r = hold_rig();
+        typed_at(&r, 995);
+        let a = r.send("hello");
+        r.svc.submit(a, paste_op("hello")).await.unwrap();
+        // The operator keeps typing the whole time.
+        typed_at(&r, 1_000 + QUEUE_TTL_SECS);
+        r.clock.0.store(1_000 + QUEUE_TTL_SECS, Ordering::SeqCst);
+        assert_eq!(
+            r.svc.tick().await,
+            vec![(a, SubmitOutcome::Refused("expired".into()))]
+        );
+        assert_eq!(r.state(a), "expired");
+        assert!(r.runner.ops().is_empty());
+        assert!(r.svc.tick().await.is_empty(), "the held entry is gone");
+    }
+
+    #[tokio::test]
+    async fn hold_guard_interrupt_sends_no_esc_while_typing() {
+        let r = hold_rig();
+        r.set_state(Some(LiveState::Working), false);
+        typed_at(&r, 995);
+        let seq = r.interrupt("claude", "stop");
+        assert_eq!(
+            r.svc.submit(seq, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert!(r.runner.ops().is_empty(), "no viewer, no Esc, no Ctrl-U");
+        assert_eq!(r.esc_sent(), 0);
+        assert_eq!(held_rows(&r), 1);
+        r.clock.0.store(995 + OPERATOR_QUIET_SECS, Ordering::SeqCst);
+        assert_eq!(r.svc.tick().await, vec![(seq, SubmitOutcome::Delivered)]);
+        assert_eq!(r.esc_sent(), 1, "the Esc goes once the terminal is quiet");
+        assert_eq!(r.runner.pasted_texts(), ["stop"]);
+    }
+
+    #[tokio::test]
+    async fn hold_guard_skips_enter_only_retries_and_answer_keys() {
+        let r = hold_rig();
+        r.runner.set(enter_busy_times(1));
+        let a = r.send("hello");
+        assert_eq!(
+            r.svc.submit(a, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held,
+            "no operator input yet: the paste lands and the Enter is busy"
+        );
+        assert_eq!(r.runner.pasted_texts(), ["hello"]);
+        // The operator starts typing now: the Enter-only retry still goes.
+        typed_at(&r, 1_000);
+        assert_eq!(
+            r.svc.on_turn_end("sess-1").await,
+            vec![(a, SubmitOutcome::Delivered)]
+        );
+        assert_eq!(r.runner.byte_keys().len(), 1, "no second Ctrl-U");
+        assert_eq!(held_rows(&r), 0);
+        // An answer key is never held either.
+        let key = KeyInput::Named {
+            named: vec!["1".to_string()],
+        };
+        assert_eq!(
+            r.svc.send_answer_key("t1", "s-9", 100, key, || true).await,
+            KeySend::Sent
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_guard_ignores_recent_operator_input_and_matches_today() {
+        let r = rig();
+        typed_at(&r, 1_000);
+        let a = r.send("hello");
+        assert_eq!(
+            r.svc.submit(a, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(r.runner.ops(), ["viewer_open", "keys", "paste", "enter"]);
+        assert_eq!(r.runner.byte_keys(), ["FQ=="]);
+        assert_eq!(held_rows(&r), 0);
+        assert_eq!(
+            r.tail(0).iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(),
+            vec![
+                (Kind::Send, None),
+                (Kind::Outcome, Some(OutcomeState::Queued)),
+                (Kind::Outcome, Some(OutcomeState::Delivered)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn hold_guard_needs_no_runner_support() {
+        let r = hold_rig();
+        // A runner that knows only the long-standing ops: anything else is
+        // `bad-request`, as an old runner answers.
+        r.runner.set(Box::new(|q| match q {
+            RunnerRequest::ViewerOpen { .. }
+            | RunnerRequest::Keys { .. }
+            | RunnerRequest::Paste { .. }
+            | RunnerRequest::Enter { .. } => None,
+            _ => Some(err("bad-request")),
+        }));
+        typed_at(&r, 995);
+        let a = r.send("hello");
+        assert_eq!(
+            r.svc.submit(a, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        assert!(r.runner.ops().is_empty());
+        r.clock.0.store(1_020, Ordering::SeqCst);
+        assert_eq!(r.svc.tick().await, vec![(a, SubmitOutcome::Delivered)]);
+        assert!(!r.runner.ops().contains(&"other".to_string()));
+    }
+
+    #[tokio::test]
+    async fn hold_guard_with_no_operator_input_delivers_as_today() {
+        let r = hold_rig();
+        let a = r.send("hello");
+        assert_eq!(
+            r.svc.submit(a, paste_op("hello")).await.unwrap(),
+            SubmitOutcome::Delivered
+        );
+        assert_eq!(r.runner.ops(), ["viewer_open", "keys", "paste", "enter"]);
+        assert_eq!(held_rows(&r), 0);
     }
 }
