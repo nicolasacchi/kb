@@ -11,7 +11,10 @@ import { fetchSessionCard, type SessionCard } from "../api/sessions";
 export const SESSION_CARD_KEY = (sid: string) =>
   ["sessions", "card", sid] as const;
 
-export function useSessionCard(sid: string): {
+export function useSessionCard(
+  sid: string,
+  opts?: { enabled?: boolean },
+): {
   card: SessionCard | null;
   loading: boolean;
   error: string | null;
@@ -23,7 +26,7 @@ export function useSessionCard(sid: string): {
     // A caller that reaches the hook without a sid (the page calls it
     // before its own `!sid` early return) must not fire
     // `GET /api/sessions//card`.
-    enabled: !!sid,
+    enabled: !!sid && (opts?.enabled ?? true),
   });
   return {
     card: q.data ?? null,

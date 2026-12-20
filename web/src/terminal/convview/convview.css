@@ -296,6 +296,9 @@
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
+  /* The list holds a toggle's place itself (pendingFold in ConvViewList); the browser's own scroll
+     anchoring would adjust scrollTop a second time. */
+  overflow-anchor: none;
   padding: var(--pad-2) var(--kbcv-side) var(--pad-3);
 }
 

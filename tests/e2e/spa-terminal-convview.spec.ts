@@ -472,17 +472,28 @@ test.describe("CVVIEW desktop 1280x720", () => {
         }
         return { block: null, top: 0 };
       });
+    // The toggle's own place in the scroller: the browser's scroll anchoring must not fight the list's.
+    const toggleY = async (loc: ReturnType<typeof page.locator>): Promise<number> => {
+      const sc = await page.locator(SCROLL).boundingBox();
+      const b = await loc.boundingBox();
+      return (b?.y ?? Number.NaN) - (sc?.y ?? Number.NaN);
+    };
+    expect(await page.locator(SCROLL).evaluate((sc) => getComputedStyle(sc).overflowAnchor)).toBe("none");
     const before = await firstBlock();
+    const foldY = await toggleY(fold);
     await fold.click();
     const chevron = page.locator(`[data-testid="convview-toolfold"][data-fold-key="${key}"]`);
     await expect(chevron).toBeVisible();
+    expect(Math.abs((await toggleY(chevron)) - foldY)).toBeLessThan(2);
     await expect(chevron).toHaveAttribute("aria-expanded", "true");
     const opened = await firstBlock();
     expect(opened.block).toBe(before.block);
     expect(Math.abs(opened.top - before.top)).toBeLessThanOrEqual(2);
+    const chevronY = await toggleY(chevron);
     await chevron.click();
     const back = page.locator(`[data-testid="convview-fold"][data-fold-key="${key}"]`);
     await expect(back).toBeVisible();
+    expect(Math.abs((await toggleY(back)) - chevronY)).toBeLessThan(2);
     await expect(back).toHaveText(text ?? "");
     const closed = await firstBlock();
     expect(closed.block).toBe(before.block);

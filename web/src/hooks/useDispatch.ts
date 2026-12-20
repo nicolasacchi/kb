@@ -25,6 +25,13 @@ export const DISPATCH_PROBE_KEY = ["dispatch", "probe"] as const;
 export const DISPATCH_OPEN_KEY = ["dispatch", "open"] as const;
 export const dispatchSessionKey = (sid: string) => ["dispatch", "session", sid] as const;
 
+/** The probe's query options, shared by `useDispatchEnabled` and the terminal's tolerant twin. */
+export const DISPATCH_PROBE_OPTIONS = {
+  queryKey: DISPATCH_PROBE_KEY,
+  queryFn: ({ signal }: { signal: AbortSignal }) => fetchDispatchList({ limit: 1 }, signal),
+  staleTime: Infinity,
+};
+
 /**
  * True only when `GET /api/dispatch` answers 200 (dispatch is on and the caller
  * may read it). The sessions page renders its one link from this, so a daemon
@@ -32,11 +39,7 @@ export const dispatchSessionKey = (sid: string) => ["dispatch", "session", sid] 
  * `limit=1` read; loading and errors read as false.
  */
 export function useDispatchEnabled(): boolean {
-  const q = useQuery({
-    queryKey: DISPATCH_PROBE_KEY,
-    queryFn: ({ signal }) => fetchDispatchList({ limit: 1 }, signal),
-    staleTime: Infinity,
-  });
+  const q = useQuery(DISPATCH_PROBE_OPTIONS);
   return q.data?.kind === "ok";
 }
 

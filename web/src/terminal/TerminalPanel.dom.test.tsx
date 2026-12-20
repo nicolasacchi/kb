@@ -239,7 +239,10 @@ vi.mock("./session", () => ({
 }));
 
 let liveRows: Array<Record<string, unknown>> = [];
-vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveRows, loading: false }) }));
+vi.mock("../hooks/useLiveSessions", async (orig) => ({
+  ...(await orig<typeof import("../hooks/useLiveSessions")>()),
+  useLiveSessions: () => ({ rows: liveRows, loading: false }),
+}));
 
 const dispatchFlag = vi.hoisted(() => ({ v: false }));
 vi.mock("./useIdLinkGate", () => ({ useIdLinkDispatch: () => dispatchFlag.v }));
@@ -262,8 +265,10 @@ vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn
 
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { TerminalPanel } from "./TerminalPanel";
+import { LIVE_SESSIONS_KEY } from "../hooks/useLiveSessions";
 import { resetInitialInput } from "./initialInput";
 import { LINK_DEFER_MS } from "./linkClick";
+import { DISPATCH_HINT } from "./idLinks";
 import { rigFetch, settle, type FetchRig } from "./phone/driveTestkit";
 
 // ---------------------------------------------------------------- harness
@@ -736,6 +741,8 @@ describe("TERMURLCLICK plain click opens a link", () => {
     const got: Array<Array<Record<string, unknown>> | undefined> = [];
     term.linkProvider!.provideLinks(1, (l) => got.push(l));
     const link = got[0]![0] as { activate: Act };
+    // Mounting needs real timers; the deferral under test runs on a fake clock from here on.
+    vi.useFakeTimers();
     return { term, el: (term as unknown as { element: HTMLElement }).element, activate: link.activate, open: open as unknown as ReturnType<typeof vi.fn> };
   }
   const click = { ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, detail: 1, clientX: 10, clientY: 10 };
@@ -744,9 +751,14 @@ describe("TERMURLCLICK plain click opens a link", () => {
     const target = el.querySelector(".xterm-screen") ?? el;
     target.dispatchEvent(new MouseEvent("mousedown", { clientX: x, clientY: y, button, bubbles: true }));
   };
-  /** Wait out the deferred plain-click open (LINK_DEFER_MS). */
-  const wait = (): Promise<void> => new Promise((r) => setTimeout(r, LINK_DEFER_MS + 40));
+  /** Run out the deferred plain-click open (LINK_DEFER_MS) on the fake clock. */
+  const wait = async (): Promise<void> => {
+    act(() => {
+      vi.advanceTimersByTime(LINK_DEFER_MS);
+    });
+  };
   afterEach(() => {
+    vi.useRealTimers();
     mouseMode.v = "none";
     openSpy?.mockRestore();
     openSpy = null;
@@ -789,6 +801,32 @@ describe("TERMURLCLICK plain click opens a link", () => {
     term.selection = "now";
     activate(click, "https://a.dev/x");
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("a selection that appears during the deferral cancels the open", async () => {
+    const { term, el, activate, open } = await setup();
+    down(el);
+    activate(click, "https://a.dev/x");
+    act(() => {
+      vi.advanceTimersByTime(LINK_DEFER_MS - 50);
+    });
+    term.selection = "picked meanwhile";
+    await wait();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("the open waits the full deferral, not less", async () => {
+    const { el, activate, open } = await setup();
+    down(el);
+    activate(click, "https://a.dev/x");
+    act(() => {
+      vi.advanceTimersByTime(LINK_DEFER_MS - 1);
+    });
+    expect(open).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it("double click, shift and alt do not open", async () => {
@@ -1954,6 +1992,70 @@ describe("DK-TERM-A: the desktop title bar", () => {
       expect(sendInputMock).not.toHaveBeenCalled();
     });
 
+    // The activation reads the live row from the query cache and the phase from a ref the session callback
+    // updates, not the last render: both changes below are made inside one act with the click, so no render
+    // runs between them and the click (the row is still enabled in the DOM).
+    const rerenderWith = (qc: QueryClient): void =>
+      act(() =>
+        root!.render(
+          <QueryClientProvider client={qc}>
+            <TerminalPanel termId="abcd1234" sid="s1" harness="claude" />
+          </QueryClientProvider>,
+        ),
+      );
+
+    it("a blocked beat that reached the cache but not yet a render sends nothing", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude" });
+      const qc = new QueryClient();
+      qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", term: "abcd1234", blocked: false }]);
+      rerenderWith(qc);
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      expect(expandRow()!.disabled).toBe(false);
+      sendInputMock.mockClear();
+      act(() => {
+        qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", term: "abcd1234", blocked: true }]);
+        expandRow()!.click();
+      });
+      expect(sendInputMock).not.toHaveBeenCalled();
+    });
+
+    it("a pending request in the cache blocks the send too, and an unblocked cache row still sends", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude" });
+      const qc = new QueryClient();
+      rerenderWith(qc);
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      sendInputMock.mockClear();
+      act(() => {
+        qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", term: "abcd1234", blocked: false, request: { kind: "question" } }]);
+        expandRow()!.click();
+      });
+      expect(sendInputMock).not.toHaveBeenCalled();
+      openMore();
+      act(() => {
+        qc.setQueryData(LIVE_SESSIONS_KEY, [{ session_id: "s1", term: "abcd1234", blocked: false }]);
+        expandRow()!.click();
+      });
+      expect(sendInputMock.mock.calls).toEqual([["\u000f"]]);
+    });
+
+    it("a session that left the attached phase before any render sends nothing", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+      await mountWith({ harness: "claude" });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      expect(expandRow()!.disabled).toBe(false);
+      sendInputMock.mockClear();
+      act(() => {
+        lastSession!.callbacks.onState({ ...LIVE_ST, phase: "reconnecting" });
+        expandRow()!.click();
+      });
+      expect(sendInputMock).not.toHaveBeenCalled();
+    });
+
     it("omp (and any harness that is not claude) has no row at all", async () => {
       await mountWith({ harness: "omp" });
       act(() => lastSession!.callbacks.onState(LIVE_ST));
@@ -2180,6 +2282,18 @@ describe("TERMLINKS dispatch and session ids are followable", () => {
   it("a URL beats a token inside it; lookalikes are not links", async () => {
     const { links } = await setup(`https://a.dev/s/${OTHER} d-12a abc1234`, { dispatch: true });
     expect(links.map((l) => l.text)).toEqual([`https://a.dev/s/${OTHER}`]);
+  });
+
+  it("hover on a d-N link names the board, leave clears it", async () => {
+    const { term, links } = await setup("act d-12 done", { dispatch: true });
+    const el = (term as unknown as { element: HTMLElement }).element;
+    expect(links.map((l) => l.text)).toEqual(["d-12"]);
+    expect(el.title).toBe("");
+    links[0].hover();
+    expect(el.title).toBe(DISPATCH_HINT);
+    expect(el.title).not.toBe("");
+    links[0].leave();
+    expect(el.title).toBe("");
   });
 
   it("hover names the new tab, leave clears it", async () => {
