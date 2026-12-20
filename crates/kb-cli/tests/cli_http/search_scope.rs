@@ -71,6 +71,7 @@ async fn boot() -> (tempfile::TempDir, std::net::SocketAddr) {
         );
     }
     let cfg = KbConfig {
+        reader: Default::default(),
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },

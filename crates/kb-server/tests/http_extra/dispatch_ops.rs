@@ -75,6 +75,7 @@ async fn boot(
     let mut kb_map: BTreeMap<KbName, KbSection> = BTreeMap::new();
     kb_map.insert(KbName::new("smoke").unwrap(), kb_section(source));
     let mut cfg = KbConfig {
+        reader: Default::default(),
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },

@@ -128,6 +128,171 @@ pub struct KbConfig {
     /// route reads this flag yet.
     #[serde(default)]
     pub dispatch: DispatchSection,
+
+    /// Reader links: a second, read-only trust boundary for an e-ink
+    /// reader (or any other low-capability browser). Absent = off. See
+    /// [`ReaderSection`] and docs/configuration.md `[reader]`.
+    #[serde(default)]
+    pub reader: ReaderSection,
+}
+
+/// `[reader]` - the reader surface: a dedicated Host serving a hand-rendered,
+/// sanitised, read-only view of an explicit allowlist of corpora, reached by
+/// an unguessable link token in the URL path. OFF by default.
+///
+/// This is a SECOND trust boundary beside the operator tier (invariant #4):
+/// a link token is a bearer capability that names corpora, not an identity,
+/// and it never reaches `/api`. `corpora` is the CEILING (an explicit
+/// allowlist, never a deny list); each issued token narrows it further.
+///
+/// Manual `Default` + container-level `#[serde(default)]` (not a derived
+/// `Default`) so an absent section and a partial section resolve the same
+/// non-zero defaults.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReaderSection {
+    /// Master switch. `false` (the default) mounts nothing: the reader Host
+    /// then behaves exactly like any unknown Host.
+    pub enabled: bool,
+    /// The Host the reader answers on (bare label, e.g.
+    /// `reader.example.com`). Required when `enabled`; must not be one of
+    /// `[server] hostnames` or the parent origin's host, so the operator
+    /// surface and the reader surface never share a Host.
+    pub hostname: String,
+    /// Ceiling allowlist of kb names a token may name. Empty = nothing.
+    pub corpora: Vec<String>,
+    /// Directory holding one small JSON record per issued token (written by
+    /// `kb reader issue|revoke`, re-read by the daemon). Empty = the daemon
+    /// state dir's `reader-tokens/`. Mount a DIRECTORY, not a single file, when
+    /// the CLI and the daemon live in different containers.
+    pub tokens_dir: String,
+    /// Titles per page on the corpus list.
+    pub page_size: usize,
+    /// Documents larger than this many bytes get a "not suitable" stub
+    /// instead of being sanitised.
+    pub max_doc_bytes: u64,
+    /// Requests per minute per token.
+    pub rate_per_minute: u32,
+    /// Failed requests per minute per client address before that address is
+    /// answered 429.
+    pub fail_per_minute: u32,
+    /// Expiry applied by `kb reader issue` when `--expires` is not given.
+    pub default_expiry_days: u32,
+    /// Longest expiry `kb reader issue` accepts (hard maximum 365).
+    pub max_expiry_days: u32,
+    /// Allow a corpus that would otherwise be refused (memory, sessions,
+    /// the terminal files corpus). Leave off.
+    pub unsafe_allow_personal_corpora: bool,
+    /// Corpora that are the `/capture` destination (`[server.capture]
+    /// default_kb`, or the first kb when unset) AND that the operator
+    /// knowingly exposes anyway. A capture target receives whatever a phone
+    /// shares, so it is refused unless named here.
+    pub acknowledge_capture_corpora: Vec<String>,
+}
+
+impl Default for ReaderSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hostname: String::new(),
+            corpora: Vec::new(),
+            tokens_dir: String::new(),
+            page_size: 30,
+            max_doc_bytes: 400_000,
+            rate_per_minute: 60,
+            fail_per_minute: 10,
+            default_expiry_days: 90,
+            max_expiry_days: 365,
+            unsafe_allow_personal_corpora: false,
+            acknowledge_capture_corpora: Vec::new(),
+        }
+    }
+}
+
+/// Hard ceiling for [`ReaderSection::max_expiry_days`], whatever is configured.
+pub const READER_MAX_EXPIRY_DAYS: u32 = 365;
+
+impl ReaderSection {
+    /// The expiry ceiling in days, clamped to [`READER_MAX_EXPIRY_DAYS`].
+    pub fn max_expiry_days(&self) -> u32 {
+        self.max_expiry_days.clamp(1, READER_MAX_EXPIRY_DAYS)
+    }
+
+    /// The default expiry in days, never above [`Self::max_expiry_days`].
+    pub fn default_expiry_days(&self) -> u32 {
+        self.default_expiry_days.clamp(1, self.max_expiry_days())
+    }
+}
+
+impl KbConfig {
+    /// The kb that `POST /capture` (the Web Share Target) writes to:
+    /// `[server.capture] default_kb` WHEN IT NAMES A CONFIGURED kb, else the
+    /// first configured kb. This mirrors the runtime rule in
+    /// `kb_server::routes::capture::share_target_kb` exactly: a typo in
+    /// `default_kb` does not move the target away from the implicit one.
+    pub fn capture_target_kb(&self) -> Option<String> {
+        if let Some(k) = self
+            .server
+            .capture
+            .as_ref()
+            .and_then(|c| c.default_kb.as_deref())
+            .filter(|k| self.kb.keys().any(|n| n.as_str() == *k))
+        {
+            return Some(k.to_string());
+        }
+        self.kb.keys().next().map(|k| k.as_str().to_string())
+    }
+
+    /// Why `kb` may NOT be served by the reader surface, or `None` when it
+    /// may. One function, used by config validation AND by the daemon at
+    /// boot, so the two cannot disagree. Names alone are never the only
+    /// signal: a memory scope, a memory default category, the terminal files
+    /// corpus and the `/capture` destination all count.
+    ///
+    /// `[reader] unsafe_allow_personal_corpora = true` waives every reason.
+    pub fn reader_refusal(&self, kb: &str) -> Option<String> {
+        if self.reader.unsafe_allow_personal_corpora {
+            return None;
+        }
+        let Some(section) = self
+            .kb
+            .iter()
+            .find(|(k, _)| k.as_str() == kb)
+            .map(|(_, v)| v)
+        else {
+            return Some("not a configured [kb.*] corpus".to_string());
+        };
+        if section.memory_scope.is_some() {
+            return Some("it is an agent-memory corpus (`memory_scope` is set)".to_string());
+        }
+        if kb.starts_with("memory") || kb.starts_with("sessions") {
+            return Some("its name marks it as a memory or sessions corpus".to_string());
+        }
+        if section
+            .default_search_category
+            .as_deref()
+            .is_some_and(|c| c.starts_with("memory"))
+        {
+            return Some("its default search category is a memory category".to_string());
+        }
+        if self.terminal.files_kb() == Some(kb) {
+            return Some("it is the `[terminal.files]` upload corpus".to_string());
+        }
+        if self.capture_target_kb().as_deref() == Some(kb)
+            && !self
+                .reader
+                .acknowledge_capture_corpora
+                .iter()
+                .any(|k| k == kb)
+        {
+            return Some(
+                "it is the `/capture` destination (list it in \
+                 `[reader] acknowledge_capture_corpora` to expose it anyway)"
+                    .to_string(),
+            );
+        }
+        None
+    }
 }
 
 /// kbt2 DISP11 — `[dispatch]`. `Option` + accessor, like
@@ -2870,7 +3035,147 @@ impl KbConfig {
             }
         }
 
+        self.validate_reader(&mut issues);
+
         issues
+    }
+}
+
+impl KbConfig {
+    /// `[reader]` checks. Every one is hard, and all but the cheap shape
+    /// checks only run when the surface is enabled: a disabled section is
+    /// inert and must never block a boot.
+    fn validate_reader(&self, issues: &mut Vec<ValidationIssue>) {
+        let r = &self.reader;
+        if !r.enabled {
+            return;
+        }
+        let host = r.hostname.trim();
+        let bad_shape = host.is_empty()
+            || host.contains("://")
+            || host.contains('/')
+            || host.contains(':')
+            || host.chars().any(char::is_whitespace);
+        if bad_shape {
+            issues.push(ValidationIssue::hard(
+                "/reader/hostname",
+                "`hostname` is required when the reader is enabled: a bare host label with no \
+                 scheme, port or path (e.g. reader.example.com)"
+                    .to_string(),
+            ));
+        } else {
+            let lower = host.trim_end_matches('.').to_ascii_lowercase();
+            if let Some(why) = hostname_never_matches(host) {
+                issues.push(ValidationIssue::hard(
+                    "/reader/hostname",
+                    format!("`{host}` can never match a `Host:` header: {why}"),
+                ));
+            }
+            let loopback = lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
+            if loopback {
+                issues.push(ValidationIssue::hard(
+                    "/reader/hostname",
+                    "the reader Host must be a real public name, not a loopback or wildcard one"
+                        .to_string(),
+                ));
+            }
+            let same = |other: &str| {
+                other
+                    .trim()
+                    .split(':')
+                    .next()
+                    .is_some_and(|o| o.trim_end_matches('.').eq_ignore_ascii_case(&lower))
+            };
+            if self.server.hostnames.iter().any(|h| same(h)) {
+                issues.push(ValidationIssue::hard(
+                    "/reader/hostname",
+                    "the reader Host must not also be listed in `[server] hostnames`: the \
+                     operator surface and the reader surface never share a Host"
+                        .to_string(),
+                ));
+            }
+            let parent = self
+                .server
+                .parent_origin
+                .split("://")
+                .nth(1)
+                .unwrap_or("")
+                .split('/')
+                .next()
+                .unwrap_or("");
+            if same(parent) {
+                issues.push(ValidationIssue::hard(
+                    "/reader/hostname",
+                    "the reader Host must not be the `[server] parent_origin` host".to_string(),
+                ));
+            }
+            let suffix = self.server.artifact_host_suffix.trim_start_matches('.');
+            if !suffix.is_empty() && lower.ends_with(&format!(".{}", suffix.to_ascii_lowercase())) {
+                issues.push(ValidationIssue::hard(
+                    "/reader/hostname",
+                    "the reader Host must not sit under `[server] artifact_host_suffix`"
+                        .to_string(),
+                ));
+            }
+        }
+        if r.corpora.is_empty() {
+            issues.push(ValidationIssue::hard(
+                "/reader/corpora",
+                "`corpora` is empty: the reader would serve nothing (list the kbs it may expose)"
+                    .to_string(),
+            ));
+        }
+        for (i, name) in r.corpora.iter().enumerate() {
+            if let Some(why) = self.reader_refusal(name) {
+                issues.push(ValidationIssue::hard(
+                    format!("/reader/corpora/{i}"),
+                    format!("`{name}` cannot be exposed by the reader: {why}"),
+                ));
+            }
+        }
+        for (i, name) in r.acknowledge_capture_corpora.iter().enumerate() {
+            if !self.kb.keys().any(|k| k.as_str() == name) {
+                issues.push(ValidationIssue::hard(
+                    format!("/reader/acknowledge_capture_corpora/{i}"),
+                    format!("`{name}` is not a configured [kb.*] corpus"),
+                ));
+            }
+        }
+        if r.page_size == 0 || r.page_size > 200 {
+            issues.push(ValidationIssue::hard(
+                "/reader/page_size",
+                "`page_size` must be between 1 and 200".to_string(),
+            ));
+        }
+        if r.max_doc_bytes == 0 || r.max_doc_bytes > 5_000_000 {
+            issues.push(ValidationIssue::hard(
+                "/reader/max_doc_bytes",
+                "`max_doc_bytes` must be between 1 and 5000000".to_string(),
+            ));
+        }
+        if r.rate_per_minute == 0 || r.fail_per_minute == 0 {
+            issues.push(ValidationIssue::hard(
+                "/reader/rate_per_minute",
+                "`rate_per_minute` and `fail_per_minute` must be at least 1".to_string(),
+            ));
+        }
+        if r.max_expiry_days == 0 || r.max_expiry_days > READER_MAX_EXPIRY_DAYS {
+            issues.push(ValidationIssue::hard(
+                "/reader/max_expiry_days",
+                format!("`max_expiry_days` must be between 1 and {READER_MAX_EXPIRY_DAYS}"),
+            ));
+        }
+        if r.default_expiry_days == 0 || r.default_expiry_days > r.max_expiry_days {
+            issues.push(ValidationIssue::hard(
+                "/reader/default_expiry_days",
+                "`default_expiry_days` must be at least 1 and not above `max_expiry_days`"
+                    .to_string(),
+            ));
+        }
     }
 }
 
@@ -5758,6 +6063,224 @@ mod tests {
 }
 
 #[cfg(test)]
+mod reader_tests {
+    //! `[reader]` section: defaults, parsing, and every refusal the surface
+    //! depends on (a corpus that must never be reachable, a Host that must
+    //! not be shared).
+    use super::*;
+
+    fn cfg(extra: &str) -> KbConfig {
+        let base = r#"
+[kb.alpha]
+path = "/tmp/reader-alpha"
+[kb.beta]
+path = "/tmp/reader-beta"
+[kb.gamma]
+path = "/tmp/reader-gamma"
+"#;
+        toml::from_str(&format!("{base}\n{extra}")).expect("config parses")
+    }
+
+    fn hard(c: &KbConfig) -> Vec<String> {
+        c.validate()
+            .into_iter()
+            .filter(|i| i.is_hard())
+            .map(|i| format!("{}: {}", i.pointer, i.message))
+            .collect()
+    }
+
+    const ENABLED: &str = "[reader]\nenabled = true\nhostname = \"reader.example.com\"\n";
+
+    #[test]
+    fn reader_is_off_by_default_and_inert_when_off() {
+        let c = cfg("");
+        assert!(!c.reader.enabled);
+        assert!(c.reader.corpora.is_empty());
+        assert_eq!(c.reader.default_expiry_days(), 90);
+        assert_eq!(c.reader.max_expiry_days(), 365);
+        // A disabled section with junk in it must not block a boot.
+        let junk = cfg("[reader]\nhostname = \"not a host\"\ncorpora = [\"nope\"]\n");
+        assert!(hard(&junk).is_empty(), "{:?}", hard(&junk));
+    }
+
+    #[test]
+    fn partial_section_keeps_the_other_defaults() {
+        let c = cfg("[reader]\npage_size = 10\n");
+        assert_eq!(c.reader.page_size, 10);
+        assert_eq!(c.reader.max_doc_bytes, 400_000);
+        assert_eq!(c.reader.rate_per_minute, 60);
+        assert_eq!(c.reader.default_expiry_days, 90);
+    }
+
+    #[test]
+    fn reader_requires_hostname() {
+        let c = cfg("[reader]\nenabled = true\ncorpora = [\"beta\"]\n");
+        let h = hard(&c);
+        assert!(h.iter().any(|m| m.starts_with("/reader/hostname")), "{h:?}");
+        for bad in [
+            "https://reader.example.com",
+            "reader.example.com:443",
+            "a b",
+        ] {
+            let c = cfg(&format!(
+                "[reader]\nenabled = true\nhostname = \"{bad}\"\ncorpora = [\"beta\"]\n"
+            ));
+            assert!(
+                hard(&c).iter().any(|m| m.starts_with("/reader/hostname")),
+                "{bad} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn reader_requires_a_non_empty_corpora_ceiling() {
+        let c = cfg(ENABLED);
+        assert!(hard(&c).iter().any(|m| m.starts_with("/reader/corpora")));
+    }
+
+    #[test]
+    fn reader_rejects_memory_scope_corpus() {
+        let c = cfg(&format!(
+            "[kb.mem]\npath = \"/tmp/reader-mem\"\nmemory_scope = \"global\"\n{ENABLED}corpora = [\"mem\", \"beta\"]\n"
+        ));
+        let h = hard(&c);
+        assert!(
+            h.iter().any(|m| m.starts_with("/reader/corpora/0")),
+            "{h:?}"
+        );
+        assert!(
+            !h.iter().any(|m| m.starts_with("/reader/corpora/1")),
+            "{h:?}"
+        );
+    }
+
+    #[test]
+    fn reader_rejects_memory_and_sessions_names_and_categories() {
+        let c = cfg(&format!(
+            "[kb.memory-x]\npath = \"/tmp/m\"\n[kb.sessions]\npath = \"/tmp/s\"\n\
+             [kb.hist]\npath = \"/tmp/h\"\ndefault_search_category = \"memory-session\"\n\
+             {ENABLED}corpora = [\"memory-x\", \"sessions\", \"hist\", \"beta\"]\n"
+        ));
+        let h = hard(&c);
+        for i in 0..3 {
+            assert!(
+                h.iter()
+                    .any(|m| m.starts_with(&format!("/reader/corpora/{i}"))),
+                "entry {i} must be refused: {h:?}"
+            );
+        }
+        assert!(
+            !h.iter().any(|m| m.starts_with("/reader/corpora/3")),
+            "{h:?}"
+        );
+    }
+
+    #[test]
+    fn reader_rejects_the_terminal_files_corpus() {
+        let c = cfg(&format!(
+            "[terminal.files]\nkb = \"gamma\"\n{ENABLED}corpora = [\"gamma\", \"beta\"]\n"
+        ));
+        assert!(hard(&c).iter().any(|m| m.starts_with("/reader/corpora/0")));
+    }
+
+    #[test]
+    fn reader_rejects_the_capture_target_unless_acknowledged() {
+        // `alpha` is the first kb, so it is the implicit /capture target.
+        let c = cfg(&format!("{ENABLED}corpora = [\"alpha\", \"beta\"]\n"));
+        assert_eq!(c.capture_target_kb().as_deref(), Some("alpha"));
+        assert!(hard(&c).iter().any(|m| m.starts_with("/reader/corpora/0")));
+        let acked = cfg(&format!(
+            "{ENABLED}corpora = [\"alpha\", \"beta\"]\nacknowledge_capture_corpora = [\"alpha\"]\n"
+        ));
+        assert!(hard(&acked).is_empty(), "{:?}", hard(&acked));
+        // A default_kb that names no kb does NOT move the target (the
+        // runtime falls back to the first kb), so it still needs the ack.
+        let typo = cfg(&format!(
+            "[server.capture]\ndefault_kb = \"nope\"\n{ENABLED}corpora = [\"alpha\", \"beta\"]\n"
+        ));
+        assert_eq!(typo.capture_target_kb().as_deref(), Some("alpha"));
+        assert!(hard(&typo)
+            .iter()
+            .any(|m| m.starts_with("/reader/corpora/0")));
+        // An explicit default_kb that names a configured kb moves the target.
+        let moved = cfg(&format!(
+            "[server.capture]\ndefault_kb = \"gamma\"\n{ENABLED}corpora = [\"alpha\", \"gamma\"]\n"
+        ));
+        let h = hard(&moved);
+        assert!(
+            !h.iter().any(|m| m.starts_with("/reader/corpora/0")),
+            "{h:?}"
+        );
+        assert!(
+            h.iter().any(|m| m.starts_with("/reader/corpora/1")),
+            "{h:?}"
+        );
+    }
+
+    #[test]
+    fn reader_unsafe_flag_waives_the_personal_refusals() {
+        let c = cfg(&format!(
+            "[kb.sessions]\npath = \"/tmp/s\"\n{ENABLED}corpora = [\"sessions\", \"beta\"]\nunsafe_allow_personal_corpora = true\n"
+        ));
+        assert!(hard(&c).is_empty(), "{:?}", hard(&c));
+    }
+
+    #[test]
+    fn reader_unknown_corpus_is_refused() {
+        let c = cfg(&format!("{ENABLED}corpora = [\"nope\", \"beta\"]\n"));
+        assert!(hard(&c).iter().any(|m| m.starts_with("/reader/corpora/0")));
+    }
+
+    #[test]
+    fn reader_host_must_not_be_shared_with_the_operator_surface() {
+        let shared = cfg(&format!(
+            "[server]\nhostnames = [\"reader.example.com\"]\n{ENABLED}corpora = [\"beta\"]\n"
+        ));
+        assert!(hard(&shared)
+            .iter()
+            .any(|m| m.starts_with("/reader/hostname")));
+        let parent = cfg(&format!(
+            "[server]\nparent_origin = \"https://reader.example.com\"\n{ENABLED}corpora = [\"beta\"]\n"
+        ));
+        assert!(hard(&parent)
+            .iter()
+            .any(|m| m.starts_with("/reader/hostname")));
+        let local =
+            cfg("[reader]\nenabled = true\nhostname = \"localhost\"\ncorpora = [\"beta\"]\n");
+        assert!(hard(&local)
+            .iter()
+            .any(|m| m.starts_with("/reader/hostname")));
+    }
+
+    #[test]
+    fn reader_expiry_bounds() {
+        let c = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nmax_expiry_days = 400\n"
+        ));
+        assert!(hard(&c)
+            .iter()
+            .any(|m| m.starts_with("/reader/max_expiry_days")));
+        let c = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\ndefault_expiry_days = 120\nmax_expiry_days = 100\n"
+        ));
+        assert!(hard(&c)
+            .iter()
+            .any(|m| m.starts_with("/reader/default_expiry_days")));
+        let ok = cfg(&format!("{ENABLED}corpora = [\"beta\"]\n"));
+        assert!(hard(&ok).is_empty(), "{:?}", hard(&ok));
+    }
+
+    #[test]
+    fn reader_section_round_trips_through_toml() {
+        let c = cfg(&format!("{ENABLED}corpora = [\"beta\"]\n"));
+        let back: KbConfig = toml::from_str(&c.to_string_pretty().unwrap()).unwrap();
+        assert!(back.reader.enabled);
+        assert_eq!(back.reader.hostname, "reader.example.com");
+        assert_eq!(back.reader.corpora, vec!["beta".to_string()]);
+    }
+}
+
+#[cfg(test)]
 mod docs_coverage_tests {
     //! v044-D1 (A14.f3) — every `pub` key of the operator-facing config
     //! tables must be documented in docs/configuration.md, so the next
@@ -5800,6 +6323,11 @@ mod docs_coverage_tests {
     #[test]
     fn every_terminal_key_is_documented() {
         assert_documented("terminal", &["TerminalSection"]);
+    }
+
+    #[test]
+    fn every_reader_key_is_documented() {
+        assert_documented("reader", &["ReaderSection"]);
     }
 
     #[test]

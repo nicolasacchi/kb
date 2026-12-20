@@ -178,6 +178,11 @@ fn example_for(name: &str) -> Option<&'static str> {
              kb lint --kb canon --class dead-link --json\n\
              kb lint --kb canon --path notes --advisory",
         ),
+        "reader" => Some(
+            "kb reader issue --label ereader --kb docs,notes --expires 90d   # prints the link once\n\
+             kb reader list\n\
+             kb reader revoke 1a2b3c4d",
+        ),
         "get" => Some("kb get abc123def456 --kb canon --format json"),
         "reading" => Some("kb reading kb-feature-roadmap.html --kb canon --json   # what the user read / skimmed / stopped at"),
         "related" => Some("kb related abc123def456 --kb canon --depth 2"),

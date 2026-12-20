@@ -615,6 +615,21 @@ pub async fn host_guard(
             );
         }
     }
+    // The READER Host never reaches `/api`, `/capture` or `/metrics`
+    // either, for the same reason and with the same unconditional shape:
+    // it is a separate, token-gated, read-only surface (invariant #4's
+    // second trust boundary), and a request that arrives on it must not
+    // pick up operator authority from a proxy that injects a bearer, from
+    // loopback, or from a misconfigured `hostnames` list.
+    if let (Some(h), Some(reader)) = (effective_host_name(&req), origin_cfg.reader_host.as_deref())
+    {
+        if normalize_host_label(h).as_deref() == Some(reader) {
+            return forbidden(
+                ERR_HOST_REFUSED,
+                format!("Host {h:?} is the reader origin and may not call this route."),
+            );
+        }
+    }
     // NOT `request_is_loopback` (it resolves through `X-Forwarded-For`,
     // which a rebound page sets itself, and one forged header would
     // switch this guard off). The gate is decided by the RAW TCP peer:
@@ -1049,7 +1064,7 @@ pub fn request_is_loopback(req: &Request<Body>, trusted_proxies: &[IpAddr]) -> b
 /// Constant-time string comparison so the auth check doesn't leak token
 /// length or prefix via timing. The `subtle` crate is overkill for one
 /// call site — this is the standard 4-line hand-rolled version.
-fn timing_safe_eq(a: &str, b: &str) -> bool {
+pub(crate) fn timing_safe_eq(a: &str, b: &str) -> bool {
     let a = a.as_bytes();
     let b = b.as_bytes();
     if a.len() != b.len() {

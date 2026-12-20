@@ -7,6 +7,9 @@
 //!   `<kb_enc>--<id>.artifacts.localhost[:port]` (kb-qualified, v2 grammar —
 //!   `kb_core::iframe::ArtifactHostId`) → forward to `routes::artifact::serve`
 //!   (sandbox-isolated artifact origin per topic 06).
+//! - the `[reader] hostname` (only when the reader is enabled) → the reader
+//!   surface, `routes::reader::try_serve`, which answers EVERY path on that
+//!   Host (a byte-identical 404 included) and never the SPA shell.
 //! - parent origin (or any other host) → forward to `routes::spa::serve`
 //!   (Atlas-less SPA shell).
 //!
@@ -33,9 +36,19 @@ use std::sync::Arc;
 pub async fn fallback(
     State(state): State<Arc<KbHandles>>,
     connect_info: ConnectInfo<SocketAddr>,
+    method: Method,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response<Body> {
+    // The reader Host first: when the reader is off, or the Host is any
+    // other name, this is `None` and everything below runs exactly as it
+    // always did.
+    if let Some(resp) =
+        crate::routes::reader::try_serve(&state, Some(connect_info.0.ip()), &method, &headers, &uri)
+            .await
+    {
+        return resp;
+    }
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())

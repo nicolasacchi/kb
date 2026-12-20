@@ -25,11 +25,14 @@ flow is the only reporting channel.
 ## The boundary, in one table
 
 kb has **one trust tier**: identity is attribution, not authorization. Every
-request kb admits is a full co-operator. There are no roles, no read-only
-tokens, no per-corpus ACLs and no public mode, and none are planned: *the
-corpus mount is the access boundary* (what a daemon's `kb.toml` mounts is what
-it can show), and anything that must cross a trust boundary goes through
-`kb share`, which scrubs.
+request kb admits is a full co-operator. There are no roles, no per-corpus
+ACLs inside that tier and no public mode, and none are planned: *the corpus
+mount is the access boundary* (what a daemon's `kb.toml` mounts is what it can
+show), and anything that must cross a trust boundary goes through `kb share`,
+which scrubs. There is ONE deliberate, narrow exception, off by default: the
+optional `[reader]` surface (below) is a second trust boundary that issues
+read-only link tokens for a dedicated Host. It lives outside `/api`, grants no
+identity, and is not an ACL inside the operator tier.
 
 "Loopback peer" means the **raw TCP peer** is `127.0.0.1`/`::1` (or a peer
 listed in `[server] trusted_proxies`); `X-Forwarded-For` is never believed
@@ -39,13 +42,14 @@ about the peer itself.
 |---|---|---|---|
 | `/api/*` (kb daemon) | Loopback peer; any other peer that presents a token | `auth_bearer`: loopback peer is the operator; otherwise a registry token or the shared token; a token-less non-loopback request is `401` | Behind the `Host` guard (see below). A non-loopback bind with no token refuses to start unless `KB_ALLOW_NO_AUTH=1`. |
 | `/capture` (web share target) | Same as `/api` | `auth_bearer` + `Host` guard | A corpus write that lives outside the `/api` nest because browsers post to a fixed path. |
-| `/healthz` | Anyone who can connect, on every host | None | Liveness only; carries no corpus data. |
+| `/healthz` | Anyone who can connect, on every host except the reader Host (uniform 404) | None | Liveness only; carries no corpus data. |
 | `/metrics` (Prometheus) and `/api/metrics` | As `/api` | `auth_bearer` + `Host` guard | Coarse counters by default; detailed tables need `[server] metrics = true`. |
 | Artifact hosts `<id>.artifacts.<suffix>` | **Whoever can resolve and reach the host** | **None.** They sit outside `auth_bearer` by design | Serve sandboxed HTML for the SPA's iframes. Non-loopback requests get the outbound scrub. See "Artifact hosts" below. |
 | `?cm=on` annotator payload | Same as artifact hosts | None | Inlines the comment sidecar for the annotator. Private notes are stripped structurally and the ETag is computed over the filtered body. |
 | Live transcript routes (`/api/sessions/presence`, `/api/sessions/{id}/live`) | Loopback peer only | Loopback, checked in the handler; no override | Serve unscrubbed mid-flight transcript bytes. `live-status` and the slate routes ride `auth_bearer` with a forced scrub floor. |
 | kb-code working-tree and ref mutations (checkout, suggestion apply, branch/ref writes), raw transcript text | Loopback peer only | Loopback; no `KB_ALLOW_NO_AUTH`-style override | Review-scoped mutations (comments, verdicts, dispositions) open to a bearer caller only with `[review] remote_mutations = true` (default `false`). |
 | kb-code `/api/*` (reads) | As the kb daemon | `auth_bearer` + its own `Host` allowlist | Loopback peers are always `Host`-checked; other peers once `hostnames` is non-empty. |
+| Reader links (`[reader]`, off by default) `GET /r/<token>/...` on the dedicated reader Host | **Whoever holds a link token** | A bearer capability in the URL path: SHA-256 compared in constant time against issued records, expiry (default 90 days, max 365) and revocation, per-token and per-client budgets | Read-only, an explicit corpus allowlist, never a memory-scope corpus; sanitised, redacted pages; every denial is one empty 404. The reader Host is refused on `/api`, `/capture` and `/metrics`. A plain-http hit is logged by the proxy in front of the daemon. See `docs/configuration.md` `[reader]`. |
 | Webhooks (`[webhooks]`) | Outbound only | n/a | Adds no inbound surface. Destinations are policy-filtered and the dialled IPs pinned per POST; redirects are disabled. |
 
 ### The `Host` guard (DNS rebinding)

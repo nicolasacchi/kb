@@ -114,6 +114,7 @@ async fn federated_fanout_latency() {
     }
     let daemon_name = "fanout-bench".to_string();
     let cfg = KbConfig {
+        reader: Default::default(),
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },

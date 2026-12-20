@@ -58,12 +58,22 @@ is not supported — use WSL2.
   host-installed proxy). Traefik terminates TLS on the public IP and
   every `/api/*` request needs `Authorization: Bearer <token>` (a shared
   token or a registry token; every admitted identity is a full
-  co-operator - kb has no per-kb ACLs and none are planned, the corpus
+  co-operator - kb has no per-kb ACLs inside that tier, the corpus
   mount is the access boundary). Comments, atlas
   recompute, and search are rate-limited per token. Set `[server]
   hostnames` to the names the proxy publishes: that is what makes the
   DNS-rebinding `Host` check apply to proxied peers (see
   [SECURITY.md](../SECURITY.md)).
+
+- **Reader links (opt-in, a second trust boundary).** `[reader]` lets ONE
+  extra Host (for example `reader.example.com`) serve a sanitised, read-only
+  view of an explicit allowlist of corpora to whoever holds a link token, with
+  no login and no `/api` access, for a browser that cannot run the SPA (an
+  e-ink reader). The operator tier above is unchanged and the section is off
+  by default; see [configuration.md](configuration.md#reader) for the keys and
+  the deployment notes (what the edge must and must not do for that Host: no
+  bearer injection, no SSO, no access log or a redacted one, https only, a
+  tight rate limit).
 
 The artifact subdomains (`<id>.artifacts.<domain>`) intentionally stay
 auth-free — they serve sandboxed HTML that is meant to be embedded in

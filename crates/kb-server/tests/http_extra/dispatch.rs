@@ -89,6 +89,7 @@ async fn boot(
         sessions: Default::default(),
         terminal: Default::default(),
         dispatch: Default::default(),
+        reader: Default::default(),
     };
     cfg.dispatch.enabled = Some(enabled);
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);

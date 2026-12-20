@@ -224,12 +224,23 @@ why. These are rulings, not backlog.
   ACLs or visibility tiers. Every identity holds the operator's full authority,
   so a teammate is a co-operator, not a guest (one hygiene exception: editing
   or deleting a comment *body* is owner-only). Outside that tier the answer is
-  `kb share`, or a daemon of their own.
+  `kb share`, or a daemon of their own. One narrow, opt-in carve-out, knowingly
+  made: the `[reader]` surface is a *second trust boundary* beside the
+  operator tier, not an ACL inside it. When `[reader] enabled`, one dedicated
+  Host serves a sanitised, read-only, hand-rendered view of an explicit
+  allowlist of corpora to anyone holding an unguessable link token (for a
+  browser that cannot run the SPA, such as an e-ink reader). A token names
+  corpora and nothing else: it is no identity, it never reaches `/api`, and
+  the surface is off by default. The one-tier rule for everything else stands
+  ([docs/configuration.md](docs/configuration.md#reader)).
 - **No in-daemon visibility, ACLs or public mode — the corpus mount is the
   ACL.** Every federated read fans out over every mounted corpus by design; a
   public mirror is a *dedicated daemon* mounting only public corpora behind an
   allowlisting edge, a deployment recipe rather than a daemon feature
-  ([docs/public-mirror.md](docs/public-mirror.md)).
+  ([docs/public-mirror.md](docs/public-mirror.md)). The `[reader]` links above
+  are not a public mode: they are bearer links to a read-only view, they do
+  not make a corpus public, and a leaked link is as good as the file it opens
+  until it expires or is revoked.
 - **The TUI is retired.** Removed after a per-tab parity check showed every
   panel already had a reader or CLI home; the accepted losses, recorded, are
   the watcher heatmap and the `$EDITOR` shortcut.
