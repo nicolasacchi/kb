@@ -1180,6 +1180,11 @@ pub(super) fn live_lane(state: &Arc<KbHandles>, session_id: &str) -> LiveLane {
     }
 }
 
+/// DISPREBIND — the least time between two failed rebind attempts for the
+/// same session from a card read (a card of a finished session must not ask
+/// the runner on every view).
+const CARD_REBIND_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// T13 — the registry-derived terminal lane. One failing reader never
 /// 500s the card (#28 drop-on-error); the registry read is infallible
 /// in-memory state.
@@ -1696,6 +1701,9 @@ pub async fn card(
         // FUWEBOPEN — no capture row: a session the live registry knows from
         // a hook beat still gets a (live-only) card; a sid known to neither
         // stays a 404.
+        // DISPREBIND: a daemon restart erases the registry; the runner's own
+        // attestation can re-derive an idle child's row (never a 5xx).
+        crate::terminal::rebind::rebind_for(&state, &session_id, None, CARD_REBIND_COOLDOWN).await;
         return match live_only_card(&state, Some(peer.ip()), identity.source, &session_id) {
             Some(mut card) => {
                 card.control = control_lane(&state, &session_id).await;
@@ -1756,6 +1764,13 @@ pub async fn card(
     // Compute the terminal lane BEFORE moving `summary` into the card:
     // the child case resolves through the summary's root_session_id.
     let root_sid = summary.root_session_id.clone();
+    // DISPREBIND: a claude session (or the root it runs under) whose binding a
+    // daemon restart erased is re-derived from the runner's attestation first.
+    if summary.harness == "claude" {
+        for sid in std::iter::once(session_id.as_str()).chain(root_sid.as_deref()) {
+            crate::terminal::rebind::rebind_for(&state, sid, None, CARD_REBIND_COOLDOWN).await;
+        }
+    }
     let terminal = terminal_lane(
         &state,
         Some(peer_ip),
