@@ -31,6 +31,7 @@ import { CodeLaneSection } from "../components/sessions/CodeLaneSection";
 import { ChecksSection, CommitsSection, ResumeCommand } from "./sessions";
 import { HandoffPanel } from "../components/HandoffPanel";
 import { ControlBanner } from "../components/dispatch/ControlBanner";
+import { SessionSnooze, useSnoozeMoreRows } from "../components/SnoozeControl";
 import { ResumeInTerminal } from "../components/ResumeInTerminal";
 import { sessionDisplayName } from "../lib/sessionDisplayName";
 import {
@@ -333,6 +334,7 @@ function LiveOnlyPage({
 
       {/* DISP24: acts addressed to this session; no node while dispatch is off. */}
       <ControlBanner sid={sid} phone={phone} />
+      <SessionSnooze sid={sid} />
 
       {shouldRenderTerminal(card.terminal) && (
         <details
@@ -384,6 +386,8 @@ export default function SessionPage() {
   // PH2-SES-A - the phone title bar's More sheet.
   const [moreOpen, setMoreOpen] = useState(false);
   const { card, loading, error } = useSessionCard(sid ?? "");
+  // SNOOZE: the phone page offers it from the More sheet (the header is a capped title bar).
+  const snoozeRows = useSnoozeMoreRows(sid ?? "");
   // The outcome section reuses the inspector's ChecksSection, which needs
   // the row+detail pair — the card summary is not a SessionRow, so the
   // page fetches the existing detail hook for it.
@@ -508,6 +512,8 @@ export default function SessionPage() {
         },
   );
 
+  moreRows.push(...snoozeRows);
+
   // `MoreSheet` draws an `href` row through this: a router `Link` that keeps the row's testid (the sheet itself
   // only puts `testId` on button rows).
   const moreTestIds = new Map(moreRows.flatMap((r) => ("href" in r && r.href && r.testId ? [[r.href, r.testId] as const] : [])));
@@ -603,6 +609,7 @@ export default function SessionPage() {
 
       {/* DISP24: acts addressed to this session; no node while dispatch is off. */}
       <ControlBanner sid={sid} phone={isMobile} />
+      {!isMobile && <SessionSnooze sid={sid} />}
 
       {shouldRenderTerminal(card.terminal) && (
         <details

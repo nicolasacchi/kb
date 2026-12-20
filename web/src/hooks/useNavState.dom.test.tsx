@@ -2,9 +2,12 @@
 //
 // HUBDOOR — useNavState: the blocked-terminal count behind the Terminals door.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { TermRow } from "../api/terms";
+import type { LiveStatusRow } from "../api/sessions";
+import { makeSnooze } from "../lib/snooze";
+import { __resetSnoozes, addSnooze, removeSnooze } from "../lib/snoozeStore";
 
 let admitted = true;
 vi.mock("./useArtifactHost", () => ({
@@ -135,5 +138,28 @@ describe("useNavState", () => {
     );
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
     expect(String(fetchSpy.mock.calls[0][0])).toContain("/api/terms");
+  });
+});
+
+// SNOOZE - the Terminals door does not count a terminal whose bound session is snoozed.
+describe("useNavState and snooze", () => {
+  it("excludes a snoozed session's terminal until it wakes", () => {
+    localStorage.clear();
+    __resetSnoozes();
+    const live = { session_id: "s-a", state: "working", blocked: true, blocked_since_unix: 7 } as unknown as LiveStatusRow;
+    const qc = new QueryClient();
+    qc.setQueryData(["terms"], [row("a", { blocked: true, session_id: "s-a" }), row("b", { blocked: true, session_id: "s-b" })]);
+    qc.setQueryData(["sessions", "live"], [live]);
+    render(
+      <QueryClientProvider client={qc}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId("n").textContent).toBe("2");
+    act(() => addSnooze(makeSnooze(live, "1h", Date.now())));
+    expect(screen.getByTestId("n").textContent).toBe("1");
+    act(() => removeSnooze("s-a"));
+    expect(screen.getByTestId("n").textContent).toBe("2");
+    __resetSnoozes();
   });
 });

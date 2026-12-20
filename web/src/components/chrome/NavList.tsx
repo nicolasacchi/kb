@@ -12,6 +12,7 @@ import { useInbox } from "../../hooks/useInbox";
 import { useSlatesAttention } from "../../hooks/useSlates";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
+import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { useDesk } from "../../hooks/useDesk";
 import { useDaemonStatus } from "../../hooks/useDaemonStatus";
 import { blockedCount, waitingCount } from "../../lib/liveSessionLanes";
@@ -82,9 +83,9 @@ export default function NavList({
   // and `> 0` treats both the same.
   const slateAttention = useSlatesAttention();
   const identity = useIdentity();
-  const { rows } = useLiveSessions();
-  const waiting = waitingCount(rows);
-  const blocked = blockedCount(rows);
+  const { attentionRows } = useSnoozedRows(useLiveSessions().rows);
+  const waiting = waitingCount(attentionRows);
+  const blocked = blockedCount(attentionRows);
   const status = useDaemonStatus();
   const [theme, setTheme] = useState<keyof typeof THEME_ICON>(() => loadPrefs().theme);
   const ThemeGlyph = Icon[iconFor(THEME_ICON[theme])];

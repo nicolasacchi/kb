@@ -37,6 +37,7 @@ import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { IconLink } from "./sessions/IconLink";
 import LiveSessionRow from "./LiveSessionRow";
+import SnoozeControl from "./SnoozeControl";
 import { getNowView, setNowView, type NowView } from "../lib/nowViewPref";
 import { Info } from "./sessions/Info";
 import { relativeAge } from "../lib/time";
@@ -694,6 +695,7 @@ function LiveRow({
               {liveHonestyLabel(honesty)}
             </span>
           )}
+          <SnoozeControl row={row} />
         </span>
         {kind === "blocked" && (
           <span

@@ -224,10 +224,11 @@ describe("LiveSessionRow - identity, state and links", () => {
     expect(screen.getAllByRole("link").map((l) => l.textContent)).toEqual(["Open session"]);
   });
 
-  it("sends nothing: the only buttons are the more/less disclosure", () => {
+  it("sends nothing: the only buttons are the more/less disclosure and the browser-local Snooze menu", () => {
     mount(blockedRow({ request: REQ({ question: "x".repeat(300), options: ["a"] }), term: "t1" }), { admitted: true });
     const names = screen.queryAllByRole("button").map((b) => b.textContent);
-    expect(names).toEqual(["more"]);
+    // SNOOZE is browser-local attention state: it writes nothing to the daemon.
+    expect(names).toEqual(["more", "Snooze"]);
   });
 
   it("a presumed_ended row with the sticky blocked flag shows no request block", () => {

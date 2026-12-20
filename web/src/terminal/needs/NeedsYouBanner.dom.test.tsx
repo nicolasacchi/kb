@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const liveMock = vi.hoisted(() => vi.fn());
 const convMock = vi.hoisted(() => vi.fn());
@@ -9,6 +9,9 @@ vi.mock("../../hooks/useConversation", () => ({ useConversation: convMock }));
 
 import { NeedsYouBanner, resetNeedsDismissedForTests } from "./NeedsYouBanner";
 import { TermRailContext } from "../rail/context";
+import { makeSnooze } from "../../lib/snooze";
+import { __resetSnoozes, addSnooze, removeSnooze } from "../../lib/snoozeStore";
+import type { LiveStatusRow } from "../../api/sessions";
 
 const SINCE = 1_700_000_000;
 const blockedRow = (over: Record<string, unknown> = {}) => ({ session_id: "sid-1", blocked: true, blocked_since_unix: SINCE, ...over });
@@ -255,5 +258,22 @@ describe("NeedsYouBanner on desktop (DK-TERM-B)", () => {
     expect(screen.queryByTestId("needs-you-dismiss")).toBeNull();
     fireEvent.click(screen.getByTestId("needs-you-toggle"));
     expect(screen.getByTestId("needs-you-text").textContent).toBe("Which one?");
+  });
+});
+
+// SNOOZE - no banner while the bound session is snoozed; it returns on wake.
+describe("NeedsYouBanner and snooze", () => {
+  it("is hidden while snoozed and back after unsnooze", () => {
+    localStorage.clear();
+    __resetSnoozes();
+    const r = blockedRow({ detail_reason: "needs your permission", blocked_tool: "Bash" });
+    liveMock.mockReturnValue({ rows: [r], loading: false });
+    mount("sid-1");
+    expect(screen.getByTestId("needs-you")).toBeTruthy();
+    act(() => addSnooze(makeSnooze(r as unknown as LiveStatusRow, "15m", Date.now())));
+    expect(screen.queryByTestId("needs-you")).toBeNull();
+    act(() => removeSnooze("sid-1"));
+    expect(screen.getByTestId("needs-you")).toBeTruthy();
+    __resetSnoozes();
   });
 });

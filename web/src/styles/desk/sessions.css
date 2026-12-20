@@ -703,4 +703,23 @@
     text-align: left;
     border-top: 1px dotted var(--rule);
   }
+
+  /* ── SNOOZE: the row action, the "snoozed until" chip and Unsnooze (browser-local attention state) ─────── */
+  :root:root .kb-nowf__snoozebox {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-2);
+  }
+  :root:root .kb-nowf__snooze {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-size: var(--fs-xs);
+    cursor: pointer;
+  }
+  :root:root .kb-nowf__chip--snoozed {
+    color: var(--ink-mute);
+  }
 }

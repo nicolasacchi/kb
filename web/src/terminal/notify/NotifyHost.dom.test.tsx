@@ -28,6 +28,9 @@ import { peekMarks, __resetMarks } from "./attention";
 import { NOTIFY_KEY } from "./notifyPref";
 import { __resetNotifySupport } from "./notifySupport";
 import { resetAttentionForTest } from "../../hooks/useDocumentTitle";
+import { makeSnooze } from "../../lib/snooze";
+import { __resetSnoozes, addSnooze, removeSnooze } from "../../lib/snoozeStore";
+import type { LiveStatusRow } from "../../api/sessions";
 
 const term = (id: string, p: Record<string, unknown> = {}) => ({
   id,
@@ -429,5 +432,23 @@ describe("NotifyHost NOTIFYWIRE", () => {
       change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
       expect(document.title).toBe("(1) kb");
     });
+  });
+});
+
+// SNOOZE - a snoozed blocked session asks nobody until it wakes.
+describe("NotifyHost and snooze", () => {
+  it("no toast and no asks mark while snoozed; the ask fires when the snooze is lifted", () => {
+    __resetSnoozes();
+    const blockedB = lv("b", { blocked: true });
+    addSnooze(makeSnooze(blockedB as unknown as LiveStatusRow, "1h", Date.now()));
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a"), blockedB]);
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(peekMarks().b).toBeUndefined();
+    act(() => removeSnooze("s-b"));
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(toastInfo.mock.calls[0][0]).toBe("Title b (proj) needs you");
+    expect(peekMarks().b).toEqual({ asks: true, finishedUnseen: false });
+    __resetSnoozes();
   });
 });

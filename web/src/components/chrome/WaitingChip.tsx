@@ -16,12 +16,14 @@ import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { iconBtnClass } from "@kb/ui/IconBtn";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
+import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { blockedCount, waitingCount } from "../../lib/liveSessionLanes";
 
 export default function WaitingChip() {
-  const { rows } = useLiveSessions();
-  const count = waitingCount(rows);
-  const blocked = blockedCount(rows);
+  // SNOOZE: a snoozed session leaves the chip until it wakes.
+  const { attentionRows } = useSnoozedRows(useLiveSessions().rows);
+  const count = waitingCount(attentionRows);
+  const blocked = blockedCount(attentionRows);
   // Zero cost when quiet: no element at all, so the chip never reserves
   // layout space it isn't using (design §7's "must not shift layout when it
   // appears" — same hidden-at-zero rule AnchorPill/InboxPill already follow).

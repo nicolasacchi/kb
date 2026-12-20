@@ -15,6 +15,7 @@ import { Notice } from "@kb/ui/Notice";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useConversation } from "../../hooks/useConversation";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
+import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { useTermRail } from "../rail/context";
 import { deriveNeeds, firstLine, needsKey, type NeedsKind, type NeedsYou } from "./needsYou";
 import "./needsYou.css";
@@ -76,8 +77,9 @@ export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [, bump] = useState(0);
   const sid = presumed ? undefined : railSid;
-  const { rows } = useLiveSessions();
-  const row = sid ? rows.find((r) => r.session_id === sid) : undefined;
+  // SNOOZE: no banner while the bound session is snoozed; it returns on wake.
+  const { attentionRows } = useSnoozedRows(useLiveSessions().rows);
+  const row = sid ? attentionRows.find((r) => r.session_id === sid) : undefined;
   const blocked = row?.blocked === true;
   const conv = useConversation(blocked ? sid : undefined);
   const needs = deriveNeeds(blocked ? row : undefined, conv.data);
