@@ -1455,6 +1455,14 @@ enum Cmd {
         #[arg(long)]
         include_skipped: bool,
     },
+    /// Reader links: issue, list and revoke the tokens behind the read-only
+    /// `[reader]` surface (an e-ink-friendly view of an allowlist of
+    /// corpora). Offline: edits the token directory named by `[reader]
+    /// tokens_dir`, no daemon call. The token is shown once at issue.
+    Reader {
+        #[command(subcommand)]
+        action: ReaderCmd,
+    },
     /// Force the daemon to re-walk a kb's source folder and
     /// re-emit `watch.modify` for every HTML file (bypasses the
     /// content-hash dedup gate via `force=true`). Stored embeddings are
@@ -1708,6 +1716,44 @@ enum Cmd {
     Bench {
         #[command(subcommand)]
         action: BenchAction,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum ReaderCmd {
+    /// Mint a token and print its link ONCE (only the hash is stored).
+    Issue {
+        /// A name for the device or person, shown by `list` and in the log.
+        #[arg(long)]
+        label: String,
+        /// Corpora this token may read (comma-separated or repeated). Each
+        /// must be in `[reader] corpora`.
+        #[arg(long = "kb", value_delimiter = ',', required = true)]
+        kbs: Vec<String>,
+        /// Lifetime: `90d`, `12w` or a bare number of days. Default
+        /// `[reader] default_expiry_days` (90); never above 365.
+        #[arg(long)]
+        expires: Option<String>,
+        /// Token directory (default: `[reader] tokens_dir`, else the state dir).
+        #[arg(long)]
+        tokens_dir: Option<PathBuf>,
+        /// Print the result as JSON (the token is in it).
+        #[arg(long)]
+        json: bool,
+    },
+    /// List tokens (id, label, state, expiry, corpora). Never shows a secret.
+    List {
+        #[arg(long)]
+        tokens_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke a token by id (or a unique id prefix).
+    Revoke {
+        /// The id shown by `kb reader list`.
+        id: String,
+        #[arg(long)]
+        tokens_dir: Option<PathBuf>,
     },
 }
 
@@ -8057,6 +8103,36 @@ async fn main() -> Result<()> {
             advisory,
             include_skipped,
         }),
+        Cmd::Reader { action } => match action {
+            ReaderCmd::Issue {
+                label,
+                kbs,
+                expires,
+                tokens_dir,
+                json,
+            } => commands::reader::issue(commands::reader::IssueArgs {
+                config: cli.config.as_ref(),
+                label: &label,
+                kbs: &kbs,
+                expires: expires.as_deref(),
+                tokens_dir: tokens_dir.as_ref(),
+                json,
+            }),
+            ReaderCmd::List { tokens_dir, json } => {
+                commands::reader::list(commands::reader::ListArgs {
+                    config: cli.config.as_ref(),
+                    tokens_dir: tokens_dir.as_ref(),
+                    json,
+                })
+            }
+            ReaderCmd::Revoke { id, tokens_dir } => {
+                commands::reader::revoke(commands::reader::RevokeArgs {
+                    config: cli.config.as_ref(),
+                    id: &id,
+                    tokens_dir: tokens_dir.as_ref(),
+                })
+            }
+        },
         Cmd::Validate {
             file,
             schema,

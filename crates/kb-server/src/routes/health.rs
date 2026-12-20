@@ -32,7 +32,16 @@ pub struct HealthResponse {
 }
 
 /// `GET /healthz` — 200 + minimal JSON. No auth, no rate-limit, no I/O.
-pub async fn get(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
+pub async fn get(
+    State(state): State<Arc<KbHandles>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    // The reader Host answers EVERY path with its one uniform 404; the
+    // daemon name, uptime and kb count are not for a link holder.
+    if crate::routes::reader::addressed_to_reader(&state, &headers, &uri) {
+        return crate::routes::reader::not_found();
+    }
     let uptime_secs = (chrono::Utc::now() - state.started_at).num_seconds().max(0);
     let body = Json(HealthResponse {
         status: "ok",
@@ -42,5 +51,5 @@ pub async fn get(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
     });
     // `no-store`: a probe must observe the live process, never a cached 200
     // from an upstream proxy (a stale 200 would mask a dead daemon).
-    ([(header::CACHE_CONTROL, "no-store")], body)
+    ([(header::CACHE_CONTROL, "no-store")], body).into_response()
 }
