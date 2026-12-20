@@ -232,8 +232,9 @@ function ItemRow({ turn, item, index, kind, states, itemKey, open, override, onT
   }
   // A non-tool block gets a chevron only when it is open because of its own override (opened from
   // its fold line). Default-open prose gets none, so it can never be folded by a user override: the
-  // only fold of such a block is its kind chip.
-  const itemChevron = item.item !== "ToolCall" && override === "open" && !isOpen(kind, states);
+  // only fold of such a block is its kind chip. A folded block that the find holds open shows the same
+  // chevron, disabled like a tool block's ("Held open by find"), so the hold reads the same everywhere.
+  const itemChevron = item.item !== "ToolCall" && ((override === "open" && !isOpen(kind, states)) || (forced && !open));
   return (
     <div
       className={`kb-convview__item${item.item === "Prose" && kind === "claude" ? " kb-convview__item--md" : ""}${item.item === "ToolCall" ? " kb-convview__item--tool" : ""}${itemChevron ? " kb-convview__item--fold" : ""}`}
@@ -248,9 +249,12 @@ function ItemRow({ turn, item, index, kind, states, itemKey, open, override, onT
           data-fold-key={itemKey}
           aria-expanded="true"
           aria-label="Fold this line"
-          title="Fold this line"
+          title={forced ? "Held open by find" : "Fold this line"}
+          {...(forced ? { "aria-disabled": true } : {})}
           onMouseDown={keepFocus}
-          onClick={(e) => onToggle(false, e.currentTarget)}
+          onClick={(e) => {
+            if (!forced) onToggle(false, e.currentTarget);
+          }}
         >
           <ConvIcon name="chevron" phone={phone} />
         </button>
@@ -806,8 +810,23 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     pendingFold.current = null;
     const el = scrollerRef.current;
     if (!p || !el) return;
-    const sel = (a: string): HTMLElement | null => el.querySelector<HTMLElement>(`[${a}]`);
-    const node = sel(`data-fold-key="${p.key}"`) ?? sel(`data-fold-members~="${p.key}"`);
+    // Keys are compared as attribute values (never spliced into a selector), so a key with a quote or a
+    // bracket cannot break the lookup.
+    let node: HTMLElement | null = null;
+    for (const c of Array.from(el.querySelectorAll<HTMLElement>("[data-fold-key]"))) {
+      if (c.getAttribute("data-fold-key") === p.key) {
+        node = c;
+        break;
+      }
+    }
+    if (!node) {
+      for (const c of Array.from(el.querySelectorAll<HTMLElement>("[data-fold-members]"))) {
+        if ((c.getAttribute("data-fold-members") ?? "").split(" ").includes(p.key)) {
+          node = c;
+          break;
+        }
+      }
+    }
     if (p.pinned) scrollToEnd();
     else if (node) {
       const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - p.top;
