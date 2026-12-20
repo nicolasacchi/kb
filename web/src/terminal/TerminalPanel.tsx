@@ -669,7 +669,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
         cancelPending();
         pendingOpen = window.setTimeout(() => {
           pendingOpen = null;
-          if (!dead) open();
+          // A selection that appeared during the deferral (a drag that began on the link) wins.
+          if (!dead && !term.hasSelection()) open();
         }, LINK_DEFER_MS);
       };
       const setTitle = (t: string): void => {
