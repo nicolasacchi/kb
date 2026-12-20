@@ -25,6 +25,7 @@ pub mod keys_allow;
 pub mod launch_guard;
 pub mod media;
 pub mod prompts;
+pub mod rebind;
 pub mod runner_client;
 pub mod share_file;
 pub mod ticket;
@@ -48,6 +49,9 @@ pub struct TerminalState {
     /// DISPBIND2 — a refresh was skipped (in flight or inside the minimum
     /// interval): exactly one more list runs afterwards. In memory only.
     pub(crate) refresh_pending: std::sync::atomic::AtomicBool,
+    /// DISPREBIND — single-flight + short-lived answer reuse for the lazy
+    /// rebind of a binding a daemon restart erased. In memory only (LF-7).
+    pub(crate) rebind: rebind::RebindState,
     /// T12 — live WebSocket socket count (`ws::MAX_TERM_SOCKETS`) and
     /// the `term.ended` id dedup set (`events::EndedSet`). In memory
     /// only (LF-7).

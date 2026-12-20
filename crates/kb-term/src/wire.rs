@@ -909,6 +909,13 @@ pub enum Request {
         /// Session id.
         id: String,
     },
+    /// Which harness session each terminal hosts, as the RUNNER can attest
+    /// it (DISPREBIND): for every listed terminal the runner reads the
+    /// harness's own per-process record and answers [`TermSessionEntry`]s.
+    /// Claude only; every other terminal carries `session_id: null`.
+    /// READ-ONLY, no arguments. An older runner answers `bad-request`
+    /// (unknown variant `term_sessions`).
+    TermSessions {},
     /// Read the in-progress transcript of a harness session on the host
     /// (TAILCORE): the Conversation tail's source. Claude only. The runner
     /// resolves `<claude root>/projects/<slug(cwd)>/<session_id>.jsonl`
@@ -1003,6 +1010,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "fs_get",
     "fs_diff",
     "fs_recent",
+    "term_sessions",
     "fs_tail",
     "typed",
     "stream",
@@ -1168,6 +1176,23 @@ pub struct FsLsData {
     /// directory (symlinks, fifos, sockets, devices) or their name cannot
     /// be represented (not UTF-8, control characters).
     pub skipped: u32,
+}
+
+/// One terminal of a `term_sessions` reply (DISPREBIND).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSessionEntry {
+    /// Terminal id.
+    pub id: String,
+    /// The terminal's pane pid, if known.
+    pub pane_pid: Option<u32>,
+    /// Harness running in the terminal, if known.
+    pub harness: Option<Harness>,
+    /// The terminal's launch working directory (`@kb_cwd`), if known.
+    pub cwd: Option<String>,
+    /// The harness session id the runner ATTESTS for this terminal, or
+    /// `null` when any attestation check fails (see
+    /// `runner::term_sessions`).
+    pub session_id: Option<String>,
 }
 
 /// One file of an `fs_recent` reply.

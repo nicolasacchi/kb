@@ -745,6 +745,7 @@ async fn release_paste(cx: &Release<'_>, text: &str, edited: bool) {
         refuse_row(cx.state, cx.ledger, act, "unknown-target", cx.now).await;
         return;
     };
+    crate::terminal::rebind::rebind_for(cx.state, &sid, None, std::time::Duration::ZERO).await;
     let term = match resolve_now(cx.state, &sid, cx.now) {
         Ok(t) => t,
         // DISP32: an omp session outside kb-term is reached through its own
@@ -833,6 +834,7 @@ async fn release_interrupt(cx: &Release<'_>, text: &str, edited: bool) {
         refuse_row(cx.state, cx.ledger, act, "unknown-target", cx.now).await;
         return;
     };
+    crate::terminal::rebind::rebind_for(cx.state, &sid, None, std::time::Duration::ZERO).await;
     if crate::routes::dispatch_send::session_is_over(cx.state, &sid, cx.now) {
         refuse_row(cx.state, cx.ledger, act, "target-finished", cx.now).await;
         return;

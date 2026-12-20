@@ -338,6 +338,11 @@ pub enum RunnerRequest {
         /// Session id.
         id: String,
     },
+    /// Which harness session each terminal hosts, as the runner attests it
+    /// from the harness's own per-process record (DISPREBIND); the runner
+    /// answers a [`TermSessionEntry`] array. An older runner answers
+    /// `bad-request` (unknown variant `term_sessions`).
+    TermSessions {},
     /// Read the in-progress transcript of a harness session on the host
     /// (TAILCORE); the runner answers [`FsTailData`]. Claude only. An older
     /// runner answers `bad-request` (unknown variant `fs_tail`).
@@ -466,6 +471,23 @@ pub struct TermLsAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub browse_roots: Option<Vec<BrowseRootLabel>>,
+}
+
+/// One terminal of a `term_sessions` reply (DISPREBIND): mirrors `kb-term`'s
+/// `TermSessionEntry`. `session_id` is the runner's attestation (`None` when
+/// it cannot attest one); unknown fields are tolerated so a newer runner
+/// stays readable. Internal to the daemon, never serialised to the SPA.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSessionEntry {
+    pub id: String,
+    #[serde(default)]
+    pub pane_pid: Option<i64>,
+    #[serde(default)]
+    pub harness: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 // One extra browse root as the browser sees it (BROWSEROOT): its index and
