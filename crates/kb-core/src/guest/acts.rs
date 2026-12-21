@@ -1528,7 +1528,8 @@ mod tests {
         .unwrap();
         assert!(pause_state(&[paused, plain]).all.is_none());
         // this binary never writes an unknown field
-        let l = ActsLedger::open(&tempfile::tempdir().unwrap().path().join("g")).unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let l = ActsLedger::open(&t.path().join("g")).unwrap();
         let a = act(&l, ActKind::Paused, Via::Spa, |n| {
             n.grant = Some("*".into())
         });

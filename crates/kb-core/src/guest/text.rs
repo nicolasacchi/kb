@@ -1343,13 +1343,14 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
 
     #[test]
     fn nested_quotes_cannot_amplify_the_output() {
-        // 64 quote levels around a block of 20,000 lines: every level
+        // 32 quote levels (each costs two depth units, so this stays under
+        // the depth cap) around a block of 20,000 lines: every level
         // re-copies every line and adds a prefix.
         let html = format!(
             "{}<pre>{}</pre>{}",
-            "<blockquote>".repeat(64),
+            "<blockquote>".repeat(32),
             "\n".repeat(20_000),
-            "</blockquote>".repeat(64)
+            "</blockquote>".repeat(32)
         );
         let links = HashMap::new();
         let started = std::time::Instant::now();
