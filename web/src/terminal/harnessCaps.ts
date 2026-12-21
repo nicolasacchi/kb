@@ -12,14 +12,19 @@ export type HarnessCaps = {
    * nothing in this repo says what 0x0f does there (flip the cell when an owner supplies the evidence).
    */
   expandKey: boolean;
+  /**
+   * RUN: a prompt line that starts with `!` runs as a shell command in the harness's own shell mode, so the
+   * Conversation view may offer Run on a shell code block.
+   */
+  bangShell: boolean;
 };
 
 const TABLE: Record<string, HarnessCaps & { name: string }> = {
-  claude: { convAutoOpen: true, backgroundGuard: true, expandKey: true, name: "Claude" },
-  omp: { convAutoOpen: true, backgroundGuard: false, expandKey: false, name: "omp" },
+  claude: { convAutoOpen: true, backgroundGuard: true, expandKey: true, bangShell: true, name: "Claude" },
+  omp: { convAutoOpen: true, backgroundGuard: false, expandKey: false, bangShell: true, name: "omp" },
 };
 
-const UNKNOWN: HarnessCaps & { name: string } = { convAutoOpen: false, backgroundGuard: false, expandKey: false, name: "The agent" };
+const UNKNOWN: HarnessCaps & { name: string } = { convAutoOpen: false, backgroundGuard: false, expandKey: false, bangShell: false, name: "The agent" };
 
 function row(harness: string): HarnessCaps & { name: string } {
   return Object.prototype.hasOwnProperty.call(TABLE, harness) ? TABLE[harness] : UNKNOWN;
@@ -32,8 +37,8 @@ function row(harness: string): HarnessCaps & { name: string } {
  * (classic, absent) is the harness row as before.
  */
 export function harnessCaps(harness: string, renderer?: "classic" | "fullscreen"): HarnessCaps {
-  const { convAutoOpen, backgroundGuard, expandKey } = row(harness);
-  return { convAutoOpen: convAutoOpen && renderer !== "fullscreen", backgroundGuard, expandKey };
+  const { convAutoOpen, backgroundGuard, expandKey, bangShell } = row(harness);
+  return { convAutoOpen: convAutoOpen && renderer !== "fullscreen", backgroundGuard, expandKey, bangShell };
 }
 
 /** The name the UI uses for the running agent. */

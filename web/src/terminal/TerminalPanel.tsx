@@ -98,6 +98,7 @@ import { scrollbackFor } from "./phone/scrollback";
 import { bindNetworkKicks } from "./networkKicks";
 import { bellNeedsAttention, sanitizeOscTitle } from "../lib/termAttention";
 import { createPortal } from "react-dom";
+import { ConvRunContext } from "./convview/ConvRun";
 import { ConvView, type ConvViewHandle } from "./convview/ConvView";
 import { convCopyAction, selectionInsideView } from "./convview/convCopy";
 import { wheelDeltaPx } from "./convview/convState";
@@ -1479,7 +1480,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
           ref={hostRef}
         />
         {/* CVVIEW: BEFORE the state overlay. Both sit at --z-float, so DOM order decides. */}
-        {conv.view ? <ConvView ref={convHandleRef} {...conv.view} /> : null}
+        {conv.view ? (
+          <ConvRunContext.Provider value={conv.run}>
+            <ConvView ref={convHandleRef} {...conv.view} />
+          </ConvRunContext.Provider>
+        ) : null}
         <TermStateOverlay
           phase={state.phase}
           caption={state.caption}

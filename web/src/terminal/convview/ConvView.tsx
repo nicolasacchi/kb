@@ -27,12 +27,14 @@ import { StateMark } from "@kb/ui/StateMark";
 import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
 import { useConvTail } from "../../hooks/useConvTail";
 import { useConvTurns } from "../../hooks/useConvTurns";
+import { useConvSubagents } from "../../hooks/useConvSubagents";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSessionCommits, useSessionFiles } from "../../hooks/useSessionRefs";
 import { captureFailureText, freshnessText, LIVE_CAPTURE_HINT } from "../rail/conversationRows";
 import { ConvFullContext } from "./ConvToolLine";
 import { ConvHighlightContext, keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
+import { ConvSubagents } from "./ConvSubagents";
 import { ConvViewDivider } from "./ConvViewDivider";
 import { ConvViewFind } from "./ConvViewFind";
 import { ConvViewList, type ConvListHandle, type ConvPlace } from "./ConvViewList";
@@ -150,6 +152,8 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   const refsOn = turns.value !== undefined;
   const files = useSessionFiles(sid, refsOn);
   const commits = useSessionCommits(sid, refsOn);
+  // SUBAG: the session's subagents, read after the first window like the link lists.
+  const subagents = useConvSubagents(sid, refsOn);
   const { rows: liveRows } = useLiveSessions();
   const live = liveRows.find((r) => r.session_id === sid);
   const stored = useConvViewPrefs();
@@ -511,6 +515,8 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
               </p>
             )
           ) : null}
+          {/* SUBAG: session-level chrome above the list; the compact phone view has no room for it. */}
+          {compact ? null : <ConvSubagents cards={subagents.cards} reader={subagents.reader} />}
           {failed ? (
             <div className="kb-convview__card" data-testid="convview-error">
               <p>Could not load the conversation.</p>

@@ -250,6 +250,9 @@ vi.mock("../hooks/useSessionRefs", () => ({
   },
   useSessionCommits: () => ({ data: undefined }),
 }));
+// SUBAG: the strip's reads are isolated like the other conversation reads (its key builds on the
+// faked useConversation module); these sessions have no subagents.
+vi.mock("../hooks/useConvSubagents", () => ({ useConvSubagents: () => ({ cards: [], reader: null }) }));
 
 import { TerminalPanel } from "./TerminalPanel";
 import { TermRailContext } from "./rail/context";
