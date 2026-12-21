@@ -10,7 +10,7 @@
 // `unwrap_or(` forms this lint cannot see.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-use crate::state::{AuthConfig, OriginConfig};
+use crate::state::{AuthConfig, Boundary, KbHandles, OriginConfig};
 use axum::{
     body::Body,
     extract::{ConnectInfo, State},
@@ -48,11 +48,8 @@ pub async fn origin_allowlist(
     // `/api`, `/capture` and `/metrics` on that Host are still refused by
     // `host_guard`; the other paths (including a POST to `/healthz`) answer
     // the uniform 404 from the reader's own routes and fallback.
-    if let (Some(h), Some(reader)) = (effective_host_name(&req), origin_cfg.reader_host.as_deref())
-    {
-        if normalize_host_label(h).as_deref() == Some(reader) {
-            return next.run(req).await;
-        }
+    if origin_cfg.boundary_of(effective_host_name(&req)) == Boundary::Reader {
+        return next.run(req).await;
     }
     let Some(origin) = req
         .headers()
@@ -604,6 +601,26 @@ pub fn host_refused_for_peer(host: Option<&str>, peer: Option<IpAddr>, cfg: &Ori
         && !host_allowed(host, cfg)
 }
 
+/// The GUEST Host is diverted BEFORE routing (GCONF): one outermost layer, so
+/// no route, fallback, static mount or future top-level route can be reached
+/// on that Host. When the request `Host` names the guest boundary it answers
+/// [`crate::guest_runtime::not_found`] and never calls `next`; every other
+/// request passes straight through. The surface unit swaps this one answer
+/// for its handler.
+///
+/// It is a layer, never a `.route(`: the api-docs generator and the
+/// mount-walking tests must not see it.
+pub async fn guest_boundary(
+    State(state): State<Arc<KbHandles>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response<Body> {
+    if state.origin.boundary_of(effective_host_name(&req)) == Boundary::Guest {
+        return crate::guest_runtime::not_found();
+    }
+    next.run(req).await
+}
+
 /// SEC-02 — the `Host` guard. See the section comment above for the
 /// threat, the layering, and the two deliberate fail-opens (a
 /// non-loopback peer before `hostnames` is configured, and a request
@@ -634,13 +651,20 @@ pub async fn host_guard(
     // comment write; invariant #4's second trust boundary), and a request that arrives on it must not
     // pick up operator authority from a proxy that injects a bearer, from
     // loopback, or from a misconfigured `hostnames` list.
-    if let (Some(h), Some(reader)) = (effective_host_name(&req), origin_cfg.reader_host.as_deref())
-    {
-        if normalize_host_label(h).as_deref() == Some(reader) {
-            return forbidden(
-                ERR_HOST_REFUSED,
-                format!("Host {h:?} is the reader origin and may not call this route."),
-            );
+    if let Some(h) = effective_host_name(&req) {
+        match origin_cfg.boundary_of(Some(h)) {
+            Boundary::Reader => {
+                return forbidden(
+                    ERR_HOST_REFUSED,
+                    format!("Host {h:?} is the reader origin and may not call this route."),
+                );
+            }
+            // The GUEST Host reaches nothing outside `/g/v1`, and the answer
+            // is the uniform empty 404, not the reader's 403 (plan G4): the
+            // `guest_boundary` layer already diverted it before routing, this
+            // is the second line of defence for a router built without it.
+            Boundary::Guest => return crate::guest_runtime::not_found(),
+            Boundary::Operator => {}
         }
     }
     // NOT `request_is_loopback` (it resolves through `X-Forwarded-For`,
@@ -2372,6 +2396,179 @@ mod tests {
         assert_eq!(on_reader.status(), StatusCode::OK);
         let elsewhere = app.clone().oneshot(post("kb.example.com")).await.unwrap();
         assert_eq!(elsewhere.status(), StatusCode::FORBIDDEN);
+    }
+
+    fn both_hosts() -> OriginConfig {
+        OriginConfig::default()
+            .with_reader(&kb_core::config::ReaderSection {
+                enabled: true,
+                hostname: "Reader.Example.com".to_string(),
+                ..Default::default()
+            })
+            .with_guest(&kb_core::config::GuestSection {
+                enabled: true,
+                hostname: "guest.example.com".to_string(),
+                ..Default::default()
+            })
+    }
+
+    /// GCONF — the one Host decision, as a table.
+    #[test]
+    fn boundary_of_decides_the_host_in_one_table() {
+        use crate::state::Boundary::{Guest, Operator, Reader};
+        let cfg = both_hosts();
+        for (host, want) in [
+            (Some("guest.example.com"), Guest),
+            (Some("GUEST.Example.COM"), Guest),
+            (Some("guest.example.com."), Guest),
+            (Some("guest.example.com:443"), Guest),
+            (Some(" guest.example.com "), Guest),
+            (Some("reader.example.com"), Reader),
+            (Some("reader.example.com.:8443"), Reader),
+            // A name that merely ends with, or contains, a boundary name.
+            (Some("evil-guest.example.com"), Operator),
+            (Some("guest.example.com.evil.test"), Operator),
+            (Some("sub.guest.example.com"), Operator),
+            (Some("xreader.example.com"), Operator),
+            (Some("kb.example.com"), Operator),
+            (Some("localhost:4000"), Operator),
+            (Some(""), Operator),
+            (Some("   "), Operator),
+            (None, Operator),
+        ] {
+            assert_eq!(cfg.boundary_of(host), want, "{host:?}");
+        }
+        // Neither configured: every Host, the old names included, is the operator.
+        let none = OriginConfig::default();
+        for host in ["guest.example.com", "reader.example.com", ""] {
+            assert_eq!(none.boundary_of(Some(host)), Operator, "{host:?}");
+        }
+        // Disabled sections record no Host.
+        let off = OriginConfig::default()
+            .with_reader(&kb_core::config::ReaderSection {
+                enabled: false,
+                hostname: "reader.example.com".to_string(),
+                ..Default::default()
+            })
+            .with_guest(&kb_core::config::GuestSection {
+                enabled: false,
+                hostname: "guest.example.com".to_string(),
+                ..Default::default()
+            });
+        assert_eq!(off.boundary_of(Some("guest.example.com")), Operator);
+        assert_eq!(off.boundary_of(Some("reader.example.com")), Operator);
+        // A name collision (validation refuses it) leaves the reader its Host.
+        let clash = OriginConfig::default()
+            .with_reader(&kb_core::config::ReaderSection {
+                enabled: true,
+                hostname: "same.example.com".to_string(),
+                ..Default::default()
+            })
+            .with_guest(&kb_core::config::GuestSection {
+                enabled: true,
+                hostname: "same.example.com".to_string(),
+                ..Default::default()
+            });
+        assert_eq!(clash.boundary_of(Some("same.example.com")), Reader);
+    }
+
+    /// GCONF — `host_guard`'s Guest arm on its own, WITHOUT the
+    /// `guest_boundary` layer: `/api` on the guest Host is the uniform 404
+    /// (not the reader's 403), from a loopback peer, with a name that would
+    /// pass the allowlist. The reader keeps its 403.
+    #[tokio::test]
+    async fn host_guard_answers_the_uniform_404_on_the_guest_host() {
+        use axum::body::to_bytes;
+        use tower::ServiceExt;
+        let mut cfg = both_hosts();
+        cfg.hostnames = Arc::new(vec![
+            "kb.example.com".to_string(),
+            "guest.example.com".to_string(),
+        ]);
+        let cfg = Arc::new(cfg);
+        for peer in ["127.0.0.1", "203.0.113.9"] {
+            let resp = guarded_api(cfg.clone())
+                .oneshot(guarded_request(
+                    peer,
+                    Method::GET,
+                    "/kbs",
+                    Some("guest.example.com"),
+                    None,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{peer}");
+            assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+            assert!(resp.headers().get(header::CONTENT_TYPE).is_none());
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert!(body.is_empty(), "{peer}");
+        }
+        let reader = guarded_api(cfg.clone())
+            .oneshot(guarded_request(
+                "127.0.0.1",
+                Method::GET,
+                "/kbs",
+                Some("reader.example.com"),
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(reader.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// GCONF — the layer itself: the guest Host never reaches `next`, any
+    /// other Host does, and no header changes either answer.
+    #[tokio::test]
+    async fn guest_boundary_diverts_only_the_guest_host() {
+        use tower::ServiceExt;
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let h = hits.clone();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = crate::state::KbHandles::new(
+            "t".to_string(),
+            Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "t")),
+            chrono::Utc::now(),
+        );
+        state.origin = Arc::new(both_hosts());
+        let state = Arc::new(state);
+        let app: Router = Router::new()
+            .route(
+                "/x",
+                get(move || {
+                    let h = h.clone();
+                    async move {
+                        h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        "reached"
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(state, guest_boundary));
+        let req = |host: &str, extra: Option<(&str, &str)>| {
+            let mut b = Request::builder().uri("/x").header("host", host);
+            if let Some((k, v)) = extra {
+                b = b.header(k, v);
+            }
+            b.body(Body::empty()).unwrap()
+        };
+        for extra in [
+            None,
+            Some(("authorization", "Bearer x")),
+            Some(("x-kb-token", "x")),
+            Some(("remote-user", "me")),
+        ] {
+            let r = app
+                .clone()
+                .oneshot(req("guest.example.com", extra))
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        for host in ["kb.example.com", "reader.example.com"] {
+            let r = app.clone().oneshot(req(host, None)).await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK, "{host}");
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

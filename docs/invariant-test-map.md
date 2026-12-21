@@ -41,6 +41,7 @@ gate under `scripts/ci` that has its own self-test.
 | `08-reader-comment-origin-gate.sh` | #4 (reader boundary) | `post_origin_ok` accepts every request | `comment_post_with_a_foreign_origin_is_refused` |
 | `09-reader-comment-text-is-escaped.sh` | #4 (reader boundary) | the reader pushes a comment body into the page unescaped | `comment_text_is_never_markup` |
 | `10-reader-comment-provenance-reaches-agents.sh` | #4 (reader boundary) | the inbox row drops the comment's stored `user` | `inbox_rows_carry_the_reader_link_user`, `context_comments_carry_the_reader_link_user` |
+| `11-guest-host-reaches-nothing.sh` | #4 (guest boundary) | the `guest_boundary` layer never matches the guest Host, so the Host reaches the SPA shell, `/healthz` and every route | `the_guest_host_answers_one_uniform_404_everywhere`, `guest_boundary_diverts_only_the_guest_host` |
 
 Note on canary 03: the registry-completeness test
 `every_artifact_id_keyed_table_is_in_a_lifecycle_registry` accepts a table in

@@ -12,6 +12,7 @@ pub mod dispatch_keys;
 pub mod dispatch_rules;
 pub mod dispatch_slash;
 pub mod embed_cache;
+pub mod guest_runtime;
 pub mod live_registry;
 pub mod live_tail_cache;
 pub mod mdns;
@@ -361,7 +362,8 @@ pub async fn serve_with_paths(
     // against config entries in exactly the same shape.
     let origin =
         crate::state::OriginConfig::from_server_section(&config.server, trusted_proxies.clone())
-            .with_reader(&config.reader);
+            .with_reader(&config.reader)
+            .with_guest(&config.guest);
     let mut handles = KbHandles::new(paths.daemon_name.clone(), paths.clone(), started_at)
         .with_ui(config.ui.clone())
         .with_spa_dist(spa_dist)
@@ -1742,7 +1744,8 @@ pub async fn serve_on_random_port_with_paths_and_spa(
     let rate_limits = crate::state::RateLimits::from_section(config.server.rate_limit.as_ref());
     let origin =
         crate::state::OriginConfig::from_server_section(&config.server, trusted_proxies.clone())
-            .with_reader(&config.reader);
+            .with_reader(&config.reader)
+            .with_guest(&config.guest);
     let mut handles = KbHandles::new(paths.daemon_name.clone(), paths.clone(), started_at)
         .with_ui(config.ui.clone())
         .with_spa_dist(spa_dist)

@@ -9,8 +9,8 @@
 //! `Host:` (artifact subdomain → artifact serve, otherwise the SPA shell).
 
 use crate::middleware::{
-    auth_bearer, count_requests, host_guard, is_loopback_web_origin, origin_allowlist, rate_limit,
-    RateLimiter,
+    auth_bearer, count_requests, guest_boundary, host_guard, is_loopback_web_origin,
+    origin_allowlist, rate_limit, RateLimiter,
 };
 use crate::routes;
 use crate::state::KbHandles;
@@ -1328,6 +1328,7 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         // the parent-origin SPA shell.
         .fallback(routes::dispatch::fallback)
         .layer(from_fn_with_state(origin_state, origin_allowlist))
+        .layer(from_fn_with_state(state.clone(), guest_boundary))
         .layer(
             // The terminal WS ticket rides the query string (browsers
             // cannot set headers on a WS handshake). Span fields print
