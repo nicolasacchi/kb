@@ -55,9 +55,9 @@ pub const FORMAT_RANGES: &[(u32, u32)] = &[
     (0x17B4, 0x17B5),   // Khmer inherent vowels
     (0x180B, 0x180F),   // Mongolian free variation selectors, vowel separator
     (0x200B, 0x200F),   // zero width space .. right-to-left mark
+    (0x2028, 0x2029),   // line and paragraph separators
     (0x202A, 0x202E),   // bidi embeddings and overrides
-    (0x2060, 0x2064),   // word joiner .. invisible plus
-    (0x2066, 0x206F),   // bidi isolates, deprecated format controls
+    (0x2060, 0x206F),   // word joiner .. deprecated format controls (U+2065 included)
     (0x3164, 0x3164),   // Hangul filler
     (0xFE00, 0xFE0F),   // variation selectors 1-16
     (0xFEFF, 0xFEFF),   // byte order mark / zero width no-break space
@@ -294,9 +294,9 @@ mod tests {
             (0x17B4, 0x17B5),
             (0x180B, 0x180F),
             (0x200B, 0x200F),
+            (0x2028, 0x2029),
             (0x202A, 0x202E),
-            (0x2060, 0x2064),
-            (0x2066, 0x206F),
+            (0x2060, 0x206F),
             (0x3164, 0x3164),
             (0xFE00, 0xFE0F),
             (0xFEFF, 0xFEFF),
@@ -318,16 +318,24 @@ mod tests {
                 assert!(has_forbidden_chars(&format!("a{c}b")), "U+{u:04X}");
             }
         }
-        for c in [
-            'a',
-            'é',
-            ' ',
-            '\u{200A}',
-            '\u{2065}',
-            '\u{E1000}',
-            '\u{FE10}',
-        ] {
+        for c in ['a', 'é', ' ', '\u{200A}', '\u{E1000}', '\u{FE10}'] {
             assert!(!is_format_char(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn u2065_is_default_ignorable_and_cannot_carry_the_emoji_exception() {
+        // U+2065 is unassigned but Default_Ignorable: it must be stripped, and
+        // `U+2065 U+FE0F` must not pass the emoji exception (an invisible
+        // two-symbol alphabet).
+        assert!(is_format_char('\u{2065}'));
+        assert!(has_forbidden_chars("a\u{2065}b"));
+        assert!(has_forbidden_chars("a\u{2065}\u{FE0F}b"));
+        assert_eq!(clean_field("a\u{2065}b", 10), "ab");
+        // line and paragraph separators
+        for c in ['\u{2028}', '\u{2029}'] {
+            assert!(has_forbidden_chars(&format!("a{c}b")));
+            assert_eq!(clean_field(&format!("a{c}b"), 10), "ab");
         }
     }
 
