@@ -250,10 +250,16 @@ fn remove_user_lines(body: &str, user: &str) -> (String, usize) {
 /// loads — a line the daemon skips (bad username, empty secret, comment)
 /// parses to None here too.
 fn line_user(line: &str) -> Option<String> {
-    kb_core::identity::parse_tokens_file(line)
-        .into_iter()
-        .next()
-        .map(|e| e.user)
+    // Not `parse_tokens_file`: the daemon's parser ignores a reserved-name line
+    // (`x@reader`, `x@guest`), so going through it would make such a legacy
+    // line invisible to `revoke`. Same shape, well-formed name only.
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let (user, rest) = line.split_once(':')?;
+    let user = user.trim();
+    (username_is_valid(user) && !rest.trim().is_empty()).then(|| user.to_string())
 }
 
 fn read_registry_body(path: &Path) -> Result<String> {
