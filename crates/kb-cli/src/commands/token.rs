@@ -244,11 +244,9 @@ fn remove_user_lines(body: &str, user: &str) -> (String, usize) {
     (out, removed)
 }
 
-/// Parse the username of a registry line via the DAEMON's own parser
-/// (`kb_core::identity::parse_tokens_file`, fed one line) so the CLI's
-/// notion of "a live registry line" can never drift from what the daemon
-/// loads — a line the daemon skips (bad username, empty secret, comment)
-/// parses to None here too.
+/// Parse the username of a registry line: a comment, a blank line, a bad
+/// username or an empty secret parses to None. Unlike the daemon's loader this
+/// accepts the reserved link namespaces, so `revoke` can still remove them.
 fn line_user(line: &str) -> Option<String> {
     // Not `parse_tokens_file`: the daemon's parser ignores a reserved-name line
     // (`x@reader`, `x@guest`), so going through it would make such a legacy
