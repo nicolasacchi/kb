@@ -87,7 +87,8 @@ export function jsonEqual(a: unknown, b: unknown): boolean {
  * `held` (possibly the full shape) and `fetched` (possibly lean) say the same thing about
  * one item. A lean tool call is the same as a held full one when everything it carries
  * matches and its truncated body is a stub of the held body; a held stub is NEVER the same
- * as a fetched full body (the full one must replace it).
+ * as a fetched full body (the full one must replace it). TOOLVIEW: the typed `view` is compared
+ * whole (it is small and bounded), so a refetch that gains or upgrades one replaces the held item.
  */
 export function sameItem(held: Item, fetched: Item): boolean {
   if (held.item !== "ToolCall" || fetched.item !== "ToolCall") return jsonEqual(held, fetched);
@@ -96,7 +97,8 @@ export function sameItem(held: Item, fetched: Item): boolean {
     held.kind !== fetched.kind ||
     held.headline !== fetched.headline ||
     held.unpaired !== fetched.unpaired ||
-    held.path_for_link !== fetched.path_for_link
+    held.path_for_link !== fetched.path_for_link ||
+    !jsonEqual(held.view, fetched.view)
   ) {
     return false;
   }
