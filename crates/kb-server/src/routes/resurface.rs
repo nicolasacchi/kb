@@ -348,6 +348,7 @@ mod tests {
             comment_id: format!("c-{artifact}-{created}"),
             excerpt: String::new(),
             author: "you".into(),
+            user: None,
             reply_count: 0,
             anchor: "file".into(),
             stale: false,

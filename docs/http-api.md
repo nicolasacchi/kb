@@ -1358,7 +1358,9 @@ GET  /api/sessions/{session_id}/research    R4 — the kb/web searches, subagent
 GET  /api/sessions/{session_id}/comments    R5 — open review comments on the
                                             in-corpus artifacts the session
                                             touched (computed join; #6-safe).
-                                            Cross-kb.
+                                            Cross-kb. Each comment carries
+                                            `user` when stored (`...@reader` =
+                                            a reader-link comment).
 GET  /api/sessions/{session_id}/commits/{sha}/files
                                             MI-W4.6 — the provenance thread's
                                             3rd hop: the files `sha` (one of
@@ -3263,7 +3265,9 @@ GET  /api/inbox[?kb=NAME&limit=N]           Z4: fleet-wide inbox of OPEN comment
                                             — each item carries kb, artifact id +
                                             source-rel + title, comment id, excerpt,
                                             reply_count, anchor scope + stale,
-                                            created_at/updated_at.
+                                            created_at/updated_at, and `user`
+                                            (only when stored; `...@reader`
+                                            marks a reader-link comment).
 GET  /api/review-notes[?kb=NAME&tag=T&tag=T&q=S&status=open|resolved
    |all&bodies=false]           v0.40 TN1/TN2: the operator's PRIVATE NOTES,
                                             fleet-wide like /inbox and listed
@@ -3563,7 +3567,9 @@ GET  /api/context?q=…[&cwd=PATH&budget=N&session=SID&no_floor=true
                                             artifacts this query matched
                                             (`[kb-flag]`/`[kb-drift]` bodies
                                             excluded — already surfaced on
-                                            their memory row), `code_hints` =
+                                            their memory row; each row
+                                            carries the inbox's `user` key),
+                                            `code_hints` =
                                             the kb-LOCAL code_refs summary
                                             (invariant #2 HINTS, never a trust
                                             class). Fanned out per corpus

@@ -22627,6 +22627,36 @@ fn write_review(paths: &KbPaths, kb: &str, artifact_id: &str, comments_json: &st
 }
 
 #[tokio::test]
+async fn inbox_rows_carry_the_reader_link_user() {
+    let (_tmp, cfg, paths) = fixture_inbox_kbs();
+    write_review(
+        &paths,
+        "alpha",
+        "aaaa0000aaaa",
+        concat!(
+            r#"{"id":"c_op","status":"open","file":"aaaa0000aaaa","fileLabel":"main","anchor":{"kind":"file"},"author":"you","body":"operator words","createdAt":"2026-05-14T10:00:00Z","editedAt":null,"replies":[]},"#,
+            r#"{"id":"c_link","status":"open","file":"aaaa0000aaaa","fileLabel":"main","anchor":{"kind":"file"},"author":"you","user":"kindle-pw.3214b89c@reader","body":"link holder words","createdAt":"2026-05-14T10:05:00Z","editedAt":null,"replies":[]}"#
+        ),
+    );
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
+        .await
+        .expect("serve");
+    let body: serde_json::Value = reqwest::Client::new()
+        .get(url(addr, "/api/inbox"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let items = body["items"].as_array().unwrap();
+    let by = |id: &str| items.iter().find(|i| i["comment_id"] == id).unwrap();
+    assert_eq!(by("c_link")["user"], "kindle-pw.3214b89c@reader");
+    assert_eq!(by("c_link")["author"], "you");
+    assert!(by("c_op").get("user").is_none());
+}
+
+#[tokio::test]
 async fn inbox_lists_open_comments_fleet_wide_newest_first() {
     let (_tmp, cfg, paths) = fixture_inbox_kbs();
 

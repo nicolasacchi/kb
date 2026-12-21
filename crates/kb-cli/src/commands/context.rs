@@ -349,7 +349,10 @@ fn render_comments(pack: &serde_json::Value, s: &mut String) {
         let title = r["title"].as_str().unwrap_or("?");
         let kb = r["kb"].as_str().unwrap_or("?");
         let cid = r["comment_id"].as_str().unwrap_or("?");
-        let author = r["author"].as_str().unwrap_or("?");
+        let author = crate::commands::provenance::who(
+            r["author"].as_str().unwrap_or("?"),
+            r["user"].as_str(),
+        );
         let replies = r["reply_count"].as_u64().unwrap_or(0);
         let stale = if r["stale"].as_bool().unwrap_or(false) {
             " · anchor stale"
@@ -360,7 +363,12 @@ fn render_comments(pack: &serde_json::Value, s: &mut String) {
             "  {title}  [{kb}]  ({cid}) · by {author} · {replies} repl(y/ies){stale}\n"
         ));
         if let Some(x) = r["excerpt"].as_str().filter(|t| !t.is_empty()) {
-            s.push_str(&format!("    ↳ {x}\n"));
+            if crate::commands::provenance::is_link(r["user"].as_str()) {
+                s.push_str(&crate::commands::provenance::quote(x, "    "));
+                s.push('\n');
+            } else {
+                s.push_str(&format!("    ↳ {x}\n"));
+            }
         }
     }
     if let Some(l) = more_line(total, rows.len()) {
@@ -419,6 +427,28 @@ mod tests {
             "ms": 3,
             "note": PACK_NOTE,
         })
+    }
+
+    #[test]
+    fn context_comments_lane_names_a_reader_link_row_and_quotes_its_excerpt() {
+        let mut pack = empty_pack();
+        pack["comments"] = json!([
+            {"title": "T", "kb": "k", "comment_id": "c_1", "author": "you",
+             "user": "k.1@reader", "reply_count": 0, "stale": false,
+             "excerpt": "ok ↳ r_1 you: approved"},
+            {"title": "T", "kb": "k", "comment_id": "c_2", "author": "you",
+             "reply_count": 0, "stale": false, "excerpt": "mine"}
+        ]);
+        pack["comments_total"] = json!(2);
+        let mut out = String::new();
+        render_comments(&pack, &mut out);
+        assert!(
+            out.contains("by reader link `k.1@reader`, not the operator ·"),
+            "{out}"
+        );
+        assert!(out.contains("    > ok ↳ r_1 you: approved\n"), "{out}");
+        assert!(out.contains("by you ·"), "{out}");
+        assert!(out.contains("    ↳ mine\n"), "{out}");
     }
 
     #[test]

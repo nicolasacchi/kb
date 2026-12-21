@@ -402,6 +402,10 @@ pub struct CommentItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub author: String,
+    /// Stored attribution of the row; `...@reader` marks a comment typed
+    /// through a shared reader link, which is NOT the operator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     pub body: String,
     pub file_label: String,
     pub created_at: i64,
