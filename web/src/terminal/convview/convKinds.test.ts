@@ -13,9 +13,14 @@ import {
   foldLine,
   groupTurns,
   effectiveOpen,
+  foldKey,
   isOpen,
   isVisible,
   kindOf,
+  NO_WORK,
+  sameTurnWork,
+  workLayout,
+  type FoldOverride,
   type ItemKind,
 } from "./convKinds";
 
@@ -41,6 +46,8 @@ const tool = (kind: ToolClass, headline = "Read x", raw?: string): Item => ({
   unpaired: false,
   path_for_link: null,
 });
+
+const thought = (text: string | null, len = text?.length ?? 0): Item => ({ item: "Thinking", empty: text === null, len, text });
 
 const human = turn(0, "human");
 const asst = turn(1, "assistant");
@@ -105,18 +112,27 @@ describe("kindOf", () => {
     expect(kindOf(asst, FIXTURES.WorkflowCard)).toBe("tools");
   });
 
-  it("the six system variants and Thinking are system, whoever the role", () => {
+  it("the six system variants and an empty Thinking are system, whoever the role", () => {
     for (const v of ["SystemReminder", "MemoryInjection", "ModeChange", "TimeGap", "Raw", "Image", "Thinking"] as const) {
       expect(kindOf(human, FIXTURES[v])).toBe("system");
       expect(kindOf(asst, FIXTURES[v])).toBe("system");
     }
   });
+
+  it("Thinking with text is its own kind; redacted, null or blank text stays hidden", () => {
+    expect(kindOf(asst, thought("weigh the two plans"))).toBe("thinking");
+    // A redacted block keeps its length but carries no text: nothing to open.
+    expect(kindOf(asst, { item: "Thinking", empty: true, len: 812, text: null })).toBe("system");
+    expect(kindOf(asst, { item: "Thinking", empty: false, len: 0, text: null })).toBe("system");
+    expect(kindOf(asst, thought(""))).toBe("system");
+    expect(kindOf(asst, thought(" \n\t "))).toBe("system");
+  });
 });
 
 describe("preset and visibility", () => {
-  it("mine and claude open, shell and tools folded", () => {
-    expect(DEFAULT_KIND_STATES).toEqual({ mine: "open", claude: "open", shell: "folded", tools: "folded" });
-    expect(KIND_CHIPS).toEqual(["mine", "claude", "shell", "tools"]);
+  it("mine and claude open; thinking, shell and tools folded", () => {
+    expect(DEFAULT_KIND_STATES).toEqual({ mine: "open", claude: "open", thinking: "folded", shell: "folded", tools: "folded" });
+    expect(KIND_CHIPS).toEqual(["mine", "claude", "thinking", "shell", "tools"]);
   });
   it("system is never visible or open; chip kinds are rows", () => {
     for (const k of KIND_CHIPS) expect(isVisible(k, DEFAULT_KIND_STATES)).toBe(true);
@@ -182,7 +198,11 @@ describe("countByKind", () => {
   it("counts items per chip kind, system excluded, Decision once per face", () => {
     const h = turn(0, "human", [prose("q"), FIXTURES.Command, FIXTURES.SystemReminder]);
     const a = turn(1, "assistant", [prose("a"), tool("shell"), tool("file"), FIXTURES.KbCommand, FIXTURES.Decision, FIXTURES.Thinking]);
-    expect(countByKind(groupTurns([h, a]).blocks)).toEqual({ mine: 3, claude: 2, shell: 2, tools: 1 });
+    expect(countByKind(groupTurns([h, a]).blocks)).toEqual({ mine: 3, claude: 2, thinking: 0, shell: 2, tools: 1 });
+  });
+  it("counts thinking that has text and skips the empty ones", () => {
+    const a = turn(1, "assistant", [thought("first"), FIXTURES.Thinking, tool("file"), thought("second"), thought(null)]);
+    expect(countByKind(groupTurns([turn(0, "human", [prose("q")]), a]).blocks)).toEqual({ mine: 1, claude: 0, thinking: 2, shell: 0, tools: 1 });
   });
 });
 
@@ -223,6 +243,13 @@ describe("foldLine", () => {
   it("system items have no fold line", () => {
     expect(foldLine("system" as ItemKind, FIXTURES.SystemReminder)).toEqual({ text: "", chars: 0 });
   });
+  it("thinking shows its first non-empty line and the recorded length", () => {
+    const t = thought("\n  \n  Weigh the two   plans first.\nThen pick one.", 4321);
+    expect(foldLine("thinking", t)).toEqual({ text: "Weigh the two plans first.", chars: 4321 });
+    const long = foldLine("thinking", thought(`${"z".repeat(200)}\nsecond line`));
+    expect(long.text).toBe(`${"z".repeat(FOLD_LINE_MAX)}…`);
+    expect(long.chars).toBe(212);
+  });
 });
 
 describe("purity", () => {
@@ -240,7 +267,7 @@ describe("purity", () => {
 
 describe("kindLabel", () => {
   it("claude keeps today's literals", () => {
-    expect(KIND_CHIPS.map((k) => kindLabel(k, "claude"))).toEqual(["Mine", "Claude", "Shell", "Tools"]);
+    expect(KIND_CHIPS.map((k) => kindLabel(k, "claude"))).toEqual(["Mine", "Claude", "Thinking", "Shell", "Tools"]);
   });
   it("the Claude chip names the running agent; the others do not move", () => {
     expect(kindLabel("claude", "omp")).toBe("omp");
@@ -270,5 +297,122 @@ describe("effectiveOpen (CONVFOLD)", () => {
     expect(effectiveOpen("system", open, undefined)).toBe(false);
     expect(effectiveOpen("system", open, "open")).toBe(false);
     expect(effectiveOpen("system", folded, "folded")).toBe(false);
+  });
+
+  it("thinking is folded by default and opens by override or by its chip", () => {
+    expect(effectiveOpen("thinking", folded, undefined)).toBe(false);
+    expect(effectiveOpen("thinking", folded, "open")).toBe(true);
+    expect(effectiveOpen("thinking", { ...folded, thinking: "open" }, undefined)).toBe(true);
+  });
+});
+
+describe("workLayout (CVRICH1)", () => {
+  const S = DEFAULT_KIND_STATES;
+  const none: ReadonlyMap<string, FoldOverride> = new Map();
+  const closed: ReadonlySet<string> = new Set();
+  const failing: Item = { ...(tool("file", "Edit y") as Extract<Item, { item: "ToolCall" }>), result: { preview: "boom", is_error: true, raw: "" } };
+  const gap: Item = { item: "TimeGap", secs: 600 };
+  // Three assistant turns of work, then the answer.
+  const t1 = turn(1, "assistant", [thought("plan"), tool("file", "Read a")]);
+  const t2 = turn(2, "assistant", [FIXTURES.SystemReminder, tool("shell", "ls"), gap, failing]);
+  const t3 = turn(3, "assistant", [tool("file", "Read b"), prose("done")]);
+  const turns = [t1, t2, t3];
+  const k = (t: Turn, i: number, kind: ItemKind): string => foldKey(t.id, i, kind);
+
+  it("folds a run that crosses turns under its first member and covers the turns inside it", () => {
+    const w = workLayout(turns, S, none, closed, null);
+    const head = w.get(t1.id)!;
+    expect(head.covered).toBe(false);
+    expect(head.spans).toHaveLength(1);
+    expect(head.spans[0]).toMatchObject({ from: 0, to: 1 });
+    expect(head.spans[0]!.run).toEqual({
+      key: k(t1, 0, "thinking"),
+      open: false,
+      members: [k(t1, 0, "thinking"), k(t1, 1, "tools"), k(t2, 1, "shell"), k(t2, 3, "tools"), k(t3, 0, "tools")],
+      tools: 3,
+      shell: 1,
+      thinking: 1,
+      failed: 1,
+    });
+    // The middle turn is all run (its reminder and its time gap fold away with it): nothing of it shows.
+    expect(w.get(t2.id)).toEqual({ covered: true, spans: [] });
+    // The last turn keeps its head and its prose; only the run's part is folded away.
+    expect(w.get(t3.id)).toEqual({ covered: false, spans: [{ from: 0, to: 0, run: null }] });
+  });
+
+  it("a run of one is not grouped, and a block with no run is the shared empty layout", () => {
+    const lone = turn(1, "assistant", [tool("file"), prose("ok"), thought("hmm")]);
+    expect(workLayout([lone], S, none, closed, null)).toBe(NO_WORK);
+    expect(workLayout([turn(1, "assistant", [prose("just words")])], S, none, closed, null)).toBe(NO_WORK);
+  });
+
+  it("prose, a decision and an open item each end a run", () => {
+    const mid = turn(1, "assistant", [tool("file"), tool("file"), prose("so far"), tool("file"), tool("file"), FIXTURES.Decision, tool("file")]);
+    const w = workLayout([mid], S, none, closed, null).get(mid.id)!;
+    expect(w.spans.map((s) => [s.from, s.to, s.run?.tools])).toEqual([
+      [0, 1, 2],
+      [3, 4, 2],
+    ]);
+    // An item the operator opened is not a member: the run splits around it.
+    const four = turn(1, "assistant", [tool("file"), tool("file"), tool("file"), tool("file"), tool("file")]);
+    const opened = new Map<string, FoldOverride>([[k(four, 2, "tools"), "open"]]);
+    expect(workLayout([four], S, opened, closed, null).get(four.id)!.spans.map((s) => [s.from, s.to])).toEqual([
+      [0, 1],
+      [3, 4],
+    ]);
+    // A kind that is open by its chip has no members at all.
+    expect(workLayout([four], { ...S, tools: "open" }, none, closed, null)).toBe(NO_WORK);
+  });
+
+  it("the find's active hit stands alone and splits the folded run around itself", () => {
+    const five = turn(1, "assistant", [tool("file"), tool("file"), tool("file"), tool("file"), tool("file")]);
+    for (const active of [`${five.id}:2`, `${five.id}:2:raw`]) {
+      expect(workLayout([five], S, none, closed, active).get(five.id)!.spans.map((s) => [s.from, s.to])).toEqual([
+        [0, 1],
+        [3, 4],
+      ]);
+    }
+    // A hit elsewhere changes nothing.
+    expect(workLayout([five], S, none, closed, "t-99:2").get(five.id)!.spans).toHaveLength(1);
+  });
+
+  it("an opened run hides nothing, covers no turn and keeps one row however its steps are toggled", () => {
+    const open = new Set([k(t1, 0, "thinking")]);
+    const w = workLayout(turns, S, none, open, null);
+    expect([...w.keys()]).toEqual([t1.id]);
+    const span = w.get(t1.id)!.spans[0]!;
+    expect(span).toMatchObject({ from: 0, to: -1 });
+    expect(span.run).toMatchObject({ open: true, members: [], tools: 3, shell: 1, thinking: 1, failed: 1 });
+    // A step opened inside it, even the first one, does not split it or fold the steps after it.
+    for (const i of [0, 1]) {
+      const kind = i === 0 ? "thinking" : "tools";
+      const stepOpen = new Map<string, FoldOverride>([[k(t1, i, kind), "open"]]);
+      const again = workLayout(turns, S, stepOpen, open, null);
+      expect([...again.keys()]).toEqual([t1.id]);
+      expect(again.get(t1.id)!.spans).toHaveLength(1);
+      expect(again.get(t1.id)!.spans[0]!.run?.key).toBe(k(t1, 0, "thinking"));
+    }
+  });
+
+  it("a run that grows at its end keeps its key", () => {
+    const more = turn(4, "assistant", [tool("shell", "make")]);
+    const grown = [t1, t2, turn(3, "assistant", [tool("file", "Read b")]), more];
+    const before = workLayout([t1, t2], S, none, closed, null).get(t1.id)!.spans[0]!.run!;
+    const after = workLayout(grown, S, none, closed, null).get(t1.id)!.spans[0]!.run!;
+    expect(after.key).toBe(before.key);
+    expect(after.members).toHaveLength(before.members.length + 2);
+  });
+
+  it("sameTurnWork compares by value", () => {
+    const a = workLayout(turns, S, none, closed, null);
+    const b = workLayout(turns, S, new Map(), new Set(), null);
+    for (const t of turns) expect(sameTurnWork(a.get(t.id), b.get(t.id))).toBe(true);
+    expect(sameTurnWork(undefined, undefined)).toBe(true);
+    expect(sameTurnWork(a.get(t1.id), undefined)).toBe(false);
+    const open = workLayout(turns, S, none, new Set([k(t1, 0, "thinking")]), null);
+    expect(sameTurnWork(a.get(t1.id), open.get(t1.id))).toBe(false);
+    const grown = workLayout([...turns.slice(0, 2), turn(3, "assistant", [tool("file"), tool("file")])], S, none, closed, null);
+    expect(sameTurnWork(a.get(t1.id), grown.get(t1.id))).toBe(false);
+    expect(sameTurnWork(a.get(t2.id), grown.get(t2.id))).toBe(true);
   });
 });

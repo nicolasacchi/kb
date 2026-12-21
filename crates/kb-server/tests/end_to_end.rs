@@ -4589,6 +4589,13 @@ async fn spa_hashed_asset_served_with_immutable_cache() {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     assert!(cache.contains("immutable"), "got cache-control={cache}");
+    // The sandboxed drawing frame loads its module graph from an opaque origin.
+    let acao = resp
+        .headers()
+        .get("access-control-allow-origin")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert_eq!(acao, "*", "hashed assets must be readable cross-origin");
 }
 
 #[tokio::test]
@@ -4613,6 +4620,8 @@ async fn spa_root_asset_gets_short_cache() {
         cache.contains("max-age=3600") && !cache.contains("immutable"),
         "got cache-control={cache}"
     );
+    // Only the hashed build output is opened to other origins.
+    assert!(resp.headers().get("access-control-allow-origin").is_none());
 }
 
 #[tokio::test]

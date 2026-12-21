@@ -1075,6 +1075,30 @@ able to attribute as itself, and Authelia's `client_credentials` flow sets **no*
 `Remote-*` headers at all (machine clients have no username to forward), so
 tokens are the only machine attribution lane.
 
+### The drawing frame behind an authentication proxy
+
+Mermaid drawings (slate posts, and ` ```mermaid ` fences in a terminal's
+Conversation view) render inside `<iframe sandbox="allow-scripts"
+src="/sketch.html">`. That frame has an opaque origin, so the browser fetches
+its scripts from `/assets/` without cookies. A proxy that demands a session
+on every path answers those requests with its login redirect and the frame
+stays empty; the Conversation view then shows the fence's source with a note,
+and a slate drawing shows nothing.
+
+To let drawings work, route `/assets/` around the authentication middleware.
+The files there are the content-hashed build output of the web app (scripts,
+styles, fonts): the same bytes for every user, with no corpus content.
+
+```yaml
+- "traefik.http.routers.kb-assets.rule=Host(`kb.example.com`) && PathPrefix(`/assets/`)"
+- "traefik.http.routers.kb-assets.priority=100"
+- "traefik.http.routers.kb-assets.service=kb"
+```
+
+`kb` is the service your existing kb router points at. The router lists no
+authentication middleware, and its higher priority makes it win over the
+host-wide rule for this one prefix.
+
 ### Wiring it behind Authelia + Traefik
 
 The reference deployment needs no new middleware — Authelia already returns the

@@ -338,6 +338,10 @@ fn read_asset(root: &Path, candidate: &Path) -> Option<Response<Body>> {
     // Vite emits content-hashed filenames for everything in /assets,
     // so they're safe to cache forever. Other assets (logomark.svg,
     // fonts, etc.) get a shorter window.
+    let hashed = resolved
+        .strip_prefix(&root_canonical)
+        .map(|p| p.starts_with("assets"))
+        .unwrap_or(false);
     let cache = if resolved
         .extension()
         .and_then(|e| e.to_str())
@@ -347,17 +351,24 @@ fn read_asset(root: &Path, candidate: &Path) -> Option<Response<Body>> {
         // revalidated (like the shell) so manifest edits propagate promptly
         // instead of sitting in a 1h browser/installed-app cache.
         "no-cache"
-    } else if resolved
-        .strip_prefix(&root_canonical)
-        .map(|p| p.starts_with("assets"))
-        .unwrap_or(false)
-    {
+    } else if hashed {
         "public, max-age=31536000, immutable"
     } else {
         "public, max-age=3600"
     };
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    // The sandboxed drawing frame (`/sketch.html`, `sandbox="allow-scripts"`) has
+    // an opaque origin, so its module graph is a CORS-mode load of these files:
+    // without this header the frame never runs. The build output is public and
+    // is served without credentials, so `*` exposes nothing a plain `<script src>`
+    // could not already load.
+    if hashed {
+        resp.headers_mut().insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+    }
     Some(resp)
 }
 

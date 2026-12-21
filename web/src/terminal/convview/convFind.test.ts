@@ -59,11 +59,36 @@ describe("buildIndex", () => {
 
   it("builds one folded concatenation per turn and skips sidechain and unshown items", () => {
     const side = mkTurn(2, { sidechain: true, items: [{ item: "Prose", text: "lantern in a sidechain" }] });
-    const thinking = mkTurn(3, { role: "assistant", items: [{ item: "Thinking", empty: false, len: 6, text: "lantern thought" }] });
-    const idx = buildIndex([...turns, side, thinking], { includeTools: true });
+    // A redacted thinking block has no text and is never a row; a reminder is never a row either.
+    const hidden = mkTurn(3, {
+      role: "assistant",
+      items: [
+        { item: "Thinking", empty: true, len: 900, text: null },
+        { item: "SystemReminder", preview: "lantern reminder" },
+      ],
+    });
+    const idx = buildIndex([...turns, side, hidden], { includeTools: true });
     expect(idx.map((t) => t.ordinal)).toEqual([0, 1]);
     expect(idx[0].folded).toBe("alpha prompt");
     expect(scan(idx, "lantern").hits).toHaveLength(0);
+  });
+
+  it("CVRICH1: thinking with text is searched with the tool output, labelled as thinking, under the row's own key", () => {
+    const thinking = mkTurn(3, {
+      role: "assistant",
+      items: [
+        { item: "Prose", text: "the answer" },
+        { item: "Thinking", empty: false, len: 31, text: "Weigh the plans.\nA lantern thought." },
+      ],
+    });
+    const off = buildIndex([...turns, thinking], { includeTools: false });
+    expect(scan(off, "lantern").hits).toHaveLength(0);
+    const on = buildIndex([...turns, thinking], { includeTools: true });
+    const hits = scan(on, "lantern thought").hits;
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ field: "thinking", ordinal: 3, itemIndex: 1, key: `${thinking.id}:1`, excerpt: "Weigh the plans. A lantern thought." });
+    // The answer of the same turn stays a plain text hit.
+    expect(scan(on, "the answer").hits[0]).toMatchObject({ field: "text", key: `${thinking.id}:0` });
   });
 
   it("is ordinal ordered whatever the input order", () => {
@@ -132,6 +157,19 @@ describe("hitKeyFor", () => {
       ],
     });
     expect(hitKeyFor(t, "needle")).toBe("t-000000000004:1");
+  });
+
+  it("falls back to a thinking block when no prompt or answer run matches", () => {
+    const t = mkTurn(4, {
+      role: "assistant",
+      items: [
+        { item: "Thinking", empty: false, len: 20, text: "the needle, privately" },
+        { item: "Prose", text: "the needle, aloud" },
+      ],
+    });
+    expect(hitKeyFor(t, "aloud")).toBe("t-000000000004:1");
+    expect(hitKeyFor(t, "needle")).toBe("t-000000000004:1");
+    expect(hitKeyFor(t, "privately")).toBe("t-000000000004:0");
   });
 });
 

@@ -24,24 +24,60 @@ import { useEffect, useRef, useState } from "react";
 // parent authenticates by OBJECT IDENTITY instead:
 // `event.source === iframe.contentWindow` — a window reference no other
 // document can forge.
+//
+// CVRICH1 - the Conversation view's figures reuse this frame and pass a
+// `theme`; the parent-to-frame message then carries it as a third field. With
+// no `theme` the message is byte-identical to the one above (the slate board
+// sends none), and the frame keeps its dark default.
 
 const PROTOCOL = "kb-sketch/1";
 /// Height cap (§10): taller diagrams scroll inside the frame.
 export const SKETCH_MAX_HEIGHT = 480;
-const MIN_HEIGHT = 48;
+/// The frame's height until the diagram reports its own.
+export const SKETCH_MIN_HEIGHT = 48;
+
+export type SketchTheme = "dark" | "light";
+/// What the frame has told its parent so far: its script graph loaded
+/// ("ready"), then a diagram (or its error text) was laid out ("drawn").
+export type SketchState = "ready" | "drawn";
+
+const envelope = (source: string, theme: SketchTheme | undefined) =>
+  theme === undefined ? { type: PROTOCOL, source } : { type: PROTOCOL, source, theme };
 
 export default function Sketch({
   source,
   seq,
+  theme,
+  maxHeight = SKETCH_MAX_HEIGHT,
+  title,
+  onState,
 }: {
   source: string;
   /// The post's sequence number — the frame's accessible title.
   seq?: number;
+  /// The mermaid theme to draw with; omitted = the frame's own dark default.
+  theme?: SketchTheme;
+  /// Height cap in px; taller diagrams scroll inside the frame.
+  maxHeight?: number;
+  /// The frame's accessible title, when the caller has a better one than `seq`.
+  title?: string;
+  /// "ready" once, on the frame's first ready message; "drawn" on every
+  /// height report. A frame whose scripts never load reports neither, which
+  /// is how a caller tells. Reported only: nothing here depends on it.
+  onState?: (state: SketchState) => void;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(MIN_HEIGHT);
+  // The diagram's own reported height; the cap is applied at render, so a
+  // changed `maxHeight` needs no new report from the frame.
+  const [content, setContent] = useState(SKETCH_MIN_HEIGHT);
+  const height = Math.max(SKETCH_MIN_HEIGHT, Math.min(maxHeight, content));
   const sourceRef = useRef(source);
   sourceRef.current = source;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const onStateRef = useRef(onState);
+  onStateRef.current = onState;
+  const readySeen = useRef(false);
 
   useEffect(() => {
     function onMessage(e: MessageEvent) {
@@ -54,25 +90,29 @@ export default function Sketch({
       if (!d || d.type !== PROTOCOL) return;
       if (d.ready) {
         frame.contentWindow?.postMessage(
-          { type: PROTOCOL, source: sourceRef.current },
+          envelope(sourceRef.current, themeRef.current),
           "*",
         );
+        if (!readySeen.current) {
+          readySeen.current = true;
+          onStateRef.current?.("ready");
+        }
         return;
       }
       if (typeof d.height === "number" && Number.isFinite(d.height)) {
-        setHeight(
-          Math.max(MIN_HEIGHT, Math.min(SKETCH_MAX_HEIGHT, Math.ceil(d.height))),
-        );
+        setContent(Math.ceil(d.height));
+        onStateRef.current?.("drawn");
       }
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, []);
 
-  // A source change after `ready` re-sends without remounting the frame.
+  // A source (or theme) change after `ready` re-sends without remounting the
+  // frame.
   useEffect(() => {
-    ref.current?.contentWindow?.postMessage({ type: PROTOCOL, source }, "*");
-  }, [source]);
+    ref.current?.contentWindow?.postMessage(envelope(source, theme), "*");
+  }, [source, theme]);
 
   return (
     <div className="slate-sketch">
@@ -84,7 +124,7 @@ export default function Sketch({
         // undo every guarantee in the module comment.
         sandbox="allow-scripts"
         src="/sketch.html"
-        title={seq === undefined ? "sketch" : `sketch #${seq}`}
+        title={title ?? (seq === undefined ? "sketch" : `sketch #${seq}`)}
         style={{ height }}
         loading="lazy"
       />
