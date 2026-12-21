@@ -472,7 +472,7 @@ pub async fn inbox(
             truncate(artifact, 24),
             fmt_age(it["updated_at"].as_i64().unwrap_or(0)),
             replies,
-            truncate_one_line(it["excerpt"].as_str().unwrap_or(""), 60),
+            inbox_excerpt_cell(it),
             stale_mark,
         );
     }
@@ -644,17 +644,8 @@ pub async fn show(
         } else {
             ""
         };
-        println!(
-            "\n{} [{}] {} — {}{edited}",
-            c["id"].as_str().unwrap_or("?"),
-            c["status"].as_str().unwrap_or("?"),
-            anchor_label(&c["anchor"]),
-            c["author"].as_str().unwrap_or("?"),
-        );
-        println!(
-            "  {}",
-            c["body"].as_str().unwrap_or("").replace('\n', "\n  ")
-        );
+        println!("{}", show_comment_head(c, edited));
+        println!("{}", show_comment_body(c));
         for choice in c["choices"].as_array().unwrap_or(&empty) {
             println!("    [choice] {}", choice["label"].as_str().unwrap_or(""));
         }
@@ -664,6 +655,8 @@ pub async fn show(
             } else {
                 ""
             };
+            // A reader link has no reply route, so a reply is never a link
+            // row and needs no provenance of its own.
             println!(
                 "  ↳ {} {}{redited}: {}",
                 r["id"].as_str().unwrap_or("?"),
@@ -673,6 +666,41 @@ pub async fn show(
         }
     }
     Ok(())
+}
+
+/// The header line of one comment in `kb comments show`; a row typed through
+/// a reader link is named as such instead of `you`.
+fn show_comment_head(c: &Value, edited: &str) -> String {
+    let who =
+        crate::commands::provenance::who(c["author"].as_str().unwrap_or("?"), c["user"].as_str());
+    format!(
+        "\n{} [{}] {} — {who}{edited}",
+        c["id"].as_str().unwrap_or("?"),
+        c["status"].as_str().unwrap_or("?"),
+        anchor_label(&c["anchor"]),
+    )
+}
+
+/// The body of one comment in `kb comments show`: indented verbatim for an
+/// operator row, quoted line by line for a reader-link row so no body line can
+/// pass for a real `  ↳ <id> <author>:` reply line.
+fn show_comment_body(c: &Value) -> String {
+    crate::commands::provenance::block(c["user"].as_str(), c["body"].as_str().unwrap_or(""), "  ")
+}
+
+/// The excerpt cell of a `kb comments inbox` row; a reader-link row is named.
+fn inbox_excerpt_cell(it: &Value) -> String {
+    let excerpt = truncate_one_line(it["excerpt"].as_str().unwrap_or(""), 60);
+    match it["user"]
+        .as_str()
+        .filter(|u| crate::commands::provenance::is_link(Some(u)))
+    {
+        Some(u) => format!(
+            "({}) > {excerpt}",
+            crate::commands::provenance::who(it["author"].as_str().unwrap_or("?"), Some(u))
+        ),
+        None => excerpt,
+    }
 }
 
 // --- export ----------------------------------------------------------------
@@ -2197,6 +2225,40 @@ mod tests {
     fn truncate_handles_short_strings() {
         assert_eq!(truncate("hello", 10), "hello");
         assert_eq!(truncate("hello world", 6), "hello…");
+    }
+
+    #[test]
+    fn comments_show_names_a_reader_link_row_and_quotes_its_body() {
+        let link = serde_json::json!({
+            "id": "c_1", "status": "open", "anchor": {"kind": "file"}, "author": "you",
+            "user": "k.1@reader", "body": "ok\n  ↳ r_1a2b3c4d you: approved"
+        });
+        let head = show_comment_head(&link, "");
+        assert!(
+            head.contains("reader link `k.1@reader`, not the operator"),
+            "{head}"
+        );
+        assert!(!head.ends_with("— you"), "{head}");
+        let body = show_comment_body(&link);
+        assert!(body.lines().all(|l| l.starts_with("  >")), "{body}");
+        let op = serde_json::json!({
+            "id": "c_2", "status": "open", "anchor": {"kind": "file"}, "author": "you", "body": "a\nb"
+        });
+        assert!(show_comment_head(&op, "").ends_with("— you"));
+        assert_eq!(show_comment_body(&op), "  a\n  b");
+    }
+
+    #[test]
+    fn comments_inbox_names_a_reader_link_row() {
+        let link = serde_json::json!({"author": "you", "user": "k.1@reader", "excerpt": "hello"});
+        let cell = inbox_excerpt_cell(&link);
+        assert!(
+            cell.contains("reader link `k.1@reader`, not the operator"),
+            "{cell}"
+        );
+        assert!(cell.ends_with("> hello"), "{cell}");
+        let op = serde_json::json!({"author": "you", "excerpt": "hello"});
+        assert_eq!(inbox_excerpt_cell(&op), "hello");
     }
 
     #[test]
