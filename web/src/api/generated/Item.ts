@@ -2,6 +2,7 @@
 import type { InputView } from "./InputView";
 import type { ResultView } from "./ResultView";
 import type { ToolClass } from "./ToolClass";
+import type { ToolView } from "./ToolView";
 
 export type Item = { "item": "Prose", text: string, } | { "item": "Thinking", empty: boolean, len: number, 
 /**
@@ -23,4 +24,9 @@ text: string | null, } | { "item": "ToolCall", name: string, kind: ToolClass, he
  * `None` for every other tool (Bash args are deliberately never
  * linkified — false-positive risk).
  */
-path_for_link: string | null, } | { "item": "Command", name: string, args: string | null, stdout: string | null, } | { "item": "TaskEvent", id: string, subject: string, transition: string, } | { "item": "WorkflowCard", name: string | null, description: string | null, phases: Array<string>, task_id: string | null, } | { "item": "KbCommand", verb: string, args: string, result_view: string | null, } | { "item": "MemoryInjection", items: Array<string>, } | { "item": "SystemReminder", preview: string, } | { "item": "Decision", prompt: string, answer: string | null, } | { "item": "ModeChange", mode: string, } | { "item": "TimeGap", secs: number, } | { "item": "Raw", reason: string, } | { "item": "Image", mime: string, sha256: string | null, inline_bytes: number | null, width: number | null, height: number | null, };
+path_for_link: string | null, 
+/**
+ * TOOLVIEW - the typed reading of this call ([`ToolView`]), absent
+ * when the call has no typed shape. Display only, never scored.
+ */
+view?: ToolView, } | { "item": "Command", name: string, args: string | null, stdout: string | null, } | { "item": "TaskEvent", id: string, subject: string, transition: string, } | { "item": "WorkflowCard", name: string | null, description: string | null, phases: Array<string>, task_id: string | null, } | { "item": "KbCommand", verb: string, args: string, result_view: string | null, } | { "item": "MemoryInjection", items: Array<string>, } | { "item": "SystemReminder", preview: string, } | { "item": "Decision", prompt: string, answer: string | null, } | { "item": "ModeChange", mode: string, } | { "item": "TimeGap", secs: number, } | { "item": "Raw", reason: string, } | { "item": "Image", mime: string, sha256: string | null, inline_bytes: number | null, width: number | null, height: number | null, };

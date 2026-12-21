@@ -7,7 +7,8 @@
 //! shape leaves those off and, for a WINDOWED read, replaces a result body over
 //! [`LEAN_RAW_CAP`] bytes with `raw: ""` plus `raw_truncated: true` and
 //! `raw_bytes: N`; the full body is one ordinary ranged read away
-//! (`turns=A..A`, no token), so nothing is lost, only deferred.
+//! (`turns=A..A`, no token), so nothing is lost, only deferred. A tool call's
+//! typed `view` (TOOLVIEW) is kept unchanged: the engine already bounds it.
 //!
 //! Everything here is a typed, borrowed serialization view over the cached
 //! `SessionView`: no `json!`, no clone of the kept turns. The default shape (no
@@ -16,7 +17,7 @@
 
 use kb_core::sessions::view::{
     Conversation, Item, MinimapPoint, OutlineRow, Role, SubagentSummary, TaskBoardRow, ToolClass,
-    Turn, ViewHeader, ViewStats,
+    ToolView, Turn, ViewHeader, ViewStats,
 };
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 
@@ -143,6 +144,9 @@ struct LeanToolCall<'a> {
     result: Option<LeanResult<'a>>,
     unpaired: bool,
     path_for_link: Option<&'a str>,
+    /// TOOLVIEW - the typed view, borrowed as the engine built it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    view: Option<&'a ToolView>,
 }
 
 #[derive(serde::Serialize)]
@@ -166,6 +170,7 @@ impl Serialize for LeanItem<'_> {
                 result,
                 unpaired,
                 path_for_link,
+                view,
                 ..
             } => LeanToolCall {
                 item: "ToolCall",
@@ -193,9 +198,37 @@ impl Serialize for LeanItem<'_> {
                 }),
                 unpaired: *unpaired,
                 path_for_link: path_for_link.as_deref(),
+                view: view.as_ref(),
             }
             .serialize(s),
             other => other.serialize(s),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kb_core::sessions::view::{session_view, TailBlocks, ViewOptions};
+
+    /// TOOLVIEW - lean drops `input_view` but carries the typed `view`
+    /// exactly as the default shape serializes it.
+    #[test]
+    fn lean_keeps_the_typed_view() {
+        let jsonl = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","uuid":"11111111-0000-4000-8000-000000000001","requestId":"r1","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Edit","input":{"file_path":"src/a.rs","old_string":"one","new_string":"two"}},{"type":"tool_use","id":"tu2","name":"Read","input":{"file_path":"src/a.rs"}}]}}"#;
+        let view = session_view(jsonl, &TailBlocks::default(), &ViewOptions::default());
+        let full = serde_json::to_value(&view.turns).unwrap();
+        let lean = serde_json::to_value(LeanTurns {
+            turns: view.turns.iter().collect(),
+            cap_raw: true,
+        })
+        .unwrap();
+        let (f, l) = (&full[0]["items"], &lean[0]["items"]);
+        assert_eq!(f[0]["view"]["view"], "diff");
+        assert_eq!(f[0]["view"]["hunks"][0]["lines"][1], "+two");
+        assert_eq!(l[0]["view"], f[0]["view"]);
+        assert!(f[0].get("input_view").is_some() && l[0].get("input_view").is_none());
+        // A call with no typed view has no `view` key in either shape.
+        assert!(f[1].get("view").is_none() && l[1].get("view").is_none());
     }
 }

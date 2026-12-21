@@ -726,23 +726,7 @@ fn render_item(item: &Item) -> String {
                 )
             }
         }
-        Item::ToolCall {
-            name,
-            kind,
-            headline,
-            input_view,
-            result,
-            unpaired,
-            path_for_link,
-        } => render_tool_call(
-            name,
-            *kind,
-            headline,
-            input_view,
-            result.as_ref(),
-            *unpaired,
-            path_for_link.as_deref(),
-        ),
+        Item::ToolCall { .. } => render_tool_call(item),
         Item::Command { name, args, stdout } => {
             render_command(name, args.as_deref(), stdout.as_deref())
         }
@@ -862,17 +846,23 @@ fn flush_paragraph(out: &mut String, buf: &mut String) {
 
 // ─── tool calls ─────────────────────────────────────────────────────────
 
-fn render_tool_call(
-    name: &str,
-    kind: view::ToolClass,
-    headline: &str,
-    input_view: &view::InputView,
-    result: Option<&view::ResultView>,
-    unpaired: bool,
-    path_for_link: Option<&str>,
-) -> String {
-    let kind_cls = tool_kind_class(kind);
-    let head_html = match path_for_link {
+/// Renders one [`Item::ToolCall`]; any other item renders nothing.
+fn render_tool_call(item: &Item) -> String {
+    let Item::ToolCall {
+        name,
+        kind,
+        headline,
+        input_view,
+        result,
+        unpaired,
+        path_for_link,
+        view: typed,
+    } = item
+    else {
+        return String::new();
+    };
+    let kind_cls = tool_kind_class(*kind);
+    let head_html = match path_for_link.as_deref() {
         Some(p) => render_file_path(p),
         None => esc(headline),
     };
@@ -899,6 +889,10 @@ fn render_tool_call(
         r#"<details class="ses-tool ses-tool--{kind_cls}"><summary><span class="ses-tool__name">{}</span><span class="ses-tool__head">{head_html}</span></summary><pre class="ses-tool__input">{input_html}</pre>"#,
         esc(name)
     ));
+    // TOOLVIEW - the typed view sits before the raw result.
+    if let Some(v) = typed {
+        out.push_str(&render_tool_view(v));
+    }
     match result {
         Some(r) => {
             let cls = if r.is_error {
@@ -917,7 +911,7 @@ fn render_tool_call(
                 esc(&r.raw)
             ));
         }
-        None if unpaired => {
+        None if *unpaired => {
             out.push_str(
                 r#"<aside class="ses-chip ses-chip--unpaired">no result captured</aside>"#,
             );
@@ -926,6 +920,138 @@ fn render_tool_call(
     }
     out.push_str("</details>");
     out
+}
+
+/// TOOLVIEW - prints a call's typed view exactly as the engine built it: no
+/// interpretation here, and every transcript string goes through `esc`.
+/// A diff is a `<pre class="ses-diff">` of one `<span>` per line; a todo is
+/// a `<ul class="ses-todo">` with a `data-state` per item; a shell or
+/// delegate view is one short line, omitted when it has nothing to say.
+fn render_tool_view(v: &view::ToolView) -> String {
+    match v {
+        view::ToolView::Diff {
+            path,
+            hunks,
+            added,
+            removed,
+            synthesized,
+            truncated,
+        } => {
+            let mut out = String::from(r#"<div class="ses-toolview">"#);
+            if let Some(p) = path {
+                push_esc(&mut out, p);
+                out.push(' ');
+            }
+            out.push_str(&format!("+{added} -{removed}"));
+            if *synthesized {
+                out.push_str(" · from the call input");
+            }
+            if *truncated {
+                out.push_str(" · truncated");
+            }
+            out.push_str(r#"</div><pre class="ses-diff">"#);
+            for h in hunks {
+                let mut head = String::new();
+                if let Some(a) = h.old_start {
+                    head.push_str(&format!(" -{a}"));
+                }
+                if let Some(b) = h.new_start {
+                    head.push_str(&format!(" +{b}"));
+                }
+                if !head.is_empty() {
+                    out.push_str("<span class=\"ses-diff-hunk\">@@");
+                    out.push_str(&head);
+                    out.push_str(" @@</span>\n");
+                }
+                for line in &h.lines {
+                    let cls = match line.as_bytes().first() {
+                        Some(b'+') => "add",
+                        Some(b'-') => "del",
+                        _ => "ctx",
+                    };
+                    out.push_str("<span class=\"ses-diff-");
+                    out.push_str(cls);
+                    out.push_str("\">");
+                    push_esc(&mut out, line);
+                    out.push_str("</span>\n");
+                }
+            }
+            out.push_str("</pre>");
+            out
+        }
+        view::ToolView::Shell {
+            exit,
+            interrupted,
+            background,
+            ..
+        } => {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(code) = exit {
+                parts.push(format!("exit {code}"));
+            }
+            if *interrupted {
+                parts.push("interrupted".to_string());
+            }
+            if *background {
+                parts.push("background".to_string());
+            }
+            render_tool_view_line(&parts)
+        }
+        view::ToolView::Todo { items, truncated } => {
+            let mut out = String::from(r#"<ul class="ses-todo">"#);
+            for it in items {
+                let state = match it.state {
+                    view::TodoState::Pending => "pending",
+                    view::TodoState::Active => "active",
+                    view::TodoState::Done => "done",
+                };
+                out.push_str(&format!(r#"<li data-state="{state}">"#));
+                if let Some(g) = &it.group {
+                    out.push_str(r#"<span class="ses-todo__group">"#);
+                    push_esc(&mut out, g);
+                    out.push_str("</span> ");
+                }
+                push_esc(&mut out, &it.text);
+                out.push_str("</li>");
+            }
+            out.push_str("</ul>");
+            if *truncated {
+                out.push_str(r#"<div class="ses-toolview">list truncated</div>"#);
+            }
+            out
+        }
+        view::ToolView::Delegate {
+            agent_type,
+            status,
+            tool_calls,
+            background,
+            ..
+        } => {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(t) = agent_type {
+                parts.push(esc(t));
+            }
+            if let Some(s) = status {
+                parts.push(esc(s));
+            }
+            if let Some(n) = tool_calls {
+                parts.push(format!("{n} tool calls"));
+            }
+            if *background {
+                parts.push("background".to_string());
+            }
+            render_tool_view_line(&parts)
+        }
+    }
+}
+
+/// One short typed-view line from already-escaped parts; empty when there
+/// are none.
+fn render_tool_view_line(parts: &[String]) -> String {
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(r#"<div class="ses-toolview">{}</div>"#, parts.join(" · "))
 }
 
 fn tool_kind_class(kind: view::ToolClass) -> &'static str {

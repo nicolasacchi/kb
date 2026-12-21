@@ -791,3 +791,70 @@ fn a_rewound_turn_carries_the_caption_and_the_live_turns_do_not() {
     .join("\n");
     assert!(!render(&linear).contains(r#"<p class="ses-turn__rewound">"#));
 }
+
+// ─── TOOLVIEW: typed tool views ───────────────────────────────────────────
+
+#[test]
+fn typed_diff_view_renders_escaped_lines_with_the_three_classes() {
+    let jsonl = [
+        r#"{"type":"assistant","timestamp":"2026-05-27T08:00:00Z","uuid":"11111111-0000-4000-8000-000000000001","requestId":"r1","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"src/a.rs","old_string":"x","new_string":"y"}}]}}"#,
+        r#"{"type":"user","timestamp":"2026-05-27T08:00:05Z","toolUseResult":{"filePath":"src/a.rs","structuredPatch":[{"oldStart":3,"oldLines":2,"newStart":3,"newLines":2,"lines":[" fn f() {","-    a < b && c","+    a > b && <script>"]}]},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"updated"}]}}"#,
+    ]
+    .join("\n");
+    let rendered = render(&jsonl);
+    assert!(rendered.contains(r#"<div class="ses-toolview">src/a.rs +1 -1</div>"#));
+    assert!(rendered.contains(r#"<span class="ses-diff-hunk">@@ -3 +3 @@</span>"#));
+    assert!(rendered.contains(r#"<span class="ses-diff-ctx"> fn f() {</span>"#));
+    assert!(rendered.contains(r#"<span class="ses-diff-del">-    a &lt; b &amp;&amp; c</span>"#));
+    assert!(rendered
+        .contains(r#"<span class="ses-diff-add">+    a &gt; b &amp;&amp; &lt;script&gt;</span>"#));
+    // Inside the call's details, before the raw result.
+    let tool = rendered.find(r#"<details class="ses-tool "#).unwrap();
+    let diff = rendered.find(r#"<pre class="ses-diff">"#).unwrap();
+    let result = rendered.find(r#"<details class="ses-result">"#).unwrap();
+    assert!(tool < diff && diff < result);
+}
+
+#[test]
+fn synthesized_diff_view_has_no_hunk_header_and_says_where_it_came_from() {
+    let rendered = render(
+        r#"{"type":"assistant","timestamp":"2026-05-27T08:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"src/a.rs","old_string":"one","new_string":"two"}}]}}"#,
+    );
+    assert!(rendered
+        .contains(r#"<div class="ses-toolview">src/a.rs +1 -1 · from the call input</div>"#));
+    assert!(rendered.contains(
+        "<pre class=\"ses-diff\"><span class=\"ses-diff-del\">-one</span>\n<span class=\"ses-diff-add\">+two</span>\n</pre>"
+    ));
+    assert!(!rendered.contains(r#"<span class="ses-diff-hunk">"#));
+}
+
+#[test]
+fn typed_todo_view_renders_each_item_state() {
+    let rendered = render(
+        r#"{"type":"assistant","timestamp":"2026-05-27T08:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":[{"content":"ship <b>it</b>","status":"completed"},{"content":"write notes","status":"in_progress"},{"content":"rest","status":"pending"}]}}]}}"#,
+    );
+    assert!(rendered.contains(
+        r#"<ul class="ses-todo"><li data-state="done">ship &lt;b&gt;it&lt;/b&gt;</li><li data-state="active">write notes</li><li data-state="pending">rest</li></ul>"#
+    ));
+}
+
+#[test]
+fn typed_shell_and_delegate_views_render_one_short_line() {
+    let jsonl = [
+        r#"{"type":"assistant","timestamp":"2026-05-27T08:00:00Z","uuid":"11111111-0000-4000-8000-000000000001","requestId":"r1","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make check"}}]}}"#,
+        r#"{"type":"user","timestamp":"2026-05-27T08:00:05Z","toolUseResult":{"interrupted":true},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"stopped","harness_exit":2}]}}"#,
+        r#"{"type":"assistant","timestamp":"2026-05-27T08:00:10Z","uuid":"11111111-0000-4000-8000-000000000002","requestId":"r2","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Agent","input":{"description":"survey","prompt":"look","subagent_type":"Explore"}}]}}"#,
+        r#"{"type":"user","timestamp":"2026-05-27T08:00:15Z","toolUseResult":{"status":"completed","agentId":"agent_demo_01","totalToolUseCount":4},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"surveyed"}]}}"#,
+    ]
+    .join("\n");
+    let rendered = render(&jsonl);
+    assert!(rendered.contains(r#"<div class="ses-toolview">exit 2 · interrupted</div>"#));
+    assert!(
+        rendered.contains(r#"<div class="ses-toolview">Explore · completed · 4 tool calls</div>"#)
+    );
+    // A shell call with nothing to report prints no line.
+    let plain = render(
+        r#"{"type":"assistant","timestamp":"2026-05-27T08:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+    );
+    assert!(!plain.contains(r#"<div class="ses-toolview">"#));
+}

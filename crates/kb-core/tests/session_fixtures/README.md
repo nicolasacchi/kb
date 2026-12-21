@@ -68,6 +68,12 @@ bash `tool_result` block). Invented text, invented ids and paths throughout.
 | `omp-ask-exit.jsonl` | 8 | one options ask (answered), a failing `cargo test -p demo` whose result block carries `harness_exit: 101` and no output marker (a certain Fail with basis exit; with the key stripped, Unknown), and a synthetic `[compaction]` assistant message. Consumed by `../session_checks.rs` and `../session_digest_snapshots.rs` |
 | `omp-ask-shapes.jsonl` | 11 | the other ask shapes: options plus operator-typed text appended as the LAST answer, one question per html legend, and a trailing UNANSWERED ask (pending in `conversation()` and in `SessionStats`); a passing `cargo test` with no key (Pass by output) and a `cargo clippy` error result with no code (Unknown, never a Fail by exit). Consumed by `../session_checks.rs` and `../session_digest_snapshots.rs` |
 
+### The typed tool view fixture (TOOLVIEW)
+
+| fixture | records | what it exercises |
+|---|---|---|
+| `typed-tool-views.jsonl` | 26 | the typed reading of a tool call (`ToolView` in `sessions/view.rs`), thirteen calls: an `Edit` whose event-level `toolUseResult` carries a `structuredPatch` (the real hunk), an `Edit` with no structured result (the call-time hunk synthesized from `old_string`/`new_string`), a `MultiEdit` (one synthesized hunk per edit), a `Write` with a `structuredPatch`, a failing `Bash` whose result block carries `harness_exit: 101`, an interrupted `Bash`, a background `Bash`, a `TodoWrite`, an `Agent` call whose result carries `agentId`/`status`/`totalToolUseCount`/`totalTokens`/`totalDurationMs`, an omp-shaped `Edit` result with a two-hunk `ompDiff`, an omp-shaped `todo` result with `ompTodos` (one entry with an empty phase and status), and one record holding TWO tool_results plus an event-level `toolUseResult`, which must upgrade neither call. Consumed by `sessions/view.rs`'s own test module (each view's fields and the `view_append` equivalence across chunk sizes) |
+
 ### Properties the consumers actually assert
 
 The snapshots pin everything, but three test files assert *values* directly —

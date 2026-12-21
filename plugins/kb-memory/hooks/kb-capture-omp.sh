@@ -87,6 +87,23 @@
 #     {questions:[{question}],answers:{<question>:<answer>}}; a non-empty
 #     customInput is appended as the LAST element; note/timedOut/cancelled/
 #     navigation are never copied. No answers or isError → no toolUseResult.
+#     TOOLVIEW: the same event-level toolUseResult carries the typed result of
+#     two more tools (toolName case-insensitive, non-error results only, same
+#     details lookup; the ask rule above is tried first and the three are
+#     mutually exclusive by tool name):
+#       edit, when details.diff is a string → {filePath?, ompDiff}: ompDiff is
+#         omp's numbered diff (` 119|ctx`, `-121|old`, `+121|new`) cut to
+#         16384 chars; filePath is details.path when that is a string, else
+#         the key is absent (the reader falls back to the call's file_path).
+#       todo, when details.phases is an array → {ompTodos:[{phase,content,
+#         status}]}: phases[].tasks[] flattened in order, at most 100
+#         entries; content cut to 200 chars (a task whose content is not a
+#         string is skipped), phase is the phase name cut to 200 chars ("" when
+#         absent or not a string), status the task status cut to 32 chars
+#         ("" when absent or not a string). details.op/storage/
+#         firstChangedLine are never copied.
+#     Every other tool, an error result, and an edit/todo without those
+#     details add NO toolUseResult key: the line is byte-identical to before.
 #   model_change                            → fallback .model for assistant
 #     lines whose message carries none
 #   compaction (leaf chain)                 → OK4: synthetic assistant
@@ -352,9 +369,27 @@ TRANSLATE='
        (if $intent != "" then "[intent] " + ($intent[0:500]) + "\n" + $o else $o end) as $ofinal |
        # OMP-CAP-A - an answered, non-error ask also rides an event-level
        # toolUseResult (sibling of message), the place view.rs reads answers.
+       # TOOLVIEW - so do a successful edit (omp numbered diff) and a todo
+       # call (its task list). Keyed by tool name, so at most one rule applies
+       # and the ask rule is tried first; null adds no key at all.
        (if (($m.toolName // null) | type) == "string" and ($m.toolName | ascii_downcase) == "ask"
            and $m.isError != true
         then askresult((($m.details // .details // null) | if type == "object" then . else {} end))
+        elif (($m.toolName // null) | type) == "string" and $m.isError != true
+        then (($m.details // .details // null) | if type == "object" then . else {} end) as $dt |
+             ($m.toolName | ascii_downcase) as $rn |
+             if $rn == "edit" and (($dt.diff // null) | type) == "string"
+             then (if (($dt.path // null) | type) == "string" then {filePath: $dt.path} else {} end)
+                  + {ompDiff: ($dt.diff[0:16384])}
+             elif $rn == "todo" and (($dt.phases // null) | type) == "array"
+             then {ompTodos: [limit(100;
+                    $dt.phases[] | objects
+                    | ((.name // "") | if type == "string" then .[0:200] else "" end) as $ph
+                    | (.tasks // null) | arrays | .[] | objects
+                    | select((.content | type) == "string")
+                    | {phase: $ph, content: (.content[0:200]),
+                       status: ((.status // "") | if type == "string" then .[0:32] else "" end)})]}
+             else null end
         else null end) as $tur |
        # OMP-CAP-B - the exit status omp records for a FAILED bash call.
        (if (($m.toolName // null) | type) == "string" and ($m.toolName | ascii_downcase) == "bash"
