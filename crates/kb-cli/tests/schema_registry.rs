@@ -1068,7 +1068,7 @@ fn guest_samples_from_real_code_validate() {
         let def: &str = if *name == "search-empty" {
             "search"
         } else {
-            *name
+            name
         };
         let declared = obj_keys(&defs[def]["properties"]);
         let got = obj_keys(v);
@@ -1100,17 +1100,67 @@ fn guest_samples_from_real_code_validate() {
     assert_eq!(item_keys, obj_keys(&defs["dropItem"]["properties"]));
     assert_eq!(defs["dropItem"]["additionalProperties"], json!(false));
     // the problem body: the three constructors together emit every key
-    let problems = [
+    use kb_core::guest::drops::DropRefusal;
+    let mut problems = vec![
         Problem::new(Code::RateLimited, Some(1)),
         Problem::not_in_grant(&["docs".to_string()]),
         Problem::unknown_verb(),
     ];
+    problems.extend(
+        [
+            DropRefusal::TooLarge,
+            DropRefusal::NotUtf8,
+            DropRefusal::BadChars,
+            DropRefusal::FrontMatter,
+            DropRefusal::Html,
+            DropRefusal::NoTitle,
+        ]
+        .iter()
+        .map(Problem::drop_refusal),
+    );
     let problem_keys: BTreeSet<String> = problems
         .iter()
         .flat_map(|p| obj_keys(&serde_json::to_value(p).unwrap()))
         .collect();
     assert_eq!(problem_keys, obj_keys(&defs["problem"]["properties"]));
     assert_eq!(defs["problem"]["additionalProperties"], json!(false));
+    // `required` and the TYPE of every key, not only the key set
+    let required = str_set(&defs["problem"]["required"]);
+    assert_eq!(
+        required,
+        ["type", "title", "status", "code", "hint"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<BTreeSet<_>>()
+    );
+    for p in &problems {
+        let v = serde_json::to_value(p).unwrap();
+        assert!(required.is_subset(&obj_keys(&v)), "{v}");
+        for (k, val) in v.as_object().unwrap() {
+            let want = defs["problem"]["properties"][k]["type"].as_str().unwrap();
+            let ok = match want {
+                "string" => val.is_string(),
+                "integer" => val.is_u64(),
+                "array" => {
+                    val.as_array()
+                        .is_some_and(|a| a.iter().all(Value::is_string))
+                        && defs["problem"]["properties"][k]["items"]["type"] == json!("string")
+                }
+                other => panic!("unexpected schema type {other} for {k}"),
+            };
+            assert!(ok, "problem key {k}: {val} is not a {want}");
+        }
+        assert!(
+            v["type"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("urn:kb:guest:")
+                .is_some_and(
+                    |c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+                ),
+            "{v}"
+        );
+    }
     // `via` enum parity with the Rust enum
     let via: BTreeSet<String> = [Via::Spa, Via::Api, Via::Guest, Via::Daemon]
         .iter()

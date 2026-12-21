@@ -191,6 +191,23 @@ impl Problem {
         }
     }
 
+    /// The problem for a refused drop: the refusal's own code and hint (an
+    /// invalid-UTF-8 body shares `drop-bad-chars` with its own sentence).
+    pub fn drop_refusal(r: &super::drops::DropRefusal) -> Self {
+        use super::drops::DropRefusal as R;
+        let code = match r {
+            R::TooLarge => Code::DropTooLarge,
+            R::NotUtf8 | R::BadChars => Code::DropBadChars,
+            R::FrontMatter => Code::DropFrontMatter,
+            R::Html => Code::DropHtml,
+            R::NoTitle => Code::DropNoTitle,
+        };
+        let mut p = Self::new(code, None);
+        p.code = r.code().to_string();
+        p.hint = r.hint().to_string();
+        p
+    }
+
     /// `not-in-grant`, listing the granted corpora as data (the hint stays a
     /// static sentence). The same answer for a corpus outside the grant and
     /// one that does not exist.
@@ -655,15 +672,13 @@ impl Withdrawn {
 /// then the norms. `base_url` is the guest Host's URL, for example
 /// `https://guest.example.com`. The text never contains a token.
 pub fn connector_markdown(base_url: &str) -> Result<String, crate::error::Error> {
-    let base = validate_base_url(base_url)?;
-    let host = base.strip_prefix("https://").unwrap_or(base);
-    let host = host.split(':').next().unwrap_or(host);
+    let (base, host, port) = validate_base_url(base_url)?;
     let mut out = String::new();
     out.push_str("# kb guest endpoint\n\n");
     out.push_str("A read-and-share endpoint for documents. The operator sees every call.\n\n");
     out.push_str("## Setup (nothing in this section is secret)\n\n");
     out.push_str(&format!("- Base URL: {base}\n"));
-    out.push_str(&format!("- Host: {host}, port 443, HTTPS only.\n"));
+    out.push_str(&format!("- Host: {host}, port {port}, HTTPS only.\n"));
     out.push_str("- Authentication: an API key sent as `Authorization: Bearer <key>`. Never in a URL, a query string or a request body.\n");
     out.push_str("- Redirects: off. Do not follow a redirect on an authenticated call.\n");
     out.push_str("- No OAuth, no MCP server, no cookies, no webhooks.\n");
@@ -692,28 +707,46 @@ pub fn connector_markdown(base_url: &str) -> Result<String, crate::error::Error>
     Ok(out)
 }
 
-/// `https://` + a lowercase host of `[a-z0-9.-]` + an optional `:port`, and
-/// nothing else (one trailing `/` is dropped). The text is pasted into a
-/// shell, so anything outside this shape is an `Err`, never escaped.
-fn validate_base_url(base_url: &str) -> Result<&str, crate::error::Error> {
-    let base = base_url.trim().trim_end_matches('/');
+/// `https://` + a lowercase host of dot-separated labels (each
+/// `[a-z0-9]([a-z0-9-]*[a-z0-9])?`, none empty, no trailing dot) + an
+/// optional `:port` (`1..=65535`, plain digits), and nothing else (at most ONE
+/// trailing `/` is dropped; a path is an error). The text is pasted into a
+/// shell, so anything outside this shape is an `Err`, never escaped. Returns
+/// `(base, host, port)`; the port is 443 when the URL names none.
+fn validate_base_url(base_url: &str) -> Result<(&str, &str, u16), crate::error::Error> {
+    let trimmed = base_url.trim();
+    let base = trimmed.strip_suffix('/').unwrap_or(trimmed);
     let bad = || crate::error::Error::BadRequest("connector-base-url".into());
     let rest = base.strip_prefix("https://").ok_or_else(bad)?;
     let (host, port) = match rest.split_once(':') {
         Some((h, p)) => (h, Some(p)),
         None => (rest, None),
     };
-    let host_ok = !host.is_empty()
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
-    let port_ok =
-        port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()));
-    if host_ok && port_ok {
-        Ok(base)
-    } else {
-        Err(bad())
+    let label_ok = |l: &str| {
+        let b = l.as_bytes();
+        let edge = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+        !b.is_empty()
+            && edge(b[0])
+            && edge(b[b.len() - 1])
+            && b.iter().all(|&c| edge(c) || c == b'-')
+    };
+    if host.is_empty() || !host.split('.').all(label_ok) {
+        return Err(bad());
     }
+    let port = match port {
+        None => 443,
+        Some(p) => {
+            let digits = !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+            if !digits || p.starts_with('0') {
+                return Err(bad());
+            }
+            match p.parse::<u16>() {
+                Ok(n) if n >= 1 => n,
+                _ => return Err(bad()),
+            }
+        }
+    };
+    Ok((base, host, port))
 }
 
 #[cfg(test)]
@@ -1161,7 +1194,7 @@ g -X DELETE "$BASE/g/v1/drops/d-0a1b2c3d"
                 "{fact}"
             );
         }
-        // generated from VERBS: a trailing slash or a path in the URL changes nothing but the base
+        // generated from VERBS: one trailing slash changes nothing
         assert_eq!(t, connector_markdown("https://guest.example.com/").unwrap());
         for norm in [
             "filed for review",
@@ -1187,6 +1220,17 @@ g -X DELETE "$BASE/g/v1/drops/d-0a1b2c3d"
             "https://guest.example.com:80a",
             "https://guest.example.com:",
             "https://guest.example.com:123456",
+            "https://guest.example.com:0",
+            "https://guest.example.com:65536",
+            "https://guest.example.com:+80",
+            "https://guest.example.com:080",
+            "https://guest.example.com//",
+            "https://guest.example.com.",
+            "https://.example.com",
+            "https://guest..example.com",
+            "https://-guest.example.com",
+            "https://guest-.example.com",
+            "https://guest.example.com:8443/x",
             "https://a.example.com'; rm -rf ~; echo '",
             "https://a.example.com$(id)",
             "https://a b.example.com",
@@ -1198,7 +1242,39 @@ g -X DELETE "$BASE/g/v1/drops/d-0a1b2c3d"
         }
         let t = connector_markdown("https://guest.example.com:8443/").unwrap();
         assert!(t.contains("BASE='https://guest.example.com:8443'\n"));
-        assert!(t.contains("Host: guest.example.com, port 443"));
+        assert!(t.contains("Host: guest.example.com, port 8443, HTTPS only."));
+        assert!(
+            !t.contains("port 443"),
+            "the port in the URL is the port printed"
+        );
+        let t = connector_markdown("https://a-b.guest.example.com:443").unwrap();
+        assert!(t.contains("Host: a-b.guest.example.com, port 443, HTTPS only."));
+        let t = connector_markdown("https://guest.example.com").unwrap();
+        assert!(t.contains("port 443"));
+    }
+
+    #[test]
+    fn every_drop_refusal_reaches_the_wire_with_its_own_code_and_hint() {
+        use crate::guest::drops::DropRefusal as R;
+        let cases = [
+            (R::TooLarge, "drop-too-large", 413),
+            (R::NotUtf8, "drop-bad-chars", 422),
+            (R::BadChars, "drop-bad-chars", 422),
+            (R::FrontMatter, "drop-front-matter", 422),
+            (R::Html, "drop-html", 422),
+            (R::NoTitle, "drop-no-title", 422),
+        ];
+        for (r, code, status) in cases {
+            let p = Problem::drop_refusal(&r);
+            assert_eq!((p.code.as_str(), p.status), (code, status), "{r:?}");
+            assert_eq!(p.hint, r.hint(), "{r:?}");
+            assert_eq!(p.r#type, format!("urn:kb:guest:{code}"));
+        }
+        assert_eq!(
+            Problem::drop_refusal(&R::NotUtf8).hint,
+            "Send the body as UTF-8 text.",
+            "the invalid-UTF-8 sentence is reachable from the wire"
+        );
     }
 
     #[test]
