@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn link_tokens_of_both_families_are_redacted_and_bare_prefixes_are_not() {
-        let body = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCd";
+        let body = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCde";
         assert_eq!(body.len(), 43);
         for prefix in ["kbg_", "kbr_"] {
             let line = format!(r#"{{"type":"user","text":"use {prefix}{body} now"}}"#);
@@ -805,7 +805,7 @@ mod tests {
         assert_eq!(a.0, b.0, "same input → same output");
         assert_eq!(a.1, b.1, "same input → same report");
         // No layer on → verbatim passthrough, empty report.
-        let (out, rep) = scrub_transcript(jsonl, &ScrubOptions::secrets_only());
+        let (out, rep) = scrub_transcript(jsonl, &ScrubOptions::default());
         assert_eq!(out, jsonl);
         assert_eq!(rep.total, 0);
     }
