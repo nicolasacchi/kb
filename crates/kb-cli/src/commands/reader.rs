@@ -154,7 +154,8 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
     let now = chrono::Utc::now().timestamp();
     let expires = now + i64::from(days) * 86_400;
     let dir = tokens_dir(&cfg, a.tokens_dir)?;
-    let (token, mut rec) = reader_tokens::issue(label, kbs, now, expires)?;
+    let (token, mut rec) =
+        reader_tokens::issue(&reader_tokens::READER, label, kbs, now, expires, false)?;
     rec.comments = a.comments;
     reader_tokens::write_record(&dir, &rec)?;
 
@@ -246,11 +247,11 @@ pub fn list(a: ListArgs<'_>) -> Result<()> {
 fn list_inner(a: ListArgs<'_>) -> Result<()> {
     let cfg = load(a.config)?;
     let dir = tokens_dir(&cfg, a.tokens_dir)?;
-    let mut recs = reader_tokens::read_all(&dir)?;
+    let mut recs = reader_tokens::read_all(&reader_tokens::READER, &dir)?;
     recs.sort_by(|x, y| y.created.cmp(&x.created).then_with(|| x.id.cmp(&y.id)));
     let now = chrono::Utc::now().timestamp();
     let last_used = state_dir(&cfg)
-        .map(|d| reader_tokens::read_last_used(&d))
+        .map(|d| reader_tokens::read_last_used(&reader_tokens::READER, &d))
         .unwrap_or_default();
     if a.json {
         let rows: Vec<_> = recs
@@ -317,7 +318,7 @@ fn set_inner(a: SetArgs<'_>) -> Result<()> {
     let now = chrono::Utc::now().timestamp();
     if a.comments {
         // Look the record up first so the config check names ITS corpora.
-        let rec = reader_tokens::read_all(&dir)?
+        let rec = reader_tokens::read_all(&reader_tokens::READER, &dir)?
             .into_iter()
             .filter(|r| r.id.starts_with(id))
             .collect::<Vec<_>>();
@@ -331,7 +332,8 @@ fn set_inner(a: SetArgs<'_>) -> Result<()> {
             }
         }
     }
-    let (rec, changed) = reader_tokens::set_comments(&dir, id, a.comments, now)?;
+    let (rec, changed) =
+        reader_tokens::set_comments(&reader_tokens::READER, &dir, id, a.comments, now)?;
     let state = if a.comments { "on" } else { "off" };
     if changed {
         println!(
@@ -363,7 +365,12 @@ fn revoke_inner(a: RevokeArgs<'_>) -> Result<()> {
     if id.is_empty() {
         bail!("give the token id shown by `kb reader list`");
     }
-    let rec = reader_tokens::revoke(&dir, id, chrono::Utc::now().timestamp())?;
+    let rec = reader_tokens::revoke(
+        &reader_tokens::READER,
+        &dir,
+        id,
+        chrono::Utc::now().timestamp(),
+    )?;
     println!(
         "Revoked reader token {} ({}). The daemon stops honouring it within about {} seconds.",
         rec.id,

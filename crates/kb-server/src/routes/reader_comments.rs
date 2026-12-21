@@ -678,9 +678,16 @@ mod tests {
     }
 
     fn rec() -> TokenRecord {
-        reader_tokens::issue("Kindle PW", vec!["notes".into()], 0, i64::MAX)
-            .unwrap()
-            .1
+        reader_tokens::issue(
+            &reader_tokens::READER,
+            "Kindle PW",
+            vec!["notes".into()],
+            0,
+            i64::MAX,
+            false,
+        )
+        .unwrap()
+        .1
     }
 
     #[tokio::test]
