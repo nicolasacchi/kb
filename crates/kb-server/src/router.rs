@@ -26,7 +26,20 @@ use std::sync::Arc;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
 
+/// The router, wrapped in the guest Host divert.
+///
+/// The divert is the OUTERMOST wrapper, outside every route:
+/// `Router::layer` wraps each `MethodRouter`, and axum stamps `Allow` on a
+/// 405 AFTER that layer ran, so a layer inside the router would leak
+/// `allow: get,head` on a wrong-method request to the guest Host. As the
+/// sole fallback of an outer router it runs before any routing.
 pub fn build_router(state: Arc<KbHandles>) -> Router {
+    Router::new()
+        .fallback_service(build_inner_router(state.clone()))
+        .layer(from_fn_with_state(state, guest_boundary))
+}
+
+fn build_inner_router(state: Arc<KbHandles>) -> Router {
     let auth_state = state.auth.clone();
     let origin_state = state.origin.clone();
     // v0.4 B1 + v0.5 Q1 — three per-token rate limiters, one per
@@ -1296,7 +1309,7 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         // registered above it — same contract as auth_bearer.
         .route_layer(from_fn_with_state(state.origin.clone(), host_guard));
 
-    let inner = Router::new()
+    Router::new()
         .nest("/api", api)
         .merge(capture_share)
         // Prometheus text of the counters GET /api/metrics already computes.
@@ -1352,13 +1365,5 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
                 })
                 .on_request(()),
         )
-        .with_state(state.clone());
-    // The guest Host divert is the OUTERMOST wrapper, outside every route:
-    // `Router::layer` wraps each `MethodRouter`, and axum stamps `Allow` on
-    // a 405 AFTER that layer ran, so a layer inside the router would leak
-    // `allow: get,head` on a wrong-method request to the guest Host. As the
-    // sole fallback of an outer router it runs before any routing.
-    Router::new()
-        .fallback_service(inner)
-        .layer(from_fn_with_state(state, guest_boundary))
+        .with_state(state)
 }
