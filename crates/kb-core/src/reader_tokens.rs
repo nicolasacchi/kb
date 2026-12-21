@@ -941,11 +941,11 @@ mod tests {
         assert_eq!(READER.prefix, "kbr_");
         assert_eq!(READER.schema, "kb-reader-token/1");
         assert_eq!(READER.max_lifetime_secs, 365 * 86_400);
-        assert!(!READER.strict_created);
+        const { assert!(!READER.strict_created) };
         assert_eq!(GUEST.prefix, "kbg_");
         assert_eq!(GUEST.schema, "kb-guest-token/1");
         assert_eq!(GUEST.max_lifetime_secs, 90 * 86_400);
-        assert!(GUEST.strict_created);
+        const { assert!(GUEST.strict_created) };
         assert_ne!(GUEST.last_used_file, READER.last_used_file);
         assert_eq!(GUEST.prefix.len(), READER.prefix.len());
     }
