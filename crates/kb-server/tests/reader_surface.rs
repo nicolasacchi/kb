@@ -1368,6 +1368,18 @@ async fn stray_paths_do_not_spend_the_failure_budget() {
 
 // invariant:4 the reader surface is a separate token-gated boundary: no operator authority
 #[tokio::test]
+async fn a_non_get_healthz_off_the_reader_host_is_405_with_allow() {
+    let fx = boot(Opts::default()).await;
+    for m in ["POST", "PUT", "DELETE", "PATCH"] {
+        let resp = send(fx.addr, m, "/healthz", PARENT_HOST, &[]).await;
+        assert_eq!(resp.status, 405, "{m} /healthz on the operator host");
+        assert_eq!(resp.header("allow"), Some("GET,HEAD"), "{m}");
+    }
+    let ok = send(fx.addr, "GET", "/healthz", PARENT_HOST, &[]).await;
+    assert_eq!(ok.status, 200);
+}
+
+#[tokio::test]
 async fn healthz_is_the_uniform_404_on_the_reader_host_only() {
     let fx = boot(Opts {
         wait_for_index: false,

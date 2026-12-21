@@ -31,10 +31,11 @@ pub struct HealthResponse {
     pub kbs: usize,
 }
 
-/// The `/healthz` mount: GET/HEAD answer the probe; every other method is
-/// handed to the Host-dispatching fallback, exactly where it went when the
-/// route was `get(..)` only (the artifact host, the SPA shell, and the
-/// reader Host's one uniform 404 all stay what they were).
+/// The `/healthz` mount: GET/HEAD answer the probe. Any other method on the
+/// reader Host goes to the Host-dispatching fallback (the reader's one
+/// uniform 404, indistinguishable from any other path); on every other host
+/// it is `405 Method Not Allowed` with `Allow: GET,HEAD`, as it was when the
+/// route was `get(..)` only.
 pub fn route() -> axum::routing::MethodRouter<Arc<KbHandles>> {
     axum::routing::any(
         |State(state): State<Arc<KbHandles>>,
@@ -45,6 +46,12 @@ pub fn route() -> axum::routing::MethodRouter<Arc<KbHandles>> {
          body: axum::body::Body| async move {
             if method == axum::http::Method::GET || method == axum::http::Method::HEAD {
                 get(State(state), headers, uri).await
+            } else if !crate::routes::reader::addressed_to_reader(&state, &headers, &uri) {
+                (
+                    axum::http::StatusCode::METHOD_NOT_ALLOWED,
+                    [(header::ALLOW, "GET,HEAD")],
+                )
+                    .into_response()
             } else {
                 crate::routes::dispatch::fallback(
                     State(state),
