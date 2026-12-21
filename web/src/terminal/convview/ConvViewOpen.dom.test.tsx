@@ -88,8 +88,15 @@ function mount(qc: QueryClient) {
 }
 
 const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+// SUBAG: the subagent strip's own `/view?fields=subagents` read carries no turns; it is pinned apart below.
 const views = (rig: Rig): URLSearchParams[] =>
-  rig.log.filter((c) => c.includes("/view")).map((c) => new URL(c, "http://x").searchParams);
+  rig.log
+    .filter((c) => c.includes("/view"))
+    .map((c) => new URL(c, "http://x").searchParams)
+    .filter((q) => q.get("fields") !== "subagents");
+/** SUBAG: the strip's two reads (the sidecar rows and the session card). */
+const stripReads = (rig: Rig): string[] =>
+  rig.log.filter((c) => c.includes("fields=subagents") || c.split("?")[0].endsWith("/card"));
 const refsCalls = (rig: Rig): string[] => rig.log.filter((c) => /\/(files|commits)$/.test(c.split("?")[0]));
 const turnNodes = (c: HTMLElement): HTMLElement[] => Array.from(c.querySelectorAll<HTMLElement>('[data-testid="convview-turn"]'));
 
@@ -113,10 +120,14 @@ describe("opening the view", () => {
     expect(asked[0].get("turns")).toBe(String(OPEN_TURNS));
     expect(OPEN_TURNS).toBeLessThan(WINDOW_TURNS);
     expect(refsCalls(rig)).toEqual([]);
+    expect(stripReads(rig)).toEqual([]);
     expect(turnNodes(r.container)).toHaveLength(0);
 
     await act(async () => rig.releaseView());
     await waitFor(() => expect(turnNodes(r.container)).toHaveLength(OPEN_TURNS));
+    // SUBAG: the strip's reads start once the first window is in hand, one each.
+    await waitFor(() => expect(stripReads(rig)).toHaveLength(2));
+    expect(r.container.querySelector('[data-testid="convview-subagents"]')).toBeNull();
     // Still one /view request: no older window, no turns=all, no range.
     expect(views(rig)).toHaveLength(1);
     expect(r.container.querySelector('[data-testid="convview-caption"]')?.textContent).toContain(`last ${OPEN_TURNS} of 400`);

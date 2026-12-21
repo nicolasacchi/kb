@@ -16,6 +16,7 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { harnessCaps } from "../harnessCaps";
 import { useTermRail } from "../rail/context";
 import type { ConvGates, ConvTerm } from "./convTerm";
+import { convRunState, useConvRunHost } from "./ConvRun";
 import { isStaleCapture } from "./convState";
 import { prefs as convPrefs, useConvViewPrefs } from "./convViewPrefs";
 import { overlayBox } from "./overlayBox";
@@ -93,6 +94,8 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   const convLive = convSid ? liveRows.find((r) => r.session_id === convSid) : undefined;
   const convBlocked = !!convLive?.blocked;
   const convStale = isStaleCapture(convLive, convGen);
+  // RUN: null unless the harness runs a `!` line as a shell command; a presumed binding is never ready.
+  const convRun = useConvRunHost({ termId: o.termId, harness: o.harness, state: convRunState(convLive, !!convSid && !rail.presumed) });
   const convGatesRef = useRef<ConvGates>({ raw: false, ineligible: true, blocked: false, stale: false, harnessOk: false });
   convGatesRef.current = {
     raw: rawOn,
@@ -317,6 +320,8 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   return {
     close: closeConv,
     openManual: openConvManual,
+    /** RUN: the value of `ConvRunContext` around `<ConvView>` (null = Run is not offered). */
+    run: convRun,
     /** The props of `<ConvView>` while it is open, else null. */
     view:
       convOpen && convGeo && convSid

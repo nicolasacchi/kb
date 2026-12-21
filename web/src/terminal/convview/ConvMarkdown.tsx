@@ -15,6 +15,9 @@
 // The math kit is a lazy chunk: until it arrives (and for a text with no math candidate) the
 // text renders exactly as before.
 //
+// RUN: a shell fence's code panel may carry a Run button (ConvRun.tsx owns it and its two-step
+// confirm). It exists only inside a `ConvRunContext`; without one the panel's DOM is unchanged.
+//
 // FIND: every text leaf of the document is wrapped, by a tiny AST pass, in a `conv-t` element
 // that carries its document-order index. The leaf component renders the text through `ConvText`
 // (link chips + `<mark>` highlights) with the item's `hitKey` (`${turn.id}:${i}`), exactly as a
@@ -57,6 +60,7 @@ import { ConvDiff } from "./ConvDiff";
 import { CalloutBox, ConvDirective, ConvDirectiveContext, type DirPaneView, type DirView } from "./ConvDirective";
 import { ConvFigure, figureKindOf, type FigureKind } from "./ConvFigure";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
+import { useConvRunControl } from "./ConvRun";
 import { ConvHighlightContext, ConvMarked, ConvText, copyTextOk, keepFocus, LinkHost, linkTitle, safeHref } from "./ConvText";
 import { looksLikeDiff } from "./convDiff";
 import type { LinkCtx } from "./convLinks";
@@ -447,6 +451,10 @@ function CodePanel({ node, children }: { node?: HNode; children?: ReactNode }): 
 
 function CodeBox({ code, lang, children }: { code: string; lang: string; children?: ReactNode }): ReactElement {
   const pre = useOverflowTab<HTMLPreElement>();
+  // RUN: null unless a host offers Run and this is a shell block of a finished turn. The item key is
+  // `${turn.id}:${i}`, so what precedes its last colon is the turn.
+  const itemKey = useContext(MdMetaContext)?.hitKey;
+  const run = useConvRunControl(code, lang, itemKey === undefined ? null : itemKey.slice(0, Math.max(0, itemKey.lastIndexOf(":"))));
   const [copied, setCopied] = useState(false);
   const timer = useRef(0);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -459,10 +467,11 @@ function CodeBox({ code, lang, children }: { code: string; lang: string; childre
     });
   };
   return (
-    <div className="kb-cvmd__codebox" data-testid="convmd-codebox">
+    <div className="kb-cvmd__codebox" data-testid="convmd-codebox" {...(run ? { "data-run": "" } : {})}>
       <div className="kb-cvmd__codehead">
         <span className="kb-cvmd__lang">{lang || "text"}</span>
         <span className="kb-cvmd__copywrap">
+          {run?.button}
           <span className="kb-cvmd__copied" role="status" aria-live="polite" data-testid="convmd-copied">
             {copied ? "Copied" : ""}
           </span>
@@ -479,6 +488,7 @@ function CodeBox({ code, lang, children }: { code: string; lang: string; childre
           </button>
         </span>
       </div>
+      {run?.status}
       <pre className="kb-cvmd__pre" ref={pre.ref} tabIndex={pre.tabIndex}>
         {children}
       </pre>

@@ -9,6 +9,7 @@ import type { ReactElement } from "react";
 import { __resetConvDirectiveState } from "./ConvDirective";
 import { ConvHighlightContext, type ConvHighlight } from "./ConvText";
 import { __convMarkdownParses, __resetConvMarkdownCache, ConvMarkdown } from "./ConvMarkdown";
+import { ConvRunContext, type ConvRunResult, type ConvRunValue } from "./ConvRun";
 import { EMPTY_CTX } from "./convLinks";
 import { __setMathKit, ensureMath } from "./mdMath";
 import type * as MdMath from "./mdMath";
@@ -407,5 +408,33 @@ describe("the fast path", () => {
     const { container } = render(md("```\n:::note\nnot a callout\n:::\n```"));
     expect(one(container, "convmd-callout")).toBeNull();
     expect(container.querySelector("pre.kb-cvmd__pre")?.textContent).toBe(":::note\nnot a callout\n:::");
+  });
+});
+
+// RUN - the code panel only; the button's behaviour is pinned in ConvRun.dom.test.tsx.
+describe("a shell fence and Run", () => {
+  const BASH = "```bash\nnpm test\n```";
+  const boxes = (root: ParentNode): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('[data-testid="convmd-codebox"]')];
+
+  it("without a run context the panel is the plain code panel", () => {
+    const { container } = render(md(BASH));
+    expect(one(container, "convmd-run")).toBeNull();
+    expect(one(container, "convmd-run-status")).toBeNull();
+    const [box] = boxes(container);
+    expect(box.hasAttribute("data-run")).toBe(false);
+    expect([...box.children].map((c) => c.tagName)).toEqual(["DIV", "PRE"]);
+    expect([...box.querySelector(".kb-cvmd__codehead")!.children].map((c) => c.className)).toEqual(["kb-cvmd__lang", "kb-cvmd__copywrap"]);
+  });
+
+  it("inside a ready context a bash fence has Run and a python fence has not", () => {
+    const value: ConvRunValue = { state: "ready", run: () => Promise.resolve<ConvRunResult>({ ok: true }) };
+    const { container } = render(<ConvRunContext.Provider value={value}>{md(`${BASH}\n\n\`\`\`python\nprint(1)\n\`\`\``)}</ConvRunContext.Provider>);
+    const [bash, python] = boxes(container);
+    expect(bash.querySelector(".kb-cvmd__lang")?.textContent).toBe("bash");
+    expect(one(bash, "convmd-run")?.textContent).toBe("Run");
+    expect(one(bash, "convmd-run-status")?.textContent).toBe("");
+    expect(python.querySelector(".kb-cvmd__lang")?.textContent).toBe("python");
+    expect(one(python, "convmd-run")).toBeNull();
+    expect(container.querySelectorAll('[data-testid="convmd-run"]').length).toBe(1);
   });
 });

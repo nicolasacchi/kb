@@ -1007,6 +1007,18 @@ call in it ended in an error, "N failed".
 - **Phone.** The phone has no Fold work button and ignores the preference; it
   keeps its own run fold (see **On a phone** below).
 
+**Subagents.** When the session ran subagents, a **Subagents** line with their
+count sits under the toolbar (not in the phone's compact form). It starts folded;
+a click opens one card per subagent with its name, tool calls, errors and, where
+the capture recorded them, tokens and files. The strip lists the subagent
+transcripts captured alongside this session (Claude Code's Task agents, omp's)
+and the subagents captured as sessions of their own (omp); a subagent that is
+both is one card. **Open transcript** opens in a new tab: the subagent's own
+session page when it has one, otherwise the raw view of this session's page at
+its sidecar text. A subagent's own turns are not drawn inline: the turn list
+still only counts them ("N subagent turns not shown"). The strip is as fresh as
+the last capture.
+
 **How it looks.** The view is the readable twin of the terminal under it: the
 terminal's own font at its size (a phone's pinch-set size included) and the colours
 the terminal itself is drawn in (a profile palette included), light or dark. Your
@@ -1265,6 +1277,37 @@ failed load is tried again no sooner than 30 seconds later).
   cuts through stays open to the end of the Markdown part.
 - Raw HTML in an answer is still shown as text, and a Markdown image still does
   not load: it shows as "[image: alt text]".
+
+##### Running a command from an answer
+
+A fenced code block whose language is `sh`, `shell`, `bash` or `zsh` (in any
+case) has a **Run** button in its head, before Copy, when the terminal's agent
+is Claude or omp (the `bangShell` capability in
+`web/src/terminal/harnessCaps.ts`). Those two run a prompt line that starts
+with `!` as a shell command, and that is all Run does: it types `!` and the
+command into this terminal's agent and presses Enter, through the same route
+the phone composer sends with. The command runs in the agent's own shell mode,
+its output shows in the terminal, and the agent sees it. Nothing runs anywhere
+else.
+
+- **Two steps.** The text was written by the model, so one click never runs it.
+  The first click arms the button: it reads **Confirm**, and a line under the
+  head shows exactly what will be typed. A second click sends. Escape, moving
+  the focus away, any other key or click on the page, or six seconds without a
+  confirm disarms it, and a double click only arms. Afterwards the line reads
+  "Sent to the terminal" for a few seconds, or says why the send failed.
+- **One command line.** Blank lines and `#` comment lines are dropped, one
+  leading `$ ` or `% ` prompt marker is removed, and a line that ends with a
+  backslash is joined to the next. If more than one line is left the button is
+  switched off ("Run takes one command line"), so a script or a command shown
+  with its output is not offered. A command over 2,000 characters, or one that
+  holds a control character other than a tab, is switched off too.
+- **Only while the agent waits for input.** The button is switched off, with the
+  reason as its tooltip, while the agent is working, while it waits for an
+  answer to a question, and when the terminal has no verified session (a
+  presumed link, an ended session, or no live row yet).
+- Run is not shown in a thinking row, in the turn that is still being written,
+  for any other language, or under another harness.
 
 ### The switcher, notifications and keys
 

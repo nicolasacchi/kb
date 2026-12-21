@@ -176,6 +176,98 @@
   color: var(--kbcv-fg);
 }
 
+/* RUN - the Run button of a shell block, before Copy. Armed (the first click) it reads Confirm in
+ * the accent colour; switched off it stays focusable and its title says why. */
+.kb-cvmd__run {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35em;
+  flex: 0 0 auto;
+  background: transparent;
+  color: var(--kbcv-dim);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  padding: 0.25em 0.45em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.kb-cvmd__run:hover {
+  color: var(--kbcv-fg);
+}
+
+.kb-cvmd__run[data-armed] {
+  color: var(--kbcv-accent);
+  background: var(--kbcv-tint-2);
+}
+
+.kb-cvmd__run[aria-disabled="true"] {
+  color: var(--kbcv-faint);
+  cursor: default;
+}
+
+/* Inset: the box clips its overflow, so an outset ring would be cut off. */
+.kb-cvmd__run:focus-visible {
+  outline: 2px solid var(--kbcv-accent);
+  outline-offset: -2px;
+}
+
+.kb-cvmd__runicon {
+  flex: 0 0 auto;
+}
+
+/* RUN - under the head: exactly what a confirm will type, then the outcome. Nothing while idle. */
+.kb-cvmd__runstatus {
+  padding: 0.3em 0.9ch;
+  border-bottom: 1px solid var(--kbcv-hair);
+  color: var(--kbcv-fg);
+  font-size: 0.95em;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.kb-cvmd__runstatus:empty {
+  display: none;
+}
+
+.kb-cvmd__runstatus[data-phase="sent"] {
+  color: var(--kbcv-dim);
+}
+
+.kb-cvmd__runstatus[data-phase="failed"] {
+  color: var(--kbcv-ansi-1);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .kb-cvmd__run {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}
+
+/* RUN on the phone: the head overlays the block there, so a block with Run keeps one touch row
+ * clear above its code, and the status line sits under that row. */
+.kb-convview[data-phone] .kb-cvmd__run {
+  min-width: var(--touch-min);
+  height: var(--touch-min);
+  padding: 0 var(--pad-2);
+}
+
+.kb-convview[data-phone] .kb-cvmd__codebox[data-run] .kb-cvmd__pre {
+  padding-top: var(--touch-min);
+}
+
+.kb-convview[data-phone] .kb-cvmd__codebox[data-run] .kb-cvmd__runstatus:not(:empty) {
+  margin-top: var(--touch-min);
+}
+
+.kb-convview[data-phone] .kb-cvmd__codebox[data-run] .kb-cvmd__runstatus:not(:empty) + .kb-cvmd__pre {
+  padding-top: 0.6em;
+}
+
 .kb-cvmd__pre {
   margin: 0;
   padding: 0.6em 0.9ch;

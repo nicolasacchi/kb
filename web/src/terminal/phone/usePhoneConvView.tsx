@@ -18,6 +18,7 @@ import { useConversation } from "../../hooks/useConversation";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import type { ConvGates, ConvTerm } from "../convview/convTerm";
 import { blockedFooter, CONV_COMPACT_MIN_PX, isStaleCapture } from "../convview/convState";
+import { ConvRunContext, convRunState, useConvRunHost, type ConvRunState } from "../convview/ConvRun";
 import { ConvView } from "../convview/ConvView";
 import { useConvViewPrefs } from "../convview/convViewPrefs";
 import { overlayBox } from "../convview/overlayBox";
@@ -117,9 +118,11 @@ interface ConvData {
   /** The eligibility read: pending (not answered), ok, none (no capture yet) or error. */
   status: "ok" | "none" | "error" | "pending";
   fetching: boolean;
+  /** RUN: what the live row says about running a command (unknown without a row). */
+  run: ConvRunState;
 }
 
-const NO_DATA: ConvData = { eligible: false, blocked: false, stale: false, status: "pending", fetching: false };
+const NO_DATA: ConvData = { eligible: false, blocked: false, stale: false, status: "pending", fetching: false, run: "unknown" };
 
 /** Renders nothing: reads the conversation and the live row, reports what the gates need. */
 function PhoneConvData(p: { sid: string; onData: (d: ConvData) => void; refetchRef: MutableRefObject<(() => void) | null> }): null {
@@ -135,10 +138,11 @@ function PhoneConvData(p: { sid: string; onData: (d: ConvData) => void; refetchR
   const row = rows.find((r) => r.session_id === p.sid);
   const blocked = !!row?.blocked;
   const stale = isStaleCapture(row, gen);
+  const run = convRunState(row, true);
   const { onData } = p;
   useEffect(() => {
-    onData({ eligible, blocked, stale, status, fetching });
-  }, [eligible, blocked, stale, status, fetching, onData]);
+    onData({ eligible, blocked, stale, status, fetching, run });
+  }, [eligible, blocked, stale, status, fetching, run, onData]);
   return null;
 }
 
@@ -241,10 +245,14 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   const onData = useCallback(
     (d: ConvData): void =>
       setData((p) =>
-        p.eligible === d.eligible && p.blocked === d.blocked && p.stale === d.stale && p.status === d.status && p.fetching === d.fetching ? p : d,
+        p.eligible === d.eligible && p.blocked === d.blocked && p.stale === d.stale && p.status === d.status && p.fetching === d.fetching && p.run === d.run
+          ? p
+          : d,
       ),
     [],
   );
+  // RUN: null unless the harness runs a `!` line as a shell command; a presumed binding is never ready.
+  const runValue = useConvRunHost({ termId, harness, state: sid && !presumed ? data.run : "unknown" });
   const gatesRef = useRef<ConvGates>({ raw: false, ineligible: true, blocked: false, stale: false, harnessOk: false });
   gatesRef.current = { raw: rawOn, ineligible: !data.eligible, blocked: data.blocked, stale: data.stale, harnessOk: harnessCaps(harness, renderer).convAutoOpen };
   // The operator is reading history (a manual drag, until a key or send, or the view closing): the cursor
@@ -497,24 +505,26 @@ export function usePhoneConvView(o: PhoneConvOpts): {
         <PhoneConvData sid={sid} onData={onData} refetchRef={refetchRef} />
         {open && geo ? (
           <div className="kb-term-phone__conv" data-testid="kb-term-phone-conv" style={{ top: geo.top, height: geo.height }}>
-            <ConvView
-              sid={sid}
-              presumed={presumed}
-              harness={harness}
-              termId={termId}
-              rows={term?.rows ?? 0}
-              stripRows={geo.stripRows}
-              // CVPHONE2: the phone's strip is the prompt box floor; the divider is not rendered.
-              onStripRows={(): void => undefined}
-              phone
-              onClose={(): void => closeRef.current("back")}
-              height={geo.height}
-              cellPx={geo.cellPx}
-              maxStripRows={geo.maxStrip}
-              onRawScrollback={(): void => closeRef.current("peek")}
-              // term.focus() is a no-op on the phone (the proxy owns the keyboard): nothing to give back.
-              onFocusTerm={(): void => undefined}
-            />
+            <ConvRunContext.Provider value={runValue}>
+              <ConvView
+                sid={sid}
+                presumed={presumed}
+                harness={harness}
+                termId={termId}
+                rows={term?.rows ?? 0}
+                stripRows={geo.stripRows}
+                // CVPHONE2: the phone's strip is the prompt box floor; the divider is not rendered.
+                onStripRows={(): void => undefined}
+                phone
+                onClose={(): void => closeRef.current("back")}
+                height={geo.height}
+                cellPx={geo.cellPx}
+                maxStripRows={geo.maxStrip}
+                onRawScrollback={(): void => closeRef.current("peek")}
+                // term.focus() is a no-op on the phone (the proxy owns the keyboard): nothing to give back.
+                onFocusTerm={(): void => undefined}
+              />
+            </ConvRunContext.Provider>
           </div>
         ) : null}
       </>

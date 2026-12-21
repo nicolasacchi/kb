@@ -1,0 +1,466 @@
+// @vitest-environment jsdom
+// RUN - the Run button of a shell code block: offered only inside a run context, two steps before
+// anything is sent, switched off with a reason when the command or the agent is not ready, never in
+// the turn still being written or in a thinking row; and the host's send through the drive call.
+// Everything here is invented.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
+import type { ReactElement } from "react";
+import type { Item } from "../../api/generated/Item";
+import { DriveError } from "../phone/driveApi";
+import type * as DriveApi from "../phone/driveApi";
+import { __resetConvMarkdownCache, ConvMarkdown } from "./ConvMarkdown";
+import {
+  ConvRunContext,
+  RUN_ARM_MS,
+  RUN_CONFIRM_TITLE,
+  RUN_FAILED_MS,
+  RUN_REFUSAL_TITLE,
+  RUN_SENT_MS,
+  RUN_SENT_TEXT,
+  RUN_STATE_TITLE,
+  RUN_TITLE,
+  useConvRunHost,
+  type ConvRunResult,
+  type ConvRunState,
+  type ConvRunValue,
+} from "./ConvRun";
+import { ConvHighlightContext, NO_HIGHLIGHT } from "./ConvText";
+import { ConvViewList } from "./ConvViewList";
+import { groupTurns, type KindStates } from "./convKinds";
+import { EMPTY_CTX } from "./convLinks";
+import { mkTurn } from "./convTurnsFixture.testutil";
+import { ConvProvisionalContext } from "./tailContext";
+
+// The one write to the terminal is the drive call; the host's use of it is pinned at the end.
+const h = vi.hoisted(() => ({ sendText: vi.fn() }));
+vi.mock("../phone/driveApi", async (importOriginal) => ({ ...(await importOriginal<typeof DriveApi>()), sendText: h.sendText }));
+
+const TURN = "t-000000000001";
+const KEY = `${TURN}:0`;
+const FENCE = "```";
+const fence = (lang: string, body: string): string => `Try this:\n\n${FENCE}${lang}\n${body}\n${FENCE}`;
+
+interface FakeRun extends ConvRunValue {
+  calls: string[];
+  /** Settle the request in flight. */
+  settle(r: ConvRunResult): void;
+}
+
+function fakeRun(state: ConvRunState = "ready"): FakeRun {
+  const calls: string[] = [];
+  let settle: (r: ConvRunResult) => void = () => undefined;
+  return {
+    state,
+    calls,
+    run: (command) => {
+      calls.push(command);
+      return new Promise<ConvRunResult>((resolve) => {
+        settle = resolve;
+      });
+    },
+    settle: (r) => settle(r),
+  };
+}
+
+function view(text: string, value: ConvRunValue | null, provisional: string | null = null): ReactElement {
+  return (
+    <ConvRunContext.Provider value={value}>
+      <ConvProvisionalContext.Provider value={provisional}>
+        <div className="kb-convview">
+          <ConvMarkdown text={text} ctx={EMPTY_CTX} hitKey={KEY} />
+        </div>
+      </ConvProvisionalContext.Provider>
+    </ConvRunContext.Provider>
+  );
+}
+
+const runBtn = (root: ParentNode): HTMLButtonElement | null => root.querySelector<HTMLButtonElement>('[data-testid="convmd-run"]');
+const runStatus = (root: ParentNode): HTMLElement | null => root.querySelector<HTMLElement>('[data-testid="convmd-run-status"]');
+
+const pass = (ms: number): void => {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+};
+
+async function finish(ctx: FakeRun, r: ConvRunResult): Promise<void> {
+  await act(async () => {
+    ctx.settle(r);
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  __resetConvMarkdownCache();
+  h.sendText.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("where Run is offered", () => {
+  it("without a run context the code panel is what it was", () => {
+    const { container } = render(view(fence("bash", "npm test"), null));
+    expect(runBtn(container)).toBeNull();
+    expect(runStatus(container)).toBeNull();
+    const box = container.querySelector('[data-testid="convmd-codebox"]')!;
+    expect(box.hasAttribute("data-run")).toBe(false);
+    expect([...box.children].map((c) => c.tagName)).toEqual(["DIV", "PRE"]);
+    expect([...box.querySelector(".kb-cvmd__copywrap")!.children].map((c) => c.tagName)).toEqual(["SPAN", "BUTTON"]);
+  });
+
+  it("a shell fence gets the button before Copy, with an icon and the name Run", () => {
+    const { container } = render(view(fence("bash", "npm test"), fakeRun()));
+    const b = runBtn(container)!;
+    expect(b.tagName).toBe("BUTTON");
+    expect(b.textContent).toBe("Run");
+    expect(b.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    expect(b.getAttribute("title")).toBe(RUN_TITLE);
+    expect(b.hasAttribute("aria-disabled")).toBe(false);
+    expect(b.hasAttribute("tabindex")).toBe(false);
+    const copy = container.querySelector('[data-testid="convmd-copy"]')!;
+    expect(b.compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(b.parentElement).toBe(copy.parentElement);
+    const status = runStatus(container)!;
+    expect(status.getAttribute("role")).toBe("status");
+    expect(status.textContent).toBe("");
+    // Under the head, above the code.
+    const box = container.querySelector('[data-testid="convmd-codebox"]')!;
+    expect(box.hasAttribute("data-run")).toBe(true);
+    expect([...box.children].map((c) => c.tagName)).toEqual(["DIV", "DIV", "PRE"]);
+    expect(box.children[1]).toBe(status);
+  });
+
+  it("is offered for sh, shell, bash and zsh in any case, and for no other language", () => {
+    for (const lang of ["sh", "shell", "bash", "zsh", "Bash", "ZSH"]) {
+      const r = render(view(fence(lang, "npm test"), fakeRun()));
+      expect(runBtn(r.container), lang).not.toBeNull();
+      r.unmount();
+    }
+    for (const lang of ["python", "text", "", "console", "json"]) {
+      const r = render(view(fence(lang, "npm test"), fakeRun()));
+      expect(runBtn(r.container), lang).toBeNull();
+      expect(runStatus(r.container), lang).toBeNull();
+      expect(r.container.querySelector('[data-testid="convmd-copy"]'), lang).not.toBeNull();
+      r.unmount();
+    }
+  });
+
+  it("is not rendered in the turn that is still being written", () => {
+    const text = fence("bash", "npm test");
+    const { container, rerender } = render(view(text, fakeRun(), TURN));
+    expect(runBtn(container)).toBeNull();
+    expect(runStatus(container)).toBeNull();
+    // Another turn in progress does not hide it; nor does the turn finishing.
+    rerender(view(text, fakeRun(), "t-000000000002"));
+    expect(runBtn(container)).not.toBeNull();
+    rerender(view(text, fakeRun(), null));
+    expect(runBtn(container)).not.toBeNull();
+  });
+});
+
+describe("two steps", () => {
+  it("the first click arms and shows what will be typed; the second sends it once", async () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    const status = runStatus(container)!;
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual([]);
+    expect(b.textContent).toBe("Confirm");
+    expect(b.getAttribute("title")).toBe(RUN_CONFIRM_TITLE);
+    expect(b.hasAttribute("aria-disabled")).toBe(false);
+    expect(status.textContent).toBe("!npm test");
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual(["npm test"]);
+    // In flight: switched off, a further click sends nothing.
+    expect(b.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual(["npm test"]);
+    await finish(ctx, { ok: true });
+    expect(status.textContent).toBe(RUN_SENT_TEXT);
+    expect(RUN_SENT_TEXT).toBe("Sent to the terminal");
+    expect(b.textContent).toBe("Run");
+    expect(b.hasAttribute("aria-disabled")).toBe(false);
+    pass(RUN_SENT_MS);
+    expect(status.textContent).toBe("");
+    // The arm timer of the first click is gone: nothing changes later either.
+    pass(RUN_ARM_MS);
+    expect(b.textContent).toBe("Run");
+    expect(ctx.calls).toEqual(["npm test"]);
+  });
+
+  it("sends the command the block holds, not its text: the prompt marker and the comment are gone", () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("sh", "# the unit tests\n% make check \\\n  --quiet"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    expect(runStatus(container)!.textContent).toBe("!make check   --quiet");
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual(["make check   --quiet"]);
+  });
+
+  it("a double click only arms", () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.click(b, { detail: 1 });
+    fireEvent.click(b, { detail: 2 });
+    expect(ctx.calls).toEqual([]);
+    expect(b.textContent).toBe("Confirm");
+    fireEvent.click(b, { detail: 1 });
+    expect(ctx.calls).toEqual(["npm test"]);
+  });
+
+  it("Escape disarms, and on the button it is not also the view's Escape", () => {
+    const ctx = fakeRun();
+    const seen: string[] = [];
+    const { container } = render(<div onKeyDown={(e) => seen.push(e.key)}>{view(fence("bash", "npm test"), ctx)}</div>);
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    expect(b.textContent).toBe("Confirm");
+    fireEvent.keyDown(b, { key: "Escape" });
+    expect(b.textContent).toBe("Run");
+    expect(runStatus(container)!.textContent).toBe("");
+    expect(seen).toEqual([]);
+    // The next click arms again; it does not send.
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual([]);
+    expect(b.textContent).toBe("Confirm");
+    // Disarmed, Escape is the view's again.
+    fireEvent.keyDown(b, { key: "Escape" });
+    fireEvent.keyDown(b, { key: "Escape" });
+    expect(seen).toEqual(["Escape"]);
+  });
+
+  it("the timeout disarms", () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    pass(RUN_ARM_MS - 1);
+    expect(b.textContent).toBe("Confirm");
+    pass(1);
+    expect(b.textContent).toBe("Run");
+    expect(runStatus(container)!.textContent).toBe("");
+    expect(RUN_ARM_MS).toBe(6000);
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual([]);
+  });
+
+  it("blur, another key and a press elsewhere disarm; a key on the button does not", () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    fireEvent.keyDown(b, { key: "Enter" });
+    expect(b.textContent).toBe("Confirm");
+    fireEvent.blur(b);
+    expect(b.textContent).toBe("Run");
+    fireEvent.click(b);
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(b.textContent).toBe("Run");
+    fireEvent.click(b);
+    fireEvent.pointerDown(b);
+    expect(b.textContent).toBe("Confirm");
+    fireEvent.pointerDown(container.querySelector("pre")!);
+    expect(b.textContent).toBe("Run");
+    expect(ctx.calls).toEqual([]);
+  });
+
+  it("an armed button disarms when the agent stops waiting", () => {
+    const ctx = fakeRun();
+    const text = fence("bash", "npm test");
+    const { container, rerender } = render(view(text, ctx));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    expect(b.textContent).toBe("Confirm");
+    rerender(view(text, { ...ctx, state: "busy" }));
+    expect(b.textContent).toBe("Run");
+    expect(b.getAttribute("aria-disabled")).toBe("true");
+    expect(runStatus(container)!.textContent).toBe("");
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual([]);
+  });
+
+  it("a failed run shows its message, then clears", async () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    fireEvent.click(b);
+    await finish(ctx, { ok: false, message: "The session is waiting for an answer" });
+    const status = runStatus(container)!;
+    expect(status.textContent).toBe("The session is waiting for an answer");
+    expect(status.getAttribute("data-phase")).toBe("failed");
+    expect(b.textContent).toBe("Run");
+    expect(b.hasAttribute("aria-disabled")).toBe(false);
+    pass(RUN_FAILED_MS);
+    expect(status.textContent).toBe("");
+  });
+
+  it("a run that throws is a failure with the error's message", async () => {
+    const value: ConvRunValue = { state: "ready", run: () => Promise.reject(new Error("offline")) };
+    const { container } = render(view(fence("bash", "npm test"), value));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    await act(async () => {
+      fireEvent.click(b);
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+    expect(runStatus(container)!.textContent).toBe("offline");
+  });
+});
+
+describe("switched off", () => {
+  it.each(["busy", "blocked", "unknown"] as const)("while the state is %s, with the reason as title", (state) => {
+    const ctx = fakeRun(state);
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    expect(b.getAttribute("aria-disabled")).toBe("true");
+    expect(b.getAttribute("title")).toBe(RUN_STATE_TITLE[state]);
+    fireEvent.click(b);
+    fireEvent.click(b);
+    expect(b.textContent).toBe("Run");
+    expect(runStatus(container)!.textContent).toBe("");
+    expect(ctx.calls).toEqual([]);
+  });
+
+  it("the reasons are the documented sentences", () => {
+    expect(RUN_STATE_TITLE).toEqual({
+      busy: "The agent is working",
+      blocked: "The agent is waiting for an answer",
+      unknown: "Run needs a terminal bound to this session",
+    });
+    expect(RUN_REFUSAL_TITLE.multiline).toBe("Run takes one command line");
+    expect(RUN_REFUSAL_TITLE["too-long"]).toBe("Command too long");
+  });
+
+  it("a multi-line block and a too long command are not runnable", () => {
+    const ctx = fakeRun();
+    const two = render(view(fence("bash", "cd app\nnpm test"), ctx));
+    const b = runBtn(two.container)!;
+    expect(b.getAttribute("aria-disabled")).toBe("true");
+    expect(b.getAttribute("title")).toBe("Run takes one command line");
+    fireEvent.click(b);
+    fireEvent.click(b);
+    expect(b.textContent).toBe("Run");
+    two.unmount();
+    const long = render(view(fence("bash", `echo ${"a".repeat(2000)}`), ctx));
+    expect(runBtn(long.container)!.getAttribute("aria-disabled")).toBe("true");
+    expect(runBtn(long.container)!.getAttribute("title")).toBe("Command too long");
+    expect(ctx.calls).toEqual([]);
+  });
+
+  it("the command's own reason wins over the agent's state", () => {
+    const { container } = render(view(fence("bash", "cd app\nnpm test"), fakeRun("busy")));
+    expect(runBtn(container)!.getAttribute("title")).toBe("Run takes one command line");
+  });
+});
+
+describe("in the list", () => {
+  const OPEN: KindStates = { mine: "open", claude: "open", thinking: "open", shell: "open", tools: "open" };
+  const thought = "I could clean first:\n\n```bash\nmake clean\n```";
+  const think: Item = { item: "Thinking", empty: false, len: thought.length, text: thought };
+  const turns = [
+    mkTurn(0, { items: [{ item: "Prose", text: "how do I run the tests" }] }),
+    mkTurn(1, { role: "assistant", items: [think, { item: "Prose", text: fence("bash", "npm test") }] }),
+  ];
+
+  function list(value: ConvRunValue | null, provisional: string | null = null): ReactElement {
+    const g = groupTurns(turns);
+    return (
+      <ConvRunContext.Provider value={value}>
+        <ConvProvisionalContext.Provider value={provisional}>
+          <ConvHighlightContext.Provider value={NO_HIGHLIGHT}>
+            <ConvViewList
+              blocks={g.blocks}
+              hiddenSubagent={0}
+              visibleCount={turns.length}
+              total={turns.length}
+              canLoadOlder={false}
+              loadingOlder={false}
+              onLoadOlder={() => undefined}
+              states={OPEN}
+              linkCtx={EMPTY_CTX}
+              presumed={false}
+              place={null}
+              onPlace={() => undefined}
+              onAtEnd={() => undefined}
+              foldWork={false}
+            />
+          </ConvHighlightContext.Provider>
+        </ConvProvisionalContext.Provider>
+      </ConvRunContext.Provider>
+    );
+  }
+
+  const codeOf = (b: Element): string | null | undefined => b.closest('[data-testid="convmd-codebox"]')?.querySelector("pre")?.textContent;
+
+  it("an answer's block has Run and a thinking row's block has none", () => {
+    const { container } = render(list(fakeRun()));
+    const boxes = [...container.querySelectorAll('[data-testid="convmd-codebox"]')];
+    expect(boxes.map((b) => b.querySelector("pre")?.textContent)).toEqual(["make clean", "npm test"]);
+    const runs = [...container.querySelectorAll('[data-testid="convmd-run"]')];
+    expect(runs.map(codeOf)).toEqual(["npm test"]);
+    expect(boxes[0].hasAttribute("data-run")).toBe(false);
+    expect(boxes[0].querySelector('[data-testid="convmd-run-status"]')).toBeNull();
+  });
+
+  it("the turn in progress has none, and without a context neither row has one", () => {
+    const prov = render(list(fakeRun(), turns[1].id));
+    expect(prov.container.querySelectorAll('[data-testid="convmd-codebox"]').length).toBe(2);
+    expect(runBtn(prov.container)).toBeNull();
+    prov.unmount();
+    const bare = render(list(null));
+    expect(bare.container.querySelectorAll('[data-testid="convmd-codebox"]').length).toBe(2);
+    expect(runBtn(bare.container)).toBeNull();
+  });
+});
+
+describe("useConvRunHost", () => {
+  const host = (harness: string, state: ConvRunState = "ready") => renderHook(() => useConvRunHost({ termId: "term1", harness, state })).result;
+
+  it("offers nothing under a harness that does not run a `!` line as a shell command", () => {
+    for (const harness of ["codex", "grok", "opencode", ""]) expect(host(harness).current, harness).toBeNull();
+    expect(host("claude").current?.state).toBe("ready");
+    expect(host("omp", "busy").current?.state).toBe("busy");
+  });
+
+  it("types `!` + the command and presses Enter in one drive call", async () => {
+    h.sendText.mockResolvedValue({ kind: "sent" });
+    const value = host("omp").current!;
+    await expect(value.run("npm test")).resolves.toEqual({ ok: true });
+    expect(h.sendText).toHaveBeenCalledTimes(1);
+    const [drive, text, opts] = h.sendText.mock.calls[0] as [{ termId: string; harness: string; viewer: string | null }, string, { enter: boolean }];
+    expect(drive.termId).toBe("term1");
+    expect(drive.harness).toBe("omp");
+    expect(drive.viewer).toBeNull();
+    expect(text).toBe("!npm test");
+    expect(opts).toEqual({ enter: true });
+  });
+
+  it("a refused Enter and a refused request are messages, not throws", async () => {
+    const value = host("claude").current!;
+    h.sendText.mockResolvedValueOnce({ kind: "pasted-not-sent", detail: "the session is waiting for an answer", conflict: true });
+    await expect(value.run("npm test")).resolves.toEqual({
+      ok: false,
+      message: "Typed, but Enter was not sent: the session is waiting for an answer",
+    });
+    h.sendText.mockRejectedValueOnce(new DriveError(409, "urn:kb:errors:terminal-conflict", "the pane is gone"));
+    await expect(value.run("npm test")).resolves.toEqual({ ok: false, message: "the pane is gone" });
+    h.sendText.mockRejectedValueOnce(new Error("network down"));
+    await expect(value.run("npm test")).resolves.toEqual({ ok: false, message: "network down" });
+  });
+
+  it.each(["busy", "blocked", "unknown"] as const)("sends nothing while the state is %s", async (state) => {
+    const value = host("claude", state).current!;
+    await expect(value.run("npm test")).resolves.toEqual({ ok: false, message: RUN_STATE_TITLE[state] });
+    expect(h.sendText).not.toHaveBeenCalled();
+  });
+});
