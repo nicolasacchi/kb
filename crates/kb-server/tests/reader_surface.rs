@@ -1366,7 +1366,6 @@ async fn stray_paths_do_not_spend_the_failure_budget() {
     assert_eq!(get(&fx, &r(&fx.good, "/")).await.status, 200);
 }
 
-// invariant:4 the reader surface is a separate token-gated boundary: no operator authority
 #[tokio::test]
 async fn a_non_get_healthz_off_the_reader_host_is_405_with_allow() {
     let fx = boot(Opts::default()).await;
@@ -1379,6 +1378,7 @@ async fn a_non_get_healthz_off_the_reader_host_is_405_with_allow() {
     assert_eq!(ok.status, 200);
 }
 
+// invariant:4 the reader surface is a separate token-gated boundary: no operator authority
 #[tokio::test]
 async fn healthz_is_the_uniform_404_on_the_reader_host_only() {
     let fx = boot(Opts {
@@ -2872,7 +2872,7 @@ async fn a_secret_straddling_the_snippet_cap_is_redacted_before_it_is_cut() {
     let id = fx.pub_ids.get("Beta Notes").unwrap().clone();
     // `SECRET-<digits>` starts at character 296, so the 300-character cap
     // would leave `SECR` (no rule match) if the cut ran before redaction.
-    // Redact-then-cut leaves the placeholder's first four characters instead.
+    // Redact-then-cut leaves the placeholder's first four characters, `[red`.
     let snippet = format!("{}SECRET-123456 and more", "a".repeat(296));
     seed_comment(
         fx.addr,
@@ -2886,9 +2886,9 @@ async fn a_secret_straddling_the_snippet_cap_is_redacted_before_it_is_cut() {
     )
     .await;
     let page = get(&fx, &r(&fx.commenter, &format!("/k/pub/d/{id}"))).await;
-    // redacted first (`[redacted]` is shorter than the match, and the cap then
-    // cuts INSIDE the placeholder), never a cut half of the secret
-    assert!(page.body.contains("[reda"), "{}", page.body);
+    // redacted first, then cut: the quote ends with the first four characters
+    // of the placeholder (`[red`), never with a cut half of the secret
+    assert!(page.body.contains("[red</blockquote>"), "{}", page.body);
     assert!(!page.body.contains("SECR"), "{}", page.body);
 }
 
