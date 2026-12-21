@@ -1099,5 +1099,89 @@ else
 fi
 
 echo
+echo "== OMPTAIL: stable line ids (uuid = entry id + session id tail) =="
+
+# Named without the omp- prefix on purpose (see TOOLVIEW above). Entry ids:
+# 8 lowercase hex, plus one non-hex, one 7 chars, one 9 chars, one uppercase.
+LI_FIXTURE="$SCRIPT_DIR/fixtures/lineid-omp-session.jsonl"
+LI_SID="0a1b2c3d-1111-4222-8333-444455556666"
+LI_TAIL="-1111-4222-8333-444455556666"
+li_capture() { # <session header id> -> the unescaped <pre> body on stdout
+  local s="$TMPROOT/lineid.jsonl" o
+  {
+    title='{"type":"title","v":1,"title":"line ids"}'
+    pad_len=$((256 - ${#title} - 1))
+    printf '%s%*s\n' "$title" "$pad_len" ''
+    sed "1s/$LI_SID/$1/" "$LI_FIXTURE"
+  } >"$s"
+  rm -f "$KB_SESSIONS_DIR"/session-*.html
+  "$CAPTURE" "$s" >/dev/null 2>&1
+  o="$(find "$KB_SESSIONS_DIR" -name 'session-*.html' | head -1)"
+  sed -n '/<pre>/,/<\/pre>/p' "$o" 2>/dev/null | sed '1d;$s|</pre>$||' | sed 's/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g'
+}
+# the uuid (or null) of every user/assistant line, in order
+li_uuids() { jq -c -s '[.[] | select(.type == "user" or .type == "assistant") | .uuid // null]' 2>/dev/null; }
+li_body="$(li_capture "$LI_SID")"
+li_want="[\"0000aa02$LI_TAIL\",\"0000aa03$LI_TAIL\",\"0000aa05$LI_TAIL\",\"0000aa06$LI_TAIL\",null,null,null,null,\"0000aa0d$LI_TAIL\",null]"
+if [ "$(printf '%s\n' "$li_body" | li_uuids)" = "$li_want" ]; then
+  ok "user, assistant, tool-result and compaction lines carry uuid = entry id + session id tail; non-hex, 7-char, 9-char and uppercase ids and the [session-exit] line carry none"
+else
+  bad "line uuids wrong: $(printf '%s\n' "$li_body" | li_uuids)"
+fi
+if [ "$(printf '%s\n' "$li_body" | jq -c 'select((.type == "user" or .type == "assistant") and has("uuid")) | keys_unsorted | last' | sort -u)" = '"uuid"' ] \
+  && [ "$(printf '%s\n' "$li_body" | jq -c 'select(.uuid == "0000aa05'"$LI_TAIL"'") | keys_unsorted')" = '["sessionId","timestamp","cwd","type","message","toolUseResult","uuid"]' ]; then
+  ok "uuid is the last key of every line that carries one, after toolUseResult"
+else
+  bad "uuid is not the last key: $(printf '%s\n' "$li_body" | jq -c 'select(has("uuid")) | keys_unsorted' | sort -u | tr '\n' ' ')"
+fi
+li_want_user='{"sessionId":"'"$LI_SID"'","timestamp":"2026-12-03T09:00:03.000Z","cwd":"/work/demo","type":"user","message":{"role":"user","content":[{"type":"text","text":"rename the counter"}]},"uuid":"0000aa02'"$LI_TAIL"'"}'
+li_want_nohex='{"sessionId":"'"$LI_SID"'","timestamp":"2026-12-03T09:00:08.000Z","cwd":"/work/demo","type":"user","message":{"role":"user","content":[{"type":"text","text":"now run the tests"}]}}'
+if printf '%s\n' "$li_body" | grep -qxF "$li_want_user" && printf '%s\n' "$li_body" | grep -qxF "$li_want_nohex"; then
+  ok "a line with a uuid and a line without one are byte-exact"
+else
+  bad "line bytes wrong: $(printf '%s\n' "$li_body" | jq -c 'select(.type == "user" and (.message.content[0].type == "text"))' | tr '\n' ' ')"
+fi
+if [ "$(printf '%s\n' "$li_body" | jq -c 'select(.type == "attachment") | [.uuid, (keys_unsorted | index("uuid"))]')" = '["0000aa01",6]' ]; then
+  ok "the recall attachment keeps its own uuid (the bare entry id) in place"
+else
+  bad "recall attachment uuid changed: $(printf '%s\n' "$li_body" | jq -c 'select(.type == "attachment") | del(.attachment)')"
+fi
+# a session id that is not a lowercase dashed UUID: no line gains a uuid
+li_bad=""
+for li_sid in "0A1B2C3D-1111-4222-8333-444455556666" "0a1b2c3d111142228333444455556666" \
+  "fx1b2c3d-1111-4222-8333-444455556666" "0a1b2c3d-1111-4222-8333-4444555566667" "0a1b2c3d-1111-4222-8333-44445555666"; do
+  li_alt="$(li_capture "$li_sid")"
+  if [ "$(printf '%s\n' "$li_alt" | li_uuids)" != '[null,null,null,null,null,null,null,null,null,null]' ] \
+    || [ "$(printf '%s\n' "$li_alt" | jq -r 'select(.type == "attachment") | .uuid')" != "0000aa01" ] \
+    || [ "$(printf '%s\n' "$li_alt" | jq -r '.sessionId' | sort -u)" != "$li_sid" ]; then
+    li_bad="$li_bad $li_sid"
+  fi
+done
+if [ -z "$li_bad" ]; then
+  ok "an uppercase, undashed, non-hex, too-long or too-short session id yields no uuid; the attachment keeps its own"
+else
+  bad "a non-UUID session id still minted uuids:$li_bad"
+fi
+
+# A sidecar goes through the same program: its uuids use ITS OWN header id.
+LI_ROOT="$TMPROOT/lineid-sidecar"
+LI_SUB_SID="9f8e7d6c-aaaa-4bbb-8ccc-ddddeeeeffff"
+mkdir -p "$LI_ROOT/parent/" "$LI_ROOT/rec"
+cp "$LI_FIXTURE" "$LI_ROOT/parent.jsonl"
+sed "1s/$LI_SID/$LI_SUB_SID/" "$LI_FIXTURE" >"$LI_ROOT/parent/Helper.jsonl"
+(
+  export PATH="$N10_ROOT/bin:$PATH" KB_SESSIONS_DIR="$LI_ROOT/out" KB_CAPTURE_SPOOL="$LI_ROOT/spool" N10_REC="$LI_ROOT/rec"
+  mkdir -p "$KB_SESSIONS_DIR"
+  "$CAPTURE" "$LI_ROOT/parent.jsonl" >/dev/null 2>&1
+)
+li_sub="$LI_ROOT/rec/$LI_SID/subagents/agent-Helper.jsonl"
+if [ "$(li_uuids <"$LI_ROOT/rec/transcript.jsonl")" = "$li_want" ] \
+  && [ "$(li_uuids <"$li_sub")" = "$(printf '%s' "$li_want" | sed "s/$LI_TAIL/${LI_SUB_SID#????????}/g")" ]; then
+  ok "a subagent sidecar's lines carry uuids built from its own session id, the parent's from the parent's"
+else
+  bad "sidecar uuids wrong: main=$(li_uuids <"$LI_ROOT/rec/transcript.jsonl" 2>/dev/null) sidecar=$(li_uuids <"$li_sub" 2>/dev/null)"
+fi
+
+echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

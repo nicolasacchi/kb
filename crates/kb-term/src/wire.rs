@@ -917,20 +917,23 @@ pub enum Request {
     /// (unknown variant `term_sessions`).
     TermSessions {},
     /// Read the in-progress transcript of a harness session on the host
-    /// (TAILCORE): the Conversation tail's source. Claude only. The runner
-    /// resolves `<claude root>/projects/<slug(cwd)>/<session_id>.jsonl`
+    /// (TAILCORE): the Conversation tail's source. Claude and omp (OMPTAIL).
+    /// The runner resolves
+    /// `<claude root>/projects/<slug(cwd)>/<session_id>.jsonl`, or omp's
+    /// `<omp root>/sessions/<bucket(cwd)>/<timestamp>_<session_id>.jsonl`
     /// (bounded glob fallback) with the kernel's containment, and answers
     /// [`FsTailData`]. `from = None` is a backward window of `max_bytes`
     /// (at most 16 MiB); `from = Some(offset)` is a delta (at most 512 KiB)
     /// that only counts while `inode` still matches the file. READ-ONLY. An
     /// older runner answers `bad-request` (unknown variant `fs_tail`).
     FsTail {
-        /// Harness; only `claude` is served, any other is `bad-request`.
+        /// Harness; `claude` and `omp` are served, any other is
+        /// `bad-request` (as `omp` is on a runner that predates OMPTAIL).
         harness: Harness,
         /// The harness session id (a plain token; never a path).
         session_id: String,
-        /// The session's working directory (derives the project folder
-        /// name; empty means "look in every project folder").
+        /// The session's working directory (derives the project folder or
+        /// bucket name; empty means "look in every such folder").
         cwd: String,
         /// Resume offset of an earlier read, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1223,8 +1226,9 @@ pub struct FsRecentData {
 }
 
 /// Success payload for `fs_tail` (TAILCORE). The lines are the transcript's
-/// own bytes, unscrubbed: the runner never inspects or logs them, and the
-/// relay scrubs them before anything leaves the daemon.
+/// own bytes, unscrubbed and untranslated (an omp session's are omp's own
+/// JSONL): the runner never inspects or logs them, and the relay scrubs
+/// them before anything leaves the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FsTailData {
     /// The file's inode at read time.

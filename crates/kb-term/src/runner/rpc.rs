@@ -531,10 +531,11 @@ async fn dispatch_inner<S: Supervisor>(
             .await?;
             Ok(serde_json::to_value(&out).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
-        // TAILCORE: the Conversation tail's host-side read. Claude only; the
-        // path is derived from the session id and cwd and opened beneath the
-        // projects folder, never taken from the client. The read is
-        // blocking, so it runs off the async workers.
+        // TAILCORE: the Conversation tail's host-side read. Claude and omp
+        // (OMPTAIL); the path is derived from the session id and cwd and
+        // opened beneath the harness's transcript folder, never taken from
+        // the client. The read is blocking, so it runs off the async
+        // workers.
         Request::FsTail {
             harness,
             session_id,
@@ -543,8 +544,14 @@ async fn dispatch_inner<S: Supervisor>(
             inode,
             max_bytes,
         } => {
-            tail::require_claude(*harness)?;
-            let root = tail::projects_root().ok_or_else(|| {
+            tail::require_served(*harness)?;
+            let omp = *harness == crate::wire::Harness::Omp;
+            let root = if omp {
+                tail::omp_sessions_root()
+            } else {
+                tail::projects_root()
+            };
+            let root = root.ok_or_else(|| {
                 RunnerError::NotFound("no transcript folder on this host".to_string())
             })?;
             let args = tail::TailArgs {
@@ -554,7 +561,14 @@ async fn dispatch_inner<S: Supervisor>(
                 inode: *inode,
                 max_bytes: *max_bytes,
             };
-            let data = blocking(move || tail::fs_tail(&root, &args)).await?;
+            let data = blocking(move || {
+                if omp {
+                    tail::fs_tail_omp(&root, &args)
+                } else {
+                    tail::fs_tail(&root, &args)
+                }
+            })
+            .await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         // `fs_get` carries raw bytes after its header line (the `media`

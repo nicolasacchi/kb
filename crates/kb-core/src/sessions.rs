@@ -33,6 +33,11 @@ pub mod view;
 /// route AND `kb sessions read --live`/`--follow` both call.
 pub mod tail;
 
+/// OMPTAIL - the incremental omp-to-Claude line translator behind the
+/// terminal tier's live Conversation tail of an omp session: the Rust twin of
+/// the capture adapter's jq program, with the same stable line ids. Pure.
+pub mod omp_tail;
+
 /// SG-Q1 — the last few human/assistant prose turns of a LIVE Claude Code
 /// transcript, for building a recall query. A selector over `view`'s turns
 /// (no second interpreter); total — never errors.
