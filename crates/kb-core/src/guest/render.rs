@@ -205,6 +205,11 @@ impl Problem {
         let mut p = Self::new(code, None);
         p.code = r.code().to_string();
         p.hint = r.hint().to_string();
+        if matches!(r, R::NotUtf8) {
+            // the shared title talks about control characters; an invalid
+            // byte sequence is a different mistake
+            p.title = "Body is not valid UTF-8".to_string();
+        }
         p
     }
 
@@ -1275,6 +1280,9 @@ g -X DELETE "$BASE/g/v1/drops/d-0a1b2c3d"
             "Send the body as UTF-8 text.",
             "the invalid-UTF-8 sentence is reachable from the wire"
         );
+        let title = |r: &R| Problem::drop_refusal(r).title;
+        assert_ne!(title(&R::NotUtf8), title(&R::BadChars));
+        assert!(!title(&R::NotUtf8).contains("Control"));
     }
 
     #[test]
