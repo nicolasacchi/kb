@@ -1526,6 +1526,7 @@ mod tests {
             comment_id: comment_id.into(),
             excerpt: String::new(),
             author: "you".into(),
+            user: None,
             reply_count: 0,
             anchor: "file".into(),
             stale: false,

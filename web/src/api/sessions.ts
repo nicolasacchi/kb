@@ -356,6 +356,7 @@ export type CommentItem = {
   artifact_id: string,
   title?: string,
   author: string,
+  user?: string,
   body: string,
   file_label: string,
   created_at: number,

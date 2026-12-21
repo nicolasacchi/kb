@@ -1352,6 +1352,82 @@ async fn private_comments_never_appear_in_card() {
     );
 }
 
+/// Seed one session touching `art-x` whose sidecar holds ONE operator comment
+/// and ONE comment typed through a reader link; returns the link row's id.
+fn seed_operator_and_reader_link_comments(
+    paths: &KbPaths,
+    sid: &str,
+    art_row: &str,
+) -> (String, String) {
+    let mut db = open_db(paths);
+    db.sessions_upsert(&row(art_row, sid, 1_000)).unwrap();
+    let mut f = file_row(art_row, sid, "/work/alpha/touched.rs", "edit");
+    f.in_corpus = true;
+    f.target_kb = Some("smoke".into());
+    f.target_artifact_id = Some("art-x".into());
+    db.session_files_replace(art_row, &[f]).unwrap();
+    let kb = KbName::new("smoke").unwrap();
+    let mut review = kb_core::review::ReviewFile::empty_skeleton(&kb, "art-x", "Synthetic");
+    let mut add = |body: &str, user: Option<&str>| {
+        review
+            .add_comment(kb_core::review::NewComment {
+                file: "a.html".into(),
+                file_label: "a".into(),
+                anchor: kb_core::review::Anchor::File,
+                author: kb_core::review::Author::You,
+                body: body.into(),
+                choices: Vec::new(),
+                attachments: Vec::new(),
+                user: user.map(String::from),
+                tags: Vec::new(),
+                private: false,
+            })
+            .id
+            .clone()
+    };
+    let operator_id = add("operator words", None);
+    let link_id = add("link holder words", Some("kindle-pw.3214b89c@reader"));
+    let review_path = paths.kb_review_dir(&kb).join("art-x.json");
+    kb_core::review::save_atomic(&review_path, &review, None).expect("save review file");
+    (operator_id, link_id)
+}
+
+fn comment_by_id<'a>(rows: &'a [serde_json::Value], id: &str) -> &'a serde_json::Value {
+    rows.iter()
+        .find(|c| c["comment_id"] == id)
+        .unwrap_or_else(|| panic!("no comment {id} in {rows:?}"))
+}
+
+#[tokio::test]
+async fn session_card_comments_carry_the_reader_link_user() {
+    let (_tmp, addr, paths) = boot().await;
+    let client = reqwest::Client::new();
+    let (op, link) = seed_operator_and_reader_link_comments(&paths, "prov-1", "art-prov");
+    let (status, card, _) = get_json(&client, addr, "/api/sessions/prov-1/card").await;
+    assert_eq!(status, 200, "{card}");
+    let open = card["comments"]["open"].as_array().unwrap();
+    assert_eq!(
+        comment_by_id(open, &link)["user"],
+        "kindle-pw.3214b89c@reader"
+    );
+    assert!(comment_by_id(open, &op).get("user").is_none());
+}
+
+#[tokio::test]
+async fn session_comments_carry_the_reader_link_user() {
+    let (_tmp, addr, paths) = boot().await;
+    let client = reqwest::Client::new();
+    let (op, link) = seed_operator_and_reader_link_comments(&paths, "prov-2", "art-prov2");
+    let (status, body, _) = get_json(&client, addr, "/api/sessions/prov-2/comments").await;
+    assert_eq!(status, 200, "{body}");
+    let rows = body["artifacts"][0]["comments"].as_array().unwrap();
+    assert_eq!(
+        comment_by_id(rows, &link)["user"],
+        "kindle-pw.3214b89c@reader"
+    );
+    assert!(comment_by_id(rows, &op).get("user").is_none());
+}
+
 /// The readings window (first 20 of 23, newest first, per-artifact
 /// dedup) and memory produced/pos accounting (produced docs carry the
 /// session stamp; recall `pos` is preserved with NULL staying NULL).
