@@ -383,10 +383,12 @@ async fn a_guest_hostname_the_operator_owns_is_never_diverted() {
         for path in ["/", "/api/kbs", "/healthz"] {
             let a = raw(without, "GET", path, host, &[]).await;
             let b = raw(with, "GET", path, host, &[]).await;
-            if path == "/healthz" {
-                assert_eq!(a.status, b.status, "{what} {path}: {a:?} vs {b:?}");
-            } else {
+            // `/healthz` carries uptime and `/api/kbs` the per-boot temp
+            // paths: those two compare by status, the shell byte for byte.
+            if path == "/" {
                 assert_eq!(a, b, "{what} {path}");
+            } else {
+                assert_eq!(a.status, b.status, "{what} {path}: {a:?} vs {b:?}");
             }
         }
         let spa = raw(with, "GET", "/", host, &[]).await;
