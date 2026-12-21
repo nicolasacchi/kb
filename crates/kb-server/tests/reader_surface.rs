@@ -2872,6 +2872,7 @@ async fn a_secret_straddling_the_snippet_cap_is_redacted_before_it_is_cut() {
     let id = fx.pub_ids.get("Beta Notes").unwrap().clone();
     // `SECRET-<digits>` starts at character 296, so the 300-character cap
     // would leave `SECR` (no rule match) if the cut ran before redaction.
+    // Redact-then-cut leaves the placeholder's first four characters instead.
     let snippet = format!("{}SECRET-123456 and more", "a".repeat(296));
     seed_comment(
         fx.addr,
@@ -2885,7 +2886,9 @@ async fn a_secret_straddling_the_snippet_cap_is_redacted_before_it_is_cut() {
     )
     .await;
     let page = get(&fx, &r(&fx.commenter, &format!("/k/pub/d/{id}"))).await;
-    assert!(page.body.contains("[redacted]"), "{}", page.body);
+    // redacted first (`[redacted]` is shorter than the match, and the cap then
+    // cuts INSIDE the placeholder), never a cut half of the secret
+    assert!(page.body.contains("[reda"), "{}", page.body);
     assert!(!page.body.contains("SECR"), "{}", page.body);
 }
 
