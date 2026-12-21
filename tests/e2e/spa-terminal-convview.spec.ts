@@ -457,6 +457,18 @@ test.describe("CVVIEW desktop 1280x720", () => {
     await openTerm(page, { rich: true });
     await openByWheel(page);
     await page.waitForTimeout(400);
+    // CVRICH1: by default the two folded tool calls of the first answer stand under ONE Worked row and
+    // have no fold line of their own. This test is about the per-item fold, so the work fold is turned
+    // off through its toolbar toggle first.
+    const work = page.locator('[data-testid="convview-work"]');
+    await expect(work).toHaveCount(1);
+    await expect(work).toContainText("2 steps");
+    await expect(work).toContainText("1 failed");
+    await expect(page.locator('[data-testid="convview-fold"][data-kb-kind="tools"]')).toHaveCount(0);
+    await page.locator('[data-testid="convview-foldwork"]').click();
+    await expect(page.locator('[data-testid="convview-foldwork"]')).toHaveAttribute("aria-pressed", "false");
+    await expect(work).toHaveCount(0);
+    await expect(page.locator('[data-testid="convview-fold"][data-kb-kind="tools"]')).toHaveCount(2);
     const fold = page.locator('[data-testid="convview-fold"][data-kb-kind="tools"]').first();
     await fold.scrollIntoViewIfNeeded();
     const key = (await fold.getAttribute("data-fold-key"))!;
@@ -795,7 +807,7 @@ test.describe("CVLOOK phone 390x844", () => {
     expect(await pre.evaluate((e) => getComputedStyle(e).touchAction)).toBe("pan-x pan-y");
     expect(await page.locator(".kb-cvmd__tablewrap").first().evaluate((e) => getComputedStyle(e).overflowX)).toBe("auto");
 
-    // PHUICONV: one 44 px icon row: Back to live, four 48 px kind chips (no sideways scroll), Find and
+    // PHUICONV: one 44 px icon row: Back to live, five 48 px kind chips (no sideways scroll), Find and
     // Raw scrollback; every control sits in the same band and the row fits the phone.
     const bar = await page.evaluate(() => {
       const r = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();

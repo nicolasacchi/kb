@@ -1,0 +1,3 @@
+# Reviewer preview pictures some specs write on a golden-regeneration run (UPDATE_SNAPSHOTS=true).
+# CI uploads them with __snapshots__/; they are never goldens and never committed.
+__snapshots__/_preview/
