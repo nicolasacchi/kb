@@ -4,6 +4,14 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 
+// The `markdown` vendor group by package path, and the packages inside that
+// pattern which ONLY the lazy math stack imports (remark-math + rehype-katex
+// and their private dependencies). See the CVRICH1 note above the groups.
+const MARKDOWN_PKG =
+  /node_modules[\\/](?:.*[\\/])?(?:react-markdown|remark-[^\\/]*|micromark[^\\/]*|mdast[^\\/]*|unist[^\\/]*|hast[^\\/]*)[\\/]/;
+const MATH_ONLY_PKG =
+  /node_modules[\\/](?:remark-math|micromark-extension-math|mdast-util-math|rehype-katex|hast-util-to-text|hast-util-from-html-isomorphic|hast-util-from-html|hast-util-from-dom|hast-util-from-parse5|hast-util-parse-selector|hastscript|unist-util-remove-position)[\\/]/;
+
 // Stamp the git commit this bundle was built from into `__KB_BUILD_SHA__`.
 // The daemon carries the same stamp (crates/kb-buildstamp/build.rs, injected
 // into kb-server via `set_build_stamp` — PF-B1)
@@ -56,7 +64,7 @@ function gitSha(): string {
 // in an IIFE. Two guards: scripts/ci/check-annotate-bundle.cjs (a structural
 // parse of dist/annotate.js, run by ci.yml's e2e job after the build -- it is NOT part of
 // `npm run build`, which runs only scripts/check-main-chunk.mjs for the
-// mermaid-out-of-the-shell check below) and the behavioural
+// mermaid- and KaTeX-out-of-the-shell check below) and the behavioural
 // tests/e2e/annotator-bundle-isolation.spec.ts (e2e job only) — keep the
 // source IIFE.
 export default defineConfig({
@@ -129,6 +137,17 @@ export default defineConfig({
         // step of `npm run build`, so `just ci-spa` and the web CI jobs run it) now fails the build if the mermaid chunk (found
         // by its mermaidAPI export, not by size) is in the shell's static
         // import closure.
+        //
+        // CVRICH1 - KaTeX is in NO group either, for the same reason, and the
+        // `markdown` group steps around the math stack: its pattern matches
+        // `remark-*`/`micromark*`/`mdast*`/`hast*`/`unist*` by path, which
+        // would put remark-math and the packages only it and rehype-katex
+        // import (MATH_ONLY_PKG; micromark-extension-math imports katex
+        // itself) into a chunk the shell loads statically. Left out, they
+        // travel with the one `import()` in src/terminal/convview/mdMath.ts.
+        // A package the eager Markdown stack starts to import must leave
+        // MATH_ONLY_PKG; the same script fails the build on a KaTeX chunk
+        // (found by its parse-error text) in the shell's static closure.
         codeSplitting: {
           groups: [
             {
@@ -138,7 +157,7 @@ export default defineConfig({
             },
             {
               name: "markdown",
-              test: /node_modules[\\/](?:.*[\\/])?(?:react-markdown|remark-[^\\/]*|micromark[^\\/]*|mdast[^\\/]*|unist[^\\/]*|hast[^\\/]*)[\\/]/,
+              test: (id: string) => MARKDOWN_PKG.test(id) && !MATH_ONLY_PKG.test(id),
               priority: 30,
             },
             {

@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  FOLD_WORK_KEY,
   HINT_SEEN_KEY,
   KINDS_KEY,
   MAX_RAW,
   RAW_KEY,
   STRIP_KEY,
+  getFoldWork,
   getHintSeen,
   getKinds,
   getPrefsSnapshot,
@@ -13,6 +15,7 @@ import {
   getStrip,
   prefs,
   resetPrefsSnapshotForTests,
+  setFoldWork,
   setHintSeen,
   setKinds,
   setRaw,
@@ -133,6 +136,30 @@ describe("hint seen", () => {
   });
 });
 
+describe("fold work", () => {
+  it("is on when absent, round-trips, and stores only the off state", () => {
+    const s = mem();
+    expect(getFoldWork(s)).toBe(true);
+    setFoldWork(false, s);
+    expect(getFoldWork(s)).toBe(false);
+    expect(s.data.get(FOLD_WORK_KEY)).toBe("false");
+    setFoldWork(true, s);
+    expect(getFoldWork(s)).toBe(true);
+    expect(s.data.has(FOLD_WORK_KEY)).toBe(false);
+  });
+
+  it("a corrupt or foreign stored value reads as on", () => {
+    for (const bad of ["{nope", "\"false\"", "0", "null", "[]", "", "true"]) expect(getFoldWork(mem({ [FOLD_WORK_KEY]: bad })), bad).toBe(true);
+    expect(getFoldWork(mem({ [FOLD_WORK_KEY]: "false" }))).toBe(false);
+  });
+
+  it("a storage that cannot be read reads as on, and a failed write is silent", () => {
+    expect(getFoldWork(throwing)).toBe(true);
+    expect(getFoldWork(null)).toBe(true);
+    expect(() => setFoldWork(false, throwing)).not.toThrow();
+  });
+});
+
 describe("storage failures degrade silently", () => {
   it("reads and writes never throw", () => {
     expect(() => {
@@ -167,6 +194,18 @@ describe("live store", () => {
     expect(getPrefsSnapshot()).toBe(b);
   });
 
+  it("the work fold is in the snapshot: on by default, replaced only when it changes", () => {
+    const a = getPrefsSnapshot();
+    expect(a.foldWork).toBe(true);
+    prefs.setFoldWork(true);
+    expect(getPrefsSnapshot()).toBe(a);
+    prefs.setFoldWork(false);
+    const b = getPrefsSnapshot();
+    expect(b).not.toBe(a);
+    expect(b.foldWork).toBe(false);
+    expect(localStorage.getItem(FOLD_WORK_KEY)).toBe("false");
+  });
+
   it("a storage event from another tab refreshes subscribers", async () => {
     const { createElement } = await import("react");
     const { act } = await import("react");
@@ -174,8 +213,11 @@ describe("live store", () => {
     const { useConvViewPrefs } = await import("./convViewPrefs");
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const seen: Array<number | null> = [];
+    const folds: boolean[] = [];
     function Probe(): null {
-      seen.push(useConvViewPrefs().strip);
+      const p = useConvViewPrefs();
+      seen.push(p.strip);
+      folds.push(p.foldWork);
       return null;
     }
     const host = document.createElement("div");
@@ -193,6 +235,13 @@ describe("live store", () => {
       window.dispatchEvent(new StorageEvent("storage", { key: "other" }));
     });
     expect(seen).toHaveLength(n);
+    // The work fold is one of the view's own keys: another tab turning it off reaches this one.
+    expect(folds.at(-1)).toBe(true);
+    localStorage.setItem(FOLD_WORK_KEY, "false");
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: FOLD_WORK_KEY }));
+    });
+    expect(folds.at(-1)).toBe(false);
     act(() => root.unmount());
   });
 });

@@ -110,7 +110,10 @@ export function promptText(turn: Turn): string {
   return out.join("\n\n");
 }
 
-/** Stored kind states over the defaults; an unknown value falls back to the default. */
+/**
+ * Stored kind states over the defaults; an unknown value falls back to the default, and so does a
+ * kind the stored record does not have (CVRICH1: a record from before the Thinking chip reads folded).
+ */
 export function statesFromPrefs(stored: Readonly<Record<string, string>>): KindStates {
   const out: KindStates = { ...DEFAULT_KIND_STATES };
   for (const k of KIND_CHIPS) {
