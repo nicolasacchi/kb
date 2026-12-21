@@ -7,9 +7,26 @@
 //! of its own and relies on the allowlist having run.
 //!
 //! The text is the product: windows, outline offsets and `rev` are all cut
-//! from the final string, so the three always agree. No attribute value
-//! other than an image's `alt` and a resolvable same-kb link target ever
-//! reaches the output: no `src`, no `data:` URI, no foreign `href`.
+//! from the final string, so the three always agree. No ATTRIBUTE value
+//! other than an image's `alt`, a heading `id` and a resolvable same-kb link
+//! target ever reaches the output: no `src`, no `data:` URI, no foreign
+//! `href`.
+//!
+//! WHAT THIS MODULE DOES NOT DO. Text nodes pass through. The real input is
+//! `reader_html::render_body` output, which PRINTS an external URL as text
+//! (` (url)`) after its anchor; suppressing that is the caller's job (the read
+//! unit asks `render_body` not to print them), not something this function can
+//! undo. And body text is untrusted DOCUMENT CONTENT: it can imitate Markdown
+//! structure (a `#` line, a fence, a `[x](y)`), so a reader must not take
+//! structure from it. Only the response headers and the JSON outline are
+//! statements by the daemon.
+//!
+//! Every text sink (text nodes, `pre` and inline code, `alt`, link labels,
+//! table cells, heading text) drops control characters other than newline and
+//! tab and every character of [`super::FORMAT_RANGES`] (zero-width, bidi,
+//! tags, variation selectors): the document-to-agent direction must not carry
+//! an invisible payload. The conversion is depth-bounded
+//! ([`MAX_DEPTH`]) because the tree it walks is attacker-shaped.
 //!
 //! One deliberate normalisation: the output never holds three consecutive
 //! newlines, so a code block with two blank lines in a row is stored with one.
@@ -18,6 +35,14 @@ use std::collections::HashMap;
 
 use scraper::{Html, Node};
 use sha2::{Digest as _, Sha256};
+
+use super::is_format_char;
+
+/// Structural recursion stops here; deeper content becomes flat text.
+const MAX_DEPTH: usize = 128;
+/// A table row never has more columns than this; further cells are joined
+/// into the last one.
+const MAX_TABLE_COLS: usize = 64;
 
 type NodeRef<'a> = ego_tree::NodeRef<'a, Node>;
 
@@ -34,13 +59,24 @@ pub struct Heading {
 /// The converted document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestText {
-    pub text: String,
+    text: String,
     /// Headings that have an `id`, in document order.
     pub headings: Vec<Heading>,
     /// `(offset, level)` of EVERY heading, with or without an id: section
     /// windows end at the next heading of the same or a higher level.
     bounds: Vec<(usize, u8)>,
 }
+
+impl GuestText {
+    /// The converted document.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// A line redactor: applied to every assembled line (and heading text)
+/// BEFORE offsets are computed. A newline in its output becomes a space.
+pub type Redactor<'a> = &'a (dyn Fn(&str) -> String + Sync);
 
 /// What a link may resolve to.
 pub struct TextCtx<'a> {
@@ -49,6 +85,8 @@ pub struct TextCtx<'a> {
     /// `href` exactly as it appears in the sanitised HTML to the id of the
     /// document it names inside the SAME kb.
     pub links: &'a HashMap<String, String>,
+    /// The final-text redaction pass, when the caller has outbound rules.
+    pub redact: Option<Redactor<'a>>,
 }
 
 /// How a tag is converted. Every tag of [`reader_html::TAGS`] is classified
@@ -171,6 +209,14 @@ struct Cx<'a> {
     ctx: &'a TextCtx<'a>,
     /// `(id, level, text)` per heading, indexed by the marker.
     heads: Vec<(Option<String>, u8, String)>,
+    /// Current structural recursion depth (see [`MAX_DEPTH`]).
+    depth: usize,
+}
+
+/// May this character reach the output? Controls, the invisible table and
+/// the private-use marker pair are dropped.
+fn keep_char(c: char) -> bool {
+    !(c.is_control() || is_format_char(c) || c == MARK_OPEN || c == MARK_CLOSE)
 }
 
 /// Convert a sanitised fragment to text.
@@ -179,41 +225,60 @@ pub fn to_text(sanitised_html: &str, ctx: &TextCtx<'_>) -> GuestText {
     let mut cx = Cx {
         ctx,
         heads: Vec::new(),
+        depth: 0,
     };
     let blocks = blocks(html.tree.root(), &mut cx);
     let raw = blocks.join("\n\n");
     let collapsed = collapse_newlines(&raw);
-    // Resolve markers into offsets over the final string.
+    let redact = |line: &str| -> String {
+        match ctx.redact {
+            Some(f) => f(line).replace(['\n', '\r'], " "),
+            None => line.to_string(),
+        }
+    };
+    // Redact line by line, THEN resolve heading markers into offsets over the
+    // final string: a redactor that lengthens or shortens a line cannot
+    // leave an offset pointing into the middle of another one.
     let mut text = String::with_capacity(collapsed.len());
     let mut headings = Vec::new();
     let mut bounds = Vec::new();
-    let mut chars = collapsed.chars();
-    while let Some(c) = chars.next() {
-        if c == MARK_OPEN {
-            let mut digits = String::new();
-            for d in chars.by_ref() {
-                if d == MARK_CLOSE {
-                    break;
-                }
-                digits.push(d);
-            }
-            let line_start = text.rfind('\n').map(|i| i + 1).unwrap_or(0);
-            if let Some((id, level, htext)) =
-                digits.parse::<usize>().ok().and_then(|i| cx.heads.get(i))
-            {
-                bounds.push((line_start, *level));
-                if let Some(id) = id {
-                    headings.push(Heading {
-                        id: id.clone(),
-                        level: *level,
-                        text: htext.clone(),
-                        offset: line_start,
-                    });
-                }
-            }
-        } else {
-            text.push(c);
+    for (n, line) in collapsed.split('\n').enumerate() {
+        if n > 0 {
+            text.push('\n');
         }
+        let offset = text.len();
+        let mut plain = String::with_capacity(line.len());
+        let mut marks = Vec::new();
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            if c == MARK_OPEN {
+                let mut digits = String::new();
+                for d in chars.by_ref() {
+                    if d == MARK_CLOSE {
+                        break;
+                    }
+                    digits.push(d);
+                }
+                if let Some(i) = digits.parse::<usize>().ok().filter(|i| *i < cx.heads.len()) {
+                    marks.push(i);
+                }
+            } else {
+                plain.push(c);
+            }
+        }
+        for i in marks {
+            let (id, level, htext) = &cx.heads[i];
+            bounds.push((offset, *level));
+            if let Some(id) = id {
+                headings.push(Heading {
+                    id: id.clone(),
+                    level: *level,
+                    text: redact(htext),
+                    offset,
+                });
+            }
+        }
+        text.push_str(&redact(&plain));
     }
     let trimmed = text.trim_matches(['\n', ' ']);
     let mut out = trimmed.to_string();
@@ -254,17 +319,29 @@ fn collapse_newlines(s: &str) -> String {
 
 fn push_text(buf: &mut String, t: &str) {
     for c in t.chars() {
-        if c == MARK_OPEN || c == MARK_CLOSE {
-            continue;
-        }
         if c.is_whitespace() {
             if !buf.is_empty() && !buf.ends_with(' ') && !buf.ends_with('\n') {
                 buf.push(' ');
             }
-        } else {
+        } else if keep_char(c) {
             buf.push(c);
         }
     }
+}
+
+/// All text under `node` as one inline run, by an ITERATIVE walk (no
+/// recursion): what a subtree deeper than [`MAX_DEPTH`] collapses to.
+fn flat_text(node: NodeRef<'_>) -> String {
+    let mut s = String::new();
+    for d in node.descendants() {
+        if let Node::Text(t) = d.value() {
+            push_text(&mut s, t);
+            if !s.is_empty() && !s.ends_with(' ') {
+                s.push(' ');
+            }
+        }
+    }
+    s
 }
 
 /// Normalise one inline run: each line trimmed, empty lines dropped.
@@ -280,8 +357,22 @@ fn flush_inline(run: &mut String, out: &mut Vec<String>) {
     run.clear();
 }
 
-/// The blocks of `node`'s children.
+/// The blocks of `node`'s children. Depth-bounded: past [`MAX_DEPTH`] the
+/// subtree is its flat text as one block.
 fn blocks(node: NodeRef<'_>, cx: &mut Cx<'_>) -> Vec<String> {
+    if cx.depth >= MAX_DEPTH {
+        let mut run = flat_text(node);
+        let mut out = Vec::new();
+        flush_inline(&mut run, &mut out);
+        return out;
+    }
+    cx.depth += 1;
+    let out = blocks_at(node, cx);
+    cx.depth -= 1;
+    out
+}
+
+fn blocks_at(node: NodeRef<'_>, cx: &mut Cx<'_>) -> Vec<String> {
     let mut out = Vec::new();
     let mut run = String::new();
     for child in node.children() {
@@ -318,7 +409,12 @@ fn block(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>) -> Vec<String> {
             if text.is_empty() {
                 return Vec::new();
             }
-            let id = el.attr("id").map(str::to_string).filter(|s| !s.is_empty());
+            // an id that carries an invisible or control character is not a
+            // usable anchor: the heading stays in the text, off the outline
+            let id = el
+                .attr("id")
+                .filter(|s| !s.is_empty() && s.chars().all(keep_char))
+                .map(str::to_string);
             let idx = cx.heads.len();
             cx.heads.push((id, level, text.clone()));
             vec![format!(
@@ -373,7 +469,6 @@ fn block(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>) -> Vec<String> {
             let mut raw = String::new();
             pre_text(node, &mut raw);
             let body = raw.strip_suffix('\n').unwrap_or(&raw).to_string();
-            let body = body.replace([MARK_OPEN, MARK_CLOSE], "");
             let fence = "`".repeat(longest_backtick_run(&body).max(2) + 1);
             vec![format!("{fence}\n{body}\n{fence}")]
         }
@@ -453,12 +548,20 @@ fn list_item(li: NodeRef<'_>, marker: &str, cx: &mut Cx<'_>) -> Option<String> {
     Some(out)
 }
 
+/// The verbatim text under `node` (`br` is a newline), by an iterative
+/// walk. Control characters other than newline and tab and the invisible
+/// table are dropped.
 fn pre_text(node: NodeRef<'_>, out: &mut String) {
-    for c in node.children() {
-        match c.value() {
-            Node::Text(t) => out.push_str(t),
+    for d in node.descendants().skip(1) {
+        match d.value() {
+            Node::Text(t) => {
+                for c in t.chars() {
+                    if c == '\n' || c == '\t' || keep_char(c) {
+                        out.push(c);
+                    }
+                }
+            }
             Node::Element(e) if e.name() == "br" => out.push('\n'),
-            Node::Element(_) => pre_text(c, out),
             _ => {}
         }
     }
@@ -485,6 +588,16 @@ fn one_line(s: &str) -> String {
 /// The inline rendering of everything under `node`, block tags included
 /// (their text is kept, separated by a space).
 fn inline_children(node: NodeRef<'_>, cx: &mut Cx<'_>) -> String {
+    if cx.depth >= MAX_DEPTH {
+        return flat_text(node);
+    }
+    cx.depth += 1;
+    let out = inline_children_at(node, cx);
+    cx.depth -= 1;
+    out
+}
+
+fn inline_children_at(node: NodeRef<'_>, cx: &mut Cx<'_>) -> String {
     let mut run = String::new();
     for child in node.children() {
         match child.value() {
@@ -516,7 +629,7 @@ fn inline(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>, run: &mut String) {
             let alt = one_line(el.attr("alt").unwrap_or(""));
             let alt: String = alt
                 .chars()
-                .filter(|c| *c != '[' && *c != ']' && *c != MARK_OPEN && *c != MARK_CLOSE)
+                .filter(|c| *c != '[' && *c != ']' && keep_char(*c))
                 .collect();
             if run.chars().last().is_some_and(|c| !c.is_whitespace()) {
                 run.push(' ');
@@ -530,7 +643,7 @@ fn inline(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>, run: &mut String) {
         Class::Code => {
             let mut t = String::new();
             pre_text(node, &mut t);
-            let t = one_line(&t.replace([MARK_OPEN, MARK_CLOSE], ""));
+            let t = one_line(&t);
             if t.is_empty() {
                 return;
             }
@@ -554,7 +667,13 @@ fn inline(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>, run: &mut String) {
             let inner = one_line(&inline_children(node, cx));
             let target = el
                 .attr("href")
-                .and_then(|h| cx.ctx.links.get(h))
+                .and_then(|h| {
+                    // exact href first, then the part before a `#fragment`
+                    cx.ctx
+                        .links
+                        .get(h)
+                        .or_else(|| h.split_once('#').and_then(|(p, _)| cx.ctx.links.get(p)))
+                })
                 .map(|id| format!("{}/{}", cx.ctx.kb, id));
             match target {
                 Some(t) => {
@@ -594,28 +713,40 @@ fn table(node: NodeRef<'_>, cx: &mut Cx<'_>) -> Vec<String> {
         v.resize(cols, String::new());
         format!("| {} |", v.join(" | "))
     };
-    let mut lines = vec![fmt(&rows[0].1)];
+    // Only a first row of `th` cells is a header; a table without one gets an
+    // empty header line (a pipe table needs one) and every row stays a row.
+    let (head, body): (Vec<String>, &[(bool, Vec<String>)]) = if rows[0].0 {
+        (rows[0].1.clone(), &rows[1..])
+    } else {
+        (Vec::new(), &rows[..])
+    };
+    let mut lines = vec![fmt(&head)];
     lines.push(format!("| {} |", vec!["---"; cols].join(" | ")));
-    for (_, r) in rows.iter().skip(1) {
+    for (_, r) in body {
         lines.push(fmt(r));
     }
     out.push(lines.join("\n"));
     out
 }
 
+/// Rows and captions of a table, in document order, by an explicit stack (no
+/// recursion). A `tr` is read whole and not descended into; a row keeps at
+/// most [`MAX_TABLE_COLS`] cells, the rest joined into the last with a space.
 fn collect_rows(
     node: NodeRef<'_>,
     cx: &mut Cx<'_>,
     rows: &mut Vec<(bool, Vec<String>)>,
     captions: &mut Vec<String>,
 ) {
-    for c in node.children() {
+    let mut stack: Vec<NodeRef<'_>> = node.children().collect();
+    stack.reverse();
+    while let Some(c) = stack.pop() {
         let Node::Element(e) = c.value() else {
             continue;
         };
         match e.name() {
             "tr" => {
-                let mut cells = Vec::new();
+                let mut cells: Vec<String> = Vec::new();
                 let mut header = false;
                 for cell in c.children() {
                     if let Node::Element(ce) = cell.value() {
@@ -623,8 +754,15 @@ fn collect_rows(
                             header = true;
                         }
                         if matches!(ce.name(), "th" | "td") {
-                            let t = one_line(&inline_children(cell, cx));
-                            cells.push(t.replace('|', "\\|"));
+                            let t = one_line(&inline_children(cell, cx)).replace('|', "\\|");
+                            if cells.len() >= MAX_TABLE_COLS {
+                                if let Some(last) = cells.last_mut() {
+                                    last.push(' ');
+                                    last.push_str(&t);
+                                }
+                            } else {
+                                cells.push(t);
+                            }
                         }
                     }
                 }
@@ -636,7 +774,11 @@ fn collect_rows(
                     captions.push(t);
                 }
             }
-            _ => collect_rows(c, cx, rows, captions),
+            _ => {
+                let at = stack.len();
+                stack.extend(c.children());
+                stack[at..].reverse();
+            }
         }
     }
 }
@@ -718,7 +860,7 @@ pub fn section_window(t: &GuestText, heading_id: &str, limit: usize) -> Option<W
         .find(|(off, lvl)| *off > h.offset && *lvl <= h.level)
         .map(|(off, _)| *off)
         .unwrap_or(t.text.len());
-    window(&t.text[..end], h.offset, limit)
+    window(t.text.get(..end)?, h.offset, limit)
 }
 
 #[cfg(test)]
@@ -727,7 +869,11 @@ mod tests {
     use crate::reader_html;
 
     fn ctx_with<'a>(links: &'a HashMap<String, String>) -> TextCtx<'a> {
-        TextCtx { kb: "notes", links }
+        TextCtx {
+            kb: "notes",
+            links,
+            redact: None,
+        }
     }
 
     fn conv(html: &str) -> GuestText {
@@ -812,12 +958,13 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
     }
 
     #[test]
-    fn links_resolve_only_through_the_map_and_foreign_hrefs_never_appear() {
+    fn an_anchor_href_is_dropped_unless_the_map_resolves_it_and_its_text_stays() {
         let mut links = HashMap::new();
         links.insert("../d/abc123".to_string(), "abc123".to_string());
         let ctx = TextCtx {
             kb: "notes",
             links: &links,
+            redact: None,
         };
         let t = to_text(
             r#"<p><a href="../d/abc123">the doc</a> <a href="https://evil.example/x">outside</a> <a href="javascript:alert(1)">js</a> <a href="../d/zzz">gone</a></p>"#,
@@ -827,6 +974,32 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
         for needle in ["javascript", "evil.example", "https:", "zzz"] {
             assert!(!t.text.contains(needle), "{needle}: {}", t.text);
         }
+    }
+
+    #[test]
+    fn a_url_printed_as_text_passes_through_because_suppressing_it_is_the_callers_job() {
+        // reader_html::render_body prints an external anchor's URL as a text
+        // node; this module cannot tell it from prose and does not claim to.
+        let t =
+            conv("<p><a href=\"https://evil.example/x\">outside</a> (https://evil.example/x)</p>");
+        assert_eq!(t.text, "outside (https://evil.example/x)\n");
+    }
+
+    #[test]
+    fn a_same_kb_link_with_a_fragment_resolves_on_the_part_before_the_hash() {
+        let mut links = HashMap::new();
+        links.insert("../d/abc123".to_string(), "abc123".to_string());
+        let ctx = TextCtx {
+            kb: "notes",
+            links: &links,
+            redact: None,
+        };
+        let t = to_text(
+            r##"<p><a href="../d/abc123#r-sec">sec</a> <a href="../d/other#x">no</a></p>"##,
+            &ctx,
+        );
+        assert_eq!(t.text, "[sec](notes/abc123) no\n");
+        assert!(!t.text.contains("r-sec"));
     }
 
     #[test]
@@ -939,5 +1112,194 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
         let w = section_window(&t, "r-a", 13).unwrap();
         assert_eq!(&t.text[w.start..w.end], "# A\n\na body\n\n");
         assert_eq!(w.next_offset, Some(w.end));
+    }
+
+    fn nested(open: &str, close: &str, n: usize, inner: &str) -> String {
+        let mut s = String::with_capacity(n * (open.len() + close.len()) + inner.len());
+        for _ in 0..n {
+            s.push_str(open);
+        }
+        s.push_str(inner);
+        for _ in 0..n {
+            s.push_str(close);
+        }
+        s
+    }
+
+    #[test]
+    fn fifty_thousand_nested_blockquotes_convert_without_overflow() {
+        let t = conv(&nested(
+            "<blockquote>",
+            "</blockquote>",
+            50_000,
+            "innermost-bq",
+        ));
+        assert!(t.text.contains("innermost-bq"));
+    }
+
+    #[test]
+    fn fifty_thousand_nested_divs_convert_without_overflow() {
+        let t = conv(&nested("<div>", "</div>", 50_000, "innermost-div"));
+        assert!(t.text.contains("innermost-div"));
+    }
+
+    #[test]
+    fn fifty_thousand_nested_spans_convert_without_overflow() {
+        let t = conv(&nested("<span>", "</span>", 50_000, "innermost-span"));
+        assert!(t.text.contains("innermost-span"));
+    }
+
+    #[test]
+    fn fifty_thousand_nested_list_items_convert_without_overflow() {
+        let t = conv(&nested("<ul><li>", "</li></ul>", 50_000, "innermost-li"));
+        assert!(t.text.contains("innermost-li"));
+    }
+
+    #[test]
+    fn fifty_thousand_nested_tables_convert_without_overflow() {
+        let t = conv(&nested(
+            "<table><tr><td>",
+            "</td></tr></table>",
+            50_000,
+            "innermost-table",
+        ));
+        assert!(t.text.contains("innermost-table"));
+    }
+
+    #[test]
+    fn fifty_thousand_nested_pre_children_convert_without_overflow() {
+        let t = conv(&format!(
+            "<pre>{}</pre><p>after</p>",
+            nested("<span>", "</span>", 50_000, "innermost-pre")
+        ));
+        assert!(t.text.contains("innermost-pre") && t.text.contains("after"));
+    }
+
+    #[test]
+    fn content_just_inside_the_depth_cap_keeps_its_structure() {
+        let t = conv(&nested("<blockquote>", "</blockquote>", 20, "shallow"));
+        assert!(t.text.contains("> > > shallow"), "{}", t.text);
+    }
+
+    #[test]
+    fn a_wide_row_does_not_pad_every_row() {
+        let wide: String = (0..200).map(|i| format!("<td>c{i}</td>")).collect();
+        let mut html = format!("<table><tr><th>h</th></tr><tr>{wide}</tr>");
+        for _ in 0..500 {
+            html.push_str("<tr><td>x</td></tr>");
+        }
+        html.push_str("</table>");
+        let t = conv(&html);
+        for line in t.text.lines().filter(|l| l.starts_with('|')) {
+            assert!(
+                line.matches(" | ").count() < MAX_TABLE_COLS,
+                "a line has more than {MAX_TABLE_COLS} columns"
+            );
+        }
+        // the overflow is joined into the last column, not lost
+        assert!(t.text.contains("c63 c64 c65") && t.text.contains("c199"));
+    }
+
+    #[test]
+    fn a_table_without_th_has_no_header_row() {
+        let t = conv("<table><tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></table>");
+        assert_eq!(t.text, "|  |  |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n");
+        let t = conv("<table><tr><th>A</th></tr><tr><td>1</td></tr></table>");
+        assert_eq!(t.text, "| A |\n| --- |\n| 1 |\n");
+    }
+
+    #[test]
+    fn nested_ordered_lists_indent_two_spaces() {
+        let t = conv("<ol><li>a<ol><li>b</li><li>c</li></ol></li><li>d</li></ol>");
+        assert_eq!(t.text, "1. a\n  1. b\n  2. c\n2. d\n");
+    }
+
+    const BAD: &str = "\u{202E}\u{200B}\u{E0041}\u{FE0F}\u{7}\u{1b}\u{AD}";
+
+    #[test]
+    fn invisible_and_control_characters_are_dropped_by_every_text_sink() {
+        let b = BAD;
+        let cases = [
+            ("paragraph", format!("<p>a{b}b</p>")),
+            ("pre", format!("<pre>a{b}b</pre>")),
+            ("inline code", format!("<p><code>a{b}b</code></p>")),
+            ("alt", format!("<p><img alt=\"a{b}b\" src=\"x\"></p>")),
+            ("link label", format!("<p><a href=\"nope\">a{b}b</a></p>")),
+            (
+                "table cell",
+                format!("<table><tr><th>h</th></tr><tr><td>a{b}b</td></tr></table>"),
+            ),
+            ("heading", format!("<h2 id=\"r-x\">a{b}b</h2>")),
+            ("emphasis", format!("<p><em>a{b}b</em></p>")),
+        ];
+        for (sink, html) in cases {
+            let t = conv(&html);
+            assert!(t.text.contains("ab"), "{sink}: {:?}", t.text);
+            for c in b.chars() {
+                assert!(!t.text.contains(c), "{sink} kept U+{:04X}", c as u32);
+            }
+            for h in &t.headings {
+                assert_eq!(h.text, "ab", "{sink}");
+            }
+        }
+        // a tab and newline survive inside a code block
+        assert_eq!(conv("<pre>a\tb\nc</pre>").text, "```\na\tb\nc\n```\n");
+        // an id with an invisible character is not an outline anchor
+        let t = conv("<h2 id=\"r-\u{200B}x\">T</h2>");
+        assert!(t.headings.is_empty() && t.text == "## T\n");
+    }
+
+    #[test]
+    fn a_redactor_that_changes_line_lengths_keeps_every_heading_offset_on_its_heading_line() {
+        let redact = |l: &str| -> String {
+            l.replace("SECRET", "[redacted-by-a-much-longer-rule]")
+                .replace("long-long-long-word", "w")
+        };
+        let links = HashMap::new();
+        let ctx = TextCtx {
+            kb: "notes",
+            links: &links,
+            redact: Some(&redact),
+        };
+        let t = to_text(
+            r#"<h1 id="r-a">Title SECRET</h1><p>SECRET body SECRET</p><p>long-long-long-word</p><h2 id="r-b">Second</h2><p>x</p><h2 id="r-c">SECRET third</h2><p>end</p>"#,
+            &ctx,
+        );
+        assert!(!t.text().contains("SECRET"));
+        assert_eq!(t.headings.len(), 3);
+        for h in &t.headings {
+            let line = t.text()[h.offset..].lines().next().unwrap();
+            assert!(
+                line.starts_with(&"#".repeat(h.level as usize)),
+                "{h:?} {line:?}"
+            );
+            assert!(line.ends_with(&h.text), "{h:?} {line:?}");
+            assert!(!h.text.contains("SECRET"), "the outline is redacted too");
+        }
+        // a section cut from the redacted text lands on heading boundaries
+        let w = section_window(&t, "r-b", 10_000).unwrap();
+        assert!(t.text()[w.start..w.end].starts_with("## Second"));
+        assert!(!t.text()[w.start..w.end].contains("third"));
+        // a newline returned by a redactor cannot break the line structure
+        let nl = |l: &str| l.replace("Second", "Sec\nond");
+        let ctx = TextCtx {
+            kb: "notes",
+            links: &links,
+            redact: Some(&nl),
+        };
+        let t = to_text(r#"<h2 id="r-b">Second</h2><p>x</p>"#, &ctx);
+        assert_eq!(t.text(), "## Sec ond\n\nx\n");
+        assert_eq!(t.headings[0].offset, 0);
+    }
+
+    #[test]
+    fn section_window_never_slices_out_of_range() {
+        let mut t = conv(r#"<h1 id="r-a">A</h1><p>body</p>"#);
+        t.bounds.push((10_000, 1));
+        // a bound past the end of the text answers None, it does not slice
+        assert!(section_window(&t, "r-a", 100).is_none());
+        t.text.truncate(2);
+        t.headings[0].offset = 0;
+        let _ = section_window(&t, "r-a", 100);
     }
 }
