@@ -70,7 +70,7 @@
 
 use crate::middleware::{error_to_problem_json, Identity};
 use crate::routes::is_safe_id;
-use crate::state::KbHandles;
+use crate::state::{KbContext, KbHandles};
 use axum::{
     body::Body,
     extract::{Extension, Path, Query, State},
@@ -246,6 +246,11 @@ struct ReviewRow {
     /// consumer can read `.tags` without a null check. NOT the artifact's
     /// `kb-tags`: a different namespace that is deliberately never mirrored.
     tags: Vec<String>,
+    /// Who wrote the row, when stamped: an operator-tier identity, or
+    /// `<label>.<token-id>@reader` for a comment typed through a shared
+    /// reader link (provenance an agent must be able to see).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
     /// v0.40 TN2 — this row is a private note. Only ever `true` on a read
     /// that passed `?visibility=all`; the default public read cannot
     /// produce one.
@@ -395,6 +400,18 @@ pub(crate) fn emit_updated_gated(
     }
 }
 
+/// Who owns a row for edit/delete/retag: the operator for a row with no
+/// stamped `user` AND for a row written through a reader link (`user` ends in
+/// the reserved `@reader` suffix). Nobody in the operator tier can hold a
+/// `...@reader` identity, so without this a comment left through a link could
+/// be resolved but never deleted, edited or retagged by anyone.
+fn row_owner<'a>(row_user: Option<&'a str>, operator: &'a str) -> &'a str {
+    match row_user {
+        Some(u) if !kb_core::reader_tokens::is_reader_user(u) => u,
+        _ => operator,
+    }
+}
+
 /// Ownership for comment/reply body EDIT + DELETE (v0.34 Y1 attribution
 /// hygiene, not an ACL). A row with `user=None` belongs to the operator.
 /// Returns `None` when allowed, or a 403 problem+json response.
@@ -403,7 +420,7 @@ fn forbid_if_not_owner(
     row_user: Option<&str>,
     operator: &str,
 ) -> Option<Response<Body>> {
-    let owner = row_user.unwrap_or(operator);
+    let owner = row_owner(row_user, operator);
     if identity.user == owner {
         return None;
     }
@@ -481,6 +498,42 @@ fn to_value<T: Serialize>(v: &T) -> kb_core::Result<serde_json::Value> {
 }
 
 // --- add comment (creates the file on absence) -----------------------------
+
+/// The ledger tail of a brand-new PUBLIC comment: one `history` row and the
+/// `history.recorded` frame on the kb bus. Shared by `add_comment` and the
+/// reader-link write path so the two cannot drift. Best effort: a ledger
+/// failure never fails the comment that was already saved.
+pub(crate) async fn record_comment_history(
+    ctx: &KbContext,
+    kb_name: &KbName,
+    artifact_id: &str,
+    comment_id: &str,
+    user: &str,
+) {
+    let now_unix = Utc::now().timestamp();
+    if let Ok(history_id) = ctx
+        .storage
+        .history_record_comment(
+            artifact_id.to_string(),
+            comment_id.to_string(),
+            now_unix,
+            user.to_string(),
+        )
+        .await
+    {
+        ctx.bus.emit(
+            "history.recorded",
+            json!({
+                "kb": kb_name.as_str(),
+                "kind": "comment",
+                "id": history_id,
+                "artifact_id": artifact_id,
+                "comment_id": comment_id,
+                "user": user,
+            }),
+        );
+    }
+}
 
 pub async fn add_comment(
     State(state): State<Arc<KbHandles>>,
@@ -598,24 +651,7 @@ pub async fn add_comment(
     // event log, not a derived index, so un-privating a note does not
     // backfill its history row.
     if !created.is_private() {
-        let now_unix = Utc::now().timestamp();
-        if let Ok(history_id) = ctx
-            .storage
-            .history_record_comment(id.clone(), created.id.clone(), now_unix, user.clone())
-            .await
-        {
-            ctx.bus.emit(
-                "history.recorded",
-                json!({
-                    "kb": kb_name.as_str(),
-                    "kind": "comment",
-                    "id": history_id,
-                    "artifact_id": id,
-                    "comment_id": created.id,
-                    "user": user,
-                }),
-            );
-        }
+        record_comment_history(ctx, &kb_name, &id, &created.id, &user).await;
     }
 
     let body = match to_value(&created) {
@@ -1950,7 +1986,7 @@ pub async fn set_comment_meta(
             .find(|c| c.id == cid_row)
             .map(|c| c.user.clone());
         if let Some(row_user) = row_user {
-            let owner = row_user.as_deref().unwrap_or(operator.as_str());
+            let owner = row_owner(row_user.as_deref(), operator.as_str());
             if identity.user != owner {
                 *refused_owner_flag
                     .lock()
@@ -2720,6 +2756,7 @@ pub async fn list_reviews(
                 // --json` keys"). `private` can only be `true` when the
                 // request passed `?visibility=all`.
                 tags: c.tags,
+                user: c.user,
                 private: c.private,
             });
         }
@@ -2730,6 +2767,26 @@ pub async fn list_reviews(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reader_link_row_belongs_to_the_operator() {
+        use super::{forbid_if_not_owner, row_owner};
+        use crate::middleware::{Identity, IdentitySource};
+        use axum::http::StatusCode;
+        let ident = |u: &str| Identity {
+            user: u.to_string(),
+            source: IdentitySource::Loopback,
+        };
+        // The operator may moderate a reader-link row; anyone else may not.
+        assert!(forbid_if_not_owner(&ident("op"), Some("kindle-pw@reader"), "op").is_none());
+        let refused = forbid_if_not_owner(&ident("alice"), Some("kindle-pw@reader"), "op");
+        assert_eq!(refused.unwrap().status(), StatusCode::FORBIDDEN);
+        // An ordinary user's row and an unstamped row are unchanged.
+        assert!(forbid_if_not_owner(&ident("alice"), Some("alice"), "op").is_none());
+        assert!(forbid_if_not_owner(&ident("op"), Some("alice"), "op").is_some());
+        assert!(forbid_if_not_owner(&ident("op"), None, "op").is_none());
+        assert_eq!(row_owner(Some("@reader"), "op"), "@reader");
+    }
+
     use super::{
         find_comment, insert_keep_once, keep_comment_as_proposal, keep_label, keep_text, KeepError,
     };

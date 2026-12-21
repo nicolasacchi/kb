@@ -31,8 +31,9 @@ mount is the access boundary* (what a daemon's `kb.toml` mounts is what it can
 show), and anything that must cross a trust boundary goes through `kb share`,
 which scrubs. There is ONE deliberate, narrow exception, off by default: the
 optional `[reader]` surface (below) is a second trust boundary that issues
-read-only link tokens for a dedicated Host. It lives outside `/api`, grants no
-identity, and is not an ACL inside the operator tier.
+link tokens for a dedicated Host: read-only, unless a token is explicitly
+granted comments. It lives outside `/api`, grants no identity, and is not an ACL
+inside the operator tier.
 
 "Loopback peer" means the **raw TCP peer** is `127.0.0.1`/`::1` (or a peer
 listed in `[server] trusted_proxies`); `X-Forwarded-For` is never believed
@@ -49,7 +50,7 @@ about the peer itself.
 | Live transcript routes (`/api/sessions/presence`, `/api/sessions/{id}/live`) | Loopback peer only | Loopback, checked in the handler; no override | Serve unscrubbed mid-flight transcript bytes. `live-status` and the slate routes ride `auth_bearer` with a forced scrub floor. |
 | kb-code working-tree and ref mutations (checkout, suggestion apply, branch/ref writes), raw transcript text | Loopback peer only | Loopback; no `KB_ALLOW_NO_AUTH`-style override | Review-scoped mutations (comments, verdicts, dispositions) open to a bearer caller only with `[review] remote_mutations = true` (default `false`). |
 | kb-code `/api/*` (reads) | As the kb daemon | `auth_bearer` + its own `Host` allowlist | Loopback peers are always `Host`-checked; other peers once `hostnames` is non-empty. |
-| Reader links (`[reader]`, off by default) `GET /r/<token>/...` on the dedicated reader Host | **Whoever holds a link token** | A bearer capability in the URL path: SHA-256 compared in constant time against issued records, expiry (default 90 days, max 365) and revocation, per-token and per-client budgets | Read-only, an explicit corpus allowlist, never a memory-scope corpus; sanitised, redacted pages; every denial is one empty 404. The reader Host is refused on `/api`, `/capture` and `/metrics`. A plain-http hit is logged by the proxy in front of the daemon. See `docs/configuration.md` `[reader]`. |
+| Reader links (`[reader]`, off by default) `GET /r/<token>/...` on the dedicated reader Host | **Whoever holds a link token** | A bearer capability in the URL path: SHA-256 compared in constant time against issued records, expiry (default 90 days, max 365) and revocation, per-token and per-client budgets | Read-only unless the token is granted comments (opt-in per token AND per corpus; then ONE append of a plain-text comment, attributed `<label>.<token-id>@reader`, tagged `reader-link`); an explicit corpus allowlist, never a memory-scope corpus; sanitised, redacted pages; every denial is one empty 404. Residual risks: the `Origin` check on the comment POST must accept `Origin: null` (what a `no-referrer` page sends) so it is a second line, not a CSRF token, and the unguessable path is the credential; and agents read comments, so a comments grant is in effect permission to leave instructions for the operator's agents (provenance `@reader` / `reader-link` is the mitigation). The reader Host is refused on `/api`, `/capture` and `/metrics`. A plain-http hit is logged by the proxy in front of the daemon. See `docs/configuration.md` `[reader]`. |
 | Webhooks (`[webhooks]`) | Outbound only | n/a | Adds no inbound surface. Destinations are policy-filtered and the dialled IPs pinned per POST; redirects are disabled. |
 
 ### The `Host` guard (DNS rebinding)

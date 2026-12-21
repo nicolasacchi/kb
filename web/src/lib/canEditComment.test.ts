@@ -34,6 +34,14 @@ describe("canEditComment", () => {
     expect(canEditComment({}, "carol", undefined)).toBe(false);
   });
 
+  it("reader-link row (...@reader) belongs to the configured operator", () => {
+    expect(canEditComment({ user: "kindle-pw.3214b89c@reader" }, "carol", "carol")).toBe(true);
+    expect(canEditComment({ user: "kindle-pw.3214b89c@reader" }, "alice", "carol")).toBe(false);
+    expect(canEditComment({ user: "kindle-pw.3214b89c@reader" }, "carol", null)).toBe(false);
+    // The bare suffix is not a reader identity (mirrors is_reader_user).
+    expect(canEditComment({ user: "@reader" }, "carol", "carol")).toBe(false);
+  });
+
   it("operator cannot edit a teammate's stamped comment", () => {
     expect(canEditComment({ user: "alice" }, "carol", "carol")).toBe(false);
   });

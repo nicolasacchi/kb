@@ -6,6 +6,12 @@
 //! base64url (47 characters). The cleartext is shown once, by `kb reader
 //! issue`; only its SHA-256 is ever stored.
 //!
+//! A token reads. It may ALSO add comments only when its record carries the
+//! `comments` grant (absent = off), and then only in corpora the operator's
+//! `[reader] comment_corpora` allows; `kb reader issue --comments` and `kb
+//! reader set` write the flag. A comment written through a link is attributed
+//! to [`reader_user`] (`<label>@reader`) and tagged [`READER_COMMENT_TAG`].
+//!
 //! STORAGE. One small JSON file per token, `<id>.json`, inside the directory
 //! `[reader] tokens_dir` names. A directory rather than one file because the
 //! CLI (host) and the daemon (often a container) share it by bind mount, and
@@ -82,6 +88,70 @@ pub struct TokenRecord {
     pub revoked: bool,
     #[serde(default)]
     pub revoked_at: Option<i64>,
+    /// May this token read AND add comments (in corpora `[reader]
+    /// comment_corpora` allows)? Absent = false. An older daemon ignores the
+    /// key, which is the safe direction.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub comments: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Suffix of the attribution name stamped on a comment written through a
+/// reader link. Reserved: nobody in the operator tier can hold it.
+pub const READER_USER_SUFFIX: &str = "@reader";
+/// Comment tag stamped on every such comment.
+pub const READER_COMMENT_TAG: &str = "reader-link";
+
+/// `("Kindle PW", "3214b89c")` -> `"kindle-pw.3214b89c@reader"`. The token id
+/// (not a secret; `kb reader list` shows it) is part of the name, so two
+/// links that share a label never share an author. Lowercase ASCII; every character
+/// outside `[a-z0-9._-]` becomes `-`; runs of `-` collapse; leading and
+/// trailing `-._` are trimmed; at most 40 characters; an empty result is
+/// `link`. Always satisfies `identity::username_is_valid`.
+pub fn reader_user(label: &str, id: &str) -> String {
+    let mut slug = String::new();
+    for ch in label.chars() {
+        let c = ch.to_ascii_lowercase();
+        let c = if matches!(c, 'a'..='z' | '0'..='9' | '.' | '_' | '-') {
+            c
+        } else {
+            '-'
+        };
+        if c == '-' && slug.ends_with('-') {
+            continue;
+        }
+        slug.push(c);
+    }
+    let mut slug: String = slug
+        .trim_matches(|c| matches!(c, '-' | '.' | '_'))
+        .chars()
+        .take(40)
+        .collect();
+    slug = slug
+        .trim_matches(|c| matches!(c, '-' | '.' | '_'))
+        .to_string();
+    if slug.is_empty() {
+        slug = "link".to_string();
+    }
+    let id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .take(16)
+        .collect();
+    if id.is_empty() {
+        format!("{slug}{READER_USER_SUFFIX}")
+    } else {
+        format!("{slug}.{id}{READER_USER_SUFFIX}")
+    }
+}
+
+/// Does `user` carry the reserved reader-link suffix?
+pub fn is_reader_user(user: &str) -> bool {
+    user.len() > READER_USER_SUFFIX.len() && user.ends_with(READER_USER_SUFFIX)
 }
 
 impl TokenRecord {
@@ -133,6 +203,7 @@ pub fn issue(
         expires,
         revoked: false,
         revoked_at: None,
+        comments: false,
     };
     debug_assert!(token_shape_ok(&token));
     Ok((token, rec))
@@ -302,35 +373,59 @@ pub fn read_all(dir: &Path) -> Result<Vec<TokenRecord>, TokenError> {
     Ok(out)
 }
 
-/// Mark `id` revoked (idempotent) and rewrite its record atomically.
-/// Returns the updated record.
-pub fn revoke(dir: &Path, id_or_prefix: &str, now: i64) -> Result<TokenRecord, TokenError> {
+fn find_one(dir: &Path, id_or_prefix: &str) -> Result<TokenRecord, TokenError> {
     let all = read_all(dir)?;
     let hits: Vec<&TokenRecord> = all
         .iter()
         .filter(|r| !id_or_prefix.is_empty() && r.id.starts_with(id_or_prefix))
         .collect();
-    let mut rec = match hits.as_slice() {
-        [one] => (*one).clone(),
-        [] => {
-            return Err(TokenError::Record {
-                file: id_or_prefix.to_string(),
-                why: "no such token id".into(),
-            })
-        }
-        _ => {
-            return Err(TokenError::Record {
-                file: id_or_prefix.to_string(),
-                why: "ambiguous id prefix".into(),
-            })
-        }
-    };
+    match hits.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(TokenError::Record {
+            file: id_or_prefix.to_string(),
+            why: "no such token id".into(),
+        }),
+        _ => Err(TokenError::Record {
+            file: id_or_prefix.to_string(),
+            why: "ambiguous id prefix".into(),
+        }),
+    }
+}
+
+/// Mark `id` revoked (idempotent) and rewrite its record atomically.
+/// Returns the updated record.
+pub fn revoke(dir: &Path, id_or_prefix: &str, now: i64) -> Result<TokenRecord, TokenError> {
+    let mut rec = find_one(dir, id_or_prefix)?;
     if !rec.revoked {
         rec.revoked = true;
         rec.revoked_at = Some(now);
         write_record(dir, &rec)?;
     }
     Ok(rec)
+}
+
+/// Switch the comments grant of one record (id or unique prefix; same lookup
+/// and errors as [`revoke`]). Refuses a revoked or expired record. Returns the
+/// record and whether anything changed; rewrites atomically only when it did.
+pub fn set_comments(
+    dir: &Path,
+    id_or_prefix: &str,
+    on: bool,
+    now: i64,
+) -> Result<(TokenRecord, bool), TokenError> {
+    let mut rec = find_one(dir, id_or_prefix)?;
+    if !rec.is_live(now) {
+        return Err(TokenError::Record {
+            file: rec.id.clone(),
+            why: "token is revoked or expired".into(),
+        });
+    }
+    if rec.comments == on {
+        return Ok((rec, false));
+    }
+    rec.comments = on;
+    write_record(dir, &rec)?;
+    Ok((rec, true))
 }
 
 type Signature = Vec<(String, u64, i64, i64, i64, u64)>;
@@ -604,6 +699,86 @@ mod tests {
         );
         assert!(revoke(d.path(), "zzzz", 1).is_err());
         assert!(revoke(d.path(), "", 1).is_err());
+    }
+
+    #[test]
+    fn a_record_without_the_comments_key_is_read_only_and_round_trips_byte_identically() {
+        let d = tmp();
+        let (_, rec) = issue("ok", vec!["a".into()], 0, 10).unwrap();
+        write_record(d.path(), &rec).unwrap();
+        let path = d.path().join(format!("{}.json", rec.id));
+        let before = std::fs::read(&path).unwrap();
+        assert!(!String::from_utf8_lossy(&before).contains("comments"));
+        let all = read_all(d.path()).unwrap();
+        assert!(!all[0].comments);
+        write_record(d.path(), &all[0]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn set_comments_flips_the_grant_and_is_idempotent() {
+        let d = tmp();
+        let (_, rec) = issue("ok", vec![], 0, 1000).unwrap();
+        write_record(d.path(), &rec).unwrap();
+        let (r, changed) = set_comments(d.path(), &rec.id[..4], true, 5).unwrap();
+        assert!(r.comments && changed);
+        assert!(read_all(d.path()).unwrap()[0].comments);
+        let (_, changed) = set_comments(d.path(), &rec.id, true, 5).unwrap();
+        assert!(!changed);
+        let (r, changed) = set_comments(d.path(), &rec.id, false, 5).unwrap();
+        assert!(!r.comments && changed);
+        assert!(set_comments(d.path(), "zzzz", true, 5).is_err());
+        assert!(set_comments(d.path(), "", true, 5).is_err());
+        // expired
+        assert!(set_comments(d.path(), &rec.id, true, 1000).is_err());
+        // revoked
+        revoke(d.path(), &rec.id, 6).unwrap();
+        assert!(set_comments(d.path(), &rec.id, true, 7).is_err());
+        // ambiguous: two records sharing a first hex digit
+        let d2 = tmp();
+        for _ in 0..40 {
+            let (_, r) = issue("x", vec![], 0, 1000).unwrap();
+            write_record(d2.path(), &r).unwrap();
+        }
+        let all = read_all(d2.path()).unwrap();
+        let first = all[0].id.chars().next().unwrap().to_string();
+        if all.iter().filter(|r| r.id.starts_with(&first)).count() > 1 {
+            assert!(set_comments(d2.path(), &first, true, 5).is_err());
+        }
+    }
+
+    #[test]
+    fn reader_user_is_always_a_valid_reserved_username() {
+        let long = "x".repeat(70);
+        for label in [
+            "ereader",
+            "Kindle PW",
+            "  ",
+            "\u{c0}\u{c9}!",
+            long.as_str(),
+            "a@b",
+            "--.a_b.--",
+        ] {
+            let u = reader_user(label, "3214b89c");
+            assert!(crate::identity::username_is_valid(&u), "{label:?} -> {u}");
+            assert!(is_reader_user(&u), "{u}");
+        }
+        assert_eq!(
+            reader_user("Kindle PW", "3214b89c"),
+            "kindle-pw.3214b89c@reader"
+        );
+        assert_eq!(reader_user("  ", "3214b89c"), "link.3214b89c@reader");
+        // Same label, different token: different author.
+        assert_ne!(
+            reader_user("Kindle PW", "3214b89c"),
+            reader_user("Kindle PW", "6080e713")
+        );
+        assert_eq!(
+            reader_user(&long, "3214b89c").len(),
+            40 + 1 + 8 + READER_USER_SUFFIX.len()
+        );
+        assert!(!is_reader_user("@reader"));
+        assert!(!is_reader_user("someone"));
     }
 
     #[test]

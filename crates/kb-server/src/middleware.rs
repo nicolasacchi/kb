@@ -41,6 +41,19 @@ pub async fn origin_allowlist(
     if !is_state_changing(req.method()) {
         return next.run(req).await;
     }
+    // The reader Host is a separate boundary with its own POST gate
+    // (`routes::reader`): its `no-referrer` pages make a browser send
+    // `Origin: null`, which this allowlist would turn into a 403
+    // problem+json before the reader could give its uniform answer.
+    // `/api`, `/capture` and `/metrics` on that Host are still refused by
+    // `host_guard`; the other paths (including a POST to `/healthz`) answer
+    // the uniform 404 from the reader's own routes and fallback.
+    if let (Some(h), Some(reader)) = (effective_host_name(&req), origin_cfg.reader_host.as_deref())
+    {
+        if normalize_host_label(h).as_deref() == Some(reader) {
+            return next.run(req).await;
+        }
+    }
     let Some(origin) = req
         .headers()
         .get(header::ORIGIN)
@@ -617,8 +630,8 @@ pub async fn host_guard(
     }
     // The READER Host never reaches `/api`, `/capture` or `/metrics`
     // either, for the same reason and with the same unconditional shape:
-    // it is a separate, token-gated, read-only surface (invariant #4's
-    // second trust boundary), and a request that arrives on it must not
+    // it is a separate, token-gated surface (read-only except for one opt-in
+    // comment write; invariant #4's second trust boundary), and a request that arrives on it must not
     // pick up operator authority from a proxy that injects a bearer, from
     // loopback, or from a misconfigured `hostnames` list.
     if let (Some(h), Some(reader)) = (effective_host_name(&req), origin_cfg.reader_host.as_deref())
@@ -840,7 +853,7 @@ pub fn resolve_identity(
     // 2. Trusted-hop identity header.
     if peer_trusted {
         if let Some(raw) = identity_header_value(headers, &auth.identity_header) {
-            match kb_core::identity::normalize_username(raw) {
+            match kb_core::identity::normalize_assignable_username(raw) {
                 Some(user) => {
                     return Identity {
                         user,
@@ -2328,6 +2341,37 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         assert_eq!(&body[..], b"proposed");
+    }
+
+    /// The reader Host is left to its own POST gate; every other Host keeps
+    /// the allowlist (a foreign or `null` Origin is still a 403).
+    #[tokio::test]
+    async fn origin_allowlist_leaves_the_reader_host_to_its_own_gate() {
+        use tower::ServiceExt;
+        let cfg = Arc::new(OriginConfig {
+            reader_host: Some("reader.example.com".to_string()),
+            ..OriginConfig::default()
+        });
+        let app: Router = Router::new()
+            .route("/x", axum::routing::post(|| async { "ok" }))
+            .layer(axum::middleware::from_fn_with_state(cfg, origin_allowlist));
+        let post = |host: &str| {
+            Request::builder()
+                .method(Method::POST)
+                .uri("/x")
+                .header("host", host)
+                .header("origin", "null")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let on_reader = app
+            .clone()
+            .oneshot(post("reader.example.com"))
+            .await
+            .unwrap();
+        assert_eq!(on_reader.status(), StatusCode::OK);
+        let elsewhere = app.clone().oneshot(post("kb.example.com")).await.unwrap();
+        assert_eq!(elsewhere.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

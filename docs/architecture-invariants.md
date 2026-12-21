@@ -416,9 +416,20 @@ posture it carries, and exactly in what sense, is written in #11.
 *READER amendment (2026-12): a second, narrow trust boundary.* With `[reader]
 enabled` the daemon also answers `GET /r/{token}/...` on ONE extra Host
 (`[reader] hostname`) for a bearer capability that names corpora. This is not
-an identity tier and not an ACL: no header is read, there is no `/api`, no
-write, and the reader Host is refused (403) on every other surface
-(`middleware::host_guard`). The gate is `routes::reader::serve` (constant-time
+an identity tier and not an ACL: no header is read for identity, there is no
+`/api`, and the reader Host is refused (403) on every other surface
+(`middleware::host_guard`). It is read-only except for ONE write, off by
+default: `POST /r/{token}/k/{kb}/d/{id}/comment` adds one comment for a token
+whose record carries the comments grant, in a corpus `[reader] comment_corpora`
+allows (three independent switches, one predicate `comments_granted`). The POST
+gate runs in order grant, `Origin`/`Sec-Fetch-Site`, form content type, the
+document resolving as for a GET, a 64 KiB body, then validation and a per-token
+hourly budget; the first four refuse with the uniform 404. A write is one
+append to the same review sidecar `kb comments` uses, under the same per-kb
+review lock (#6), with the same events, attributed to `<label>.<token-id>@reader` and
+tagged `reader-link`; private notes never reach a reader. `Cookie` is read for
+a display preference (text size, article view) only. The gate is
+`routes::reader::serve` (constant-time
 compare over every record, expiry/revocation, per-token and per-IP limits,
 uniform empty 404), mounted as the router fallback so any other Host behaves
 exactly as before. Memory-scope corpora, session/capture targets (unless
@@ -3369,7 +3380,7 @@ together, with goldens.
 | Indexer pipeline + anchor lifecycle | `crates/kb-core/src/indexer.rs` |
 | Post-upsert enrichment hooks (session → memory-recall-ledger → memory-link → edge → code-refs → snapshot → list-anchor) | `crates/kb-core/src/enrich.rs` (`EnrichmentHook` + `EnrichCtx` + `default_hooks`) — ordered, best-effort; invoked by `indexer.rs::finish_indexed_doc` after the batched `upsert_docs` commit (GC-B7). See kb-core CLAUDE.md invariant #5 |
 | iframe injection (probe + annotator) | `crates/kb-core/src/iframe.rs` |
-| Reader links (token store, gate, pages, sanitiser, CLI) | `crates/kb-core/src/reader_tokens.rs` + `crates/kb-core/src/reader_html.rs` + `crates/kb-server/src/routes/reader.rs` + `routes/reader_render.rs` + `crates/kb-cli/src/commands/reader.rs` |
+| Reader links (token store, gate, pages, sanitiser, CLI) | `crates/kb-core/src/reader_tokens.rs` + `crates/kb-core/src/reader_html.rs` + `crates/kb-server/src/routes/reader.rs` + `routes/reader_render.rs` + `routes/reader_comments.rs` + `crates/kb-cli/src/commands/reader.rs` |
 | Config schema (kb.toml) | `crates/kb-core/src/config.rs` |
 | Fleet status sweep (daemons.toml fan-out) | `crates/kb-cli/src/commands/fleet.rs` (`kb fleet status`; identity/stats/open-errors per daemon) |
 | Operator SSE tail (`kb events --follow`) | `crates/kb-cli/src/commands/events.rs` (wraps the `kb push` tail loop: Last-Event-ID reconnect + backoff) + `crates/kb-cli/src/sse.rs` |

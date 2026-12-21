@@ -1,4 +1,4 @@
-//! `kb reader issue | list | revoke` end to end, offline: a temp kb.toml and a
+//! `kb reader issue | list | set | revoke` end to end, offline: a temp kb.toml and a
 //! temp token directory, no daemon.
 
 use assert_cmd::Command;
@@ -9,6 +9,11 @@ struct Fx {
 }
 
 fn fixture() -> Fx {
+    fixture_with("comment_corpora = [\"docs\"]\n")
+}
+
+/// `extra` is appended to the `[reader]` table.
+fn fixture_with(extra: &str) -> Fx {
     let d = tempfile::tempdir().unwrap();
     for k in ["docs", "notes", "mem"] {
         std::fs::create_dir_all(d.path().join(k)).unwrap();
@@ -20,7 +25,7 @@ fn fixture() -> Fx {
              [kb.mem]\npath = {:?}\nmemory_scope = \"global\"\n\
              [server.capture]\ndefault_kb = \"notes\"\n\
              [reader]\nenabled = true\nhostname = \"reader.example.com\"\n\
-             corpora = [\"docs\"]\ntokens_dir = {:?}\n",
+             corpora = [\"docs\"]\ntokens_dir = {:?}\n{extra}",
             d.path().join("docs"),
             d.path().join("notes"),
             d.path().join("mem"),
@@ -117,4 +122,137 @@ fn revoke_by_id_is_idempotent_and_shows_in_list() {
     let rows: Value = serde_json::from_slice(&l.stdout).unwrap();
     assert_eq!(rows[0]["state"], "revoked");
     assert_eq!(kb(&fx, &["revoke", "zzzzzzzz"]).status.code(), Some(2));
+}
+
+fn rows(fx: &Fx) -> Value {
+    let l = kb(fx, &["list", "--json"]);
+    serde_json::from_slice(&l.stdout).unwrap()
+}
+
+#[test]
+fn issue_with_comments_records_the_grant_and_list_shows_it() {
+    let fx = fixture();
+    let plain = issue_json(&fx, &[]);
+    assert_eq!(plain["comments"], false);
+    let v = issue_json(&fx, &["--comments"]);
+    assert_eq!(v["comments"], true);
+    let id = v["id"].as_str().unwrap();
+    let rec =
+        std::fs::read_to_string(fx.d.path().join("tokens").join(format!("{id}.json"))).unwrap();
+    assert!(rec.contains("\"comments\": true"), "{rec}");
+    let plain_rec = std::fs::read_to_string(
+        fx.d.path()
+            .join("tokens")
+            .join(format!("{}.json", plain["id"].as_str().unwrap())),
+    )
+    .unwrap();
+    assert!(
+        !plain_rec.contains("comments"),
+        "off is the absent key: {plain_rec}"
+    );
+    let rows = rows(&fx);
+    let by_id = |i: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == i)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by_id(id)["comments"], true);
+    assert_eq!(by_id(plain["id"].as_str().unwrap())["comments"], false);
+    let human = String::from_utf8_lossy(&kb(&fx, &["list"]).stdout).into_owned();
+    assert!(
+        human.contains("COMMENTS") && human.contains("write"),
+        "{human}"
+    );
+    // The human output of issue names where comments work.
+    let o = kb(
+        &fx,
+        &["issue", "--label", "x", "--kb", "docs", "--comments"],
+    );
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("Comments: can read and add comments in docs"),
+        "{out}"
+    );
+}
+
+#[test]
+fn set_comments_on_and_off_round_trips_and_is_idempotent() {
+    let fx = fixture();
+    let id = issue_json(&fx, &[])["id"].as_str().unwrap().to_string();
+    let on = kb(&fx, &["set", &id[..4], "--comments", "on"]);
+    assert_eq!(
+        on.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    assert!(String::from_utf8_lossy(&on.stdout).contains("comments on"));
+    assert_eq!(rows(&fx)[0]["comments"], true);
+    let again = kb(&fx, &["set", &id, "--comments", "on"]);
+    assert_eq!(again.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&again.stdout).contains("already on"));
+    let off = kb(&fx, &["set", &id, "--comments", "off"]);
+    assert_eq!(off.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&off.stdout).contains("comments off"));
+    assert_eq!(rows(&fx)[0]["comments"], false);
+}
+
+#[test]
+fn set_refuses_unknown_ambiguous_and_dead_tokens() {
+    let fx = fixture();
+    assert_eq!(
+        kb(&fx, &["set", "zzzzzzzz", "--comments", "on"])
+            .status
+            .code(),
+        Some(2)
+    );
+    // Ambiguous: issue until two ids share a first hex digit.
+    let mut ids = Vec::new();
+    loop {
+        ids.push(issue_json(&fx, &[])["id"].as_str().unwrap().to_string());
+        let first: Vec<char> = ids.iter().map(|i| i.chars().next().unwrap()).collect();
+        if let Some(c) = first
+            .iter()
+            .find(|c| first.iter().filter(|d| d == c).count() > 1)
+        {
+            let o = kb(&fx, &["set", &c.to_string(), "--comments", "on"]);
+            assert_eq!(o.status.code(), Some(2));
+            assert!(String::from_utf8_lossy(&o.stderr).contains("ambiguous"));
+            break;
+        }
+        assert!(ids.len() < 40);
+    }
+    let dead = ids[0].clone();
+    assert_eq!(kb(&fx, &["revoke", &dead]).status.code(), Some(0));
+    let o = kb(&fx, &["set", &dead, "--comments", "on"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(o.stdout.is_empty());
+}
+
+#[test]
+fn comments_grant_is_refused_when_no_corpus_allows_it() {
+    let fx = fixture_with("");
+    let o = kb(
+        &fx,
+        &["issue", "--label", "x", "--kb", "docs", "--comments"],
+    );
+    assert_eq!(o.status.code(), Some(2));
+    assert!(o.stdout.is_empty(), "nothing is printed on refusal");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("comment_corpora"));
+    assert!(
+        !fx.d.path().join("tokens").exists()
+            || std::fs::read_dir(fx.d.path().join("tokens"))
+                .unwrap()
+                .count()
+                == 0,
+        "nothing is written"
+    );
+    // And `set ... on` is refused the same way.
+    let id = issue_json(&fx, &[])["id"].as_str().unwrap().to_string();
+    let o = kb(&fx, &["set", &id, "--comments", "on"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(rows(&fx)[0]["comments"], false);
 }

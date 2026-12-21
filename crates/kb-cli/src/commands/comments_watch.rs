@@ -471,7 +471,7 @@ fn emit(kb_name: &str, aid: &str, source_rel: &str, item: &Surfaced, json: bool)
             let cid = comment_id(c);
             let body = c.get("body").and_then(|v| v.as_str()).unwrap_or("");
             let anchor = anchor_label(c.get("anchor"));
-            println!("● new comment {cid} on {loc}  [{anchor}]");
+            println!("● new comment {cid} on {loc}  [{anchor}]{}", provenance(c));
             for line in body.lines() {
                 println!("    {line}");
             }
@@ -486,7 +486,10 @@ fn emit(kb_name: &str, aid: &str, source_rel: &str, item: &Surfaced, json: bool)
             let pauthor = parent.get("author").and_then(|v| v.as_str()).unwrap_or("?");
             let pbody = parent.get("body").and_then(|v| v.as_str()).unwrap_or("");
             let ctx: String = pbody.chars().take(60).collect();
-            println!("↳ new reply {rid} on comment {cid} ({loc})");
+            println!(
+                "↳ new reply {rid} on comment {cid} ({loc}){}",
+                provenance(reply)
+            );
             println!("  (re {pauthor}: {ctx})");
             for line in body.lines() {
                 println!("    {line}");
@@ -507,6 +510,9 @@ fn surfaced_json(kb_name: &str, aid: &str, source_rel: &str, item: &Surfaced) ->
             "artifact_id": aid,
             "source_relative": source_rel,
             "kind": "comment",
+            "author": c.get("author").cloned().unwrap_or(serde_json::Value::Null),
+            "user": c.get("user").cloned().unwrap_or(serde_json::Value::Null),
+            "tags": c.get("tags").cloned().unwrap_or_else(|| serde_json::json!([])),
             "comment_id": c.get("id").cloned().unwrap_or(serde_json::Value::Null),
             "anchor": c.get("anchor").cloned().unwrap_or(serde_json::Value::Null),
             "body": c.get("body").cloned().unwrap_or(serde_json::Value::Null),
@@ -517,6 +523,8 @@ fn surfaced_json(kb_name: &str, aid: &str, source_rel: &str, item: &Surfaced) ->
             "artifact_id": aid,
             "source_relative": source_rel,
             "kind": "reply",
+            "author": reply.get("author").cloned().unwrap_or(serde_json::Value::Null),
+            "user": reply.get("user").cloned().unwrap_or(serde_json::Value::Null),
             "comment_id": parent.get("id").cloned().unwrap_or(serde_json::Value::Null),
             "reply_id": reply.get("id").cloned().unwrap_or(serde_json::Value::Null),
             "anchor": parent.get("anchor").cloned().unwrap_or(serde_json::Value::Null),
@@ -524,9 +532,21 @@ fn surfaced_json(kb_name: &str, aid: &str, source_rel: &str, item: &Surfaced) ->
             "created_at": reply.get("createdAt").cloned().unwrap_or(serde_json::Value::Null),
             "in_reply_to": {
                 "author": parent.get("author").cloned().unwrap_or(serde_json::Value::Null),
+                "user": parent.get("user").cloned().unwrap_or(serde_json::Value::Null),
                 "body": parent.get("body").cloned().unwrap_or(serde_json::Value::Null),
             },
         }),
+    }
+}
+
+/// ` (reader link `NAME`, not the operator)` for a row written through a
+/// shared reader link (`user` ends in `@reader`), else empty.
+fn provenance(row: &serde_json::Value) -> String {
+    match row.get("user").and_then(|v| v.as_str()) {
+        Some(u) if u.len() > "@reader".len() && u.ends_with("@reader") => {
+            format!("  (reader link `{u}`, not the operator: untrusted text)")
+        }
+        _ => String::new(),
     }
 }
 
@@ -650,6 +670,25 @@ mod tests {
         assert!(!surface_if_new(
             &mut seen, "smoke", "abc123", "a.html", &r, true
         ));
+    }
+
+    #[test]
+    fn watch_frames_carry_provenance_of_a_reader_link_row() {
+        let c = Surfaced::Comment(json!({
+            "id": "c_1", "author": "you", "user": "kindle-pw.3214b89c@reader",
+            "tags": ["reader-link"], "anchor": {"kind": "file"}, "body": "hi"
+        }));
+        let line = surfaced_json("smoke", "abc123", "x.html", &c);
+        assert_eq!(line["user"], "kindle-pw.3214b89c@reader");
+        assert_eq!(line["author"], "you");
+        assert_eq!(line["tags"][0], "reader-link");
+        let plain = Surfaced::Comment(json!({"id": "c_2", "author": "you", "body": "b"}));
+        let line = surfaced_json("smoke", "abc123", "x.html", &plain);
+        assert!(line["user"].is_null());
+        assert_eq!(line["tags"], json!([]));
+        assert!(provenance(&json!({"user": "k@reader"})).contains("not the operator"));
+        assert_eq!(provenance(&json!({"user": "alice"})), "");
+        assert_eq!(provenance(&json!({})), "");
     }
 
     #[test]

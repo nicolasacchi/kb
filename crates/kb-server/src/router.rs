@@ -1322,7 +1322,7 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         // subdomains). origin_allowlist (below) only gates state-changing
         // methods, so this GET passes untouched. (Mirror any change in the
         // `/healthz` skip in tests/api_docs.rs.)
-        .route("/healthz", get(routes::health::get))
+        .route("/healthz", routes::health::route())
         // Non-API misses only. Unmatched /api/* is the nest fallback above,
         // not this dispatcher. Host selects artifact-subdomain serving OR
         // the parent-origin SPA shell.

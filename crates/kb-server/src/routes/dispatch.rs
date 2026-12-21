@@ -39,13 +39,20 @@ pub async fn fallback(
     method: Method,
     headers: HeaderMap,
     uri: Uri,
+    body: Body,
 ) -> Response<Body> {
     // The reader Host first: when the reader is off, or the Host is any
     // other name, this is `None` and everything below runs exactly as it
     // always did.
-    if let Some(resp) =
-        crate::routes::reader::try_serve(&state, Some(connect_info.0.ip()), &method, &headers, &uri)
-            .await
+    if let Some(resp) = crate::routes::reader::try_serve(
+        &state,
+        Some(connect_info.0.ip()),
+        &method,
+        &headers,
+        &uri,
+        body,
+    )
+    .await
     {
         return resp;
     }

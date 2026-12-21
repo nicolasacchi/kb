@@ -437,8 +437,8 @@ read-state/comment authorship/API attribution are first-class, but kb never
 authenticates — no passwords/sessions/roles/ACLs inside the operator tier;
 every identity is a full co-operator, memory + sessions stay shared; ONE
 knowing carve-out, the opt-in `[reader]` SECOND trust boundary (a dedicated
-Host, read-only link tokens naming an explicit corpus allowlist, never `/api`,
-never memory/sessions; amendment to #4);
+Host, link tokens naming an explicit corpus allowlist, read-only except an
+opt-in comment write, never `/api`, never memory/sessions; amendment to #4);
 `author: you|claude` is still the human↔agent role split, `user` is the
 identity) · **no
 in-daemon visibility/ACLs/public mode** (the corpus mount is the ACL; a live

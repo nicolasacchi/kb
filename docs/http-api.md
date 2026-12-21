@@ -379,18 +379,34 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 # browser). Served ONLY when the request's Host equals `[reader] hostname`;
 # on any other Host these paths are the ordinary unknown routes. The reader
 # Host is refused (403) on every other surface, /api included, and no header
-# is read for identity. The credential is the token in the path.
+# is read for identity (`Cookie` is read for display preferences only,
+# `Origin`/`Sec-Fetch-Site` only to refuse a foreign comment post). The
+# credential is the token in the path.
 #   GET /r/{token}/                           home: the corpora this token may read
 #   GET /r/{token}/k/{kb}/                    corpus list, `?page=N`
 #   GET /r/{token}/k/{kb}/search?q=...        keyword search in ONE corpus
-#   GET /r/{token}/k/{kb}/d/{doc-id}          reading view (sanitised, redacted)
-# GET and HEAD only; every page also answers without its trailing slash (and
+#   GET /r/{token}/k/{kb}/d/{doc-id}          reading view (sanitised, redacted); for a
+#                                             token with the comments grant, also the
+#                                             public comments and a form; `?sent=<cid>`
+#   POST /r/{token}/k/{kb}/d/{doc-id}/comment add ONE comment (urlencoded form: `text` up
+#                                             to 4000 chars, `quote` up to 500); the only
+#                                             write, opt-in per token AND per corpus
+#                                             (`[reader] comment_corpora`); 303 to
+#                                             `...?sent=<cid>#kbr-c-<cid>` on success
+# Query parameters on every page: `fs=1..5` (text size), `am=0|1` (article view,
+# document page), `at=end`; a valid one answers 303 to the clean URL with a
+# `Set-Cookie: kbr_view=f<size>a<0|1>; Path=/r/; Max-Age=31536000; HttpOnly;
+# SameSite=Lax` (display preference only, never part of the gate).
+# GET and HEAD, plus that one POST; every page also answers without its trailing slash (and
 # those slash-less home/corpus URLs print the token into their relative links,
 # by design, so the page can be bookmarked). Every denial (bad/expired/revoked
 # token, a token granting nothing, unlisted or memory-scope corpus, unknown
 # path, any other path on that Host including /healthz) is the same empty 404.
-# The only other statuses are 429 (a budget; Retry-After) and a bare 500 when
-# a corpus listing fails; /api, /capture and /metrics on that Host are 403. Responses carry `Cache-Control: private, no-store`, a strict CSP,
+# The other statuses are 303 (a preference change, a saved comment), 429 (a
+# budget; Retry-After) and a bare 500 when a corpus listing fails, and, only to
+# a token that holds the comments grant, a bare empty 408 (the body did not
+# arrive in time; no page) and 409/413/422 pages of the comment form (the typed
+# text is kept); /api, /capture and /metrics on that Host are 403. Responses carry `Cache-Control: private, no-store`, a strict CSP,
 # `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`. See configuration.md.
 
 # v0.6+ H — per-user activity log (history)

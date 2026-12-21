@@ -562,20 +562,24 @@ capped at 256 bytes, refused rather than truncated; raw text is never written.
 ## `[reader]`
 
 Reader links: a **second trust boundary** beside the operator tier, for a
-browser that cannot run the SPA (an e-ink reader) and for sharing a read-only
-view without handing out the operator bearer. **Off by default**; with no
+browser that cannot run the SPA (an e-ink reader) and for sharing a view
+without handing out the operator bearer. It is read-only, with ONE opt-in
+exception: a token granted comments may add comments (see "Comments" below). **Off by default**; with no
 `[reader]` section, or `enabled = false`, nothing is mounted and the reader
 Host is just an unknown Host.
 
-When enabled, ONE dedicated Host serves hand-rendered, sanitised, read-only
+When enabled, ONE dedicated Host serves hand-rendered, sanitised
 pages (a home page, a corpus list with paging, a single-corpus keyword
 search, a reading view) to anyone holding an unguessable link token in the
 URL path, `https://reader.example.com/r/<token>/`. A token names corpora and
 nothing else: it grants no identity, never reaches `/api`, and no header
 (`Authorization`, `X-Kb-Token`, `Remote-User`) is read on that Host. The
 reader Host is refused on `/api`, `/capture` and `/metrics`, and is never the
-SPA shell. This is a deliberate, narrow amendment to the one-trust-tier rule
-(README Non-goals, invariant #4), not an ACL inside the operator tier.
+SPA shell. The only header read for identity is none; `Cookie` is read for
+display preferences only, and `Origin`/`Sec-Fetch-Site` only to refuse a
+foreign comment post. This is a deliberate, narrow amendment to the
+one-trust-tier rule (README Non-goals, invariant #4), not an ACL inside the
+operator tier.
 
 | key | type | default | meaning |
 |---|---|---|---|
@@ -589,6 +593,8 @@ SPA shell. This is a deliberate, narrow amendment to the one-trust-tier rule
 | `fail_per_minute` | int | `10` | Failed token presentations (a well-shaped token that is wrong, expired or revoked) per minute per client address before another failed one is answered 429. Stray requests on the Host (`/favicon.ico`, scanners, wrong methods) cost nothing, and a token that validates is never refused by this budget. The client address is the TCP peer, or the real client from `X-Forwarded-For` only when the peer is a `[server] trusted_proxies` entry; loopback gets no bypass. |
 | `default_expiry_days` | int | `90` | Lifetime `kb reader issue` applies without `--expires`. |
 | `max_expiry_days` | int | `365` | Longest lifetime `kb reader issue` accepts. Hard maximum 365 whatever is configured. |
+| `comment_corpora` | list | `[]` | Corpora in which a token carrying the comments grant (`kb reader issue --comments`) may read and add comments. An explicit allowlist; every entry must also be in `corpora`. Empty = no reader link can see or write a comment, whatever its record says. See "Comments" below. |
+| `comments_per_hour` | int | `20` | Comments one token may add per hour (1..=600). |
 | `unsafe_allow_personal_corpora` | bool | `false` | Waive the NAME, default-category, terminal-files and `/capture` refusals below. It does NOT waive the floor: a corpus with `memory_scope` set, and any row in a `memory*` category, is never served, whatever this says. Leave it off. |
 | `acknowledge_capture_corpora` | list of kb names | `[]` | Corpora that are the `/capture` destination (`[server.capture] default_kb`, or the first configured kb when unset) AND that you knowingly expose. A capture target receives whatever a phone shares, so it is refused unless named here. |
 
@@ -603,7 +609,8 @@ corpora = ["docs", "notes"]
 **Invalid configuration leaves the reader unmounted.** Besides config
 validation (which gates a reload), the daemon re-runs the `[reader]` checks at
 boot: any hard problem other than a single refused corpus (a bad or shared
-hostname, an out-of-range number, an empty `corpora`) means the reader is not
+hostname, an out-of-range number, an empty `corpora`, a `comment_corpora`
+entry that is not also in `corpora`) means the reader is not
 mounted and the Host behaves as an unknown one; a refused corpus is just left
 out of the ceiling. Both are logged at WARN.
 
@@ -616,8 +623,13 @@ never listed, searched or shown inside an otherwise allowed corpus.
 
 **Tokens.** `kb reader issue --label ereader --kb docs,notes [--expires 90d]`
 prints the link once (`kbr_` + 32 random bytes, base64url); only its hash is
-stored. `kb reader list` shows id, label, state, expiry and corpora and never
-a secret; `kb reader revoke <id>` ends one. There is no HTTP endpoint that
+stored. `kb reader list` shows id, label, state, expiry, whether the token may
+comment (`COMMENTS`) and corpora and never a secret; `kb reader revoke <id>`
+ends one. `kb reader issue ... --comments` mints a token that may also read and
+add comments, and `kb reader set <id> --comments on|off` switches that for an
+already-issued token without re-issuing it (the daemon applies it within about
+5 seconds); both refuse when none of the token's corpora is in
+`comment_corpora`. There is no HTTP endpoint that
 mints or revokes a token. Use one token per device, with a short expiry: a
 lost device holds a working bookmark until it expires or is revoked.
 The daemon records each token's last use (at most one write a minute) in
@@ -635,11 +647,19 @@ the 20 most recent documents), `/r/<token>/k/<kb>/?page=N`,
 200 characters) and `/r/<token>/k/<kb>/d/<id>` (the reading view). Every page
 is also served without its trailing slash, and every link on a page is
 relative and computed from the depth it was served at, so one bookmark keeps
-working. GET and HEAD only. Every refusal (bad, expired or revoked token,
+working. GET and HEAD, plus ONE POST route,
+`POST /r/<token>/k/<kb>/d/<id>/comment` (below). Query parameters: `fs=1..5`
+(text size), `am=0|1` (article view), `at=end` (return to the view controls
+after the text), `sent=<comment id>` (the notice after a saved comment).
+Every refusal (bad, expired or revoked token,
 wrong method, unknown path, a corpus outside the grant, a missing document, a
-token that grants nothing right now, `/healthz` on this Host) is ONE
-byte-identical empty 404; the only other statuses are 429 and a bare 500 when
-a corpus listing fails. A slash-less `/r/<token>` page links relatively and so
+token that grants nothing right now, `/healthz` on this Host, and any comment
+request not granted) is ONE
+byte-identical empty 404. The other statuses are 303 (a preference change or a
+saved comment), 429 and a bare 500 when a corpus listing fails, and, ONLY to a
+token that holds the comments grant, a bare empty 408 (a body that did not
+arrive in time; no page) and 409, 413, 422 and 429/500 pages of the comment
+form. A slash-less `/r/<token>` page links relatively and so
 carries the token in its own link targets; that is by design and the token
 never appears in a response header.
 
@@ -648,6 +668,51 @@ applied to what is shown: a guessed string that a redaction rule would hide can
 still return its document as a hit. Do not treat a hit list as confidential
 against someone who already holds a token; a query that the corpus's own
 redaction rules would change returns no hits.
+
+**Text size and article view.** The person reading can pick one of five text
+sizes (root 16, 18, 20, 23 or 27 px; 20 is the default and the original look)
+and switch a document to an article view (no navigation, serif, a measured
+column, generous leading, a single link out). Both are one cookie, `kbr_view`
+(`f<1-5>a<0|1>`), set by a GET with `?fs=N` or `?am=0|1` that answers `303`
+back to the clean URL (so the Back button never re-sets an old size), with
+`Set-Cookie: kbr_view=f4a0; Path=/r/; Max-Age=31536000; HttpOnly;
+SameSite=Lax`. Host-only (no `Domain`), scoped to `/r/` and not to the token
+path so the token is never written into a header and the choice survives a
+re-issued link; no `Secure`, on purpose, because it is a display preference
+with no authority. It is read for those two values only and never takes part
+in the gate: a forged cookie changes a font size. An invalid value is ignored.
+The slash-less home `/r/<token>` ignores the parameters (its relative root is
+the token itself). Everything works with no JavaScript and with cookies off
+(the choice then simply does not stick).
+
+**Comments.** Off by default, and three independent switches must all be on:
+the token's own grant (`kb reader issue --comments`, `kb reader set`), the
+corpus in `[reader] comment_corpora` (a subset of `corpora`), and the
+corpus in the token's own list. A token with the grant sees the document's
+public comments (never private notes; resolved ones folded away; passed through
+the corpus's `[outbound]` redaction rules, which is NOT the same guarantee as
+the "no filesystem path" one for documents) and a plain form (the comment, and
+an optional quoted passage). A token without it sees nothing about comments
+and its POST is the uniform 404. Authors are shown by role only: "You" (this
+link), "Claude" (an agent), "Reviewer" (the operator tier) and "Another reader"
+(any other link); a stored user name of anybody else is never shown. A comment lands in the SAME review sidecar
+the SPA and `kb comments` use, under the same lock and with the same events,
+as a document-level comment by role `you`, attributed to
+`<label-slug>.<token-id>@reader` and tagged `reader-link`, so it is never mistaken for
+the operator's own; `@reader` is a reserved suffix, and the operator may
+resolve, reply to, retag, edit and delete such a comment. The quoted passage
+is stored as a leading Markdown blockquote. The text is stored as plain text
+(never interpreted as HTML; `![` is neutralised so a remote image cannot be
+fetched by the SPA). Gate order: grant, `Origin`/`Sec-Fetch-Site` (absent,
+`null` or the reader host accepted), form content type, the document resolves
+as for a GET, a body of at most 64 KiB read within 20 seconds, then 4000
+characters of text and 500 of quote, a per-token budget of `comments_per_hour`
+and at most 100 open link comments per document; a repeat of a comment posted
+in the last 10 minutes is not stored twice. The `Origin` check is a second line
+behind the unguessable path, not a CSRF token. Agents read comments: a
+comments grant is in effect permission to leave instructions for the operator's
+agents, so grant it only to links you would trust with that (see
+`docs/comment-workflow.md`).
 
 **Rendering.** Documents go through a fixed pipeline, not through their own
 CSS or scripts: the `kb-prompt` template is removed unconditionally (not
@@ -670,12 +735,14 @@ default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action
 WebKit it can block the search form, and the server-side sanitiser, not the
 header, is the control), `X-Content-Type-Options: nosniff`, `Referrer-Policy:
 no-referrer`, `X-Frame-Options: DENY`, `X-Robots-Tag: noindex, nofollow`,
-`Cache-Control: private, no-store`.
+`Cache-Control: private, no-store`. A `Set-Cookie` (the view preference only)
+and a `Location` (relative, never containing the token) appear only on a 303.
 
 **Deployment notes (the daemon cannot do these for you).** Give the reader
 Host its own router at the edge that does NOT attach SSO and does NOT inject
 the operator bearer, strips `Authorization`/`X-Kb-Token`/`Remote-User`, sets a
-tight rate limit and in-flight cap keyed on the client address, and sends
+tight rate limit and in-flight cap keyed on the client address, forwards `POST`
+with a body of up to 64 KiB on that Host when comments are enabled, and sends
 `Referrer-Policy: no-referrer`. The token is in the URL path, so: serve it
 over https only (a request typed without `https://` sends the token in
 cleartext before any redirect, and a plain-http hit on the reader Host is

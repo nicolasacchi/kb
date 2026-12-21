@@ -227,11 +227,13 @@ why. These are rulings, not backlog.
   `kb share`, or a daemon of their own. One narrow, opt-in carve-out, knowingly
   made: the `[reader]` surface is a *second trust boundary* beside the
   operator tier, not an ACL inside it. When `[reader] enabled`, one dedicated
-  Host serves a sanitised, read-only, hand-rendered view of an explicit
+  Host serves a sanitised, hand-rendered view (read-only, unless a token is
+  explicitly granted comments) of an explicit
   allowlist of corpora to anyone holding an unguessable link token (for a
   browser that cannot run the SPA, such as an e-ink reader). A token names
   corpora and nothing else: it is no identity, it never reaches `/api`, and
-  the surface is off by default. The one-tier rule for everything else stands
+  the surface is off by default; the one write it can be granted is adding a
+  comment. The one-tier rule for everything else stands
   ([docs/configuration.md](docs/configuration.md#reader)).
 - **No in-daemon visibility, ACLs or public mode — the corpus mount is the
   ACL.** Every federated read fans out over every mounted corpus by design; a

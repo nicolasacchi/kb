@@ -1455,10 +1455,11 @@ enum Cmd {
         #[arg(long)]
         include_skipped: bool,
     },
-    /// Reader links: issue, list and revoke the tokens behind the read-only
+    /// Reader links: issue, list, set and revoke the tokens behind the
     /// `[reader]` surface (an e-ink-friendly view of an allowlist of
-    /// corpora). Offline: edits the token directory named by `[reader]
-    /// tokens_dir`, no daemon call. The token is shown once at issue.
+    /// corpora; read-only unless a token is granted comments). Offline:
+    /// edits the token directory named by `[reader] tokens_dir`, no daemon
+    /// call. The token is shown once at issue.
     Reader {
         #[command(subcommand)]
         action: ReaderCmd,
@@ -1740,13 +1741,28 @@ enum ReaderCmd {
         /// Print the result as JSON (the token is in it).
         #[arg(long)]
         json: bool,
+        /// Let this link read and add comments (only in corpora listed in
+        /// `[reader] comment_corpora`). Off by default.
+        #[arg(long)]
+        comments: bool,
     },
-    /// List tokens (id, label, state, expiry, corpora). Never shows a secret.
+    /// List tokens (id, label, state, expiry, comments, corpora). Never
+    /// shows a secret.
     List {
         #[arg(long)]
         tokens_dir: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+    },
+    /// Change an attribute of an issued token without re-issuing it.
+    Set {
+        /// The id shown by `kb reader list` (or a unique prefix).
+        id: String,
+        /// Switch the comments grant `on` or `off`.
+        #[arg(long, value_parser = ["on", "off"])]
+        comments: String,
+        #[arg(long)]
+        tokens_dir: Option<PathBuf>,
     },
     /// Revoke a token by id (or a unique id prefix).
     Revoke {
@@ -8110,6 +8126,7 @@ async fn main() -> Result<()> {
                 expires,
                 tokens_dir,
                 json,
+                comments,
             } => commands::reader::issue(commands::reader::IssueArgs {
                 config: cli.config.as_ref(),
                 label: &label,
@@ -8117,6 +8134,17 @@ async fn main() -> Result<()> {
                 expires: expires.as_deref(),
                 tokens_dir: tokens_dir.as_ref(),
                 json,
+                comments,
+            }),
+            ReaderCmd::Set {
+                id,
+                comments,
+                tokens_dir,
+            } => commands::reader::set(commands::reader::SetArgs {
+                config: cli.config.as_ref(),
+                id: &id,
+                comments: comments == "on",
+                tokens_dir: tokens_dir.as_ref(),
             }),
             ReaderCmd::List { tokens_dir, json } => {
                 commands::reader::list(commands::reader::ListArgs {
