@@ -141,6 +141,7 @@ pub mod atlas;
 pub mod atlas_field;
 pub mod attachments;
 pub mod boards;
+pub(crate) mod boundary;
 pub mod capture;
 pub mod changes;
 pub mod coderefs;

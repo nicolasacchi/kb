@@ -57,9 +57,10 @@
 //! that proxy's own access log (and the cleartext hop) is outside this
 //! module's control, so the link must be opened over https only.
 
-use crate::middleware::{
-    effective_host_name_of, normalize_host_label, peer_is_trusted, split_host_port, timing_safe_eq,
-    xff_real_client,
+use crate::middleware::{effective_host_name_of, normalize_host_label, split_host_port};
+use crate::routes::boundary::{
+    self, client_ip, confine, grant, limiter_key, match_token, normalize, visible, Granted,
+    KeyedLimiter, TokenMatch,
 };
 use crate::routes::reader_comments as rc;
 use crate::routes::reader_render::{self as view, Links, PrefChange, Prefs};
@@ -76,7 +77,7 @@ use kb_core::storage::lance::DocSummary;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -97,78 +98,6 @@ const RENDER_CACHE_MAX: usize = 64;
 /// server-side sanitiser, not the header, is the control.
 pub const READER_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
 form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
-
-/// A fixed-window counter map keyed by a string. Memory is bounded: expired
-/// windows are swept amortised, and a map that is still huge after a sweep
-/// (an address-rotating flood) is dropped wholesale rather than grown.
-struct KeyedLimiter {
-    cap: u32,
-    window: Duration,
-    map: Mutex<HashMap<String, (Instant, u32)>>,
-}
-
-impl KeyedLimiter {
-    const SWEEP_AT: usize = 4096;
-    const HARD_MAX: usize = 16_384;
-
-    fn new(cap: u32, window: Duration) -> Self {
-        Self {
-            cap,
-            window,
-            map: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Instant, u32)>> {
-        self.map.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Hits recorded for `key` in the current window.
-    fn hits(&self, key: &str) -> u32 {
-        let m = self.lock();
-        match m.get(key) {
-            Some((start, n)) if start.elapsed() < self.window => *n,
-            _ => 0,
-        }
-    }
-
-    /// Seconds until `key`'s window ends (at least 1).
-    fn retry_after(&self, key: &str) -> u64 {
-        let m = self.lock();
-        m.get(key)
-            .map(|(start, _)| self.window.saturating_sub(start.elapsed()).as_secs().max(1))
-            .unwrap_or(1)
-    }
-
-    /// Record one hit and return the count including it.
-    fn hit(&self, key: &str) -> u32 {
-        let mut m = self.lock();
-        if m.len() >= Self::SWEEP_AT {
-            let w = self.window;
-            m.retain(|_, (start, _)| start.elapsed() < w);
-            if m.len() >= Self::HARD_MAX {
-                m.clear();
-            }
-        }
-        let now = Instant::now();
-        let e = m.entry(key.to_string()).or_insert((now, 0));
-        if e.0.elapsed() >= self.window {
-            *e = (now, 0);
-        }
-        e.1 = e.1.saturating_add(1);
-        e.1
-    }
-
-    /// `Ok` and one slot taken, or `Err(retry_after_secs)` when the window
-    /// is already full.
-    fn consume(&self, key: &str) -> Result<(), u64> {
-        if self.hits(key) >= self.cap {
-            return Err(self.retry_after(key));
-        }
-        self.hit(key);
-        Ok(())
-    }
-}
 
 type CacheKey = (String, String, u64, i64, u64, String);
 
@@ -278,14 +207,14 @@ impl ReaderRuntime {
             cfg: r.clone(),
             allowed,
             comment_allowed,
-            store: Arc::new(TokenStore::new(dir)),
+            store: Arc::new(TokenStore::new(&reader_tokens::READER, dir)),
             token_limiter: KeyedLimiter::new(r.rate_per_minute, Duration::from_secs(60)),
             fail_limiter: KeyedLimiter::new(r.fail_per_minute, Duration::from_secs(60)),
             comment_limiter: KeyedLimiter::new(r.comments_per_hour, Duration::from_secs(3600)),
             render_cache: Mutex::new(HashMap::new()),
             state_dir: state_dir.to_path_buf(),
             last_used: Mutex::new(LastUsed {
-                map: reader_tokens::read_last_used(state_dir),
+                map: reader_tokens::read_last_used(&reader_tokens::READER, state_dir),
                 flushed_at: None,
             }),
         })
@@ -303,36 +232,6 @@ pub fn redact_path(path: &str) -> Cow<'_, str> {
             None => Cow::Borrowed("/r/_"),
         },
         None => Cow::Borrowed(path),
-    }
-}
-
-/// The client address used for budgets: the TCP peer, or the real client
-/// from `X-Forwarded-For` when (and only when) the peer is a trusted hop.
-/// Loopback gets no bypass: a loopback peer is simply a client.
-fn client_ip(peer: Option<IpAddr>, headers: &HeaderMap, trusted: &[IpAddr]) -> Option<IpAddr> {
-    let peer = peer?;
-    if peer_is_trusted(Some(peer), trusted) {
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(real) = xff_real_client(xff, trusted) {
-                return Some(real);
-            }
-        }
-    }
-    Some(peer)
-}
-
-/// Budget key: an IPv6 address collapses to its /64 so rotating within a
-/// delegated prefix does not mint fresh budgets.
-fn limiter_key(ip: Option<IpAddr>) -> String {
-    // An IPv4 peer on a dual-stack socket arrives as `::ffff:a.b.c.d`; without
-    // this every such client would share one /64 bucket.
-    match ip.map(|i| i.to_canonical()) {
-        None => "unknown".to_string(),
-        Some(IpAddr::V4(v4)) => v4.to_string(),
-        Some(IpAddr::V6(v6)) => {
-            let s = v6.segments();
-            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
-        }
     }
 }
 
@@ -499,12 +398,6 @@ pub fn addressed_to_reader(state: &KbHandles, headers: &HeaderMap, uri: &Uri) ->
         .is_some_and(|rt| is_reader_host(rt, headers, uri))
 }
 
-/// A request for a kb the token's grant covers, with its live context.
-struct Granted<'a> {
-    name: String,
-    ctx: &'a KbContext,
-}
-
 async fn serve(
     state: &Arc<KbHandles>,
     rt: &Arc<ReaderRuntime>,
@@ -540,22 +433,14 @@ async fn serve(
         Some(i) => (&after[..i], &after[i..]),
         None => (after, ""),
     };
-    if !reader_tokens::token_shape_ok(token) {
+    if !reader_tokens::token_shape_ok(&reader_tokens::READER, token) {
         return miss("token-shape");
     }
 
     // The token store re-stats its directory at most every few seconds;
-    // that touches the filesystem, so hop off the async worker when due.
-    let store = Arc::clone(&rt.store);
-    let snapshot = if store.due() {
-        // A panicked or cancelled task is `None`: deny, never allow.
-        tokio::task::spawn_blocking(move || store.snapshot())
-            .await
-            .unwrap_or_default()
-    } else {
-        store.snapshot()
-    };
-    let Some(records) = snapshot else {
+    // that touches the filesystem, so `boundary::snapshot` hops off the async
+    // worker when due. A panicked or cancelled task denies, never allows.
+    let Some(records) = boundary::snapshot(&rt.store).await else {
         return miss("store-denied");
     };
 
@@ -564,20 +449,12 @@ async fn serve(
     // records with the same hash are only honoured when BOTH are live.
     let presented = reader_tokens::hash_token(token);
     let now = chrono::Utc::now().timestamp();
-    let mut matched: Option<&TokenRecord> = None;
-    let mut all_live = true;
-    for rec in records.iter() {
-        if timing_safe_eq(&presented, &rec.sha256) {
-            all_live &= rec.is_live(now);
-            matched = Some(rec);
-        }
-    }
-    let rec = match matched {
-        Some(r) if all_live => r,
+    let rec = match match_token(&records, rt.store.family(), &presented, now) {
+        TokenMatch::Live(r) => r,
         other => {
             // A known token that is dead is a lost or leaked link still being
             // tried: worth an INFO line (the id, never the token).
-            if let Some(r) = other {
+            if let TokenMatch::Dead(r) = other {
                 let why = if r.revoked { "revoked" } else { "expired" };
                 tracing::info!(target: "kb_server::reader", token_id = %r.id, client = %key, reason = why, "reader request with a dead token");
             }
@@ -597,7 +474,8 @@ async fn serve(
         // Informational and best-effort: a write failure never affects the
         // response.
         tokio::task::spawn_blocking(move || {
-            if let Err(e) = reader_tokens::write_last_used(&dir, &snapshot) {
+            if let Err(e) = reader_tokens::write_last_used(&reader_tokens::READER, &dir, &snapshot)
+            {
                 tracing::debug!(target: "kb_server::reader", error = %e, "could not persist reader last-use");
             }
         });
@@ -618,22 +496,7 @@ async fn serve(
     // The grant: the token's own list, within the ceiling, each kb present
     // and not an agent-memory corpus. An empty grant answers 404 like any
     // other miss (and is not a budget-burning probe: the token is valid).
-    let mut grant: Vec<Granted<'_>> = Vec::new();
-    let mut seen = BTreeSet::new();
-    for name in &rec.kbs {
-        if !rt.allowed.contains(name) || !seen.insert(name.clone()) {
-            continue;
-        }
-        if let Some((_, ctx)) = state.kbs.iter().find(|(k, _)| k.as_str() == name) {
-            if ctx.memory_scope.is_none() {
-                grant.push(Granted {
-                    name: name.clone(),
-                    ctx,
-                });
-            }
-        }
-    }
-    grant.sort_by(|a, b| a.name.cmp(&b.name));
+    let grant = grant(&rec.kbs, &rt.allowed, state);
     // A valid token that grants nothing right now (every kb dropped from the
     // ceiling, or gone) is a plain 404 on every route, like any other miss.
     if grant.is_empty() {
@@ -767,14 +630,6 @@ fn see_other(location: &str, set: Option<&Prefs>) -> Option<Response<Body>> {
         );
     }
     Some(resp)
-}
-
-/// May a row be shown? Defence in depth beside the corpus grant: a row in a
-/// memory category is never shown even inside a granted corpus.
-fn visible(doc: &DocSummary) -> bool {
-    !doc.kb_category
-        .as_deref()
-        .is_some_and(|c| c.starts_with("memory"))
 }
 
 fn entry(
@@ -940,25 +795,6 @@ async fn search_page(g: &Granted<'_>, links: &Links, uri: &Uri, prefs: Prefs) ->
     ))
 }
 
-/// Lexically normalise `p` (no filesystem access): drop `.`, resolve `..`,
-/// refuse an absolute or prefix component.
-fn normalize(p: &Path) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::Normal(s) => out.push(s),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    return None;
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => out.push(c.as_os_str()),
-        }
-    }
-    Some(out)
-}
-
 /// Resolve each relative link of a document to the id of a document in the
 /// SAME kb (by its stored canonical path), keyed by the href exactly as
 /// written. A link that leaves the kb's source root, or names nothing
@@ -1031,18 +867,9 @@ async fn resolve_doc(g: &Granted<'_>, id: &str) -> Result<DocFile, Response<Body
         Ok(_) => return Err(not_found()),
         Err(_) => return Err(server_error()),
     };
-    let Ok(canon) = tokio::fs::canonicalize(&row.path).await else {
+    let Ok(boundary::Confined { canon, meta }) = confine(&ctx.source_path, &row.path).await else {
         return Err(not_found());
     };
-    if !canon.starts_with(&ctx.source_path) {
-        return Err(not_found());
-    }
-    let Ok(meta) = tokio::fs::metadata(&canon).await else {
-        return Err(not_found());
-    };
-    if !meta.is_file() {
-        return Err(not_found());
-    }
     Ok(DocFile { row, canon, meta })
 }
 
@@ -1516,74 +1343,6 @@ mod tests {
             assert!(a.headers().contains_key(h), "{h}");
         }
         assert!(a.headers().get("content-type").is_none());
-    }
-
-    #[test]
-    fn limiter_blocks_at_the_cap_and_isolates_keys() {
-        let l = KeyedLimiter::new(3, Duration::from_secs(60));
-        assert!(l.consume("a").is_ok());
-        assert!(l.consume("a").is_ok());
-        assert!(l.consume("a").is_ok());
-        assert!(l.consume("a").is_err());
-        assert!(l.consume("b").is_ok(), "another key has its own window");
-        assert_eq!(l.hits("a"), 3);
-    }
-
-    #[test]
-    fn limiter_window_expires() {
-        // A window wide enough that a loaded CI box cannot expire it between
-        // the two consumes, and a sleep comfortably past it.
-        let l = KeyedLimiter::new(1, Duration::from_millis(1500));
-        assert!(l.consume("a").is_ok());
-        assert!(l.consume("a").is_err());
-        std::thread::sleep(Duration::from_millis(1700));
-        assert!(l.consume("a").is_ok());
-    }
-
-    #[test]
-    fn client_ip_trusts_xff_only_from_a_trusted_peer() {
-        let mut h = HeaderMap::new();
-        h.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
-        let proxy: IpAddr = "10.0.0.2".parse().unwrap();
-        let outsider: IpAddr = "198.51.100.7".parse().unwrap();
-        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
-        assert_eq!(
-            client_ip(Some(proxy), &h, &[proxy]),
-            Some("203.0.113.9".parse().unwrap())
-        );
-        // An untrusted peer's XFF is ignored.
-        assert_eq!(client_ip(Some(outsider), &h, &[proxy]), Some(outsider));
-        // Loopback is a client like any other when it names one.
-        assert_eq!(
-            client_ip(Some(loopback), &HeaderMap::new(), &[]),
-            Some(loopback)
-        );
-        assert_eq!(client_ip(None, &h, &[proxy]), None);
-    }
-
-    #[test]
-    fn limiter_keys_collapse_a_v6_prefix() {
-        let a: IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
-        let b: IpAddr = "2001:db8:1:2:bbbb::9".parse().unwrap();
-        let c: IpAddr = "2001:db8:1:3::1".parse().unwrap();
-        assert_eq!(limiter_key(Some(a)), limiter_key(Some(b)));
-        assert_ne!(limiter_key(Some(a)), limiter_key(Some(c)));
-        assert_eq!(limiter_key(None), "unknown");
-        // An IPv4 peer on a dual-stack socket keys as the IPv4 address, not
-        // as one shared `0:0:0:0::/64` bucket.
-        let mapped: IpAddr = "::ffff:203.0.113.9".parse().unwrap();
-        assert_eq!(limiter_key(Some(mapped)), "203.0.113.9");
-        let other: IpAddr = "::ffff:203.0.113.10".parse().unwrap();
-        assert_ne!(limiter_key(Some(mapped)), limiter_key(Some(other)));
-    }
-
-    #[test]
-    fn normalize_resolves_dots_and_refuses_escaping_the_root() {
-        assert_eq!(
-            normalize(Path::new("a/b/../c/./d")),
-            Some(PathBuf::from("a/c/d"))
-        );
-        assert_eq!(normalize(Path::new("../x")), None);
     }
 
     #[test]
