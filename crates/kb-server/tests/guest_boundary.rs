@@ -174,6 +174,13 @@ fn probes() -> Vec<(&'static str, String)> {
             }
         }
     }
+    out.extend(fixed_probes());
+    out
+}
+
+/// The probes that matter whatever the router looks like today.
+fn fixed_probes() -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
     for (m, p) in [
         ("GET", "/"),
         ("GET", "/a/x"),
@@ -222,8 +229,21 @@ fn variants() -> Vec<Vec<(&'static str, &'static str)>> {
 async fn assert_one_uniform_404(addr: SocketAddr, what: &str) {
     let mut reference: Option<(String, Answer)> = None;
     let mut n = 0;
-    for (method, path) in probes() {
-        for extra in variants() {
+    let all_probes = probes();
+    let all_variants = variants();
+    // Every fixed probe is present, and the discovery found at least one
+    // mount beyond them (a mount added to the router is then covered).
+    let fixed = fixed_probes();
+    assert!(
+        fixed.iter().all(|f| all_probes.contains(f)),
+        "a fixed probe went missing"
+    );
+    assert!(
+        all_probes.len() > fixed.len(),
+        "the discovered-mount subset is empty: {all_probes:?}"
+    );
+    for (method, path) in all_probes.iter().cloned() {
+        for extra in all_variants.iter().cloned() {
             let got = raw(addr, method, &path, GUEST_HOST, &extra).await;
             let label = format!("{what}: {method} {path} {extra:?}");
             match &reference {
@@ -252,7 +272,11 @@ async fn assert_one_uniform_404(addr: SocketAddr, what: &str) {
             n += 1;
         }
     }
-    assert!(n > 200, "the matrix shrank: {n}");
+    assert_eq!(
+        n,
+        all_probes.len() * all_variants.len(),
+        "{what}: a probe/variant pair was skipped"
+    );
 }
 
 /// THE property: with `[guest]` enabled, every request on the guest Host is
@@ -326,6 +350,49 @@ async fn with_guest_off_the_guest_name_is_an_ordinary_unknown_host() {
             id.body
                 .contains("\"guest\":{\"enabled\":false,\"admitted\":false}"),
             "{id:?}"
+        );
+    }
+}
+
+/// A guest hostname the operator (or the reader) already owns diverts
+/// nothing: on that Host the surface answers exactly what it answers with
+/// `[guest]` absent. Fails if `[guest]` records the colliding Host.
+#[tokio::test]
+async fn a_guest_hostname_the_operator_owns_is_never_diverted() {
+    let guest = |host: &str| {
+        format!("[guest]\nenabled = true\nhostname = \"{host}\"\ncorpora = [\"beta\"]\n")
+    };
+    let reader =
+        format!("[reader]\nenabled = true\nhostname = \"{READER_HOST}\"\ncorpora = [\"beta\"]\n");
+    for (what, host, base) in [
+        ("loopback", "localhost", String::new()),
+        (
+            "parent_origin",
+            "kb.example.org",
+            "[server]\nparent_origin = \"https://kb.example.org\"\n".to_string(),
+        ),
+        (
+            "hostnames",
+            "ops.example.org",
+            "[server]\nhostnames = [\"ops.example.org\"]\n".to_string(),
+        ),
+        ("reader", READER_HOST, reader),
+    ] {
+        let (_t1, without) = boot(&base).await;
+        let (_t2, with) = boot(&format!("{base}{}", guest(host))).await;
+        for path in ["/", "/api/kbs", "/healthz"] {
+            let a = raw(without, "GET", path, host, &[]).await;
+            let b = raw(with, "GET", path, host, &[]).await;
+            if path == "/healthz" {
+                assert_eq!(a.status, b.status, "{what} {path}: {a:?} vs {b:?}");
+            } else {
+                assert_eq!(a, b, "{what} {path}");
+            }
+        }
+        let spa = raw(with, "GET", "/", host, &[]).await;
+        assert!(
+            !(spa.status == 404 && spa.body.is_empty()),
+            "{what}: the Host was diverted to the empty 404: {spa:?}"
         );
     }
 }

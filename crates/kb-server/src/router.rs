@@ -35,11 +35,11 @@ use tower_http::trace::TraceLayer;
 /// sole fallback of an outer router it runs before any routing.
 pub fn build_router(state: Arc<KbHandles>) -> Router {
     Router::new()
-        .fallback_service(build_inner_router(state.clone()))
+        .fallback_service(operator_router(state.clone()))
         .layer(from_fn_with_state(state, guest_boundary))
 }
 
-fn build_inner_router(state: Arc<KbHandles>) -> Router {
+fn operator_router(state: Arc<KbHandles>) -> Router {
     let auth_state = state.auth.clone();
     let origin_state = state.origin.clone();
     // v0.4 B1 + v0.5 Q1 — three per-token rate limiters, one per
