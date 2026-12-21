@@ -306,6 +306,36 @@ describe("a capture re-renders only the turns that changed", () => {
     expect(seen).toEqual([added.id]);
   });
 
+  it("CVRICH1: a work run that grows re-renders only the turn that holds its row; the turns it covers never render", () => {
+    const base = pairs(0, 2);
+    const prompt = mkTurn(4, { items: [{ item: "Prose", text: "prompt 4" }] });
+    const first = mkTurn(5, { role: "assistant", items: [tool("one", "ok", ""), tool("two", "ok", "")] });
+    const second = mkTurn(6, { role: "assistant", items: [tool("three", "ok", "")] });
+    const { seen } = counted();
+    const r = render(list({ turns: [...base, prompt, first, second] }));
+    // The second turn is wholly inside the run that starts in the first: it is never rendered.
+    expect(new Set(seen)).toEqual(new Set([...base.map((t) => t.id), prompt.id, first.id]));
+    expect(r.container.querySelector('[data-testid="convview-work"]')?.textContent).toContain("3 steps");
+    seen.length = 0;
+
+    // A capture appends one more step: the row's count changes, so its turn renders; nothing else does.
+    const third = mkTurn(7, { role: "assistant", items: [tool("four", "ok", "")] });
+    r.rerender(list({ turns: [...base, prompt, first, second, third] }));
+    expect(seen).toEqual([first.id]);
+    expect(r.container.querySelector('[data-testid="convview-work"]')?.textContent).toContain("4 steps");
+    seen.length = 0;
+
+    // The answer arrives: the run is unchanged, so only the new turn renders.
+    const answer = mkTurn(8, { role: "assistant", items: [{ item: "Prose", text: "answer 8" }] });
+    r.rerender(list({ turns: [...base, prompt, first, second, third, answer] }));
+    expect(seen).toEqual([answer.id]);
+    seen.length = 0;
+
+    // Opening the run renders the turn with the row and the two turns that were covered.
+    fireEvent.click(r.container.querySelector('[data-testid="convview-work"]') as HTMLElement);
+    expect(new Set(seen)).toEqual(new Set([first.id, second.id, third.id]));
+  });
+
   it("expanding one fold line re-renders only the turn that holds it", () => {
     const base = pairs(0, 3);
     const toolTurn = mkTurn(3, { role: "assistant", items: [tool("one", "ok", "raw one")] });

@@ -29,7 +29,7 @@ const tool = (headline: string, name = "Read", raw = "") =>
 const prompt = mkTurn(0, { items: [{ item: "Prose", text: "run the tests" }] });
 const answer = (items: Turn["items"]): Turn => mkTurn(1, { role: "assistant", items });
 
-function list(turns: Turn[], opts: { phone: boolean; states?: KindStates; hl?: ConvHighlight }): ReactElement {
+function list(turns: Turn[], opts: { phone: boolean; states?: KindStates; hl?: ConvHighlight; foldWork?: boolean }): ReactElement {
   const g = groupTurns(turns);
   return (
     <ConvPhoneContext.Provider value={opts.phone}>
@@ -48,6 +48,7 @@ function list(turns: Turn[], opts: { phone: boolean; states?: KindStates; hl?: C
           place={null}
           onPlace={() => undefined}
           onAtEnd={() => undefined}
+          {...(opts.foldWork === undefined ? {} : { foldWork: opts.foldWork })}
         />
       </ConvHighlightContext.Provider>
     </ConvPhoneContext.Provider>
@@ -109,10 +110,40 @@ describe("a fold run", () => {
     expect(container.textContent).not.toContain("d.ts");
   });
 
-  it("the desktop list keeps one dashed row per folded item", () => {
-    const { container } = render(list([prompt, tools], { phone: false }));
+  it("the desktop list never draws the phone's run row: one dashed row per folded item with the work fold off", () => {
+    const { container } = render(list([prompt, tools], { phone: false, foldWork: false }));
     expect(container.querySelectorAll('[data-testid="convview-fold"]')).toHaveLength(5);
     expect(container.querySelector('[data-testid="convview-fold"]')?.classList.contains("kb-convview__fold--run")).toBe(false);
+    cleanup();
+    // CVRICH1: by default the desktop groups them under its own Worked rows instead.
+    const grouped = render(list([prompt, tools], { phone: false })).container;
+    expect(grouped.querySelectorAll(".kb-convview__fold--run")).toHaveLength(0);
+    expect(Array.from(grouped.querySelectorAll('[data-testid="convview-work"]')).map((r) => r.textContent)).toEqual([
+      "Worked 3 steps 3 tool calls",
+      "Worked 2 steps 2 tool calls",
+    ]);
+  });
+
+  it("thinking joins a run like any folded kind, and opens with it", () => {
+    const think = (text: string): Turn["items"][number] => ({ item: "Thinking", empty: false, len: text.length, text });
+    const redacted: Turn["items"][number] = { item: "Thinking", empty: true, len: 700, text: null };
+    const mixed = answer([redacted, think("Look at the tests."), tool("a.ts"), think("Then the fixture."), { item: "Prose", text: "found it" }]);
+    const { container } = render(list([prompt, mixed], { phone: true }));
+    const rows = container.querySelectorAll<HTMLElement>('[data-testid="convview-fold"]');
+    // Two thoughts and a tool call are one mixed run; the redacted block is not a member.
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toBe("3 items");
+    expect(rows[0].getAttribute("data-run")).toBe("3");
+    expect(container.querySelector('[data-testid="convview-work"]')).toBeNull();
+    fireEvent.click(rows[0]);
+    expect(container.querySelectorAll('[data-testid="convview-item"][data-kb-kind="thinking"]')).toHaveLength(2);
+    expect(container.textContent).toContain("Look at the tests.");
+    cleanup();
+    // A run of thinking alone is named for what it is.
+    const only = answer([think("First."), think("Second."), { item: "Prose", text: "ok" }]);
+    const alone = render(list([prompt, only], { phone: true })).container;
+    expect(alone.querySelector('[data-testid="convview-fold"]')?.textContent).toBe("2 thoughts");
+    expect(alone.querySelector('[data-testid="convview-fold"]')?.getAttribute("data-kb-kind")).toBe("thinking");
   });
 
   it("the find's active hit splits its run: that line shows open, the rest stay summarised", () => {
@@ -145,6 +176,9 @@ describe("runLabel", () => {
     expect(runLabel(["shell", "shell"])).toBe("2 shell commands");
     expect(runLabel(["claude"])).toBe("1 answer");
     expect(runLabel(["tools", "shell"])).toBe("2 items");
+    expect(runLabel(["thinking"])).toBe("1 thought");
+    expect(runLabel(["thinking", "thinking"])).toBe("2 thoughts");
+    expect(runLabel(["thinking", "tools"])).toBe("2 items");
   });
 });
 

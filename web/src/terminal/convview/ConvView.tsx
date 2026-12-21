@@ -120,10 +120,11 @@ function newerBelow(bs: ConvBlocks, turnId: string): number {
   return idx < 0 ? 0 : bs.length - 1 - idx;
 }
 
-/** The kind chips' phone glyphs: Mine, Claude, Shell, Tools (one icon per verb; Spark is Claude). */
-const KIND_ICON: Record<ChipKind, "User" | "Spark" | "Terminal" | "Wrench"> = {
+/** The kind chips' glyphs: Mine, Claude, Thinking, Shell, Tools (one icon per verb; Spark is Claude). */
+const KIND_ICON: Record<ChipKind, "User" | "Spark" | "Brain" | "Terminal" | "Wrench"> = {
   mine: "User",
   claude: "Spark",
+  thinking: "Brain",
   shell: "Terminal",
   tools: "Wrench",
 };
@@ -401,6 +402,23 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
       })}
     </div>
   );
+  // CVRICH1: desktop only. The phone has its own run fold and shows no toggle.
+  const foldWork = (
+    <button
+      key="foldwork"
+      type="button"
+      className="kb-convview__chip kb-convview__chip--icon kb-convview__chip--work"
+      data-testid="convview-foldwork"
+      aria-pressed={stored.foldWork}
+      aria-label="Fold work"
+      title="Group tool calls and thoughts under one line"
+      onMouseDown={keepFocus}
+      onClick={() => prefs.setFoldWork(!stored.foldWork)}
+    >
+      <Icon.Layers width={16} height={16} aria-hidden="true" focusable={false} />
+      <span className="kb-convview__sr">Fold work</span>
+    </button>
+  );
   const findSlot = (
     <div className="kb-convview__findslot" key="find">
       <ConvViewFind
@@ -470,7 +488,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
           onMouseUp={onMouseUp}
         >
           <div className="kb-convview__bar" data-testid="convview-bar">
-            {phone ? [back, chips, findSlot, raw] : [chips, findSlot, raw, back]}
+            {phone ? [back, chips, findSlot, raw] : [chips, foldWork, findSlot, raw, back]}
           </div>
           {working ? (
             phone ? (
@@ -529,6 +547,7 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
             place={place}
             onPlace={onPlace}
             onAtEnd={setAtEnd}
+            foldWork={stored.foldWork}
             {...(tailOn ? { followKey: `${tail.result?.asOfUnix ?? 0}:${merged.turns.length}:${merged.provisionalId ?? ""}` } : {})}
           />
           </ConvProvisionalContext.Provider>

@@ -357,9 +357,10 @@ test.describe("slate board — pin, composer, refusals, drawings", () => {
   // there `window.parent === window`, so the page accepts its own
   // postMessage under the same `e.source === window.parent` guard it applies
   // in the sandboxed frame. (Inside the opaque-origin frame the module
-  // script is a CORS-mode load of a same-daemon asset, which the daemon does
-  // not grant — the frame-level wiring is pinned by the sandbox test above;
-  // this one pins mermaid itself.) The assertions are deliberately limited
+  // script is a CORS-mode load of a same-daemon asset, which the daemon
+  // grants for /assets/ - spa-terminal-convview-dialect.spec.ts drives the
+  // frame end to end; the frame-level wiring is pinned by the sandbox test
+  // above and this one pins mermaid itself.) The assertions are deliberately limited
   // to "mermaid 12 renders an svg without error": initialize() sets
   // htmlLabels:false, so the test does not claim the `$$` label was typeset
   // by katex, only that a math-bearing source does not crash the render.

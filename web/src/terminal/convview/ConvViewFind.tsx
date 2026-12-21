@@ -4,7 +4,8 @@
 //     prompt/answer/ask text of every turn. Instant; no turns=all.
 //   Group 2 "Tool output and other text": only after the explicit button. One turns=all
 //     load, then a client scan over every item the view can show (tool headline, result
-//     preview, raw result included), with the coverage stated (N of M turns loaded).
+//     preview, raw result and the agent's thinking included), with the coverage stated
+//     (N of M turns loaded). A thinking hit says so on its row.
 // The highlight reaches the list only through `onHighlight`; the query is never stored,
 // logged or put in a URL.
 
@@ -419,7 +420,7 @@ function FindBody(props: ConvViewFindProps): ReactElement {
                         onMouseDown={keepFocus}
                         onClick={() => void activate(2, i)}
                       >
-                        <span className="kb-convfind__ord">{`#${h.ordinal}`}</span>
+                        <span className="kb-convfind__ord">{h.field === "thinking" ? `#${h.ordinal} thinking` : `#${h.ordinal}`}</span>
                         <span className="kb-convfind__excerpt">{h.excerpt}</span>
                       </button>
                       {notes[`g2:${i}`] ? <span className="kb-convfind__rownote">{notes[`g2:${i}`]}</span> : null}

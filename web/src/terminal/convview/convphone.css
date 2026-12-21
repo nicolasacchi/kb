@@ -12,7 +12,7 @@
   --kbcv-banner-h: 28px;
 }
 
-/* ---- toolbar: [back] [4 kind chips] [find] [raw scrollback], one 44 px row ---- */
+/* ---- toolbar: [back] [5 kind chips] [find] [raw scrollback], one 44 px row ---- */
 .kb-convview[data-phone]:not([data-compact]) .kb-convview__bar {
   box-sizing: border-box;
   height: var(--touch-min);
@@ -83,29 +83,37 @@
   background: var(--kbcv-accent);
 }
 
+/* CVRICH1: five chips at 48 px (240) beside three 44 px buttons (132) need 372 px. The normal bar has
+ * no inline padding and no gap, so the row is the whole view width: at 390 px every cell is 48 px, at
+ * 360 px the five cells share 228 px (45.6 each). Only the strip gives way, and never under the touch
+ * minimum: 44 + 5 x 44 + 44 + 44 = 352 px is the narrowest row. Find and Raw scrollback never narrow. */
 .kb-convview[data-phone] .kb-convview__chips {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   gap: 0;
+  min-width: 0;
   min-height: 0;
   overflow: visible;
 }
 
+/* Grows into the free space but never gives any up: only the chip strip narrows (CVRICH1). */
 .kb-convview[data-phone] .kb-convview__findslot {
-  flex: 1 1 auto;
+  flex: 1 0 auto;
   justify-content: flex-end;
 }
 
 /* A kind chip is a 48x44 cell around a 32 px pill: icon over a count that is drawn from `data-count`
- * (so the control stays icon-only for the long-press label). Pressed = fill plus a 2 px underline. */
+ * (so the control stays icon-only for the long-press label). Pressed = fill plus a 2 px underline.
+ * CVRICH1: 48 px wide where the row has room, never narrower than the touch minimum, always that tall. */
 .kb-convview[data-phone] .kb-convview__chip--kind {
   position: relative;
   box-sizing: border-box;
   display: flex;
+  flex: 0 1 48px;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   width: 48px;
-  min-width: 48px;
+  min-width: var(--touch-min);
   height: var(--touch-min);
   min-height: var(--touch-min);
   padding: 0;
@@ -161,6 +169,14 @@
 .kb-convview[data-phone] .kb-convview__count::after,
 .kb-convview[data-phone] .kb-convview__latest-count::after {
   content: attr(data-count);
+}
+
+/* CVRICH1: the compact bar is the one phone bar with inline padding (8 px a side) and a 4 px gap
+ * (convview.css). With five chips its narrowest row is 3 x 40 + 5 x 44 + 3 x 4 = 352 px, so at 360 px
+ * the padding gives way before anything else, down to 4 px a side (4 + 352 + 4 = 360). From 388 px up
+ * it is 8 px a side with 48 px chips (8 + 120 + 240 + 12 + 8), as it was. */
+.kb-convview[data-phone][data-compact] .kb-convview__bar {
+  padding-inline: clamp(var(--pad-1), calc((100% - 3 * 40px - 5 * 48px - 3 * var(--pad-1)) / 2), var(--pad-2));
 }
 
 /* Compact: icon and count side by side in a 28 px row. */

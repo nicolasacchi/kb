@@ -217,6 +217,29 @@ describe("ConvViewFind", () => {
     await waitFor(() => expect(lastHl(h)?.activeKey).toBe(`${idOf(80)}:0:raw`));
   });
 
+  it("CVRICH1: a match in the agent's thinking is a group 2 hit that says so, and jumps to the thinking row", async () => {
+    const turns = session();
+    turns[85] = mkTurn(85, {
+      role: "assistant",
+      items: [
+        { item: "Thinking", empty: false, len: 40, text: "Weigh it first.\nAn OKAPI-ONLY-IN-THOUGHT note." },
+        { item: "Prose", text: "the answer" },
+      ],
+    });
+    install(turns);
+    const h = mount();
+    type(h, "okapi-only-in-thought");
+    fireEvent.click(await screen.findByTestId("convview-find-tools", {}, { timeout: 3000 }));
+    const hit = await screen.findByTestId("convview-find-g2-hit", {}, { timeout: 4000 });
+    expect(hit.getAttribute("data-field")).toBe("thinking");
+    expect(hit.querySelector(".kb-convfind__ord")?.textContent).toBe("#85 thinking");
+    expect(hit.textContent).toContain("OKAPI-ONLY-IN-THOUGHT");
+    fireEvent.click(hit);
+    await waitFor(() => expect(h.jumpTo).toHaveBeenCalledWith(idOf(85)));
+    // The active key is the thinking row's own, so the list holds that row open.
+    await waitFor(() => expect(lastHl(h)?.activeKey).toBe(`${idOf(85)}:0`));
+  });
+
   it("a turn that arrives stubbed after the turns=all load is read whole and searched (coverage stays true)", async () => {
     const turns = [...session(), toolTurn(100, "late output with NEEDLE-IN-STUB-BODY inside")];
     const rig = install(turns);

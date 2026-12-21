@@ -1,0 +1,147 @@
+/* CVRICH1 - a drawn fence (mermaid, svg) inside a Markdown answer: the code panel's box and head
+ * with the drawing under it. Colours are the view's `--kbcv-*` palette; sizes are relative to the
+ * view's font. The drawing sits on the view's own background (the colours a figure is themed for),
+ * the head and the source on the panel tint. Unlike the code panel the head stays a real row on
+ * the phone: three controls do not overlay a drawing the way one Copy overlays a block. */
+
+.kb-cvmd__fig {
+  min-width: 0;
+  max-width: 100%;
+  background: var(--kbcv-tint);
+  border: 1px solid var(--kbcv-hair);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.kb-cvmd__fighead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
+  padding: 0 0.5em 0 0.9ch;
+  border-bottom: 1px solid var(--kbcv-hair);
+  font-family: var(--font-sans, inherit);
+  font-size: var(--fs-xs);
+  color: var(--kbcv-dim);
+}
+
+.kb-cvmd__figlabel {
+  text-transform: lowercase;
+  letter-spacing: 0.02em;
+}
+
+.kb-cvmd__figtools {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+}
+
+.kb-cvmd__figcopied {
+  color: var(--kbcv-dim);
+}
+
+.kb-cvmd__figbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--kbcv-dim);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  padding: 0.25em 0.45em;
+  cursor: pointer;
+}
+
+.kb-cvmd__figbtn:hover {
+  color: var(--kbcv-fg);
+}
+
+/* A toggle that is on (Source shown, diagram expanded) reads as held down. */
+.kb-cvmd__figbtn[aria-pressed="true"] {
+  color: var(--kbcv-fg);
+  background: var(--kbcv-tint-2);
+}
+
+/* Held open by find: the toggle stays focusable and says why, but does not invite a click. */
+.kb-cvmd__figbtn[aria-disabled="true"] {
+  cursor: default;
+  color: var(--kbcv-dim);
+}
+
+/* Inset: the box clips its overflow, so an outset ring would be cut off. */
+.kb-cvmd__figbtn:focus-visible {
+  outline: 2px solid var(--kbcv-accent);
+  outline-offset: -2px;
+}
+
+.kb-convview[data-phone] .kb-cvmd__figbtn {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .kb-cvmd__figbtn {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}
+
+/* The source body is the code panel's own <pre>; inside a figure it has a head row above it on
+ * the phone too, so it does not need the room the phone's overlaid language tag takes. */
+.kb-convview[data-phone] .kb-cvmd__fig .kb-cvmd__pre {
+  padding-top: 0.6em;
+}
+
+/* ---- svg: an image, never wider than the column ---- */
+.kb-cvmd__figdraw {
+  padding: 0.6em 0.9ch;
+  background: var(--kbcv-bg);
+  overflow-x: auto;
+  touch-action: pan-x pan-y;
+}
+
+.kb-cvmd__figimg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+/* ---- mermaid: the sandboxed frame. Its own stylesheet (the slate board's) is overridden in full
+ * here, so the frame looks the same wherever that sheet is or is not loaded; the height is the
+ * inline one the frame component sets from the diagram. ---- */
+.kb-cvmd__figwait,
+.kb-cvmd__figframe {
+  background: var(--kbcv-bg);
+}
+
+.kb-cvmd__figframe .slate-sketch {
+  margin: 0;
+}
+
+.kb-cvmd__figframe .slate-sketch__frame {
+  display: block;
+  width: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* The frame never loaded: one quiet line over the source that is shown in its place. */
+.kb-cvmd__fignote {
+  margin: 0;
+  padding: 0.4em 0.9ch;
+  border-bottom: 1px solid var(--kbcv-hair);
+  font-family: var(--font-sans, inherit);
+  font-size: var(--fs-xs);
+  color: var(--kbcv-dim);
+}
+
+/* Source mode: folded to no height but still laid out at full width, so the frame stays alive
+ * (and can redraw for a new theme) without the diagram being rendered again on the way back. */
+.kb-cvmd__figframe[data-off] {
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}

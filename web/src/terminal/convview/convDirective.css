@@ -1,0 +1,325 @@
+/* CVRICH1 - the blocks of omp's `:::` directives inside a Markdown answer. Colours come from the
+ * view's `--kbcv-*` palette, sizes are relative to the view's font (a pinch-set phone font scales
+ * them), and every block keeps to its box: nothing here widens the answer. */
+
+/* A directive body: the same block rhythm as the answer itself. */
+.kb-cvmd__flow {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65em;
+  min-width: 0;
+}
+
+.kb-cvmd__flow > :where(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
+  max-width: 100ch;
+}
+
+.kb-cvmd__flow > :first-child {
+  margin-top: 0;
+}
+
+/* ---- fold: a summary button and, while open, the body under a hairline ---- */
+.kb-cvmd__details {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--kbcv-hair);
+  border-radius: var(--radius-sm);
+}
+
+.kb-cvmd__summary {
+  display: flex;
+  align-items: center;
+  gap: 0.8ch;
+  width: 100%;
+  padding: 0.35em 0.9ch;
+  background: var(--kbcv-tint);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--kbcv-fg);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kb-cvmd__summary:hover {
+  background: var(--kbcv-tint-2);
+}
+
+.kb-cvmd__summary[aria-expanded="true"] .kb-convview__disc-chev {
+  transform: rotate(90deg);
+}
+
+/* Held open by the find: it still reads as a summary, it just does not toggle. */
+.kb-cvmd__summary[aria-disabled="true"],
+.kb-cvmd__tab[aria-disabled="true"] {
+  cursor: default;
+}
+
+.kb-cvmd__summary:focus-visible,
+.kb-cvmd__tab:focus-visible {
+  outline: 2px solid var(--kbcv-accent);
+  outline-offset: -2px;
+}
+
+.kb-cvmd__summarytext {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kb-cvmd__detailsbody {
+  padding: 0.6em 0.9ch;
+  border-top: 1px solid var(--kbcv-hair);
+}
+
+/* ---- callout: a tinted box in its kind's tone; the first line is the title ---- */
+.kb-cvmd__callout {
+  --cvmd-tone: var(--kbcv-ansi-4);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35em;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.5em 1.2ch;
+  border-left: 3px solid var(--cvmd-tone);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--cvmd-tone) 9%, transparent);
+}
+
+.kb-cvmd__callout[data-kind="tip"] {
+  --cvmd-tone: var(--kbcv-ansi-2);
+}
+
+.kb-cvmd__callout[data-kind="important"] {
+  --cvmd-tone: var(--kbcv-ansi-5);
+}
+
+.kb-cvmd__callout[data-kind="warning"] {
+  --cvmd-tone: var(--kbcv-ansi-3);
+}
+
+.kb-cvmd__callout[data-kind="caution"] {
+  --cvmd-tone: var(--kbcv-ansi-1);
+}
+
+.kb-cvmd__callout[data-kind="insight"] {
+  --cvmd-tone: var(--kbcv-ansi-6);
+}
+
+.kb-cvmd__callout-title {
+  font-weight: 700;
+  color: var(--cvmd-tone);
+  overflow-wrap: anywhere;
+}
+
+/* ---- tabs: a strip that scrolls sideways inside itself, one panel ---- */
+.kb-cvmd__tabs {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--kbcv-hair);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.kb-cvmd__tabstrip {
+  display: flex;
+  overflow-x: auto;
+  background: var(--kbcv-tint);
+  border-bottom: 1px solid var(--kbcv-hair);
+  touch-action: pan-x pan-y;
+}
+
+.kb-cvmd__tab {
+  flex: 0 0 auto;
+  padding: 0.35em 1.4ch;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--kbcv-dim);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.kb-cvmd__tab:hover {
+  color: var(--kbcv-fg);
+}
+
+.kb-cvmd__tab[aria-selected="true"] {
+  color: var(--kbcv-fg);
+  font-weight: 700;
+  border-bottom-color: var(--kbcv-accent);
+}
+
+.kb-cvmd__tabpanel {
+  padding: 0.6em 0.9ch;
+}
+
+/* ---- columns: equal widths side by side, stacked when the box is narrow ---- */
+.kb-cvmd__columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(28ch, 100%), 1fr));
+  gap: 0.65em 2.4ch;
+  min-width: 0;
+}
+
+.kb-cvmd__column {
+  min-width: 0;
+}
+
+.kb-cvmd__panetitle {
+  margin-bottom: 0.35em;
+  font-weight: 700;
+  color: var(--kbcv-ansi-4);
+  overflow-wrap: anywhere;
+}
+
+/* ---- cards: a wrapping grid of bordered boxes ---- */
+.kb-cvmd__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(24ch, 100%), 1fr));
+  gap: 0.65em 1.2ch;
+  min-width: 0;
+}
+
+.kb-cvmd__card {
+  min-width: 0;
+  padding: 0.5em 1.2ch;
+  background: var(--kbcv-tint);
+  border: 1px solid var(--kbcv-hair);
+  border-radius: var(--radius-sm);
+}
+
+/* ---- steps / stats / tree: a wrapper whose lists ConvMarkdown reshapes when they fit ---- */
+.kb-cvmd__special {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.kb-cvmd__steps {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3em;
+}
+
+.kb-cvmd__step {
+  display: flex;
+  align-items: baseline;
+  gap: 1ch;
+}
+
+.kb-cvmd__stepmark {
+  flex: 0 0 2ch;
+  text-align: center;
+  font-weight: 700;
+  color: var(--kbcv-faint);
+}
+
+.kb-cvmd__stepmark::before {
+  content: "\25cb";
+}
+
+.kb-cvmd__step[data-state="done"] > .kb-cvmd__stepmark {
+  color: var(--kbcv-ansi-2);
+}
+
+.kb-cvmd__step[data-state="done"] > .kb-cvmd__stepmark::before {
+  content: "\2713";
+}
+
+.kb-cvmd__step[data-state="failed"] > .kb-cvmd__stepmark {
+  color: var(--kbcv-ansi-1);
+}
+
+.kb-cvmd__step[data-state="failed"] > .kb-cvmd__stepmark::before {
+  content: "\2717";
+}
+
+.kb-cvmd__stepbody {
+  min-width: 0;
+}
+
+.kb-cvmd__step[data-state="pending"] > .kb-cvmd__stepbody {
+  color: var(--kbcv-dim);
+}
+
+.kb-cvmd__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65em 1.2ch;
+}
+
+.kb-cvmd__stat {
+  min-width: 12ch;
+  padding: 0.45em 1.4ch;
+  background: var(--kbcv-tint);
+  border: 1px solid var(--kbcv-hair);
+  border-radius: var(--radius-sm);
+}
+
+.kb-cvmd__statval {
+  font-size: 1.35em;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--kbcv-ansi-15);
+}
+
+.kb-cvmd__statwas {
+  font-weight: 400;
+  color: var(--kbcv-faint);
+  text-decoration: line-through;
+}
+
+.kb-cvmd__statlabel {
+  font-size: 0.9em;
+  color: var(--kbcv-dim);
+}
+
+/* Tree guides: each nested item draws its own elbow (a tick and the rail beside it), so the rail
+ * of a last item stops at its tick. The 0.2em reach covers the gap between sibling items. */
+.kb-cvmd__special--tree .kb-cvmd__list {
+  list-style: none;
+  padding-left: 0;
+}
+
+.kb-cvmd__special--tree .kb-cvmd__li {
+  padding-left: 0;
+}
+
+.kb-cvmd__special--tree .kb-cvmd__li > .kb-cvmd__list {
+  margin-left: 0.5ch;
+}
+
+.kb-cvmd__special--tree .kb-cvmd__li > .kb-cvmd__list > .kb-cvmd__li {
+  position: relative;
+  padding-left: 2.4ch;
+}
+
+.kb-cvmd__special--tree .kb-cvmd__li > .kb-cvmd__list > .kb-cvmd__li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.78em;
+  width: 1.8ch;
+  border-top: 1px solid var(--kbcv-faint);
+}
+
+.kb-cvmd__special--tree .kb-cvmd__li > .kb-cvmd__list > .kb-cvmd__li::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -0.2em;
+  bottom: 0;
+  border-left: 1px solid var(--kbcv-faint);
+}
+
+.kb-cvmd__special--tree .kb-cvmd__li > .kb-cvmd__list > .kb-cvmd__li:last-child::after {
+  bottom: auto;
+  height: 0.98em;
+}
+
+/* ---- phone: the two controls are touch targets ---- */
+.kb-convview[data-phone] .kb-cvmd__summary,
+.kb-convview[data-phone] .kb-cvmd__tab {
+  min-height: var(--touch-min);
+}

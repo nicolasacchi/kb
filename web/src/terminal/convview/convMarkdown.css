@@ -239,6 +239,16 @@
   background: var(--kbcv-zebra);
 }
 
+/* CVRICH1: display math keeps to the answer's width and scrolls sideways inside itself, like a
+ * code block; the block rhythm is the answer's own gap, not KaTeX's margin. */
+.kb-cvmd .katex-display {
+  max-width: 100%;
+  margin: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  touch-action: pan-x pan-y;
+}
+
 .kb-cvmd__capnote {
   margin: 0;
   font-family: var(--font-sans, inherit);

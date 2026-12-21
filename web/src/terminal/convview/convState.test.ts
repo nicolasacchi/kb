@@ -102,13 +102,16 @@ describe("copy texts", () => {
 
 describe("kind states from prefs", () => {
   it("defaults, overridden only by valid stored values", () => {
-    expect(statesFromPrefs({})).toEqual({ mine: "open", claude: "open", shell: "folded", tools: "folded" });
+    expect(statesFromPrefs({})).toEqual({ mine: "open", claude: "open", thinking: "folded", shell: "folded", tools: "folded" });
+    // A record stored before the Thinking chip existed has no `thinking`: it reads as folded.
     expect(statesFromPrefs({ shell: "open", tools: "garbage", mine: "folded" })).toEqual({
       mine: "folded",
       claude: "open",
+      thinking: "folded",
       shell: "open",
       tools: "folded",
     });
+    expect(statesFromPrefs({ thinking: "open" }).thinking).toBe("open");
   });
 });
 

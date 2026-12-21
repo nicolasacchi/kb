@@ -63,7 +63,9 @@ afterEach(() => {
 describe("ConvViewList with a find highlight", () => {
   it("shows the active hit's folded line open and marked, and leaves its sibling folded", () => {
     const { container } = render(list({ query: "quokka", activeKey: KEY0 }));
-    // Tools are folded by default: only the second call stays a fold line.
+    // Tools are folded by default: only the second call stays a fold line (the hit splits the work
+    // run, and what is left of it is a run of one, which is never grouped).
+    expect(container.querySelector('[data-testid="convview-work"]')).toBeNull();
     expect(container.querySelectorAll('[data-testid="convview-fold"]')).toHaveLength(1);
     expect(container.querySelector('[data-testid="convview-fold"]')?.textContent).toContain("second tool");
     const active = container.querySelector('mark[data-active="true"]');
@@ -114,7 +116,9 @@ describe("ConvViewList with a find highlight", () => {
   it("no active hit, or one that matches nothing here, renders byte-identical to no highlight", () => {
     const base = render(list(NO_HIGHLIGHT)).container.innerHTML;
     cleanup();
-    expect(base).toContain('data-testid="convview-fold"');
+    // CVRICH1: the default view folds the two calls under one Worked row.
+    expect(base).toContain('data-testid="convview-work"');
+    expect(base).not.toContain('data-testid="convview-fold"');
     for (const hl of [
       { query: "quokka", activeKey: null },
       { query: "quokka", activeKey: "t-000000000099:0" },
@@ -122,7 +126,8 @@ describe("ConvViewList with a find highlight", () => {
     ]) {
       const { container } = render(list(hl));
       expect(container.innerHTML).toBe(base);
-      expect(container.querySelectorAll('[data-testid="convview-fold"]')).toHaveLength(2);
+      expect(container.querySelectorAll('[data-testid="convview-work"]')).toHaveLength(1);
+      expect(container.querySelector('[data-testid="convview-work"]')?.textContent).toBe("Worked 2 steps 2 tool calls");
       cleanup();
     }
   });

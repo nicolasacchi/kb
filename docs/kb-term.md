@@ -966,15 +966,46 @@ the find box.
 toward the top (only after your own scroll or touch on the list), and **Load
 earlier** pages backwards as well; a "Showing the last N of M turns" line says
 how much is loaded. Items are grouped by kind
-with four chips: **Mine**, the agent's own (**Claude** or **omp**, named by the
-running harness; `kindLabel` and `agentName`), **Shell** and **Tools**, each with a
-count. Mine and the agent's chip start open; Shell and Tools start folded to a one-line stand-in
+with five chips, in this order: **Mine**, the agent's own (**Claude** or **omp**, named by the
+running harness; `kindLabel` and `agentName`), **Thinking**, **Shell** and **Tools**, each with a
+count. Mine and the agent's chip start open; Thinking, Shell and Tools start folded to a one-line stand-in
 with its character count (click the line to open that one). A chip folds or opens
 every item of its kind. A tool result can be shown whole with **Show full result**,
 bounded at 200,000 characters ("truncated in view" says so). **Copy prompt** (your
 turns) and **Copy answer** (the agent's turns, and its tooltip names the agent) copy the written text only; tool output
 is never part of the answer; the two copy icons show on hover or keyboard focus
 (always, as 44 px targets, on a touch screen).
+
+**Thinking.** A block of the agent's thinking is a row only when the transcript
+holds its text. Claude Code's thinking blocks usually arrive empty; an empty block
+stays hidden and is not counted on the chip. A row with text starts folded: its
+stand-in is the first line that says something, with the length the transcript
+recorded. Click the line to open that one (a chevron folds it again), or open them
+all with the Thinking chip. An opened thought is rendered as Markdown like an
+answer, in the dimmer ink and behind a hollow dot, so it never reads as the answer.
+
+**Work fold (desktop).** With **Fold work** on (the layers button beside the kind
+chips; on by default) the folded tool calls, shell commands and thoughts that
+follow one another between one of your prompts and the next show as ONE row
+instead of a fold line each. The row reads "Worked", the number of steps, a
+breakdown by kind ("2 tool calls, 1 shell command, 2 thoughts") and, when a tool
+call in it ended in an error, "N failed".
+
+- **What a run spans.** It carries on across the agent's turns. Hidden items and
+  "N min later" lines do not end it and fold away with it, and a turn that lies
+  wholly inside a folded run shows no head of its own (no time, no Copy button).
+- **What ends a run.** Anything that is shown: an answer, a question the agent
+  asked you, a step that is open (by its kind chip, or because you opened that
+  line), the find's active hit, and your next prompt. A single folded step is
+  not grouped: it keeps its ordinary fold line.
+- **Opening it.** A click on the row opens the run: the row stays as its header and
+  every step is back as its own fold line, with the turn heads and time gaps
+  between them. A second click folds it. An opened run reaches to the end of its
+  stretch of work whatever you open or fold inside it, and flipping a kind chip
+  does not close it. Which runs are open is not stored.
+- **Off.** With Fold work off every folded step is its own line, as before.
+- **Phone.** The phone has no Fold work button and ignores the preference; it
+  keeps its own run fold (see **On a phone** below).
 
 **How it looks.** The view is the readable twin of the terminal under it: the
 terminal's own font at its size (a phone's pinch-set size included) and the colours
@@ -987,24 +1018,31 @@ not scroll is not a keyboard stop), never as HTML. A tool call is one line with 
 dot coloured by its outcome, its result summary and a **Show full result**
 disclosure under it; a diff result is coloured line by line. Up to 20,000
 characters of one answer are rendered as Markdown, the rest shows as plain text.
+An answer can also hold fold, callout, tab and other blocks, drawn `mermaid` and
+`svg` figures and TeX math; see
+[Rich answers](#rich-answers-blocks-figures-and-math) below.
 The toolbar is one row: the kind chips are a strip of small pills that scrolls
-sideways, and on a narrow screen Find and Raw scrollback are icons (Find opens over
+sideways, with the Fold work button beside it on a desktop screen, and on a
+narrow screen Find and Raw scrollback are icons (Find opens over
 the row when tapped or when you press `/`) while **Back to live** stays labelled.
 **Latest** sits in its own row under the list while it is scrolled up, so it never
 covers text.
 
 **On a phone** the view is quieter. The toolbar is one 44 px row of icons: Back to
-live (with a dot while the list is scrolled away from the end), the four kind chips
-(Mine, Claude, Shell, Tools, each with its count, capped at "99+"), Find and Raw
+live (with a dot while the list is scrolled away from the end), the five kind chips
+(Mine, Claude, Thinking, Shell, Tools, each with its count, capped at "99+"; all
+five stay touch-sized on a 360 px wide phone), Find and Raw
 scrollback. Press and hold an icon to see its name. Raw scrollback has that one
 home; the working line is a single short line ("Answer in progress") with no button.
 Latest is a round button over the bottom of the list, with a count of the exchanges
 below you; it shows only while you are scrolled away from the end. The footer is one
 line with a small mark and still says how old the capture is ("As of last capture,
 2 min ago"; the longer notes are in its tooltip). The list uses the full width, each
-turn has a persistent Copy button at its top right, a run of folded tool or shell
-lines is one row ("6 tool calls") that opens the whole run, and a code block has its
-Copy button and language tag laid over it instead of a header row. The rail's
+turn has a persistent Copy button at its top right, a run of folded tool, shell or
+thinking lines inside one turn is one row ("6 tool calls", or "6 items" when the
+kinds are mixed) that opens the whole run, and a code block has its
+Copy button and language tag laid over it instead of a header row. There is no
+Fold work button. The rail's
 Conversation sheet uses icons for its filters and pager (First turn, Latest turn,
 Details), and each turn card is one row: open the turn, copy, bookmark, **Paste
 prompt**, and **More** (Paste excerpt, Save to queue, Copy answer, Note). On a
@@ -1025,14 +1063,30 @@ with two result groups that are never merged:
   choosing a hit loads the gap before it and jumps there. Two or more characters.
 - **Tool output and other text** appears only after **Also search tool output**:
   the view loads every turn once (with progress and **Cancel**), then searches
-  tool headlines and results in the browser. A caption states the coverage ("N of
-  M turns loaded"), and a session too large to load fully says how many turns
-  could be searched.
+  tool headlines and results, and the agent's thinking where it has text, in the
+  browser (a thinking hit is labelled "#N thinking"). A caption states the
+  coverage ("N of M turns loaded"), and a session too large to load fully says
+  how many turns could be searched.
 
 Enter and Shift+Enter step through the hits, matches are marked in the list, and
 the query is never stored or put in a URL. Esc with text in the box clears it and
 returns the keyboard to the terminal; Esc with an empty box returns the keyboard
 to the terminal, and the next Esc closes the view.
+
+Find shows what a fold hides, without changing what you folded:
+
+- The hit you are on is shown as its own row. A folded line (a thought included)
+  is open for as long as the hit is on it, its chevron reads "Held open by find",
+  and a Worked row splits around it: the rest of the run stays folded before and
+  after the hit and closes over it again when the hit moves on.
+- Inside an answer, when the first place the query occurs lies in the body of a
+  closed fold block, or in a tab that is not the selected one, that fold or tab
+  is shown for as long as the query stands. Its control reads "Held open by find"
+  and does not toggle; your own choice comes back afterwards. A match earlier in
+  the answer, or in the fold's own title, leaves the fold closed.
+- A figure whose source contains the query shows its source, where the marks
+  are, and its **Source** button is held the same way.
+- Rendered math is never marked.
 
 **Live tail.** For a Claude terminal with a verified binding and a host runner that
 supports it, the view also reads what the session's transcript holds beyond the last
@@ -1087,9 +1141,130 @@ to the bottom yourself.
 
 **Browser-local preferences.** Stored in this browser's localStorage and never
 sent to the daemon: `kb-term-convview-raw` (the terminals with Raw on, at most
-64), `kb-term-convview-kinds` (the chip states), `kb-term-convview-strip` (the
-strip height in rows, 4 to 200, written when the divider is moved) and
-`kb-term-convview-hint-seen` (the once-only "not available yet" caption).
+64), `kb-term-convview-kinds` (the chip states; a record saved before the Thinking
+chip existed reads Thinking as folded), `kb-term-convview-strip` (the
+strip height in rows, 4 to 200, written when the divider is moved),
+`kb-term-convview-hint-seen` (the once-only "not available yet" caption) and
+`kb-term-convview-foldwork` (the desktop work fold; on unless the key holds
+`false`, and turning it back on removes the key).
+
+#### Rich answers: blocks, figures and math
+
+An agent's answer, and an opened thinking row, is Markdown plus the small dialect
+omp writes. It is read the same way whichever harness wrote it. Your own prompts
+and tool output are not read this way. The reader is in
+`web/src/terminal/convview/`.
+
+**Blocks.** A line of three or more colons and a name opens a block, and the rest
+of that line is its title (`:::tip Title` or `:::tip[Title]`). A line of colons
+alone closes it. The body is ordinary Markdown and may hold other blocks.
+
+```markdown
+:::details Build log
+The **body** is Markdown.
+:::
+```
+
+| Block | Names | What it shows |
+|---|---|---|
+| Fold | `details`, `fold` | A closed line with the title ("Details" without one); a click opens the body under it. |
+| Callout | `note` / `info`, `tip` / `hint`, `important`, `warning` / `warn`, `caution` / `danger` / `error`, `insight` | A tinted box in the kind's colour. Its first line is the title, or without one the kind's name (Note, Tip, Important, Warning, Caution, Insight). |
+| Tabs | `tabs`, holding `tab` blocks | One strip of tab titles ("Tab 1", "Tab 2" without one) and the selected tab's body. Left, Right, Home and End move along the strip. |
+| Columns | `columns`, holding `column` blocks | The columns side by side at equal widths, each under its optional title; stacked when the view is narrow. |
+| Cards | `cards` or `grid`, holding `card` blocks | A wrapping grid of bordered boxes, each under its optional title. |
+| Steps | `steps`, `timeline` | A list whose every item starts with `✓`, `✗` or `○` becomes a checklist of done, failed and pending steps. |
+| Stats | `stats`, `metrics` | A list whose every item reads `value · label` becomes a row of tiles; a value written `before → after` shows the old one struck through. |
+| Tree | `tree` | A nested list drawn with guide lines instead of bullets. |
+
+- Names are read in any case. A name that is not in the table, and a closing
+  line with nothing to close, stay text. Colon lines inside a fenced code block
+  are code.
+- A closing line closes the innermost open block that was opened with the same
+  number of colons, so an outer block may be written with more colons than what
+  it holds, but does not have to be.
+- `tab`, `column` and `card` blocks that follow one another form a group without
+  the wrapper, and a new `tab` written inside an open `tab` closes it first (the
+  same for `column` and `card`). Inside a group, content ahead of the first pane
+  becomes a pane without a title.
+- A block that is never closed runs to the end of the block that holds it, or of
+  the answer: an answer that is still being written reads that way.
+- Steps and stats are all or nothing. If one item does not fit the shape, the
+  lists stay ordinary Markdown inside the block.
+- A fold you opened and a tab you chose are remembered per answer until the page
+  is reloaded (the newest 500).
+
+**Quote callouts.** A block quote whose first line starts with `[!KIND]`, with
+one of the callout names above in any case, is drawn as the same box:
+`> [!WARNING] Breaking change`. What follows the marker on that line is the
+title and the rest of the quote is the body. A quote with any other marker stays
+a quote.
+
+**Figures.** A fenced code block whose language is `mermaid` or `svg` (in any
+case) is drawn instead of listed. Neither kind puts the answer's markup into the
+page.
+
+- **mermaid** is drawn in the sandboxed frame the slate board's drawings use
+  (`<iframe sandbox="allow-scripts" src="/sketch.html">`: scripts only and an
+  origin of its own, so no cookies, no storage and no way into the page around
+  it). The page itself never loads mermaid. The frame is created the first time
+  the figure is on screen and kept from then on, and it draws in mermaid's light
+  or dark theme, whichever the view is. A diagram taller than 480 px scrolls
+  inside the frame.
+- **svg** is drawn as an image whose address is a `data:` URI of the source. An
+  SVG shown as an image runs no script and loads nothing from the network. The
+  source can be up to 262,144 bytes and has to be an `<svg>` document: an XML
+  declaration, comments and a plain DOCTYPE may come first, while a DOCTYPE with
+  declarations of its own and a self-closing `<svg/>` are not drawn. The view's
+  colours are handed to the image under the names `--fg`, `--muted`, `--border`,
+  `--surface`, `--accent`, `--success`, `--warning`, `--error` and `--c1` to
+  `--c6`, and `currentColor` is the view's text colour, so a figure written with
+  them follows the theme.
+- The figure's head names its kind and carries the controls: **Source** swaps
+  the drawing for the fence's code and back, **Copy** copies the source, and
+  **Expand** (mermaid only) lifts the height limit to 1600 px until it is
+  pressed again.
+- An `svg` fence that cannot be drawn (too large, not an `<svg>` document, or an
+  image the browser cannot decode) shows as its code, with Copy and no Source
+  button.
+
+**Math.** TeX is typeset with KaTeX, which is loaded the first time an answer on
+screen may hold math (a `$`, `\(`, `\[` or a `math` fence). Until it arrives the
+TeX shows as the text that was typed, and it stays that way if the load fails (a
+failed load is tried again no sooner than 30 seconds later).
+
+- **Display math:** `$$` on a line of its own above and below the formula,
+  `\[ ... \]`, or a fenced block whose language is `math`.
+- **Inline math:** `$...$` and `\( ... \)`.
+- **A single-dollar span is math only when it reads as TeX.** It has to sit on
+  one line, with no space just inside either dollar, and be at most 200
+  characters. It then counts when it holds a TeX command (`$\alpha$`,
+  `$\frac{a}{b}$`), or when it is made of letters, digits and math symbols only
+  (`$x^2$`, `$a+b=c$`, `$O(n log n)$`) and is not a number, a bare word or
+  variable name, or words side by side. A closing dollar that runs into a digit
+  is a price. So `costs $5 and $10`, `from $5-$10 a seat` and `$HOME` stay as
+  typed, dollars included, and Markdown between two such dollars (inline code,
+  bold) still renders.
+- `\( ... \)` has to close on its line and passes the same test (`\(note\)` stays
+  text). A one-line `\[ ... \]` has to read as TeX and be longer than one
+  character, so `\[1\]` stays text. A one-line pair that follows a word or a
+  closing bracket directly (`f\(x\)`, `arr\[i\]`) is left alone.
+- Math is not read inside inline code or any other fenced code block.
+- A formula KaTeX cannot parse shows its source, with the parse error as its
+  tooltip. TeX commands that would carry a link, an image or markup (`\href`,
+  `\url`, `\includegraphics`, the `\html...` family) are not run.
+
+**Limits.**
+
+- Blocks are read at the top level of an answer and inside other blocks, not
+  inside a list or a block quote: a colon line indented four or more columns, or
+  behind a `>`, stays text. Quote callouts are the form for a quote.
+- A one-line `$$x$$` renders inline, not as a display block, and has to read as
+  TeX like any other inline span.
+- The 20,000 character Markdown limit still applies. Past it the answer is plain
+  text, so blocks, figures and math there are not drawn, and a block the limit
+  cuts through stays open to the end of the Markdown part.
+- Raw HTML in an answer is still shown as text, and a Markdown image still does
+  not load: it shows as "[image: alt text]".
 
 ### The switcher, notifications and keys
 

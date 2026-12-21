@@ -1,5 +1,5 @@
 // v0.44 X2 (A11.f1) - the build-time guard that mermaid stays out of the SPA
-// shell's STATIC graph.
+// shell's STATIC graph. CVRICH1 - and KaTeX, by the same walk.
 //
 // Why: chunking is configured by hand (`output.codeSplitting` groups in
 // vite.config.ts). SL4 found that naming a mermaid bucket hoisted Vite's
@@ -8,18 +8,30 @@
 // renderer it never calls. That property used to be a comment; this makes it
 // a failing build.
 //
+// KaTeX (CVRICH1) is the same promise for the Conversation view's math: the
+// renderer, remark-math and rehype-katex load through the one `import()` in
+// src/terminal/convview/mdMath.ts, and the `markdown` vendor group in
+// vite.config.ts steps around them. A static import of the kit, or a math
+// package matched back into that group, would put KaTeX in the shell.
+//
 // How: walk the STATIC import closure (plus modulepreload links) of
-// dist/index.html. Mermaid itself is identified by CONTENT, not by chunk name
-// (names are bundler-chosen): the chunk(s) under dist/assets that carry the
-// `mermaidAPI` export. None of them may be in the shell's static closure.
+// dist/index.html. Each library is identified by CONTENT, not by chunk name
+// (names are bundler-chosen): mermaid is the chunk(s) under dist/assets that
+// carry the `mermaidAPI` export, KaTeX the chunk(s) that carry the prefix of
+// its parse-error message. None of them may be in the shell's static closure.
 // Dynamic `import(...)` edges are ignored on purpose: they are lazy by
-// definition. The guard also fails when it finds no mermaid chunk at all, so
-// a rename of that export cannot silently turn it into a no-op.
+// definition. The guard also fails when it finds no chunk at all for a
+// library, so a rename of that export or message cannot silently turn it
+// into a no-op.
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 
 const DIST = process.argv[2] ?? "dist";
-const MARKER = "mermaidAPI";
+// `marker` must survive minification; `hint` names what to look at when it is gone.
+const LAZY_ONLY = [
+  { name: "mermaid", marker: "mermaidAPI", hint: "did its export name change?" },
+  { name: "KaTeX", marker: "KaTeX parse error: ", hint: "did its parse-error message change?" },
+];
 
 function htmlRoots(file) {
   const html = readFileSync(join(DIST, file), "utf8");
@@ -56,20 +68,25 @@ function closure(roots) {
 
 const shell = closure(htmlRoots("index.html"));
 
-const assets = join(DIST, "assets");
-const mermaidChunks = readdirSync(assets)
+const assets = readdirSync(join(DIST, "assets"))
   .filter((f) => f.endsWith(".js"))
-  .map((f) => normalize(join("assets", f)))
-  .filter((rel) => readFileSync(join(DIST, rel), "utf8").includes(MARKER));
-if (mermaidChunks.length === 0) {
-  console.error(`::error::check-main-chunk: no chunk under dist/assets contains "${MARKER}"; the guard cannot find mermaid (did its export name change?)`);
-  process.exit(1);
+  .map((f) => {
+    const rel = normalize(join("assets", f));
+    return { rel, src: readFileSync(join(DIST, rel), "utf8") };
+  });
+
+for (const { name, marker, hint } of LAZY_ONLY) {
+  const chunks = assets.filter((a) => a.src.includes(marker)).map((a) => a.rel);
+  if (chunks.length === 0) {
+    console.error(`::error::check-main-chunk: no chunk under dist/assets contains "${marker}"; the guard cannot find ${name} (${hint})`);
+    process.exit(1);
+  }
+  const leaked = chunks.filter((f) => shell.has(f));
+  if (leaked.length > 0) {
+    console.error(`::error::${name} is reachable from the SPA shell's static import graph via: ` + leaked.join(", "));
+    process.exit(1);
+  }
+  console.log(
+    `check-main-chunk: shell static graph ${shell.size} chunks; ${name} lives in ${chunks.join(", ")} and is not among them`,
+  );
 }
-const leaked = mermaidChunks.filter((f) => shell.has(f));
-if (leaked.length > 0) {
-  console.error("::error::mermaid is reachable from the SPA shell's static import graph via: " + leaked.join(", "));
-  process.exit(1);
-}
-console.log(
-  `check-main-chunk: shell static graph ${shell.size} chunks; mermaid lives in ${mermaidChunks.join(", ")} and is not among them`,
-);

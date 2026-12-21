@@ -44,8 +44,41 @@ describe("convphone.css", () => {
     expect(pressed).toContain("height: 2px");
   });
 
-  it("fits 360: back + four chips + find + raw is 44 + 4 x 48 + 44 + 44 = 324 px", () => {
-    expect(44 + 4 * 48 + 44 + 44).toBeLessThanOrEqual(360 - 2 * 8);
+  const TOUCH = 44;
+
+  it("fits 360 with five chips and no control under the touch minimum (44 + 5 x 44 + 44 + 44 = 352 px); 390 keeps 48 px chips", () => {
+    // The normal bar has no inline padding and no gap: the row is the whole view width.
+    const bar = block(".kb-convview[data-phone]:not([data-compact]) .kb-convview__bar");
+    expect(bar).toContain("padding: 0");
+    expect(bar).toContain("gap: 0");
+    // CVRICH1: a cell is 48 px where the row has room and never narrower than the touch minimum.
+    const chip = block(".kb-convview[data-phone] .kb-convview__chip--kind");
+    expect(chip).toContain("flex: 0 1 48px");
+    expect(chip).toContain("min-width: var(--touch-min)");
+    expect(chip).not.toMatch(/min-width:\s*\d/);
+    // Only the chip strip gives way; Find and Raw scrollback never narrow.
+    expect(block(".kb-convview[data-phone] .kb-convview__chips")).toContain("flex: 0 1 auto");
+    expect(block(".kb-convview[data-phone] .kb-convview__findslot")).toContain("flex: 1 0 auto");
+    const buttons = 3 * TOUCH;
+    // 360: the narrowest row fits, and the five cells share 228 px (45.6 each).
+    expect(buttons + 5 * TOUCH).toBeLessThanOrEqual(360);
+    expect((360 - buttons) / 5).toBeGreaterThanOrEqual(TOUCH);
+    // 390: all five cells keep their full 48 px (132 + 240 = 372).
+    expect(buttons + 5 * 48).toBeLessThanOrEqual(390);
+  });
+
+  it("compact: the bar's inline padding gives way first, 8 px down to 4 px a side, so five chips fit 360", () => {
+    const bar = block(".kb-convview[data-phone][data-compact] .kb-convview__bar");
+    expect(bar).toContain("padding-inline: clamp(var(--pad-1), calc((100% - 3 * 40px - 5 * 48px - 3 * var(--pad-1)) / 2), var(--pad-2))");
+    // The compact buttons are 40 px, the bar's gap is 4 px (three gaps), --pad-1 is 4 px and --pad-2 is 8 px.
+    const full = 3 * 40 + 5 * 48 + 3 * 4;
+    const pad = (view: number): number => Math.min(8, Math.max(4, (view - full) / 2));
+    // 360: 4 + 120 + 5 x 44 + 12 + 4 = 360.
+    expect(pad(360)).toBe(4);
+    expect(2 * pad(360) + 3 * 40 + 5 * TOUCH + 3 * 4).toBeLessThanOrEqual(360);
+    // 390: 8 px a side and 48 px chips, as before (8 + 372 + 8 = 388).
+    expect(pad(390)).toBe(8);
+    expect(2 * pad(390) + full).toBeLessThanOrEqual(390);
   });
 
   it("the banner is 28 px and the footer 24 px, both one line, and neither can show in compact mode", () => {

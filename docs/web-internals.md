@@ -257,6 +257,14 @@ intact. `CommentBody` gains an opt-in `sketchSeq?: number` prop that turns
 on the ` ```mermaid ` interception; absent (every pre-SL4 call site) the
 output is byte-identical.
 
+The frame's opaque origin also means its scripts are fetched in CORS mode
+and without cookies. The daemon therefore serves the hashed build output
+under `/assets/` with `Access-Control-Allow-Origin: *`; behind an
+authentication proxy that path must be let through as well (see
+[self-host.md](self-host.md#the-drawing-frame-behind-an-authentication-proxy)).
+The Conversation view draws ` ```mermaid ` fences through the same frame and
+falls back to the fence's source when the frame does not load.
+
 ## web-code: why the review diff highlights per file, not per page
 
 The review diff paints each file section through `useDiffHighlights`

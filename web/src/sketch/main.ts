@@ -15,19 +15,31 @@
 // handlers and `%%{init}%%` directives refused) and `htmlLabels: false`, so
 // a post body cannot smuggle markup through a node label. `startOnLoad` is
 // false — nothing renders until the parent hands us a source.
+//
+// CVRICH1 - a message may also name a `theme` ("dark" | "light"; the
+// Conversation view's figures send it, the slate board does not). It only
+// picks which of mermaid's own built-in themes draws: every security setting
+// above is re-applied unchanged on each initialise, and a message without a
+// theme leaves the dark default in place.
 
 import mermaid from "mermaid";
 
 const PROTOCOL = "kb-sketch/1";
 
-mermaid.initialize({
-  startOnLoad: false,
-  securityLevel: "strict",
-  htmlLabels: false,
-  theme: "dark",
-  flowchart: { htmlLabels: false },
-  fontFamily: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
-});
+type SketchTheme = "dark" | "light";
+let theme: SketchTheme = "dark";
+
+function initialize(): void {
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    htmlLabels: false,
+    theme: theme === "light" ? "default" : "dark",
+    flowchart: { htmlLabels: false },
+    fontFamily: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
+  });
+}
+initialize();
 
 const root = document.getElementById("root")!;
 let renderSeq = 0;
@@ -73,8 +85,15 @@ window.addEventListener("message", (e: MessageEvent) => {
   // Only the embedding parent can reach us; still, ignore anything that is
   // not our protocol envelope.
   if (e.source !== window.parent) return;
-  const d = e.data as { type?: string; source?: unknown } | null;
+  const d = e.data as { type?: string; source?: unknown; theme?: unknown } | null;
   if (!d || d.type !== PROTOCOL || typeof d.source !== "string") return;
+  // The parent re-sends the source with every theme change, so re-initialising
+  // before this render IS the re-render of the last source in the new theme.
+  // Anything but the two known names is ignored (the current theme stands).
+  if ((d.theme === "dark" || d.theme === "light") && d.theme !== theme) {
+    theme = d.theme;
+    initialize();
+  }
   void render(d.source);
 });
 

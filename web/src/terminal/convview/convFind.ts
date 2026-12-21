@@ -3,8 +3,8 @@
 // value and the tool-output opt-in); a scan walks it per query.
 //
 // Keys follow the list's shipped scheme so the highlight context lines up with what
-// `ConvViewList` renders: `${turn.id}:${i}` for a text run or a tool headline,
-// `:r` for a tool result preview and `:raw` for the bounded raw result.
+// `ConvViewList` renders: `${turn.id}:${i}` for a text run, a thinking block or a tool
+// headline, `:r` for a tool result preview and `:raw` for the bounded raw result.
 
 import type { Item } from "../../api/generated/Item";
 import type { Turn } from "../../api/generated/Turn";
@@ -13,7 +13,7 @@ import { kindOf } from "./convKinds";
 export const SCAN_CAP = 200;
 export const EXCERPT_CHARS = 120;
 
-export type HitField = "text" | "headline" | "preview" | "raw";
+export type HitField = "text" | "headline" | "preview" | "raw" | "thinking";
 
 /** Lower-cased, whitespace runs collapsed, trimmed (a private copy of the rail's rule). */
 export function foldText(s: string): string {
@@ -70,6 +70,10 @@ function entriesOf(turn: Turn, item: Item, i: number, includeTools: boolean): In
       return [text(`${item.subject} (${item.transition})`)];
     case "WorkflowCard":
       return [text([item.name, item.description].filter(Boolean).join(": "))];
+    case "Thinking":
+      // CVRICH1: only thinking with text is a row (an empty one was rejected as `system` above). It is
+      // searched with the tool output: the server find knows prompts, answers and asks only.
+      return item.text === null ? [] : [{ itemIndex: i, field: "thinking", key, text: item.text }];
     default:
       return [];
   }
@@ -84,8 +88,9 @@ function turnIndex(turn: Turn, includeTools: boolean): TurnIndex | null {
 
 /**
  * One entry per turn that has searchable text, ordinal order. Tool output (headline,
- * result preview, raw result, kb commands, task and workflow lines) is in the index only
- * with `includeTools`. Sidechain turns are left out: the view never shows them.
+ * result preview, raw result, kb commands, task and workflow lines) and the agent's
+ * thinking are in the index only with `includeTools`. Sidechain turns are left out: the
+ * view never shows them.
  */
 export function buildIndex(turns: readonly Turn[], opts: { includeTools: boolean }): FindIndex {
   const out: TurnIndex[] = [];

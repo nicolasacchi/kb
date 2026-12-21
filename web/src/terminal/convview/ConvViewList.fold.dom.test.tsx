@@ -2,6 +2,8 @@
 // CONVFOLD - folding is per block and reversible: a fold line opens one block, a chevron on the open
 // block folds it again, the find holds its active hit open over a user fold, a kind chip flip clears
 // that kind's overrides, the keyboard stays on the toggle, and the toggled block keeps its place.
+// CVRICH1: these are the per-item rules, so the desktop work fold is off here (it would group the
+// fold lines under one row first); ConvViewList.work.dom.test.tsx covers the fold itself.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
@@ -34,6 +36,7 @@ interface Opts {
   states?: KindStates;
   hl?: ConvHighlight;
   phone?: boolean;
+  foldWork?: boolean;
 }
 
 function list(turns: Turn[], o: Opts = {}): ReactElement {
@@ -55,6 +58,7 @@ function list(turns: Turn[], o: Opts = {}): ReactElement {
           place={null}
           onPlace={() => undefined}
           onAtEnd={() => undefined}
+          foldWork={o.foldWork ?? false}
         />
       </ConvHighlightContext.Provider>
     </ConvPhoneContext.Provider>
