@@ -72,6 +72,7 @@ async fn boot_with(setup: impl FnOnce(&std::path::Path)) -> (tempfile::TempDir, 
     );
     let cfg = KbConfig {
         reader: Default::default(),
+        guest: Default::default(),
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },

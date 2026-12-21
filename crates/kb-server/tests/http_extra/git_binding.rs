@@ -156,6 +156,7 @@ async fn boot(
         terminal: Default::default(),
         dispatch: Default::default(),
         reader: Default::default(),
+        guest: Default::default(),
     };
     let paths = KbPaths::rooted_at(fx.tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
