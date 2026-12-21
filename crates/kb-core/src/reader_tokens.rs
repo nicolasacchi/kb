@@ -18,7 +18,11 @@
 //! a single bind-mounted file keeps pointing at the OLD inode after an atomic
 //! rename, so a revocation would report success while the daemon still
 //! honoured the token. The CLI writes tmp + fsync + rename into the same
-//! directory; the daemon never writes here.
+//! directory; the daemon never writes here. A tmp file is named
+//! `.<id>.<pid>.<n>.json.tmp` (opened `create_new`; a name left behind by a
+//! killed writer takes the next number), and a read-modify-write (`revoke`,
+//! `set_comments`) holds an advisory lock on `.lock` in the same directory.
+//! Both dot-prefixed names are never records.
 //!
 //! RELOAD. [`TokenStore::snapshot`] re-lists the directory at most every
 //! [`RECHECK`] and re-reads only when a file's (inode, mtime, ctime, size)
@@ -296,34 +300,85 @@ pub fn ensure_dir(dir: &Path) -> Result<(), TokenError> {
 }
 
 /// A tmp name no other writer shares: dot-prefixed (the directory listing
-/// skips it), carrying the process id and a process-wide counter.
-fn unique_tmp(dir: &Path, id: &str) -> PathBuf {
+/// skips it), carrying the process id and a sequence number.
+fn tmp_name(dir: &Path, id: &str, n: u64) -> PathBuf {
+    dir.join(format!(".{id}.{}.{n}.json.tmp", std::process::id()))
+}
+
+/// The next process-wide sequence number.
+fn next_seq() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!(".{id}.{}.{n}.json.tmp", std::process::id()))
+    SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The name of the directory lock file. Dot-prefixed, so it is never a record.
 const LOCK_FILE: &str = ".lock";
 
-/// Take the exclusive lock of a token directory (blocking), for the whole of
-/// a read-modify-write. Dropping the file releases it.
-fn lock_dir(dir: &Path) -> std::io::Result<std::fs::File> {
+/// How long production code waits for the directory lock.
+const LOCK_WAIT: Duration = Duration::from_secs(3);
+
+/// Take the exclusive lock of a token directory for the whole of a
+/// read-modify-write, polling with `try_lock` until `wait` has passed (a
+/// holder that is stopped or hung must not wedge the caller). `Ok(None)` when
+/// the directory does not exist (nothing to lock, nothing is created); a
+/// timeout is an `ErrorKind::TimedOut` error. Dropping the file releases it.
+///
+/// The lock file is created 0644 so another user's CLI can reach it; when it
+/// exists and cannot be opened for writing it is opened read-only, which an
+/// exclusive advisory lock does not mind.
+fn lock_dir_within(dir: &Path, wait: Duration) -> std::io::Result<Option<std::fs::File>> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    let f = std::fs::OpenOptions::new()
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    let path = dir.join(LOCK_FILE);
+    let f = match std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
-        .open(dir.join(LOCK_FILE))?;
-    f.lock()?;
-    Ok(f)
+        .mode(0o644)
+        .open(&path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            std::fs::OpenOptions::new().read(true).open(&path)?
+        }
+        Err(e) => return Err(e),
+    };
+    let deadline = Instant::now() + wait;
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(Some(f)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "the token directory lock is held elsewhere",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
 }
 
 /// Write `rec` atomically: tmp file (dot-prefixed, so a reader that lists
 /// the directory mid-write ignores it), fsync, rename over `<id>.json`.
 pub fn write_record(dir: &Path, rec: &TokenRecord) -> Result<(), TokenError> {
+    write_record_with(dir, rec, &mut next_seq)
+}
+
+/// [`write_record`] with the tmp sequence injected. A tmp name that already
+/// exists (a leftover of a writer killed before its rename) takes the next
+/// number, up to 64 tries; the tmp file is removed on every error after it
+/// was created.
+fn write_record_with(
+    dir: &Path,
+    rec: &TokenRecord,
+    seq: &mut dyn FnMut() -> u64,
+) -> Result<(), TokenError> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     if !id_ok(&rec.id) {
@@ -334,21 +389,44 @@ pub fn write_record(dir: &Path, rec: &TokenRecord) -> Result<(), TokenError> {
     }
     ensure_dir(dir)?;
     let final_path = file_for(dir, &rec.id);
-    let tmp = unique_tmp(dir, &rec.id);
     let body = serde_json::to_vec_pretty(rec).map_err(|e| TokenError::Io(e.to_string()))?;
+    let mut created = None;
+    for _ in 0..64 {
+        let tmp = tmp_name(dir, &rec.id, seq());
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&tmp)
+        {
+            Ok(f) => {
+                created = Some((tmp, f));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(TokenError::Io(format!("{}: {e}", tmp.display()))),
+        }
+    }
+    let Some((tmp, mut f)) = created else {
+        return Err(TokenError::Io(format!(
+            "{}: no free temporary file name",
+            dir.display()
+        )));
+    };
     let io = |e: std::io::Error| TokenError::Io(format!("{}: {e}", tmp.display()));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o644)
-        .open(&tmp)
-        .map_err(io)?;
-    f.write_all(&body).map_err(io)?;
-    f.write_all(b"\n").map_err(io)?;
-    f.sync_all().map_err(io)?;
+    let written = f
+        .write_all(&body)
+        .and_then(|()| f.write_all(b"\n"))
+        .and_then(|()| f.sync_all());
     drop(f);
-    std::fs::rename(&tmp, &final_path)
-        .map_err(|e| TokenError::Io(format!("{}: {e}", final_path.display())))?;
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io(e));
+    }
+    if let Err(e) = std::fs::rename(&tmp, &final_path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(TokenError::Io(format!("{}: {e}", final_path.display())));
+    }
     // Persist the rename itself; best-effort (some filesystems refuse a
     // directory fsync, and the record is already durable).
     if let Ok(d) = std::fs::File::open(dir) {
@@ -511,8 +589,20 @@ pub fn revoke(
     id_or_prefix: &str,
     now: i64,
 ) -> Result<TokenRecord, TokenError> {
-    // Best effort: a revocation is never blocked by a filesystem without locks.
-    let _guard = lock_dir(dir).ok();
+    revoke_within(family, dir, id_or_prefix, now, LOCK_WAIT)
+}
+
+fn revoke_within(
+    family: &Family,
+    dir: &Path,
+    id_or_prefix: &str,
+    now: i64,
+    wait: Duration,
+) -> Result<TokenRecord, TokenError> {
+    // Best effort: a revocation is never blocked, neither by a filesystem
+    // without locks nor by a holder that never lets go (it proceeds unlocked
+    // once `wait` has passed).
+    let _guard = lock_dir_within(dir, wait).ok().flatten();
     let mut rec = find_one(family, dir, id_or_prefix)?;
     if !rec.revoked {
         rec.revoked = true;
@@ -532,6 +622,17 @@ pub fn set_comments(
     on: bool,
     now: i64,
 ) -> Result<(TokenRecord, bool), TokenError> {
+    set_comments_within(family, dir, id_or_prefix, on, now, LOCK_WAIT)
+}
+
+fn set_comments_within(
+    family: &Family,
+    dir: &Path,
+    id_or_prefix: &str,
+    on: bool,
+    now: i64,
+    wait: Duration,
+) -> Result<(TokenRecord, bool), TokenError> {
     if *family != READER {
         return Err(TokenError::Record {
             file: id_or_prefix.to_string(),
@@ -540,7 +641,7 @@ pub fn set_comments(
     }
     // Held across find, mutate and write: a revocation landing in between
     // must not be overwritten by this stale copy.
-    let _guard = lock_dir(dir).map_err(|e| {
+    let _guard = lock_dir_within(dir, wait).map_err(|e| {
         TokenError::Io(format!(
             "{}: cannot lock the token directory: {e}",
             dir.display()
@@ -707,7 +808,7 @@ mod tests {
         let d = tmp();
         let (_, rec) = issue(&READER, "a", vec![], 0, 1000, false).unwrap();
         write_record(d.path(), &rec).unwrap();
-        let held = lock_dir(d.path()).unwrap();
+        let held = lock_dir_within(d.path(), Duration::from_secs(1)).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let dir = d.path().to_path_buf();
         let id = rec.id.clone();
@@ -733,13 +834,12 @@ mod tests {
     #[test]
     fn two_writers_never_share_a_tmp_file() {
         let d = tmp();
+        let (a, b) = (next_seq(), next_seq());
         assert_ne!(
-            unique_tmp(d.path(), "0a0b0c0d"),
-            unique_tmp(d.path(), "0a0b0c0d")
+            tmp_name(d.path(), "0a0b0c0d", a),
+            tmp_name(d.path(), "0a0b0c0d", b)
         );
         let (_, rec) = issue(&READER, "a", vec![], 0, 1000, false).unwrap();
-        // a tmp file left at any name never blocks a writer
-        std::fs::write(d.path().join(format!(".{}.json.tmp", rec.id)), b"{").unwrap();
         let hs: Vec<_> = (0..8)
             .map(|_| {
                 let dir = d.path().to_path_buf();
@@ -754,12 +854,115 @@ mod tests {
     }
 
     #[test]
+    fn a_leftover_tmp_file_never_blocks_a_writer() {
+        let d = tmp();
+        let (_, rec) = issue(&READER, "a", vec![], 0, 1000, false).unwrap();
+        write_record(d.path(), &rec).unwrap();
+        // The names the next writes would pick first already exist (a writer
+        // killed before its rename, in a process that restarts at pid/0).
+        for n in 0..3 {
+            std::fs::write(tmp_name(d.path(), &rec.id, n), b"{").unwrap();
+        }
+        let mut n = 0;
+        let mut seq = || {
+            n += 1;
+            n - 1
+        };
+        let mut revoked = rec.clone();
+        revoked.revoked = true;
+        write_record_with(d.path(), &revoked, &mut seq).unwrap();
+        assert!(find_one(&READER, d.path(), &rec.id).unwrap().revoked);
+        // and a failed rename leaves no tmp file of its own behind
+        let before = std::fs::read_dir(d.path()).unwrap().count();
+        std::fs::remove_file(file_for(d.path(), &rec.id)).unwrap();
+        std::fs::create_dir(file_for(d.path(), &rec.id)).unwrap();
+        let mut m = 100;
+        let mut seq2 = || {
+            m += 1;
+            m
+        };
+        assert!(write_record_with(d.path(), &rec, &mut seq2).is_err());
+        assert!(!tmp_name(d.path(), &rec.id, 101).exists());
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), before);
+    }
+
+    #[test]
+    fn revoke_proceeds_when_the_lock_is_never_released() {
+        let d = tmp();
+        let (_, rec) = issue(&READER, "a", vec![], 0, 1000, false).unwrap();
+        write_record(d.path(), &rec).unwrap();
+        let _held = lock_dir_within(d.path(), Duration::from_secs(1)).unwrap();
+        let t = Instant::now();
+        let got = revoke_within(&READER, d.path(), &rec.id, 5, Duration::from_millis(200)).unwrap();
+        assert!(got.revoked);
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(find_one(&READER, d.path(), &rec.id).unwrap().revoked);
+    }
+
+    #[test]
+    fn set_comments_refuses_when_the_lock_is_never_released() {
+        let d = tmp();
+        let (_, rec) = issue(&READER, "a", vec![], 0, 1000, false).unwrap();
+        write_record(d.path(), &rec).unwrap();
+        let _held = lock_dir_within(d.path(), Duration::from_secs(1)).unwrap();
+        let err = set_comments_within(
+            &READER,
+            d.path(),
+            &rec.id,
+            true,
+            10,
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("cannot lock"), "{err}");
+        assert!(!find_one(&READER, d.path(), &rec.id).unwrap().comments);
+    }
+
+    #[test]
+    fn a_missing_token_directory_is_still_no_such_token() {
+        let d = tmp();
+        let gone = d.path().join("absent");
+        let e = revoke(&READER, &gone, "0a0b0c0d", 1).unwrap_err();
+        assert!(e.to_string().contains("no such token id"), "{e}");
+        let e = set_comments(&READER, &gone, "0a0b0c0d", true, 1).unwrap_err();
+        assert!(e.to_string().contains("no such token id"), "{e}");
+        assert!(!gone.exists(), "nothing is created");
+    }
+
+    #[test]
+    fn a_revoke_waits_for_a_set_in_flight_and_wins() {
+        let d = tmp();
+        let (_, rec) = issue(&READER, "a", vec![], 0, 1000, false).unwrap();
+        write_record(d.path(), &rec).unwrap();
+        // a `set` between its read and its write
+        let held = lock_dir_within(d.path(), Duration::from_secs(1)).unwrap();
+        let stale = find_one(&READER, d.path(), &rec.id).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir = d.path().to_path_buf();
+        let id = rec.id.clone();
+        let h = std::thread::spawn(move || {
+            let r = revoke(&READER, &dir, &id, 5);
+            tx.send(r.is_ok()).unwrap();
+        });
+        // the revocation is still waiting behind the lock
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        let mut stale_grant = stale;
+        stale_grant.comments = true;
+        write_record(d.path(), &stale_grant).unwrap();
+        drop(held);
+        assert!(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+        h.join().unwrap();
+        let stored = find_one(&READER, d.path(), &rec.id).unwrap();
+        assert!(stored.revoked, "{stored:?}");
+    }
+
+    #[test]
     fn a_lock_file_is_not_a_record() {
         let d = tmp();
         let (_, rec) = issue(&READER, "a", vec![], 0, 1000, false).unwrap();
         write_record(d.path(), &rec).unwrap();
         let before = signature(d.path()).unwrap();
-        drop(lock_dir(d.path()).unwrap());
+        drop(lock_dir_within(d.path(), Duration::from_secs(1)).unwrap());
         assert!(d.path().join(LOCK_FILE).exists());
         assert_eq!(record_names(d.path()).unwrap().len(), 1);
         assert_eq!(read_all(&READER, d.path()).unwrap().len(), 1);
